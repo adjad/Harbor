@@ -19,6 +19,13 @@ class AuthRefused(Exception):
     pass
 
 
+# The most entries a runtime tree may hold before it is refused as unqualified.
+# A bound on the inspection, not a trust rule: every entry under it is still
+# checked. oMLX 0.8.4's Python runtime alone holds about 51,000 entries, so the
+# former 50,000 refused a genuine, correctly signed desktop install.
+RUNTIME_TREE_ENTRY_LIMIT = 200_000
+
+
 def runtime_manifest(root):
     """Pin the complete materialized runtime, including interpreter and packages.
 
@@ -33,7 +40,7 @@ def runtime_manifest(root):
         found = {}
         for path in [root, *sorted(root.rglob('*'))]:
             info = path.lstat()
-            if (len(found) >= 50000 or info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022
+            if (len(found) >= RUNTIME_TREE_ENTRY_LIMIT or info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022
                     or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))
                     or stat.S_ISREG(info.st_mode) and info.st_nlink != 1):
                 raise AuthRefused('runtime_tree_unqualified')
