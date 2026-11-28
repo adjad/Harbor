@@ -35,7 +35,7 @@ except ImportError:
     # local_peer and inference_errors: there, attestation reuse is absent and
     # every connection takes the unchanged legacy path.
     AttestationStore = StoreLimits = None
-from .local_peer import (AuthRefused, ManagedOmlx, NativeAnomaly, native_connection_owner, process_bsdinfo,
+from .local_peer import (RUNTIME_TREE_ENTRY_LIMIT, AuthRefused, ManagedOmlx, NativeAnomaly, native_connection_owner, process_bsdinfo,
                          process_identity, process_path, read_private, tcp_listeners)
 
 
@@ -412,14 +412,14 @@ class DesktopOmlx:
                 # One os.scandir pass.  The rules are those of the former
                 # `[root, *sorted(root.rglob('*'))]` loop: every entry (dotfiles too)
                 # is lstat'ed, qualified and recorded; a symlinked directory is an
-                # entry but is never descended; the 50,000 limit is checked before each
+                # entry but is never descended; the entry limit is checked before each
                 # entry with the root counted; a directory that cannot be listed is
                 # skipped, as rglob skipped it.  The inventory is compared as a dict,
                 # so enumeration order cannot change the verdict.
                 found = {}
 
                 def record(path, info):
-                    if len(found) >= 50000:
+                    if len(found) >= RUNTIME_TREE_ENTRY_LIMIT:
                         raise AuthRefused('desktop_runtime_unqualified')
                     target = None
                     if stat.S_ISLNK(info.st_mode):

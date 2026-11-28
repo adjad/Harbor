@@ -856,8 +856,11 @@ def _fill(tree, children):
     return files
 
 
-def test_entry_count_limit_counts_the_root_and_refuses_the_50001st(trees):
-    """Entries are counted including the root: 49,999 and 50,000 pass, 50,001 is refused."""
+def test_entry_count_limit_counts_the_root_and_refuses_the_50001st(trees, monkeypatch):
+    """Entries are counted including the root: 49,999 and 50,000 pass, 50,001 is refused.
+    The oracle's limit is 50,000, so production is held to the same number here; the
+    shipped limit is checked on its own below."""
+    monkeypatch.setattr(at, 'RUNTIME_TREE_ENTRY_LIMIT', 50000)
     pairs = []
     for factory in (make_production, make_oracle):
         tree = trees()
@@ -869,6 +872,33 @@ def test_entry_count_limit_counts_the_root_and_refuses_the_50001st(trees):
                 factory.__name__, total)
         for _factory, _tree, files in pairs:
             os.unlink(files.pop())
+
+
+def test_a_runtime_the_size_of_omlx_0_8_4_qualifies(trees):
+    """oMLX 0.8.4's Python runtime holds about 51,000 entries. A genuine install that size
+    must qualify under the shipped limit, and the limit still bounds the walk."""
+    assert at.RUNTIME_TREE_ENTRY_LIMIT == local_peer.RUNTIME_TREE_ENTRY_LIMIT >= 150000
+    tree = trees()
+    _fill(tree, 51000)
+    assert verdict(lambda: make_production(tree, TRUST_ALL)._qualified_tree(tree.root)) == OK
+
+
+def test_the_shipped_limit_still_refuses_a_tree_past_it(trees, monkeypatch):
+    monkeypatch.setattr(at, 'RUNTIME_TREE_ENTRY_LIMIT', 300)
+    tree = trees()
+    _fill(tree, 300)                                  # 301 entries with the root
+    assert verdict(lambda: make_production(tree, TRUST_ALL)._qualified_tree(tree.root)) == REFUSED
+
+
+def test_the_bundled_runtime_pin_uses_the_same_limit(tmp_path, monkeypatch):
+    root = tmp_path / 'runtime'
+    root.mkdir()
+    for index in range(5):
+        (root / f'f{index}').write_text('x')
+    monkeypatch.setattr(local_peer, 'RUNTIME_TREE_ENTRY_LIMIT', 3)
+    with pytest.raises(AuthRefused) as refused:
+        local_peer.runtime_manifest(root.resolve())
+    assert str(getattr(refused.value, 'reason', refused.value)) == 'runtime_tree_unqualified'
 
 
 # --------------------------------------------------------------------------
@@ -1501,8 +1531,9 @@ def test_walker_inventory_equals_oracle_on_fresh_random_trees(tmp_path):
     assert entries > 3000 and symlinks >= 50, (entries, symlinks)   # the comparison is not vacuous
 
 
-def test_entry_limit_in_one_flat_directory_matches_the_oracle(trees):
+def test_entry_limit_in_one_flat_directory_matches_the_oracle(trees, monkeypatch):
     """Shape differs from the 100-directory limit test: all 50,000 children in the root itself."""
+    monkeypatch.setattr(at, 'RUNTIME_TREE_ENTRY_LIMIT', 50000)
     tree = trees()
     files = []
     for index in range(50000):
