@@ -1982,6 +1982,7 @@ struct SettingsView: View {
                             Spacer()
                             Button("Local models…") { modelsPane = "local" }
                             Button("Cloud…") { modelsPane = "cloud" }
+                            Button("Advanced…") { modelsPane = "advanced" }
                             Button("Setup guide…") {
                                 if setup != nil {
                                     modelsPane = "setup"
@@ -2002,6 +2003,9 @@ struct SettingsView: View {
                         if modelsPane == "setup", let setup {
                         SettingsSetupPane(model: setup, standsInForWelcome: setupStandsInForWelcome,
                                           backToWelcome: { modelsPane = "assignments" })
+                        }
+                        if modelsPane == "advanced" {
+                        AdvancedSettingsView(loader: loader)
                         }
                         if modelsPane == "local" {
                         GroupBox {

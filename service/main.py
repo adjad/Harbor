@@ -678,6 +678,8 @@ from service.mail_memory.api import router as mail_memory_router
 app.include_router(mail_memory_router)
 from service.power_api import router as power_router
 app.include_router(power_router)
+from service.advanced_settings_api import router as advanced_settings_router  # noqa: E402
+app.include_router(advanced_settings_router)
 from service.attachment_api import router as attachment_router
 app.include_router(attachment_router)
 from service.meetings_api import router as meetings_router

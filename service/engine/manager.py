@@ -121,6 +121,15 @@ def _saved_model_dirs(settings: dict) -> list[str]:
     return [d for d in saved if isinstance(d, str) and d] if isinstance(saved, list) else []
 
 
+def _recorded_dirs(path: Path) -> list[str] | None:
+    """The folders Harbor wrote into settings.json last time, or None before the first record."""
+    try:
+        doc = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return [d for d in doc if isinstance(d, str)] if isinstance(doc, list) else None
+
+
 # Folders where this Mac's own oMLX models usually live, relative to the home folder. The built-in
 # engine lists these beside its own folder, so every model already on the Mac can be picked in
 # Settings, not only the ones Harbor downloaded (user request 2026-11-21: "include all models for use
@@ -436,6 +445,8 @@ class EngineManager:
     # Set when Harbor quits: a model call still in flight must not start the engine again,
     # or the backend's forced exit leaves it running with no parent.
     _closed: bool = field(default=False, init=False, repr=False)
+    # The folders the last prepare() wrote: the ones a running engine lists (it reads them at start).
+    prepared_dirs: list[str] | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.port in RESERVED_PORTS or not 1024 <= self.port <= 65535:
@@ -469,8 +480,19 @@ class EngineManager:
                           self.layout.models_dir, self.layout.data_dir / "tmp"):
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         existing = read_settings(self.layout.settings_path)
+        # Folders Harbor itself listed last time and no longer lists (the person removed one
+        # in Settings) are dropped; only folders added in the engine's admin UI are kept.
+        dirs_record = self.layout.data_dir / "model_dirs.json"
+        listed = [str(Path(d)) for d in self.model_dirs()]
+        earlier = _recorded_dirs(dirs_record)
+        if earlier is None:
+            earlier = [str(p) for p in user_model_dirs(own=self.layout.models_dir)]
+        kept = [d for d in _saved_model_dirs(existing) if d in listed or d not in earlier]
         merged = merge_owned(existing, engine_settings(
-            self.port, self.api_key, self.model_dirs(), user_dirs=_saved_model_dirs(existing)))
+            self.port, self.api_key, self.model_dirs(), user_dirs=kept))
+        if earlier != listed or not dirs_record.exists():
+            _write_private(dirs_record, json.dumps(listed))
+        self.prepared_dirs = listed
         record = self.layout.memory_guard_record
         recorded = read_settings(record) if record.exists() else None
         memory = memory_guard(existing, already_set=record.exists(), recorded=recorded)

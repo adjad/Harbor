@@ -490,6 +490,32 @@ async def _power_fields(client) -> dict[str, int]:
     return await checked_payload_fields(lambda: _lift_gpu_power(client))
 
 
+def _sampling_fields(client) -> dict[str, Any]:
+    """The person's top-p and top-k (Settings › Models › Advanced), for the local
+    oMLX engine only; a call's own value (in its extra fields) still wins."""
+    if not getattr(client, "managed", False):
+        return {}
+    try:
+        from service.advanced_settings import sampling_fields
+        fields = sampling_fields()
+    except Exception:  # noqa: BLE001 — unreadable settings mean the model's own sampling
+        return {}
+    fields.pop("temperature", None)
+    return fields
+
+
+def _default_temperature(client, temperature: float | None) -> float | None:
+    """A call's own temperature, else the person's (local oMLX engine only), else None
+    so the engine's per-model setting applies."""
+    if temperature is not None or not getattr(client, "managed", False):
+        return temperature
+    try:
+        from service.advanced_settings import sampling_fields
+        return sampling_fields().get("temperature")
+    except Exception:  # noqa: BLE001
+        return None
+
+
 async def _lift_gpu_power(client) -> bool | None:
     """Ask the bundled engine to drop its GPU power cap now, mid-request too.
     True when it did, False when it can't (an engine without the route: 404
@@ -1268,8 +1294,9 @@ class OMLXClient:
         model, messages, tools, max_tokens, reasoning = self._fit_with_reasoning(
             model, messages, tools, max_tokens, use_remaining_context=use_remaining_context)
         payload = self._payload(model, messages, tools, tool_choice,
-                                temperature, max_tokens, stream=False,
-                                **{**(await _power_fields(self)), **extra, **reasoning})
+                                _default_temperature(self, temperature), max_tokens, stream=False,
+                                **{**(await _power_fields(self)), **_sampling_fields(self),
+                                   **extra, **reasoning})
         # A generation can make the engine load its model, so it counts as
         # engine activity for every readiness proof (see engine_epoch).
         engine_epoch.begin()
@@ -1436,8 +1463,9 @@ class OMLXClient:
             model, messages, tools, max_tokens,
             use_remaining_context=use_remaining_context)
         payload = self._payload(model, messages, tools, tool_choice,
-                                temperature, max_tokens, stream=True,
-                                **{**(await _power_fields(self)), **extra, **reasoning})
+                                _default_temperature(self, temperature), max_tokens, stream=True,
+                                **{**(await _power_fields(self)), **_sampling_fields(self),
+                                   **extra, **reasoning})
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
         thought_splitter = _ThoughtSplitter()
