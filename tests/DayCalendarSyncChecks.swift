@@ -17,6 +17,7 @@ import Foundation
         planChecks()
         removalChecks()
         floatingChecks()
+        settleChecks()
         installChecks()
         settingsAndPickerChecks()
         cardChecks()
@@ -167,6 +168,62 @@ import Foundation
         let past = event("e4", block: "task:p2", start: now - 3 * hour, end: now - 2 * hour)
         check(S.plan(wanted: [block("task:p2", start: now + hour, end: now + 2 * hour)], existing: [past], scope: nil,
                      canRemove: true, calendarID: "cal-1", now: now, installID: me).isEmpty, "an event that is over is history")
+    }
+
+    // The reported bug: an unstarted floating block slid later every few minutes, its event moved with
+    // it, and each move set the calendar's own alert off again. Days are fixed here (24-hour days from 0).
+    static func settleChecks() {
+        let day = { (a: Double, b: Double) in floor(a / (24 * hour)) == floor(b / (24 * hour)) }
+        func plan(_ wanted: [S.Block], _ existing: [S.Existing]) -> S.Plan {
+            S.plan(wanted: wanted, existing: existing, scope: nil, canRemove: true, calendarID: "cal-1", now: now,
+                   installID: me, sameDay: day)
+        }
+        // Its event starts in 29 minutes; Day now has the block 5, then 30, minutes later: left alone.
+        let soon = [event("e1", block: "task:hw", "Homework 6", start: now + 29 * 60, end: now + 89 * 60)]
+        for slide in [5.0, 30.0] {
+            let slid = block("task:hw", "Homework 6", start: now + (29 + slide) * 60, end: now + (89 + slide) * 60,
+                             floating: true)
+            check(plan([slid], soon).isEmpty, "an event about to start stays put when its block slides \(slide) min")
+        }
+        // Under way, the same.
+        let underway = [event("e2", block: "task:hw", "Homework 6", start: now - 10 * 60, end: now + 50 * 60)]
+        check(plan([block("task:hw", "Homework 6", start: now + 20 * 60, end: now + 80 * 60, floating: true)],
+                   underway).isEmpty, "an event under way stays put when its block slides")
+        // Further out than the settle window, a real shift still moves it.
+        let ahead = [event("e3", block: "task:hw", "Homework 6", start: now + 2 * hour, end: now + 3 * hour)]
+        check(plan([block("task:hw", "Homework 6", start: now + 3 * hour, end: now + 4 * hour, floating: true)],
+                   ahead).updates.map(\.eventID) == ["e3"], "an event further out still moves")
+        // Moved earlier, or renamed, it still changes.
+        let earlier = block("task:hw", "Homework 6", start: now + 20 * 60, end: now + 80 * 60, floating: true)
+        check(plan([earlier], soon).updates.map(\.eventID) == ["e1"], "a block moved earlier moves its event")
+        let renamed = block("task:hw", "Homework 6 (part 2)", start: now + 34 * 60, end: now + 94 * 60, floating: true)
+        let rename = plan([renamed], soon)
+        check(rename.updates.count == 1 && rename.updates[0].block.start == now + 29 * 60,
+              "a rename keeps the settled time: \(rename)")
+        // A pinned block still follows its time exactly.
+        let pinned = block("task:hw", "Homework 6", start: now + 34 * 60, end: now + 94 * 60)
+        check(plan([pinned], soon).updates.count == 1, "a pinned block still moves")
+        // Carried to tomorrow, the floating block's event moves there (another day is a real move).
+        let tomorrow = block("task:hw", "Homework 6", start: now + 26 * hour, end: now + 27 * hour, floating: true)
+        check(plan([tomorrow], soon).updates.map(\.eventID) == ["e1"], "carried to another day, the event moves")
+
+        // An event that is over is history. Carried to a later day, the block gets a new event there,
+        // and the past one stays; the same day, nothing is chased.
+        let over = [event("e4", block: "task:pa", "PA 6", start: now - 3 * hour, end: now - 2 * hour)]
+        let carried = block("task:pa", "PA 6", start: now + 26 * hour, end: now + 27 * hour, floating: true)
+        let carry = plan([carried], over)
+        check(carry.creates == [carried] && carry.deletes.isEmpty && carry.updates.isEmpty, "carried: a new event \(carry)")
+        check(plan([block("task:pa", "PA 6", start: now + hour, end: now + 2 * hour, floating: true)], over).isEmpty,
+              "the same day, a past event isn't chased")
+
+        // With a past and a future event for one block, the future one is kept, not the lower id.
+        let both = [event("a-past", block: "task:pa", "PA 6", start: now - 3 * hour, end: now - 2 * hour),
+                    event("z-next", block: "task:pa", "PA 6", start: now + 26 * hour, end: now + 27 * hour)]
+        check(plan([carried], both).isEmpty, "the future event is the one kept: \(plan([carried], both))")
+        // Of two future duplicates, the one nearest the block stays and the other goes.
+        let twins = [event("a-far", block: "task:pa", "PA 6", start: now + 50 * hour, end: now + 51 * hour),
+                     event("z-near", block: "task:pa", "PA 6", start: now + 26 * hour, end: now + 27 * hour)]
+        check(plan([carried], twins).deletes == ["a-far"], "the nearer duplicate stays: \(plan([carried], twins))")
     }
 
     // Two Macs on one calendar never touch each other's events; an ongoing block is never removed.

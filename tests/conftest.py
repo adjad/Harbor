@@ -39,6 +39,21 @@ def no_real_keychain_for_legacy_names(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_brief_model_load(request, monkeypatch):
+    # A Brief build now loads the fast model when it isn't resident
+    # (memory_saver.load_for_brief). No test should reach a real engine for that:
+    # every test gets a cycle that finds nothing to load. test_memory_saver.py
+    # exercises the real rule against its fake clients.
+    if request.path.name == "test_memory_saver.py":
+        return
+    from service.proactive import cycle
+
+    async def nothing_loaded(*, asked):
+        return "remote"
+    monkeypatch.setattr(cycle, "load_model_for_brief", nothing_loaded)
+
+
+@pytest.fixture(autouse=True)
 def explicit_legacy_router_for_rollback_suites(request, monkeypatch):
     if request.path.name in LEGACY_ROUTER_SUITES:
         monkeypatch.setenv("HARBOR_MODEL_LED_ROUTING", "0")

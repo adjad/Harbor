@@ -851,6 +851,69 @@ def test_a_build_with_no_model_keeps_the_brief_current_and_stays_due(store, monk
     assert "built_for" not in store.state()
 
 
+def test_a_build_loads_the_model_when_nothing_is_loaded(store, monkeypatch):
+    # The user's own oMLX with nothing loaded: the build loads the model and runs,
+    # instead of waiting for Ask to load it.
+    calls = _build_ready(monkeypatch, {"status": "done", "model": True})
+    state = {"loaded": False, "asked": []}
+
+    async def ready():
+        return state["loaded"]
+
+    async def load(*, asked):
+        state["asked"].append(asked)
+        state["loaded"] = True
+        return "loaded"
+
+    monkeypatch.setattr(R, "model_ready", ready)
+    monkeypatch.setattr(cycle, "load_model_for_brief", load)
+    asyncio.run(cycle._build_tick())
+    assert state["asked"] == [False]
+    assert calls["cycle"] == [{}] and calls["light"] == 0
+    assert store.state()["built_for"] >= time.time() - 5
+
+
+@pytest.mark.parametrize("why", ["parked", "others", "pressure", "busy", "failed"])
+def test_a_build_that_may_not_load_the_model_stays_light_and_due(store, monkeypatch, why):
+    calls = _build_ready(monkeypatch, {"status": "done", "model": True})
+
+    async def not_ready():
+        return False
+
+    async def refuse(*, asked):
+        return why
+
+    monkeypatch.setattr(R, "model_ready", not_ready)
+    monkeypatch.setattr(cycle, "load_model_for_brief", refuse)
+    asyncio.run(cycle._build_tick())
+    assert calls["cycle"] == [] and calls["light"] == 1
+    assert "built_for" not in store.state()
+
+
+def test_analyze_now_loads_the_model_as_the_user_asking(monkeypatch):
+    monkeypatch.setattr(G, "_task", None)
+    order = []
+
+    async def load(*, asked):
+        order.append(("load", asked))
+        return "loaded"
+
+    async def fake(**kwargs):
+        order.append("cycle")
+        return {"status": "done"}
+
+    monkeypatch.setattr(cycle, "load_model_for_brief", load)
+    monkeypatch.setattr(cycle, "run_cycle", fake)
+    monkeypatch.setattr(cycle, "running", lambda: False)
+
+    async def go():
+        cycle.analyze()
+        await cycle._task
+
+    asyncio.run(go())
+    assert order == [("load", True), "cycle"]
+
+
 @pytest.mark.parametrize("result", [{"status": "yielded"}, {"status": "done", "model": False}, {"status": "error"}])
 def test_a_build_a_turn_stopped_stays_due(store, monkeypatch, result):
     calls = _build_ready(monkeypatch, result)
@@ -928,3 +991,37 @@ def test_mail_memory_waits_for_the_chat(monkeypatch):
     _chatted(5)
     assert runner.schedule_tick() is None
     assert skips == ["foreground"] and runner._task is None
+
+
+def test_a_brief_the_model_never_wrote_loads_the_model_before_its_cycle(monkeypatch):
+    # Before any model build, automatic cycles are "as is" ones; on rules alone the
+    # Brief would never get a model build, which was the reported bug.
+    assert cycle._model_brief_stale({}) is True
+    assert cycle._model_brief_stale({"model_as_of": time.time() - 3 * 86400}) is True
+    assert cycle._model_brief_stale({"model_as_of": time.time() - 3600}) is False
+    order = []
+
+    async def load(*, asked):
+        order.append(("load", asked))
+        return "loaded"
+
+    async def tick():
+        order.append("tick")
+
+    monkeypatch.setattr(cycle, "load_model_for_brief", load)
+    asyncio.run(cycle._loaded_then(tick()))
+    assert order == [("load", False), "tick"]
+
+
+def test_a_failed_load_still_runs_the_cycle_on_rules(monkeypatch):
+    ran = []
+
+    async def load(*, asked):
+        raise RuntimeError("engine gone")
+
+    async def tick():
+        ran.append(True)
+
+    monkeypatch.setattr(cycle, "load_model_for_brief", load)
+    asyncio.run(cycle._loaded_then(tick()))
+    assert ran == [True]
