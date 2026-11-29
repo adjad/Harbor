@@ -691,16 +691,16 @@ async def load_for_brief(client, *, asked: bool) -> str:
         return "remote"
     if idle.foreground_busy():
         return "busy"                  # the turn loads what it needs
-    level = pressure_level()
-    if level == CRITICAL or (not asked and level == WARN):
-        return "pressure"
-    if not asked and save_memory() and _state.parked:
-        return "parked"
     model = role_to_model("fast")
     try:
         loaded = set(await client.loaded_models())
         if model in loaded:
             return "resident"
+        level = pressure_level()
+        if level == CRITICAL or (not asked and level == WARN):
+            return "pressure"
+        if not asked and save_memory() and _state.parked:
+            return "parked"
         if bundled_engine(client):
             try:
                 warm = set(client.keep_warm())

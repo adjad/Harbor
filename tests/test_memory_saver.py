@@ -1332,3 +1332,9 @@ def test_a_failed_brief_load_falls_back_quietly():
     c = Broken(loaded=False)
     assert asyncio.run(M.load_for_brief(c, asked=True)) == "failed"
     assert not M.held()
+
+
+def test_a_resident_model_is_reported_as_resident_under_pressure(monkeypatch):
+    # The log should say the model is there, not that pressure kept it from loading.
+    monkeypatch.setattr(M, "pressure_level", lambda: M.WARN)
+    assert asyncio.run(M.load_for_brief(FakeClient(), asked=False)) == "resident"
