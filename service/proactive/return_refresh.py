@@ -18,7 +18,8 @@ IMPORTANT rules:
 - Arming never loads a model. The catch-up starts only while the chat model is
   already resident and no batch window is open, so it can't defeat Save memory:
   a launch or an unpark just waits for someone to open Harbor, and opening Ask
-  already prewarms (memory_saver.prewarm). Memory pressure keeps it waiting too.
+  already prewarms (memory_saver.prewarm). Critical memory pressure keeps it
+  waiting too; the warning level doesn't, since a resident model costs nothing more.
 - It runs from cycle.schedule_tick, so it is single-flight with the ordinary
   cycle and the gist calls, never starts while a turn is in flight, and stands
   down when one starts (it stays armed and tries again). It also waits until
@@ -181,11 +182,13 @@ def _arrived(now: float) -> float:
 
 
 async def _model_ready(*, window_ok: bool = False) -> bool:
-    """The chat model is resident, no batch window is open, and memory isn't
-    tight: the only time a catch-up may start. Never loads anything."""
+    """The chat model is resident, no batch window is open, and memory pressure
+    isn't critical: the only time a catch-up may start. Never loads anything, so
+    the warning level (routine on this Mac) doesn't hold it: the model is
+    already in memory and the build adds nothing to it."""
     from service import memory_saver
-    if (not window_ok and memory_saver.batch_window_open()) or memory_saver.pressure_level() in (
-            memory_saver.WARN, memory_saver.CRITICAL):
+    if (not window_ok and memory_saver.batch_window_open()) or (
+            memory_saver.pressure_level() == memory_saver.CRITICAL):
         return False
     from service.assistant.brief import _c
     from service.config import role_to_model
@@ -200,7 +203,7 @@ async def _model_ready(*, window_ok: bool = False) -> bool:
 
 async def model_ready() -> bool:
     """For the day's builds: resident (a batch window's model counts) and memory
-    isn't tight. Never loads anything."""
+    pressure isn't critical. Never loads anything."""
     return await _model_ready(window_ok=True)
 
 

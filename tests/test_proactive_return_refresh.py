@@ -147,7 +147,7 @@ def test_a_run_that_takes_too_long_lets_the_model_go(store, monkeypatch):
     assert R.pending() and not M.held() and not R.status()["running"]
 
 
-def test_a_batch_window_or_tight_memory_never_starts_one(monkeypatch):
+def test_a_batch_window_or_critical_memory_never_starts_one(monkeypatch):
     monkeypatch.setattr(M, "_state", M._State(started=0.0))
     monkeypatch.setattr(M, "pressure_level", lambda: M.NORMAL)
     from service.inference import remote_policy
@@ -165,10 +165,18 @@ def test_a_batch_window_or_tight_memory_never_starts_one(monkeypatch):
     M._state.window_started = 1.0
     assert not asyncio.run(R._model_ready())
     M._state.window_started = None
-    monkeypatch.setattr(M, "pressure_level", lambda: M.WARN)
+    monkeypatch.setattr(M, "pressure_level", lambda: M.CRITICAL)
     assert not asyncio.run(R._model_ready())
-    monkeypatch.setattr(M, "pressure_level", lambda: M.NORMAL)
+    assert not asyncio.run(R.model_ready())
+    # The warning level is routine: a resident model may still build, scheduled or not.
+    monkeypatch.setattr(M, "pressure_level", lambda: M.WARN)
+    assert asyncio.run(R._model_ready())
+    assert asyncio.run(R.model_ready())
+    # ...but the warning never stands in for residency.
     monkeypatch.setattr(service.config, "role_to_model", lambda role: "other-model")
+    assert not asyncio.run(R._model_ready())
+    assert not asyncio.run(R.model_ready())
+    monkeypatch.setattr(M, "pressure_level", lambda: M.NORMAL)
     assert not asyncio.run(R._model_ready())
 
 
