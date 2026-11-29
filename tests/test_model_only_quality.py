@@ -825,10 +825,32 @@ def test_request_larger_than_the_model_window_gets_a_plain_too_long_message(synt
     prompt = "Summarize this for me: " + "The committee met on Tuesday and agreed the plan. " * 1400
     client = SmallWindowClient(["never reached"])
     events, answer = drive(client, prompt=prompt, model_led_preload=preload)
-    assert answer == loop._ASK_TOO_LONG_MESSAGE
+    assert answer == loop._ask_too_long_text("synthetic-agent", 16384, short_request=False)
+    assert answer.startswith("That is too long for me to read in one go. Send it to me in smaller parts")
+    assert "increase the context size for synthetic-agent" in answer
     assert client.requests == []           # nothing was sent cut or with a trimmed toolset
     assert [e["type"] for e in events][-2:] == ["text", "done"]
-    assert events[-2]["text"] == loop._ASK_TOO_LONG_MESSAGE
+    assert events[-2]["text"] == answer
+
+
+def test_short_request_on_a_too_small_window_says_to_raise_the_context_size(synthetic):
+    """Live: an oMLX model with no context window set left Harbor at its 8,000
+    fallback, and "whats up for tmrow" got "That is too long ... smaller parts",
+    which no shorter question could ever fix."""
+    _, register = synthetic
+    preload = _register_big_reads(register)
+
+    class FallbackWindowClient(ScriptedClient):
+        context_window = 8000
+
+    client = FallbackWindowClient(["never reached"])
+    events, answer = drive(client, prompt="whats up for tmrow", model_led_preload=preload)
+    assert answer == loop._ask_too_long_text("synthetic-agent", 8000, short_request=True)
+    assert "8,000 tokens" in answer and "16,384" in answer
+    assert "Increase the context size for synthetic-agent in oMLX's model settings" in answer
+    assert "smaller parts" not in answer
+    assert client.requests == []
+    assert events[-2]["text"] == answer
 
 
 def test_results_too_large_for_the_window_end_with_a_summary_not_an_error(synthetic):
