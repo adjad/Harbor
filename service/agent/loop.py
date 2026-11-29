@@ -837,6 +837,27 @@ _ASK_STATUS_READS = frozenset({"list_running_apps", "harbor_status", "harbor_cap
 _ASK_TOO_LONG_MESSAGE = (
     "That is too long for me to read in one go. Send it to me in smaller parts."
 )
+# The context size that holds Harbor's prompt, tools and an ordinary request,
+# offered when the model's window is what refused the step.
+_ASK_SUGGESTED_CONTEXT = 16384
+
+
+def _ask_too_long_text(model: str, window: int, short_request: bool) -> str:
+    """The reply when an Ask step cannot fit the model's window.
+
+    A short request that still does not fit means the window is too small for
+    Harbor's prompt and tools, not that the user sent too much: an oMLX model
+    with no context window set leaves Harbor at an 8,000-token fallback, and
+    then every question fails. Telling them to send less would fail the same
+    way every time, so name the model and the setting to raise instead."""
+    name = model or "your model"
+    if short_request:
+        return (f"{name}'s context window ({window:,} tokens) is too small for "
+                f"Harbor's tools, so I can't answer anything with it yet. Increase "
+                f"the context size for {name} in oMLX's model settings to "
+                f"{_ASK_SUGGESTED_CONTEXT:,} tokens or more, then ask again.")
+    return (f"{_ASK_TOO_LONG_MESSAGE[:-1]}, or increase the context size for "
+            f"{name} in oMLX's model settings (it is {window:,} tokens now).")
 # Room a model-only Ask step always leaves for messages outside the system
 # prefix, and the slack kept on top of what the step must carry when that is
 # more (see _ask_window).
@@ -4664,16 +4685,24 @@ async def run_agent(
                 # tools. Never send a trimmed toolset or a cut request: end the
                 # turn in words. With results in hand, the tool-free summary
                 # step fits (its nudge makes the older result trimmable).
-                audit("ask_step_too_large", step=_step, results=len(clean_results))
+                from service.config import model_context_window
+                model_window = (getattr(getattr(client, "target", None), "context_window", None)
+                                or model_context_window(model))
+                # Within the room an ordinary step always has: what refused it
+                # is the window, not the size of what the user sent.
+                short_request = _ask_must_carry() <= _ASK_STEP_MESSAGE_FLOOR
+                too_long = _ask_too_long_text(model, model_window, short_request)
+                audit("ask_step_too_large", step=_step, results=len(clean_results),
+                      window=model_window, short_request=short_request)
                 if clean_results:
                     return await _ask_finish((await _ask_summarize()) or _ask_results_text()
-                                             or _ASK_TOO_LONG_MESSAGE)
+                                             or too_long)
                 if tool_outcomes:
                     # Something was attempted: its receipt checks still apply.
-                    return await _ask_finish(_ASK_TOO_LONG_MESSAGE)
-                await emit({"type": "text", "text": _ASK_TOO_LONG_MESSAGE})
+                    return await _ask_finish(too_long)
+                await emit({"type": "text", "text": too_long})
                 await emit({"type": "done"})
-                return _ASK_TOO_LONG_MESSAGE
+                return too_long
             # Verify before publication. Otherwise even a read-only route can
             # stream a false "delivered" before the receipt checker retracts it.
             stream = False
