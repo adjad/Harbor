@@ -1255,3 +1255,86 @@ def test_a_turn_reloads_a_model_parked_on_omlx_cleanly(on_omlx):
     assert asyncio.run(run()) == M.KEEP
     assert posts == [f"/v1/models/{GEMMA}/load"] and not M._state.parked
     assert M._state.other_app_at is None
+
+
+# --- loading for the Brief --------------------------------------------------------
+
+def test_the_brief_loads_a_model_nobody_loaded_on_the_users_omlx(on_omlx):
+    # The reported case: the user's oMLX.app with nothing loaded. Before, the Brief
+    # waited for Ask to load the model and fell back to rules until then.
+    c = FakeOmlx(loaded=())
+    assert asyncio.run(M.load_for_brief(c, asked=False)) == "loaded"
+    assert c.calls == [("load", GEMMA)] and not M.held()
+    assert asyncio.run(M.load_for_brief(c, asked=False)) == "resident"
+    assert c.calls == [("load", GEMMA)]
+
+
+def test_the_brief_never_loads_beside_another_model_on_the_users_omlx(on_omlx):
+    # A load could make oMLX evict the other app's model.
+    c = FakeOmlx(loaded=(QWEN,))
+    assert asyncio.run(M.load_for_brief(c, asked=True)) == "others"
+    c.loaded, c.loading = set(), {QWEN}
+    assert asyncio.run(M.load_for_brief(c, asked=True)) == "others"
+    assert c.calls == []
+
+
+def test_analyze_now_counts_as_intent_and_a_scheduled_build_does_not():
+    asked = FakeClient(loaded=False)
+    assert asyncio.run(M.load_for_brief(asked, asked=True)) == "loaded"
+    assert M._state.last_intent is not None
+    M._state.last_intent = None
+    scheduled = FakeClient(loaded=False)
+    assert asyncio.run(M.load_for_brief(scheduled, asked=False)) == "loaded"
+    assert M._state.last_intent is None
+
+
+def test_a_scheduled_build_leaves_a_model_save_memory_parked():
+    c = FakeClient(loaded=False)
+    M.note_parked("idle", 0.0)
+    assert asyncio.run(M.load_for_brief(c, asked=False)) == "parked"
+    assert c.calls == []
+    # Analyze now is the user asking: it brings it back.
+    assert asyncio.run(M.load_for_brief(c, asked=True)) == "loaded"
+    # With Save memory off, nothing is parked on purpose: a build loads it.
+    c2 = FakeClient(loaded=False)
+    M.set_save_memory(False)
+    assert asyncio.run(M.load_for_brief(c2, asked=False)) == "loaded"
+
+
+def test_the_brief_load_stands_aside_for_a_turn_pressure_and_remote(monkeypatch):
+    c = FakeClient(loaded=False)
+    idle._foreground_turns = 1
+    assert asyncio.run(M.load_for_brief(c, asked=True)) == "busy"
+    idle._foreground_turns = 0
+    monkeypatch.setattr(M, "pressure_level", lambda: M.WARN)
+    assert asyncio.run(M.load_for_brief(c, asked=False)) == "pressure"
+    monkeypatch.setattr(M, "pressure_level", lambda: M.CRITICAL)
+    assert asyncio.run(M.load_for_brief(c, asked=True)) == "pressure"
+    assert c.calls == []
+    monkeypatch.setattr(M, "pressure_level", lambda: M.WARN)
+    assert asyncio.run(M.load_for_brief(c, asked=True)) == "loaded"   # warn: the user asked
+    c.managed = False
+    c.loaded = set()
+    assert asyncio.run(M.load_for_brief(c, asked=True)) == "remote"
+
+
+def test_the_brief_load_never_evicts_on_the_bundled_engine():
+    c = FakeClient(loaded=False)
+    c.loaded = {"other-model"}
+    assert asyncio.run(M.load_for_brief(c, asked=True)) == "others"
+    assert c.calls == []
+
+
+def test_a_failed_brief_load_falls_back_quietly():
+    class Broken(FakeClient):
+        async def load(self, model):
+            raise OSError("engine went away")
+    c = Broken(loaded=False)
+    assert asyncio.run(M.load_for_brief(c, asked=True)) == "failed"
+    assert not M.held()
+
+
+def test_a_resident_model_is_reported_as_resident_under_pressure(monkeypatch):
+    # The log should say the model is there, not that pressure kept it from loading.
+    monkeypatch.setattr(M, "pressure_level", lambda: M.WARN)
+    assert asyncio.run(M.load_for_brief(FakeClient(), asked=False)) == "resident"
