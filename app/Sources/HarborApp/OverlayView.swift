@@ -209,7 +209,8 @@ struct OverlayView: View {
             // shows it again instead of building it again. Research, quick
             // settings, a permission page and the cards still come and go.
             ZStack(alignment: .topLeading) {
-                NotchPageDeck(deck: deck, page: page, slide: pageSlide, veiled: model.contentVeiled) { tab, kept in
+                NotchPageDeck(deck: deck, page: page, slide: pageSlide, veiled: model.contentVeiled,
+                              reduceMotion: reduceMotion) { tab, kept in
                     tabBody(tab, wide: kept.wide)
                 }
                 if NotchDeckState.keptTab(page) == nil {
@@ -274,10 +275,17 @@ struct OverlayView: View {
         .frame(width: surfaceWidth)
         .background(Theme.surface)
         .clipShape(layout.panelShape)
-        .shadow(color: .black.opacity(0.55), radius: 20, y: 10)
+        // No drop shadow. The window is exactly the surface at rest, so a
+        // shadow never showed there; it showed only while the window was
+        // bigger than the surface during a change, and then went at once
+        // when the window caught up: under a growing panel it was cut away
+        // over the last of the spring, and under a shrinking one (tall tab
+        // to short) it hung below the surface until the window's shrink,
+        // 0.4 s after the change and after the surface had settled, cut it
+        // off in one frame. That cut was the hitch at the end of a switch.
         // A change of width (into or out of the wide Brief or Day, or the
         // two-column toggle) glides on the panel's spring; Reduce Motion: at
-        // once. Below the surface, its clip and its shadow, so they glide too:
+        // once. Below the surface and its clip, so they glide too:
         // above them only the content moved, and the toggle (no change of
         // page to carry the surface) snapped the black surface to its new
         // width. The window already covers both widths (OverlayPanel.resizeToFit).
@@ -1720,16 +1728,24 @@ final class NotchPageSlide {
 }
 
 /// A page part of the way in or out: shifted by its slide steps and faded.
+/// The shift is on the transition's spring; the fade has its own timing
+/// (Theme.Motion.pageFade): the leaving page is gone in 0.1 s and the
+/// arriving one fades in just after, so the two are never seen together.
 private struct NotchPageShift: ViewModifier {
     let slide: NotchPageSlide
     let arriving: Bool
     let away: Bool
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.reduceMotionOverride) private var reduceMotionOverride
 
     func body(content: Content) -> some View {
         let steps = away ? (arriving ? slide.motion.insertion : slide.motion.removal) : 0
         content
             .offset(x: CGFloat(steps) * Theme.Motion.slideStep)
-            .opacity(away ? 0 : 1)
+            .animation(Theme.Motion.pageFade(shown: arriving,
+                                             reduceMotion: reduceMotionOverride ?? systemReduceMotion)) {
+                $0.opacity(away ? 0 : 1)
+            }
     }
 }
 

@@ -363,7 +363,7 @@ final class OverlayPanel: NSPanel {
     /// Fit the window to the content.
     ///
     /// The window is a clip, not the panel's edge: the panel's black surface,
-    /// its rounded bottom and its shadow are drawn by the SwiftUI content, which
+    /// and its rounded bottom are drawn by the SwiftUI content, which
     /// animates its own size (Theme.Motion). The window only has to stay at
     /// least as big as what the content is drawing, and as small as it can be
     /// once the content is at rest. So:

@@ -53,6 +53,7 @@ struct MotionSample {
     var band = false       // image is only the header band (thin samples)
     var winW = 0.0         // window frame width, points
     var surfaceW = -1.0    // width of the drawn surface across the header, points (-1: not read)
+    var halo = 0.0         // strongest alpha drawn below the surface and inside the window, 0-1
 }
 
 @MainActor
@@ -211,8 +212,16 @@ final class MotionRig {
         }
         host.cacheDisplay(in: rect, to: rep)
         let scale = Double(rep.pixelsHigh) / h
-        let vis = Self.surfaceBottom(rep) / scale
-        if full { return MotionSample(t: 0, win: win, vis: vis, image: rep.cgImage, scale: scale, imageHeight: h) }
+        let bottom = Self.surfaceBottom(rep)
+        let vis = bottom / scale
+        // Under the surface, from 2 pt past its edge (its antialiased row) to
+        // the window's bottom: what the screen shows there besides the desktop.
+        let halo = Self.alphaBelow(rep, from: Int(bottom) + Int(2 * scale), to: Int(win * scale))
+        if full {
+            var s = MotionSample(t: 0, win: win, vis: vis, image: rep.cgImage, scale: scale, imageHeight: h)
+            s.halo = halo
+            return s
+        }
         // A thin sample also keeps the header band, full width, so the tab
         // capsule can be read in it (check d) without a whole frame.
         let bandH = min(h, 90)
@@ -223,8 +232,27 @@ final class MotionRig {
             return MotionSample(t: 0, win: win, vis: vis, image: nil, scale: scale, imageHeight: h)
         }
         host.cacheDisplay(in: bandRect, to: bandRep)
-        return MotionSample(t: 0, win: win, vis: vis, image: bandRep.cgImage,
-                            scale: Double(bandRep.pixelsHigh) / bandH, imageHeight: bandH, band: true)
+        var s = MotionSample(t: 0, win: win, vis: vis, image: bandRep.cgImage,
+                             scale: Double(bandRep.pixelsHigh) / bandH, imageHeight: bandH, band: true)
+        s.halo = halo
+        return s
+    }
+
+    /// The strongest alpha in the centre column over pixel rows [from, to).
+    static func alphaBelow(_ rep: NSBitmapImageRep, from: Int, to: Int) -> Double {
+        let x = rep.pixelsWide / 2
+        var strongest = 0.0
+        for y in max(0, from)..<max(max(0, from), min(to, rep.pixelsHigh)) {
+            var alpha: CGFloat = 0
+            if let data = rep.bitmapData, rep.samplesPerPixel == 4, rep.bitsPerPixel == 32 {
+                let offset = rep.bitmapFormat.contains(.alphaFirst) ? 0 : 3
+                alpha = CGFloat(data[y * rep.bytesPerRow + x * 4 + offset]) / 255
+            } else {
+                alpha = rep.colorAt(x: x, y: y)?.alphaComponent ?? 0
+            }
+            strongest = max(strongest, Double(alpha))
+        }
+        return strongest
     }
 
     /// Rows from the top of the centre column that are opaque (alpha > 0.9).
@@ -731,6 +759,7 @@ enum Harness {
         try await rig.settle()
         let before = rig.capture()
         let widthBefore = rig.panel.frame.width
+        let pageBefore = rig.model.page
         let t0 = CACurrentMediaTime()
         change()
         var samples: [MotionSample] = []
@@ -811,6 +840,25 @@ enum Harness {
                 problems.append("(b) snap: the content moves \(Int(fastestClose / total * 100))% of a \(f(total)) pt change per 1/30 s")
             }
             if abs(final.win - final.vis) > 2 { problems.append("(c) window \(f(final.win)) != final content \(f(final.vis))") }
+            // (g) Nothing under the surface: the window is bigger than the
+            // surface while a change runs (it grows first and shrinks 0.4 s
+            // later), so anything drawn there (the surface's old drop shadow)
+            // shows during the change and is cut off when the window catches up.
+            let halo = samples.map(\.halo).max() ?? 0
+            if halo > 0.08 {
+                problems.append("(g) halo: something is drawn under the surface inside the window (alpha \(f(halo)))")
+            }
+        }
+        // (h) Ghost: going to a shorter page, the strip the surface still
+        // covers on its way up holds only the leaving page, which must be gone
+        // by 120 ms; on the panel's spring it was still at 18 % at 150 ms.
+        // Only for a change of page: a page that reflows in place (the Brief
+        // into two columns) moves its own rows up on the spring, as it should.
+        let pageChanged = rig.model.page != pageBefore
+        let ghost = reduce || !pageChanged ? nil
+            : leavingInk(samples: samples, finalVis: final.vis, beforeVis: before.vis)
+        if let ghost, ghost.ink >= 24 {
+            problems.append("(h) ghost: the leaving page still shows (ink \(ghost.ink)/255) under the new page's edge at \(ghost.ms) ms, 120 ms or more after the surface set off")
         }
         if total <= 20 { visibleTotal += " (small: snap check skipped)" }
         let widthLine = widthCheck(before: before, samples: samples, final: final, reduce: reduce,
@@ -868,6 +916,7 @@ enum Harness {
 
         var lines = ["\(name) [\(reduce ? "reduce-motion" : "motion")] change \(f(before.vis)) -> \(f(final.vis)) = \(visibleTotal) pt, max step \(f(maxStep)), \(midFlight) sample(s) mid-flight, first sample \(firstSample) ms, peak \(total > 0 ? Int(fastest / total * 100) : 0)%/frame@30, widest gap \(Int(widestGap * 1000)) ms (\(Int(widestBusy * 1000)) ms not capturing), max overshoot past window \(f(max(maxClip, 0)))"]
         lines.append("  before: win \(f(before.win)) content \(f(before.vis))")
+        lines.append("  halo under the surface: \(f(samples.map(\.halo).max() ?? 0)); leaving page ink 120 ms into the move: \(ghost.map { "\($0.ink)/255 at \($0.ms) ms" } ?? "not measured")")
         lines.append(capsuleLine)
         lines.append(widthLine)
         for s in samples {
@@ -927,6 +976,34 @@ enum Harness {
             problems.append("(f) width snap: no sample caught the surface between 10% and 90% of its \(f(total)) pt width change")
         }
         return line
+    }
+
+    /// The brightest ink in the strip between the new page's final bottom
+    /// and the surface's current bottom, over the full frames taken 120 ms or
+    /// more into a change that shrinks the panel by over 20 pt. Only the
+    /// leaving page can be drawn there. The 120 ms count from the first
+    /// sample with the surface on its way (a page built slowly, Settings the
+    /// first time, is still the old page on screen until then); the surface
+    /// starts a turn after the fade, so this is if anything late. Nil when no
+    /// frame qualifies; `ms` is from the change.
+    static func leavingInk(samples: [MotionSample], finalVis: Double, beforeVis: Double) -> (ink: Int, ms: Int)? {
+        guard beforeVis - finalVis > 20,
+              let start = samples.first(where: { abs($0.vis - beforeVis) > 0.5 })?.t else { return nil }
+        var worst: (ink: Int, ms: Int)? = nil
+        for s in samples where s.t >= start + 0.12 && !s.band && s.scale > 0 {
+            guard let p = pixels(s) else { continue }
+            let top = Int((finalVis + 4) * s.scale), bottom = min(p.h, Int((s.vis - 4) * s.scale))
+            guard top < bottom else { continue }
+            var ink = 0
+            for y in top..<bottom {
+                for x in 0..<p.w {
+                    let i = (y * p.w + x) * 4
+                    ink = max(ink, Int(max(p.data[i], p.data[i + 1], p.data[i + 2])))
+                }
+            }
+            if worst == nil || ink > worst!.ink { worst = (ink, Int(s.t * 1000)) }
+        }
+        return worst
     }
 
     /// A frame as top-down RGBA8 rows, composited over black like the panel.
