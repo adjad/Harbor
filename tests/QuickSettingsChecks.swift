@@ -144,9 +144,13 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
         check(NotchModelsPage.saved(in: pageDefaults) == .setup, "the last Models page comes back")
         pageDefaults.set("gone", forKey: NotchModelsPage.defaultsKey)
         check(NotchModelsPage.saved(in: pageDefaults) == .overview, "an unknown Models page reads as the overview")
+        pageDefaults.set("advanced", forKey: NotchModelsPage.defaultsKey)
+        check(NotchModelsPage.saved(in: pageDefaults) == .advanced, "the Advanced page the Settings window saved comes back")
         pageDefaults.removePersistentDomain(forName: pageSuite)
     }
     check(NotchModelsPage.overview.rawValue == "assignments", "the overview keeps the value the Settings window wrote")
+    check(NotchModelsPage.allCases == [.overview, .local, .cloud, .setup, .advanced], "the five Models pages, in order")
+    check(QuickSettingsSection.models.contents.contains("GPU power limits"), "the Models section says it holds Advanced")
     let sectionSuite = "harbor.quick-settings-section-check"
     if let sectionDefaults = UserDefaults(suiteName: sectionSuite) {
         sectionDefaults.removePersistentDomain(forName: sectionSuite)

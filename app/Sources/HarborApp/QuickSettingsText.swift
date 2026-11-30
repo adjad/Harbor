@@ -107,7 +107,7 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
         case .general: return "Open at login, Tabs, Text size, Setup and Memory"
         case .brief: return "Daily summary, Brief updates, your working and quiet hours, and Harbor's plan on your calendar"
         case .voice: return "Read answers aloud, Voice and Speaking rate"
-        case .models: return "The engine, the model for each kind of work, local apps, cloud keys and the setup guide"
+        case .models: return "The engine, the model for each kind of work, local apps, cloud keys, the setup guide, and model folders, sampling and GPU power limits"
         case .power: return "Save power, Save memory, idle unloading and Model memory"
         case .google: return "Your Google accounts: connect, check and disconnect"
         case .privacy: return "Full access, acting for you, standing rules, what Harbor reads and learns, and Mac permissions"
@@ -131,11 +131,12 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
 }
 
 /// The pages inside the Models section: the overview, then one page each for a
-/// local app, a cloud provider and the setup guide. Saved, so settings reopen
-/// where they were left; the raw values are the ones the Settings window wrote.
+/// local app, a cloud provider, the setup guide and the advanced engine settings.
+/// Saved, so settings reopen where they were left; the raw values are the ones the
+/// Settings window wrote.
 enum NotchModelsPage: String, CaseIterable {
     case overview = "assignments"
-    case local, cloud, setup
+    case local, cloud, setup, advanced
 
     static let defaultsKey = "HarborModelsPane"
 

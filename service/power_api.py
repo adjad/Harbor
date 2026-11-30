@@ -10,6 +10,8 @@ IMPORTANT rules:
 """
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, StrictBool
 
@@ -45,5 +47,6 @@ async def get_power() -> dict:
 
 @router.post("/power", dependencies=[Depends(_native_only)])
 async def set_power(body: SaveWhenAway) -> dict:
-    power_tier.set_save_when_away(body.save_when_away)
+    # Off the event loop: the write takes the settings file's lock (power_tier._settings_lock).
+    await asyncio.to_thread(power_tier.set_save_when_away, body.save_when_away)
     return _state()

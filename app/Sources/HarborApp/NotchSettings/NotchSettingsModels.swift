@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Settings › Models: the engine, the model for each kind of work, Gemini for
-/// everything, and the way into the Local app, Cloud and Setup guide pages. Each
+/// everything, and the way into the Local app, Cloud, Setup guide and Advanced pages. Each
 /// page opens in place of the overview with a way back, and the page last shown
 /// is saved, so a Text size change or a deep link lands where it should.
 struct NotchSettingsModels: View {
@@ -62,6 +62,10 @@ struct NotchSettingsModels: View {
                 if let setup {
                     NotchModelsSetupPage(setup: setup, refreshes: refreshes)
                 }
+            case .advanced:
+                NotchSettingsChrome.backButton("Models") { page = .overview }
+                NotchSettingsModelsAdvanced(settings: settings, refreshes: refreshes,
+                                            openOverview: { page = .overview })
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -120,6 +124,11 @@ struct NotchSettingsModels: View {
                               status: "Engine, model, Smart Search and a test",
                               unknown: false) { page = .setup }
             }
+            NotchSettingsChrome.hairline
+            connectionRow("Advanced",
+                          help: "Where the built-in engine finds models, how varied its replies are, and how much GPU power Harbor's work may use.",
+                          status: "Model folders, sampling and GPU power limits",
+                          unknown: false) { page = .advanced }
         }
 
         HStack(spacing: 8) {

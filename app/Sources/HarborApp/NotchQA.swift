@@ -381,7 +381,7 @@ enum NotchQADriver {
 
     /// Settings, each section with every switch known; Privacy with Full access
     /// unconfirmed; Brief with the morning time list open; and the Models section's
-    /// Cloud and Local app pages. Also measured with the notch header.
+    /// Cloud, Local app and Advanced pages. Also measured with the notch header.
     static func quickSettings(width: CGFloat, model: OverlayModel, offscreen: Bool = false) {
         model.qaShow(modelMemory: ModelMemory(models: [.init(id: "Mellum2.1-8B-oQ4e", bytes: 7_301_444_403)]))
         // One connected account, invented, for the Google section.
@@ -398,6 +398,7 @@ enum NotchQADriver {
             ("settings-models", .models, false, NotchSettingsPreset(modelsPage: .overview)),
             ("settings-models-cloud", .models, false, NotchSettingsPreset(modelsPage: .cloud)),
             ("settings-models-local", .models, false, NotchSettingsPreset(modelsPage: .local)),
+            ("settings-models-advanced", .models, false, NotchSettingsPreset(modelsPage: .advanced)),
             ("settings-google", .google, false, NotchSettingsPreset(google: google)),
             ("settings-privacy", .privacy, false, NotchSettingsPreset()),
             ("settings-power", .power, false, NotchSettingsPreset()),

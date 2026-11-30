@@ -74,6 +74,10 @@ ROW_TITLES = [
     "Full access", "Browser history", "Contacts", "Read new attachments in the background",
     "Learn my routines", "Learn from my use", "Mac permissions",
     "Reply details", "Human-sounding replies", "Chat debug log",
+    # Models › Advanced, from the window's Settings › Models › Advanced.
+    "Model folders", "Add a folder", "Use the usual folders", "Show in Finder", "Remove",
+    "Sampling", "Temperature", "Top-p", "Top-k", "Save sampling", "Use model defaults",
+    "GPU power limits", "On battery", "Background", "Save limits",
 ]
 
 
@@ -91,10 +95,51 @@ def test_every_setting_the_window_had_is_in_a_notch_section():
     # The engine choice, the Local app and Cloud pages and the setup guide are Models pages.
     models = _section_sources()["NotchSettingsModels.swift"]
     assert "EngineSettingsView(" in models
-    for page in ("NotchSettingsLocalApp(", "NotchSettingsCloud(", "NotchModelsSetupPage("):
+    for page in ("NotchSettingsLocalApp(", "NotchSettingsCloud(", "NotchModelsSetupPage(",
+                 "NotchSettingsModelsAdvanced("):
         assert page in models, page
     page_enum = _body(_read("QuickSettingsText.swift"), "enum NotchModelsPage: String, CaseIterable")
-    assert 'case overview = "assignments"' in page_enum and "case local, cloud, setup" in page_enum
+    assert 'case overview = "assignments"' in page_enum and "case local, cloud, setup, advanced" in page_enum
+
+
+def test_models_advanced_is_a_page_of_the_models_section():
+    """The window's Settings › Models › Advanced lives on as a Models page, reached from
+    the Connections card, with the window view and its folder picker gone."""
+    models = _section_sources()["NotchSettingsModels.swift"]
+    switch = _body(models, "switch shown")
+    assert re.search(r"case \.advanced:\s*\n\s*NotchSettingsChrome\.backButton\(\"Models\"\) \{ page = \.overview \}"
+                     r"\s*\n\s*NotchSettingsModelsAdvanced\(settings: settings, refreshes: refreshes,", switch)
+    connections = models[models.index('NotchSettingsChrome.groupTitle("Connections")'):]
+    assert re.search(r'connectionRow\("Advanced",[^{]*\{ page = \.advanced \}', connections)
+    # The Open pill says which page it opens.
+    assert '.accessibilityLabel("Open \\(title)")' in models
+    page = _section_sources()["NotchSettingsModelsAdvanced.swift"]
+    assert "struct NotchSettingsModelsAdvanced: View" in page
+    assert "init(settings: SettingsLoader, refreshes: Bool," in page
+    # Nothing is read until the page is on screen for real, and an unknown is never a value.
+    task = page[page.index(".task {"):]
+    assert task.index("guard refreshes else { return }") < task.index("await advanced.refresh()")
+    assert '"Checking…" : "Not confirmed"' in page and 'pill("Check")' in page
+    assert ".disabled(advanced.busy)" in page and '"Saving · waiting for confirmation…"' in page
+    assert "NotchSettingsChrome.note(problem, tone: .bad)" in page
+    # Folders are typed (the panel can't show the system picker) and keep the old checks.
+    for call in ("advanced.addFolder(", "advanced.changeModelFolder(", "advanced.removeFolder(",
+                 "advanced.useUsualFolders()", "activateFileViewerSelecting("):
+        assert call in page, call
+    for call in ("AdvancedSettingsRules.temperature(", "AdvancedSettingsRules.topP(", "AdvancedSettingsRules.topK(",
+                 "advanced.saveSampling()", "advanced.resetSampling()", "advanced.saveGPU()"):
+        assert call in page, call
+    # The window view is gone, and nothing in the app opens a folder panel.
+    model = _read("AdvancedSettingsView.swift")
+    assert "final class AdvancedSettingsModel: ObservableObject" in model
+    for path in sorted(APP.rglob("*.swift")):
+        text = path.read_text()
+        assert not re.search(r"\bstruct AdvancedSettingsView\b|\bAdvancedSettingsView\(", text), path
+    for name, text in _section_sources().items():
+        assert "NSOpenPanel" not in text, name
+    assert "NSOpenPanel" not in model
+    # The Models section says what it holds.
+    assert "model folders, sampling and GPU power limits" in _read("QuickSettingsText.swift")
 
 
 # Controls a non-activating panel can't show well, or that the notch replaced with

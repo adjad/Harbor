@@ -115,30 +115,108 @@ _tier: ContextVar[str | None] = ContextVar("harbor_power_tier", default=None)
 
 # --- the switch -------------------------------------------------------------------
 
+def _read_settings(path: Path) -> dict:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 — missing or unreadable means the defaults
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+# One read-modify-write of the settings file at a time: the switch (/power) and the
+# watts (/settings/advanced) share it, and neither may drop the other's change.
+_settings_lock = threading.Lock()
+
+
+def _write_settings(path: Path, data: dict) -> None:
+    import tempfile
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def save_when_away(path: Path | None = None) -> bool:
     """The "Save power" switch (named for its first rule). On unless the user
     turned it off; off means nothing is ever capped."""
     path = SETTINGS_PATH if path is None else path
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 — missing or unreadable means the default
-        return True
-    return not (isinstance(data, dict) and data.get(_KEY) is False)
+    return _read_settings(path).get(_KEY) is not False
 
 
 def set_save_when_away(on: bool, path: Path | None = None) -> bool:
     if type(on) is not bool:
         raise ValueError("save_when_away must be true or false")
     path = SETTINGS_PATH if path is None else path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
-    tmp = path.with_suffix(".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump({_KEY: on}, f)
-    tmp.replace(path)
+    # The file also holds the cap watts (Settings › Models › Advanced): keep them.
+    with _settings_lock:
+        _write_settings(path, {**_read_settings(path), _KEY: on})
     return on
+
+
+# --- the two caps' watts (Settings › Models › Advanced) ---------------------------
+#
+# Saved beside the switch as {"cap_watts": {"low": 10, "battery": 15}}. A cap the
+# person never set uses _DEFAULT_WATTS; 0 turns that cap off. The environment
+# variables in _ENV still win when set (a developer override).
+
+_WATTS_KEY = "cap_watts"
+
+
+def check_cap_watts(cap: str, value: object) -> int:
+    """`value` as a cap's watts, or ValueError with a plain message."""
+    name = {LOW: "Background", BATTERY: "On battery"}.get(cap)
+    if name is None:
+        raise ValueError(f"Unknown power cap: {cap}.")
+    if type(value) is not int:
+        raise ValueError(f"{name} GPU limit must be a whole number of watts.")
+    if value != 0 and not _MIN_W <= value <= _MAX_W:
+        raise ValueError(f"{name} GPU limit must be 0 (no limit) or {_MIN_W}–{_MAX_W} W.")
+    return value
+
+
+def saved_watts(path: Path | None = None) -> dict[str, int]:
+    """The watts the person saved, by cap; a cap missing or invalid in the file is left out."""
+    path = SETTINGS_PATH if path is None else path
+    raw = _read_settings(path).get(_WATTS_KEY)
+    found: dict[str, int] = {}
+    if isinstance(raw, dict):
+        for cap in _DEFAULT_WATTS:
+            try:
+                found[cap] = check_cap_watts(cap, raw.get(cap))
+            except ValueError:
+                continue
+    return found
+
+
+def set_cap_watts(values: dict[str, int | None], path: Path | None = None) -> dict[str, int]:
+    """Save caps' watts (None goes back to the default). All are checked before any is saved."""
+    path = SETTINGS_PATH if path is None else path
+    checked = {cap: None if value is None else check_cap_watts(cap, value) for cap, value in values.items()}
+    with _settings_lock:
+        data = _read_settings(path)
+        current = saved_watts(path)
+        for cap, value in checked.items():
+            if value is None:
+                current.pop(cap, None)
+            else:
+                current[cap] = value
+        _write_settings(path, {**data, _WATTS_KEY: current})
+    return current
+
+
+def cap_watts_state(path: Path | None = None) -> dict[str, int]:
+    """What each cap is now (0 = no limit), with the overrides applied."""
+    return {cap: watts(cap, path) or 0 for cap in _DEFAULT_WATTS}
 
 
 # --- away and on battery ----------------------------------------------------------
@@ -692,8 +770,9 @@ def current_tier() -> str | None:
     return _tier.get()
 
 
-def watts(cap: str | None) -> int | None:
-    """The LOW or BATTERY cap in watts, or None for no cap."""
+def watts(cap: str | None, path: Path | None = None) -> int | None:
+    """The LOW or BATTERY cap in watts, or None for no cap: the environment
+    override, else what the person saved in Settings, else the default."""
     if cap not in _DEFAULT_WATTS:
         return None
     raw = os.environ.get(_ENV[cap], "").strip()
@@ -706,6 +785,10 @@ def watts(cap: str | None) -> int | None:
             return None
         if _MIN_W <= value <= _MAX_W:
             return value
+        return _DEFAULT_WATTS[cap]
+    saved = saved_watts(path).get(cap)
+    if saved is not None:
+        return saved or None
     return _DEFAULT_WATTS[cap]
 
 

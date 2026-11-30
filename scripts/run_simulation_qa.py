@@ -255,6 +255,8 @@ PROFILE_TESTS = {
         # The notch panel takes the keyboard on every asked-for open and every press (source checks).
         "tests/test_panel_keyboard.py",
         "tests/test_model_use_groups.py",
+        # Settings › Models › Advanced: sampling, model folders, GPU caps; tmp_path state, no engine or port.
+        "tests/test_advanced_settings.py",
         # Full Disk Access's live probe, the single relaunch path, provisional notifications, per-version names (source checks).
         "tests/test_access_probe.py",
         "tests/test_shell_local_service_deny.py",
@@ -1108,6 +1110,7 @@ _NATIVE_GATE_DEPENDENCIES = {
     "native/mail-recache-contract": "native/mail-recache-compile",
     "native/panel-key-contract": "native/panel-key-compile",
     "native/model-use-groups-contract": "native/model-use-groups-compile",
+    "native/advanced-settings-contract": "native/advanced-settings-compile",
     "native/access-probe-contract": "native/access-probe-compile",
     "native/look-capture-path-contract": "native/look-capture-path-compile",
     "native/relaunch-speed-contract": "native/relaunch-speed-compile",
@@ -1407,6 +1410,7 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
     mail_recache = str(build_dir / "mail-recache")
     panel_key = str(build_dir / "panel-key")
     model_use_groups = str(build_dir / "model-use-groups")
+    advanced_settings = str(build_dir / "advanced-settings")
     access_probe = str(build_dir / "access-probe")
     look_capture_path = str(build_dir / "look-capture-path")
     know_you = str(build_dir / "know-you")
@@ -1615,6 +1619,16 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
             ],
         ),
         ("native/model-use-groups-contract", [model_use_groups]),
+        (
+            "native/advanced-settings-compile",
+            [
+                TRUSTED_SWIFTC, "-parse-as-library", "-swift-version", "5",
+                "-module-cache-path", module_cache,
+                "app/Sources/HarborApp/AdvancedSettings.swift",
+                "tests/AdvancedSettingsChecks.swift", "-o", advanced_settings,
+            ],
+        ),
+        ("native/advanced-settings-contract", [advanced_settings]),
         (
             "native/access-probe-compile",
             [

@@ -127,6 +127,32 @@ enum NotchQAPages {
         }
     }
 
+    /// Models › Advanced once the service has answered: invented folders (one on a
+    /// disk that is not connected), saved sampling and GPU limits, a restart asked for.
+    private static func modelsAdvancedConfirmed(_ name: String, _ layout: SurfaceLayout, header: CGFloat,
+                                                width: CGFloat? = nil) {
+        let reply = Data("""
+        {"sampling": {"temperature": 0.7, "top_p": null, "top_k": 40},
+         "gpu": {"battery_w": 15, "background_w": 0, "save_power": true, "applies": true},
+         "model_folders": {"custom": true, "applies": true, "restart_required": true, "folders": [
+           {"path": "/Users/sam/Library/Application Support/Harbor/models", "own": true, "available": true,
+            "models": ["gemma-4-e4b"]},
+           {"path": "/Volumes/Models", "own": false, "available": true,
+            "models": ["Invented-Alpha-7B", "Invented-Beta-12B", "Invented-Gamma-4B", "Invented-Delta-2B", "Invented-Eps-1B"]},
+           {"path": "/Volumes/Old Disk/Models", "own": false, "available": false, "models": []}]}}
+        """.utf8)
+        let advanced = AdvancedSettingsModel()
+        if let state = AdvancedSettingsState(json: reply) { advanced.qaShow(state) }
+        let loader = SettingsLoader()
+        kept.append(advanced)
+        kept.append(loader)
+        add(name, layout, header: header, width: width) { cap in
+            CappedScroll(cap: cap) {
+                NotchSettingsModelsAdvanced(settings: loader, refreshes: false, openOverview: {}, advanced: advanced)
+            }
+        }
+    }
+
     static func run(outDir: URL) {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
@@ -152,6 +178,8 @@ enum NotchQAPages {
                 settings("settings-\(screen)-voice-list", l, header: header, section: .voice, choosingVoice: true)
                 settings("settings-\(screen)-models-cloud", l, header: header, section: .models, modelsPage: .cloud)
                 settings("settings-\(screen)-models-local", l, header: header, section: .models, modelsPage: .local)
+                settings("settings-\(screen)-models-advanced", l, header: header, section: .models, modelsPage: .advanced)
+                modelsAdvancedConfirmed("settings-\(screen)-models-advanced-confirmed", l, header: header)
                 settings("settings-\(screen)-google-new-user", l, header: header, section: .google, known: false)
                 settings("settings-\(screen)-privacy-unconfirmed", l, header: header, section: .privacy, known: false)
             }
@@ -167,6 +195,8 @@ enum NotchQAPages {
             }
             settings("settings-320-models-cloud", small, header: header, section: .models, modelsPage: .cloud, width: 320)
             settings("settings-320-models-local", small, header: header, section: .models, modelsPage: .local, width: 320)
+            settings("settings-320-models-advanced", small, header: header, section: .models, modelsPage: .advanced, width: 320)
+            modelsAdvancedConfirmed("settings-320-models-advanced-confirmed", small, header: header, width: 320)
 
             // A CappedScroll learns its content's height over a pass or two.
             for _ in 0..<3 {
