@@ -764,6 +764,8 @@ def test_a_child_over_the_memory_ceiling_is_killed(monkeypatch):
 @CHILD
 def test_killing_the_child_kills_what_it_started(monkeypatch, tmp_path):
     # kill.py: textutil (any grandchild) must not outlive the reader.
+    # The probe writes its pid file outside a work directory, which the reader's sandbox refuses.
+    monkeypatch.setattr(D, "CHILD_SANDBOX", False)
     pidfile = tmp_path / "gc.pid"
     monkeypatch.setattr(D, "_CHILD", "import subprocess, sys; sys.stdin.buffer.read(); "
                                      "p = subprocess.Popen(['/bin/sh', '-c', 'read -t 30 x'], "

@@ -3,15 +3,15 @@ import AppKit
 #if HARBOR_SETTINGS_QA
 import SwiftUI
 
-// This binary is never packaged as Harbor.app. It renders the real Settings view
-// without installing AppDelegate, reserving 8765, or starting background work.
+// This binary is never packaged as Harbor.app. It renders the notch's real
+// Settings › Models section without installing AppDelegate, reserving 8765, or
+// starting background work.
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
     let loader = SettingsLoader()
-    let view = SettingsView(loader: loader)
-        .defaultAppStorage(SettingsQAEnvironment.defaults)
-    let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 1100, height: 850),
+    let view = SettingsQADriver.modelsPage(.overview, loader: loader)
+    let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 640, height: 850),
                           styleMask: [.titled, .closable, .resizable],
                           backing: .buffered, defer: false)
     window.title = "Harbor Settings QA"

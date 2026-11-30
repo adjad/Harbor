@@ -85,6 +85,10 @@ final class NotesDBReader {
         } else {
             trash = "\n  AND (f.ZTITLE2 IS NULL OR f.ZTITLE2 != 'Recently Deleted')"
         }
+        // A locked note keeps its title in clear and its body encrypted: neither is read.
+        if columns.contains("ZISPASSWORDPROTECTED") {
+            trash += "\n  AND COALESCE(n.ZISPASSWORDPROTECTED, 0) = 0"
+        }
         let parentJoin = columns.contains("ZFOLDERTYPE") && columns.contains("ZPARENT")
             ? "\nLEFT JOIN ZICCLOUDSYNCINGOBJECT p ON p.Z_PK = f.ZPARENT" : ""
         // Newest first, so the 500 kept are the most recent. A note with no
@@ -121,7 +125,8 @@ final class NotesDBReader {
             // without a usable date is kept with 0, which the backend shows
             // as an unknown date.
             let modified = sqlite3_column_double(stmt, 2)
-            let epoch: Int64 = modified > 0 ? Int64(modified + 978307200) : 0
+            // Int64(exactly:) is nil for an infinite or out-of-range value, which Int64() traps on.
+            let epoch: Int64 = modified > 0 ? Int64(exactly: (modified + 978307200).rounded(.towardZero)) ?? 0 : 0
 
             guard let blob = sqlite3_column_blob(stmt, 3) else { continue }
             let len = Int(sqlite3_column_bytes(stmt, 3))

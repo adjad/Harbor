@@ -33,7 +33,7 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(G, "_retry_at", {})
     monkeypatch.setattr(G, "_last_standdown", "")
     monkeypatch.setattr(G, "recent_mail", lambda now: [row(1, "Tech Week starts today"), row(2, "Invitation: Demo day")])
-    monkeypatch.setattr(G, "recent_texts", lambda now: [convo("Mom", "call me when you can")])
+    monkeypatch.setattr(G, "recent_texts", lambda now, counted=None: [convo("Mom", "call me when you can")])
     # The inbox summary has its own tests below; here only the two row lines.
     monkeypatch.setattr(G, "summary_lines", lambda rows: [])
     return tmp_path
@@ -64,14 +64,12 @@ def test_mail_lines_leave_private_subjects_and_codes_out():
     assert lines == ["- Ann Lee — Lunch?"]
 
 
-def test_recent_mail_uses_fresh_headers_without_a_complete_snapshot(monkeypatch):
+def test_recent_mail_uses_headers_without_a_complete_snapshot(monkeypatch):
     """Build 2033: one failing account left no complete snapshot, so nothing was ever described."""
-    from service.assistant import daily_workspace
     from service.tools import email_tools
     monkeypatch.setattr(email_tools, "raw_email_snapshot", lambda: None)
-    monkeypatch.setattr(email_tools, "email_source_details", lambda part=None: {}, raising=False)
-    monkeypatch.setattr(daily_workspace, "fresh_header_rows",
-                        lambda mail, now: ([row(1, ago=60), row(2, ago=2 * 86400), row(3, ago=30)], True))
+    monkeypatch.setattr(email_tools, "attention_mail_rows",
+                        lambda snapshot, now, window: [row(1, ago=60), row(2, ago=2 * 86400), row(3, ago=30)])
     assert [r["subject"] for r in G.recent_mail(NOW)] == ["Subject 3", "Subject 1"]
 
 
@@ -79,10 +77,11 @@ def test_recent_texts_leave_the_users_own_messages_out(monkeypatch):
     from service.assistant import brief
     from service.tools import imessage_tools
     monkeypatch.setattr(imessage_tools, "messages_sync_state", lambda: "ready")
-    monkeypatch.setattr(brief, "_message_rows", lambda now, limit=0: [
+    monkeypatch.setattr(imessage_tools, "latest_outgoing_by_context", lambda: {"Priya": NOW - 60, "Old": NOW - 60})
+    monkeypatch.setattr(brief, "_message_rows", lambda now, limit=0, strong=None: [
         (NOW - 60, "Priya", "you", "sure, see you at 7"),
         (NOW - 120, "Priya", "", "dinner at 7?"),
-        (NOW - 3 * 86400, "Old", "", "ancient"),
+        (NOW - 3 * 86400, "Old", "", "ancient"),       # answered since, and over a day old
     ])
     assert G.recent_texts(NOW) == [{"label": "Priya", "ts": NOW - 60, "bodies": ["dinner at 7?"], "names": []}]
     monkeypatch.setattr(imessage_tools, "messages_sync_state", lambda: "unavailable")
@@ -513,7 +512,10 @@ def test_auditor_notes_on_299_broadcast_is_narrow_and_the_summary_is_grounded(is
     assert not any(is_broadcast(person(a)) for a in ("maya@mail.com", "maya@email.com", "x@go.com", "x@news.com.au",
                                                       "hi@mayachen.com", "contact@mayachen.com"))
     assert not is_broadcast(person("maya@corp.example", "<abc@email.amazonses.com>")), "relays carry one-to-one mail"
-    assert is_broadcast(person("x@mail.shop.example")) and is_broadcast(person("hello@tech-week.com"))
+    assert is_broadcast(person("x@mail.shop.example"))
+    # hello@ is list mail only with a second sign (its own list footer); without one it may be a small business.
+    assert is_broadcast({**person("hello@tech-week.com"), "body": "Join us.\n\nUnsubscribe"})
+    assert not is_broadcast(person("hello@tech-week.com"))
     # A school's own mailbox is a person; its campaign mailboxes and a company's mail. subdomain stay bulk.
     assert not any(is_broadcast(person(a)) for a in ("jsmith@mail.ox.ac.uk", "sam@go.byu.edu", "dee@mail.unsw.edu.au",
                                                       "prof@mail.fresnostate.edu", "ann@e.northeastern.edu"))

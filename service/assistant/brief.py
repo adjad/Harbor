@@ -253,10 +253,16 @@ def _messages_block() -> str:
     # the first _MAX_CONVERSATIONS distinct contexts naturally picks the most
     # recently active conversations — not just the most recent raw lines,
     # which would silently favor whichever single thread is busiest.
+    # Conversations with something more than a plain question (or a group
+    # request addressed to no one) get the slots first; within each tier the
+    # newest first. What the caps leave out is counted, never silently cut.
+    strong = {r[1] for r in recent if not getattr(r, "summary_low_priority", False)}
     groups: dict[str, list[tuple[float, str, str]]] = {}
     order: list[str] = []
-    for r in recent:
+    totals: dict[str, int] = {}
+    for r in sorted(recent, key=lambda r: r[1] not in strong):
         ctx = r[1]
+        totals[ctx] = totals.get(ctx, 0) + 1
         if ctx not in groups:
             if len(order) >= _MAX_CONVERSATIONS:
                 continue
@@ -268,9 +274,15 @@ def _messages_block() -> str:
     for ctx in order:
         group_rows = sorted(groups[ctx], key=lambda r: r[0])  # chronological within the thread
         rendered = render_for_summary(group_rows)
+        more = totals[ctx] - len(group_rows)
         blocks.append(f"CONVERSATION {len(blocks) + 1}: {ctx} "
-                      f"({len(rendered)} message(s)):\n"
+                      f"({len(rendered)} message(s)"
+                      + (f"; {more} earlier important message(s) not shown" if more else "") + "):\n"
                       + "\n".join(f"- {line}" for line in rendered))
+    left_out = len(totals) - len(order)
+    if left_out:
+        blocks.append(f"AND {left_out} MORE CONVERSATION(S) with important messages not shown "
+                      f"({sum(totals[c] for c in totals if c not in groups)} message(s)).")
     # The arrow rule is restated HERE, touching the data, even though
     # identity.attribution_rules already states it in the system prompt. In the
     # brief that rule is ~6k characters up, behind _BRIEF_SYS and the profile
@@ -944,19 +956,6 @@ def _clock(ts: float, now: float) -> str:
     when = datetime.fromtimestamp(ts)
     label = _hm(when)
     return label if when.date() == datetime.fromtimestamp(now).date() else f"Yesterday {label}"
-
-
-def _account_label(account: object) -> str:
-    """A linked account as a short tag: "student@nsu.example" -> "nsu".
-
-    Shown on every row when more than one account is in play, so the full
-    address would be most of the line.
-    """
-    name = _clean(account, 40)
-    if "@" in name:
-        domain = name.rsplit("@", 1)[1]
-        return domain.rsplit(".", 2)[0] if domain.count(".") > 1 else domain.split(".")[0]
-    return name
 
 
 def _kinds(item: dict) -> set[str]:
@@ -1803,17 +1802,17 @@ def _email_section(now: float) -> str:
     return "\n".join(sections)
 
 
-# How many conversations the section names, and how many messages each one is
-# counted from. One line PER CONVERSATION, not per message: rendering every
+# How many conversations the section names. One line PER CONVERSATION, not per message: rendering every
 # recent message put twelve lines in the brief, nine of them one group chat's
 # back-and-forth, and buried the 1:1 that actually wanted an answer. The same
 # imbalance _MAX_CONVERSATIONS documents for the model prompt, in the output.
 _MAX_BRIEF_CONVERSATIONS = 6
-_MAX_MESSAGE_ROWS = 200
 
 
-def _message_rows(now: float, limit: int = 0) -> list[tuple[float, str, str, str]]:
-    """Recent texts as (ts, conversation, speaker, body), newest first.
+def _message_rows(now: float, limit: int = 0, strong: set | None = None) -> list[tuple[float, str, str, str]]:
+    """Recent texts as (ts, conversation, speaker, body), newest first. A given
+    `strong` set receives the conversation labels holding something more than a
+    plain question or a group request addressed to no one.
 
     Rendered from the cache directly rather than through
     `imessage_tools.render_for_summary`, whose `[Sender -> Recipient] body` shape
@@ -1823,10 +1822,13 @@ def _message_rows(now: float, limit: int = 0) -> list[tuple[float, str, str, str
     from service.tools.imessage_tools import recent_priority_message_rows
     recent = recent_priority_message_rows(now=now)
     out = []
-    for ts, context, text in (recent[:limit] if limit else recent):
+    for row in (recent[:limit] if limit else recent):
+        ts, context, text = row
         sender, sep, body = text.partition(":")
         sender, body = sender.strip(), (body if sep else text).strip()
         group, label = _conversation_label(context)
+        if strong is not None and not getattr(row, "summary_low_priority", False):
+            strong.add(label)
         if sender == "Me":
             speaker = "you"
         elif group or sender.lower() != label.lower():
@@ -1845,13 +1847,18 @@ def _conversation_label(context: str) -> tuple[bool, str]:
 
 
 def _conversations(now: float) -> list[dict]:
-    """Recent texts grouped by conversation, most recently active first."""
+    """Recent texts grouped by conversation: those with more than a plain
+    question first, then the rest; most recently active first within each.
+
+    Every important row is counted: no conversation is cut before the
+    "…and N other conversation(s)" line can count it."""
     grouped: dict[str, dict] = {}
-    for ts, label, speaker, body in _message_rows(now, limit=_MAX_MESSAGE_ROWS):
+    strong: set[str] = set()
+    for ts, label, speaker, body in _message_rows(now, strong=strong):
         convo = grouped.setdefault(label, {"label": label, "count": 0,
                                            "ts": ts, "speaker": speaker, "body": body})
         convo["count"] += 1
-    return list(grouped.values())
+    return sorted(grouped.values(), key=lambda convo: convo["label"] not in strong)
 
 
 def _messages_section(now: float) -> str:
@@ -2075,7 +2082,7 @@ def _messages_card(now: float) -> str:
     named = ", ".join(convo["label"] for convo in convos[:4]) + (
         f", +{len(convos) - 4} more" if len(convos) > 4 else "")
     lines = [f"{total} recent message{'s' if total != 1 else ''} in {named}."]
-    latest = convos[0]
+    latest = max(convos, key=lambda convo: convo["ts"])
     who = f"{latest['speaker']}: " if latest["speaker"] else ""
     lines.append(f"Latest in {latest['label']} — {who}{latest['body']}")
     return "\n".join(lines)

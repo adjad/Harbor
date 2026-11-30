@@ -13,6 +13,16 @@ enum BackendRecoveryChecks {
         precondition(BackendManager.listenerPIDs(Data("13796\n13800\n".utf8)) == [13796, 13800])
         precondition(BackendManager.listenerPIDs(Data()) == [])
         precondition(BackendManager.listenerPIDs(Data("p13796\nf3\n".utf8)) == nil)
+        // The bundled backend runs only on its own interpreter; a checkout may use the system one.
+        let backend = URL(fileURLWithPath: "/fixture/Harbor.app/Contents/Resources/backend")
+        let venv = backend.appendingPathComponent(".venv/bin/python").path
+        precondition(BackendManager.interpreter(in: backend, packaged: true, exists: { $0 == venv })?.path == venv)
+        precondition(BackendManager.interpreter(in: backend, packaged: true, exists: { _ in false }) == nil)
+        precondition(BackendManager.interpreter(in: backend, packaged: true, exists: { $0 == "/usr/bin/python3" }) == nil,
+                     "a packaged backend never falls back to the system Python")
+        precondition(BackendManager.interpreter(in: backend, packaged: false,
+                                                exists: { $0 == "/usr/bin/python3" })?.path == "/usr/bin/python3",
+                     "a developer checkout without a venv still runs")
         let home = FileManager.default.temporaryDirectory
             .appendingPathComponent("harbor-start-recovery-\(UUID().uuidString)")
         let directory = home.appendingPathComponent(".moe")

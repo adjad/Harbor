@@ -15,7 +15,8 @@ import Foundation
 /// holds the mail as of Mail's last run. Unless Google covers mail, a read of it is never fresh on
 /// its own: only a live read through Mail.app is (and only that clears "Couldn't check <account>"
 /// in the service, service/proactive/cycle.py). So while any listed Google account is unchecked,
-/// one healthy account doesn't count as covering mail either.
+/// one healthy account doesn't count as covering mail either, and neither does a healthy Gmail
+/// while Mail also holds an account no Google account is bound to (iCloud, Exchange).
 ///
 /// Never asks for a permission. Never opens Mail while the Mac is offline (it couldn't fetch); the
 /// network coming back, or the Mac waking, checks again. Once Mail answers, Harbor tells it to check
@@ -54,6 +55,38 @@ enum MailRecache {
     struct GmailAccount: Equatable {
         var connected: Bool
         var lastSync: Date?
+        /// The Google address ("" when the status didn't say).
+        var email = ""
+        /// The Mail account bound to it: the one the person picked, else the one the service
+        /// inferred; "" when neither.
+        var mailAccountID = ""
+    }
+
+    /// One account Mail holds, as the service last saw it (gmail status `mail_accounts`).
+    struct MailAccount: Equatable {
+        var id: String
+        var name: String
+        /// The address macOS signed it in with (Internet Accounts); "" when unknown.
+        var address = ""
+    }
+
+    /// Mail holds an account no listed Google account is bound to (iCloud, Exchange, another
+    /// IMAP account beside Gmail), so Google can't vouch for all of Mail's mail however healthy
+    /// it is. Bound as the service binds (email_tools._refresh_native_bindings, _covered_source):
+    /// the Mail account the person picked or the service inferred, or Mail's name, ID or
+    /// signed-in address equal to the Google address. An account that can't be matched counts
+    /// as uncovered, so its mail is still read. "*" is the unified-inbox fallback, not an account.
+    static func mailHoldsUncovered(_ mail: [MailAccount], google: [GmailAccount]) -> Bool {
+        mail.contains { account in
+            guard !account.id.isEmpty, account.id != "*" else { return false }
+            return !google.contains { g in
+                let email = g.email.lowercased()
+                if !g.mailAccountID.isEmpty && g.mailAccountID == account.id { return true }
+                guard !email.isEmpty else { return false }
+                return account.name.lowercased() == email || account.id.lowercased() == email
+                    || account.address.lowercased() == email
+            }
+        }
     }
 
     /// Google covers mail: some account is connected and synced recently.
@@ -97,6 +130,9 @@ enum MailRecache {
         var gmailCovers: Bool
         /// A listed Google account is unchecked (gmailLeavesUnchecked).
         var gmailUnchecked: Bool = false
+        /// Mail holds an account no Google account is bound to (mailHoldsUncovered): Google
+        /// covering its own accounts says nothing about that one.
+        var mailUncovered: Bool = false
         var mailInstalled = true
         /// The last successful read of Mail's mail (either way); nil when none yet.
         var lastRead: Date?
@@ -183,8 +219,11 @@ enum MailRecache {
     /// read or in its place. Any route but .openMail leaves the index read, if any, as the result.
     static func route(_ f: Facts, now: Date) -> Route {
         if f.mailOpen && f.automationAllowed { return .mailApp }
-        // Google covering mail: the index (when read) is all Mail needs to add.
-        if f.gmailCovers && !f.gmailUnchecked { return f.indexRead ? .envelopeIndex : .none(.gmailCovers) }
+        // Google covering every account Mail holds: the index (when read) is all Mail needs to add.
+        // An account beside Gmail (iCloud, Exchange) takes the same path as no Google at all.
+        if f.gmailCovers && !f.gmailUnchecked && !f.mailUncovered {
+            return f.indexRead ? .envelopeIndex : .none(.gmailCovers)
+        }
         // Opening Mail needs no permission; reading it needs Automation or the index (Full Disk Access).
         if !f.automationAllowed && !f.indexRead { return .none(.automationNotAllowed) }
         if !f.mailInstalled { return .none(.mailMissing) }
@@ -237,6 +276,79 @@ enum MailAutomation {
         case notPermitted, needsConsent: return .stop
         default: return .wait
         }
+    }
+}
+
+/// The recent body (raw) scan's window per Mail account: everything received in the last
+/// `coversFor`, so a busy day's morning mail is still readable in the evening, never fewer than
+/// `floor` messages and at most `cap` (Gmail's week reads up to 150, gmail_source.WEEK_RAW_LIMIT).
+/// Read in batches of `batch`, one AppleScript call each (the cost of the old single 50-message
+/// call), so a Mail quit between them is noticed and the header scan gets Mail's one channel in
+/// between. Pure (Foundation only).
+enum MailRawWindow {
+    static let floor = 50
+    static let cap = 150
+    static let batch = 50
+    static let coversFor: TimeInterval = 24 * 60 * 60
+    /// A later batch re-reads this many of the previous one's messages: mail moved out of the
+    /// Inbox meanwhile shifts the rest up, and the overlap keeps that shift from skipping one.
+    static let overlap = 5
+    /// The first batch reads one past the floor, so an account with less than a day's worth
+    /// beyond it is done in one call (the next message's date ends the window).
+    static let firstBatch: (start: Int, count: Int) = (start: 1, count: floor + 1)
+
+    /// One batch as MailReader's rawScript returns it: a head record
+    /// "BATCH<FS>more<FS>last index read<FS>skipped indexes, comma-terminated", then the records.
+    /// A reply without the head is one finished batch.
+    struct Batch: Equatable {
+        var more: Bool
+        var last: Int
+        var skipped: [Int]
+        var records: String
+    }
+
+    static func parse(_ text: String) -> Batch {
+        guard text.hasPrefix("BATCH\u{01}") else { return Batch(more: false, last: 0, skipped: [], records: text) }
+        let head = text.prefix { $0 != "\u{02}" }
+        let fields = head.split(separator: "\u{01}", omittingEmptySubsequences: false)
+        return Batch(more: fields.count > 1 && fields[1] == "1",
+                     last: fields.count > 2 ? Int(fields[2]) ?? 0 : 0,
+                     skipped: fields.count > 3 ? fields[3].split(separator: ",").compactMap { Int($0) } : [],
+                     records: String(text.dropFirst(head.count).drop { $0 == "\u{02}" }))
+    }
+
+    /// The next batch (first index, how many) after one that started at `start`, or nil when the
+    /// account is done: the script found the end of the window or the Inbox, or `cap` is reached.
+    static func next(after batch: Batch, start: Int) -> (start: Int, count: Int)? {
+        guard batch.more, batch.last < cap else { return nil }
+        let next = max(1, batch.last + 1 - overlap)
+        guard next > start else { return nil }
+        return (next, min(self.batch, cap - next + 1))
+    }
+
+    /// Adds a batch's records to an account's, leaving out any a previous batch already read (the
+    /// overlap, or a message shifted down by new mail): the same Message-ID (field 8), or the same
+    /// record when it has none. Records within one batch are kept as the scan read them.
+    static func append(_ records: String, to kept: inout [String], seen: inout Set<String>) {
+        var added: Set<String> = []
+        for record in records.components(separatedBy: "\u{02}")
+        where !record.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let fields = record.components(separatedBy: "\u{01}")
+            let key = fields.count > 7 && !fields[7].isEmpty ? "id:" + fields[7] : "record:" + record
+            if seen.contains(key) { continue }
+            added.insert(key)
+            kept.append(record)
+        }
+        seen.formUnion(added)
+    }
+
+    /// One account's line in raw_coverage `account_status`: whether its window was read in
+    /// full ("complete"), read with unreadable messages ("skipped_messages"), cut short after
+    /// some batches ("partial"), or not read ("failed").
+    static func accountStatus(id: String, read: Int, skipped: Set<Int>, failed: Bool, cutShort: Bool) -> [String: Any] {
+        let state = failed ? "failed" : cutShort ? "partial" : skipped.isEmpty ? "complete" : "skipped_messages"
+        return ["id": id, "state": state, "complete": state == "complete", "read": read,
+                "skipped": skipped.count, "skipped_indexes": skipped.sorted()]
     }
 }
 

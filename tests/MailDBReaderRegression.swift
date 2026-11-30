@@ -359,6 +359,68 @@ enum MailDBReaderRegression {
             precondition(gmail.readHistory()!.history.isEmpty,
                          "Without a labels table the Inbox-only scope is unchanged")
         }
+        // Unread mail a rule moved out of the Inbox: the person's own folders only.
+        for url in ["imap://A/INBOX", "imap://A/Sent%20Messages", "imap://A/Junk", "imap://A/Trash",
+                    "imap://A/Drafts", "imap://A/Archive", "imap://A/%5BGmail%5D/All%20Mail",
+                    "imap://A/%5BGmail%5D/Spam", "ews://A/Deleted%20Items", "ews://A/Junk%20E-mail",
+                    "ews://A/Outbox", "imap://A/INBOX/Trash", "imap://A", "not a url"] {
+            precondition(MailDBReader.personalFolderName(url: url) == nil, "A system mailbox is never a folder")
+        }
+        precondition(MailDBReader.personalFolderName(url: "imap://A/Finance") == "Finance"
+                     && MailDBReader.personalFolderName(url: "imap://A/INBOX/School") == "School"
+                     && MailDBReader.personalFolderName(url: "local://L/Re%C3%A7us") == "Reçus"
+                     && MailDBReader.personalFolderName(url: "imap://A/Work/Receipts") == "Work/Receipts",
+                     "The person's own folders keep their names")
+        do {
+            let folderPath = root.appendingPathComponent("Folder Envelope Index").path
+            var fdb: OpaquePointer?
+            precondition(sqlite3_open(folderPath, &fdb) == SQLITE_OK)
+            defer { sqlite3_close(fdb) }
+            func fsql(_ query: String) {
+                precondition(sqlite3_exec(fdb, query, nil, nil, nil) == SQLITE_OK, "Folder fixture SQL failed")
+            }
+            let folders = MailDBReader(indexPath: folderPath)
+            precondition(folders.readFolderHeaders() == nil, "Missing schema declines rather than posting empty")
+            fsql("CREATE TABLE mailboxes (url TEXT)")
+            fsql("CREATE TABLE messages (date_received REAL, read INTEGER, subject INTEGER, sender INTEGER, mailbox INTEGER)")
+            fsql("CREATE TABLE subjects (subject TEXT)")
+            fsql("CREATE TABLE addresses (address TEXT, comment TEXT)")
+            fsql("CREATE TABLE labels (message_id INTEGER, mailbox_id INTEGER)")
+            fsql("INSERT INTO mailboxes VALUES ('imap://acct-a/INBOX'), ('imap://acct-a/Finance'), " +
+                 "('imap://acct-a/Junk'), ('imap://acct-a/%5BGmail%5D/All%20Mail'), ('imap://acct-b/School')")
+            fsql("INSERT INTO subjects VALUES ('Payment overdue'), ('Win a prize'), ('Read already'), " +
+                 "('Old notice'), ('Labelled bill'), ('Inbox too'), ('Trip form')")
+            fsql("INSERT INTO addresses VALUES ('alerts@bank.example', 'Bank')")
+            let now = Date().timeIntervalSince1970
+            fsql("INSERT INTO messages VALUES (\(now - 60), 0, 1, 1, 2)")            // Finance, unread
+            fsql("INSERT INTO messages VALUES (\(now - 70), 0, 2, 1, 3)")            // Junk
+            fsql("INSERT INTO messages VALUES (\(now - 80), 1, 3, 1, 2)")            // Finance, read
+            fsql("INSERT INTO messages VALUES (\(now - 9 * 86400), 0, 4, 1, 2)")     // Finance, too old
+            fsql("INSERT INTO messages VALUES (\(now - 90), 0, 5, 1, 4)")            // All Mail, Finance label
+            fsql("INSERT INTO messages VALUES (\(now - 100), 0, 6, 1, 4)")           // All Mail, Finance + Inbox
+            fsql("INSERT INTO messages VALUES (\(now - 110), 0, 7, 1, 5)")           // another account
+            fsql("INSERT INTO labels VALUES (5, 2), (6, 2), (6, 1)")
+            let text = folders.readFolderHeaders()!
+            let rows = text.split(separator: "\n").map { String($0).components(separatedBy: "\u{01}") }
+            precondition(rows.map { $0[8] } == ["Payment overdue", "Labelled bill", "Trip form"],
+                         "Only unread, recent mail outside the Inbox in the person's folders, newest first")
+            precondition(rows.allSatisfy { $0.count == 11 && $0[0] == "H2" && $0[2] == "U" }
+                         && rows[0][10] == "Finance" && rows[1][10] == "Finance" && rows[2][10] == "School"
+                         && rows[0][4] == "acct-a", "Each row is an H2 header carrying its folder")
+            precondition(folders.readFolderHeaders(accounts: ["acct-a"])!.contains("Trip form") == false,
+                         "A Mail account that is not enabled is left out")
+            precondition(folders.readFolderHeaders()! == text, "Reads must not change Mail's index")
+            fsql("WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<64) " +
+                 "INSERT INTO messages SELECT \(now) - 200 - x, 0, 1, 1, 2 FROM seq")
+            let capped = folders.readFolderHeaders()!.split(separator: "\n")
+                .map { String($0).components(separatedBy: "\u{01}") }
+            precondition(capped.filter { $0[0] == "H2" && $0[4] == "acct-a" }.count == 60
+                         && capped.contains { $0.count == 4 && $0[0] == "F2" && $0[2] == "acct-a" && $0[3] == "6" },
+                         "At most 60 per account, and the cut is reported")
+            fsql("BEGIN EXCLUSIVE")
+            precondition(folders.readFolderHeaders() == nil, "A locked read is a failure, never an empty read")
+            fsql("ROLLBACK")
+        }
         print("MailDBReader: regression checks passed")
     }
 

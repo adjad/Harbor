@@ -251,8 +251,10 @@ def _items(*rows):
     ('Dean <dean@nsu.example> <"x>"@evil.com>', ""),            # a quoted local part
     (f'"{ME}" <x@evil.com>', ""),                            # posing as the user, raw form
 ])
-def test_these_forms_are_dropped_by_the_mail_filter_on_their_own(sender, address):
-    assert _items(row(1, "Recital", INVITE, sender=sender, address=address)) == []
+def test_these_forms_are_kept_but_marked_odd(sender, address):
+    # A sender's looks alone never hide mail: it is shown, flagged, and nothing acts on it.
+    items = _items(row(1, "Recital", INVITE, sender=sender, address=address))
+    assert items and all(i["odd_sender"] is True for i in items)
 
 
 @pytest.mark.parametrize("sender, address, who, to", [

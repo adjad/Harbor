@@ -158,7 +158,7 @@ struct DailyAttentionView: View {
             VStack(alignment: .leading, spacing: 16) {
                 CaughtForYouSection()
                 if let workspace {
-                    Text("What needs your attention").font(.title2.bold())
+                    Text("What needs your attention").font(.harbor(size: 17, weight: .bold))
                     Text("Due work, commitments and source evidence worth reviewing.").foregroundStyle(.secondary)
                     if workspace.attention.isEmpty {
                         Text("No attention items in the available evidence. Check source coverage below.")
@@ -169,9 +169,9 @@ struct DailyAttentionView: View {
                             VStack(alignment: .leading, spacing: 7) {
                                 HStack(alignment: .top) {
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text(item.title).font(.headline).textSelection(.enabled)
+                                        Text(item.title).font(.harbor(.body, on: .window, weight: .bold)).textSelection(.enabled)
                                         Text(item.source.capitalized + (item.needs_review ? " · Review suggestion" : ""))
-                                            .font(.caption).foregroundStyle(.secondary)
+                                            .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                                     }
                                     Spacer()
                                     if item.source != "calendar" && item.source != "harbor" {
@@ -184,46 +184,46 @@ struct DailyAttentionView: View {
                                         }.disabled(model.busy)
                                     }
                                 }
-                                Text(item.reason).font(.callout)
+                                Text(item.reason).font(.harbor(.footnote, on: .window))
                                 if item.source != "calendar" && item.source != "harbor" {
                                     Stepper("\(durations[item.id] ?? item.suggested_minutes) min estimate for your plan", value: Binding(
                                         get: { durations[item.id] ?? item.suggested_minutes },
                                         set: { durations[item.id] = $0 }), in: 1...480, step: 5)
-                                        .font(.caption).frame(maxWidth: 330)
+                                        .font(.harbor(.caption, on: .window)).frame(maxWidth: 330)
                                 }
                                 if let due = item.due_ts {
                                     if item.all_day == true {
                                         Text("All day · " + (item.due_date ?? Date(timeIntervalSince1970: due).formatted(.dateTime.month().day())))
-                                            .font(.caption).foregroundStyle(.secondary)
+                                            .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                                     } else {
                                         Text(Date(timeIntervalSince1970: due), format: .dateTime.month().day().hour().minute().timeZone())
-                                            .font(.caption).foregroundStyle(.secondary)
+                                            .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                                     }
                                 }
                                 DisclosureGroup("Source evidence") {
                                     VStack(alignment: .leading, spacing: 6) {
                                         if !item.quote.isEmpty { Text(item.quote).textSelection(.enabled) }
-                                        Text(item.reference).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                                        Text(item.reference).font(.harbor(.caption, on: .window, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
                                         Text("Use this reference to ask Harbor about the original source. Adding a task changes your Harbor plan.")
-                                            .font(.caption).foregroundStyle(.secondary)
+                                            .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                                     }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
-                                }.font(.caption)
+                                }.font(.harbor(.caption, on: .window))
                             }.padding(7).frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                     if workspace.attention_omitted > 0 {
-                        Text("\(workspace.attention_omitted) additional attention items are outside this bounded view.").font(.caption)
+                        Text("\(workspace.attention_omitted) additional attention items are outside this bounded view.").font(.harbor(.caption, on: .window))
                     }
                     GroupBox("Source coverage") {
                         VStack(alignment: .leading, spacing: 10) {
                             ForEach(workspace.source_coverage) { source in
                                 VStack(alignment: .leading, spacing: 3) {
                                     Label(source.source.capitalized, systemImage: source.ready ? "checkmark.circle" : "clock.badge.exclamationmark")
-                                    Text(source.detail).font(.caption).foregroundStyle(.secondary)
-                                    if source.omitted > 0 { Text("\(source.omitted) source records not inspected or displayed.").font(.caption).foregroundStyle(.orange) }
+                                    Text(source.detail).font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
+                                    if source.omitted > 0 { Text("\(source.omitted) source records not inspected or displayed.").font(.harbor(.caption, on: .window)).foregroundStyle(TodayInk.attention) }
                                 }
                             }
-                            Text(workspace.behavior_detail).font(.caption).foregroundStyle(.secondary)
+                            Text(workspace.behavior_detail).font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                         }.padding(6).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 } else {
@@ -356,19 +356,19 @@ struct DailyEmailSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Email my day plan daily").font(.title2.bold())
+            Text("Email my day plan daily").font(.harbor(size: 17, weight: .bold))
             Text("Each email is newly composed from Calendar, Reminders, email, Messages, Notes and your Harbor tasks, with source coverage and tentative behavioral holds. The preview is an example; future plans will change.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.harbor(.footnote, on: .window)).foregroundStyle(.secondary)
             if let status = delivery.status {
                 Label(status.settings.enabled ? "Daily email is enabled" : "Daily email is off", systemImage: status.settings.enabled ? "envelope.badge" : "envelope")
-                Text(status.identity_detail).font(.caption).foregroundStyle(.secondary)
+                Text(status.identity_detail).font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                 if status.delivery_allowed == false {
                     Text("Harbor’s current access policy blocks email. Review its access settings before enabling automatic delivery.")
-                        .font(.caption).foregroundStyle(.orange)
+                        .font(.harbor(.caption, on: .window)).foregroundStyle(TodayInk.attention)
                 }
                 if status.settings.enabled && !status.consent_current {
                     Text("Connected-account eligibility changed. Review and enable again before another email can be submitted.")
-                        .font(.caption).foregroundStyle(.orange)
+                        .font(.harbor(.caption, on: .window)).foregroundStyle(TodayInk.attention)
                 }
                 Picker("My connected address", selection: $delivery.recipient) {
                     if status.own_addresses.isEmpty { Text("Waiting for connected Mail accounts").tag("") }
@@ -382,22 +382,22 @@ struct DailyEmailSettingsView: View {
                     TextField("IANA timezone", text: $delivery.timezone)
                 }
                 Text("Harbor must be running and Mail connected. Late delivery is skipped after 30 minutes. A restart or changed account requires review again. Pausing stops future submissions; one already in progress may finish.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                 if let result = status.last_result {
                     Text("Last plan (\(result.day)): \(result.status.replacingOccurrences(of: "_", with: " ")) — \(result.detail)")
-                        .font(.caption).textSelection(.enabled)
+                        .font(.harbor(.caption, on: .window)).textSelection(.enabled)
                 }
                 if let health = status.health, ["waiting_for_sources", "waiting_for_self_identity", "blocked_by_policy", "connected_accounts_changed_review_settings"].contains(health.state) {
-                    Text(health.state.replacingOccurrences(of: "_", with: " ").capitalized).font(.caption).foregroundStyle(.orange)
+                    Text(health.state.replacingOccurrences(of: "_", with: " ").capitalized).font(.harbor(.caption, on: .window)).foregroundStyle(TodayInk.attention)
                 }
             }
-            if !delivery.error.isEmpty { Text(delivery.error).foregroundStyle(.red).font(.callout) }
+            if !delivery.error.isEmpty { Text(delivery.error).foregroundStyle(TodayInk.danger).font(.harbor(.footnote, on: .window)) }
             if let preview = delivery.preview {
-                Text("Example email to \(delivery.recipient)").font(.headline)
+                Text("Example email to \(delivery.recipient)").font(.harbor(.body, on: .window, weight: .bold))
                 Text(preview.subject).bold()
                 ScrollView { Text(preview.body).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
                     .frame(minHeight: 140, maxHeight: 250).padding(10).background(.quaternary.opacity(0.3)).clipShape(RoundedRectangle(cornerRadius: 8))
-                Text(preview.explanation).font(.caption).foregroundStyle(.secondary)
+                Text(preview.explanation).font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
             }
             HStack {
                 Button("Close") { dismiss() }
@@ -415,6 +415,7 @@ struct DailyEmailSettingsView: View {
                 }
             }
         }
+        .font(.harbor(.body, on: .window))
         .padding(24).frame(width: 760).disabled(delivery.busy)
         .task { await delivery.load(today) }
         .onChange(of: delivery.recipient) { delivery.preview = nil }

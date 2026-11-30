@@ -1758,7 +1758,15 @@ async def email_triage(message_id: str, action: str) -> str:
                         question="I can archive an email, mark it read or unread, or flag or unflag it. "
                                  "Which would you like?")
     operation, extra, receipt = _TRIAGE_ACTIONS[action]
-    res = await app_request(operation, {"message_id": message_id, **extra})
+    # The app refuses a Message-ID that more than one Mail account holds unless the
+    # account is named; it is named only when the cached copy says which one.
+    try:
+        from service.tools import email_tools
+        account, account_id = email_tools.mail_account_for(message_id)
+    except Exception:  # noqa: BLE001 — a cache problem leaves the app to find it
+        account, account_id = "", ""
+    where = {key: value for key, value in (("account", account), ("account_id", account_id)) if value}
+    res = await app_request(operation, {"message_id": message_id, **extra, **where})
     if not res.get("ok"):
         return f"(couldn't update the message: {res.get('error') or 'unknown error'})"
     return receipt

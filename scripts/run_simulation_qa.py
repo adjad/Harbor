@@ -273,8 +273,8 @@ PROFILE_TESTS = {
     # Fresh-install model detection over fake model folders and fake /v1/models answers.
     "tests/test_setup_existing_omlx.py",
     "tests/test_onboarding_window.py",
-    # Settings and Setup as sections of the Harbor window, read from the Swift sources.
-    "tests/test_settings_in_window.py",
+    # Settings and the setup guide in the notch, read from the Swift sources.
+    "tests/test_settings_in_notch.py",
     # The app's idle-time polling cadences, read from the Swift and service sources.
     "tests/test_idle_polling_swift_contract.py",
     "tests/test_super_model_routing.py",
@@ -376,6 +376,34 @@ PROFILE_TESTS = {
 # is classified here; this prevents an innocently named live test from entering
 # an offline release gate without review.
 ADDITIONAL_FULL_TESTS = {
+    # The audit's regression tests: pure Python over scratch stores, fakes and source text; the
+    # reader-sandbox module starts real sandboxed children on synthetic files and skips where
+    # a sandbox cannot be nested.
+    "tests/test_mail_outside_inbox_is_considered.py",
+    "tests/test_urgent_notice.py",
+    "tests/test_brief_lists_show_everything.py",
+    "tests/test_important_mail_not_filtered.py",
+    "tests/test_important_texts_not_filtered.py",
+    "tests/test_mail_held_and_unchecked_visible.py",
+    "tests/test_mail_memory_keeps_important.py",
+    "tests/test_notch_rows_keep_unanswered.py",
+    "tests/test_partial_sync_keeps_items.py",
+    "tests/test_proactive_keeps_important_candidates.py",
+    "tests/test_triage_keeps_important.py",
+    "tests/test_audit_background_resilience.py",
+    "tests/test_audit_document_child_sandbox.py",
+    "tests/test_audit_fs_read_private_paths.py",
+    "tests/test_audit_phone_token_idle_expiry.py",
+    "tests/test_cache_restore_recorded_install.py",
+    "tests/test_email_triage_account.py",
+    "tests/test_harbor_reset_legacy_keychain.py",
+    "tests/test_message_draft_paste.py",
+    "tests/test_notch_overlay_audit_fixes.py",
+    "tests/test_notch_settings_complete.py",
+    "tests/test_notch_ui_hit_targets_and_states.py",
+    "tests/test_script_runner_html_policy.py",
+    "tests/test_sync_persist_and_proactive_races.py",
+    "tests/test_window_planner_memory_ui.py",
     "tests/test_final_weather_place.py",
     "tests/test_final_emails_to_answer.py",
     # rc3 fix batch: one file per fixed area (pure Python, stub models, scratch stores, or source

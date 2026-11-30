@@ -208,8 +208,7 @@ def test_a_hostile_subject_is_only_compared():
 @pytest.fixture
 def native(monkeypatch):
     from service.mail_memory import bridge
-    monkeypatch.setattr(sources, "_native_sent", [])
-    monkeypatch.setattr(sources, "_native_sent_at", None)
+    sources.forget_native_sent()
     monkeypatch.setattr(sources, "sent_rows", lambda: [])
     calls = []
 
@@ -223,7 +222,7 @@ def native(monkeypatch):
 def test_apple_mail_is_read_at_most_every_few_minutes(native):
     assert asyncio.run(sources.all_sent_rows(NOW))[0]["subject"] == "Attendance"
     asyncio.run(sources.all_sent_rows(NOW + 60))
-    assert native == [sources.NATIVE_SENT_DAYS]
+    assert native == [sources.NATIVE_SENT_READ_DAYS]
     asyncio.run(sources.all_sent_rows(NOW + sources.NATIVE_SENT_EVERY_S + 1))
     assert len(native) == 2
 
@@ -245,8 +244,7 @@ def test_a_failed_read_keeps_what_was_known_and_never_raises(native, monkeypatch
 
 
 def test_no_app_and_no_gmail_is_simply_no_rows(monkeypatch):
-    monkeypatch.setattr(sources, "_native_sent", [])
-    monkeypatch.setattr(sources, "_native_sent_at", None)
+    sources.forget_native_sent()
     monkeypatch.setattr(sources, "sent_rows", lambda: [])
     assert asyncio.run(sources.all_sent_rows(NOW)) == []
 

@@ -85,12 +85,10 @@ DUE_LEAD_S = 30 * 60
 MAX_LINES = 4                       # the newest unanswered lines read for the ask
 NAME_MAX = 40
 MAX_TO = 2                          # the user plus at most one other in To
-SENT_EVERY_S = 300.0                # Sent mail is read at most this often
 SENT_TIMEOUT_S = 10.0
 SENT_FRESH_S = 600.0                # a linked Gmail account's Sent synced within this, or it's stale
 AWAKE_GRACE_S = 30 * 60             # Apple Mail's Sent counts only after this long awake with Mail running
 SLEEP_JUMP_S = 120.0                # wall clock running ahead of the monotonic clock by this much = a sleep
-NATIVE_SENT_DAYS = 31               # the app's limit: covers the 30-day "writes to often" window
 # Texts stay off until the user's own tapbacks reach the cache: a "Loved" ask
 # reads as unanswered today (MessagesReader drops every reaction).
 TEXTS_ENABLED = False
@@ -735,38 +733,26 @@ def audit_fields(plan: dict) -> dict:
 # --- one cycle ------------------------------------------------------------------------
 
 
-_sent_cache: dict = {"at": None, "rows": [], "fresh": False}
-
-
 async def read_sent_fresh() -> tuple[list[dict], float | None, bool]:
     """(the user's sent mail, when Apple Mail's Sent index was read or None,
     whether the Google Sent rows could be read).
 
-    The app reads Mail's own index on disk (never the network) for the last 31
-    days, at most every SENT_EVERY_S and never longer than SENT_TIMEOUT_S; the
-    time returned is when that read began, so a cached read is judged by its own
-    age (apple_mail_current). The linked Gmail accounts' Sent rows are taken as
-    they are now, never from a cache older than their own freshness verdict, and
-    a failed Google read marks every Google account stale (`plans`)."""
-    import asyncio
+    Apple Mail's rows are the shared read (sources.read_native_sent: the app reads
+    Mail's own index on disk, never the network, for the last 31 days), waited on
+    for at most SENT_TIMEOUT_S; the time returned is when that read began, so a
+    cached read is judged by its own age (apple_mail_current), and a failed read
+    gives no rows. The linked Gmail accounts' Sent rows are taken as they are now,
+    never from a cache older than their own freshness verdict, and a failed Google
+    read marks every Google account stale (`plans`)."""
+    from service.proactive import sources
     try:
         from service import gmail_source
         gmail, google_ok = list(gmail_source.sent_rows()), True
     except Exception:  # noqa: BLE001
         gmail, google_ok = [], False
-    now = time.time()
-    at = _sent_cache["at"]
-    if at is None or not 0 <= now - at < SENT_EVERY_S:
-        _sent_cache.update(at=now, rows=[], fresh=False)
-        try:
-            from service.mail_memory import bridge
-            rows, _capped = await asyncio.wait_for(
-                bridge.read_sent(NATIVE_SENT_DAYS, timeout=SENT_TIMEOUT_S - 1), SENT_TIMEOUT_S)
-            _sent_cache.update(rows=list(rows), fresh=True)
-        except Exception:  # noqa: BLE001 — the app is away, Mail can't be read, or it took too long: not fresh
-            pass
-    read_at = float(_sent_cache["at"]) if _sent_cache["fresh"] else None
-    return gmail + list(_sent_cache["rows"]), read_at, google_ok
+    native = await sources.read_native_sent(timeout=SENT_TIMEOUT_S)
+    rows, read_at = native if native is not None else ([], None)
+    return gmail + rows, read_at, google_ok
 
 
 _clock: dict = {"offset": None, "awake_since": None}

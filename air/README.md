@@ -305,7 +305,10 @@ Read this before "cleaning up" anything.
 
 - **Tailscale** is not installed on either machine. Install it here, sign in to
   the user's tailnet, report the MagicDNS hostname. Until then the Air is
-  LAN-only (it was at `10.0.0.142`). The service binds `0.0.0.0` already.
+  reachable from this Mac only: by default the service listens on loopback and,
+  once `tailscale ip -4` answers, on the Tailscale address too (restart it after
+  Tailscale comes up). Set `"bind_host": "0.0.0.0"` in `~/.harborair/config.json`
+  only to open it to the LAN on purpose.
 - **The Pro-side puller does not exist yet** — nothing on the Pro calls
   `GET /summaries` or `/summaries/ack`. That is Pro-side work; report the
   Air's hostname + API key and the user will have it built there.

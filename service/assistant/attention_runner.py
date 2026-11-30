@@ -414,7 +414,13 @@ async def undo(source_id: str) -> dict:
 
 
 def capture_sources() -> tuple[list[dict], list[dict], object, object]:
-    """Only existing admitted publications; never warm a cache or scan a source."""
+    """Only existing cached mail and messages; never warm a cache or scan a source.
+
+    Mail is the admitted snapshot plus the cached bodies and headers it does not
+    cover (email_tools.attention_mail_rows), so a Google-only account, an
+    account whose read failed or a snapshot gone stale still offers its mail.
+    Mail never captures itself: every mail candidate is a card the person adds.
+    """
     from service.tools import email_tools, imessage_tools
     from service.assistant.daily_workspace import important_email_rows
     from service.attention.event_capture import mail_items
@@ -422,17 +428,18 @@ def capture_sources() -> tuple[list[dict], list[dict], object, object]:
     records = (feed.get('records') or []) if (feed.get('state') == 'ready'
         and (feed.get('coverage') or {}).get('status') != 'unavailable') else []
     mail = email_tools.raw_email_snapshot()
+    now = time.time()
+    available = email_tools.attention_mail_rows(mail, now=now)
+    selected = {id(r) for r, _ in important_email_rows(available, now=now)}
+    # Individually addressed course announcements can be automated and need
+    # not have two-way Messages contact. Institutional address + course cue
+    # are checked by the pure adapter.
+    _, school = mail_items(available)
     rows = []
-    if mail is not None:
-        selected = {id(r) for r, _ in important_email_rows(mail)}
-        # Individually addressed course announcements can be automated and need
-        # not have two-way Messages contact. Institutional address + course cue
-        # are checked by the pure adapter, using only admitted current rows.
-        _, school = mail_items(list(mail.rows))
-        for row in mail.rows:
-            adapted, _ = mail_items([row])
-            if id(row) in selected or (adapted and adapted[0].id in school):
-                rows.append(dict(row))
+    for row in available:
+        adapted, _ = mail_items([row])
+        if id(row) in selected or (adapted and adapted[0].id in school):
+            rows.append(dict(row))
     return list(records), rows, feed, mail
 
 

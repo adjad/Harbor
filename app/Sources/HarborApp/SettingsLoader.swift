@@ -4,8 +4,11 @@ import Security
 import ServiceManagement
 import SwiftUI
 
+// What the notch's settings sections (NotchSettings/) read and write: SettingsLoader,
+// the cloud key stores behind it and the provider presets. The sections are the views.
+
 extension Notification.Name {
-    /// Settings › General's Export Chat Debug Log…: AppDelegate writes every chat since Harbor opened.
+    /// Settings › Advanced's chat debug log Export: AppDelegate writes every chat since Harbor opened.
     static let harborExportDebugLog = Notification.Name("HarborExportDebugLog")
 }
 
@@ -166,7 +169,7 @@ private struct PendingCloudCredential {
     }
 }
 
-private struct CloudProviderPreset: Identifiable {
+struct CloudProviderPreset: Identifiable {
     let id: String
     let label: String
     let provider: String
@@ -218,8 +221,8 @@ final class SettingsLoader: ObservableObject {
     @Published private(set) var roleSaveProblem: String?
     // Full access as the service last confirmed it; nil until confirmed or
     // when a read or write couldn't be confirmed. Never shown as "off" while nil.
-    // This is Harbor's one Full access source: Settings, quick settings and the
-    // Harbor window's composer all read and write it through this loader.
+    // This is Harbor's one Full access source: the notch's settings and the
+    // Harbor window's composer both read and write it through this loader.
     @Published private(set) var fullAccess: Bool?
     @Published private(set) var fullAccessPending = false
     /// Set when the service applied the last change but couldn't save it, so it
@@ -252,7 +255,10 @@ final class SettingsLoader: ObservableObject {
     @Published private(set) var idleSaveProblem: String?
     private var confirmedIdleMinutes: Double = 5
     private var idleSaveGeneration = 0
-    @Published var humanizerEnabled = false
+    /// "Human-sounding replies" as the service last confirmed it; nil until confirmed
+    /// and when a read or write couldn't be, never shown as off while nil.
+    @Published private(set) var humanizerEnabled: Bool?
+    @Published private(set) var humanizerPending = false
     @Published var useLogEnabled = true
     @Published var useLogBytes = 0
     @Published var useLogStatus: String?
@@ -260,6 +266,8 @@ final class SettingsLoader: ObservableObject {
     /// it on, whether it is saved on, and a switch in flight or its last problem.
     @Published var geminiEverythingAvailable = false
     @Published var geminiEverythingEnabled = false
+    /// The service has answered at least once; until then the switch is not shown as off.
+    @Published private(set) var geminiEverythingKnown = false
     @Published var geminiEverythingBusy = false
     @Published var geminiEverythingProblem: String?
     /// A cloud role or Super Model is on: those requests use the cloud provider even
@@ -319,7 +327,7 @@ final class SettingsLoader: ObservableObject {
     private var savedCloudBaseURL = ""
     private var savedCloudCredentialName = "cloud"
 
-    fileprivate let cloudPresets = [
+    let cloudPresets = [
         CloudProviderPreset(id: "openrouter", label: "OpenRouter", provider: "openrouter",
                             baseURL: "https://openrouter.ai", apiPrefix: "/api/v1"),
         CloudProviderPreset(id: "openai", label: "OpenAI", provider: "openai-compatible",
@@ -341,11 +349,6 @@ final class SettingsLoader: ObservableObject {
         (id: "research", label: "Research"),
     ]
 
-    // "research" is deliberately last and optional: service/research/
-    // orchestrator.py's _research_model() falls back to the `coding` role
-    // whenever no explicit "research" override is set, so leaving this on
-    // its default isn't a broken state — it's the normal one.
-    let roleOrder = ["fast", "coding", "reasoning", "general", "research"]
     private let client = HarborClient()
 
     func label(_ r: String) -> String {
@@ -435,7 +438,7 @@ final class SettingsLoader: ObservableObject {
                 self.idleMinutes = idle
                 self.confirmedIdleMinutes = idle
             }
-            self.humanizerEnabled = await client.humanizerEnabled()
+            await self.refreshHumanizer()
             await self.refreshUseLog()
             await self.refreshBehavior()
             await self.refreshAttachmentBackground()
@@ -1096,6 +1099,7 @@ final class SettingsLoader: ObservableObject {
         geminiEverythingAvailable = object["available"] as? Bool == true
         geminiEverythingEnabled = object["enabled"] as? Bool == true
         geminiCloudRolesOn = object["cloud_roles_on"] as? Bool == true
+        geminiEverythingKnown = true
     }
 
     /// Saves the switch, then restarts Harbor's service so every part of Harbor moves to
@@ -1112,6 +1116,7 @@ final class SettingsLoader: ObservableObject {
             geminiEverythingAvailable = object["available"] as? Bool == true
             geminiEverythingEnabled = object["enabled"] as? Bool == true
             geminiCloudRolesOn = object["cloud_roles_on"] as? Bool == true
+            geminiEverythingKnown = true
             if object["restart_required"] as? Bool == true {
                 NotificationCenter.default.post(name: .harborRestartBackend, object: nil)
             }
@@ -1121,6 +1126,7 @@ final class SettingsLoader: ObservableObject {
             if let object = try? await request("GET", path: "inference/cloud/everything") {
                 geminiEverythingAvailable = object["available"] as? Bool == true
                 geminiEverythingEnabled = object["enabled"] as? Bool == true
+                geminiEverythingKnown = true
             }
         }
     }
@@ -1156,9 +1162,21 @@ final class SettingsLoader: ObservableObject {
         }
     }
 
+    func refreshHumanizer() async {
+        guard !humanizerPending else { return }
+        let confirmed = await client.humanizerEnabled()
+        guard !humanizerPending else { return }
+        humanizerEnabled = confirmed
+    }
+
+    /// One change at a time, like Save memory; the row shows what the service read back.
     func setHumanizerEnabled(_ on: Bool) {
-        humanizerEnabled = on
-        Task { self.humanizerEnabled = await client.setHumanizerEnabled(on) }
+        guard !humanizerPending else { return }
+        humanizerPending = true
+        Task {
+            self.humanizerEnabled = await self.client.setHumanizerEnabled(on)
+            self.humanizerPending = false
+        }
     }
 
     func refreshBehavior() async {
@@ -1242,7 +1260,7 @@ final class SettingsLoader: ObservableObject {
         }
     }
 
-    /// The settings quick settings shows, without the models and providers.
+    /// The switches the notch's settings read as they open, without the models and providers.
     func refreshQuick() async {
         await refreshFullAccess()
         await refreshSaveWhenAway()
@@ -1398,11 +1416,12 @@ final class SettingsLoader: ObservableObject {
 
     #if HARBOR_NOTCH_QA || HARBOR_CHAT_QA
     func qaShow(fullAccess: Bool?, briefTimes: HarborClient.BriefTimes?,
-                saveWhenAway: Bool? = nil, saveMemory: Bool? = nil) {
+                saveWhenAway: Bool? = nil, saveMemory: Bool? = nil, humanizer: Bool? = nil) {
         self.fullAccess = fullAccess
         self.briefTimes = briefTimes
         self.saveWhenAway = saveWhenAway
         self.saveMemory = saveMemory
+        self.humanizerEnabled = humanizer
     }
     #endif
 
@@ -1438,7 +1457,7 @@ final class SettingsLoader: ObservableObject {
     /// What "Learn my routines" does with data, which differs when a remote
     /// inference server is configured (the learned summary is part of the prompt,
     /// and wording / event labeling would send calendar titles to that server).
-    /// Settings and quick settings both show exactly this.
+    /// The notch's settings show exactly this.
     var behaviorExplanation: String {
         if behaviorChanging {
             return behaviorStatus ?? "Updating learning settings. Waiting for confirmation…"
@@ -1533,1231 +1552,4 @@ final class SettingsLoader: ObservableObject {
             NotificationCenter.default.post(name: .harborInferenceConfigurationChanged, object: nil)
         }
     }
-}
-
-struct SettingsView: View {
-    /// Said with the chat debug log here and when it is saved.
-    static let debugLogPrivacyLine = "It includes your chats and what Harbor read for them, like mail and messages. "
-        + "Check it before sharing."
-    private struct Pane: Identifiable {
-        let id: String
-        let title: String
-        let symbol: String
-    }
-
-    private var behaviorExplanation: String { loader.behaviorExplanation }
-
-    private var fullAccessLabel: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("Full access")
-                .font(.system(size: 14, weight: .medium))
-            Text(loader.fullAccessExplanation)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    /// Every standing Always allow / Always block rule, each with Remove, so a
-    /// rule made on a card can be found again and taken back.
-    private var standingRulesSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(StandingRule.title)
-                .font(.system(size: 14, weight: .medium))
-            Text(StandingRule.caption)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if let rules = loader.standingRules {
-                if rules.isEmpty {
-                    Text(StandingRule.noRules).font(.caption).foregroundStyle(.secondary)
-                }
-                ForEach(rules) { rule in
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(rule.tool).font(.system(size: 13, design: .monospaced))
-                            Text(rule.summary)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                                .truncationMode(.middle)
-                        }
-                        Spacer(minLength: 8)
-                        Button("Remove") { loader.removeStandingRule(rule) }
-                            .controlSize(.small)
-                            .disabled(loader.standingRulesBusy)
-                            .help("Remove this rule. Harbor checks this action the usual way again.")
-                            .accessibilityLabel("Remove the rule for \(rule.tool), \(rule.summary)")
-                    }
-                }
-            } else if loader.standingRulesBusy || !loader.standingRulesAsked {
-                Text(StandingRule.checking).font(.caption).foregroundStyle(.secondary)
-            } else {
-                HStack(spacing: 10) {
-                    Text(StandingRule.unread).font(.caption).foregroundStyle(.secondary)
-                    Button("Check again") { Task { await loader.refreshStandingRules() } }
-                        .controlSize(.small)
-                }
-            }
-            if let status = loader.standingRulesStatus {
-                Text(status)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .task { await loader.refreshStandingRules() }
-    }
-
-    private var behaviorLearningLabel: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("Learn my routines")
-                .font(.system(size: 14, weight: .medium))
-            Text(behaviorExplanation)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    static func attachmentKeptLine(_ kept: Int) -> String {
-        "Kept text from \(kept) file\(kept == 1 ? "" : "s")."
-    }
-
-    /// Next to the mail controls. Unknown shows "Check", never a guessed on or off.
-    private var attachmentBackgroundRow: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let state = loader.attachmentBackground {
-                Toggle(isOn: Binding(get: { state.enabled },
-                                     set: { loader.setAttachmentBackground($0) })) {
-                    attachmentBackgroundLabel
-                }
-                .toggleStyle(.switch)
-                .tint(palette.accent)
-                .disabled(loader.attachmentBackgroundPending)
-                .accessibilityLabel("Read new attachments in the background")
-                if state.kept > 0 {
-                    Text(Self.attachmentKeptLine(state.kept))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            } else {
-                attachmentBackgroundLabel
-                Button("Check") { Task { await loader.refreshAttachmentBackground() } }
-                    .controlSize(.small)
-                    .disabled(loader.attachmentBackgroundPending)
-                    .accessibilityLabel("Check whether Harbor reads new attachments in the background")
-            }
-        }
-    }
-
-    private var attachmentBackgroundLabel: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("Read new attachments in the background")
-                .font(.system(size: 14, weight: .medium))
-            Text("Lets Harbor find a file by what's inside it. Reading happens on this Mac without the model, and the text is kept for 30 days.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var panes: [Pane] {
-        #if HARBOR_SETTINGS_QA
-        [Pane(id: "models", title: "Models", symbol: "cpu")]
-        #else
-        [Pane(id: "general", title: "General", symbol: "slider.horizontal.3"),
-         Pane(id: "models", title: "Models", symbol: "cpu"),
-         Pane(id: "google", title: "Google", symbol: "envelope.badge.shield.half.filled"),
-         Pane(id: "activity", title: "Activity", symbol: "clock.arrow.circlepath"),
-         Pane(id: "privacy", title: "Privacy", symbol: "hand.raised")]
-        #endif
-    }
-
-    // App-scoped (AppDelegate owns it), shared with the notch's quick settings,
-    // so both show the same confirmed and pending states.
-    @ObservedObject private var loader: SettingsLoader
-    /// Open at login, beside the permissions (it moved from setup's last step to
-    /// its Permissions step, 2026-10-29); macOS's answer, read when Privacy opens.
-    @StateObject private var launchAtLogin = LaunchAtLogin()
-    /// The Harbor window's Settings section (true), or the standalone form with its
-    /// own sidebar, fixed frame and black surface (false), which only the
-    /// HARBOR_SETTINGS_QA render still uses. Embedded, it follows the Mac's appearance.
-    private let embedded: Bool
-    /// Settings › Models › Setup's guide, the app's one SetupGuideModel. Without
-    /// one (the QA harnesses) Setup guide… posts .harborOpenSetupGuide instead.
-    private let setup: SetupGuideModel?
-    /// Setup is standing in for the first-run window, hidden while it is up:
-    /// Setup offers the way back to it.
-    private let setupStandsInForWelcome: Bool
-    @MainActor init(loader: SettingsLoader, setup: SetupGuideModel? = nil, embedded: Bool = false,
-                    setupStandsInForWelcome: Bool = false) {
-        self.loader = loader
-        self.setup = setup
-        self.embedded = embedded
-        self.setupStandsInForWelcome = setupStandsInForWelcome
-    }
-    /// Where Settings keeps its last pane, so it reopens where the person left it.
-    /// AppDelegate writes them too, to open Settings › Models › Setup.
-    static let paneKey = "HarborSettingsPane"
-    static let modelsPaneKey = "HarborModelsPane"
-    private var palette: ThemePalette { embedded ? .harborWindow : .notch }
-    @ObservedObject private var sync = SyncProgress.shared
-    // Keep the last-used settings pane so reopening Settings returns to the
-    // user's context when the window opens again.
-    @AppStorage(SettingsView.paneKey) private var selectedPane = "models"
-    @AppStorage(SettingsView.modelsPaneKey) private var modelsPane = "assignments"
-    // Off by default — see BrowserHistoryReader's doc comment on why this
-    // needs its own explicit opt-in rather than following Mail/Notes/Messages
-    // (which sync as soon as their own TCC permission is granted).
-    @AppStorage(BrowserHistoryReader.enabledKey) private var browserHistoryEnabled = false
-    @AppStorage(ContactsReader.enabledKey) private var contactsEnabled = true
-    @ObservedObject private var browserPrivacySync = BrowserHistoryReader.delivery
-    @ObservedObject private var contactsPrivacySync = ContactsReader.delivery
-    @State private var confirmForgetBehavior = false
-    @State private var confirmGeminiEverything = false
-    @State private var confirmDeleteUseLog = false
-    /// Set once the person has read and accepted what leaves the Mac; later turns
-    /// on skip the question. Turning it off never asks.
-    @AppStorage("HarborGeminiEverythingConsented") private var geminiEverythingConsented = false
-
-    /// What leaves the Mac while Gemini handles everything, said before it is turned on.
-    static let geminiEverythingDisclosure =
-        "While this is on, everything Harbor reads to answer you goes to Google's Gemini API: "
-        + "your questions, your voice recordings and meeting audio, and the mail, messages, "
-        + "calendar, reminders, notes, files, pictures and screen captures it uses for them, "
-        + "plus what it reads in the background for the Brief and Day. Google's terms for your "
-        + "API key apply. Turn it off to go back to the on-device model, which stays installed "
-        + "(cloud roles or Super Model you set in Models › Cloud keep using the cloud). "
-        + "Read-aloud stays on this Mac."
-
-    @ViewBuilder private var geminiEverythingRow: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Toggle(isOn: Binding(
-                get: { loader.geminiEverythingEnabled },
-                set: { on in
-                    if on && !geminiEverythingConsented {
-                        confirmGeminiEverything = true
-                    } else {
-                        Task { await loader.setGeminiEverything(on) }
-                    }
-                })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Gemini handles everything")
-                        .font(.system(size: 14, weight: .medium))
-                    Text(loader.geminiEverythingEnabled
-                         ? "On. Ask, Brief, Day, pictures, voice recordings, meetings and "
-                           + "background work run on Gemini through your API key, and your data "
-                           + "goes to Google to do it. "
-                           + "Turn off to go back to the private on-device model."
-                         : loader.geminiCloudRolesOn
-                         ? "Off. Ask, Brief and Day run on the on-device model; the cloud roles "
-                           + "or Super Model you chose in Models › Cloud still use your cloud provider."
-                         : loader.geminiEverythingAvailable
-                         ? "Off. Everything runs on the on-device model and stays on this Mac."
-                         : "Off. Connect a Gemini API key in Models › Cloud first.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if loader.geminiEverythingBusy {
-                        Text(loader.geminiEverythingEnabled ? "Switching back to this Mac…"
-                                                            : "Checking your Gemini key…")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    if let problem = loader.geminiEverythingProblem {
-                        Text(problem)
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            .toggleStyle(.switch)
-            .tint(palette.accent)
-            .disabled(loader.geminiEverythingBusy
-                      || (!loader.geminiEverythingAvailable && !loader.geminiEverythingEnabled))
-            if !loader.geminiEverythingAvailable && !loader.geminiEverythingEnabled {
-                Button("Set up Gemini in Cloud…") {
-                    selectedPane = "models"
-                    modelsPane = "cloud"
-                }
-                .controlSize(.small)
-            }
-        }
-        .alert("Let Gemini handle everything?", isPresented: $confirmGeminiEverything) {
-            Button("Cancel", role: .cancel) {}
-            Button("Turn On") {
-                geminiEverythingConsented = true
-                Task { await loader.setGeminiEverything(true) }
-            }
-        } message: {
-            Text(Self.geminiEverythingDisclosure)
-        }
-    }
-
-    var body: some View {
-        if embedded {
-            VStack(alignment: .leading, spacing: 0) {
-                embeddedHeader
-                paneScroll
-            }
-            .environment(\.themePalette, palette)
-            .foregroundStyle(ChatTheme.text)
-            .tint(palette.accent)
-            .task { refreshOnAppear() }
-        } else {
-            HStack(spacing: 0) {
-                sidebar
-                Rectangle().fill(Theme.hairline).frame(width: 1)
-                paneScroll
-            }
-            .frame(width: 760, height: 620)
-            .background(Theme.surface)
-            .foregroundStyle(Theme.textPrimary)
-            .tint(Theme.accent)
-            .preferredColorScheme(.dark)
-            .task { refreshOnAppear() }
-        }
-    }
-
-    private func refreshOnAppear() {
-        // The QA renders never reach Harbor's service.
-        #if !HARBOR_SETTINGS_QA && !HARBOR_CHAT_QA
-        loader.refresh()
-        #endif
-    }
-
-    /// The Harbor window's Settings header: the panes as one segmented row, in
-    /// place of the standalone form's sidebar.
-    private var embeddedHeader: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Settings").font(.system(size: 22, weight: .medium)).foregroundStyle(ChatTheme.text)
-                Text("Models, Google, activity, privacy and access.")
-                    .font(.system(size: 13)).foregroundStyle(ChatTheme.text2)
-            }
-            Picker("Settings", selection: $selectedPane) {
-                ForEach(panes) { pane in Text(pane.title).tag(pane.id) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-        }
-        .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 4)
-    }
-
-    @ViewBuilder
-    private var paneScroll: some View {
-        ScrollView(.vertical) {
-            if embedded {
-                // A readable column on a wide window, from the left like the other sections.
-                paneContent.padding(24)
-                    .frame(maxWidth: 720, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                paneContent.padding(24)
-            }
-        }
-        .scrollIndicators(.visible)
-    }
-
-    /// The standalone form's pane list.
-    private var sidebar: some View {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("SETTINGS")
-                    .font(.system(size: 11, weight: .semibold))
-                    .tracking(1.2)
-                    .foregroundStyle(Theme.textMuted)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 12)
-                ForEach(panes) { pane in
-                    Button { selectedPane = pane.id } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: pane.symbol).frame(width: 18)
-                            Text(pane.title)
-                            Spacer(minLength: 0)
-                        }
-                        .font(.system(size: 13, weight: selectedPane == pane.id ? .semibold : .medium))
-                        .foregroundStyle(selectedPane == pane.id ? Theme.textPrimary : Theme.textSecondary)
-                        .padding(.horizontal, 12)
-                        .frame(height: 36)
-                        .background(RoundedRectangle(cornerRadius: 9)
-                            .fill(selectedPane == pane.id ? Theme.chipFill : Color.clear))
-                        .overlay(RoundedRectangle(cornerRadius: 9)
-                            .stroke(selectedPane == pane.id ? Theme.chipStroke : Color.clear, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(pane.title)
-                }
-                Spacer(minLength: 0)
-            }
-            .frame(width: 164)
-            .padding(16)
-            .background(Theme.chipFill.opacity(0.35))
-    }
-
-    private var paneContent: some View {
-            VStack(alignment: .leading, spacing: 16) {
-                if selectedPane == "general" {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Personal memory").font(.title2.weight(.medium))
-                        Text("Review facts, evidence, and possible connections.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Research") { HarborRouter.shared.open(.research) }
-                    Button("Open Memory") { HarborRouter.shared.open(.memory(.facts)) }
-                }
-                Divider()
-                }
-                if selectedPane == "models" {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("Models").font(.title2.weight(.medium))
-                    VStack(alignment: .leading, spacing: 14) {
-                        if modelsPane == "assignments" {
-                        EngineSettingsView()
-                        Text("Pick a model for everyday use and one for coding")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                        ForEach(ModelUseGroups.all) { group in
-                            HStack(alignment: .center) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(group.title)
-                                        .font(.system(size: 14, weight: .medium))
-                                    Text(group.detail)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if loader.cloudStateUnknown || loader.localProviderStateUnknown {
-                                    Label("Assignment unknown", systemImage: "questionmark.circle")
-                                        .accessibilityLabel("Assignment unknown")
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 190, alignment: .trailing)
-                                } else if loader.groupOnLocalApp(group) {
-                                    Label("Local · \(loader.savedModelLabel(for: group.primary))",
-                                          systemImage: "desktopcomputer")
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 190, alignment: .trailing)
-                                } else if loader.savedCloudRoles.contains(group.primary) {
-                                    Label("Cloud · \(loader.savedModelLabel(for: group.primary))",
-                                          systemImage: "cloud.fill")
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 190, alignment: .trailing)
-                                } else if loader.roles.isEmpty {
-                                    Label("Model unknown", systemImage: "questionmark.circle")
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 190, alignment: .trailing)
-                                } else {
-                                    Picker("", selection: Binding(
-                                        get: { loader.selectedModel(for: group.primary) },
-                                        set: { loader.setGroup(group, $0) })) {
-                                        ForEach(loader.modelChoices(for: group), id: \.self) {
-                                            Text(OverlayModel.abbrev($0)).tag($0)
-                                        }
-                                    }
-                                    .pickerStyle(.menu)
-                                    .labelsHidden()
-                                    .redrawsOnAppearanceChange()
-                                    .frame(width: 190)
-                                    .accessibilityLabel(group.title)
-                                }
-                            }
-                            if group != ModelUseGroups.all.last { Divider() }
-                        }
-                        if let problem = loader.roleSaveProblem {
-                            Text(problem)
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Divider()
-                        HStack {
-                            Text("Manage downloaded models and cloud keys")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Local models…") { modelsPane = "local" }
-                            Button("Cloud…") { modelsPane = "cloud" }
-                            Button("Setup guide…") {
-                                if setup != nil {
-                                    modelsPane = "setup"
-                                } else {
-                                    NotificationCenter.default.post(name: .harborOpenSetupGuide, object: nil)
-                                }
-                            }
-                        }
-
-                        } else {
-                        Button {
-                            modelsPane = "assignments"
-                        } label: {
-                            Label("Models", systemImage: "chevron.left")
-                        }
-                        .buttonStyle(.link)
-                        }
-                        if modelsPane == "setup", let setup {
-                        SettingsSetupPane(model: setup, standsInForWelcome: setupStandsInForWelcome,
-                                          backToWelcome: { modelsPane = "assignments" })
-                        }
-                        if modelsPane == "local" {
-                        GroupBox {
-                            VStack(alignment: .leading, spacing: 12) {
-                                HStack(alignment: .firstTextBaseline) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("Local")
-                                            .font(.system(size: 15, weight: .semibold))
-                                        Text("Connect Ollama, LM Studio, llama.cpp, Ling, or another OpenAI-compatible app running on this Mac.")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Label(loader.localProviderDisplayStatus,
-                                          systemImage: loader.localProviderStateUnknown
-                                            ? "questionmark.circle" : loader.localProviderActive
-                                            ? "checkmark.circle.fill" : "circle.dashed")
-                                        .font(.caption)
-                                        .foregroundStyle(loader.localProviderActive
-                                                         && !loader.localProviderStateUnknown
-                                                         ? .green : .secondary)
-                                }
-                                if loader.localProviderStatus != loader.localProviderDisplayStatus {
-                                    Label(loader.localProviderStatus, systemImage: "info.circle")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                LabeledContent("App address") {
-                                    TextField("http://127.0.0.1:8767", text: $loader.localProviderBaseURL)
-                                        .textFieldStyle(.roundedBorder).frame(width: 300)
-                                }
-                                LabeledContent("API prefix") {
-                                    TextField("/v1", text: $loader.localProviderAPIPrefix)
-                                        .textFieldStyle(.roundedBorder).frame(width: 180)
-                                }
-                                HStack {
-                                    Button("Find Models") { loader.discoverLocalProviderModels() }
-                                        .disabled(loader.localProviderSaving)
-                                    if !loader.localProviderModels.isEmpty {
-                                        Picker("Available model", selection: $loader.localProviderModelID) {
-                                            ForEach(loader.localProviderModels, id: \.self) { model in
-                                                Text(model).tag(model)
-                                            }
-                                        }
-                                        .redrawsOnAppearanceChange()
-                                        .frame(width: 260)
-                                    }
-                                }
-                                LabeledContent("Model ID") {
-                                    TextField("Exact model ID", text: $loader.localProviderModelID)
-                                        .textFieldStyle(.roundedBorder).frame(width: 300)
-                                }
-                                LabeledContent("Context window") {
-                                    Stepper(value: $loader.localProviderContextWindow,
-                                            in: 512...262_144, step: 1024) {
-                                        Text("\(loader.localProviderContextWindow.formatted()) tokens")
-                                            .monospacedDigit().frame(width: 130, alignment: .trailing)
-                                    }
-                                }
-                                Text("What you set the app to load. Harbor measures the real window when it tests tool use and saves the smaller of the two.")
-                                    .font(.caption2).foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text("Use this app for")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                    ForEach([("reasoning", "Reasoning", "Answers questions; no tools."),
-                                             ("agent", "Agent", "Runs Harbor's tools: calendar, mail, messages, files, and more."),
-                                             ("coding", "Coding", "Code questions, with tools when needed.")],
-                                            id: \.0) { role, title, detail in
-                                        Toggle(isOn: Binding(
-                                            get: { loader.localProviderRoles.contains(role) },
-                                            set: { enabled in
-                                                if enabled { loader.localProviderRoles.insert(role) }
-                                                else { loader.localProviderRoles.remove(role) }
-                                            })) {
-                                            HStack(spacing: 6) {
-                                                Text(title).font(.system(size: 13, weight: .medium))
-                                                Text(detail).font(.caption).foregroundStyle(.secondary)
-                                            }
-                                        }
-                                        .toggleStyle(.checkbox)
-                                    }
-                                }
-                                .disabled(loader.localProviderStateUnknown || loader.localProviderSaving
-                                          || loader.localProviderTesting)
-                                HStack {
-                                    Button("Test Tool Calling") { loader.testLocalProviderTools() }
-                                        .disabled(loader.localProviderSaving || loader.localProviderTesting
-                                                  || loader.localProviderModelID.isEmpty
-                                                  || loader.localProviderStateUnknown)
-                                    if loader.localProviderTesting { ProgressView().controlSize(.small) }
-                                    Text("Checks the real context window and that the model can call tools. Uses only made-up prompts.")
-                                        .font(.caption2).foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                if let report = loader.localProviderQualification {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        ForEach(report.checks) { check in
-                                            Label(check.label, systemImage: check.ok ? "checkmark.circle.fill"
-                                                  : check.required ? "xmark.circle.fill" : "exclamationmark.triangle.fill")
-                                                .font(.caption)
-                                                .foregroundStyle(check.ok ? Color.green
-                                                                 : check.required ? Color.red : Color.orange)
-                                            if !check.ok && !check.detail.isEmpty {
-                                                Text(check.detail).font(.caption2).foregroundStyle(.secondary)
-                                                    .padding(.leading, 22)
-                                                    .fixedSize(horizontal: false, vertical: true)
-                                            }
-                                        }
-                                        if !report.hint.isEmpty {
-                                            Text(report.hint).font(.caption).foregroundStyle(.primary)
-                                                .padding(8)
-                                                .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.12)))
-                                                .fixedSize(horizontal: false, vertical: true)
-                                        }
-                                    }
-                                }
-                                Text(loader.localProviderStateUnknown
-                                     ? "Harbor cannot confirm the current assignment. Use Refresh models before changing this connection."
-                                     : loader.localProviderConnected && !loader.localProviderSavedAssigned
-                                     ? "This app is connected but nothing is assigned to it. Choose what to use it for, then Test & Save."
-                                     : loader.localProviderRoles.contains("agent") || loader.localProviderRoles.contains("coding")
-                                     ? "With Agent or Coding selected, the results of Harbor's tools — your calendar, mail, messages, notes and files — are sent to this app to answer you. Harbor tests tool calling first and saves the context window the app really uses. Routing, summaries, search and memory still use Harbor's managed models, and skills stay on this Mac's managed model. A local app without an API key is not identity-verified; connect only one you trust."
-                                     : "Reasoning prompts are sent to this app when Super Model is off. Harbor does not automatically send earlier conversation summaries or remembered facts. Routing, summary generation, and tool use stay with managed models. A local app without an API key is not identity-verified; connect only one you trust.")
-                                    .font(.caption2).foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                HStack {
-                                    if loader.localProviderConnected {
-                                        Button("Disconnect", role: .destructive) {
-                                            loader.disconnectLocalProvider()
-                                        }
-                                        .disabled(loader.localProviderSaving
-                                                  || loader.localProviderStateUnknown)
-                                    }
-                                    Spacer()
-                                    if loader.localProviderSaving { ProgressView().controlSize(.small) }
-                                    Button(loader.localProviderConnected ? "Test & Save" : "Connect") {
-                                        loader.connectLocalProvider()
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .disabled(loader.localProviderSaving || loader.localProviderTesting
-                                              || loader.localProviderStateUnknown
-                                              || loader.localProviderModelID.isEmpty
-                                              || loader.localProviderRoles.isEmpty)
-                                }
-                            }
-                            .padding(4)
-                        }
-                        }
-                        if modelsPane == "cloud" {
-                        GroupBox {
-                            VStack(alignment: .leading, spacing: 12) {
-                                HStack(alignment: .firstTextBaseline) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("Cloud inference")
-                                            .font(.system(size: 15, weight: .semibold))
-                                        Text("Connect selected workloads while keeping routing and summaries local.")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Label(loader.cloudStateUnknown ? "Status unknown" : loader.cloudStatus,
-                                          systemImage: loader.cloudStateUnknown || loader.cloudTestOutcomeUnknown
-                                            ? "questionmark.circle" : loader.cloudConnected
-                                            ? "checkmark.circle.fill" : "circle.dashed")
-                                        .font(.caption)
-                                        .foregroundStyle(loader.cloudConnected && !loader.cloudStateUnknown
-                                                         && !loader.cloudTestOutcomeUnknown
-                                                         ? .green : .secondary)
-                                }
-
-                                if loader.cloudStateUnknown {
-                                    Label(loader.cloudStatus, systemImage: "info.circle")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-
-                                LabeledContent("Provider") {
-                                    Picker("Provider", selection: Binding(
-                                        get: { loader.cloudPreset },
-                                        set: { loader.selectCloudPreset($0) })) {
-                                        ForEach(loader.cloudPresets) { preset in
-                                            Text(preset.label).tag(preset.id)
-                                        }
-                                    }
-                                    .labelsHidden().redrawsOnAppearanceChange().frame(width: 210)
-                                }
-
-                                LabeledContent("HTTPS endpoint") {
-                                    TextField("https://provider.example", text: $loader.cloudBaseURL)
-                                        .textFieldStyle(.roundedBorder).frame(width: 300)
-                                }
-
-                                if loader.cloudPreset == "custom" {
-                                    LabeledContent("API prefix") {
-                                        TextField("/v1", text: $loader.cloudAPIPrefix)
-                                            .textFieldStyle(.roundedBorder).frame(width: 180)
-                                    }
-                                }
-
-                                LabeledContent("Model ID") {
-                                    TextField("provider/model-name", text: $loader.cloudModelID)
-                                        .textFieldStyle(.roundedBorder).frame(width: 300)
-                                }
-
-                                LabeledContent("API key") {
-                                    SecureField(loader.cloudConnected
-                                        ? "Leave blank to keep saved key" : "Stored only in Keychain",
-                                                text: $loader.cloudAPIKey)
-                                        .textFieldStyle(.roundedBorder).frame(width: 300)
-                                }
-
-                                LabeledContent("Context window") {
-                                    Stepper(value: $loader.cloudContextWindow,
-                                            in: 512...262_144, step: 1024) {
-                                        Text("\(loader.cloudContextWindow.formatted()) tokens")
-                                            .monospacedDigit().frame(width: 130, alignment: .trailing)
-                                    }
-                                }
-
-                                VStack(alignment: .leading, spacing: 7) {
-                                    Toggle(isOn: $loader.superModelEnabled) {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text("Super Model")
-                                                .font(.system(size: 13, weight: .semibold))
-                                            Text("Use this cloud model for non-sensitive questions and public web synthesis. Private data, context-dependent follow-ups, Mac access, and outbound actions stay local. Other apps and windows remain open.")
-                                                .font(.caption2).foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    .toggleStyle(.switch)
-                                    .disabled(loader.cloudStateUnknown)
-
-                                    Divider()
-
-                                    Text("Use cloud model for")
-                                        .font(.system(size: 13, weight: .medium))
-                                    HStack(spacing: 18) {
-                                        ForEach(loader.cloudRoleOptions, id: \.id) { role in
-                                            Toggle(role.label, isOn: Binding(
-                                                get: { loader.cloudRoles.contains(role.id) },
-                                                set: { loader.setCloudRole(role.id, enabled: $0) }))
-                                                .toggleStyle(.checkbox)
-                                                .disabled(loader.superModelEnabled
-                                                          || loader.cloudStateUnknown)
-                                        }
-                                    }
-                                    Text(loader.superModelEnabled
-                                         ? "Super Model overrides these workload choices while it is on. Public web tools run locally; the cloud model explains their results."
-                                         : loader.cloudRoles.contains("everything")
-                                         ? "All of Harbor runs on this model (set in config.yaml): Ask, Brief, summaries, drafts and tools. Your mail, texts and calendar go to the provider. Disconnect to return to local models."
-                                         : "Fast routing, message/email summaries, embeddings, and tool execution stay local.")
-                                        .font(.caption2).foregroundStyle(.secondary)
-                                }
-
-                                Label("Selected prompts and their conversation context are sent to the provider and may incur charges. Your API key stays in macOS Keychain.",
-                                      systemImage: "lock.shield")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-
-                                HStack {
-                                    if loader.cloudConnected {
-                                        Button("Disconnect", role: .destructive) {
-                                            loader.disconnectCloud()
-                                        }
-                                        .disabled(loader.cloudSaving || loader.cloudStateUnknown)
-                                    }
-                                    Spacer()
-                                    if loader.cloudSaving { ProgressView().controlSize(.small) }
-                                    Button(loader.cloudConnected ? "Test & Save" : "Connect") {
-                                        loader.connectCloud()
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .disabled(loader.cloudSaving || loader.cloudStateUnknown
-                                              || loader.cloudBaseURL.isEmpty
-                                              || loader.cloudModelID.isEmpty)
-                                }
-                            }
-                            .padding(4)
-                        }
-                        }
-                    }
-                }
-                }
-
-                // Background/scheduled work — currently just the mail history
-                // scan. Backed by SyncProgress.shared for the live bar, which
-                // MailReader's batch loop updates directly (same process).
-                if selectedPane == "google" {
-                    GoogleSettingsPane()
-                }
-                if selectedPane == "activity" {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("Activity").font(.title2.weight(.medium))
-                    VStack(alignment: .leading, spacing: 14) {
-                        syncStatusRow(
-                            title: "Mail history (up to a year)",
-                            fraction: sync.mailHistoryFraction,
-                            activeLabel: "Scanning…",
-                            lastDate: sync.mailHistoryLastSynced)
-                    }
-                }
-                }
-
-                // What Harbor is allowed to do (Access) and which accounts it
-                // reads from (Linked Accounts) — grouped as "Privacy & Access"
-                // since both answer "what can Harbor touch", just at different
-                // scopes (an action vs. a data source).
-                if selectedPane == "privacy" {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("Privacy & Access").font(.title2.weight(.medium))
-                    VStack(alignment: .leading, spacing: 14) {
-                        if let fullAccess = loader.fullAccess {
-                            Toggle(isOn: Binding(
-                                get: { fullAccess },
-                                set: { loader.setFullAccess($0) })) {
-                                fullAccessLabel
-                            }
-                            .toggleStyle(.switch)
-                            .tint(palette.accent)
-                            .disabled(loader.fullAccessPending)
-                        } else {
-                            VStack(alignment: .leading, spacing: 8) {
-                                fullAccessLabel
-                                HStack {
-                                    Button("Check status") { Task { await loader.refreshFullAccess() } }
-                                    Button("Turn Full access off") { loader.setFullAccess(false) }
-                                }
-                                .controlSize(.small)
-                                .disabled(loader.fullAccessPending)
-                            }
-                        }
-
-                        standingRulesSection
-
-                        Divider()
-
-                        Toggle(isOn: Binding(get: { browserHistoryEnabled }, set: {
-                            browserHistoryEnabled = $0
-                            BrowserHistoryReader.setEnabled($0)
-                        })) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Browser history")
-                                    .font(.system(size: 14, weight: .medium))
-                                Text(browserPrivacySync.pending
-                                     ? "Updating browser access. Harbor will retry until the backend confirms."
-                                     : browserHistoryEnabled
-                                     ? "Reading recent Safari + Chrome history so Harbor can answer "
-                                       + "questions about sites you've visited."
-                                     : "Off. Harbor does not read Safari or Chrome history.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text("Only the site, page, and title are kept — never the full "
-                                     + "URL's query string, which can carry search text or "
-                                     + "sign-in links.")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .toggleStyle(.switch)
-                        .tint(palette.accent)
-
-                        Divider()
-
-                        Toggle(isOn: Binding(get: { contactsEnabled }, set: {
-                            contactsEnabled = $0
-                            ContactsReader.setEnabled($0)
-                        })) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Contacts").font(.system(size: 14, weight: .medium))
-                                Text(contactsPrivacySync.pending
-                                     ? "Updating contact access. Harbor will retry until the backend confirms."
-                                     : contactsEnabled
-                                     ? "Uses permitted contacts to look up names, recipients, and birthdays."
-                                     : "Off. Cached contact names, recipients, and birthdays are cleared.")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .toggleStyle(.switch)
-                        .tint(palette.accent)
-
-                        Divider()
-
-                        MailMemorySettingsRow()
-
-                        Divider()
-
-                        attachmentBackgroundRow
-
-                        Divider()
-
-                        WritingStyleSettingsRow()
-
-                        Divider()
-
-                        ActForMeSettingsRow()
-
-                        Divider()
-
-                        DayCalendarSettingsRow()
-
-                        Divider()
-
-                        if loader.behaviorEnabled != nil {
-                            Toggle(isOn: Binding(
-                                get: { loader.behaviorEnabled == true },
-                                set: { loader.setBehaviorEnabled($0) })) {
-                                behaviorLearningLabel
-                            }
-                            .toggleStyle(.switch)
-                            .tint(palette.accent)
-                            .disabled(loader.behaviorChanging)
-                            if !loader.behaviorChanging, let status = loader.behaviorStatus {
-                                Text(status).font(.caption).foregroundStyle(.secondary)
-                            }
-                        } else {
-                            VStack(alignment: .leading, spacing: 8) {
-                                behaviorLearningLabel
-                                HStack {
-                                    Button("Check status") {
-                                        Task { await loader.refreshBehavior() }
-                                    }
-                                    Button("Turn learning off") { loader.setBehaviorEnabled(false) }
-                                }
-                                .controlSize(.small)
-                                .disabled(loader.behaviorChanging)
-                            }
-                        }
-
-                        HStack(spacing: 10) {
-                            Button("See what Harbor learned") { HarborRouter.shared.open(.memory(.routines)) }
-                            Button("Forget what Harbor learned…", role: .destructive) {
-                                confirmForgetBehavior = true
-                            }
-                            if let status = loader.behaviorForgetStatus {
-                                Text(status)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .alert("Forget what Harbor learned?", isPresented: $confirmForgetBehavior) {
-                            Button("Forget", role: .destructive) { loader.forgetBehaviorData() }
-                            Button("Cancel", role: .cancel) {}
-                        } message: {
-                            Text("This deletes your learned routines, patterns and nudge history, and "
-                                 + "removes the reminders and holds Harbor added on its own that you haven't "
-                                 + "changed. Anything you edited or completed stays. If \"Learn my "
-                                 + "routines\" is on, Harbor starts learning again from scratch.")
-                        }
-
-                        Divider()
-
-                        // Native accounts remain managed by macOS. Google inbox
-                        // connections are optional and configured separately.
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Linked Accounts")
-                                .font(.system(size: 14, weight: .medium))
-                            Text("Harbor reads permitted Mail and Calendar accounts configured in macOS. "
-                                 + "Mail’s local cache can be out of date while Mail is closed. "
-                                 + "Use Settings ▸ Google to connect each Google inbox directly and see its last successful refresh. "
-                                 + "Other native accounts can be added in Internet Accounts settings.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Button("Open Internet Accounts Settings…") {
-                                if let url = URL(string:
-                                    "x-apple.systempreferences:com.apple.preferences.internetaccounts") {
-                                    NSWorkspace.shared.open(url)
-                                }
-                            }
-                        }
-
-                        Divider()
-
-                        // What macOS lets Harbor read and do. Each button asks only
-                        // when clicked, one row or one system surface at a time.
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("macOS permissions")
-                                .font(.system(size: 14, weight: .medium))
-                            Text("Permissions… shows what Harbor reads, such as Calendar, Mail and Messages, each "
-                                 + "with its own Allow. More Access… asks for Screen Recording, "
-                                 + "\(PrivacyNames.accessibilityWithFormerName) and "
-                                 + "Full Disk Access, one at a time.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            HStack {
-                                Button("Permissions…") {
-                                    NotificationCenter.default.post(name: .harborOpenPermissions, object: nil)
-                                }
-                                Button("More Access…") {
-                                    NotificationCenter.default.post(name: .harborGrantMoreAccess, object: nil)
-                                }
-                            }
-                            Toggle(isOn: Binding(get: { LaunchAtLogin.isOn(launchAtLogin.status) },
-                                                 set: { launchAtLogin.set($0) })) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Open Harbor when you log in")
-                                        .font(.system(size: 14, weight: .medium))
-                                    Text(launchAtLogin.problem ?? LaunchAtLogin.note(launchAtLogin.status)
-                                         ?? "So it's there at the top of your screen whenever you start your Mac.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                            .toggleStyle(.switch)
-                            .onAppear { launchAtLogin.read() }
-                        }
-                    }
-                }
-                }
-
-                if selectedPane == "general" {
-                ReadAloudVoiceSettings()
-                Divider()
-                }
-
-                // Occasional, technical knobs — memory management — that
-                // most people set once and forget, as opposed to Models
-                // (tuned often) or Automation (watched periodically).
-                if selectedPane == "general" {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("Advanced").font(.title3.weight(.medium))
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack(alignment: .center) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Auto-unload idle models")
-                                    .font(.system(size: 14, weight: .medium))
-                                Text(QuickSettingsText.idleUnload(minutes: loader.idleMinutes))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                if let problem = loader.idleSaveProblem {
-                                    Text(problem)
-                                        .font(.caption)
-                                        .foregroundStyle(.orange)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                            Spacer()
-                            Stepper(value: Binding(
-                                get: { loader.idleMinutes },
-                                set: { loader.setIdleMinutes($0) }), in: 0...120, step: 5) {
-                                Text(loader.idleMinutes <= 0 ? "Off" : "\(Int(loader.idleMinutes))m")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .frame(width: 40, alignment: .trailing)
-                            }
-                            .frame(width: 130)
-                        }
-
-                        Divider()
-
-                        geminiEverythingRow
-
-                        Divider()
-
-                        Toggle(isOn: Binding(
-                            get: { loader.humanizerEnabled },
-                            set: { loader.setHumanizerEnabled($0) })) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Human-sounding replies")
-                                    .font(.system(size: 14, weight: .medium))
-                                Text(loader.humanizerEnabled
-                                     ? "Emails, texts and replies Harbor writes for you to send "
-                                       + "sound like a person, not a chatbot. Harbor's own "
-                                       + "answers are not affected."
-                                     : "Off. Messages Harbor writes for you use the model's default phrasing.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .toggleStyle(.switch)
-                        .tint(palette.accent)
-
-                        Divider()
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            Toggle(isOn: Binding(
-                                get: { loader.useLogEnabled },
-                                set: { loader.setUseLogEnabled($0) })) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Learn from my use")
-                                        .font(.system(size: 14, weight: .medium))
-                                    Text("Harbor keeps a private log of your requests on this Mac, so a future "
-                                         + "version can learn from how you use it. Nothing is trained and "
-                                         + "nothing leaves the Mac. Turn it off to stop recording.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                            .toggleStyle(.switch)
-                            .tint(palette.accent)
-                            HStack {
-                                Button("Delete recorded history…", role: .destructive) {
-                                    confirmDeleteUseLog = true
-                                }
-                                .disabled(loader.useLogBytes == 0)
-                                Text(ByteCountFormatter.string(fromByteCount: Int64(loader.useLogBytes), countStyle: .file))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                if let status = loader.useLogStatus {
-                                    Text(status).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .alert("Delete recorded history?", isPresented: $confirmDeleteUseLog) {
-                            Button("Delete", role: .destructive) { loader.deleteUseLog() }
-                            Button("Cancel", role: .cancel) {}
-                        } message: {
-                            Text("This permanently deletes the private log of your requests on this Mac. "
-                                 + "It can't be undone.")
-                        }
-
-                        Divider()
-
-                        HStack(alignment: .center) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Chat debug log")
-                                    .font(.system(size: 14, weight: .medium))
-                                Text("Saves every chat since Harbor opened to Downloads, with each turn's "
-                                     + "model, route, timing, tool calls and errors. "
-                                     + "Full model input and output needs Debug Mode on. "
-                                     + Self.debugLogPrivacyLine)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            Spacer()
-                            Button("Export Chat Debug Log…") {
-                                NotificationCenter.default.post(name: .harborExportDebugLog, object: nil)
-                            }
-                        }
-                    }
-                }
-                }
-
-                HStack {
-                    Text(selectedPane == "models"
-                         ? "Model connections require Test & Save"
-                         : "Switches apply instantly")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if loader.saving { ProgressView().controlSize(.small) }
-                    if selectedPane == "models" {
-                        Button("Refresh models") { loader.refresh() }
-                    }
-                }
-            }
-    }
-
-    // One sync's live status: a percentage + linear bar while `fraction` is
-    // non-nil (actively running), otherwise a quiet "last synced <relative
-    // time>" line, or "not run yet" if it's never completed this launch.
-    @ViewBuilder
-    private func syncStatusRow(title: String, fraction: Double?, activeLabel: String,
-                               lastDate: Date?) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(title).font(.system(size: 14, weight: .medium))
-                Spacer()
-                if let fraction {
-                    Text("\(Int(fraction * 100))%")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            if let fraction {
-                ProgressView(value: fraction)
-                    .progressViewStyle(.linear)
-                Text(activeLabel)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else if let lastDate {
-                HStack(spacing: 4) {
-                    Text("Last synced")
-                    Text(lastDate, style: .relative)
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            } else {
-                Text("Not run yet this launch")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-}
-
-/// Settings › Models › Setup: the setup guide's header and page in the Settings
-/// column, where its own window used to be. The guide's footer stays behind (its
-/// Done and Settings… belong to a window of their own), so only Check again comes
-/// along, and Back to Welcome while Setup stands in for the first-run window.
-/// AppDelegate counts this pane as the shared SetupGuideModel's "settings" host
-/// while it is on screen, so the guide's poll runs exactly then.
-struct SettingsSetupPane: View {
-    @ObservedObject var model: SetupGuideModel
-    var standsInForWelcome = false
-    var backToWelcome: () -> Void = {}
-    @Environment(\.themePalette) private var palette
-
-    var body: some View {
-        let guide = SetupGuideView(model: model, inset: 0, palette: palette)
-        VStack(alignment: .leading, spacing: 16) {
-            guide.header
-            guide.pageContent
-            HStack(spacing: 8) {
-                if let busy = model.busy {
-                    ProgressView().controlSize(.small)
-                    Text(busy).font(.caption).foregroundStyle(palette.textSecondary)
-                }
-                Spacer()
-                if standsInForWelcome {
-                    Button("Back to Welcome") { backToWelcome() }
-                        .help("Harbor's first-run window comes back at the step you left")
-                }
-                Button("Check again") { Task { await model.refresh(); await model.refreshDownloads() } }
-                    .disabled(model.busy != nil)
-            }
-        }
-    }
-}
-
-/// The Harbor window's Settings section: SettingsView without its own sidebar,
-/// frame or black surface, under the window's top bar, in the window's colours.
-struct SettingsHomeView: View {
-    let loader: SettingsLoader
-    let setup: SetupGuideModel?
-    let setupStandsInForWelcome: Bool
-    @Binding var sidebarVisible: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                if !sidebarVisible { Spacer().frame(width: 62) }   // clear the window's traffic lights
-                Button { sidebarVisible.toggle() } label: { Image(systemName: "sidebar.left") }
-                    .buttonStyle(ChatIconButtonStyle()).help("Show or hide the sidebar (⌘B)")
-                    .accessibilityLabel("Toggle sidebar")
-                Text("Settings").font(.system(size: 14.5, weight: .medium)).foregroundStyle(ChatTheme.text)
-                Spacer()
-            }
-            .padding(.leading, 14).padding(.trailing, 16)
-            .frame(height: 52)
-            Rectangle().fill(ChatTheme.line).frame(height: 1)
-            SettingsView(loader: loader, setup: setup, embedded: true,
-                         setupStandsInForWelcome: setupStandsInForWelcome)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-}
-
-extension ThemePalette {
-    /// The Harbor window's colours (ChatTheme), which follow the Mac's appearance.
-    static let harborWindow = ThemePalette(
-        surface: .clear, textPrimary: ChatTheme.text, textSecondary: ChatTheme.text2,
-        textMuted: ChatTheme.text3, hairline: ChatTheme.line, chipFill: ChatTheme.glass,
-        chipStroke: ChatTheme.line2, accent: ChatTheme.teal, onAccent: ChatTheme.sendIcon,
-        selectedFill: ChatTheme.tealWash, selectedStroke: ChatTheme.tealLine,
-        cardFill: ChatTheme.glass, codeFill: ChatTheme.glass2, actionFill: ChatTheme.glass2)
 }

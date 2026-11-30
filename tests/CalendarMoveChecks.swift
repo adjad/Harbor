@@ -92,6 +92,22 @@ import Foundation
         let gone = CalendarMove.cancelledResult(stillThere: false)
         precondition(gone["ok"] as? Bool == true && gone["is_absent"] as? Bool == true && gone.count == 2)
         precondition(CalendarMove.cancelledResult(stillThere: true)["status"] as? String == "unknown")
+        // Delete: no card stated a title or invitee count, so any invitee refuses it.
+        func delete(invitees: Int = 0, organizer: Bool? = nil, writable: Bool = true) -> String? {
+            CalendarMove.deleteRefusal(calendarWritable: writable, invitees: invitees, organizerIsUser: organizer)
+        }
+        precondition(delete() == nil && delete(organizer: true) == nil, "the user's own event with nobody invited")
+        precondition(delete(writable: false)?.contains("can't be changed") == true)
+        precondition(delete(organizer: false)?.contains("Only the organizer can delete") == true)
+        for organizer in [true, nil] as [Bool?] {
+            precondition(delete(invitees: 1, organizer: organizer)?.contains("invitees") == true,
+                         "invitees would be notified without having been told")
+        }
+        let deleted = CalendarMove.deletedResult(stillThere: false)
+        precondition(deleted["ok"] as? Bool == true && deleted.count == 1, "a delete result carries ok only")
+        let lingering = CalendarMove.deletedResult(stillThere: true)
+        precondition(lingering["ok"] as? Bool == false && lingering["status"] as? String == "unknown"
+                     && (lingering["error"] as? String ?? "").contains("outcome is unknown"))
         print("CalendarMove: refusal, length and read-back checks passed")
     }
 }

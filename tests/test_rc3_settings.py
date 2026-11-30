@@ -1,10 +1,12 @@
 """Source checks for the 0.5.0 rc3 Settings repairs: the role menus offer chat
 models only and say when a pick wasn't saved (the logic itself is checked in
-tests/QuickSettingsChecks.swift), Google's Disconnect & erase asks first, and
-the Auto-unload row says which models it is about and when a change wasn't saved,
-and the reset card's Keeps list names no retired device. Settings › Privacy &
-Access has the switch for learning facts from mail and the button that forgets
-them with the kept attachment text (requests checked in tests/MailMemoryChecks.swift).
+tests/QuickSettingsChecks.swift), Google's Disconnect & erase asks first, in its
+row, and the Auto-unload row says which models it is about and when a change wasn't
+saved, and the reset card's Keeps list names no retired device. The notch's
+Settings › Privacy has the switch for learning facts from mail and the button that
+forgets them with the kept attachment text (requests checked in
+tests/MailMemoryChecks.swift). The loader is SettingsLoader.swift; the rows are in
+NotchSettings/.
 Save power's line is honest when the service says nothing can be capped (the
 wording itself is checked in tests/QuickSettingsChecks.swift).
 Reads source only; no app, service or network."""
@@ -34,11 +36,13 @@ def _body(text: str, signature: str) -> str:
 
 
 def test_role_menus_offer_chat_models_only():
-    settings = _read("SettingsView.swift")
-    # Every role's menu is built by RoleModelChoices, which leaves out the
-    # embedder and the reranker; no menu lists the raw roster any more.
-    # Two menus since 2026-11-21 (General use, Coding), both built on RoleModelChoices.
-    assert "ForEach(loader.modelChoices(for: group), id: \\.self)" in settings
+    settings = _read("SettingsLoader.swift")
+    models = _read("NotchSettings/NotchSettingsModels.swift")
+    # Every role's chips are built by RoleModelChoices, which leaves out the
+    # embedder and the reranker; no list shows the raw roster any more.
+    # Two groups since 2026-11-21 (General use, Coding), both built on RoleModelChoices.
+    assert "ForEach(settings.modelChoices(for: group), id: \\.self)" in models
+    assert "installed + roles.values" not in models
     groups = _body(_read("QuickSettingsText.swift"), "enum ModelUseGroups")
     assert "RoleModelChoices.choices(installed: installed, roles: roles, keeping: keeping)" in groups
     assert "installed + roles.values" not in settings
@@ -58,11 +62,12 @@ def test_role_fallback_is_the_model_the_service_ships():
         assert f'"{role}": bundledDefault' in rules, role
     # The two roles the menus leave out are still what the service calls them.
     assert {"embedding", "reranker"} <= set(roles)
-    assert "Mellum" not in _read("SettingsView.swift") and "Mellum" not in rules
+    assert "Mellum" not in _read("SettingsLoader.swift") and "Mellum" not in rules
+    assert "Mellum" not in _read("NotchSettings/NotchSettingsModels.swift")
 
 
 def test_a_model_pick_the_service_did_not_save_goes_back_and_says_so():
-    settings = _read("SettingsView.swift")
+    settings = _read("SettingsLoader.swift")
     save = _body(settings, "    func set(_ role: String, _ model: String)")
     assert "_ = try? await URLSession.shared.data(for: req)" not in save
     assert "(200..<300).contains(http.statusCode)" in save and 'object["ok"] as? Bool == true' in save
@@ -72,43 +77,55 @@ def test_a_model_pick_the_service_did_not_save_goes_back_and_says_so():
     assert "if !saved, self.roles[role] == model {" in save
     # The setup test is still marked stale whatever happened.
     assert "post(name: .harborInferenceConfigurationChanged" in save
-    assert "if let problem = loader.roleSaveProblem {" in settings
+    # The group pick the notch makes goes back the same way.
+    group = _body(settings, "    func setGroup(_ group: ModelUseGroups.Group, _ model: String)")
+    assert "(200..<300).contains(http.statusCode)" in group and 'object["ok"] as? Bool == true' in group
+    assert "if !saved, self.roles[group.primary] == model {" in group
+    assert "self.roleSaveProblem = RoleModelChoices.saveProblem" in group
+    assert "post(name: .harborInferenceConfigurationChanged" in group
+    models = _read("NotchSettings/NotchSettingsModels.swift")
+    assert "if let problem = settings.roleSaveProblem {" in models
+    assert ".disabled(settings.saving)" in models
 
 
 def test_google_disconnect_and_erase_asks_first():
-    google = _read("GoogleSettingsPane.swift")
-    pane = google[google.index("struct GoogleSettingsPane: View"):]
-    # The row's button only opens the alert; one click erases nothing.
-    row = _body(pane, "private func accountRow(_ account: GoogleStatus.Account) -> some View")
-    assert "model.disconnect(" not in row
-    button = _body(row, 'Button("Disconnect & erase…")')
-    assert "accountToErase = account.id" in button and "confirmErase = true" in button
-    # The erase runs from the alert's destructive button and nowhere else.
-    assert pane.count("model.disconnect(") == 1
-    start = pane.index(".alert(")
-    alert = pane[start:pane.index(".onChange(", start)]
-    assert "isPresented: $confirmErase" in alert and "\\(accountToErase)" in alert
-    erase = _body(alert, 'Button("Erase", role: .destructive)')
-    assert "model.disconnect(accountToErase)" in erase
-    assert 'Button("Cancel", role: .cancel) {}' in alert
+    google = _read("NotchSettings/NotchSettingsGoogle.swift")
+    # The account's button only opens the question in its row; one click erases nothing.
+    block = _body(google, "@ViewBuilder private func accountBlock(_ account: GoogleStatus.Account) -> some View")
+    button = block[block.index('NotchSettingsChrome.dangerPill("Disconnect & erase…")'):]
+    assert _body(button, 'dangerPill("Disconnect & erase…")').strip("{} ") == "erasing = account.id"
+    # The erase runs from the question's destructive button and nowhere else.
+    assert google.count(".disconnect(") == 1
+    question = block[block.index("if erasing == account.id {"):block.index("} else {")]
+    assert "NotchSettingsChrome.confirm(" in question and "destructive: true" in question
+    assert 'confirmTitle: "Erase"' in question and "\\(account.id)" in question
+    confirm = _body(question, "confirm: {")
+    assert "google.disconnect(account.id)" in confirm and "erasing = nil" in confirm
+    assert "cancel: { erasing = nil }" in question
     for part in ("mail", "calendar events", "summaries", "to-dos", "revokes Harbor's Google access"):
-        assert part in alert, part
+        assert part in question, part
+    # A question left open for an account that has gone is dropped.
+    assert "if let erasing, !ids.contains(erasing) { self.erasing = nil }" in google
     # What the erase does, and how its result is reported, did not change.
-    model = google[:google.index("struct GoogleSettingsPane: View")]
+    model = _read("GoogleSettingsPane.swift")
     disconnect = _body(model, "    func disconnect(_ account: String)")
     assert '"assistant/gmail/disconnect", body: ["account": account]' in disconnect
     assert "GoogleErase.note(account: account, response: response)" in disconnect
 
 
 def test_auto_unload_row_says_what_it_governs_and_when_a_change_was_not_saved():
-    settings = _read("SettingsView.swift")
+    settings = _read("SettingsLoader.swift")
+    power = _read("NotchSettings/NotchSettingsPower.swift")
     text = _read("QuickSettingsText.swift")
     # The caption names the other models and sends the chat model to Save memory.
     caption = _body(text, "static func idleUnload(minutes: Double) -> String")
     assert "Smart Search" in caption and "The chat model follows Save memory instead." in caption
-    assert "Text(QuickSettingsText.idleUnload(minutes: loader.idleMinutes))" in settings
-    assert "models stay resident until you unload them" not in settings
-    assert "Unload a model after" not in settings
+    row = _body(power, "@ViewBuilder private var idleUnloadRow: some View")
+    assert 'NotchSettingsRow("Auto-unload idle models"' in row
+    assert "Text(QuickSettingsText.idleUnload(minutes: minutes))" in row
+    assert "settings.setIdleMinutes(" in row
+    assert "models stay resident until you unload them" not in power
+    assert "Unload a model after" not in power
     # A change the service didn't confirm goes back to the last confirmed value and says so.
     save = _body(settings, "    func setIdleMinutes(_ minutes: Double)")
     assert "client.setIdleTimeout" not in save
@@ -118,7 +135,7 @@ def test_auto_unload_row_says_what_it_governs_and_when_a_change_was_not_saved():
     assert "guard generation == self.idleSaveGeneration else { return }" in save
     reply = _body(settings, "private static func idleTimeoutReply(setting minutes: Double? = nil) async -> Double?")
     assert "(200..<300).contains(http.statusCode)" in reply and "else { return nil }" in reply
-    assert "if let problem = loader.idleSaveProblem {" in settings
+    assert "if let problem = settings.idleSaveProblem {" in row
     # An unanswered read no longer shows a made-up 20 minutes.
     refresh = _body(settings, "    func refresh()")
     assert "client.idleTimeout()" not in refresh
@@ -128,7 +145,7 @@ def test_auto_unload_row_says_what_it_governs_and_when_a_change_was_not_saved():
 def test_learning_copy_stays_free_of_transport_for_its_standalone_check():
     # tests/test_behavior_activity_native.py compiles this stretch of SettingsLoader
     # by itself, ending at setIdleMinutes, and it must not reach the network.
-    settings = _read("SettingsView.swift")
+    settings = _read("SettingsLoader.swift")
     start = settings.index("    var behaviorExplanation: String {")
     copy = settings[start:settings.index("    func setIdleMinutes", start)]
     assert "URLSession" not in copy and "idleTimeoutReply" not in copy
@@ -168,30 +185,35 @@ def test_settings_can_switch_mail_facts_and_forget_what_harbor_learned_from_mail
     # This file is compiled with tests/MailMemoryChecks.swift alone: Foundation only.
     assert "harborForgetChatDebugArchive" not in model and "import SwiftUI" not in model
 
-    view = _read("MailMemoryView.swift")
-    row = view[view.index("struct MailMemorySettingsRow: View"):]
-    controls = _body(row, "private var factsControls: some View")
-    assert "Text(MailFactsText.title)" in controls
-    assert ".disabled(!memory.known || memory.factsEnabled == nil || memory.factsChanging)" in controls
+    view = _read("NotchSettings/NotchSettingsPrivacySources.swift")
+    rows = _body(view, "@ViewBuilder private var mailFactsRows: some View")
+    assert "NotchSettingsRow(MailFactsText.title" in rows
+    # The switch shows only once the service has said whether it is on; until then
+    # Check (and, when the service answers, Turn off), never a guessed off.
+    assert "if mail.known, let on = mail.factsEnabled {" in rows
+    assert ".disabled(mail.factsChanging)" in rows
     # The button only opens the question; the erase runs from its destructive button and nowhere else.
-    button = _body(controls, "Button(MailFactsText.forgetButton, role: .destructive)")
-    assert button.strip("{} ") == "confirmForgetMail = true"
-    assert view.count("memory.forgetFromMail()") == 1
-    start = controls.index(".confirmationDialog(")
-    dialog = controls[start:]
-    assert "MailFactsText.forgetTitle, isPresented: $confirmForgetMail" in dialog
-    erase = _body(dialog, 'Button("Forget", role: .destructive)')
-    assert "memory.forgetFromMail()" in erase and ".harborForgetChatDebugArchive" in erase
-    assert 'Button("Cancel", role: .cancel) {}' in dialog and "Text(MailFactsText.forgetMessage)" in dialog
+    button = rows[rows.index("NotchSettingsChrome.dangerPill(MailFactsText.forgetButton)"):]
+    assert _body(button, "dangerPill(MailFactsText.forgetButton)").strip("{} ") == "confirmingForgetMail = true"
+    assert ".disabled(off)" in button and "let off = !mail.known || mail.factsChanging" in rows
+    assert view.count("mail.forgetFromMail()") == 1
+    start = rows.index("if confirmingForgetMail {")
+    question = rows[start:rows.index("} else {", start)]
+    assert "NotchSettingsChrome.confirm(MailFactsText.forgetTitle, message: MailFactsText.forgetMessage" in question
+    assert 'confirmTitle: "Forget", destructive: true' in question
+    erase = _body(question, "confirm: {")
+    assert "mail.forgetFromMail()" in erase and ".harborForgetChatDebugArchive" in erase
+    assert "cancel: { confirmingForgetMail = false }" in question
     words = _body(model, "enum MailFactsText")
     assert 'static let forgetButton = "Forget what Harbor learned from mail…"' in words
     message = words[words.index("static let forgetMessage"):words.index("static let forgetHelp")]
     for part in ("attachments it read", "turns off learning facts from mail", "mail suggestions, stay"):
         assert part in message, part
-    # The Settings page still shows the row, and the routines forget is a different button.
-    settings = _read("SettingsView.swift")
-    assert "MailMemorySettingsRow()" in settings
-    assert 'Button("Forget what Harbor learned…", role: .destructive)' in settings
+    # Settings › Privacy still shows the row, and the routines forget is a different button.
+    privacy = _read("NotchSettings/NotchSettingsPrivacy.swift")
+    assert "NotchSettingsPrivacySources(settings: settings, refreshes: refreshes)" in privacy
+    assert "mailFactsRows" in _body(view, "var body: some View")
+    assert 'NotchSettingsChrome.dangerPill("Forget what Harbor learned…") { confirmingForgetLearned = true }' in privacy
 
 
 def test_save_power_line_is_honest_when_nothing_can_be_capped():
@@ -201,13 +223,13 @@ def test_save_power_line_is_honest_when_nothing_can_be_capped():
     assert line.index("if pending {") < line.index("if on != nil, applies == false { return saveWhenAwayNotActive }")
     assert line.index("applies == false") < line.index("switch on {")
     assert 'static let saveWhenAwayNotActive = "Not active · only Harbor\'s built-in engine is capped"' in text
-    view = _read("QuickSettingsView.swift")
+    view = _read("NotchSettings/NotchSettingsPower.swift")
     row = _body(view, "private var saveWhenAwayRow: some View")
     assert "applies: settings.saveWhenAwayApplies" in row
     # The switch itself is untouched: it still shows and changes the stored choice.
     assert "settings.setSaveWhenAway($0)" in row and "settings.saveWhenAway == true" in row
 
-    settings = _read("SettingsView.swift")
+    settings = _read("SettingsLoader.swift")
     assert "@Published private(set) var saveWhenAwayApplies: Bool?" in settings
     refresh = _body(settings, "    func refreshSaveWhenAway() async")
     assert "let applies = await client.saveWhenAwayApplies()" in refresh and "saveWhenAwayApplies = applies" in refresh

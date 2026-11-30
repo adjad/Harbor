@@ -83,7 +83,7 @@ struct EncoderResidency: Equatable {
 
 /// Quick settings shows one section at a time. Every setting lives in exactly one.
 enum QuickSettingsSection: String, CaseIterable, Identifiable {
-    case general, brief, voice, power, advanced
+    case general, brief, voice, models, power, google, privacy, advanced
 
     var id: String { rawValue }
 
@@ -92,7 +92,10 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
         case .general: return "General"
         case .brief: return "Brief"
         case .voice: return "Voice"
+        case .models: return "Models"
         case .power: return "Power"
+        case .google: return "Google"
+        case .privacy: return "Privacy"
         case .advanced: return "Advanced"
         }
     }
@@ -101,13 +104,20 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
     /// alone doesn't say where Text size went.
     var contents: String {
         switch self {
-        case .general: return "Full access, Learn my routines, Mac permissions, Tabs and Setup"
-        case .brief: return "Daily summary and Brief updates"
-        case .voice: return "Read answers aloud, Voice, Speaking rate and Text size"
-        case .power: return "Save power and Save memory"
-        case .advanced: return "Reply details and Model memory"
+        case .general: return "Open at login, Tabs, Text size, Setup and Memory"
+        case .brief: return "Daily summary, Brief updates, your working and quiet hours, and Harbor's plan on your calendar"
+        case .voice: return "Read answers aloud, Voice and Speaking rate"
+        case .models: return "The engine, the model for each kind of work, local apps, cloud keys and the setup guide"
+        case .power: return "Save power, Save memory, idle unloading and Model memory"
+        case .google: return "Your Google accounts: connect, check and disconnect"
+        case .privacy: return "Full access, acting for you, standing rules, what Harbor reads and learns, and Mac permissions"
+        case .advanced: return "Reply details, human-sounding replies, the chat debug log and background activity"
         }
     }
+
+    /// The switcher's rows: all on one line where they fit, otherwise two rows of four.
+    static let firstRow: [QuickSettingsSection] = [.general, .brief, .voice, .models]
+    static let secondRow: [QuickSettingsSection] = [.power, .google, .privacy, .advanced]
 
     /// The section last shown. A Text size change rebuilds the panel, and it must
     /// not throw the person back to General.
@@ -115,6 +125,22 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
 
     static func saved(in defaults: UserDefaults = .standard) -> QuickSettingsSection {
         defaults.string(forKey: defaultsKey).flatMap(QuickSettingsSection.init(rawValue:)) ?? .general
+    }
+
+    func save(in defaults: UserDefaults = .standard) { defaults.set(rawValue, forKey: Self.defaultsKey) }
+}
+
+/// The pages inside the Models section: the overview, then one page each for a
+/// local app, a cloud provider and the setup guide. Saved, so settings reopen
+/// where they were left; the raw values are the ones the Settings window wrote.
+enum NotchModelsPage: String, CaseIterable {
+    case overview = "assignments"
+    case local, cloud, setup
+
+    static let defaultsKey = "HarborModelsPane"
+
+    static func saved(in defaults: UserDefaults = .standard) -> NotchModelsPage {
+        defaults.string(forKey: defaultsKey).flatMap(NotchModelsPage.init(rawValue:)) ?? .overview
     }
 
     func save(in defaults: UserDefaults = .standard) { defaults.set(rawValue, forKey: Self.defaultsKey) }
@@ -280,7 +306,7 @@ enum QuickSettingsText {
     static func briefUpdates(chosen times: String) -> String { "At " + times }
 
     static let briefUpdatesHelp = "Automatic updates your Brief about 4 times a day, spread across your "
-        + "working hours (About you › Your hours in the Harbor window). Or choose the times yourself. Either "
+        + "working hours (Your hours, below). Or choose the times yourself. Either "
         + "way a chat comes first: an update that's due waits until you've stopped chatting for a few "
         + "minutes, and it's never skipped."
 

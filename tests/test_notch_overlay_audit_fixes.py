@@ -1,0 +1,137 @@
+"""Source contracts for the notch panel fixes from the 2026-11-29 audit.
+
+Pure text checks on the Swift sources: no compiler, no app, no service. The
+grouping change in ChatStore is checked by tests/ChatStoreChecks.swift.
+"""
+
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SWIFT = ROOT / "app" / "Sources" / "HarborApp"
+
+
+def swift(name: str) -> str:
+    return (SWIFT / name).read_text()
+
+
+def body(text: str, signature: str) -> str:
+    """The brace-balanced body that follows `signature`."""
+    start = text.index(signature)
+    open_at = text.index("{", start)
+    depth = 0
+    for i in range(open_at, len(text)):
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        if depth == 0:
+            return text[open_at:i + 1]
+    raise AssertionError(f"unbalanced body after {signature!r}")
+
+
+def test_a_working_dot_shown_later_still_pulses():
+    """The dots once read a `breathe` flag set once at launch: a dot inserted
+    later never saw it change, so it never animated."""
+    view = swift("OverlayView.swift")
+    overlay = body(view, "struct OverlayView: View {")
+    assert "breathe" not in overlay
+    assert overlay.count("PulsingDot(") == 2
+    dot = body(view, "private struct PulsingDot: View {")
+    # Still where the orb is still: Reduce Motion, Low Power, displays asleep.
+    assert "OrbMotion.breathes(reduceMotion: reduceMotion, lowPower: lowPower," in dot
+    assert ".NSProcessInfoPowerStateDidChange" in dot
+    assert "NSWorkspace.screensDidSleepNotification" in dot and "NSWorkspace.screensDidWakeNotification" in dot
+    # The repeating animation lives in a child with its own state, started on its own appear.
+    pulse = body(dot, "private struct Pulse: View {")
+    assert "@State private var faded = false" in pulse
+    assert ".onAppear { faded = true }" in pulse and "repeatForever" in pulse
+    assert "repeatForever" not in dot.replace(pulse, "")
+
+
+def test_the_header_word_gives_way_instead_of_truncating():
+    view = swift("OverlayView.swift")
+    header = body(view, "private var header: some View {")
+    fits = header[header.index("ViewThatFits(in: .horizontal) {"):]
+    assert fits.index('Text("Harbor")') < fits.index("Color.clear.frame(width: 0, height: 0)") \
+        < fits.index(".layoutPriority(1)") < fits.index("tabStrip")
+
+
+def test_small_controls_have_a_24_point_hit_area():
+    view = swift("OverlayView.swift")
+    row = body(view, "private func inputRow(_ tab: NotchTab) -> some View {")
+    clip = row[row.index('Image(systemName: "paperclip")'):row.index("lookButton")]
+    assert ".frame(minWidth: Theme.iconButtonSize, minHeight: Theme.iconButtonSize)" in clip
+    assert ".contentShape(Rectangle())" in clip
+    look = body(view, "private var lookButton: some View {")
+    assert ".frame(minWidth: Theme.iconButtonSize, minHeight: Theme.iconButtonSize)" in look
+    # The borderless menu style draws its own label, dropping the frame.
+    assert ".menuStyle(.button).buttonStyle(.plain)" in look and ".borderlessButton" not in look
+    chip = body(view, "private var attachmentChip: some View {")
+    assert ".frame(minWidth: Theme.iconButtonSize, minHeight: Theme.iconButtonSize)" in chip
+    turn = body(view, "@ViewBuilder private func turnView(_ turn: OverlayModel.Turn) -> some View {")
+    assert 'Text("Report a problem").padding(.vertical, 6).contentShape(Rectangle())' in turn
+    assert ".padding(.vertical, 6).contentShape(Rectangle())" in turn[turn.index('Label("Details"'):]
+    status = body(view, "private var statusRow: some View {")
+    assert 'Text("Finish setup").padding(.vertical, 6).contentShape(Rectangle())' in status
+    retry = status[status.index('Text("Retry")'):status.index("Retry starting the Harbor service")]
+    assert ".padding(.vertical, 3).contentShape(Rectangle())" in retry and ".padding(.vertical, -3)" in retry
+
+
+def test_the_ask_transcript_is_capped_by_the_room_the_panel_has():
+    view = swift("OverlayView.swift")
+    assert ".frame(maxHeight: 360)" not in body(view, "@ViewBuilder private var content: some View {")
+    assert ".frame(maxHeight: askScrollCap)" in view
+    assert ".anchorPreference(key: AskTranscriptBounds.self, value: .bounds) { $0 }" in view
+    cap = body(view, "private var askScrollCap: CGFloat {")
+    assert "layout.tabScrollCap(headerHeight: headerHeight)" in cap and "- askChrome" in cap
+    assert "min(360, max(room.rounded(.down), SurfaceLayout.minTabScroll))" in cap
+    # Only a real change of the rest of Ask is written, never the transcript growing.
+    note = body(view, "private func noteAskChrome(_ chrome: CGFloat?) {")
+    assert "abs(chrome - askChrome) > 0.5" in note
+    # The prompt bubble's text can be selected, as in the chat window.
+    turn = body(view, "@ViewBuilder private func turnView(_ turn: OverlayModel.Turn) -> some View {")
+    bubble = turn[turn.index("Text(turn.text)"):turn.index(".background(RoundedRectangle(cornerRadius: 12)")]
+    assert ".textSelection(.enabled)" in bubble
+
+
+def test_voiceover_hears_short_header_labels():
+    view = swift("OverlayView.swift")
+    ctrl = view[view.index("private func ctrl("):]
+    ctrl = ctrl[:ctrl.index("\n    }\n")]
+    assert '.accessibilityLabel(toggle?.label ?? (label.isEmpty ? help : label))' in ctrl
+    assert ".help(help)" in ctrl
+    controls = body(view, "private var windowControls: some View {")
+    calls = re.findall(r"ctrl\(", controls)
+    # Every button but the two-column switch (its toggle has the label) names a short one.
+    assert len(re.findall(r",\s+label: ", controls)) == len(calls) - 1
+    assert 'label: "Close", onDismiss' in controls and 'label: "New chat"' in controls
+
+
+def test_an_outbound_action_is_carried_out_once():
+    model = swift("OverlayModel.swift")
+    handle = body(model, "private func handleAssistantEvent(_ ev: HarborClient.Event) async -> Bool {")
+    guard = handle[:handle.index("switch ev.type {")]
+    # Only events with no event_id: AssistantDelivery's receipts guard the others.
+    assert 'Self.outboundActionTypes.contains(ev.type), ev.str("event_id").isEmpty,' in guard
+    # An action with no id still runs.
+    assert '!ev.str("action_id").isEmpty, !handledOutboundActions.insert(ev.str("action_id"))' in guard
+    assert "NSLog(" in guard and "return true" in guard
+    types = model[model.index("static let outboundActionTypes: Set<String> = ["):]
+    types = types[:types.index("]")]
+    for kind in ("send_email", "send_message", "reply_to_email", "forward_email", "prepare_email_reply",
+                 "draft_email", "draft_message", "mark_email_read", "archive_email", "flag_email"):
+        assert f'"{kind}"' in types, kind
+        assert f'case "{kind}":' in handle, kind
+    ids = body(model, "struct HandledActionIDs {")
+    assert "init(capacity: Int = 500)" in ids
+    insert = body(ids, "mutating func insert(_ id: String) -> Bool {")
+    assert insert.index("guard seen.insert(id).inserted else { return false }") < insert.index("order.append(id)")
+    assert "if order.count > capacity { seen.remove(order.removeFirst()) }" in insert
+
+
+def test_the_chat_qa_driver_no_longer_drives_window_settings():
+    qa = swift("Chat/ChatQA.swift")
+    for gone in ("SettingsView", "navigation.settings", "navigation.setup", ".settings", "SettingsLoader",
+                 "settings-general", "NotchQASetup"):
+        assert gone not in qa, gone
+    for shot in ("1-welcome", "2-saved-chat", "3-working", "4-answer-inspector", "5-approval",
+                 "6-approval-denied", "7-draft"):
+        assert f'shoot("{shot}")' in qa, shot

@@ -21,19 +21,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var researchModel = ResearchModel(client: client)
     // One day plan for the notch's Brief and Day tabs and the window's planner.
     private lazy var todayModel = TodayModel()
-    // One settings loader for the notch's quick settings, the Harbor window's Settings
-    // and its Full access pill: one source for confirmed and pending state.
+    // One settings loader for the notch's settings and the Harbor window's Full
+    // access pill: one source for confirmed and pending state.
     private lazy var settingsLoader = SettingsLoader()
     private var fullAccessObserver: AnyCancellable?
     private var fullAccessProblemObserver: AnyCancellable?
-    // One setup model for the notch's setup card, the first-run window and
-    // Settings › Models › Setup, so a test result, a running action and readiness
-    // are the same in all of them.
+    // One setup model for the notch's setup card, the first-run window and the
+    // notch's Settings › Models › Setup guide, so a test result, a running action
+    // and readiness are the same in all of them.
     private lazy var setupModel = SetupGuideModel()
     // The Harbor window: long conversations, saved chats, the same approvals as the
-    // notch, Today, Research, Memory and Settings, in a real window. It opens only
-    // when asked for; Harbor starts in the notch. Its sidebar opens the other parts
-    // of the app through HarborRouter, like every other control (see open(_:)).
+    // notch, Today, Research and Memory, in a real window. It opens only when asked
+    // for; Harbor starts in the notch. Its sidebar opens the other parts of the app
+    // through HarborRouter, like every other control (see open(_:)); its Settings
+    // opens the notch's.
     private lazy var harborWindow: HarborWindowController = {
         let window = HarborWindowController(
             backend: LiveChatBackend(client: client, access: settingsLoader),
@@ -47,25 +48,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             debug: { UserDefaults.standard.bool(forKey: "harbor.debugMode") })
         window.navigation.researchLibrary = ResearchLibraryModel(client: client)
         window.navigation.today = todayModel
-        window.navigation.settings = settingsLoader
-        window.navigation.setup = setupModel
-        window.onClose = { [weak self] in self?.updateSettingsSetupHost() }
-        settingsSetupObservers = [
-            window.navigation.$section.dropFirst().sink { [weak self] _ in
-                // @Published sends before the change lands: read it on the next turn.
-                DispatchQueue.main.async { self?.updateSettingsSetupHost() }
-            },
-            // Settings keeps its pane and subpane in UserDefaults (@AppStorage).
-            NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
-                .receive(on: DispatchQueue.main)
-                .sink { [weak self] _ in MainActor.assumeIsolated { self?.updateSettingsSetupHost() } },
-        ]
         return window
     }()
-    /// Settings › Models › Setup is on screen: the Harbor window is open on Settings,
-    /// pane Models, subpane Setup. It is the setup guide's "settings" host while it is.
+    /// Settings › Models › Setup guide is on screen in the notch (settingsSetupOnScreen).
+    /// It is the setup guide's "settings" host while it is.
     private var settingsSetupShown = false
     private var settingsSetupObservers: [AnyCancellable] = []
+    /// Settings were open when the panel last stepped aside (for System Settings,
+    /// say), so a reopen Harbor schedules brings them back. Cleared when it opens.
+    private var settingsSteppedAside = false
     private var searchKeyMonitor: Any?
     private var presentation = OverlayTransition()
     private var searchCaptureID: UUID?
@@ -491,6 +482,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Report a Problem carries how setup went (event names and times only).
         DiagnosticReport.onboardingTimeline = { OnboardingTimeline.entries() }
         observeFullAccess()
+        observeSettingsSetupHost()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
             button.image = Self.menubarOrb()
@@ -587,13 +579,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.stepBack() }
         }
-        // The Brief's Gmail reconnect link (BriefFix.open), on its Google pane.
+        // The Brief's Gmail reconnect link (BriefFix.open): settings, on Google.
         NotificationCenter.default.addObserver(
             forName: .harborOpenSettings, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.openSettings() }
+            MainActor.assumeIsolated { self?.showSettingsInNotch(section: .google) }
         }
-        // Settings › Privacy's More Access… and Settings › General's chat debug log.
+        // Settings › Privacy's More Access… and Settings › Advanced's chat debug log.
         NotificationCenter.default.addObserver(
             forName: .harborGrantMoreAccess, object: nil, queue: .main
         ) { [weak self] _ in
@@ -653,10 +645,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // page sent the person to: back where they were, with the new answer.
         if let item = NotchPermissionPage.takeResume(), !firstRun { openPermissionPage(item) }
         // A reopen Harbor scheduled itself (Quit & Reopen, or the page's Reopen button) with
-        // the Harbor window up: that window comes back, Settings on the pane it was on.
+        // the notch's settings or the Harbor window up: that comes back, settings on the
+        // section they were on. A permission page brought back above already sits over
+        // the settings it was opened from, or over the tab.
         if let window = PrivacyRelaunch.takeReopenWindow(), !firstRun {
             switch window {
-            case .settings: openSettings()
+            case .settings: if !model.showingPermissions { openSettings() }
             case .window: openChat()
             }
         }
@@ -978,8 +972,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The notch's "Harbor is ready" line is waiting for the person to open Ask.
     private var readyLineUnseen = false
 
-    /// The panel is open in front of the person: Ask, Brief, Day and Quick
-    /// Settings all show the ready line, so it has been seen, and goes after a
+    /// The panel is open in front of the person: Ask, Brief, Day and
+    /// settings all show the ready line, so it has been seen, and goes after a
     /// short while instead of waiting a day. Getting to know you and /resetharbor
     /// take the tab's place and hide it.
     private func readyLineSeen() {
@@ -1106,12 +1100,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windowKeyOrder[ObjectIdentifier(window)] = windowKeyCount
     }
 
-    /// The one setup surface on screen, forward: the detailed guide while it
-    /// stands in for the first-run window, else the first-run window (reopened at
-    /// its step when setup is unfinished), else the notch's setup card.
+    /// The one setup surface on screen, forward: the detailed guide in the notch's
+    /// settings while it stands in for the first-run window, else the first-run
+    /// window (reopened at its step when setup is unfinished), else the notch's
+    /// setup card.
     private func bringSetupForward() {
         if firstRunHiddenForGuide, settingsSetupShown {
-            harborWindow.showSettings()
+            showSettingsInNotch(section: .models, modelsPage: .setup)
         } else if firstRunWindow != nil || FirstRunSetup.isUnfinished({ UserDefaults.standard.bool(forKey: $0) }) {
             openFirstRunSetup()
         } else {
@@ -1120,7 +1115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     // The menu's "Finish Setup…" is there only while setup is (FirstRunSetup.menuOffersSetup).
-    // Changing the model or engine later is Settings › Models.
+    // Changing the model or engine later is the notch's Settings › Models.
     private var setupMenuItem: NSMenuItem?
     /// The last /setup/status answer of the readiness watch; nil until one arrives.
     private var setupCanAnswer: Bool?
@@ -1151,7 +1146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Full access has one source; the Harbor window's composer pill follows it
-    /// wherever it changes (quick settings, Settings, or the pill itself).
+    /// wherever it changes (the notch's settings, or the pill itself).
     private func observeFullAccess() {
         fullAccessObserver = settingsLoader.$fullAccess.dropFirst().sink { [weak self] value in
             MainActor.assumeIsolated { self?.harborWindow.store.applyFullAccess(value) }
@@ -1161,10 +1156,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Where every route lands. Today, Research, Memory and Settings (with Setup as
-    /// Settings › Models › Setup) are sections of the Harbor window; setup while it is
-    /// unfinished is the first-run window or the notch's card. Moving a part changes
-    /// this switch, never its callers.
+    /// Where every route lands. Today, Research and Memory are sections of the Harbor
+    /// window; Settings are in the notch (with the setup guide as Settings › Models ›
+    /// Setup guide); setup while it is unfinished is the first-run window or the
+    /// notch's card. Moving a part changes this switch, never its callers.
     private func open(_ route: HarborRoute) {
         switch route {
         case .settings, .setup: break
@@ -1326,7 +1321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupMenuItem = menu.addItem(withTitle: "Finish Setup…", action: #selector(openSetupFromMenu), keyEquivalent: "")
         setupMenuItem?.isHidden = true
         // For the first two days after setup, a way back into it (FirstRunSetup.offersChangeSetup);
-        // after that, the notch's quick settings keep one.
+        // after that, the notch's settings keep one.
         changeSetupMenuItem = menu.addItem(withTitle: FirstRunSetup.changeSetupTitle,
                                            action: #selector(changeSetupFromMenu), keyEquivalent: "")
         changeSetupMenuItem?.isHidden = true
@@ -1340,7 +1335,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         menu.addItem(withTitle: "Report a Problem…", action: #selector(reportProblem), keyEquivalent: "")
         menu.addItem(withTitle: Self.exportDebugLogTitle, action: #selector(exportDebugLogFromMenu), keyEquivalent: "")
-            .toolTip = SettingsView.debugLogPrivacyLine
+            .toolTip = DebugLogCopy.privacyLine
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Harbor", action: #selector(quit), keyEquivalent: "q")
         for item in menu.items { item.target = self }
@@ -1352,7 +1347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var rightClickMenu: NSMenu?
     static let exportDebugLogTitle = "Export Chat Debug Log…"
 
-    /// The same all-chats export as Settings › General's button: it posts the one
+    /// The same all-chats export as Settings › Advanced's button: it posts the one
     /// notification both use, so the alert and the Finder reveal are the same.
     @objc private func exportDebugLogFromMenu() {
         NotificationCenter.default.post(name: .harborExportDebugLog, object: nil)
@@ -1556,6 +1551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Nothing in the panel is lost; it is only closed.
     private func stepAside() {
         if lowerForQuestion() { return }
+        if model.showingQuickSettings, !model.collapsed { settingsSteppedAside = true }
         switch presentation.desired {
         case .chat: requestPresentation(.bar)
         case .search: closeSearch()
@@ -1758,6 +1754,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let job = self.holdForStudyJob()
             if answer || job { return }
             if self.model.holdsOpenBesidesAnswer { return }
+            // The setup guide standing in for the first-run window, which is hidden
+            // until the guide is left, stays like the window would.
+            if self.firstRunHiddenForGuide && self.settingsSetupShown { return }
             // The permission page is waiting on macOS's question (lowerForQuestion).
             if self.levelBeforeQuestion != nil { return }
             // A menu opened from the panel (the chat switcher) runs outside it,
@@ -2132,6 +2131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         model.startAssistant()
         Notifications.onOpenToday = { [weak self] in self?.openTodayInNotch() }
+        Notifications.onOpenBrief = { [weak self] in self?.openBriefInNotch() }
         Notifications.onOpenAsk = { [weak self] in self?.openAssistant() }
         startNativeSourceReaders()
 
@@ -2527,7 +2527,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             style = .warning
         case .saved(let url):
             title = "Chat debug log saved to Downloads"
-            text = SettingsView.debugLogPrivacyLine
+            text = DebugLogCopy.privacyLine
             style = .informational
             reveal = url
         }
@@ -2755,10 +2755,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var relaunchScheduled = false
 
-    /// The Harbor window that is up, for a reopen to bring back (Settings keeps its pane).
+    /// What a reopen brings back: the notch's settings when they are open or were
+    /// open when the panel stepped aside (for System Settings), else the Harbor
+    /// window if it is up. Settings keep their section.
     private func openHarborWindowForReopen() -> PrivacyRelaunch.ReopenWindow? {
-        guard harborWindow.isOpen else { return nil }
-        return harborWindow.navigation.section == .settings ? .settings : .window
+        if model.showingQuickSettings || settingsSteppedAside { return .settings }
+        return harborWindow.isOpen ? .window : nil
     }
 
     /// macOS's Quit & Reopen after a privacy switch: System Settings gives up on
@@ -2793,12 +2795,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch { NSLog("%@", "Harbor quit: couldn't schedule the reopen (\(error))") }
     }
 
-    /// Settings is a section of the Harbor window (⌘,, the menus, the window's
-    /// sidebar and footer gear, and the notch's All settings all land here).
+    /// Settings are in the notch (⌘,, the menus, the Harbor window's sidebar and
+    /// footer, and HarborRoute.settings all land here), on the section last left.
     @objc private func openSettings() {
-        stepAside()
-        harborWindow.showSettings()
+        showSettingsInNotch()
     }
+
+    /// The notch open on settings, forward and with the keyboard, on `section` (and
+    /// a Models page) when given. Not held for the model during setup: settings,
+    /// and the setup guide in them, stay open then (holdUntilModelReady).
+    private func showSettingsInNotch(section: QuickSettingsSection? = nil, modelsPage: NotchModelsPage? = nil) {
+        // An open still held in mid-motion asks through expand(), whose model gate
+        // can lead back here (bringSetupForward): once is enough.
+        guard !showingSettingsInNotch else { return }
+        showingSettingsInNotch = true
+        defer { showingSettingsInNotch = false }
+        notchDocked = true
+        createPanelIfNeeded()
+        // Opened here rather than through expand(), which setup's model gate holds.
+        let opening = model.collapsed || panel?.isVisible != true
+        if opening { requestPresentation(.chat) }
+        model.openSettings(section: section, modelsPage: modelsPage)
+        // Already open (⌘, in the Harbor window, the menu bar): the panel takes
+        // the keyboard, as an open does.
+        if !opening, let panel, !panel.isKeyWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
+        }
+    }
+    private var showingSettingsInNotch = false
 
     private var lastRefusalShown = ""
     /// The port has been judged at launch (see launch()). Until then whatever holds it
@@ -2861,43 +2886,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if alert.runModal() == .alertFirstButtonReturn { terminateWithoutShutdown() }
     }
 
-    /// The full setup guide, Settings › Models › Setup in the Harbor window: every
+    /// The full setup guide, the notch's Settings › Models › Setup guide: every
     /// step, including Smart Search, other local apps and model downloads. Settings'
     /// Setup guide…, the engine settings and the notch card's ⤢ open it, and so do
     /// the first-run window's detailed-setup links.
-    // The first-run window steps aside while the detailed guide is up (both
-    // centred, the guide covering it, read as two Harbor windows at once) and
-    // comes back, at its step, when the guide is left: the Harbor window closes,
-    // or Settings moves off Models › Setup (updateSettingsSetupHost).
-    private var firstRunHiddenForGuide = false {
-        didSet { harborWindow.navigation.setupStandsInForWelcome = firstRunHiddenForGuide }
-    }
+    // The first-run window steps aside while the detailed guide is up (two setup
+    // surfaces at once read as two Harbors) and comes back, at its step, when the
+    // guide is left: settings close, move off Models › Setup guide, or the panel
+    // closes (updateSettingsSetupHost).
+    private var firstRunHiddenForGuide = false
+    /// openSetupGuide was asked with the first-run window up: it steps aside once
+    /// the guide is on screen, not before, so it is never hidden for a guide that
+    /// did not come up, and the panel has the keyboard by then.
+    private var firstRunAsideForGuide = false
 
     @objc private func openSetupGuide() {
         // Minimized counts too: otherwise a Dock click brought it back out of the
         // Dock beside the guide. Standing aside, the Dock brings the guide alone.
         if let welcome = firstRunWindow, welcome.isVisible || welcome.isMiniaturized {
-            welcome.orderOut(nil)
-            firstRunHiddenForGuide = true
+            firstRunAsideForGuide = true
         }
-        let defaults = UserDefaults.standard
-        defaults.set("models", forKey: SettingsView.paneKey)
-        defaults.set("setup", forKey: SettingsView.modelsPaneKey)
-        defaults.set(true, forKey: Self.setupGuideShownKey)
-        // An open Settings follows the two keys (@AppStorage); showing the section
-        // starts the guide's poll through updateSettingsSetupHost.
-        openSettings()
+        UserDefaults.standard.set(true, forKey: Self.setupGuideShownKey)
+        // Showing the page starts the guide's poll through updateSettingsSetupHost.
+        showSettingsInNotch(section: .models, modelsPage: .setup)
     }
 
-    /// Settings › Models › Setup is the setup guide's "settings" host exactly while
-    /// it is on screen. Counted from the window and the stored panes, not from
-    /// SwiftUI's onAppear: the window is built once and kept. Leaving it brings
+    /// The notch's Settings › Models › Setup guide is on screen: the panel is open on
+    /// settings, nothing is over them, and they show Models on its Setup guide page.
+    private var settingsSetupOnScreen: Bool {
+        !model.collapsed && model.page == .settings
+            && QuickSettingsSection.saved() == .models && NotchModelsPage.saved() == .setup
+    }
+
+    /// Re-reads settingsSetupOnScreen whenever what it is made of changes: the panel
+    /// opening or closing, settings or a page over them, and the saved section and
+    /// Models page (the settings view saves those itself, without a notification).
+    /// The panel opening also ends settingsSteppedAside.
+    private func observeSettingsSetupHost() {
+        guard settingsSetupObservers.isEmpty else { return }
+        // @Published sends before the change lands, and the defaults' notification
+        // can come in the middle of a change: each is read on the next turn.
+        settingsSetupObservers = [
+            model.$collapsed.dropFirst().sink { [weak self] collapsed in
+                DispatchQueue.main.async {
+                    // Opened again: settings it stepped aside from are gone.
+                    if !collapsed { self?.settingsSteppedAside = false }
+                    self?.updateSettingsSetupHost()
+                }
+            },
+            model.$showingQuickSettings.dropFirst().sink { [weak self] _ in
+                DispatchQueue.main.async { self?.updateSettingsSetupHost() }
+            },
+            model.$showingPermissions.dropFirst().sink { [weak self] _ in
+                DispatchQueue.main.async { self?.updateSettingsSetupHost() }
+            },
+            model.$resetCard.dropFirst().sink { [weak self] _ in
+                DispatchQueue.main.async { self?.updateSettingsSetupHost() }
+            },
+            model.$knowYou.dropFirst().sink { [weak self] _ in
+                DispatchQueue.main.async { self?.updateSettingsSetupHost() }
+            },
+            NotificationCenter.default.publisher(for: .harborSettingsSectionChanged)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.updateSettingsSetupHost() } },
+            NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.updateSettingsSetupHost() } },
+        ]
+    }
+
+    /// The notch's Settings › Models › Setup guide is the setup guide's "settings"
+    /// host exactly while it is on screen. Counted from the panel's state and the
+    /// saved section and page, not from SwiftUI's appear events. Leaving it brings
     /// back a first-run window it was standing in for.
     private func updateSettingsSetupHost() {
-        let defaults = UserDefaults.standard
-        let shown = harborWindow.isOpen && harborWindow.navigation.section == .settings
-            && (defaults.string(forKey: SettingsView.paneKey) ?? "models") == "models"
-            && defaults.string(forKey: SettingsView.modelsPaneKey) == "setup"
+        let shown = settingsSetupOnScreen
+        if !model.showingQuickSettings { firstRunAsideForGuide = false }
+        if shown, firstRunAsideForGuide {
+            firstRunAsideForGuide = false
+            if let welcome = firstRunWindow, welcome.isVisible || welcome.isMiniaturized {
+                welcome.orderOut(nil)
+                firstRunHiddenForGuide = true
+            }
+        }
         guard shown != settingsSetupShown else { return }
         settingsSetupShown = shown
         if shown {
@@ -2922,6 +2993,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Day in the notch: where a clicked notification lands.
     private func openTodayInNotch() {
         prepareTodayInNotch()
+        openAssistant()
+    }
+
+    /// The Brief in the notch: where a clicked urgent notice lands.
+    private func openBriefInNotch() {
+        model.showingQuickSettings = false
+        model.tab = .brief
         openAssistant()
     }
 
@@ -3458,7 +3536,7 @@ extension AppDelegate {
         model.openPermissionPage(.calendar)
         precondition(model.showingPermissions && model.permissionPage.focus == .calendar && model.tab == .brief,
                      "A Brief row opens the page on its permission, on the Brief")
-        // A plain close and any way off the tab leave the page, as they do quick settings.
+        // A plain close and any way off the tab leave the page, as they do settings.
         model.collapsed = true
         precondition(!model.showingPermissions, "Closing the panel closes the page")
         model.collapsed = false
@@ -3527,14 +3605,14 @@ extension AppDelegate {
         model.collapsed = false
         delegate.finishPresentation(opening)
         model.run(.settings)
-        precondition(model.showingQuickSettings, "/settings opens quick settings")
+        precondition(model.showingQuickSettings, "/settings opens settings")
         await loader.refreshFullAccess()
         precondition(loader.fullAccess == nil, "An unreadable Full access flag is unconfirmed, never off")
         precondition(loader.fullAccessExplanation.contains("hasn't been confirmed"), "Unconfirmed Full access says so")
         loader.setFullAccess(true)
         precondition(loader.fullAccessPending && loader.fullAccess == nil, "A change waits for the service before it shows")
         model.collapsed = true
-        precondition(!model.showingQuickSettings, "Collapsing closes quick settings")
+        precondition(!model.showingQuickSettings, "Collapsing closes settings")
         model.collapsed = false
         for _ in 0..<100 where loader.fullAccessPending { try? await Task.sleep(for: .milliseconds(20)) }
         precondition(!loader.fullAccessPending && loader.fullAccess == true,
@@ -3543,8 +3621,38 @@ extension AppDelegate {
         precondition(store.fullAccessKnown && store.fullAccess, "The Harbor window's pill follows the one Full access source")
         model.showingQuickSettings = true
         model.tab = .brief
-        precondition(!model.showingQuickSettings, "Switching tabs closes quick settings")
-        print("PASS: AppDelegate quick settings share one loader; a Full access change survives collapse; unconfirmed is never off")
+        precondition(!model.showingQuickSettings, "Switching tabs closes settings")
+        // Every other way in (⌘,, the menus, the Brief's Gmail link, the setup guide):
+        // the section and Models page are saved, settings on screen are told, and
+        // settings show, the panel opening if it is closed.
+        let defaults = UserDefaults.standard
+        let kept = [QuickSettingsSection.defaultsKey, NotchModelsPage.defaultsKey].map { ($0, defaults.string(forKey: $0)) }
+        var moved = 0
+        let observer = NotificationCenter.default.addObserver(forName: .harborSettingsSectionChanged, object: nil,
+                                                              queue: nil) { _ in moved += 1 }
+        model.openSettings(section: .models, modelsPage: .setup)
+        precondition(model.showingQuickSettings && QuickSettingsSection.saved() == .models
+                     && NotchModelsPage.saved() == .setup && moved == 1,
+                     "openSettings(section:modelsPage:) saves the section and page, tells settings, and shows them")
+        precondition(delegate.settingsSetupOnScreen, "Settings › Models › Setup guide in the open panel is the guide on screen")
+        model.openPermissionPage(.calendar)
+        precondition(model.showingQuickSettings && !delegate.settingsSetupOnScreen, "A page over settings hides the guide")
+        model.closePermissionPage()
+        var expanded = 0
+        model.requestExpand = { expanded += 1 }
+        model.collapsed = true
+        precondition(!delegate.settingsSetupOnScreen, "A closed panel shows no guide")
+        model.openSettings(section: .google)
+        NotificationCenter.default.removeObserver(observer)
+        precondition(expanded == 1 && model.showingQuickSettings && QuickSettingsSection.saved() == .google
+                     && NotchModelsPage.saved() == .setup && moved == 2,
+                     "From a closed panel it asks for the open, and a section alone leaves the Models page")
+        model.collapsed = false
+        model.showingQuickSettings = false
+        for (key, value) in kept {
+            if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+        }
+        print("PASS: AppDelegate settings share one loader; a Full access change survives collapse; unconfirmed is never off; openSettings saves and shows a section")
     }
 
     static func checkSetupCardHoldsAsk() async {
@@ -3573,7 +3681,7 @@ extension AppDelegate {
         model.prepareTab(byHover: true)
         precondition(model.tab == .brief, "Setup set aside leaves hover's last tab alone")
         precondition(model.setupCard.afterReadiness(true) == .hidden, "Setup set aside leaves when Harbor is ready")
-        // A clicked notification opens Day, even from quick settings on Ask.
+        // A clicked notification opens Day, even from settings on Ask.
         model.tab = .ask
         model.showingQuickSettings = true
         delegate.prepareTodayInNotch()
@@ -3646,7 +3754,7 @@ extension AppDelegate {
     }
 
     /// The menu bar's drop-down offers the chat debug export, through the same
-    /// notification as Settings › General's button.
+    /// notification as Settings › Advanced's button.
     static func checkMenuExportsDebugLog() {
         let delegate = AppDelegate()
         delegate.buildMenu()
@@ -3655,7 +3763,7 @@ extension AppDelegate {
         }
         precondition(item.target === delegate && item.action == #selector(exportDebugLogFromMenu),
                      "The item runs the delegate's export action")
-        precondition(item.toolTip == SettingsView.debugLogPrivacyLine, "The item says to check the log before sharing")
+        precondition(item.toolTip == DebugLogCopy.privacyLine, "The item says to check the log before sharing")
         var posted = 0
         let observer = NotificationCenter.default.addObserver(forName: .harborExportDebugLog, object: nil, queue: nil) { _ in
             posted += 1

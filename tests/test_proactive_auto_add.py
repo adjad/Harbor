@@ -943,18 +943,19 @@ def test_a_dated_text_whose_triage_reading_failed_is_still_a_candidate_and_is_ad
     validated; with no model every item got a rule result. A failed reading now gets the same
     neutral result, for auto-add only."""
     from service.proactive import cycle
-    # A plain dated statement: not an ask of the user, so a failed reading leaves it with no result.
+    # A plain dated statement: not an ask of the user, so a failed reading leaves only the
+    # neutral thread code builds (triage.neutral_result), never a model result.
     item = text("Maya Chen", "Team meeting Sat Oct 31 at 3pm in the library.")
     assert autoadd.plan_for(item, dict(OK), now=NOW, tz=TZ)[0] is not None
     seen = []
     assert _cycle_with(store, [item], "this is not the JSON that was asked for", seen)["status"] == "done"
     entry = store.triage_get(item["id"], cycle._tkey(item))
-    assert entry["status"] == "failed" and entry["result"] is None
+    assert entry["status"] == "failed" and entry["result"]["neutral"] is True and entry["result"]["junk"] is False
     [candidate] = seen
     assert candidate["item"]["id"] == item["id"] and candidate["add_only"] is True
     assert candidate["result"] == {"junk": False, "sensitive": False, "title": "", "summary": "",
                                    "asks_of_me": "", "fallback": True}
-    # It earned no card, thread summary or reply from the failed reading.
+    # It earned no card or reply from the failed reading (only the neutral thread).
     assert [c for c in store.state()["cards"] if item["id"] in json.dumps(c)] == []
     # The rules decide as for any other item: a saved contact's iMessage after the yes is added...
     yes(NOW - 2 * 3600)
@@ -1094,9 +1095,10 @@ def test_a_write_harbor_could_not_confirm_is_a_plain_line_in_the_card_with_no_un
 
 def test_the_brief_serves_the_grouped_card_and_each_rows_undo_still_fires_its_own_stored_card(store):
     done = [_did(store, n) for n in range(1, 4)]
-    state = store.state()
-    state["cards"], state["as_of"], state["timezone"] = list(done) + [_other(1)], NOW, TZ
-    store._write("state.json")
+    with store._lock:                    # a writer holds the lock: state() is then the live record
+        state = store.state()
+        state["cards"], state["as_of"], state["timezone"] = list(done) + [_other(1)], NOW, TZ
+        store._write("state.json")
     view = cycle.snapshot(now=NOW, tz=TZ, store=store, schedule_fn=lambda n, z: {"calendar": [], "reminders": []},
                           own=ME, linked=set())
     shown = view["cards"]

@@ -102,9 +102,7 @@ enum Theme {
     // Accessibility > Display > Increase contrast. Default textMuted is white
     // 0.52 (about 5.6:1 on black, over WCAG AA); Increase Contrast lifts the
     // greys further and brightens the chip outlines.
-    static var increaseContrast: Bool {
-        NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-    }
+    static var increaseContrast: Bool { ThemeSettingsCache.shared.increaseContrast }
     static var textSecondary: Color { Color(white: increaseContrast ? 0.85 : 0.72) }
     static var textMuted: Color { Color(white: increaseContrast ? 0.7 : 0.52) }
 
@@ -125,7 +123,10 @@ enum Theme {
     static let textSizeChoices: [(label: String, scale: Double)] = [
         ("Default", 1.0), ("Large", 1.15), ("Extra large", 1.3),
     ]
-    static var textScale: CGFloat {
+    static var textScale: CGFloat { ThemeSettingsCache.shared.textScale }
+
+    /// The stored Text size as a scale: 1 when unset, else clamped to 1...1.3.
+    fileprivate static func readTextScale() -> CGFloat {
         let raw = UserDefaults.standard.double(forKey: textSizeKey)
         guard raw > 0 else { return 1 }
         return CGFloat(min(max(raw, 1.0), 1.3))
@@ -178,6 +179,59 @@ enum Theme {
     static let orb = RadialGradient(
         colors: [Color.white, Color(white: 0.85).opacity(0.55), Color(white: 0.7).opacity(0)],
         center: .center, startRadius: 0, endRadius: 15)
+}
+
+/// Text size and Increase Contrast, kept: every font and colour token reads one,
+/// hundreds of times per render. Each is read on first use and again after it
+/// changes: Text size through key-value observing of its default (synchronous
+/// with a write in this process, so the next read already sees it, and also
+/// told of a change from outside, as @AppStorage is), contrast when the Mac
+/// posts its accessibility display change.
+private final class ThemeSettingsCache: NSObject, @unchecked Sendable {
+    static let shared = ThemeSettingsCache()
+
+    private let lock = NSLock()
+    private var scale: CGFloat?
+    private var contrast: Bool?
+    /// Bumped on every change, so a read that raced one doesn't keep the old value.
+    private var generation = 0
+
+    private override init() {
+        super.init()
+        UserDefaults.standard.addObserver(self, forKeyPath: Theme.textSizeKey, options: [], context: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.lock.lock(); self.contrast = nil; self.generation &+= 1; self.lock.unlock()
+        }
+    }
+
+    override func observeValue(forKeyPath keyPath: String?, of object: Any?,
+                               change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?) {
+        lock.lock(); scale = nil; generation &+= 1; lock.unlock()
+    }
+
+    var textScale: CGFloat {
+        lock.lock()
+        if let scale { lock.unlock(); return scale }
+        let seen = generation
+        lock.unlock()
+        // Read outside the lock: a write that notifies while this reads must not wait on it.
+        let value = Theme.readTextScale()
+        lock.lock(); if generation == seen { scale = value }; lock.unlock()
+        return value
+    }
+
+    var increaseContrast: Bool {
+        lock.lock()
+        if let contrast { lock.unlock(); return contrast }
+        let seen = generation
+        lock.unlock()
+        let value = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        lock.lock(); if generation == seen { contrast = value }; lock.unlock()
+        return value
+    }
 }
 
 /// The colours of a view drawn with Theme's tokens. The notch, its windows and

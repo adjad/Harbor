@@ -159,6 +159,168 @@ final class MailDBReader {
         return history.history
     }
 
+    // Unread mail that one of the person's own Mail rules moved out of the Inbox
+    // ("Finance", "School", "Receipts"): the header sync reads only the Inbox, so
+    // without this a bank notice filed by a rule never reaches the Brief.
+    private let folderDays = 7
+    private let folderLimitPerAccount = 60
+
+    /// What servers call the mailboxes that are not the person's own folders, with case
+    /// and accents folded away: Inbox (read already), Sent, Drafts, Trash, Junk (noise and
+    /// phishing), Archive and All Mail, Outbox, and other system mailboxes.
+    static let systemMailboxNames: Set<String> = [
+        "inbox", "sent", "sent messages", "sent mail", "sent items", "drafts", "draft",
+        "trash", "bin", "deleted", "deleted messages", "deleted items", "junk", "junk e-mail",
+        "junk email", "spam", "bulk mail", "archive", "archives", "all mail", "outbox",
+        "notes", "starred", "important", "chats", "recovered messages", "conversation history",
+        "sync issues", "conflicts", "local failures", "server failures", "scheduled", "snoozed",
+    ]
+
+    /// The display name of a mailbox that is one of the person's own folders ("Finance",
+    /// "School/Deadlines"), or nil for Inbox, Sent, Drafts, Trash, Junk, Archive, All Mail,
+    /// Outbox, anything under Gmail's "[Gmail]" and any path holding one of
+    /// `systemMailboxNames`. Folders a server keeps under INBOX ("INBOX/Finance") count. Pure.
+    static func personalFolderName(url: String) -> String? {
+        guard let scheme = url.range(of: "://") else { return nil }
+        let rest = url[scheme.upperBound...]
+        guard let slash = rest.firstIndex(of: "/") else { return nil }
+        var parts = rest[rest.index(after: slash)...].split(separator: "/", omittingEmptySubsequences: true)
+            .map { String($0).removingPercentEncoding ?? String($0) }
+        let fold = { (name: String) in
+            name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+                .trimmingCharacters(in: .whitespaces)
+        }
+        if parts.count > 1, fold(parts[0]) == "inbox" { parts.removeFirst() }
+        guard let first = parts.first else { return nil }
+        if ["[gmail]", "[google mail]"].contains(fold(first)) { return nil }
+        if parts.contains(where: { systemMailboxNames.contains(fold($0)) }) { return nil }
+        let name = safeText(parts.joined(separator: "/")).trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? nil : name
+    }
+
+    /// Unread messages of the last `folderDays` days in the person's own folders, headers
+    /// only, newest first, at most `folderLimitPerAccount` per account: H2 lines with the
+    /// folder's name as an eleventh field, and an "F2 label accountID cut" line for each
+    /// account whose list the limit cut. A Gmail-over-IMAP message lives in All Mail and
+    /// is in a folder by a `labels` row; one also in the Inbox is left to the Inbox read.
+    /// `accounts` (native IDs), when given, keeps only those accounts and On My Mac.
+    /// nil when the index can't be read (no Full Disk Access): the caller posts nothing.
+    func readFolderHeaders(accounts: Set<String>? = nil) -> String? {
+        guard let path = indexPath ?? envelopeIndexPath() else { return nil }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+            sqlite3_close(db)
+            return nil
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 2000)
+
+        var list: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT ROWID, url FROM mailboxes", -1, &list, nil) == SQLITE_OK else {
+            sqlite3_finalize(list)
+            return nil
+        }
+        var folderNames: [Int64: String] = [:]
+        var inboxIDs: [Int64] = []
+        var listStep = sqlite3_step(list)
+        while listStep == SQLITE_ROW {
+            defer { listStep = sqlite3_step(list) }
+            let rowid = sqlite3_column_int64(list, 0)
+            let url = text(list, 1) ?? ""
+            if let name = Self.personalFolderName(url: url) {
+                folderNames[rowid] = name
+            } else if url.hasSuffix("/INBOX") || url.hasSuffix("/Inbox") {
+                inboxIDs.append(rowid)
+            }
+        }
+        sqlite3_finalize(list)
+        guard listStep == SQLITE_DONE else { return nil }
+        guard !folderNames.isEmpty else { return "" }
+
+        // Mailbox ROWIDs come from the index itself (integers), never from elsewhere.
+        let folderList = folderNames.keys.map(String.init).joined(separator: ",")
+        let byLabel = columnExists(db, table: "labels", column: "message_id")
+            && columnExists(db, table: "labels", column: "mailbox_id")
+        let membership = byLabel
+            ? "(m.mailbox IN (\(folderList)) OR m.ROWID IN (SELECT message_id FROM labels WHERE mailbox_id IN (\(folderList))))"
+            : "m.mailbox IN (\(folderList))"
+        let folderColumn = byLabel
+            ? "CASE WHEN m.mailbox IN (\(folderList)) THEN m.mailbox ELSE (SELECT l.mailbox_id FROM labels l " +
+              "WHERE l.message_id = m.ROWID AND l.mailbox_id IN (\(folderList)) LIMIT 1) END"
+            : "m.mailbox"
+        var outsideInbox = ""
+        if !inboxIDs.isEmpty {
+            let inboxList = inboxIDs.map(String.init).joined(separator: ",")
+            outsideInbox = " AND m.mailbox NOT IN (\(inboxList))"
+            if byLabel {
+                outsideInbox += " AND m.ROWID NOT IN (SELECT message_id FROM labels WHERE mailbox_id IN (\(inboxList)))"
+            }
+        }
+        let notDeleted = columnExists(db, table: "messages", column: "deleted") ? " AND IFNULL(m.deleted, 0) = 0" : ""
+        let messageIDColumn = columnExists(db, table: "messages", column: "message_id") ? "m.message_id" : "''"
+        let cutoff = Date().timeIntervalSince1970 - Double(folderDays) * 86400
+        let sql = """
+        SELECT m.date_received, s.subject, a.address, a.comment, mb.url, \(messageIDColumn), m.ROWID, \(folderColumn)
+        FROM messages m
+        JOIN mailboxes mb ON m.mailbox = mb.ROWID
+        LEFT JOIN subjects s ON m.subject = s.ROWID
+        LEFT JOIN addresses a ON m.sender = a.ROWID
+        WHERE \(membership)\(outsideInbox)\(notDeleted) AND m.read = 0 AND m.date_received > \(cutoff)
+        ORDER BY m.date_received DESC
+        LIMIT \(totalRowCap)
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            sqlite3_finalize(stmt)
+            return nil
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        let orderedUUIDs = accountUUIDsByFirstAppearance(db)
+        let labels = AccountLabelCache.stored()
+        var lines: [String] = []
+        var keptByAccount: [String: Int] = [:]
+        var cutByAccount: [String: (label: String, count: Int)] = [:]
+        var step = sqlite3_step(stmt)
+        while step == SQLITE_ROW {
+            defer { step = sqlite3_step(stmt) }
+            let epoch = sqlite3_column_double(stmt, 0)
+            guard epoch > 0, let folder = folderNames[sqlite3_column_int64(stmt, 7)] else { continue }
+            let url = text(stmt, 4) ?? ""
+            let accountID = URL(string: url)?.host ?? ""
+            let local = url.hasPrefix("local://")
+            if let accounts, !local, !accounts.contains(accountID) { continue }
+            let account = local ? "On My Mac"
+                : AccountLabelCache.label(forURL: url, orderedUUIDs: orderedUUIDs, stored: labels)
+            let accountKey = local || accountID.isEmpty ? account : accountID
+            guard keptByAccount[accountKey, default: 0] < folderLimitPerAccount else {
+                cutByAccount[accountKey, default: (account, 0)].count += 1
+                continue
+            }
+            let subject = text(stmt, 1) ?? "(no subject)"
+            let address = text(stmt, 2) ?? ""
+            let comment = text(stmt, 3) ?? ""
+            let fields = ["H2", String(Int64(epoch)), "U", account, local ? "" : accountID,
+                          Self.safeText(comment.isEmpty ? address : comment), Self.safeIdentifier(address),
+                          Self.safeIdentifier(text(stmt, 5) ?? ""), Self.safeText(subject),
+                          "db:\(sqlite3_column_int64(stmt, 6))", folder]
+            guard fields.allSatisfy({ !$0.contains("\u{01}") && !$0.contains("\n") && !$0.contains("\r") }) else {
+                continue
+            }
+            keptByAccount[accountKey, default: 0] += 1
+            lines.append(fields.joined(separator: "\u{01}"))
+        }
+        // SQLITE_BUSY/IOERR are failures, not a successful empty read.
+        guard step == SQLITE_DONE else { return nil }
+        for (key, cut) in cutByAccount.sorted(by: { $0.key < $1.key }) {
+            let fields = ["F2", cut.label, key == cut.label ? "" : key, String(cut.count)]
+            if fields.allSatisfy({ !$0.contains("\u{01}") && !$0.contains("\n") && !$0.contains("\r") }) {
+                lines.append(fields.joined(separator: "\u{01}"))
+            }
+        }
+        return lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
+    }
+
     /// Everything one read of the index learned, before it is rendered.
     private struct IndexScan {
         var byAccount: [String: [String]] = [:]   // header-eligible lines, DESC

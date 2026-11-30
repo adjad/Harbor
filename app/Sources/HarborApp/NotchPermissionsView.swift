@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The permission page, in place of the tab's content like quick settings: a
+/// The permission page, in place of the tab's content like settings: a
 /// title and Done that stay put, then one line for each permission, which opens to
 /// say what it's for and what happens next. It scrolls past `cap`. The panel is
 /// non-activating, so nothing here opens a sheet, an alert or a popup menu.

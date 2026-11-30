@@ -1527,24 +1527,9 @@ def _source_connector_boundary(value: str) -> re.Match | None:
     return None
 
 
-def _email_unread(text: str) -> bool:
-    return bool(re.search(
-        r"\bunread\s+(?:e-?mails?|mail)\b|"
-        r"\b(?:e-?mails?|mail)\s+marked\s+(?:as\s+)?unread\b|"
-        r"\b(?:e-?mails?|mail)\s+(?:that\s+)?(?:i\s+)?"
-        r"(?:haven't|have\s+not)\s+read\b", text, re.I))
-
-
 def _email_account(text: str) -> str:
     match = _EMAIL_ACCOUNT.search(text)
     return " ".join(match.group("account").split()) if match else ""
-
-
-def _explicit_message_conversation(text: str) -> str:
-    for pattern in _EXPLICIT_MESSAGE_CONVERSATIONS:
-        if match := pattern.search(text):
-            return " ".join(match.group("conversation").split())
-    return ""
 
 
 def _message_conversation_binding(text: str) -> tuple[str, tuple[int, int] | None]:

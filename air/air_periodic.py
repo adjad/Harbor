@@ -1,6 +1,7 @@
 """Harbor Air — periodic assistant node.
 
-FastAPI on 0.0.0.0:8767. Three clients talk to it:
+FastAPI on :8767, on loopback and this Mac's Tailscale address (config.bind_hosts).
+Three clients talk to it:
 
   * **HarborAirReader.app** (localhost) pushes Mail/Messages content and polls for
     reminders to create. It exists as a separate signed .app because macOS TCC
@@ -18,7 +19,9 @@ Run:  python3 air_periodic.py
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
+import socket
 import time
 from contextlib import asynccontextmanager
 from typing import Any
@@ -44,7 +47,7 @@ async def lifespan(_app: FastAPI):
     config.api_key()                      # creates the key on first start
     cfg = config.load()
     task = asyncio.create_task(scheduler.loop())
-    log.info("Harbor Air periodic node up on %s:%s", cfg["bind_host"], cfg["bind_port"])
+    log.info("Harbor Air periodic node up on port %s", cfg["bind_port"])
     log.info("API key is in %s (configure it on the Pro); it is not logged", config.API_KEY_PATH)
     try:
         yield
@@ -68,18 +71,12 @@ async def require_key(x_harbor_key: str = Header(default="")) -> None:
     it reports no personal content.
     """
     expected = config.api_key()
-    # Constant-time-ish; the key is high-entropy so this is belt-and-braces.
     if not x_harbor_key or not _const_eq(x_harbor_key, expected):
         raise HTTPException(status_code=401, detail="bad or missing X-Harbor-Key")
 
 
 def _const_eq(a: str, b: str) -> bool:
-    if len(a) != len(b):
-        return False
-    diff = 0
-    for x, y in zip(a, b):
-        diff |= ord(x) ^ ord(y)
-    return diff == 0
+    return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
 
 
 # --------------------------------------------------------------------------
@@ -236,12 +233,25 @@ async def post_config(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
 
 @app.exception_handler(Exception)
 async def _unhandled(request, exc):        # noqa: ANN001
+    # The details go to the log only: an exception's text can quote mail content or paths.
     log.exception("unhandled error on %s", request.url.path)
-    return JSONResponse(status_code=500, content={"ok": False, "error": str(exc)[:300]})
+    return JSONResponse(status_code=500, content={"ok": False, "error": "internal error"})
+
+
+def _listen(host: str, port: int) -> socket.socket:
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((host, port))
+    return sock
 
 
 if __name__ == "__main__":
     cfg = config.load()
     store.init()
-    print(f"API key: {config.api_key()}")
-    uvicorn.run(app, host=cfg["bind_host"], port=cfg["bind_port"], log_level="info")
+    config.api_key()                      # creates the key on first start
+    print(f"API key is in {config.API_KEY_PATH}")
+    hosts = config.bind_hosts(cfg)
+    print(f"listening on {', '.join(hosts)} port {cfg['bind_port']}")
+    server = uvicorn.Server(uvicorn.Config(app, log_level="info"))
+    server.run(sockets=[_listen(host, cfg["bind_port"]) for host in hosts])

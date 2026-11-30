@@ -73,6 +73,12 @@ enum MailReplyScriptChecks {
         require(lookup.contains("message id is \"<fixture@example.com>\""), "Lookup must match the Message-ID")
         require(lookup.contains("if theMsg is missing value then error \"\(MailActionScript.messageNotFound)\""),
                 "A missing message must stop the script before any change")
+        // Triage carries no account: a Message-ID in two accounts' inboxes
+        // stops the script instead of changing whichever account came first.
+        require(!lookup.contains("if theMsg is missing value then\n"), "Every account must be searched")
+        require(lookup.contains("set acctHits to acctHits + 1"), "Lookup must count the accounts that hold it")
+        require(lookup.contains("if acctHits > 1 then error \"\(MailActionScript.messageAmbiguous)\""),
+                "A Message-ID in more than one account must stop the script before any change")
         require(MailActionScript.messageNotFound ==
                 "couldn't find that message in the inbox — it may have been moved or is older than the synced window",
                 "sandbox/outbound.py mirrors the not-found text")
@@ -281,6 +287,7 @@ enum MailReplyScriptChecks {
                 .replacingOccurrences(of: "\\(start)", with: "1")
                 .replacingOccurrences(of: "\\(count)", with: "2")
                 .replacingOccurrences(of: "\\(limit)", with: "2")
+                .replacingOccurrences(of: "\\(MailRawWindow.floor)", with: "50")
         }
         // Every scan script is prefixed with the field cleaners it calls (`my harborLine`...).
         let cleaners = template(after: "static let fieldCleaners")
@@ -289,9 +296,11 @@ enum MailReplyScriptChecks {
         let history = cleaners + scanTemplate("private func historyBatchScript")
         require(cleaners.contains("on harborLine(t)") && cleaners.contains("on harborText(t)")
                 && cleaners.contains("on harborID(t)"), "The field cleaners must be defined")
-        require(raw.contains("my harborText((content of m) as text)") && raw.contains("set skippedCount to skippedCount + 1")
-                && raw.contains("\"SKIP\" & FS & skippedCount"),
-                "One unreadable message must cost only itself, and be counted")
+        require(raw.contains("my harborText((content of m) as text)") && raw.contains("set skippedList to skippedList & i & \",\"")
+                && raw.contains("\"BATCH\" & FS & moreFlag & FS & lastIdx & FS & skippedList & RS"),
+                "One unreadable message must cost only itself, and be recorded with its index")
+        require(raw.contains("if i > floorIdx and epochSecs < cutoffSecs then") && raw.contains("set floorIdx to 50"),
+                "The body window reads the last day, never fewer than the floor")
         require(header.contains("my harborLine((subject of m) as text)") && history.contains("my harborID(msgID)"),
                 "Header separators are escaped, not dropped")
         require(inbox.contains("every account whose id is") && inbox.contains("count of matches"),

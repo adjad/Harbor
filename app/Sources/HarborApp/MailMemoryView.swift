@@ -39,7 +39,7 @@ struct MailMemorySection: View {
     }
 
     @ViewBuilder private var content: some View {
-        if memory.mode == "live", !memory.suggestions.isEmpty || memory.confirmation != nil {
+        if memory.mode == "live", !memory.suggestions.isEmpty || memory.confirmation != nil || MailMemoryNotes.shows(memory) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Found in your mail").font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted)
                     .accessibilityAddTraits(.isHeader)
@@ -47,6 +47,7 @@ struct MailMemorySection: View {
                 if let confirmation = memory.confirmation {
                     Text(confirmation).font(.harbor(size: 11)).foregroundStyle(Theme.textMuted)
                 }
+                if MailMemoryNotes.shows(memory) { MailMemoryNotes(memory: memory, addLabel: "Add", onResize: onResize) }
             }
             .padding(.top, 2)
             .accessibilityElement(children: .contain)
@@ -76,11 +77,12 @@ struct MailMemorySection: View {
     private func summary(_ item: MailSuggestion) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(item.what).font(.harbor(size: 13)).foregroundStyle(Theme.textPrimary).lineLimit(2)
-            Text("\(item.dueLabel()) · \(item.detail)").font(.harbor(size: 11))
-                .foregroundStyle(Theme.textMuted).lineLimit(1)
+            (Text(item.overdue ? MailMemoryText.overdue + " · " : "").foregroundColor(Theme.warn)
+                + Text("\(item.dueLabel()) · \(item.detail)").foregroundColor(Theme.textMuted))
+                .font(.harbor(size: 11)).lineLimit(1)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Suggested reminder: \(item.what), \(item.dueLabel()). \(item.detail)")
+        .accessibilityLabel("Suggested reminder: \(item.what), \(MailMemoryText.dueLine(item)). \(item.detail)")
     }
 
     @ViewBuilder private func buttons(_ item: MailSuggestion, busy: Bool) -> some View {
@@ -104,91 +106,157 @@ struct MailMemorySection: View {
     }
 }
 
-/// Settings → Privacy & Access: whether mail suggestions run, whether the Brief shows
-/// them, whether Harbor learns facts from mail, and the button that forgets those facts
-/// and the text kept from attachments.
-struct MailMemorySettingsRow: View {
-    @ObservedObject var memory: MailMemoryModel = MailMemoryCards.model
-    @State private var confirmForgetMail = false
+/// Under "Found in your mail", in both Briefs: a check that failed, what the
+/// service held back and what it couldn't check, so an important email is never
+/// filtered out silently. Muted lines; the held list opens in place (the notch
+/// panel never takes focus, so no sheet or menu), each row with the Add a
+/// suggestion has and nothing else. Nothing while mail suggestions are off, or
+/// from an older service that sends no counts, so the Brief is then as it was.
+/// Nothing here animates.
+struct MailMemoryNotes: View {
+    @ObservedObject var memory: MailMemoryModel
+    /// The Add button's words, as the suggestion rows beside it say it.
+    var addLabel = "Add"
+    var onResize: () -> Void = {}
+    @State private var open = false
+    @State private var retrying = false
+
+    /// Whether there is anything to say; callers leave the view out otherwise.
+    @MainActor static func shows(_ memory: MailMemoryModel) -> Bool {
+        memory.mode == "live"
+            && ((memory.checkFailed && memory.suggestions.isEmpty) || memory.heldRecent > 0 || memory.unchecked > 0)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Mail suggestions").font(.harbor(.callout, on: .window, weight: .medium))
-            Picker("Mail suggestions", selection: Binding(
-                get: { memory.mode },
-                set: { value in Task { await memory.setMode(value) } })) {
-                Text("Show important").tag("live")
-                Text("Record only").tag("shadow")
-                Text("Off").tag("off")
+        VStack(alignment: .leading, spacing: 1) {
+            if memory.checkFailed && memory.suggestions.isEmpty { failedLine }
+            if memory.heldRecent > 0 {
+                heldLine
+                if open { heldList }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .disabled(!memory.known || memory.modeChanging)
-            .accessibilityLabel("Mail suggestions")
-            Text(caption).font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("Reads your Sent mail and Mail's Primary, Transactions and Updates from the last "
-                 + "90 days, on this Mac, while you're idle. Never spam, trash, archive or promotions.")
-                .font(.caption2).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if let status = memory.modeStatus {
-                Text(status).font(.caption).foregroundStyle(.secondary)
+            if memory.unchecked > 0 {
+                Text(MailMemoryText.unchecked(memory.unchecked)).font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 24)
+                    .help("Harbor tries them again later.")
             }
-            if memory.mode != "off", let problem = memory.readError {
-                Label(problem, systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: memory.heldRecent) { _, _ in
+            if open { Task { await memory.loadHeld(); onResize() } }
+        }
+    }
+
+    /// "Couldn't check your mail for deadlines · Try again", in place of a list
+    /// that would otherwise read as nothing found.
+    private var failedLine: some View {
+        let reason: String = memory.fetchFailed ? "Harbor's service didn't answer." : (memory.readError ?? MailMemoryText.checkFailed)
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(MailMemoryText.checkFailed).font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(reason)
+            textButton(MailMemoryText.tryAgain, help: "Check again", spoken: "Try checking your mail for deadlines again",
+                       hint: reason) {
+                retrying = true
+                Task {
+                    await memory.refresh()
+                    retrying = false
+                    onResize()
+                }
+            }
+            .disabled(retrying)
+        }
+        .frame(minHeight: 24)
+    }
+
+    /// "3 possible deadlines not shown · Show"; Hide once open.
+    private var heldLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(MailMemoryText.held(memory.heldRecent)).font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            textButton(open ? MailMemoryText.hide : MailMemoryText.show,
+                       help: open ? "Hide what Harbor held back"
+                           : "List the possible deadlines Harbor held back as probably promotional or unsure",
+                       spoken: open ? "Hide the possible deadlines not shown" : "Show the possible deadlines not shown",
+                       hint: open ? "Hides the list" : "Lists each one with its date and sender") {
+                open.toggle()
+                if open { Task { await memory.loadHeld(); onResize() } }
+                onResize()
+            }
+            .accessibilityValue(open ? "Expanded" : "Collapsed")
+        }
+        .frame(minHeight: 24)
+    }
+
+    /// The held rows once loaded; while loading, or if the read failed, it says so.
+    @ViewBuilder private var heldList: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if memory.heldLoad == .failed {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(MailMemoryText.heldFailed).font(.harbor(size: 11)).foregroundStyle(Theme.textMuted)
+                    textButton(MailMemoryText.tryAgain, help: "Load them again", spoken: "Try loading them again",
+                               hint: "Lists the possible deadlines not shown") {
+                        Task { await memory.loadHeld(); onResize() }
+                    }
+                }
+            } else if memory.heldLoad == .loaded || !memory.held.isEmpty {
+                if memory.held.isEmpty {
+                    Text(MailMemoryText.heldNoneSoon).font(.harbor(size: 11)).foregroundStyle(Theme.textMuted)
+                        .frame(minHeight: 24)
+                } else {
+                    ForEach(memory.held) { item in heldRow(item) }
+                }
+            } else {
+                Text(MailMemoryText.heldLoading).font(.harbor(size: 11)).foregroundStyle(Theme.textMuted)
+                    .frame(minHeight: 24)
+            }
+        }
+        .padding(.leading, 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Possible deadlines not shown")
+        .revealInPanel("held-deadlines")
+    }
+
+    /// What a suggestion row shows (title, date, sender), muted, with its Add.
+    private func heldRow(_ item: MailSuggestion) -> some View {
+        let line: String = MailMemoryText.dueLine(item) + " · " + item.detail
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.what).font(.harbor(size: 12)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                    Text(line).font(.harbor(size: 11)).foregroundStyle(Theme.textMuted).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(item.what + "\n" + line)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Not shown: \(item.what), \(line)")
+                if memory.answering == item.id {
+                    ProgressView().controlSize(.small).accessibilityLabel("Adding")
+                } else {
+                    NotchChrome.action(addLabel, help: "Add this to Reminders, due \(item.dueLabel())",
+                                       spoken: "Add \(item.what) to Reminders") {
+                        Task { await memory.accept(item); onResize() }
+                    }
+                    .disabled(memory.answering != nil)
+                }
+            }
+            if let failure = memory.failures[item.id] {
+                Text(failure).font(.harbor(size: 11)).foregroundStyle(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            factsControls.padding(.top, 6)
-        }
-        .task { await memory.refresh() }
-    }
-
-    /// The facts switch and "Forget what Harbor learned from mail…". The switch stays
-    /// disabled until the service has said whether it is on; forgetting asks first.
-    private var factsControls: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Toggle(isOn: Binding(
-                get: { memory.factsEnabled == true },
-                set: { value in Task { await memory.setFacts(value) } })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(MailFactsText.title).font(.harbor(.callout, on: .window, weight: .medium))
-                    Text(MailFactsText.caption(known: memory.known, enabled: memory.factsEnabled, mode: memory.mode))
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .toggleStyle(.switch)
-            .disabled(!memory.known || memory.factsEnabled == nil || memory.factsChanging)
-            HStack(spacing: 10) {
-                Button(MailFactsText.forgetButton, role: .destructive) { confirmForgetMail = true }
-                    .disabled(!memory.known || memory.factsChanging)
-                    .help(MailFactsText.forgetHelp)
-                if let status = memory.factsStatus {
-                    Text(status).font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-        .confirmationDialog(MailFactsText.forgetTitle, isPresented: $confirmForgetMail, titleVisibility: .visible) {
-            Button("Forget", role: .destructive) {
-                // The chats that read that mail may still be held for the debug log: drop them too.
-                NotificationCenter.default.post(name: .harborForgetChatDebugArchive, object: nil)
-                Task { await memory.forgetFromMail() }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(MailFactsText.forgetMessage)
         }
     }
 
-    private var caption: String {
-        guard memory.known else { return "Checking…" }
-        switch memory.mode {
-        case "live": return "Finds dates and deadlines in older mail and shows the important ones on the Brief, "
-            + "where Add puts them in Reminders."
-        case "shadow": return "Finds them but shows nothing, so you can check what it would suggest first."
-        default: return "Off. Harbor doesn't read your mail for suggestions."
+    /// A text button with a 24 pt hit target and no pressed look.
+    private func textButton(_ title: String, help: String, spoken: String, hint: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.harbor(size: 11.5, weight: .medium)).foregroundStyle(Theme.textSecondary)
+                .frame(minWidth: 24, minHeight: 24).contentShape(Rectangle())
         }
+        .buttonStyle(StudyRowButtonStyle())
+        .help(help)
+        .accessibilityLabel(spoken)
+        .accessibilityHint(hint)
     }
 }

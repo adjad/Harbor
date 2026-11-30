@@ -48,6 +48,16 @@ def _stamp(path: Path) -> tuple[int, int, int] | None:
     return (info.st_ino, info.st_mtime_ns, info.st_size)
 
 
+def holds(name: str, text: str) -> bool:
+    """Whether `name` on disk is still exactly what save() last wrote for `text`,
+    without reading it back."""
+    path = _path(name)
+    last = _LAST_WRITTEN.get(str(path))
+    if last is None or _stamp(path) != last[1:]:
+        return False
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest() == last[0]
+
+
 def load(name: str) -> str:
     """Previously-saved contents for `name`, or "" if never saved/unreadable."""
     try:

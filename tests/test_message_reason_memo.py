@@ -96,6 +96,10 @@ def test_a_replaced_classifier_is_never_answered_from_the_old_memo(monkeypatch):
     monkeypatch.setattr(M, "_lines", "\n".join(LINES))
     assert M.summary_message_rows()
     monkeypatch.setattr(M, "important_message_reason", lambda text: None)
+    # Casey's line is a question too, so the question classifier still keeps it.
+    assert [text for _ts, _context, text in M.summary_message_rows()] == [
+        "Casey: Can you send the report by Friday?"]
+    monkeypatch.setattr(M, "_is_direct_question", lambda text: False)
     assert M.summary_message_rows() == []
 
 

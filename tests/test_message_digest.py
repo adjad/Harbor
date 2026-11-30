@@ -608,7 +608,15 @@ def test_critical_read_messages_are_retained(monkeypatch, body):
 def test_noncritical_read_messages_are_excluded(monkeypatch, body):
     monkeypatch.setattr(M, "_lines",
                         f"V2 | 1 | R | chat:41 | Alex | Alex: {body}")
-    assert M.summary_message_rows() == []
+    rows = M.summary_message_rows()
+    if body.endswith("?"):
+        # A hypothetical is never a safety alert. Asked of the user, it is a
+        # question: shown, ranked below every other reason.
+        assert M.important_message_reason(f"Alex: {body}") is None
+        assert [getattr(row, "summary_reason", None) for row in rows] == ["direct_question"]
+        assert rows[0].summary_low_priority and M.message_priority(rows[0][2]) == 0
+    else:
+        assert rows == []
 
 
 def test_read_group_request_to_another_person_is_not_automatic_priority(monkeypatch):
@@ -625,11 +633,18 @@ def test_read_group_request_to_another_person_is_not_automatic_priority(monkeypa
         'V2 | 8 | R | chat:41 | Group of 3 (Alex, Blair, Casey) | Alex: @Hollis Marlow Smith, call me.',
     ]))
     rows = M.summary_message_rows(require_read_state=True)
+    # Requests @mentioning only someone else are dropped. "@Hollis" and the
+    # longer "@Hollis Marlow Smith" may be the user: kept, marked as a group
+    # request that may be for them, and ranked low.
     assert [text for _ts, _context, text in rows] == [
+        "Alex: @Hollis Marlow Smith, call me.",
+        "Alex: @Hollis can you call me?",
         "Casey: @Blair, I am in the hospital.",
         "Alex: @Hollis Marlow, call me now.",
         "Alex: Call me.",
     ]
+    assert [bool(getattr(row, "summary_group_request", False)) for row in rows] == [
+        True, True, False, False, False]
 
 
 def test_three_part_local_name_is_recognized_without_prefix_match(monkeypatch):
@@ -638,9 +653,12 @@ def test_three_part_local_name_is_recognized_without_prefix_match(monkeypatch):
         'V2 | 1 | R | chat:41 | Group of 3 (Alex, Blair, Casey) | Alex: @Mary Ann Smith, can you call me?',
         'V2 | 2 | R | chat:41 | Group of 3 (Alex, Blair, Casey) | Alex: @Mary Ann Smith Jones, call me.',
     ]))
-    assert [text for _ts, _context, text in M.summary_message_rows(require_read_state=True)] == [
+    rows = M.summary_message_rows(require_read_state=True)
+    assert [text for _ts, _context, text in rows] == [
+        "Alex: @Mary Ann Smith Jones, call me.",
         "Alex: @Mary Ann Smith, can you call me?",
     ]
+    assert [bool(getattr(row, "summary_group_request", False)) for row in rows] == [True, False]
 
 
 def test_recent_digest_requires_read_state_and_three_day_window(monkeypatch):
@@ -665,12 +683,17 @@ def test_broad_digest_and_daily_summary_share_important_message_window(monkeypat
 
     now = 1_800_000_000.0
     monkeypatch.setattr(M.time, "time", lambda: now)
+    # Unanswered important texts stay a week; once the user has written back
+    # in that conversation, three days.
     monkeypatch.setattr(M, "_lines", "\n".join([
-        f"V2 | {now - 3 * 86400} | U | chat:1 | Alex | Alex: Please review the Boundary report.",
+        f"V2 | {now - 7 * 86400} | U | chat:1 | Alex | Alex: Please review the Boundary report.",
         f"V2 | {now} | U | chat:1 | Alex | Alex: Please review the Current report.",
-        f"V2 | {now - 3 * 86400 - 1} | U | chat:1 | Alex | Alex: Please review the Expired report.",
+        f"V2 | {now - 7 * 86400 - 1} | U | chat:1 | Alex | Alex: Please review the Expired report.",
         f"V2 | {now + 1} | U | chat:1 | Alex | Alex: Please review the Future report.",
         f"V2 | {now - 60} | R | chat:2 | Casey | Casey: I am in the hospital.",
+        f"V2 | {now - 4 * 86400} | R | chat:3 | Robin | Robin: Please review the Answered report.",
+        f"V2 | {now - 4 * 86400 + 60} | R | chat:3 | Robin | Me: On it.",
+        f"V2 | {now - 3 * 86400} | R | chat:3 | Robin | Robin: Please review the Recent report.",
         f"{now - 30} | Legacy | Legacy: Unknown read state.",
     ]))
     captured = []
@@ -681,11 +704,12 @@ def test_broad_digest_and_daily_summary_share_important_message_window(monkeypat
 
     monkeypatch.setattr(M, "_summarize", digest)
     assert "important messages from the last three days" in asyncio.run(M.summarize_messages())
-    assert [row[0] for row in captured] == [now, now - 60, now - 3 * 86400]
-    assert [row[0] for row in brief._message_rows(now)] == [now, now - 60, now - 3 * 86400]
+    assert [row[0] for row in captured] == [now, now - 60, now - 3 * 86400, now - 7 * 86400]
+    assert [row[0] for row in brief._message_rows(now)] == [now, now - 60, now - 3 * 86400, now - 7 * 86400]
     block = brief._messages_block()
     assert "Current report" in block and "Boundary report" in block and "hospital" in block
-    for excluded in ("Expired", "Future", "Unknown read"):
+    assert "Recent report" in block
+    for excluded in ("Expired", "Future", "Unknown read", "Answered report"):
         assert excluded not in block
 
 
@@ -1578,7 +1602,7 @@ def test_actionable_short_code_phrases_survive_every_summary_path(monkeypatch, b
     monkeypatch.setattr(messages, "_summarize", summarize)
 
     assert asyncio.run(messages.summarize_messages()) == (
-        "important messages from the last three days (read or unread)")
+        "important messages from the last three days and unanswered ones from the last week (read or unread)")
     result = asyncio.run(messages.summarize_messages(conversation="74643"))
     coverage, digest = result.split("\n\n", 1)
     assert digest == "74643 — recent messages"
@@ -1946,8 +1970,16 @@ def test_audit_deadline_survives_cap_before_routine_requests(monkeypatch):
 ])
 def test_audit_group_self_name_never_matches_fuzzy_or_multiple_addressees(monkeypatch, body):
     monkeypatch.setattr("service.memory.identity.user_name", lambda: "Hollis")
-    monkeypatch.setattr(M, "_lines", _freshness_record(1, "R", 1, 'Group of 3 (Alex, Blair, Casey)', "Alex: " + body))
-    assert M.summary_message_rows() == []
+    context = 'Group of 3 (Alex, Blair, Casey)'
+    monkeypatch.setattr(M, "_lines", _freshness_record(1, "R", 1, context, "Alex: " + body))
+    rows = M.summary_message_rows()
+    if body.startswith("@Aditya"):
+        assert rows == []  # plainly addressed to someone else
+        return
+    # A name that may be the user's: kept as a group request that may be for
+    # them, never attributed to the user.
+    assert len(rows) == 1 and rows[0].summary_group_request and rows[0].summary_low_priority
+    assert "(the user)" not in "\n".join(M.render_for_summary(rows))
 
 
 def test_due_request_is_prioritized_and_priority_overflow_is_disclosed(monkeypatch):
@@ -2384,7 +2416,10 @@ def test_duplicate_group_label_keeps_roster_identity_boundary(monkeypatch, same_
                                                   else ["Alex", "Blair"])
         assert M._read_group_request_is_for_user(disambiguated, text) is not same_name_member
     rows = M.summary_message_rows(require_read_state=True)
-    assert len(rows) == (0 if same_name_member else 2)
+    # A same-name member makes "@Hollis" ambiguous: kept, marked as a group
+    # request that may be for the user, instead of dropped.
+    assert len(rows) == 2
+    assert all(bool(getattr(row, "summary_group_request", False)) is same_name_member for row in rows)
     raw_rows = M.filter_summary_message_rows([(now, row[2], text) for row in parsed])
     assert M.summary_addressees(raw_rows) == ["Hollis", "Hollis"]
     rendered = "\n".join(M.render_for_summary(raw_rows))
@@ -2394,8 +2429,8 @@ def test_duplicate_group_label_keeps_roster_identity_boundary(monkeypatch, same_
         outputs = [asyncio.run(M.summarize_messages(**args)) for args in
                    ({}, {"day": "today"}, {"period": "this week"})]
         outputs += [brief._messages_block(), brief._messages_card(now)]
-    assert all(("Action items mentioned" in out) is not same_name_member for out in outputs[:3])
-    assert ("no important recent messages" in outputs[3]) is same_name_member
+    assert all("Action items mentioned" in out for out in outputs[:3])
+    assert "no important recent messages" not in outputs[3]
     if same_name_member:
         assert "Hollis (the user)" not in str(records)
 
@@ -2432,10 +2467,12 @@ def test_self_group_request_requires_complete_membership_evidence(monkeypatch, c
     monkeypatch.setattr(M, "_lines", _freshness_record(now - 1, "U", 1, context, text))
     client(monkeypatch, error=RuntimeError("synthetic offline"))
     assert not M._read_group_request_is_for_user(context, text)
-    assert M.summary_message_rows(require_read_state=True) == []
-    for args in ({}, {"day": "today"}, {"period": "this week"}):
-        assert "Action items mentioned" not in asyncio.run(M.summarize_messages(**args))
-    assert "draft" not in brief._messages_block()
+    # Unverified as the user, but not addressed to anyone else: kept, ranked
+    # low, and marked as a group request that may be for the user.
+    rows = M.summary_message_rows(require_read_state=True)
+    assert len(rows) == 1 and rows[0].summary_group_request and rows[0].summary_low_priority
+    assert "Hollis (the user)" not in "\n".join(M.render_for_summary(rows))
+    assert "review the original request by Friday" in brief._messages_block()
     rendered = "\n".join(M.render_for_summary(M.filter_summary_message_rows([(now, context, text)])))
     assert "Hollis (the user)" not in rendered
 
@@ -2885,9 +2922,9 @@ def test_uncertain_credential_request_respects_group_recipient_guard(monkeypatch
             "with the financial results by Friday.")
     monkeypatch.setattr(M, "_lines", _freshness_record(now - 1, "U", 1, context, text))
     rows = M.summary_message_rows(require_read_state=True)
-    assert len(rows) == (0 if same_name_member else 1)
-    if rows:
-        assert "Possible request context" in rows[0][2] and "A7B9" not in rows[0][2]
+    assert len(rows) == 1
+    assert "Possible request context" in rows[0][2] and "A7B9" not in rows[0][2]
+    assert bool(getattr(rows[0], "summary_group_request", False)) is same_name_member
 
 
 def test_clear_work_is_not_hidden_by_a_separate_uncertain_credential_artifact(monkeypatch):
@@ -3082,6 +3119,11 @@ def test_summarize_messages_widens_the_window_when_asked(monkeypatch):
     monkeypatch.setattr(M, "_lines", _freshness_record(
         now - 5 * 86400, "U", 1, "Jamie", "Jamie: Please review the project outline by Thursday."))
     client(monkeypatch, error=RuntimeError("synthetic offline"))
+    default = asyncio.run(M.summarize_messages())
+    # Unanswered, so the default still shows it at five days old.
+    assert "project outline" in default and "last three days" in default
+    monkeypatch.setattr(M, "_lines", M._lines + "\n" + _freshness_record(
+        now - 5 * 86400 + 60, "R", 1, "Jamie", "Me: Will do."))
     default = asyncio.run(M.summarize_messages())
     assert "project outline" not in default and "last three days" in default
     wide = asyncio.run(M.summarize_messages(days=7))

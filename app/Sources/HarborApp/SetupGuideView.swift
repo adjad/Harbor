@@ -484,6 +484,8 @@ final class SetupGuideModel: ObservableObject {
     @Published var connectModel: [String: String] = [:]
     @Published var customPort = ""
     @Published var customModels: [String] = []
+    /// The other apps whose whole model list is showing, not only its first few.
+    @Published var connectShowsAll: Set<String> = []
 
     private struct APIError: LocalizedError {
         let errorDescription: String?
@@ -804,16 +806,70 @@ final class SetupGuideModel: ObservableObject {
 
 // MARK: - View
 
-/// The full guide. Settings › Models › Setup in the Harbor window shows its
-/// `header` and `pageContent` (SettingsSetupPane); `body` is the standalone
-/// form. It shares the app's one SetupGuideModel with the notch's setup card,
-/// and its host (AppDelegate) calls `show(in:)` and `hide(from:)` as it comes
-/// and goes. Its colours come from `\.themePalette`: black and white unless
-/// the host supplies another.
+fileprivate extension ThemePalette {
+    /// Something that needs a look (a caveat, a memory warning): the shared amber,
+    /// following the host's appearance. The notch panel is always dark.
+    var setupAttention: Color {
+        HarborInk.dynamic(light: HarborInk.rgb(HarborInk.attention.light), dark: HarborInk.rgb(HarborInk.attention.dark))
+    }
+
+    /// Something that failed: the shared red, following the host's appearance.
+    var setupDanger: Color {
+        HarborInk.dynamic(light: HarborInk.rgb(HarborInk.danger.light), dark: HarborInk.rgb(HarborInk.danger.dark))
+    }
+}
+
+/// Chips and buttons in rows that wrap at the width they are given, from the
+/// leading edge: in place of a popup menu, and of a row of buttons that would run
+/// off a narrow panel. A chip wider than the row is offered the row's width.
+struct SetupFlowLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(width: proposal.width ?? .infinity, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let frames = arrange(width: bounds.width, subviews: subviews).frames
+        for (index, frame) in frames.enumerated() {
+            subviews[index].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                                  anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> (size: CGSize, frames: [CGRect]) {
+        var frames: [CGRect] = []
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, widest: CGFloat = 0
+        for subview in subviews {
+            var size = subview.sizeThatFits(.unspecified)
+            if size.width > width {
+                size = subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
+                size.width = min(size.width, width)
+            }
+            if x > 0, x + size.width > width {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            frames.append(CGRect(x: x, y: y, width: size.width, height: size.height))
+            widest = max(widest, x + size.width)
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return (CGSize(width: widest, height: frames.isEmpty ? 0 : y + rowHeight), frames)
+    }
+}
+
+/// The full guide. Settings › Models › Setup guide in the notch shows its
+/// `header` and `pageContent`; `body` is the standalone form. It shares the app's
+/// one SetupGuideModel with the notch's setup card, and each host calls
+/// `show(in:)` and `hide(from:)` as it comes and goes. Its colours come from
+/// `\.themePalette`: black and white unless the host supplies another. No popup
+/// menus or system field styles: the notch is a non-activating panel.
 struct SetupGuideView: View {
     @ObservedObject private var model: SetupGuideModel
     @Environment(\.themePalette) private var environmentPalette
-    /// Set by a host that draws `header` and `pageContent` itself (SettingsSetupPane):
+    /// Set by a host that draws `header` and `pageContent` itself (Models › Setup guide):
     /// those are read off a value SwiftUI never installs, so its environment can't reach them.
     private let paletteOverride: ThemePalette?
     private var palette: ThemePalette { paletteOverride ?? environmentPalette }
@@ -823,6 +879,10 @@ struct SetupGuideView: View {
     /// The margin around the header and the page: 24 in the standalone form,
     /// 0 where the host already pads its column.
     private let inset: CGFloat
+    /// The least height of anything clickable, as on the notch's own controls.
+    private static let hitTarget: CGFloat = 24
+    /// Models another app lists, as chips, before "Show all".
+    private static let connectChipLimit = 12
 
     init(model: SetupGuideModel, height: CGFloat = 700, inset: CGFloat = 24, palette: ThemePalette? = nil,
          onDone: @escaping () -> Void = {}, openSettings: @escaping () -> Void = {}) {
@@ -837,9 +897,9 @@ struct SetupGuideView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider().overlay(palette.hairline)
+            hairline
             ScrollView { pageContent }
-            Divider().overlay(palette.hairline)
+            hairline
             footer
         }
         .frame(width: 640, height: height)
@@ -847,6 +907,8 @@ struct SetupGuideView: View {
         .foregroundStyle(palette.textPrimary)
         .preferredColorScheme(.dark)
     }
+
+    private var hairline: some View { Rectangle().fill(palette.hairline).frame(height: 1) }
 
     /// The scrolling page. Internal so an offscreen renderer, which cannot draw a
     /// ScrollView, can lay it out directly.
@@ -859,19 +921,24 @@ struct SetupGuideView: View {
                 otherEnginesSection(status)
                 testSection(status)
             } else if model.loading {
-                HStack(spacing: 8) { ProgressView().controlSize(.small)
-                    Text("Checking this Mac…").foregroundStyle(palette.textSecondary) }
+                HStack(spacing: 8) {
+                    spinner
+                    Text("Checking this Mac…").foregroundStyle(palette.textSecondary)
+                }
             }
             if let text = model.message {
-                Text(text).font(.callout)
-                    .foregroundStyle(model.messageIsError ? Color.orange : palette.textSecondary)
+                Text(text).font(.harbor(.body))
+                    .foregroundStyle(model.messageIsError ? palette.setupDanger : palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let error = model.refreshError {
-                Text(error).font(.callout).foregroundStyle(.orange)
+                Text(error).font(.harbor(.body)).foregroundStyle(palette.setupDanger)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .font(.harbor(.body))
+        .foregroundStyle(palette.textPrimary)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(inset)
     }
 
@@ -880,15 +947,17 @@ struct SetupGuideView: View {
     var header: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Set up Harbor's AI engine").font(.system(size: 19, weight: .semibold))
+                Text("Set up Harbor's AI engine").font(.harbor(.headline, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
                 if let s = model.status {
                     Text("\(s.hardware.chip) · \(s.hardware.ramGb > 0 ? "\(s.hardware.ramGb) GB memory" : "memory unknown")")
-                        .font(.callout).foregroundStyle(palette.textSecondary)
+                        .font(.harbor(.body)).foregroundStyle(palette.textSecondary)
                 } else {
-                    Text("Everything runs on this Mac.").font(.callout).foregroundStyle(palette.textSecondary)
+                    Text("Everything runs on this Mac.").font(.harbor(.body)).foregroundStyle(palette.textSecondary)
                 }
             }
-            Spacer()
+            Spacer(minLength: 8)
             if let s = model.status {
                 pill(model.readinessLabel,
                      on: s.ready && model.statusIsCurrent)
@@ -898,16 +967,16 @@ struct SetupGuideView: View {
     }
 
     var footer: some View {
-        HStack {
+        HStack(spacing: 8) {
             if let busy = model.busy {
-                ProgressView().controlSize(.small)
-                Text(busy).font(.caption).foregroundStyle(palette.textSecondary)
+                spinner
+                Text(busy).font(.harbor(.footnote)).foregroundStyle(palette.textSecondary)
             }
             Spacer()
-            Button("Check again") { Task { await model.refresh(); await model.refreshDownloads() } }
+            action("Check again") { Task { await model.refresh(); await model.refreshDownloads() } }
                 .disabled(model.busy != nil)
-            Button("Settings…") { openSettings() }
-            Button("Done") { onDone() }.keyboardShortcut(.defaultAction)
+            action("Settings…") { openSettings() }
+            action("Done") { onDone() }.keyboardShortcut(.defaultAction)
         }
         .padding(.horizontal, 24).padding(.vertical, 14)
     }
@@ -919,29 +988,31 @@ struct SetupGuideView: View {
         return card(step: "1", title: "Engine", state: check?.state ?? "todo") {
             if let bundled = s.bundledEngine, !bundled.available,
                let reason = bundled.unavailableReason {
-                Text(reason).font(.callout).foregroundStyle(palette.textSecondary)
+                Text(reason).font(.harbor(.body)).foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Text("You can use a compatible external engine. Macs that cannot run local models can use Harbor's separately configured remote-only mode.")
-                    .font(.caption).foregroundStyle(palette.textMuted)
+                    .font(.harbor(.footnote)).foregroundStyle(palette.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let check {
-                Text(check.detail).font(.callout).foregroundStyle(palette.textSecondary)
+                Text(check.detail).font(.harbor(.body)).foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    if check.action == "unsupported_macos" {
-                        Text("Connect another app under Other engines below, or use remote-only mode in Settings.")
-                            .font(.caption).foregroundStyle(palette.textMuted)
-                    } else if check.action == "install_omlx" {
+                if check.action == "unsupported_macos" {
+                    Text("Connect another app under Other engines below, or use remote-only mode in Settings.")
+                        .font(.harbor(.footnote)).foregroundStyle(palette.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if check.action == "install_omlx" {
+                    HStack(spacing: 8) {
                         action("Get oMLX") { model.open(check.url) }
                         Text("Then open it once and choose Check again.")
-                            .font(.caption).foregroundStyle(palette.textMuted)
-                    } else if check.action == "start_engine" {
-                        action(s.omlx.bundled == true ? "Start engine" : "Start oMLX") {
-                            Task { await model.startEngine() }
-                        }
-                        .disabled(model.busy != nil)
+                            .font(.harbor(.footnote)).foregroundStyle(palette.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                } else if check.action == "start_engine" {
+                    action(s.omlx.bundled == true ? "Start engine" : "Start oMLX") {
+                        Task { await model.startEngine() }
+                    }
+                    .disabled(model.busy != nil)
                 }
             }
         }
@@ -955,11 +1026,11 @@ struct SetupGuideView: View {
             recommendationText(s)
             // The no-fit check repeats the memory warning just below; say it once.
             if let check, check.state != "ok", check.detail != s.models.warning {
-                Text(check.detail).font(.callout).foregroundStyle(Color.orange)
+                Text(check.detail).font(.harbor(.body)).foregroundStyle(palette.setupAttention)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let warning = s.models.warning {
-                Text(warning).font(.caption).foregroundStyle(Color.orange)
+                Text(warning).font(.harbor(.footnote)).foregroundStyle(palette.setupAttention)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if s.models.installed.isEmpty {
@@ -967,18 +1038,20 @@ struct SetupGuideView: View {
                      : s.models.fits == false ? "Connect a model you run in another app under Other local apps below."
                      : s.models.download == nil ? "Add a local model to the engine's model folder to get started."
                      : "Download a model below to get started.")
-                    .font(.callout).foregroundStyle(palette.textSecondary)
+                    .font(.harbor(.body)).foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 VStack(spacing: 6) {
                     ForEach(s.models.installed) { entry in modelRow(entry, current: currentModels(s)) }
                 }
-                HStack {
+                HStack(spacing: 8) {
                     action("Use this model") {
                         if let id = model.selectedModel { Task { await model.apply(id) } }
                     }
                     .disabled(model.selectedModel == nil || model.busy != nil || model.testing || !s.omlx.running || !model.statusIsCurrent)
                     Text("Sets chat, tools, coding, and reasoning.")
-                        .font(.caption).foregroundStyle(palette.textMuted)
+                        .font(.harbor(.footnote)).foregroundStyle(palette.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             if let download = s.models.download {
@@ -988,10 +1061,11 @@ struct SetupGuideView: View {
             }
             if check?.action == "add_local_model" {
                 Text("This recommended model has no public download. Add its folder (\(recommendedName(s))) to your engine's model directory, then choose Check again and Use this model.")
-                    .font(.caption).foregroundStyle(palette.textSecondary)
+                    .font(.harbor(.footnote)).foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let folder = s.omlx.modelDir {
-                    Text(folder).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                    Text(folder).font(.harbor(.footnote, design: .monospaced)).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 action("Open engine settings") { model.open(s.omlx.adminUrl) }
             }
@@ -1005,13 +1079,13 @@ struct SetupGuideView: View {
     private func recommendationText(_ s: SetupStatus) -> some View {
         let name = recommendedName(s)
         if s.models.fits == false {
-            return Text("None of the models Harbor can download fits this Mac.").font(.callout)
+            return Text("None of the models Harbor can download fits this Mac.").font(.harbor(.body))
                 .foregroundStyle(palette.textSecondary).fixedSize(horizontal: false, vertical: true)
         }
         let text = s.models.installed.contains(where: { $0.id == s.models.recommended })
             ? "\(name) is the best fit for this Mac, and it is installed."
             : "Recommended for this Mac (\(s.hardware.ramGb > 0 ? "\(s.hardware.ramGb) GB" : "memory unknown")): \(name). Harbor also works with the models you already have."
-        return Text(text).font(.callout).foregroundStyle(palette.textSecondary)
+        return Text(text).font(.harbor(.body)).foregroundStyle(palette.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -1024,29 +1098,36 @@ struct SetupGuideView: View {
         return Button { model.selectedModel = entry.id } label: {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                    .font(.harbor(.callout))
                     .foregroundStyle(selected ? palette.textPrimary : palette.textMuted)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(entry.label).font(.system(size: 13, weight: .medium))
+                    SetupFlowLayout(spacing: 6) {
+                        Text(entry.label).font(.harbor(.callout, weight: .medium))
+                            .foregroundStyle(palette.textPrimary)
                         if let gb = entry.sizeGb {
-                            Text(String(format: "%.1f GB", gb)).font(.caption).foregroundStyle(palette.textMuted)
+                            Text(String(format: "%.1f GB", gb)).font(.harbor(.footnote)).foregroundStyle(palette.textMuted)
                         }
                         if current.contains(entry.id) { pill("In use", on: true) }
                         fitBadge(entry.fit)
                         if !entry.tested && entry.fit != "unknown" { pill("Not validated", on: false) }
                     }
-                    Text(entry.note).font(.caption).foregroundStyle(palette.textSecondary)
+                    Text(entry.note).font(.harbor(.footnote)).foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }
             .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 10)
                 .fill(selected ? palette.selectedFill : palette.chipFill))
             .overlay(RoundedRectangle(cornerRadius: 10)
                 .stroke(selected ? palette.selectedStroke : palette.chipStroke, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
     @ViewBuilder
@@ -1064,7 +1145,7 @@ struct SetupGuideView: View {
     private func searchSection(_ s: SetupStatus) -> some View {
         let check = s.checks.first { $0.id == "search" }
         return card(step: "3", title: "Smart Search (optional)", state: check?.state ?? "warn") {
-            Text(check?.detail ?? "").font(.callout).foregroundStyle(palette.textSecondary)
+            Text(check?.detail ?? "").font(.harbor(.body)).foregroundStyle(palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let download = s.models.embeddingDownload {
                 downloadCard(download, headline: "Adds semantic search to ⌘⇧F", tag: "embed", omlx: s.omlx)
@@ -1077,30 +1158,31 @@ struct SetupGuideView: View {
     private func downloadCard(_ d: SetupStatus.Download, headline: String, tag: String,
                               omlx: SetupStatus.Omlx) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(headline).font(.system(size: 12, weight: .semibold))
-                Spacer()
+            SetupFlowLayout(spacing: 8) {
+                Text(headline).font(.harbor(.body, weight: .semibold)).foregroundStyle(palette.textPrimary)
                 Text("\(d.label)\(d.sizeGb.map { String(format: " · %.1f GB", $0) } ?? "")")
-                    .font(.caption).foregroundStyle(palette.textSecondary)
+                    .font(.harbor(.footnote)).foregroundStyle(palette.textSecondary)
             }
             if omlx.bundled == true {
                 Text("Download from Hugging Face directly into Harbor. The engine handles progress and resumes interrupted transfers.")
-                    .font(.caption).foregroundStyle(palette.textSecondary)
+                    .font(.harbor(.footnote)).foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let task = model.downloads.first(where: { $0.model == d.model }) {
                     if task.active {
-                        ProgressView(value: task.progress, total: 100)
-                        HStack {
-                            Text(task.progressText).font(.caption).foregroundStyle(palette.textSecondary)
-                            Spacer()
+                        progressBar(task.progress)
+                        HStack(spacing: 8) {
+                            Text(task.progressText).font(.harbor(.footnote)).foregroundStyle(palette.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
                             action("Cancel") { Task { await model.download(d.model, cancel: true) } }
                                 .disabled(model.busy != nil)
                         }
                     } else if task.state == "failed" || task.state == "cancelled" {
                         Text(task.message ?? "Download cancelled. You can resume it here.")
-                            .font(.caption).foregroundStyle(.orange)
+                            .font(.harbor(.footnote))
+                            .foregroundStyle(task.state == "failed" ? palette.setupDanger : palette.setupAttention)
                             .fixedSize(horizontal: false, vertical: true)
-                        HStack {
+                        SetupFlowLayout(spacing: 8) {
                             action("Retry download") { Task { await model.download(d.model) } }
                                 .disabled(model.busy != nil)
                             if task.state == "failed" {
@@ -1109,23 +1191,21 @@ struct SetupGuideView: View {
                                 action("Open on Hugging Face") { model.open(d.url) }
                                 action(model.copied == tag ? "Copied" : "Copy command") { model.copy(d.command, tag: tag) }
                             }
-                            Spacer()
                         }
                         if task.state == "failed" {
                             Text("Or download it in Terminal (needs the `hf` tool: \(d.installHf)), then choose Check again:")
-                                .font(.caption2).foregroundStyle(palette.textMuted)
+                                .font(.harbor(.caption)).foregroundStyle(palette.textMuted)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text(d.command)
-                                .font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
-                                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(palette.codeFill))
+                            command(d.command)
                         }
                     } else {
                         Text("Download finished. Choose the installed model above, then Use this model.")
-                            .font(.caption).foregroundStyle(palette.textSecondary)
+                            .font(.harbor(.footnote)).foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         if model.shouldOfferRedownload(d.model) {
                             Text("The model hasn't appeared yet. If its files are missing, download it again.")
-                                .font(.caption).foregroundStyle(palette.textSecondary)
+                                .font(.harbor(.footnote)).foregroundStyle(palette.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
                             action("Download again") { Task { await model.download(d.model) } }
                                 .disabled(model.busy != nil)
                         }
@@ -1135,45 +1215,66 @@ struct SetupGuideView: View {
                         .disabled(model.busy != nil)
                 }
                 if let error = model.downloadError {
-                    Text(error).font(.caption).foregroundStyle(.orange)
+                    Text(error).font(.harbor(.footnote)).foregroundStyle(palette.setupDanger)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } else if omlx.running {
                 Text("Harbor doesn't download models for you. The easiest way is oMLX's Model Downloader: "
                      + "open it, search for the name below, and download it.")
-                    .font(.caption).foregroundStyle(palette.textMuted)
+                    .font(.harbor(.footnote)).foregroundStyle(palette.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack {
+                SetupFlowLayout(spacing: 8) {
                     action("Open oMLX downloader") { model.open(omlx.adminUrl) }
                     action(model.copied == tag + "-repo" ? "Copied" : "Copy \(d.repo)") {
                         model.copy(d.repo, tag: tag + "-repo")
                     }
-                    Spacer()
                 }
-                Text("Or run this in Terminal:").font(.caption).foregroundStyle(palette.textMuted)
+                Text("Or run this in Terminal:").font(.harbor(.footnote)).foregroundStyle(palette.textMuted)
             } else {
                 Text("Harbor doesn't download models for you. Once oMLX is running you can use its Model Downloader, "
                      + "or run this in Terminal:")
-                    .font(.caption).foregroundStyle(palette.textMuted)
+                    .font(.harbor(.footnote)).foregroundStyle(palette.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if omlx.bundled != true {
-                Text(d.command)
-                    .font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
-                    .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(palette.codeFill))
-                HStack {
+                command(d.command)
+                SetupFlowLayout(spacing: 8) {
                     action(model.copied == tag ? "Copied" : "Copy command") { model.copy(d.command, tag: tag) }
                     action("Open on Hugging Face") { model.open(d.url) }
-                    Spacer()
                 }
                 Text("The Terminal route needs the `hf` tool: \(d.installHf). Then choose Check again.")
-                    .font(.caption2).foregroundStyle(palette.textMuted)
+                    .font(.harbor(.caption)).foregroundStyle(palette.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 10).fill(palette.chipFill))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.chipStroke, lineWidth: 1))
+    }
+
+    /// A Terminal command to copy, in a block that wraps instead of running off the page.
+    private func command(_ text: String) -> some View {
+        Text(text)
+            .font(.harbor(.footnote, design: .monospaced)).foregroundStyle(palette.textPrimary)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8).fill(palette.codeFill))
+    }
+
+    /// A transfer's known fraction, `percent` from 0 to 100. The words beside it
+    /// say the same, so the bar itself is quiet to VoiceOver.
+    private func progressBar(_ percent: Double) -> some View {
+        let fraction = min(max(percent / 100, 0), 1)
+        return GeometryReader { geo in
+            Capsule().fill(palette.chipFill)
+                .overlay(alignment: .leading) {
+                    Capsule().fill(palette.textPrimary).frame(width: max(5, geo.size.width * fraction))
+                }
+        }
+        .frame(height: 5)
+        .accessibilityHidden(true)
     }
 
     // MARK: 4 · Other engines
@@ -1183,9 +1284,9 @@ struct SetupGuideView: View {
             Text("Ollama, LM Studio, llama.cpp, MTPLX and similar apps on this Mac can answer chat and reasoning. "
                  + "Choose “Connect with tools” and Harbor tests whether the app can run its tools reliably, "
                  + "including the context window it really uses, before turning tool use on.")
-                .font(.callout).foregroundStyle(palette.textSecondary)
+                .font(.harbor(.body)).foregroundStyle(palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(s.disclosure).font(.caption).foregroundStyle(Color.orange)
+            Text(s.disclosure).font(.harbor(.footnote)).foregroundStyle(palette.setupAttention)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(s.engines.filter { $0.id != "omlx" }) { engine in engineCard(engine) }
         }
@@ -1194,54 +1295,89 @@ struct SetupGuideView: View {
     private func engineCard(_ e: SetupStatus.Engine) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text(e.label).font(.system(size: 13, weight: .medium))
-                if let port = e.port { Text(":" + String(port)).font(.caption).foregroundStyle(palette.textMuted) }
+                Text(e.label).font(.harbor(.callout, weight: .medium)).foregroundStyle(palette.textPrimary)
+                if let port = e.port {
+                    Text(":" + String(port)).font(.harbor(.footnote)).foregroundStyle(palette.textMuted)
+                        .accessibilityLabel("port \(port)")
+                }
                 pill(e.running ? "Running" : "Not detected", on: e.running)
-                Spacer()
+                Spacer(minLength: 8)
                 if let url = e.url, !e.running { action("Website") { model.open(url) } }
             }
-            Text(e.summary).font(.caption).foregroundStyle(palette.textSecondary)
+            Text(e.summary).font(.harbor(.footnote)).foregroundStyle(palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             if e.running, let port = e.port, let ids = e.modelIds, !ids.isEmpty {
                 connectRow(key: e.id, port: port, models: ids)
             } else if e.id == "custom" {
-                HStack {
-                    TextField("Port", text: $model.customPort).textFieldStyle(.roundedBorder).frame(width: 90)
+                HStack(spacing: 8) {
+                    portField
                     action("Find models") { Task { await model.findCustomModels() } }
                         .disabled(model.busy != nil)
-                    Spacer()
+                    Spacer(minLength: 0)
                 }
                 if !model.customModels.isEmpty, let port = Int(model.customPort) {
                     connectRow(key: "custom", port: port, models: model.customModels)
                 }
-                Text(e.howToStart).font(.caption2).foregroundStyle(palette.textMuted)
+                Text(e.howToStart).font(.harbor(.caption)).foregroundStyle(palette.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             } else if !e.running {
-                Text(e.howToStart).font(.caption2).foregroundStyle(palette.textMuted)
+                Text(e.howToStart).font(.harbor(.caption)).foregroundStyle(palette.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 10).fill(palette.chipFill))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.chipStroke, lineWidth: 1))
     }
 
+    /// The custom app's port, typed into the panel like the Ask field.
+    private var portField: some View {
+        TextField("Port", text: $model.customPort)
+            .textFieldStyle(.plain)
+            .font(.harbor(.body))
+            .foregroundStyle(palette.textPrimary)
+            .autocorrectionDisabled()
+            .padding(.horizontal, 9).padding(.vertical, 5)
+            .frame(minHeight: Self.hitTarget)
+            .frame(width: 90)
+            .background(RoundedRectangle(cornerRadius: 8).fill(palette.chipFill))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(palette.chipStroke, lineWidth: 1))
+            .accessibilityLabel("Port")
+    }
+
+    /// The app's models as chips, in place of a popup menu, then the two ways to
+    /// connect the chosen one. A long list shows its first few until Show all.
     private func connectRow(key: String, port: Int, models: [String]) -> some View {
-        let binding = Binding<String>(
-            get: { model.connectModel[key] ?? models.first ?? "" },
-            set: { model.connectModel[key] = $0 })
-        return HStack {
-            Picker("", selection: binding) {
-                ForEach(models, id: \.self) { Text($0).tag($0) }
+        let chosen = model.connectModel[key] ?? models.first ?? ""
+        let showsAll = model.connectShowsAll.contains(key) || models.count <= Self.connectChipLimit
+        var shown = showsAll ? models : Array(models.prefix(Self.connectChipLimit))
+        if !chosen.isEmpty, !shown.contains(chosen) { shown.append(chosen) }
+        return VStack(alignment: .leading, spacing: 8) {
+            SetupFlowLayout(spacing: 6) {
+                ForEach(shown, id: \.self) { id in
+                    chip(id, chosen: id == chosen) { model.connectModel[key] = id }
+                }
+                if models.count > Self.connectChipLimit {
+                    action(model.connectShowsAll.contains(key) ? "Show fewer" : "Show all \(models.count)") {
+                        if model.connectShowsAll.contains(key) {
+                            model.connectShowsAll.remove(key)
+                        } else {
+                            model.connectShowsAll.insert(key)
+                        }
+                    }
+                }
             }
-            .labelsHidden().frame(maxWidth: 260)
-            action("Connect for Reasoning") { Task { await model.connectExternal(port: port, model: binding.wrappedValue) } }
-                .disabled(model.busy != nil)
-            action("Connect with tools") {
-                Task { await model.connectExternal(port: port, model: binding.wrappedValue, withTools: true) }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Model to connect")
+            SetupFlowLayout(spacing: 8) {
+                action("Connect for Reasoning") { Task { await model.connectExternal(port: port, model: chosen) } }
+                    .disabled(model.busy != nil || chosen.isEmpty)
+                action("Connect with tools") {
+                    Task { await model.connectExternal(port: port, model: chosen, withTools: true) }
+                }
+                .disabled(model.busy != nil || chosen.isEmpty)
             }
-            .disabled(model.busy != nil)
-            Spacer()
         }
     }
 
@@ -1249,14 +1385,15 @@ struct SetupGuideView: View {
 
     private func testSection(_ s: SetupStatus) -> some View {
         card(step: "5", title: "Try it", state: "info") {
-            HStack {
+            HStack(spacing: 8) {
                 action(model.testing ? "Testing…" : "Send a test message") { Task { await model.test() } }
                     .disabled(model.testing || model.busy != nil || !s.ready || !model.statusIsCurrent)
                 if let result = model.testResult {
-                    Text(result).font(.callout).foregroundStyle(palette.textSecondary)
+                    Text(result).font(.harbor(.body)).foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else if !s.ready {
-                    Text("Finish steps 1 and 2 first.").font(.caption).foregroundStyle(palette.textMuted)
+                    Text("Finish steps 1 and 2 first.").font(.harbor(.footnote)).foregroundStyle(palette.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -1269,9 +1406,11 @@ struct SetupGuideView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 stateGlyph(state, step: step)
-                Text(title).font(.system(size: 15, weight: .semibold))
+                Text(title).font(.harbor(.reading, weight: .semibold)).foregroundStyle(palette.textPrimary)
                 Spacer()
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
             content()
         }
         .padding(14)
@@ -1280,35 +1419,83 @@ struct SetupGuideView: View {
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(palette.hairline, lineWidth: 1))
     }
 
+    /// The step's state, as a symbol whose shape differs by state and a spoken word.
     @ViewBuilder
     private func stateGlyph(_ state: String, step: String) -> some View {
         switch state {
         case "ok":
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.textPrimary)
+            Image(systemName: "checkmark.circle.fill").font(.harbor(.reading)).foregroundStyle(palette.textPrimary)
+                .accessibilityLabel("Done:")
         case "warn":
-            Image(systemName: "exclamationmark.circle").foregroundStyle(Color.orange)
+            Image(systemName: "exclamationmark.circle").font(.harbor(.reading)).foregroundStyle(palette.setupAttention)
+                .accessibilityLabel("Needs a look:")
         case "todo":
-            Image(systemName: "\(step).circle").foregroundStyle(palette.textPrimary)
+            Image(systemName: "\(step).circle").font(.harbor(.reading)).foregroundStyle(palette.textPrimary)
+                .accessibilityLabel("Step \(step), to do:")
         default:
-            Image(systemName: "\(step).circle").foregroundStyle(palette.textMuted)
+            Image(systemName: "\(step).circle").font(.harbor(.reading)).foregroundStyle(palette.textMuted)
+                .accessibilityLabel("Step \(step):")
         }
     }
 
     private func pill(_ text: String, on: Bool) -> some View {
-        Text(text).font(.system(size: 10, weight: .semibold))
+        Text(text).font(.harbor(.caption, weight: .semibold))
             .foregroundStyle(on ? palette.onAccent : palette.textSecondary)
             .padding(.horizontal, 7).padding(.vertical, 2)
             .background(Capsule().fill(on ? palette.accent : palette.chipFill))
             .overlay(Capsule().stroke(on ? Color.clear : palette.chipStroke, lineWidth: 1))
+            .fixedSize()
     }
 
-    private func action(_ title: String, perform: @escaping () -> Void) -> some View {
+    /// One of a set of choices, in place of a popup menu: filled when chosen, and
+    /// heard as selected. A long model id truncates in the middle; its tooltip is whole.
+    private func chip(_ title: String, chosen: Bool, perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
-            Text(title).font(.system(size: 12, weight: .medium))
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(Capsule().fill(palette.actionFill))
-                .overlay(Capsule().stroke(palette.chipStroke, lineWidth: 1))
+            Text(title).lineLimit(1).truncationMode(.middle)
+                .font(.harbor(.body, weight: chosen ? .semibold : .regular))
+                .foregroundStyle(chosen ? palette.onAccent : palette.textSecondary)
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .frame(minHeight: Self.hitTarget)
+                .background(Capsule().fill(chosen ? palette.accent : palette.chipFill))
+                .overlay(Capsule().strokeBorder(chosen ? Color.clear : palette.chipStroke, lineWidth: 1))
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .help(title)
+        .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private func action(_ title: String, perform: @escaping () -> Void) -> SetupActionButton {
+        SetupActionButton(title: title, palette: palette, perform: perform)
+    }
+
+    private var spinner: some View {
+        ProgressView().controlSize(.small).tint(palette.textSecondary)
+            .accessibilityLabel("Working")
+    }
+}
+
+/// The guide's small action button. Dimmed while disabled, as a plain button
+/// is not on its own.
+private struct SetupActionButton: View {
+    let title: String
+    let palette: ThemePalette
+    let perform: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: perform) {
+            Text(title).font(.harbor(.body, weight: .medium))
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(1)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .frame(minHeight: 24)
+                .background(Capsule().fill(palette.actionFill))
+                .overlay(Capsule().strokeBorder(palette.chipStroke, lineWidth: 1))
+                .contentShape(Capsule())
+                .opacity(isEnabled ? 1 : 0.45)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
     }
 }

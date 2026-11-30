@@ -129,8 +129,24 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
           "the summary's times don't claim to set the Brief")
 
     // One section at a time; a Text size change rebuilds the panel and must keep it.
-    check(QuickSettingsSection.allCases.map(\.title) == ["General", "Brief", "Voice", "Power", "Advanced"], "the five sections")
-    check(QuickSettingsSection.voice.contents.contains("Text size"), "the Voice section says it holds Text size")
+    // Every setting is in the notch now: eight sections, in two rows of four where one line won't fit.
+    check(QuickSettingsSection.allCases.map(\.title)
+          == ["General", "Brief", "Voice", "Models", "Power", "Google", "Privacy", "Advanced"], "the eight sections")
+    check(QuickSettingsSection.firstRow + QuickSettingsSection.secondRow == QuickSettingsSection.allCases,
+          "the switcher's two rows hold every section once, in order")
+    check(QuickSettingsSection.general.contents.contains("Text size"), "the General section says it holds Text size")
+    check(QuickSettingsSection.allCases.allSatisfy { !$0.contents.isEmpty }, "every section says what it holds")
+    let pageSuite = "harbor.notch-models-page-check"
+    if let pageDefaults = UserDefaults(suiteName: pageSuite) {
+        pageDefaults.removePersistentDomain(forName: pageSuite)
+        check(NotchModelsPage.saved(in: pageDefaults) == .overview, "Models opens on its overview until a page is chosen")
+        NotchModelsPage.setup.save(in: pageDefaults)
+        check(NotchModelsPage.saved(in: pageDefaults) == .setup, "the last Models page comes back")
+        pageDefaults.set("gone", forKey: NotchModelsPage.defaultsKey)
+        check(NotchModelsPage.saved(in: pageDefaults) == .overview, "an unknown Models page reads as the overview")
+        pageDefaults.removePersistentDomain(forName: pageSuite)
+    }
+    check(NotchModelsPage.overview.rawValue == "assignments", "the overview keeps the value the Settings window wrote")
     let sectionSuite = "harbor.quick-settings-section-check"
     if let sectionDefaults = UserDefaults(suiteName: sectionSuite) {
         sectionDefaults.removePersistentDomain(forName: sectionSuite)
@@ -205,7 +221,7 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
     check(QuickSettingsText.encoders(EncoderResidency.parse(["on_demand": false, "towers": [:]])) == nil,
           "a model without encoders has no line")
 
-    // Settings › Models: a role's menu offers chat models only.
+    // Settings › Models: a kind of work offers chat models only.
     let gemma = "gemma-4-E4B-it-oQ4e-mtp"
     let embedder = "Qwen3-Embedding-0.6B-4bit-DWQ"
     let reranker = "Qwen3-Reranker-0.6B-mlx-6bit"
@@ -249,7 +265,7 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
     check(!RoleModelChoices.isChatModel(reranker), "the reranker is not a chat model")
     check(RoleModelChoices.saveProblem.contains("couldn't save"), "a failed model pick is said")
 
-    // Settings › Advanced: the idle timer says it is about the other models.
+    // Settings › Power: the idle timer says it is about the other models.
     let idleOn: String = "Unloads Harbor's other models, like the one Smart Search uses, after 5 min unused. "
         + "The chat model follows Save memory instead."
     check(QuickSettingsText.idleUnload(minutes: 5) == idleOn, "the idle timer names what it unloads and when")
@@ -270,7 +286,7 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
           "only positive measured sizes count")
     check(parsed?.totalBytes == nil && ModelMemory(models: [.init(id: "a", bytes: 5)]).totalBytes == 5, "a total needs every size")
 
-    // Always allow rules (Settings › Privacy & Access): every rule in GET /permissions
+    // Always allow rules (Settings › Privacy): every rule in GET /permissions
     // is listed with what it covers, and Remove names exactly one rule.
     let folder = "/Users/sam/C++ notes"
     let rulesReply = #"{"grants":{"write_file":{"allow":[{"scope":"/Users/sam/C++ notes","granted_at":1.5},{"scope":""}],"deny":[]},"#

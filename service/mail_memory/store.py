@@ -5,13 +5,16 @@ IMPORTANT rules:
   subject, dates, flags); a suggestion keeps the short verbatim quote it rests on.
 - The queue is the unit of work: one row per message, `pending -> done |
   skipped | failed`. A tick handles one row, so a crash, a sleep or a user's
-  turn loses at most one model call.
+  turn loses at most one model call. Neither `skipped` by the prefilter nor
+  `failed` is final: a changed rule or category re-tiers a skip (`upsert_index`),
+  and a failure is retried with backoff (`fail`).
 - A row is keyed by its RFC Message-ID when Mail has one, so a rebuilt Mail
   index (new ROWIDs) refreshes the ROWID instead of queueing the mail twice.
 - Dismissed and accepted suggestions are never offered again, even if the same
   email is extracted again.
 - Only important suggestions reach the Brief (`importance.judge`); the rest are
-  kept with the reason they were held back, for tuning.
+  kept with the reason they were held back, counted (`stats` held_recent) and
+  listed on request (`held`).
 - Profile-fact candidates (profile_facts.py) are a working pile like `items`:
   each keeps its short quote, never the body. They reach the user only through
   facts.db, as proposed facts, and "forget everything from mail" clears them.
@@ -23,6 +26,7 @@ import os
 import sqlite3
 import threading
 import time
+from datetime import date, timedelta
 from pathlib import Path
 
 from service.paths import MOE_DIR
@@ -70,7 +74,24 @@ _ADDED = (
     ("messages", "facts_state", "TEXT NOT NULL DEFAULT ''"),
     # The Mail account a candidate came from, so an account's removal takes it along.
     ("fact_candidates", "account", "TEXT NOT NULL DEFAULT ''"),
+    # The prefilter rules (extract.PREFILTER) a row's tier was last decided under; 0 for
+    # rows from before it existed, so their skips are looked at again once.
+    ("messages", "prefilter", "INTEGER NOT NULL DEFAULT 0"),
 )
+# Skips a newer prefilter (or a better body cleaner) may undo; never a message gone from disk.
+RECONSIDER_NOTES = ("prefilter", "gmail_tab", "empty_body")
+# After MAX_ATTEMPTS quick tries a message is `failed`, and tried again RETRY_LATER_S later,
+# doubling each time, up to MAX_TRIES tries in all: a bad hour of the model never retires mail.
+MAX_TRIES = 5
+RETRY_LATER_S = 86400
+RECENT_S = 48 * 3600
+HELD_RECENT_S = 14 * 86400
+OVERDUE_DAYS = 30
+OVERDUE_REASONS = ("money", "account")
+
+
+def _days_before(day: str, days: int) -> str:
+    return (date.fromisoformat(day) - timedelta(days=days)).isoformat()
 
 
 def _key(row: dict) -> str:
@@ -114,36 +135,54 @@ class Store:
 
     # --- the queue ------------------------------------------------------------------
 
-    def upsert_index(self, rows: list[dict], tier_of, now: float | None = None) -> dict:
+    def upsert_index(self, rows: list[dict], tier_of, now: float | None = None, *, prefilter: int = 0,
+                     reconsider_since: float | None = None) -> dict:
         """Merge one index window. New messages enter the queue with `tier_of(row)`
         (None = not worth a model call: recorded as skipped). Known messages keep
-        their state; only their ROWID and metadata are refreshed."""
+        their state, with their ROWID and metadata refreshed, except that a skip is
+        never final: a pending or skipped row whose Mail category changed is tiered
+        again, and a row skipped under rules older than `prefilter` (RECONSIDER_NOTES)
+        whose mail arrived at or after `reconsider_since` is tiered again once (None:
+        not this time, e.g. while Gmail's tabs are unknown). A row that now earns a
+        tier goes back in the queue (`requeued`, reported when any did)."""
         now = time.time() if now is None else now
-        added = skipped = 0
+        added = skipped = requeued = 0
         # Committed in chunks, so Accept and Dismiss on the loop never wait behind a
         # 6,000-row merge running in a worker thread.
         for start in range(0, len(rows), self.MERGE_CHUNK):
-            a, s = self._merge(rows[start:start + self.MERGE_CHUNK], tier_of, now)
+            a, s, r = self._merge(rows[start:start + self.MERGE_CHUNK], tier_of, now, prefilter, reconsider_since)
             added += a
             skipped += s
-        return {"added": added, "skipped": skipped, "seen": len(rows)}
+            requeued += r
+        out = {"added": added, "skipped": skipped, "seen": len(rows)}
+        return {**out, "requeued": requeued} if requeued else out
 
     MERGE_CHUNK = 250
 
-    def _merge(self, rows: list[dict], tier_of, now: float) -> tuple[int, int]:
-        added = skipped = 0
+    def _merge(self, rows: list[dict], tier_of, now: float, prefilter: int,
+               reconsider_since: float | None) -> tuple[int, int, int]:
+        added = skipped = requeued = 0
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 for row in rows:
                     key = _key(row)
-                    have = self._db.execute("SELECT state FROM messages WHERE key=?", (key,)).fetchone()
+                    have = self._db.execute("SELECT state, note, category, prefilter, ts FROM messages WHERE key=?",
+                                            (key,)).fetchone()
                     if have:
+                        category = row.get("category", -1)
                         self._db.execute(
                             "UPDATE messages SET rowid=?, box=?, subject=?, sender=?, sender_name=?, "
                             "bulk=?, category=?, updated=? WHERE key=?",
                             (row["rowid"], row["box"], row["subject"], row["sender"], row["sender_name"],
-                             int(row["bulk"]), row.get("category", -1), now, key))
+                             int(row["bulk"]), category, now, key))
+                        moved = category != have["category"] and have["state"] in ("pending", "skipped")
+                        stale = (have["state"] == "skipped" and have["prefilter"] < prefilter
+                                 and reconsider_since is not None and have["ts"] >= reconsider_since)
+                        if have["state"] == "skipped" and have["note"] not in RECONSIDER_NOTES:
+                            continue
+                        if moved or stale:
+                            requeued += self._retier(key, have["state"], tier_of(row), prefilter, now)
                         continue
                     tier = tier_of(row)
                     state = "pending" if tier is not None else "skipped"
@@ -151,22 +190,39 @@ class Store:
                     skipped += tier is None
                     self._db.execute(
                         "INSERT INTO messages(key,rowid,account,box,ts,sent_ts,conversation_id,subject,sender,"
-                        "sender_name,bulk,tier,state,note,rfc_message_id,category,updated) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "sender_name,bulk,tier,state,note,rfc_message_id,category,updated,prefilter) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (key, row["rowid"], row["account"], row["box"], row["ts"], row["sent_ts"],
                          row["conversation_id"], row["subject"], row["sender"], row["sender_name"],
                          int(row["bulk"]), 99 if tier is None else tier, state,
                          "" if tier is not None else "prefilter", row.get("rfc_message_id", ""),
-                         row.get("category", -1), now))
+                         row.get("category", -1), now, prefilter))
                 self._db.execute("COMMIT")
             except BaseException:
                 self._db.execute("ROLLBACK")
                 raise
-        return added, skipped
+        return added, skipped, requeued
+
+    def _retier(self, key: str, state: str, tier: int | None, prefilter: int, now: float) -> int:
+        """One known row tiered again (inside _merge's transaction). Returns 1 when a
+        skipped row went back in the queue."""
+        if tier is None:
+            # Still not worth a call; a pending row whose category became Promotions is skipped.
+            self._db.execute("UPDATE messages SET state='skipped', note=CASE WHEN state='skipped' THEN note "
+                             "ELSE 'prefilter' END, tier=99, prefilter=?, updated=? WHERE key=?",
+                             (prefilter, now, key))
+            return 0
+        self._db.execute("UPDATE messages SET state='pending', tier=?, prefilter=?, updated=?, "
+                         "note=CASE WHEN state='pending' THEN note ELSE '' END, "
+                         "attempts=CASE WHEN state='pending' THEN attempts ELSE 0 END, "
+                         "next_at=CASE WHEN state='pending' THEN next_at ELSE 0 END WHERE key=?",
+                         (tier, prefilter, now, key))
+        return int(state == "skipped")
 
     def exclude(self, rfc_ids, note: str = "gmail_tab") -> int:
-        """Retire pending messages by RFC Message-ID (Gmail's Promotions, Social and
-        Forums tabs), so a tab list that arrives after the first index still counts."""
+        """Retire pending messages by RFC Message-ID (Gmail's Promotions and Social tabs,
+        less any whose subject carries an obligation: runner.tick picks them), so a tab
+        list that arrives after the first index still counts."""
         ids = sorted(set(rfc_ids))
         done = 0
         with self._lock:
@@ -179,10 +235,14 @@ class Store:
         return done
 
     def next_pending(self, now: float | None = None) -> dict | None:
+        """The next message to read: mail from the last RECENT_S first (today's bill
+        before a month-old email), by tier within it, then the rest; a `failed` row
+        comes back when its retry is due (`fail`)."""
         now = time.time() if now is None else now
         row = self._db.execute(
-            "SELECT * FROM messages WHERE state='pending' AND next_at<=? ORDER BY tier, ts DESC LIMIT 1",
-            (now,)).fetchone()
+            "SELECT * FROM messages WHERE (state='pending' OR (state='failed' AND attempts<?)) AND next_at<=? "
+            "ORDER BY ts<? , tier, ts DESC LIMIT 1",
+            (MAX_TRIES, now, now - RECENT_S)).fetchone()
         return dict(row) if row else None
 
     def finish(self, key: str, state: str, note: str = "", rfc_message_id: str = "") -> None:
@@ -193,13 +253,18 @@ class Store:
                              (state, note[:80], time.time(), rfc_message_id, rfc_message_id, key))
 
     def fail(self, key: str, note: str, now: float | None = None) -> None:
-        """Retry once, an hour later; then give up on this message."""
+        """Retry once, an hour later; then the message is `failed` (counted in `stats`),
+        tried again a day later, then two, then four, up to MAX_TRIES tries in all, so
+        it never holds up the queue and is never given up on after one bad hour."""
         now = time.time() if now is None else now
         with self._lock:
+            row = self._db.execute("SELECT attempts FROM messages WHERE key=?", (key,)).fetchone()
+            tries = (row["attempts"] if row else 0) + 1
+            wait = RETRY_S if tries < MAX_ATTEMPTS else RETRY_LATER_S * 2 ** (tries - MAX_ATTEMPTS)
             self._db.execute(
-                "UPDATE messages SET attempts=attempts+1, note=?, updated=?, next_at=?, "
-                "state=CASE WHEN attempts+1>=? THEN 'failed' ELSE 'pending' END WHERE key=?",
-                (note[:80], now, now + RETRY_S, MAX_ATTEMPTS, key))
+                "UPDATE messages SET attempts=?, note=?, updated=?, next_at=?, "
+                "state=CASE WHEN ?>=? THEN 'failed' ELSE 'pending' END WHERE key=?",
+                (tries, note[:80], now, now + wait, tries, MAX_ATTEMPTS, key))
 
     def message(self, key: str) -> dict | None:
         row = self._db.execute("SELECT * FROM messages WHERE key=?", (key,)).fetchone()
@@ -223,12 +288,25 @@ class Store:
 
     def suggestions(self, today: str, *, horizon: str, limit: int = 3) -> list[dict]:
         """Open, important, unsuspicious suggestions due from `today` through `horizon`
-        (ISO dates), soonest first, joined with their email's sender and subject."""
+        (ISO dates), soonest first, joined with their email's sender and subject. A
+        bill or a lapsing account up to OVERDUE_DAYS past its day is still open (it
+        comes first, being soonest); "low:" suggestions come after all the others."""
         rows = self._db.execute(
             "SELECT i.*, m.sender, m.sender_name, m.subject, m.ts, m.box, m.rfc_message_id FROM items i "
             "JOIN messages m ON m.key=i.key WHERE i.state='new' AND i.suspicious=0 AND i.important=1 "
-            "AND i.due>=? AND i.due<=? "
-            "ORDER BY i.due, i.id LIMIT ?", (today, horizon, limit)).fetchall()
+            f"AND (i.due>=? OR (i.why IN {OVERDUE_REASONS!r} AND i.due>=?)) AND i.due<=? "
+            "ORDER BY i.why LIKE 'low:%', i.due, i.id LIMIT ?",
+            (today, _days_before(today, OVERDUE_DAYS), horizon, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    def held(self, today: str, *, horizon: str, limit: int = 20) -> list[dict]:
+        """Open suggestions the importance bar held back (never the suspicious ones),
+        due from `today` through `horizon`, soonest first: what "N possible deadlines
+        not shown" lists when the user asks."""
+        rows = self._db.execute(
+            "SELECT i.*, m.sender, m.sender_name, m.subject, m.ts, m.box, m.rfc_message_id FROM items i "
+            "JOIN messages m ON m.key=i.key WHERE i.state='new' AND i.suspicious=0 AND i.important=0 "
+            "AND i.due>=? AND i.due<=? ORDER BY i.due, i.id LIMIT ?", (today, horizon, limit)).fetchall()
         return [dict(r) for r in rows]
 
     def item(self, item_id: int) -> dict | None:
@@ -269,10 +347,13 @@ class Store:
             return self._db.execute("UPDATE items SET state='new' WHERE state='accepting'").rowcount
 
     def expire(self, today: str) -> int:
-        """Suggestions whose day has passed are never offered."""
+        """Suggestions whose day has passed are never offered, except a bill or a
+        lapsing account, which stays open (overdue) for OVERDUE_DAYS."""
         with self._lock:
-            return self._db.execute("UPDATE items SET state='expired' WHERE state='new' AND due<?",
-                                    (today,)).rowcount
+            return self._db.execute(
+                "UPDATE items SET state='expired' WHERE state='new' AND due<? "
+                f"AND NOT (why IN {OVERDUE_REASONS!r} AND due>=?)",
+                (today, _days_before(today, OVERDUE_DAYS))).rowcount
 
     ITEM_KEEP_S = 30 * 86400
 
@@ -376,7 +457,12 @@ class Store:
         suspicious = self._db.execute("SELECT COUNT(*) FROM items WHERE suspicious=1").fetchone()[0]
         why = {r["why"] or "unjudged": r["n"] for r in self._db.execute(
             "SELECT why, COUNT(*) n FROM items GROUP BY why")}
+        # For the UI: "N possible deadlines not shown" and "N emails could not be checked".
+        held_recent = self._db.execute(
+            "SELECT COUNT(*) FROM items WHERE state='new' AND important=0 AND suspicious=0 AND created>=?",
+            (time.time() - HELD_RECENT_S,)).fetchone()[0]
         return {"queue": queue, "items": items, "suspicious": suspicious, "why": why,
+                "held_recent": held_recent, "unchecked": queue.get("failed", 0),
                 "last_index": self.meta("last_index"), "last_tick": self.meta("last_tick")}
 
     def health(self) -> dict:

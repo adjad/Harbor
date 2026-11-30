@@ -20,7 +20,10 @@ Some rows never get Harbor's own alert, because something else already said it:
 """
 from __future__ import annotations
 
+import logging
 import time
+
+_log = logging.getLogger(__name__)
 
 # stage label -> seconds before `when_ts` it should fire, per kind.
 _STAGES: dict[str, list[tuple[str, float]]] = {
@@ -142,51 +145,64 @@ def due_reminders(store, now: float | None = None) -> list[dict]:
     now = now if now is not None else time.time()
     out: list[dict] = []
     for c in store.reminder_snapshot(now):
-        if c.get('all_day'):
-            continue  # A date-only due date supplies no notification clock.
-        snapshot = c["reminder_snapshot"]
-        when = c.get("when_ts")
-        if when is None:
+        # One row that fails must not hold back every reminder after it.
+        try:
+            note = _queue_due(store, c, now)
+        except Exception:  # noqa: BLE001 — logged; the row is retried next tick
+            _log.warning("reminder %s could not be queued", c.get("id"), exc_info=True)
             continue
-        stages = _STAGES.get(c["kind"], _STAGES["event"])
-        # stages whose trigger time has passed but the event hasn't (plus grace)
-        passed = [(label, lead) for label, lead in stages
-                  if when - lead <= now < when + _late_window(label, c, when)]
-        if not passed:
-            continue
-        if _from_routine(store, c):
-            continue
-        passed.sort(key=lambda x: x[1])          # smallest lead = most imminent
-        target_label, _ = passed[0]
-        if store.already_notified(c["id"], target_label):
-            continue
-        if target_label == "due" and _native_alarm_covers(store, c):
-            continue
-        # Stable across sync twins and restart, but a changed schedule gets a
-        # new identity. Persist before returning anything to the scheduler.
-        import hashlib
-        identity = repr((" ".join(c["title"].split()).casefold(), int(when // 60), target_label,
-                         snapshot[c["id"]]["generation"]))
-        key = "reminder:" + hashlib.sha256(identity.encode()).hexdigest()
-        if store.event_by_key(key):
-            continue
-        payload = {
-            "type": "reminder",
-            "commitment_id": c["id"],
-            "kind": c["kind"],
-            "title": c["title"],
-            "context": c.get("context"),
-            "when_ts": when,
-            "stage": target_label,
-            "when_label": _humanize(when - now),
-            "expires_at": reminder_expires_at(target_label, when),
-        }
-        row = store.enqueue_event(payload, dedupe_key=key, target={
-            "type": "reminder", "identity": [" ".join(c["title"].split()).casefold(), int(when // 60)],
-            "schedules": {cid: member["when_ts"] for cid, member in snapshot.items()},
-            "generations": {cid: member["generation"] for cid, member in snapshot.items()},
-            "when_ts": when, "stages": [label for label, _ in passed],
-        }, reminder_snapshot=snapshot, expires_at=reminder_expires_at(target_label, when))
-        if row is not None:
-            out.append({**row["payload"], "event_id": row["id"]})
+        if note is not None:
+            out.append(note)
     return out
+
+
+def _queue_due(store, c: dict, now: float) -> dict | None:
+    """Queue the most imminent due stage of one commitment, or None when nothing is owed."""
+    if c.get('all_day'):
+        return None  # A date-only due date supplies no notification clock.
+    snapshot = c["reminder_snapshot"]
+    when = c.get("when_ts")
+    if when is None:
+        return None
+    stages = _STAGES.get(c["kind"], _STAGES["event"])
+    # stages whose trigger time has passed but the event hasn't (plus grace)
+    passed = [(label, lead) for label, lead in stages
+              if when - lead <= now < when + _late_window(label, c, when)]
+    if not passed:
+        return None
+    if _from_routine(store, c):
+        return None
+    passed.sort(key=lambda x: x[1])          # smallest lead = most imminent
+    target_label, _ = passed[0]
+    if store.already_notified(c["id"], target_label):
+        return None
+    if target_label == "due" and _native_alarm_covers(store, c):
+        return None
+    # Stable across sync twins and restart, but a changed schedule gets a
+    # new identity. Persist before returning anything to the scheduler.
+    import hashlib
+    identity = repr((" ".join(c["title"].split()).casefold(), int(when // 60), target_label,
+                     snapshot[c["id"]]["generation"]))
+    key = "reminder:" + hashlib.sha256(identity.encode()).hexdigest()
+    if store.event_by_key(key):
+        return None
+    payload = {
+        "type": "reminder",
+        "commitment_id": c["id"],
+        "kind": c["kind"],
+        "title": c["title"],
+        "context": c.get("context"),
+        "when_ts": when,
+        "stage": target_label,
+        "when_label": _humanize(when - now),
+        "expires_at": reminder_expires_at(target_label, when),
+    }
+    row = store.enqueue_event(payload, dedupe_key=key, target={
+        "type": "reminder", "identity": [" ".join(c["title"].split()).casefold(), int(when // 60)],
+        "schedules": {cid: member["when_ts"] for cid, member in snapshot.items()},
+        "generations": {cid: member["generation"] for cid, member in snapshot.items()},
+        "when_ts": when, "stages": [label for label, _ in passed],
+    }, reminder_snapshot=snapshot, expires_at=reminder_expires_at(target_label, when))
+    if row is None:
+        return None
+    return {**row["payload"], "event_id": row["id"]}

@@ -511,9 +511,12 @@ struct KnowYouView: View {
             Spacer(minLength: 8)
             Button(action: remove) {
                 Image(systemName: "xmark").font(textFont(9, weight: .bold)).foregroundStyle(Theme.textMuted)
-                    .frame(width: 18, height: 18)
+                    .frame(width: Theme.iconButtonSize, height: Theme.iconButtonSize)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain).help("Remove").accessibilityLabel("Remove \(text)")
+            // The 24 pt hit area overhangs the row's padding, so the row is no taller than before.
+            .padding(-3)
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: 10).fill(Theme.chipFill))

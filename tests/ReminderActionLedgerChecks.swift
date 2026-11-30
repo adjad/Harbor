@@ -67,7 +67,19 @@ private final class FakeStore {
         markerParsing()
         cleanup()
         damagedLedger()
+        faultyTimesNeverTrap()
         print("reminder action ledger: \(checks) checks passed")
+    }
+
+    /// A due time no Int holds (a faulty backend value) has no minute and matches nothing.
+    static func faultyTimesNeverTrap() {
+        for bad in [1e21, 1e300, -1.0, 0.0, Double.nan, Double.infinity, ReminderMinute.latestTimestamp] {
+            check(ReminderMinute.of(bad) == nil, "no minute for \(bad)")
+            let faulty = ReminderCreateTarget(title: target.title, dueTs: bad, dueDate: "", kind: "exam")
+            check(!faulty.matches(row("ek-faulty")), "a faulty time matches no reminder: \(bad)")
+        }
+        check(ReminderMinute.of(1_900_100_000) == dueMinute, "a real time keeps its minute")
+        check(target.matches(row("ek-real")), "and still matches")
     }
 
     static func newRemindersCarryNoMarker() {

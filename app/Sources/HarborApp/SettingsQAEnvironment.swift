@@ -42,8 +42,6 @@ enum SettingsQAEnvironment {
               let value = UserDefaults(suiteName: "com.harbor.settings-qa.\(runID)") else {
             fatalError("Settings QA requires a dedicated defaults suite")
         }
-        value.register(defaults: ["HarborSettingsPane": "models",
-                                  "HarborModelsPane": "assignments"])
         return value
     }()
 

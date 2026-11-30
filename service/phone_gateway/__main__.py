@@ -12,7 +12,7 @@ from service import gateway_link
 from . import DEFAULT_BACKEND, DEFAULT_PORT
 from . import qr as qrmod
 from . import tailscale
-from .store import DeviceStore, StoreError, new_token, state_dir
+from .store import DeviceStore, StoreError, idle_expired, new_token, state_dir
 
 
 def _computer_name() -> str:
@@ -99,7 +99,8 @@ def cmd_devices(_args: argparse.Namespace) -> int:
     print(f"{'ID':<10}{'NAME':<30}{'CREATED':<22}LAST SEEN")
     for d in devices:
         print(f"{d['id']:<10}{str(d.get('name', ''))[:28]:<30}{str(d.get('created_at') or '-'):<22}"
-              f"{d.get('last_seen') or 'never'}")
+              f"{d.get('last_seen') or 'never'}"
+              f"{'  (unused 90 days: pair again)' if idle_expired(d) else ''}")
     return 0
 
 

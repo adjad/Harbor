@@ -25,18 +25,6 @@ SOURCE_RECEIPT_MAX_AGE = dict(email=1200, messages=600, notes=86400, calendar=12
 _availability_provider = None
 
 
-def set_availability_provider(provider):
-    """Host/test override of the public ``planning_context`` v1 callable.
-
-    None restores lazy public-wrapper composition. No producer internals,
-    collection, inference or consent decisions belong to this consumer.
-    """
-    global _availability_provider
-    if provider is not None and not callable(provider):
-        raise ValueError("A host availability provider must be callable")
-    _availability_provider = provider
-
-
 def availability_snapshot(day, timezone, now):
     """Read the public wrapper once; never cache or renew its evidence ages.
 
@@ -188,8 +176,15 @@ def mass_mail_filter(rows):
     return lambda r: not_a_need(r) or copy(r) in flagged
 
 
-def important_email_rows(snapshot):
-    """(row, current_lines) for each snapshot email that counts as attention.
+def important_email_rows(snapshot, *, now=None):
+    """(row, current_lines) for each email that counts as attention.
+
+    Given the live snapshot (email_tools.raw_email_snapshot()) or None, it looks
+    at email_tools.attention_mail_rows: the snapshot plus the cached bodies and
+    headers it does not cover (a Google account Mail lacks, mail older than an
+    account's newest bodies, an account whose read failed), so an important
+    email is never dropped for being outside the snapshot. Each row's `_origin`
+    says which. Any other object's `rows`, or a list of rows, is read as given.
 
     The one selection rule, shared by the day's evidence and the Brief:
     an attention or school category, or a current-body line that reads as a
@@ -203,10 +198,16 @@ def important_email_rows(snapshot):
     sender that is none of those (a clinic, a landlord's office) still counts
     by a request line.
     """
-    from service.tools.email_tools import _MARKETING_SUBJECT, _NEWSLETTER_RE, critical_account_mail, digest_category
+    import time
+    from service.tools.email_tools import (_MARKETING_SUBJECT, _NEWSLETTER_RE, RawEmailSnapshot, attention_mail_rows,
+                                           critical_account_mail, digest_category)
     from service.tools.imessage_tools import important_message_reason
     out = []
-    rows = sorted(snapshot.rows, key=lambda r: r["ts"], reverse=True)[:200]
+    if snapshot is None or type(snapshot) is RawEmailSnapshot:
+        source = attention_mail_rows(snapshot, now=time.time() if now is None else now)
+    else:
+        source = getattr(snapshot, "rows", snapshot)
+    rows = sorted(source, key=lambda r: r["ts"], reverse=True)[:200]
     skip = mass_mail_filter(rows)
     for row in rows:
         if critical_account_mail(row):
@@ -1064,33 +1065,51 @@ def collect_evidence(store, state, day, timezone, *, now):
                 sent, account=str(row.get("account") or ""), subject=str(row.get("subject") or ""),
                 message_id=str(row.get("message_id") or ""), after=float(stamp),
                 sender=_address(row)) else {}
-        if snapshot is not None:
+        def record(row, current_lines) -> dict:
             # Ranking is a reason to inspect the source, never proof a reply
             # or payment is owed. Bodies cannot control destinations/actions.
             # A bounded current-body excerpt can reveal a request hidden
             # behind an innocuous subject. Quoted/forwarded history is not
             # promoted to current work; every result still says review.
-            for row, current_lines in important_email_rows(snapshot):
-                subject = redact_summary_codes(row["subject"])
-                records.append(dict(id=email_record_id(row),
-                    title=subject, quote=redact_summary_codes(current_lines[0]) if current_lines else subject, reference="email:" + row["account_id"] + ":" + row["message_id"],
-                    review_reason="Review this source for requests or changes; ownership, reply status and deadlines are unverified.",
-                    **_sender_fields(row), **answered(row)))
+            subject = redact_summary_codes(row["subject"])
+            origin = row.get("_origin") or "snapshot"
+            named = bool(row.get("account_id")) and bool(row.get("message_id"))
+            if origin == "header" or not named:
+                # Only a header was read: no body, so nothing is quoted but the subject.
+                return dict(id=header_record_id(row, subject), title=subject, quote=subject,
+                    reference="email-header-cache:" + key("item", _header_identity(row, subject)),
+                    review_reason="Header-only review suggestion; read the original email. Body, ownership, reply status and deadlines are unverified.",
+                    **_sender_fields(row), **answered(row))
+            quote = redact_summary_codes(current_lines[0]) if current_lines else subject
+            if origin == "cache":
+                # A body Harbor cached earlier (a Google account Mail lacks, or an
+                # account whose read failed): real mail, but not this read's evidence.
+                return dict(id=email_record_id(row), title=subject, quote=quote,
+                    reference="email-cache:" + row["account_id"] + ":" + row["message_id"],
+                    review_reason="From Harbor's cached copy of this email; read the original. Ownership, reply status and deadlines are unverified.",
+                    **_sender_fields(row), **answered(row))
+            return dict(id=email_record_id(row), title=subject, quote=quote,
+                reference="email:" + row["account_id"] + ":" + row["message_id"],
+                review_reason="Review this source for requests or changes; ownership, reply status and deadlines are unverified.",
+                **_sender_fields(row), **answered(row))
+
+        if snapshot is not None:
+            # The snapshot plus the mail it does not cover (important_email_rows),
+            # so an email outside Mail's newest bodies still reaches the day.
+            records = [record(row, lines) for row, lines in important_email_rows(snapshot, now=now)]
         elif callable(getattr(mail, "email_source_details", None)):
             # The independently owned direct-mail integration exports this
             # per-account freshness contract. Older builds without it withhold
-            # headers rather than inventing source age from a ready flag.
+            # headers rather than inventing source age from a ready flag. Only
+            # accounts read recently count here: the day's evidence never presents
+            # older cached mail as current (the Brief's own lists still show it).
             selected, header_eligible = fresh_header_rows(mail, now)
             header_count = len(selected)
             skip = mass_mail_filter(selected[:200])
             for row in selected[:200]:
                 if digest_category(row) not in {"attention", "school"} or (skip(row) and not critical_account_mail(row)):
                     continue
-                subject = redact_summary_codes(row["subject"])
-                records.append(dict(id=header_record_id(row, subject), title=subject, quote=subject,
-                    reference="email-header-cache:" + key("item", _header_identity(row, subject)),
-                    review_reason="Header-only review suggestion; read the original email. Body, ownership, reply status and deadlines are unverified.",
-                    **_sender_fields(row), **answered(row)))
+                records.append(record({**row, "_origin": "header"}, []))
         result["email"] = dict(ready=snapshot is not None or header_eligible, records=records,
             inspected=min(200, len(snapshot.rows)) if snapshot else min(200, header_count),
             omitted=max(0, len(snapshot.rows) - 200) if snapshot else max(0, header_count - 200),
@@ -1120,7 +1139,10 @@ def collect_evidence(store, state, day, timezone, *, now):
                 continue
         records = []
         for stamp, context, text in rows[:100]:
-            if not finite(stamp) or not now - 3 * 86400 <= stamp <= now:
+            # Three days, or a week while the user has not written back in that
+            # conversation: an unanswered text is not dropped for its age alone.
+            replied_after = outgoing.get(context, float("-inf")) > stamp
+            if not finite(stamp) or not now - (3 if replied_after else 7) * 86400 <= stamp <= now:
                 continue
             matches = native.get((round(stamp, 3), clean(text.partition(":")[2], 10000)), [])
             speaker = split_sender(text)[0]

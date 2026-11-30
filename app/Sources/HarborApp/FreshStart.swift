@@ -40,14 +40,6 @@ enum FreshStart {
         "gmail.json", "google_workspace", "mcp.json", ".credential-generation",
         "provisioning", "engine", "config.yaml",
     ]
-    /// What stays, by group (for the handoff and the docs; classification is `disposition`).
-    static let keptGroups = [
-        "Chats, sessions, memory, facts and profile (sessions.db, facts.db, assistant.db, profile.json, research.db, behavior*.db)",
-        "Google sign-ins (gmail.json, google_workspace) and added tools (mcp.json, skills)",
-        "Models, the engine and the model/engine choice (engine/, config.yaml, provisioning)",
-        "Mail, calendar and Messages caches (mail_memory, cache, daily-workspace, attention, proactive, use-log)",
-        "Logs and diagnostics, receipts, and check-in state",
-    ]
 
     enum Disposition: Equatable { case clear, keep }
 

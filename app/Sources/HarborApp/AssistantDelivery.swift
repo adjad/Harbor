@@ -39,8 +39,25 @@ enum CalendarCreationReceipt {
 final class AssistantDelivery {
     private let path: URL
     private var receipts: [String: [String: Any]]
+    /// When each receipt was last written (seconds since 1970). Stored in the same file
+    /// under `savedAtKey`, beside the receipts rather than inside them, so every receipt
+    /// keeps its exact shape and a file an older build wrote reads unchanged.
+    private var savedAt: [String: Double] = [:]
     private var inFlight: Set<String> = []
     private var readable = true
+
+    /// Never an event id: the service's are 32 hex digits.
+    nonisolated static let savedAtKey = "~saved_at"
+    /// A finished receipt only stops a redelivery the service makes while its event is
+    /// still pending (an ACK that was lost), which the next delivery pass repeats within
+    /// minutes. Thirty days is far past that; a pruned calendar or reminder receipt is
+    /// still guarded by the service's claim, so at worst a notice shows once more.
+    nonisolated static let receiptRetention: Double = 30 * 86_400
+
+    /// Exclusive upper bound for any time a payload carries: year 10000, the backend's own
+    /// bound (verified_reminders._timestamp). Beyond it a time is a fault, and refusing it
+    /// here keeps every later whole-minute conversion from trapping.
+    nonisolated static let latestTimestamp: Double = 253402300800
 
     // NSNumber(1) bridges to Bool on macOS. Only JSON's actual Boolean type
     // can authorize a state transition, including after decoding local files.
@@ -60,6 +77,12 @@ final class AssistantDelivery {
         guard let value = value as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
               value.doubleValue.isFinite else { return nil }
         return value.doubleValue
+    }
+
+    /// A real point in time: after 1970 and before `latestTimestamp`.
+    private static func moment(_ value: Any?) -> Double? {
+        guard let value = number(value), value > 0, value < latestTimestamp else { return nil }
+        return value
     }
 
     /// A reminder whose moment has passed (the backend's `expires_at`: two
@@ -114,7 +137,7 @@ final class AssistantDelivery {
             else {
                 keys.formUnion(["source_id", "expected_title", "expected_due_ts"])
                 if value["expected_due_date"] != nil {
-                    guard validReminderDate(value["expected_due_date"]), number(value["expected_due_ts"]) != nil else { return nil }
+                    guard validReminderDate(value["expected_due_date"]), moment(value["expected_due_ts"]) != nil else { return nil }
                     keys.insert("expected_due_date")
                 }
                 if kind == "update_reminder" {
@@ -143,7 +166,7 @@ final class AssistantDelivery {
                     result[field] = NSNull()
                     continue
                 }
-                guard let ts = number(value[field]), ts > 0 else { return nil }
+                guard let ts = moment(value[field]) else { return nil }
                 result[field] = ts
             }
             return result
@@ -156,7 +179,7 @@ final class AssistantDelivery {
             guard Set(value.keys) == keys, value["type"] as? String == kind,
                   text(value["action_id"]) != nil, text(value["source_id"]) != nil,
                   text(value["expected_title"]) != nil,
-                  let expected = number(value["expected_start_ts"]), expected > 0,
+                  let expected = moment(value["expected_start_ts"]),
                   let invitees = number(value["invitee_count"]), invitees >= 0, invitees <= 100000,
                   invitees.rounded() == invitees else { return nil }
             var result = value
@@ -172,8 +195,8 @@ final class AssistantDelivery {
             guard Set(value.keys) == keys, value["type"] as? String == kind,
                   text(value["action_id"]) != nil, text(value["source_id"]) != nil,
                   text(value["expected_title"]) != nil,
-                  let when = number(value["when_ts"]), when > 0,
-                  let expected = number(value["expected_start_ts"]), expected > 0 else { return nil }
+                  let when = moment(value["when_ts"]),
+                  let expected = moment(value["expected_start_ts"]) else { return nil }
             guard let invitees = number(value["invitee_count"]), invitees >= 0, invitees <= 100000,
                   invitees.rounded() == invitees else { return nil }
             var result = value
@@ -203,7 +226,7 @@ final class AssistantDelivery {
             keys.formUnion(["all_day", "due_date", "timezone"])
         }
         guard Set(value.keys) == keys, value["type"] as? String == kind,
-              text(value["action_id"]) != nil, let when = number(value["when_ts"]), when > 0 else { return nil }
+              text(value["action_id"]) != nil, let when = moment(value["when_ts"]) else { return nil }
         var result = value
         result["when_ts"] = when
         if create {
@@ -293,7 +316,10 @@ final class AssistantDelivery {
         Self.tightenOwnerOnly(path)
         if FileManager.default.fileExists(atPath: path.path) {
             if let data = try? Data(contentsOf: path),
-               let saved = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] {
+               var saved = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] {
+                if let stamps = saved.removeValue(forKey: Self.savedAtKey) {
+                    savedAt = stamps.compactMapValues { Self.number($0) }
+                }
                 receipts = saved
             } else {
                 // Set aside, and delivery starts again from an empty file (swarm #35): an
@@ -322,16 +348,31 @@ final class AssistantDelivery {
     }
 
     private func save(_ id: String, _ receipt: [String: Any]) -> Bool {
+        let now = Date().timeIntervalSince1970
         var next = receipts
         next[id] = receipt
+        var stamps = savedAt
+        stamps[id] = now
+        // A receipt with no time yet (an older build wrote it) counts from now, so none is
+        // pruned early. Only finished receipts age out: one mid-claim still guards an effect.
+        for key in next.keys where stamps[key] == nil { stamps[key] = now }
+        let expired = next.filter {
+            $0.key != id && Self.jsonBoolean($0.value["done"]) == true
+                && now - (stamps[$0.key] ?? now) > Self.receiptRetention
+        }
+        for key in expired.keys { next.removeValue(forKey: key) }
+        stamps = stamps.filter { next[$0.key] != nil }
+        var file: [String: Any] = next
+        file[Self.savedAtKey] = stamps
         do {
             // Receipt-file key order is not part of the delivery protocol. Keep
             // canonical sorting in fingerprint(), where payload identity needs it.
-            let data = try JSONSerialization.data(withJSONObject: next)
+            let data = try JSONSerialization.data(withJSONObject: file)
             try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
             guard Self.writeOwnerOnly(data, to: path) else { return false }
             receipts = next
+            savedAt = stamps
             return true
         } catch { return false }
     }

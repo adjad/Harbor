@@ -818,6 +818,8 @@ struct NotchDayView: View {
                 .font(.harbor(size: 11.5)).monospacedDigit().foregroundStyle(Theme.textSecondary)
                 .lineLimit(1).fixedSize()
         }
+        // The title and course may be cut short; the whole of both on hover.
+        .help([assignment.title, item.course].filter { !$0.isEmpty }.joined(separator: " · "))
     }
 
     private func fitRow(_ row: DayFitRow) -> some View {
@@ -1716,9 +1718,11 @@ struct NotchDayView: View {
             Button("Ask Harbor about this") { model.askAbout(item.title, reference: need(for: item)?.reference ?? "") }
         } label: {
             Image(systemName: "ellipsis").font(.harbor(size: 10, weight: .bold)).foregroundStyle(Theme.textSecondary)
-                .frame(width: 20, height: 16).contentShape(Rectangle())
+                .frame(width: Theme.iconButtonSize, height: Theme.iconButtonSize).contentShape(Rectangle())
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        // The 24 pt hit area overhangs, so the row keeps the 20 × 16 the glyph had.
+        .padding(.horizontal, -2).padding(.vertical, -4)
         .disabled(today.busy)
         .help("More")
         .accessibilityLabel("More actions for \(item.title)")
@@ -2511,14 +2515,19 @@ enum NotchChrome {
             .textSelection(.enabled)
     }
 
+    /// A small capsule button with a 24 pt tall hit target: the clear band
+    /// around the capsule takes the click too.
     static func small(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .buttonStyle(.plain)
-            .font(.harbor(size: 10.5, weight: .medium)).foregroundStyle(Theme.textSecondary)
-            .padding(.horizontal, 7).padding(.vertical, 2)
-            .background(Capsule().fill(Color.black.opacity(0.35)))
-            .overlay(Capsule().stroke(Theme.chipStroke, lineWidth: 1))
-            .fixedSize()
+        Button(action: action) {
+            Text(title).font(.harbor(size: 10.5, weight: .medium)).foregroundStyle(Theme.textSecondary)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(Capsule().fill(Color.black.opacity(0.35)))
+                .overlay(Capsule().stroke(Theme.chipStroke, lineWidth: 1))
+                .frame(minHeight: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
     }
 
     static func chip(_ title: String, icon: String?, help: String, action: @escaping () -> Void) -> some View {
@@ -2563,10 +2572,14 @@ enum NotchChrome {
                 .frame(width: 19, height: 19)
                 .background(Circle().fill(Theme.chipFill))
                 .overlay(Circle().stroke(Theme.chipStroke, lineWidth: 1))
+                .frame(width: Theme.iconButtonSize, height: Theme.iconButtonSize)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(help)
         .accessibilityLabel(help)
+        // The 24 pt hit area overhangs the 19 pt circle, so it takes no more room than before.
+        .padding(-2.5)
     }
 
     /// The next whole five minutes, so a kept block never starts in the past.
@@ -2574,16 +2587,32 @@ enum NotchChrome {
         (date.timeIntervalSince1970 / 300).rounded(.up) * 300
     }
 
-    /// "Wed 6 PM" style (or "Wed 18:00"), for a time on another day.
+    /// "Wed 6 PM" style (or "Wed 18:00"), for a time on another day. Names stay
+    /// English like the rest of the UI (and HarborClock.time); only the 12/24-hour
+    /// choice follows the locale.
     static func dayClock(_ timestamp: Double, zone: TimeZone, locale: Locale = HarborClock.fixedLocale) -> String {
-        let formatter = DateFormatter()
         let h24 = HarborClock.uses24Hour(locale)
-        formatter.locale = Locale(identifier: h24 ? "en_GB" : "en_US_POSIX")
-        formatter.timeZone = zone
-        formatter.dateFormat = h24 ? "EEE HH:mm" : "EEE h:mm a"
+        dayClockCache.lock.lock(); defer { dayClockCache.lock.unlock() }
+        let key = (h24 ? "24|" : "12|") + zone.identifier
+        let formatter = dayClockCache.formatters[key] ?? {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: h24 ? "en_GB" : "en_US_POSIX")
+            f.timeZone = zone
+            f.dateFormat = h24 ? "EEE HH:mm" : "EEE h:mm a"
+            dayClockCache.formatters[key] = f
+            return f
+        }()
         return formatter.string(from: Date(timeIntervalSince1970: timestamp))
             .replacingOccurrences(of: ":00 ", with: " ")
     }
+
+    /// dayClock's formatters, kept: Day and the Brief call it per row per update.
+    /// The formatter's own locale is fixed, so only zone and 12/24-hour key it.
+    private final class DayClockCache: @unchecked Sendable {
+        let lock = NSLock()
+        var formatters: [String: DateFormatter] = [:]
+    }
+    private static let dayClockCache = DayClockCache()
 
     static func appName(_ source: DayTimeline.BriefSource) -> String {
         switch source {

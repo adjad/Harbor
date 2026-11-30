@@ -207,6 +207,60 @@ enum MailMemoryChecks {
         check(MailFactsText.forgetMessage.contains("attachments") && MailFactsText.forgetMessage.contains("turns off learning"),
               "the forget question names the attachment text and the switch it turns off")
 
+        // What the service held back or couldn't check is counted, and the held list is reachable.
+        let counts = MailMemoryModel(baseURL: URL(string: "http://127.0.0.1:1/")!, transport: transport)
+        replies = [(200, ["mode": "live", "suggestions": [row(1, "Give notice")]])]
+        await counts.refresh()
+        check(counts.heldRecent == 0 && counts.unchecked == 0 && !counts.checkFailed,
+              "an older service that sends no counts shows none")
+        var overdueRow = row(3, "Pay the water bill", due: "2026-10-01")
+        overdueRow["overdue"] = true
+        replies = [(200, ["mode": "live", "suggestions": [overdueRow, row(1, "Give notice")],
+                          "stats": ["held_recent": 2, "unchecked": 1]])]
+        await counts.refresh()
+        check(counts.heldRecent == 2 && counts.unchecked == 1, "held_recent and unchecked are read from stats")
+        check(counts.suggestions.first?.overdue == true && counts.suggestions.last?.overdue == false, "overdue is decoded")
+        check(MailMemoryText.dueLine(counts.suggestions[0]).hasPrefix("Overdue · "), "an overdue row says so in words")
+        replies = [(200, ["mode": "live", "suggestions": [], "stats": ["held_recent": "x", "unchecked": true]])]
+        await counts.refresh()
+        check(counts.heldRecent == 0 && counts.unchecked == 0, "odd counts are none")
+        replies = [(200, ["mode": "shadow", "suggestions": [], "stats": ["held_recent": 4, "unchecked": 3]])]
+        await counts.refresh()
+        check(counts.heldRecent == 0 && counts.unchecked == 0, "nothing is counted while suggestions are not shown")
+        check(MailMemoryText.held(1) == "1 possible deadline not shown" && MailMemoryText.held(3) == "3 possible deadlines not shown",
+              "held line is plural-correct")
+        check(MailMemoryText.unchecked(1) == "1 email could not be checked for deadlines"
+              && MailMemoryText.unchecked(2) == "2 emails could not be checked for deadlines", "unchecked line is plural-correct")
+
+        var heldRow = row(8, "Renew the parking permit")
+        heldRow["held"] = true
+        check(counts.heldLoad == .idle && counts.held.isEmpty, "the held list waits until asked for")
+        replies = [(200, ["mode": "live", "suggestions": [], "stats": ["held_recent": 1]])]
+        await counts.refresh()
+        replies = [(500, [:])]
+        await counts.loadHeld()
+        check(requests.last?.url?.path == "/assistant/mail_memory/held" && requests.last?.httpMethod == "GET", "held request")
+        check(counts.heldLoad == .failed && counts.held.isEmpty, "a failed held read says so, never an empty list")
+        replies = [(200, ["held": [heldRow]])]
+        await counts.loadHeld()
+        check(counts.heldLoad == .loaded && counts.held.map(\.id) == [8] && counts.held[0].held, "held rows load")
+        replies = [(200, ["ok": true, "decision": "accepted"]),
+                   (200, ["mode": "live", "suggestions": [], "stats": ["held_recent": 0]])]
+        await counts.accept(counts.held[0])
+        check(requests[requests.count - 2].url?.path == "/assistant/mail_memory/accept", "a held row is added with the same call")
+        check(counts.held.isEmpty && counts.heldRecent == 0, "an added held row leaves the list")
+
+        // A failed check is shown, not read as nothing found.
+        replies = [(500, [:])]
+        await counts.refresh()
+        check(counts.checkFailed && counts.fetchFailed, "a refresh with no answer is a failed check")
+        replies = [(200, ["mode": "live", "suggestions": [], "health": ["last_error": "no_mail_index"]])]
+        await counts.refresh()
+        check(counts.checkFailed && !counts.fetchFailed && counts.mailReadFailed, "a failed read of Mail is a failed check")
+        replies = [(200, ["mode": "live", "suggestions": [], "health": ["last_error": "body_timeout"]])]
+        await counts.refresh()
+        check(!counts.checkFailed, "one slow email is not a failed check")
+
         if failures > 0 { print("\(failures) failure(s)"); exit(1) }
         print("MailMemory: \(total) checks passed")
     }

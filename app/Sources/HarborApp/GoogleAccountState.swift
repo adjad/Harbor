@@ -1,6 +1,6 @@
 import Foundation
 
-/// What Settings ▸ Google and the notch know about Google, read from
+/// What the notch's Settings ▸ Google and onboarding know about Google, read from
 /// GET /assistant/gmail/status. Pure (Foundation only) so the contract checks
 /// in tests/GoogleConnectChecks.swift compile it alone.
 ///
@@ -122,17 +122,13 @@ enum GoogleConsentCopy {
     }
 }
 
-/// Whether the notch's Quick Settings shows a Google row at all.
+/// Whether a lone first-connect "Connect Google" row (NotchGoogleModel.showsRow) shows.
 ///
-/// The standing rule keeps controls that widen what Harbor reads out of the
-/// notch (see QuickSettingsView). The user made one deliberate, narrow
-/// exception: a new user with no Google account connected gets a single
-/// "Connect Google" button there for the very first connect. Once any
-/// account is connected the row is gone entirely: no account list, no
-/// Disconnect & erase; those live in Settings ▸ Google only. With no OAuth
-/// client available there is nothing the button could do, so no row either.
-/// A sign-in started from the row keeps it visible until that sign-in ends,
-/// so its progress line isn't cut off the moment the account is saved.
+/// Only for a new user: no Google account connected and an OAuth client to
+/// connect with. Accounts, Reconnect and Disconnect & erase are in the notch's
+/// Settings ▸ Google (NotchSettingsGoogle). A sign-in started from the row keeps
+/// it visible until that sign-in ends, so its progress line isn't cut off the
+/// moment the account is saved.
 enum NotchGoogleVisibility {
     static func showsConnect(loaded: Bool, status: GoogleStatus, signInInProgress: Bool) -> Bool {
         if signInInProgress { return true }

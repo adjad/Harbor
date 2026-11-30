@@ -13,11 +13,20 @@ struct MailSuggestion: Identifiable, Equatable {
     let from: String         // "you" for the person's own sent mail
     let subject: String
     let messageID: String
+    /// Its day has passed but it is still open (a bill: the reminder is for today).
+    var overdue = false
+    /// One the importance bar held back, listed only when the person asks.
+    var held = false
 
     static func parse(_ reply: [String: Any]?) -> (mode: String, items: [MailSuggestion])? {
         guard let reply, let mode = reply["mode"] as? String, let rows = reply["suggestions"] as? [[String: Any]]
         else { return nil }
-        let items = rows.compactMap { r -> MailSuggestion? in
+        return (mode, items(rows))
+    }
+
+    /// The complete rows of a reply's list; `overdue` and `held` are false when absent.
+    static func items(_ rows: [[String: Any]]) -> [MailSuggestion] {
+        rows.compactMap { r -> MailSuggestion? in
             guard let id = (r["id"] as? NSNumber)?.intValue, let what = r["what"] as? String,
                   !what.trimmingCharacters(in: .whitespaces).isEmpty,
                   let due = r["due"] as? String, MailSuggestion.day(due) != nil,
@@ -25,9 +34,24 @@ struct MailSuggestion: Identifiable, Equatable {
             else { return nil }
             return MailSuggestion(id: id, what: what, due: due, precision: r["precision"] as? String ?? "day",
                                   quote: r["quote"] as? String ?? "", from: r["from"] as? String ?? "",
-                                  subject: r["subject"] as? String ?? "", messageID: r["message_id"] as? String ?? "")
+                                  subject: r["subject"] as? String ?? "", messageID: r["message_id"] as? String ?? "",
+                                  overdue: r["overdue"] as? Bool ?? false, held: r["held"] as? Bool ?? false)
         }
-        return (mode, items)
+    }
+
+    /// One of the reply's `stats` counts (`held_recent`, `unchecked`); 0 when an
+    /// older service doesn't send it.
+    static func count(_ reply: [String: Any]?, _ key: String) -> Int {
+        guard let stats = reply?["stats"] as? [String: Any], let n = stats[key] as? NSNumber,
+              CFGetTypeID(n) != CFBooleanGetTypeID() else { return 0 }
+        return max(0, n.intValue)
+    }
+
+    /// Whether the service's last read of Mail failed (`health.last_error`). One slow
+    /// email (`body_timeout`) is not a failed read: the queue moved on.
+    static func readFailed(_ reply: [String: Any]?) -> Bool {
+        guard let code = (reply?["health"] as? [String: Any])?["last_error"] as? String else { return false }
+        return !code.isEmpty && code != "body_timeout"
     }
 
     /// Why the service couldn't read Mail last time, in the person's words, or nil when
@@ -141,6 +165,23 @@ final class MailMemoryModel: ObservableObject {
     /// True while the facts switch or Forget what Harbor learned from mail is in flight.
     @Published private(set) var factsChanging = false
     @Published private(set) var factsStatus: String?
+    /// Possible deadlines from the last 14 days the service held back as probably
+    /// promotional or low-confidence (`stats.held_recent`), and emails it couldn't
+    /// check (`stats.unchecked`, retried later). 0 unless live, and from an older service.
+    @Published private(set) var heldRecent = 0
+    @Published private(set) var unchecked = 0
+    /// The held-back suggestions, loaded when the person asks (`loadHeld`).
+    @Published private(set) var held: [MailSuggestion] = []
+    @Published private(set) var heldLoad: HeldLoad = .idle
+    /// The last refresh got no usable answer from the service.
+    @Published private(set) var fetchFailed = false
+    /// The service's last read of Mail failed (`MailSuggestion.readFailed`).
+    @Published private(set) var mailReadFailed = false
+
+    enum HeldLoad: Equatable { case idle, loading, loaded, failed }
+
+    /// "Couldn't check your mail for deadlines": the last refresh or the last read of Mail failed.
+    var checkFailed: Bool { fetchFailed || mailReadFailed }
 
     /// A confirmation older than this is gone by the next refresh.
     static let confirmationLifetime: TimeInterval = 8
@@ -172,13 +213,44 @@ final class MailMemoryModel: ObservableObject {
               (response as? HTTPURLResponse)?.statusCode == 200,
               let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let parsed = MailSuggestion.parse(reply)
-        else { return }
+        else {
+            fetchFailed = true
+            return
+        }
+        fetchFailed = false
         mode = parsed.mode
         readError = MailSuggestion.readError(reply)
+        mailReadFailed = MailSuggestion.readFailed(reply)
         factsEnabled = (reply["facts"] as? [String: Any])?["enabled"] as? Bool
         known = true
-        suggestions = parsed.mode == "live" ? parsed.items : []
-        failures = failures.filter { id, _ in suggestions.contains { $0.id == id } }
+        let live = parsed.mode == "live"
+        suggestions = live ? parsed.items : []
+        heldRecent = live ? MailSuggestion.count(reply, "held_recent") : 0
+        unchecked = live ? MailSuggestion.count(reply, "unchecked") : 0
+        if !live {
+            held = []
+            heldLoad = .idle
+        }
+        failures = failures.filter { id, _ in suggestions.contains { $0.id == id } || held.contains { $0.id == id } }
+    }
+
+    /// The held-back list ("N possible deadlines not shown"), read when the person
+    /// opens it. A failed read says so (`.failed`); it never looks like an empty list.
+    func loadHeld() async {
+        guard heldLoad != .loading else { return }
+        heldLoad = .loading
+        var request = URLRequest(url: baseURL.appendingPathComponent("assistant/mail_memory/held"))
+        request.timeoutInterval = 15
+        guard let (data, response) = try? await transport(request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let rows = reply["held"] as? [[String: Any]]
+        else {
+            heldLoad = .failed
+            return
+        }
+        held = MailSuggestion.items(rows)
+        heldLoad = .loaded
     }
 
     static let modes = ["live", "shadow", "off"]
@@ -281,6 +353,7 @@ final class MailMemoryModel: ObservableObject {
                     confirm(MailSuggestion.confirmation(body, what: item.what))
                 }
                 suggestions.removeAll { $0.id == item.id }
+                held.removeAll { $0.id == item.id }
                 await refresh()
                 return
             }
@@ -292,6 +365,34 @@ final class MailMemoryModel: ObservableObject {
                 ? "Harbor didn't hear back. Check Reminders before adding it again."
                 : "Couldn't reach Harbor. Try again."
         }
+    }
+}
+
+/// Words for what "Found in your mail" couldn't check or held back, so nothing is
+/// filtered out silently (MailMemoryNotes).
+enum MailMemoryText {
+    static let overdue = "Overdue"
+    static let checkFailed = "Couldn't check your mail for deadlines"
+    static let tryAgain = "Try again"
+    static let show = "Show"
+    static let hide = "Hide"
+    static let heldLoading = "Loading…"
+    static let heldFailed = "Couldn't load them."
+    static let heldNoneSoon = "None of them are due soon."
+
+    /// "1 possible deadline not shown", "3 possible deadlines not shown".
+    static func held(_ count: Int) -> String {
+        "\(count) possible deadline\(count == 1 ? "" : "s") not shown"
+    }
+
+    /// "1 email could not be checked for deadlines", "4 emails could not be checked for deadlines".
+    static func unchecked(_ count: Int) -> String {
+        "\(count) email\(count == 1 ? "" : "s") could not be checked for deadlines"
+    }
+
+    /// A suggestion's date line: "Overdue · Mon, Nov 24" for one whose day has passed.
+    static func dueLine(_ item: MailSuggestion) -> String {
+        item.overdue ? "\(overdue) · \(item.dueLabel())" : item.dueLabel()
     }
 }
 

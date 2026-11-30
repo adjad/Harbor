@@ -8,11 +8,11 @@ struct OverlayView: View {
     @ObservedObject var researchModel: ResearchModel
     // Shared with the Harbor window's planner, so both show the same day.
     @ObservedObject var todayModel: TodayModel
-    // The app's one SettingsLoader, shared with the Harbor window's Settings.
+    // The app's one SettingsLoader, shared with the Harbor window's Full access pill.
     @ObservedObject var settings: SettingsLoader
     // The person's own starter questions, read from the service each time Ask opens empty.
     @ObservedObject private var askSuggestions = AskSuggestions.shared
-    // The app's one setup model, shared with Settings › Models › Setup.
+    // The app's one setup model: the setup card on Ask and Settings › Models › Setup guide.
     @ObservedObject var setup: SetupGuideModel
     var onClose: () -> Void
     // X button: dismiss from the notch (frees the resident model) but Harbor keeps running
@@ -23,16 +23,15 @@ struct OverlayView: View {
     // hidden Ask page (NotchPageDeck) keeps its field, which must never be
     // the one focused while another tab is in front.
     @FocusState private var focused: NotchTab?
-    @State private var breathe = false
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.reduceMotionOverride) private var reduceMotionOverride
     private var reduceMotion: Bool { reduceMotionOverride ?? systemReduceMotion }
-    // Text size (the notch's Settings > Voice) and Increase Contrast both
+    // Text size (the notch's Settings › General) and Increase Contrast both
     // change values that child views read when they are built, so a change
     // rebuilds the panel's content once. Cheap: both are rare, deliberate.
     @AppStorage(Theme.textSizeKey) private var textSize: Double = 1.0
     @State private var contrastTick = 0
-    // The wildcard tabs changed (setup's You step, quick settings): the strip is
+    // The wildcard tabs changed (setup's You step, settings): the strip is
     // read again, and a tab that left it gives way to Ask.
     @State private var stripTick = 0
     // The notification also fires for Reduce Motion and Reduce Transparency;
@@ -48,6 +47,9 @@ struct OverlayView: View {
     // The header's laid-out height (it grows with Text size), for the Brief and
     // Day scroll cap.
     @State private var headerHeight: CGFloat = 30
+    // Ask's laid-out height less its transcript's, for the transcript's cap
+    // (askScrollCap). Zero until measured: the cap is then its usual 360.
+    @State private var askChrome: CGFloat = 0
     // Brief and Day in two columns in a wider panel (the header's toggle,
     // NotchWide); persists.
     @AppStorage(NotchBriefView.wideKey) private var wideChosen = false
@@ -80,7 +82,6 @@ struct OverlayView: View {
         }
         .id(renderKey)
         .onAppear {
-            breathe = true
             // A panel that opens expanded never sees `collapsed` change.
             if !model.collapsed { model.refreshStarters(today: todayModel) }
         }
@@ -196,7 +197,7 @@ struct OverlayView: View {
                 })
                 .opacity(veil)
             // One page at a time, keyed by what it is, so any change of page
-            // (a tab, quick settings, a permission page, a card) crossfades with
+            // (a tab, settings, a permission page, a card) crossfades with
             // a short slide while the panel's height follows. The ZStack lets
             // the leaving page and the arriving one overlap rather than stack.
             // Each page is laid out at the width it arrived at (PinnedWidth): a
@@ -206,7 +207,7 @@ struct OverlayView: View {
             // are clipped to the surface.
             //
             // A tab's page is kept once shown (NotchPageDeck): switching back
-            // shows it again instead of building it again. Research, quick
+            // shows it again instead of building it again. Research,
             // settings, a permission page and the cards still come and go.
             ZStack(alignment: .topLeading) {
                 NotchPageDeck(deck: deck, page: page, slide: pageSlide, veiled: model.contentVeiled,
@@ -343,7 +344,7 @@ struct OverlayView: View {
     }
 
     /// What the page shows: the reset card, Getting to know you, a permission
-    /// page, quick settings, or the tab.
+    /// page, settings, or the tab.
     @ViewBuilder private var pageBody: some View {
         if model.resetCard != nil {
             // /resetharbor's confirmation takes the tab's place until Cancel.
@@ -352,16 +353,61 @@ struct OverlayView: View {
             // Getting to know you takes the tab's place until Done or a tab.
             KnowYouView(model: knowYou)
         } else if model.showingPermissions {
-            // A permission row's page, like quick settings, in the tab's place.
+            // A permission row's page, like settings, in the tab's place.
             NotchPermissionsView(model: model, cap: layout.pageContentCap(headerHeight: headerHeight))
                 .padding(.top, SurfaceLayout.tabTopPadding)
         } else if model.showingQuickSettings {
-            QuickSettingsView(model: model, settings: settings,
+            QuickSettingsView(model: model, settings: settings, setup: setup,
                               cap: layout.pageContentCap(headerHeight: headerHeight))
                 .padding(.top, SurfaceLayout.tabTopPadding)
         } else {
             tabBody(model.tab, wide: panelIsWide)
         }
+    }
+
+    /// Ask: the chat switcher, notices and cards, the field, the transcript and the status line.
+    @ViewBuilder private func askBody(_ tab: NotchTab) -> some View {
+        // First run: the open setup card replaces Ask until it is done or
+        // set aside, then shrinks to a line. One view in one place for both.
+        if model.setupCard != .open { chatSwitcherRow.padding(.top, 8) }
+        transientNotice
+        if model.setupCard.showsOnAsk { NotchSetupView(model: model, setup: setup) }
+        if model.setupCard != .open {
+            if model.reportIsUnattached {
+                ReportDraftCard(draft: model.report,
+                                title: model.report.snapshot?.key == "chat:none"
+                                    ? "Report a problem" : "Report a problem with the last turn",
+                                save: { model.saveReport(model.report) })
+                    .padding(.top, 8)
+            }
+            if model.serviceDown { serviceDownCard }
+            MemoryReviewNotice()
+            NudgeStack(model: model)
+            promptArea(tab)
+            if model.showingCorpus {
+                NotchCorpusView(controller: corpus, openWindow: model.openTabInWindow)
+            } else {
+                content
+                statusRow.padding(.top, 10)
+            }
+        }
+    }
+
+    /// The rest of Ask's height, measured: a change of half a point or less is
+    /// left alone, so the transcript streaming in (which changes only its own
+    /// height) never writes it.
+    private func noteAskChrome(_ chrome: CGFloat?) {
+        guard let chrome, abs(chrome - askChrome) > 0.5 else { return }
+        askChrome = chrome
+    }
+
+    /// Ask's transcript: at most 360 pt, and no taller than the room the panel
+    /// has under the rest of Ask (a report card, a screen preview, a notice), so
+    /// on a short display the panel never runs past the screen and clips. Ask
+    /// has no tab top padding, so that comes back from tabScrollCap.
+    private var askScrollCap: CGFloat {
+        let room = layout.tabScrollCap(headerHeight: headerHeight) + SurfaceLayout.tabTopPadding - askChrome
+        return min(360, max(room.rounded(.down), SurfaceLayout.minTabScroll))
     }
 
     /// A tab's own content, laid out two-column or not by `wide` (its page's
@@ -370,30 +416,16 @@ struct OverlayView: View {
     @ViewBuilder private func tabBody(_ tab: NotchTab, wide: Bool) -> some View {
         switch tab {
         case .ask:
-            // First run: the open setup card replaces Ask until it is done or
-            // set aside, then shrinks to a line. One view in one place for both.
-            if model.setupCard != .open { chatSwitcherRow.padding(.top, 8) }
-            transientNotice
-            if model.setupCard.showsOnAsk { NotchSetupView(model: model, setup: setup) }
-            if model.setupCard != .open {
-                if model.reportIsUnattached {
-                    ReportDraftCard(draft: model.report,
-                                    title: model.report.snapshot?.key == "chat:none"
-                                        ? "Report a problem" : "Report a problem with the last turn",
-                                    save: { model.saveReport(model.report) })
-                        .padding(.top, 8)
+            VStack(alignment: .leading, spacing: 0) { askBody(tab) }
+                // Ask's height less its transcript's, for the transcript's cap.
+                .backgroundPreferenceValue(AskTranscriptBounds.self) { anchor in
+                    GeometryReader { geo in
+                        let chrome = anchor.map { geo.size.height - geo[$0].height }
+                        Color.clear
+                            .onAppear { noteAskChrome(chrome) }
+                            .onChange(of: chrome) { noteAskChrome(chrome) }
+                    }
                 }
-                if model.serviceDown { serviceDownCard }
-                MemoryReviewNotice()
-                NudgeStack(model: model)
-                promptArea(tab)
-                if model.showingCorpus {
-                    NotchCorpusView(controller: corpus, openWindow: model.openTabInWindow)
-                } else {
-                    content
-                    statusRow.padding(.top, 10)
-                }
-            }
         case .brief:
             tabScroll(.brief) { NotchBriefView(model: model, today: todayModel, wide: wide) }
         case .day:
@@ -448,11 +480,9 @@ struct OverlayView: View {
         ZStack(alignment: .bottom) {
             Theme.surface
             if model.isProcessing || model.phase == .streaming {
-                Circle().fill(.white.opacity(0.9))
-                    .frame(width: 4, height: 4)
+                PulsingDot(color: .white.opacity(0.9), size: 4, dim: 0.3, bright: 1, duration: 1,
+                           reduceMotion: reduceMotion)
                     .padding(.bottom, 5)
-                    .opacity(!reduceMotion && breathe ? 0.3 : 1)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 1).repeatForever(autoreverses: true), value: breathe)
                     .accessibilityHidden(true)
             } else if model.setupCard.showsReadyDot {
                 // Ready while notifications are off: a still, quiet dot until the
@@ -524,7 +554,15 @@ struct OverlayView: View {
     private var header: some View {
         HStack(spacing: 10) {
             HarborOrb(resting: false)
-            Text("Harbor").font(.harbor(.headline, weight: .medium)).foregroundStyle(Theme.textPrimary)
+            // The one part of the row that gives way: at a large Text size, five
+            // tabs and Brief's or Day's seven buttons leave no room for the word,
+            // which is left out rather than cut to "Har…". Offered room first, so
+            // it shows whenever it fits.
+            ViewThatFits(in: .horizontal) {
+                Text("Harbor").font(.harbor(.headline, weight: .medium)).foregroundStyle(Theme.textPrimary)
+                Color.clear.frame(width: 0, height: 0)
+            }
+            .layoutPriority(1)
             tabStrip.padding(.leading, 6)
             Spacer()
             windowControls
@@ -654,7 +692,7 @@ struct OverlayView: View {
     private var windowControls: some View {
         HStack(spacing: 4) {
             if model.tab == .ask && (!model.turns.isEmpty || model.showingCorpus) {
-                ctrl("square.and.pencil", "New chat (⌘N)", { model.newChat() })
+                ctrl("square.and.pencil", "New chat (⌘N)", label: "New chat", { model.newChat() })
             }
             // Brief and Day: one column or two, one choice for both. The icon
             // shows the layout the click switches to.
@@ -668,21 +706,24 @@ struct OverlayView: View {
             }
             // Brief and Day: ask about your day out loud; it opens Ask and listens.
             if model.tab != .ask && model.tab != .research {
-                ctrl("mic", "Ask about your day by voice (⌥⇧Space)", { model.toggleVoice() })
+                ctrl("mic", "Ask about your day by voice (⌥⇧Space)", label: "Ask by voice", { model.toggleVoice() })
             }
-            ctrl("gearshape", model.showingQuickSettings ? "Close quick settings" : "Quick settings",
+            ctrl("gearshape", model.showingQuickSettings ? "Close settings" : "Settings",
+                 label: model.showingQuickSettings ? "Close settings" : "Settings",
                  active: model.showingQuickSettings, { model.showingQuickSettings.toggle() })
             ctrl(model.pinned ? "pin.fill" : "pin", model.pinned ? "Unpin (⌘P)" : "Keep open (⌘P)",
+                 label: model.pinned ? "Unpin" : "Keep open",
                  active: model.pinned, { model.pinned.toggle() })
             // The window opens on what this tab shows. For Ask it reads the saved
             // history, which the service writes only at the end of a turn, so
             // that hand-off waits for the turn to finish.
-            ctrl("macwindow", windowHelp, enabled: model.tab != .ask || model.showingCorpus || model.conversationSettled,
+            ctrl("macwindow", windowHelp, label: "Open in the Harbor window",
+                 enabled: model.tab != .ask || model.showingCorpus || model.conversationSettled,
                  { model.openTabInWindow() })
             Rectangle().fill(Theme.hairline).frame(width: 1, height: 14).padding(.horizontal, 2)
                 .accessibilityHidden(true)
-            ctrl("chevron.up", "Collapse", { model.requestCollapse() })
-            ctrl("xmark", "Close (stays in menu bar; frees memory)", onDismiss)
+            ctrl("chevron.up", "Collapse", label: "Collapse", { model.requestCollapse() })
+            ctrl("xmark", "Close (stays in menu bar; frees memory)", label: "Close", onDismiss)
         }
     }
 
@@ -736,10 +777,11 @@ struct OverlayView: View {
         model.onResizeNow()
     }
 
-    /// A header button. `toggle` makes it a switch for VoiceOver: a fixed
-    /// label, an On/Off value and the toggle trait, while `help` stays the tooltip.
-    private func ctrl(_ icon: String, _ help: String, enabled: Bool = true, active: Bool = false,
-                      toggle: (label: String, isOn: Bool)? = nil,
+    /// A header button. `help` is the tooltip; VoiceOver hears the short
+    /// `label` instead (a toggle's own label for a switch). `toggle` makes it
+    /// a switch for VoiceOver: a fixed label, an On/Off value and the toggle trait.
+    private func ctrl(_ icon: String, _ help: String, label: String = "", enabled: Bool = true,
+                      active: Bool = false, toggle: (label: String, isOn: Bool)? = nil,
                       _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
@@ -754,7 +796,7 @@ struct OverlayView: View {
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
         .help(help)
-        .accessibilityLabel(toggle?.label ?? help)
+        .accessibilityLabel(toggle?.label ?? (label.isEmpty ? help : label))
         .accessibilityValue(toggle.map { $0.isOn ? "On" : "Off" } ?? "")
         .accessibilityAddTraits(toggle == nil ? [] : .isToggle)
     }
@@ -893,8 +935,11 @@ struct OverlayView: View {
                 .lineLimit(2).frame(maxWidth: 150, alignment: .leading)
             Button(action: model.removeAttachment) {
                 Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.textMuted)
+                    .frame(minWidth: Theme.iconButtonSize, minHeight: Theme.iconButtonSize)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain).help("Remove attachment").accessibilityLabel("Remove attachment")
+            .padding(.horizontal, -5)
         }
         .accessibilityElement(children: .contain)
     }
@@ -952,9 +997,14 @@ struct OverlayView: View {
             Button("Drag over part of the screen…") { model.lookAtRegion() }
         } label: {
             Image(systemName: "eye").font(.harbor(size: 16)).foregroundStyle(Theme.textSecondary)
+                .frame(minWidth: Theme.iconButtonSize, minHeight: Theme.iconButtonSize)
+                .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        // A plain button style keeps the label as drawn, 24 pt hit area and all;
+        // the borderless menu style draws its own around the glyph.
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .help("Look at your screen").accessibilityLabel("Look at your screen")
+        .padding(.horizontal, -4)
     }
 
     private func inputRow(_ tab: NotchTab) -> some View {
@@ -990,9 +1040,13 @@ struct OverlayView: View {
             }
             Button(action: pickImage) {
                 Image(systemName: "paperclip").font(.harbor(size: 16)).foregroundStyle(Theme.textSecondary)
+                    .frame(minWidth: Theme.iconButtonSize, minHeight: Theme.iconButtonSize)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain).help("Attach a picture, a short clip, a PDF or a document")
             .accessibilityLabel("Attach a picture, clip or document")
+            // The 24 pt hit area overhangs the row's spacing, so the glyph stays where it was.
+            .padding(.horizontal, -4)
             if !model.researchMode {
                 lookButton
             }
@@ -1028,7 +1082,8 @@ struct OverlayView: View {
                         Color.clear.frame(height: 1).id("bottom")
                     }
                 }
-                .frame(maxHeight: 360)
+                .frame(maxHeight: askScrollCap)
+                .anchorPreference(key: AskTranscriptBounds.self, value: .bounds) { $0 }
                 // Back from another tab with the conversation unchanged: where it
                 // was left (PanelScrollMemory). Anything new since goes to the end.
                 .modifier(RemembersScroll(key: Self.askScrollKey, version: askScrollVersion))
@@ -1066,6 +1121,7 @@ struct OverlayView: View {
                 Text(turn.text)
                     .font(.harbor(.reading))
                     .foregroundStyle(Theme.textPrimary)
+                    .textSelection(.enabled)
                     .padding(.horizontal, 12).padding(.vertical, 7)
                     .background(RoundedRectangle(cornerRadius: 12).fill(Theme.chipFill))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.chipStroke, lineWidth: 1))
@@ -1114,14 +1170,19 @@ struct OverlayView: View {
                             else { detailsToggled.insert(turn.id) }
                         } label: {
                             Label("Details", systemImage: showDetails ? "chevron.down" : "chevron.right")
+                                .padding(.vertical, 6).contentShape(Rectangle())
                         }
                         .help("Model, route, timing and tool calls for this reply")
                         .accessibilityLabel("Details")
                         .accessibilityValue(showDetails ? "Expanded" : "Collapsed")
                     }
-                    Button("Report a problem") { model.reportProblem(for: turn) }
+                    Button { model.reportProblem(for: turn) } label: {
+                        Text("Report a problem").padding(.vertical, 6).contentShape(Rectangle())
+                    }
                 }
                 .buttonStyle(.plain).font(.harbor(.caption)).foregroundStyle(Theme.textMuted)
+                // Each link's hit area is 24 pt tall; the row is no taller than its text.
+                .padding(.vertical, -6)
                 if showDetails { debugLine(for: turn) }
                 if model.report.snapshot?.key == OverlayModel.reportKey(for: turn) {
                     ReportDraftCard(draft: model.report, save: { model.saveReport(model.report) })
@@ -1225,9 +1286,8 @@ struct OverlayView: View {
             if model.phase == .streaming {
                 HStack(spacing: 6) {
                     StillWhenHidden {
-                        Circle().fill(Theme.textMuted).frame(width: 5, height: 5)
-                            .opacity(reduceMotion ? 0.9 : (breathe ? 0.25 : 0.9))
-                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: breathe)
+                        PulsingDot(color: Theme.textMuted, size: 5, dim: 0.25, bright: 0.9, duration: 0.9,
+                                   reduceMotion: reduceMotion)
                     } still: {
                         Circle().fill(Theme.textMuted).frame(width: 5, height: 5).opacity(0.9)
                     }
@@ -1453,19 +1513,27 @@ struct OverlayView: View {
             Circle().fill(model.serviceDown ? Theme.bad : statusColor).frame(width: 5, height: 5)
             if model.serviceDown {
                 Text("Harbor's service isn't running").font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
-                Button("Retry") { model.retryService() }
-                    .buttonStyle(.plain).font(.harbor(.footnote, weight: .medium)).foregroundStyle(Theme.textPrimary)
-                    .padding(.horizontal, 8).padding(.vertical, 2)
-                    .background(Capsule().fill(Theme.chipFill))
-                    .overlay(Capsule().stroke(Theme.chipStroke, lineWidth: 1))
-                    .accessibilityLabel("Retry starting the Harbor service")
+                Button { model.retryService() } label: {
+                    Text("Retry")
+                        .padding(.horizontal, 8).padding(.vertical, 2)
+                        .background(Capsule().fill(Theme.chipFill))
+                        .overlay(Capsule().stroke(Theme.chipStroke, lineWidth: 1))
+                        // A 24 pt tall hit area around the capsule, taken back outside.
+                        .padding(.vertical, 3).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).font(.harbor(.footnote, weight: .medium)).foregroundStyle(Theme.textPrimary)
+                .padding(.vertical, -3)
+                .accessibilityLabel("Retry starting the Harbor service")
             } else if model.serviceStarting {
                 Text("Starting Harbor…").font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
             } else if model.setupCard == .later {
                 // Set aside, and Harbor still can't answer: one tap back to it.
-                Button("Finish setup") { model.setupCard = .open }
-                    .buttonStyle(.plain).font(.harbor(.footnote, weight: .medium)).foregroundStyle(Theme.textPrimary)
-                    .help("Harbor needs its AI model before it can answer")
+                Button { model.setupCard = .open } label: {
+                    Text("Finish setup").padding(.vertical, 6).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).font(.harbor(.footnote, weight: .medium)).foregroundStyle(Theme.textPrimary)
+                .padding(.vertical, -6)
+                .help("Harbor needs its AI model before it can answer")
             } else if model.debugMode && !model.modelAbbrev.isEmpty {
                 // Model and route are details for Debug Mode, not a first-time user.
                 if !model.routeLabel.isEmpty {
@@ -1613,6 +1681,66 @@ private struct BreathingOrb: View {
         OrbDisc(scale: breathe ? 1.1 : 0.94, opacity: breathe ? 1.0 : 0.85)
             .animation(.easeInOut(duration: 4).repeatForever(autoreverses: true), value: breathe)
             .onAppear { breathe = true }
+    }
+}
+
+/// Where Ask's transcript is, so Ask can tell how much of its height is not the transcript.
+private struct AskTranscriptBounds: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = value ?? nextValue()
+    }
+}
+
+/// A dot that pulses while Harbor is working (the collapsed bar's, the stream's).
+/// It holds still where the orb does (OrbMotion), and, like the orb, the pulse
+/// is a child with its own state: shown at any time, it starts on its own appear.
+private struct PulsingDot: View {
+    let color: Color
+    let size: CGFloat
+    /// The opacity it fades to, and the one it rests at.
+    let dim: Double
+    let bright: Double
+    let duration: Double
+    let reduceMotion: Bool
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @State private var screensAsleep = false
+
+    var body: some View {
+        Group {
+            if OrbMotion.breathes(reduceMotion: reduceMotion, lowPower: lowPower,
+                                  screensAsleep: screensAsleep, resting: false) {
+                Pulse(color: color, size: size, dim: dim, bright: bright, duration: duration)
+            } else {
+                Circle().fill(color).frame(width: size, height: size).opacity(bright)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
+            .receive(on: DispatchQueue.main)) { _ in
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)) { _ in
+            screensAsleep = true
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidWakeNotification)) { _ in
+            screensAsleep = false
+        }
+    }
+
+    private struct Pulse: View {
+        let color: Color
+        let size: CGFloat
+        let dim: Double
+        let bright: Double
+        let duration: Double
+        @State private var faded = false
+
+        var body: some View {
+            Circle().fill(color).frame(width: size, height: size)
+                .opacity(faded ? dim : bright)
+                .animation(.easeInOut(duration: duration).repeatForever(autoreverses: true), value: faded)
+                .onAppear { faded = true }
+        }
     }
 }
 

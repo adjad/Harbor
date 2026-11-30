@@ -25,7 +25,10 @@ Rules:
   watches). Only plain text and HTML may fall back to a worker thread where a
   sandbox forbids starting a child, because a thread can't be killed.
   Every child (the reader, service/attachment_child.py) goes through run_child,
-  one at a time, with these same limits.
+  one at a time, with these same limits, and under sandbox-exec (CHILD_SANDBOX):
+  no network, no writes outside the call's own work directory, no reads of keys,
+  sign-ins, Harbor's data or the person's mail and messages. The child would
+  otherwise inherit Harbor's Full Disk Access while it parses a stranger's bytes.
 - Harbor keeps no copy of the document: its bytes and text live in this request
   only and never touch the disk (the child reads stdin; `textutil` reads stdin).
   The one exception is a picture format only macOS's `sips` can read: it is
@@ -48,7 +51,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextvars
 import json
+import logging
 import os
 import secrets
 import shutil
@@ -60,6 +65,8 @@ from pathlib import Path, PurePath
 from service import document_extract as extract
 from service import idle, large_document
 from service import vision
+
+log = logging.getLogger(__name__)
 
 MAX_DOCUMENT_BYTES = extract.MAX_DOCUMENT_BYTES
 MAX_TEXT_CHARS = extract.MAX_TEXT_CHARS     # about 6k tokens: room for the prompt and a full answer
@@ -171,6 +178,176 @@ _ATTACHMENT_CHILD = ("import sys; sys.path.insert(0, %r); "
                      "from service.attachment_child import main; main()") % _ROOT
 _NO_READER = "Harbor couldn't start its document reader. Try again in a moment."
 
+# Run the reader children under sandbox-exec (child_profile). Where a sandbox can't
+# be applied (_contained) the child runs as before and that is logged once.
+CHILD_SANDBOX = True
+# The one folder the child of this call may write (run_attachment_child's private directory).
+_WORKDIR: contextvars.ContextVar[str | None] = contextvars.ContextVar("document_child_workdir", default=None)
+_CHILD_DEVICES = ['(literal "/dev/null")', '(literal "/dev/zero")', '(literal "/dev/stdout")',
+                  '(literal "/dev/stderr")', '(literal "/dev/dtracehelper")', '(literal "/dev/tty")',
+                  '(regex #"^/dev/fd/")']
+# sips writes its output through a scratch file named by a random UUID (and a dot-file
+# beside it) directly in the per-user temp folder, whatever TMPDIR says.
+_SCRATCH_NAMES = ("[0-9A-F]+-[0-9A-F]+-[0-9A-F]+-[0-9A-F]+-[0-9A-F]+",
+                  "\\.[^/]*[0-9A-F]+-[0-9A-F]+-[0-9A-F]+-[0-9A-F]+-[0-9A-F]+[^/]*")
+_CS_DARWIN_USER_TEMP_DIR = 65537
+
+
+def _user_temp_dir() -> str | None:
+    """confstr(_CS_DARWIN_USER_TEMP_DIR): the per-user temp folder macOS tools use."""
+    try:
+        import ctypes
+        buf = ctypes.create_string_buffer(1024)
+        if ctypes.CDLL(None).confstr(_CS_DARWIN_USER_TEMP_DIR, buf, len(buf)) <= 0:
+            return None
+        return os.fsdecode(buf.value) or None
+    except (OSError, AttributeError):
+        return None
+
+
+def _scratch_rules() -> list[str]:
+    import re
+    from service.safety.shell_sandbox import _spellings
+    temp = _user_temp_dir()
+    if not temp:
+        return []
+    return [f'(regex #"^{re.escape(str(spelled))}/{name}$")'
+            for spelled in _spellings(Path(temp)) for name in _SCRATCH_NAMES]
+
+
+def _child_start_paths() -> list[Path]:
+    """What the child must read to start: the interpreter (as named and resolved), its
+    prefixes, the standard library, site-packages and the service package it imports."""
+    import site
+    import sysconfig
+    exe = Path(sys.executable)
+    paths = [exe, Path(os.path.realpath(exe)), exe.parent.parent, Path(sys.prefix), Path(sys.base_prefix),
+             Path(sys.exec_prefix), Path(sys.base_exec_prefix), Path(_ROOT) / "service"]
+    paths += [Path(value) for key, value in sysconfig.get_paths().items()
+              if key in ("stdlib", "platstdlib", "purelib", "platlib")]
+    try:
+        paths += [Path(entry) for entry in site.getsitepackages()]
+    except AttributeError:
+        pass
+    paths += [Path(entry) for entry in sys.path if entry and "site-packages" in entry]
+    return list(dict.fromkeys(path for path in paths if str(path) not in ("", ".")))
+
+
+_skipped_roots_logged: set[str] = set()
+
+
+def _read_rules(denied_roots: list[Path]) -> list[str]:
+    """The read-deny, plus what keeps the child able to start when its own files sit
+    under a denied root (later SBPL rules win): a path strictly inside one is allowed
+    again by its exact subpath, with only the metadata of the folders above it, and the
+    backend folder the child puts on sys.path may be listed (its names, not its files)
+    so `import service` finds the package; a denied root that IS one of those paths is
+    not denied at all (logged once)."""
+    from service.ideate.sandbox import _subpaths
+    from service.safety.shell_sandbox import _spellings
+    from service.skills.sandbox import _q
+    needed = list(dict.fromkeys(spelled for path in _child_start_paths() for spelled in _spellings(path)))
+    backend = _spellings(Path(_ROOT))
+    denied, carved, listed = [], [], []
+    for root in dict.fromkeys(denied_roots):
+        spellings = _spellings(Path(root))
+        if any(path == spelled for path in needed for spelled in spellings):
+            if str(root) not in _skipped_roots_logged:
+                _skipped_roots_logged.add(str(root))
+                log.warning("document readers may read %s: Harbor's own Python runs from it", root)
+            continue
+        denied.append(root)
+        carved += [path for path in needed for spelled in spellings if spelled in path.parents]
+        listed += [path for path in backend for spelled in spellings if spelled == path or spelled in path.parents]
+    rules = []
+    if (deny := _subpaths(denied)):
+        rules.append("(deny file-read* " + " ".join(deny) + ")")
+    if carved:
+        rules.append("(allow file-read* " + " ".join(_subpaths(carved)) + ")")
+        ancestors = dict.fromkeys(f'(literal "{_q(str(parent))}")'
+                                  for path in dict.fromkeys(carved) for parent in path.parents)
+        rules.append("(allow file-read-metadata " + " ".join(ancestors) + ")")
+    if listed:
+        rules.append("(allow file-read* " + " ".join(
+            dict.fromkeys(f'(literal "{_q(str(path))}")' for path in listed)) + ")")
+    return rules
+
+
+def child_profile(workdir: str | None = None) -> str:
+    """The reader child's sandbox: everything a parser and macOS's converters need to
+    run (the interpreter, its libraries, the system), but no network at all, no
+    asking another program to act (Launch Services, Apple Events, the pasteboard,
+    privacy grants, the secrets broker), no writes except `workdir` (and sips's
+    scratch files, _SCRATCH_NAMES), and no reads of
+    the places service/ideate/sandbox.py keeps a harness out of plus every location
+    the safety policy treats as a key or sign-in, except what the child itself must
+    read to start (_read_rules)."""
+    from service.ideate.sandbox import _subpaths, denied_read_roots
+    from service.safety.policy import _credential_roots
+    from service.skills.sandbox import _MACH_DENY
+    lines = ["(version 1)", "(allow default)", "(deny network*)", *_MACH_DENY]
+    lines += _read_rules([*denied_read_roots(), *_credential_roots()])
+    lines.append("(deny file-write*)")
+    lines.append("(allow file-write* " + " ".join(_subpaths([workdir] if workdir else []) + _CHILD_DEVICES
+                                              + _scratch_rules()) + ")")
+    return "\n".join(lines) + "\n"
+
+
+# Whether this process's reader children run sandboxed: decided once, by _self_test.
+_sandbox_ok: bool | None = None
+_SELF_TEST_S = 10.0
+
+
+def _self_test() -> str | None:
+    """Start a child that imports the readers under the real profile. None when it ran;
+    otherwise why the readers run without a sandbox."""
+    import subprocess
+    from service.safety import shell_sandbox
+    from service.skills.sandbox import SANDBOX_EXEC
+    if not shell_sandbox.usable():
+        return "sandbox-exec can't be applied here"
+    code = ("import sys; sys.path.insert(0, %r); "
+            "import service.document_extract, service.attachment_child; print(1)") % _ROOT
+    try:
+        probe = subprocess.Popen([SANDBOX_EXEC, "-p", child_profile(None), sys.executable, "-I", "-B", "-c", code],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 env=_CHILD_ENV)
+    except Exception as exc:  # noqa: BLE001 - any failure here means no sandbox, never no reader
+        return f"the sandbox could not be started ({type(exc).__name__})"
+    try:
+        out, _ = probe.communicate(timeout=_SELF_TEST_S)
+    except subprocess.TimeoutExpired:
+        probe.kill()
+        probe.wait()
+        return "the sandbox self-test timed out"
+    if probe.returncode != 0 or out.strip() != b"1":
+        return f"a reader could not start inside the sandbox (exit {probe.returncode})"
+    return None
+
+
+def _contained(argv: list[str], workdir: str | None) -> list[str]:
+    """`argv` under the reader's sandbox, or unchanged where one can't be applied: no
+    sandbox-exec, Harbor itself sandboxed (Simulation QA), or a first trial child that
+    did not start under the profile. The sandbox never stops a document being read."""
+    global _sandbox_ok
+    if not CHILD_SANDBOX:
+        return argv
+    if _sandbox_ok is None:
+        try:
+            why = _self_test()
+        except Exception as exc:  # noqa: BLE001
+            why = f"the sandbox self-test failed ({type(exc).__name__})"
+        _sandbox_ok = why is None
+        if why:
+            log.warning("%s; document readers run without a sandbox for the rest of this run", why)
+    if _sandbox_ok:
+        from service.skills.sandbox import SANDBOX_EXEC
+        try:
+            return [SANDBOX_EXEC, "-p", child_profile(workdir), *argv]
+        except Exception:  # noqa: BLE001 - a profile that can't be built leaves today's child
+            log.exception("could not build the document reader's sandbox profile")
+    return argv
+
 
 async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, fallback=None) -> dict:
     """The JSON object a child process prints after reading `data` on stdin.
@@ -180,7 +357,8 @@ async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, 
     deadline, above CHILD_FOOTPRINT_BYTES, or on cancel. A child that answers
     `{"error": ...}` raises ValueError with that plain sentence. `fallback`, if given, is
     an async callable taking the seconds left and returning the same kind of dict; it
-    runs (still one at a time) only where a sandbox forbids starting a child.
+    runs (still one at a time) only where a sandbox forbids starting a child. The child
+    may write only the folder _WORKDIR names (child_profile).
     """
     deadline = time.monotonic() + timeout
     try:
@@ -190,7 +368,7 @@ async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, 
     try:
         try:
             child = await asyncio.create_subprocess_exec(
-                sys.executable, "-I", "-B", "-c", code, *argv,
+                *_contained([sys.executable, "-I", "-B", "-c", code, *argv], _WORKDIR.get()),
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL, env=_CHILD_ENV, start_new_session=True)
         except OSError:
@@ -248,17 +426,21 @@ async def run_attachment_child(job: str, name: str, data: bytes, *, timeout: flo
     """
     argv = [job, PurePath(name or "").name[:200]]
     workdir = None
+    token = None
     try:
         if job in ("tiles", "ocr_images", "audio"):
             workdir = tempfile.mkdtemp(prefix="harbor-picture-")
             os.chmod(workdir, 0o700)
             argv.append(workdir)
+            token = _WORKDIR.set(workdir)
         if part is not None:
             if workdir is None:
                 argv.append("")
             argv.append(str(int(part)))
         return await run_child(_ATTACHMENT_CHILD, argv, data, timeout=timeout)
     finally:
+        if token is not None:
+            _WORKDIR.reset(token)
         if workdir:
             shutil.rmtree(workdir, ignore_errors=True)
 

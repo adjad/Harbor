@@ -199,7 +199,8 @@ final class OverlayModel: ObservableObject {
     // report replace the prompt on the Research tab. Research is a mode of
     // Harbor, not a separate destination window.
     @Published var showingResearch = false
-    // The gear's short list of settings, shown in place of the tab's content.
+    // Harbor's settings, all of them, behind the gear: shown in place of the
+    // tab's content (QuickSettingsView). There is no Settings window.
     @Published var showingQuickSettings = false {
         didSet {
             // Every way out of the settings (a command, voice, a tab) is a way
@@ -212,8 +213,8 @@ final class OverlayModel: ObservableObject {
             onResize()
         }
     }
-    // The permission page, shown in place of the tab's content and over quick
-    // settings, so Done returns to whichever it opened from. Unlike quick settings
+    // The permission page, shown in place of the tab's content and over
+    // settings, so Done returns to whichever it opened from. Unlike settings
     // it stays through a close made for its own action (permissionPage), which
     // shows it again once macOS has an answer.
     @Published private(set) var showingPermissions = false {
@@ -238,6 +239,18 @@ final class OverlayModel: ObservableObject {
 
     func closePermissionPage() { showingPermissions = false }
 
+    /// Opens settings in the notch, on a section (and a Models page) when given,
+    /// expanding the panel if it is closed.
+    func openSettings(section: QuickSettingsSection? = nil, modelsPage: NotchModelsPage? = nil) {
+        section?.save()
+        modelsPage?.save()
+        // Settings already on screen move to what was just saved.
+        NotificationCenter.default.post(name: .harborSettingsSectionChanged, object: nil)
+        showingQuickSettings = true
+        onResize()
+        if collapsed { requestExpand() }
+    }
+
     /// What fills the panel under its header now. OverlayView animates every
     /// change of it the same way (Theme.Motion), however it was made: a tab
     /// click, ⌘1 to ⌘5, a deep link, a notification, the gear, Done or Esc.
@@ -253,7 +266,7 @@ final class OverlayModel: ObservableObject {
     }
 
     @Published private(set) var freeingMemory = false
-    /// Quick settings' Model memory row: what the engine has resident, nil when unknown.
+    /// Settings › Power's Model memory row: what the engine has resident, nil when unknown.
     @Published private(set) var modelMemory: ModelMemory?
     // First-run setup at the top of Ask. Its readiness lives on the app's one
     // SetupGuideModel, which Settings › Models › Setup shares.
@@ -469,6 +482,14 @@ final class OverlayModel: ObservableObject {
     // Scheduled briefs already shown on the Brief tab, by hub event id. The SSE
     // stream is re-subscribed after any drop, so the same brief can arrive twice.
     private var appliedBriefEvents: Set<String> = []
+    // Outbound actions (sends, drafts, Mail triage) already carried out, by
+    // action_id. They come without an event_id, so no AssistantDelivery receipt
+    // guards them: another event stream or a replay would act a second time.
+    private var handledOutboundActions = HandledActionIDs()
+    static let outboundActionTypes: Set<String> = [
+        "send_email", "send_message", "prepare_email_reply", "reply_to_email", "draft_email",
+        "draft_message", "mark_email_read", "archive_email", "forward_email", "flag_email",
+    ]
 
     /// Whether a scheduled brief event replaces the Brief tab's brief: not when
     /// it was already applied, and not when the brief shown is newer than it.
@@ -1275,7 +1296,7 @@ final class OverlayModel: ObservableObject {
         onResize()
     }
 
-    /// Quick settings' Model memory: unload the models now. Harbor reloads them on
+    /// Settings › Power's Model memory: unload the models now. Harbor reloads them on
     /// the next ask. Not while a reply is being written, which needs its model.
     /// The row is read again either way; "unloaded" is said only when the
     /// service answered that it was done.
@@ -2801,6 +2822,14 @@ final class OverlayModel: ObservableObject {
                                                 title: title, body: body)
             notificationOK = notificationOK && ok
         }
+        // An outbound action already carried out is not carried out again. One
+        // with an event_id is AssistantDelivery's (its receipts), and one with no
+        // action_id still runs, as before.
+        if Self.outboundActionTypes.contains(ev.type), ev.str("event_id").isEmpty,
+           !ev.str("action_id").isEmpty, !handledOutboundActions.insert(ev.str("action_id")) {
+            NSLog("%@", "Harbor outbound: ignored a repeat of \(ev.type) action \(ev.str("action_id"))")
+            return true
+        }
         // Durable Calendar actions only execute through the claimed bridge.
         switch ev.type {
         case "hello", "heartbeat": return true
@@ -2857,6 +2886,13 @@ final class OverlayModel: ObservableObject {
             guard !title.isEmpty, !ev.str("record").isEmpty else { return false }
             return await Notifications.deliver(id: "harbordid:" + ev.str("record"), title: "Harbor did this",
                                                body: [title, ev.str("detail")].filter { !$0.isEmpty }.joined(separator: "\n"))
+        case "urgent_notice":
+            // One of the few items that cannot wait for the Brief (service/proactive/urgent_notice.py):
+            // a critical account alert, or an automated text asking about a charge. Sent once per item;
+            // the body is the service's code-built sentence, never the message's words.
+            let body = ev.str("body")
+            guard !body.isEmpty, !ev.str("notice").isEmpty else { return false }
+            await post(title: "Needs your attention", body: body)
         case "create_apple_reminder":
             return false
         case "update_apple_reminder":
@@ -2942,11 +2978,13 @@ final class OverlayModel: ObservableObject {
             OutboundSender.markEmailRead(
                 actionId: ev.str("action_id"),
                 messageId: ev.str("message_id"),
+                account: ev.str("account"),
                 read: ev.payload["read"] as? Bool ?? true)
         case "archive_email":
             OutboundSender.archiveEmail(
                 actionId: ev.str("action_id"),
-                messageId: ev.str("message_id"))
+                messageId: ev.str("message_id"),
+                account: ev.str("account"))
         case "forward_email":
             OutboundSender.forwardEmail(
                 actionId: ev.str("action_id"),
@@ -2957,6 +2995,7 @@ final class OverlayModel: ObservableObject {
             OutboundSender.flagEmail(
                 actionId: ev.str("action_id"),
                 messageId: ev.str("message_id"),
+                account: ev.str("account"),
                 flagged: ev.payload["flagged"] as? Bool ?? true)
         case "email_summary":
             await post(title: "📧 Morning email summary", body: ev.str("summary"))
@@ -3278,5 +3317,24 @@ enum NotchWide {
     /// The header toggle's tooltip: the choice covers both tabs.
     static func toggleHelp(wide: Bool) -> String {
         wide ? "Show Brief and Day in one column" : "Show Brief and Day in two columns"
+    }
+}
+
+/// The ids of actions already carried out, so a second delivery of one is
+/// ignored. Bounded: the newest `capacity` are kept, oldest out first. The
+/// service makes a fresh action_id for every request, so a real retry is a new id.
+struct HandledActionIDs {
+    let capacity: Int
+    private var order: [String] = []
+    private var seen: Set<String> = []
+
+    init(capacity: Int = 500) { self.capacity = max(1, capacity) }
+
+    /// Records `id`: true the first time, false for a repeat.
+    mutating func insert(_ id: String) -> Bool {
+        guard seen.insert(id).inserted else { return false }
+        order.append(id)
+        if order.count > capacity { seen.remove(order.removeFirst()) }
+        return true
     }
 }

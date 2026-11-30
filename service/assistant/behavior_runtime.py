@@ -1316,7 +1316,8 @@ class BehaviorRuntime:
             except Exception:
                 sources["calendar"] = None
             try:
-                day = datetime.fromtimestamp(now).date().isoformat()
+                from zoneinfo import ZoneInfo
+                day = datetime.fromtimestamp(now, ZoneInfo(engine.tz)).date().isoformat()
                 metadata = store.today_snapshot(day,engine.tz)["sources"]["reminders"]
                 sources["reminders"] = store.prepare_behavior_source_publication_witness("reminders",metadata)
             except Exception:
@@ -2153,7 +2154,17 @@ def _forget_locked(store, runtime: BehaviorRuntime | None, explicit_home: Path |
 
 
 AGE_OUT_EVERY_S = 6 * 3600.0
-_last_age_out: float | None = None
+# A pass that could not finish (a database held by another writer) is retried this soon.
+AGE_OUT_RETRY_S = 15 * 60.0
+_last_age_out: float | None = None        # monotonic time of the last pass that finished
+_age_out_retry_at: float | None = None    # set after a failed pass
+_age_out_running = False
+
+
+def _transient(exc: sqlite3.DatabaseError) -> bool:
+    """A locked or busy database: the pass did not run, and a later one can."""
+    text = str(exc).lower()
+    return isinstance(exc, sqlite3.OperationalError) and ("locked" in text or "busy" in text)
 
 
 @mutating
@@ -2165,6 +2176,7 @@ def age_out(home: Path | None = None, now: float | None = None) -> dict[str, int
     home = Path(home) if home is not None else _home()
     now = time.time() if now is None else float(now)
     out = {"observations": 0, "nudges": 0, "delivered": 0}
+    busy: list[str] = []
     from service.behavior.engine import database_mutation as engine_database_mutation
 
     def run(name: str, statements: list[tuple[str, str, float]]) -> None:
@@ -2180,8 +2192,10 @@ def age_out(home: Path | None = None, now: float | None = None) -> dict[str, int
                     if "kind=" in sql and "kind" not in {r[1] for r in conn.execute("PRAGMA table_info(observations)")}:
                         continue
                     out[key] += int(conn.execute(sql, (cutoff,)).rowcount or 0)
-        except sqlite3.DatabaseError:
-            pass          # unreadable or a different schema: leave it alone
+        except sqlite3.DatabaseError as exc:
+            if _transient(exc):
+                busy.append(name)
+            # otherwise unreadable or a different schema: leave it alone
         finally:
             if conn is not None:
                 conn.close()
@@ -2209,24 +2223,42 @@ def age_out(home: Path | None = None, now: float | None = None) -> dict[str, int
                     prune_category_cache(conn)
                 if removed:
                     out["seed_metadata"] = removed
-            except sqlite3.DatabaseError:
-                pass
+            except sqlite3.DatabaseError as exc:
+                if _transient(exc):
+                    busy.append(ENGINE_DB)
             finally:
                 if conn is not None:
                     conn.close()
+    if busy:
+        raise sqlite3.OperationalError("retention pass incomplete, database busy: " + ", ".join(sorted(set(busy))))
     return out
 
 
 async def _maybe_age_out(home: Path | None = None) -> None:
-    """Retention, at most about every six hours; the first tick after launch runs it."""
-    global _last_age_out
-    if forgetting():
+    """Retention, at most about every six hours; the first tick after launch runs it.
+
+    Only a pass that finished counts: one that failed is logged and retried after
+    AGE_OUT_RETRY_S. One pass at a time (a poke's tick can overlap the scheduler's)."""
+    global _last_age_out, _age_out_retry_at, _age_out_running
+    if forgetting() or _age_out_running:
         return
     mark = time.monotonic()
-    if _last_age_out is not None and mark - _last_age_out < AGE_OUT_EVERY_S:
+    if _age_out_retry_at is not None:
+        if mark < _age_out_retry_at:
+            return
+    elif _last_age_out is not None and mark - _last_age_out < AGE_OUT_EVERY_S:
         return
+    _age_out_running = True
+    try:
+        await asyncio.to_thread(age_out, home)
+    except Exception:  # noqa: BLE001 — retention is retried; the tick goes on
+        log.warning("behavior retention pass failed; retrying in %d min", int(AGE_OUT_RETRY_S // 60), exc_info=True)
+        _age_out_retry_at = time.monotonic() + AGE_OUT_RETRY_S
+        return
+    finally:
+        _age_out_running = False
     _last_age_out = mark
-    await asyncio.to_thread(age_out, home)
+    _age_out_retry_at = None
 
 
 def set_runtime(runtime: BehaviorRuntime | None) -> None:
@@ -2253,12 +2285,18 @@ async def tick(store, hub, *, now: float | None = None, force: bool = False) -> 
         return []
 
 
+# The event loop keeps only weak references to tasks; hold each poke's tick until it ends.
+_poke_tasks: set[asyncio.Task] = set()
+
+
 def poke(store, hub) -> None:
     """A Calendar sync just landed: ingest now instead of on the next tick."""
     try:
         if get_runtime() is None:
             return
-        asyncio.get_running_loop().create_task(tick(store, hub))
+        task = asyncio.get_running_loop().create_task(tick(store, hub))
+        _poke_tasks.add(task)
+        task.add_done_callback(_poke_tasks.discard)
     except Exception:  # noqa: BLE001
         pass
 

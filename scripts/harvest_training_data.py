@@ -131,8 +131,8 @@ def F(name, group, prompt, expect, reps=2, note="", require_all=False):
 # Full task enumeration — every registered tool gets at least one flow.
 # reps=1 for anything that executes a real write/send (limits real-world side
 # effects to one occurrence); reps=2-3 for pure reads (free to repeat, no
-# side effects, catches flakiness the way the 5-rep methodology in
-# moe-tool-descriptions-compete did).
+# side effects, catches flakiness the way an earlier 5-rep tool-description
+# comparison did).
 # ---------------------------------------------------------------------------
 
 FLOWS: list[Flow] = [

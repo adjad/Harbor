@@ -1,8 +1,9 @@
-"""Source checks for Settings and Setup as sections of the Harbor window: there is
-no Settings or Setup window left to open, every way into them lands in the Harbor
-window, the setup guide's host is counted from the window rather than SwiftUI's
-onAppear, and the embedded Settings never forces dark on the whole window.
-Reads source only; no app, service or network."""
+"""Source checks for Settings in the notch: there is no Settings or Setup window
+left to open and no Settings section in the Harbor window, every way into Settings
+opens the notch's settings, the setup guide (Settings › Models › Setup guide) has
+its host counted from the panel's state rather than SwiftUI's onAppear, and the
+Harbor window keeps following the Mac's appearance. Reads source only; no app,
+service or network."""
 import re
 from pathlib import Path
 
@@ -40,26 +41,40 @@ def test_no_settings_or_setup_window_is_built():
     assert built <= {"AppDelegate.swift", "HarborWindow.swift", "TodayView.swift"}, built
 
 
-def test_every_way_into_settings_lands_in_the_harbor_window():
+def test_every_way_into_settings_opens_the_notchs_settings():
     app = _read("AppDelegate.swift")
-    assert _body(app, "@objc private func openSettings()").strip("{} \n").split() == ["stepAside()", "harborWindow.showSettings()"]
+    assert _body(app, "@objc private func openSettings()").strip("{} \n").split() == ["showSettingsInNotch()"]
+    show = _body(app, "private func showSettingsInNotch(")
+    assert "model.openSettings(section: section, modelsPage: modelsPage)" in show
+    # Settings no longer move the Harbor window aside: they open over it, in the notch.
+    assert "stepAside" not in show and "harborWindow" not in show
     route = _body(app, "private func open(_ route: HarborRoute)")
     assert "case .settings:\n            openSettings()" in route
     # ⌘, in the app menu and the menu bar icon's Settings… both use openSettings.
     assert app.count('#selector(openSettings), keyEquivalent: ","') == 2
     # The Brief's Gmail reconnect link posts a notification AppDelegate observes,
-    # never a selector string a rename could silently break.
+    # never a selector string a rename could silently break; it lands on Google.
     fix = _body(_read("NotchBriefView.swift"), "@MainActor static func open(_ action: BriefDetail.Action)")
     assert "NotificationCenter.default.post(name: .harborOpenSettings, object: nil)" in fix
     assert "sendAction" not in fix and "Selector(" not in fix
     observer = app[app.index("forName: .harborOpenSettings"):]
-    assert observer[:observer.index("}\n")].count("self?.openSettings()") == 1
+    assert observer[:observer.index("}\n")].count("self?.showSettingsInNotch(section: .google)") == 1
+    # The notch saves the section (and Models page) asked for, tells settings already
+    # on screen, shows them and expands a closed panel.
+    opener = _body(_read("OverlayModel.swift"), "func openSettings(section: QuickSettingsSection? = nil")
+    for step in ("section?.save()", "modelsPage?.save()", "post(name: .harborSettingsSectionChanged",
+                 "showingQuickSettings = true", "if collapsed { requestExpand() }"):
+        assert step in opener, step
+    # Nothing builds a Settings section in the Harbor window any more: its sidebar
+    # row and footer button hand off to the notch through the route.
     window = _read("HarborWindow.swift")
-    assert "case chats, today, memory, research, settings" in window
-    assert "navigation.section = .settings" in _body(window, "func showSettings()")
+    assert "enum Section: Equatable { case chats, today, memory, research }" in window
+    assert "func showSettings" not in window and "section = .settings" not in window
     views = _read("Chat/ChatViews.swift")
-    assert "case .settings:" in _body(views, "struct ChatRootView: View")
-    assert 'title: "Settings", selected: navigation.section == .settings' in views
+    assert not re.search(r"case \.settings\b|section == \.settings|section = \.settings", views)
+    assert "SettingsView" not in views
+    assert 'ChatNavRow(symbol: "gearshape", title: "Settings", action: launchers.settings)' in views
+    assert "settings: { HarborRouter.shared.open(.settings) }" in app
 
 
 def test_a_visible_window_is_not_reset_to_chats():
@@ -89,18 +104,27 @@ def test_notch_hand_offs_to_chats_switch_an_open_window_to_chats():
 def test_setup_guide_opens_as_settings_models_setup():
     app = _read("AppDelegate.swift")
     guide = _body(app, "@objc private func openSetupGuide()")
-    assert 'defaults.set("models", forKey: SettingsView.paneKey)' in guide
-    assert 'defaults.set("setup", forKey: SettingsView.modelsPaneKey)' in guide
-    assert "defaults.set(true, forKey: Self.setupGuideShownKey)" in guide
-    assert guide.rstrip("} \n").endswith("openSettings()")
-    # The first-run window still steps aside for it and comes back when it is left.
-    assert "welcome.orderOut(nil)" in guide and "firstRunHiddenForGuide = true" in guide
+    assert "UserDefaults.standard.set(true, forKey: Self.setupGuideShownKey)" in guide
+    assert guide.rstrip("} \n").endswith("showSettingsInNotch(section: .models, modelsPage: .setup)")
+    # The first-run window still steps aside for it, once the guide is on screen,
+    # and comes back when it is left.
+    assert "firstRunAsideForGuide = true" in guide
     host = _body(app, "private func updateSettingsSetupHost()")
+    assert "welcome.orderOut(nil)" in host and "firstRunHiddenForGuide = true" in host
     assert 'setupModel.show(in: "settings")' in host and 'setupModel.hide(from: "settings")' in host
     assert "self.openFirstRunSetup()" in host
-    # Counted from the window and the stored panes, never from SwiftUI's appear events.
-    assert "harborWindow.isOpen" in host and "onAppear" not in host
-    assert "window.onClose = { [weak self] in self?.updateSettingsSetupHost() }" in app
+    # Counted from the panel's state and the saved section and page, never from
+    # SwiftUI's appear events.
+    assert "settingsSetupOnScreen" in host and "onAppear" not in host
+    on_screen = _body(app, "private var settingsSetupOnScreen: Bool")
+    for part in ("!model.collapsed", "model.page == .settings",
+                 "QuickSettingsSection.saved() == .models", "NotchModelsPage.saved() == .setup"):
+        assert part in on_screen, part
+    observers = _body(app, "private func observeSettingsSetupHost()")
+    for source in ("model.$collapsed", "model.$showingQuickSettings", "model.$showingPermissions",
+                   ".harborSettingsSectionChanged", "UserDefaults.didChangeNotification"):
+        assert source in observers, source
+    assert "observeSettingsSetupHost()" in app.replace("private func observeSettingsSetupHost()", "")
 
 
 def test_know_you_waits_for_settings_setup_too():
@@ -108,30 +132,28 @@ def test_know_you_waits_for_settings_setup_too():
     assert "setupWindowUp: settingsSetupShown" in moment
 
 
-def test_setup_pane_hosts_the_guide_without_its_footer():
-    settings = _read("SettingsView.swift")
-    pane = _body(settings, "struct SettingsSetupPane: View")
-    assert "guide.header" in pane and "guide.pageContent" in pane
-    assert "guide.footer" not in pane and 'Button("Check again")' in pane
-    assert 'Button("Done")' not in pane and 'Button("Settings…")' not in pane
+def test_setup_page_hosts_the_guide_without_its_footer():
+    models = _read("NotchSettings/NotchSettingsModels.swift")
+    page = _body(models, "private struct NotchModelsSetupPage: View")
+    assert "guide.header" in page and "guide.pageContent" in page
+    assert "guide.footer" not in page and 'NotchSettingsChrome.pill("Check again")' in page
+    assert '"Done"' not in page and '"Settings…"' not in page
+    # In the notch the guide takes the notch's palette.
+    assert "palette: ThemePalette.notch" in page
     # Theme.swift is all SetupGuideView may lean on: its colours come from the palette.
     guide = _read("SetupGuideView.swift")
     view = guide[guide.index("struct SetupGuideView: View"):]
     assert "Theme." not in view and "Color.white" not in view and "Color.black" not in view
 
 
-def test_embedded_settings_follow_the_macs_appearance():
-    settings = _read("SettingsView.swift")
-    body = _body(settings, "    var body: some View {\n        if embedded {")
-    embedded, standalone = body.split("} else {", 1)
-    assert ".preferredColorScheme" not in embedded and "frame(width: 760" not in embedded
-    assert "sidebar" not in embedded and ".environment(\\.themePalette, palette)" in embedded
-    # The standalone form, which only the HARBOR_SETTINGS_QA render uses, is unchanged.
-    assert ".preferredColorScheme(.dark)" in standalone and ".frame(width: 760, height: 620)" in standalone
-    assert "private var palette: ThemePalette { embedded ? .harborWindow : .notch }" in settings
-    assert ".tint(Theme.accent)" not in _body(settings, "private var paneContent: some View")
-    google = _read("GoogleSettingsPane.swift")
-    assert "Theme." not in google[google.index("struct GoogleSettingsPane: View"):]
+def test_the_harbor_window_follows_the_macs_appearance():
+    # Settings left the window, and with them the window's own palette; nothing the
+    # Harbor window shows forces dark on it.
+    assert "harborWindow" not in _read("Theme.swift")
+    assert not (APP / "SettingsView.swift").exists()
+    views = _read("Chat/ChatViews.swift")
+    assert ".preferredColorScheme" not in views
+    assert ".preferredColorScheme" not in _read("HarborWindow.swift")
 
 
 def test_search_everything_left_the_window_sidebar():
@@ -140,11 +162,11 @@ def test_search_everything_left_the_window_sidebar():
     assert "searchEverything" not in _read("AppDelegate.swift")
 
 
-def test_local_label_rereads_cloud_use_after_in_window_settings():
-    # Settings is a section of the Harbor window, so no window becomes key when a
+def test_local_label_rereads_cloud_use_after_notch_settings():
+    # Settings are in the non-activating notch, so no window becomes key when a
     # model changes there; the Local / Local + cloud label must re-read anyway.
     body = _body(_read("Chat/ChatViews.swift"), "var body: some View")
     assert re.search(r"publisher\(for: \.harborInferenceConfigurationChanged\)\)\s*\{[^}]*refreshCloudUse", body)
     assert re.search(r"onChange\(of: navigation\.section\)[^}]*\.chats[^}]*refreshCloudUse", body)
-    for poster in ("SettingsView.swift", "EngineSettingsView.swift"):
+    for poster in ("SettingsLoader.swift", "EngineSettingsView.swift"):
         assert "post(name: .harborInferenceConfigurationChanged" in _read(poster), poster

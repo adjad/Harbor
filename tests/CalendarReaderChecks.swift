@@ -13,6 +13,7 @@ import Foundation
         accessChecks()
         paceChecks()
         readGateChecks()
+        partialLoadChecks()
         markerChecks()
         print("synthetic calendar reader checks passed")
     }
@@ -115,6 +116,14 @@ import Foundation
     // Calendar is read off the main thread. One read runs at a time, a read asked
     // for meanwhile follows it, and an older read never posts after a newer report
     // (the service replaces Calendar's whole set on every post).
+    // A fresh store that has loaded only some calendars speaks for those alone.
+    static func partialLoadChecks() {
+        check(CalendarReader.loadIsPartial(loaded: 2, expected: 4), "two of four calendars is a partial read")
+        check(!CalendarReader.loadIsPartial(loaded: 4, expected: 4), "every calendar loaded is a full read")
+        check(!CalendarReader.loadIsPartial(loaded: 5, expected: 4), "a calendar added since the count is still full")
+        check(!CalendarReader.loadIsPartial(loaded: 0, expected: 0), "no calendars at all is a full, empty read")
+    }
+
     static func readGateChecks() {
         var g = CalendarReadGate()
         let first = g.issue()

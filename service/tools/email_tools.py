@@ -23,7 +23,8 @@ Three separate caches, three separate cadences (see MailReader.swift):
     old-mail lookups use it — `summarize_inbox_for_day` falls back to this when
     a requested day isn't covered by `_headers` — and the Daily Summary and
     mail readiness never read it (tests/test_daily_summary_history_independence.py).
-  • `_raw_emails` — recent ~50, FULL body content, every 15 min. Stays small
+  • `_raw_emails` — the last 24 hours (never fewer than 50, at most 150 per
+    account), FULL body content, every 15 min. Stays small
     deliberately: `content of m` is the slow AppleScript call, so two years'
     worth of bodies isn't practical the way two years of headers is — verbatim
     lookups (view_emails) stay recent-only.
@@ -39,7 +40,7 @@ only the first account.
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 import hashlib
@@ -110,9 +111,11 @@ _email_sync_pending: bool = False
 _email_read_source: str = ""
 
 # Raw, full-content emails for view_emails (verbatim lookups) — a SEPARATE,
-# smaller batch than _headers: MailReader.swift's rawScript pulls the newest 50
-# Inbox messages of EACH Mail account (fetching `content of m` for all 200
-# header-scan messages would make every sync noticeably slower), and each linked
+# smaller batch than _headers: MailReader.swift's rawScript pulls each Mail
+# account's Inbox messages from the last 24 hours, never fewer than 50 and at most
+# 150 (fetching `content of m` for all 200 header-scan messages would make every
+# sync noticeably slower), with per-account status in its coverage
+# (`account_status`, `body_window`; an older app sends neither), and each linked
 # Gmail account adds its newest 50 plus its past week. A search with a query
 # also asks Gmail's All Mail and Apple Mail's Archive (_search_beyond_inbox). Records are
 # separated by ASCII \x02, fields within a record by \x01 — a raw email body
@@ -277,16 +280,78 @@ def _restore_email_sources() -> None:
         _external_accounts = {}
 
 
-def _save_email_sources() -> bool:
+# Disk writes of the mail caches. Each persist captures the complete current state
+# (immutable strings plus shallow copies of the account records) as one pending
+# snapshot; a newer snapshot replaces an unwritten older one, and one writer at a
+# time writes whichever is newest, so an older state never lands over a newer one.
+# Synchronous callers write at once; inside persistence_off_loop() the write runs
+# in a worker thread when the block ends, so a sync request never stalls the loop.
+_persist_lock = threading.Lock()
+_pending_lock = threading.Lock()
+_pending_persist: dict | None = None
+_persist_deferred: ContextVar[bool] = ContextVar("email_persist_deferred", default=False)
+
+
+def _sources_state() -> dict:
+    return {"native_headers_at": _native_headers_at, "native_source": _native_source,
+            "native_raw_at": _native_raw_at, "native_history_at": _native_history_at,
+            "accounts": {address: dict(item) for address, item in _external_accounts.items()}}
+
+
+def _queue_persist(snapshot: dict) -> None:
+    global _pending_persist
+    with _pending_lock:
+        pending = _pending_persist
+        if pending is not None and snapshot.get("native") is None and pending.get("native") is not None:
+            snapshot = {**pending, "sources": snapshot["sources"]}  # Newer provenance, same display.
+        _pending_persist = snapshot
+    if not _persist_deferred.get():
+        _write_pending_persist()
+
+
+def _durable_save(name: str, data: str) -> bool:
+    holds = getattr(cache_store, "holds", None)
+    if callable(holds) and holds(name, data):
+        return True  # These bytes are already on disk: no rewrite, no read-back.
+    cache_store.save(name, data)
+    return _cache_file_exists(name) is True and cache_store.load(name) == data
+
+
+def _write_pending_persist() -> None:
+    global _pending_persist
     import json
+    with _persist_lock:
+        with _pending_lock:
+            snapshot, _pending_persist = _pending_persist, None
+        if snapshot is None:
+            return
+        durable = True
+        for name, data in snapshot.get("native") or ():
+            durable = _durable_save(name, data) and durable
+        durable = _durable_save("email_sources", json.dumps(snapshot["sources"])) and durable
+        if durable:
+            for name, data in snapshot.get("display") or ():
+                cache_store.save(name, data)
+
+
+@asynccontextmanager
+async def persistence_off_loop():
+    """Mail cache updates inside the block apply in memory at once; their disk
+    write runs in a worker thread when the block ends."""
+    token = _persist_deferred.set(True)
+    try:
+        yield
+    finally:
+        _persist_deferred.reset(token)
+        if _pending_persist is not None:
+            await asyncio.to_thread(_write_pending_persist)
+
+
+def _save_email_sources() -> bool:
     if _cache_file_exists("email_sources") is None:
         return False
-    saved = json.dumps({
-        "native_headers_at": _native_headers_at, "native_source": _native_source,
-        "native_raw_at": _native_raw_at, "native_history_at": _native_history_at,
-        "accounts": _external_accounts})
-    cache_store.save("email_sources", saved)
-    return cache_store.load("email_sources") == saved
+    _queue_persist({"sources": _sources_state()})
+    return True
 
 
 def _persist_composed_sources(*, purge: bool = True) -> None:
@@ -295,17 +360,13 @@ def _persist_composed_sources(*, purge: bool = True) -> None:
         _purge_raw_if_expired(persist=False)
     if _cache_file_exists("email_sources") is None:
         return  # Read-only staged adapters cannot persist private provenance.
-    durable = True
-    for part, data in (("headers", _swift_headers), ("history", _swift_history),
-                       ("raw", _swift_raw), ("identity", "\n".join(_swift_identity))):
-        name = "email_mail_" + part
-        cache_store.save(name, data)
-        durable = (_cache_file_exists(name) is True and cache_store.load(name) == data) and durable
-    durable = _save_email_sources() and durable
-    if durable:
-        for name, data in (("email_headers", _headers), ("email_history", _history),
-                           ("email_raw", _raw_emails), ("identity_emails", "\n".join(_identity_emails))):
-            cache_store.save(name, data)
+    _queue_persist({
+        "native": [("email_mail_" + part, data) for part, data in (
+            ("headers", _swift_headers), ("history", _swift_history),
+            ("raw", _swift_raw), ("identity", "\n".join(_swift_identity)))],
+        "sources": _sources_state(),
+        "display": [("email_headers", _headers), ("email_history", _history),
+                    ("email_raw", _raw_emails), ("identity_emails", "\n".join(_identity_emails))]})
 
 
 def native_email_accounts() -> list[dict]:
@@ -331,7 +392,9 @@ def configure_external_accounts(accounts: dict[str, dict]) -> None:
         selected[key] = {**old, "mail_account_id": native_id,
                          "mail_account_name": native_name or old.get("mail_account_name", ""),
                          "headers": old.get("headers"), "history": old.get("history"),
-                         "raw": old.get("raw"), "auth_expired": bool(config.get("auth_expired"))}
+                         "raw": old.get("raw"), "folders": old.get("folders"),
+                         "folders_at": old.get("folders_at", 0.0),
+                         "auth_expired": bool(config.get("auth_expired"))}
     _external_accounts = selected
     _refresh_native_bindings()
     _recompose_all()
@@ -459,14 +522,19 @@ def _provider_selected(address: str, item: dict, part: str) -> bool:
     # A successful later native read is a better fallback than a snapshot that has
     # only aged, or whose sign-in expired, which nothing short of a reconnect ends.
     # Any other Google error keeps the snapshot, with its stale warning: it clears
-    # by itself, and the snapshot may hold mail that Mail doesn't have.
+    # by itself, and the snapshot may hold mail that Mail doesn't have. Only for
+    # so long: once a live native read is newer than the snapshot by more than the
+    # snapshot's own freshness window, the native read shows this account's new
+    # mail, which a snapshot kept by a lasting Google error would hide.
     native_stamp = _source_receipt({"raw": _native_raw_at, "history": _native_history_at}.get(part, _native_headers_at))
     native = {"raw": _swift_raw, "history": _swift_history}.get(part, _swift_headers)
     records = native.split(_RAW_RS if part == "raw" else "\n")
     covered = [record for record in records if record.strip()
                and _covered_source(*_source_identity(record, raw=part == "raw"), address, item)]
     expired = item.get("auth_expired")
-    if covered and _native_source in _LIVE_MAIL_SOURCES and native_stamp > stamp and (expired or not item.get(part + "_error")):
+    outlived = native_stamp - stamp > _EXTERNAL_PART_MAX_AGE.get(part, _EXTERNAL_MAX_AGE)
+    if (covered and _native_source in _LIVE_MAIL_SOURCES and native_stamp > stamp
+            and (expired or outlived or not item.get(part + "_error"))):
         return False
     # Mail closed, or not yet scriptable: when the index was read says nothing,
     # because it only moves while Mail runs. So the mail itself decides.
@@ -508,14 +576,23 @@ def _compose_source(native: str, part: str) -> str:
     # event loop for tens of seconds on a large Mail history.
     selected = [(address, item) for address, item in _external_accounts.items()
                 if _provider_selected(address, item, part)]
+    # Gmail's history walk stops at HISTORY_LIMIT messages, while Mail may hold
+    # years more: native history older than an account's oldest Gmail row (by
+    # more than a minute, so the same message is never counted twice) stays.
+    oldest = {}
+    if part == "history":
+        for address, item in selected:
+            stamps = [_row_ts(r) for r in (item.get(part) or "").split(separator) if r.strip()]
+            oldest[address] = min((s for s in stamps if s > 0), default=float("inf"))
     kept = []
     for record in native.split(separator):
         if not record.strip():
             continue
         label, native_id = _source_identity(record, raw=raw)
+        covering = [address for address, item in selected
+                    if _covered_source(label, native_id, address, item)]
         # No successful provider snapshot for this part? Keep its native fallback.
-        if not any(_covered_source(label, native_id, address, item)
-                   for address, item in selected):
+        if not covering or (oldest and 0 < _row_ts(record) < min(oldest[a] for a in covering) - 60):
             kept.append(record)
     for address, item in selected:
         kept.extend(r for r in (item.get(part) or "").split(separator) if r.strip())
@@ -547,12 +624,18 @@ def _recompose_all() -> None:
 
 
 def cache_external_emails(*, account: str, headers: str | None = None,
-                          history: str | None = None, raw: str | None = None) -> None:
+                          history: str | None = None, raw: str | None = None,
+                          folders: str | None = None) -> None:
     global _headers_at, _history_at, _raw_emails_at, _headers_sync_generation
     if account not in _external_accounts:
         return  # Disconnected or superseded while the request was in flight.
     now = time.time()
     item = _external_accounts[account]
+    if folders is not None:
+        # Unread mail a Gmail filter labelled out of the Inbox: never part of the
+        # Inbox headers, so it changes no inbox count (folder_rows).
+        item["folders"] = folders
+        item["folders_at"] = now
     for part, data in (("headers", headers), ("history", history), ("raw", raw)):
         if data is not None:
             item[part] = data
@@ -978,11 +1061,22 @@ def email_syncing_message() -> str:
 # filter: a false positive here just means one real email lands in the
 # "automated" bucket instead of the human one, which costs little next to a
 # false negative burying a person's email in a wall of marketing noise.
-_MACHINE_SENDER_HINTS = (
-    "noreply", "no-reply", "no_reply", "donotreply", "do-not-reply",
-    "mailer-daemon", "notification", "alert", "newsletter", "digest",
-    "unsubscribe", "auto-confirm", "info@", "support@", "updates@", "news@",
-)
+# But a person is never machine on one signal: a brand in the domain
+# (priya@apple.com), a role mailbox (info@ a plumber's) or a word in the
+# display name ("Dana Alert") alone does not make one.
+#
+# Address local parts no person writes from, read as whole words of the local
+# part ("account-alerts", "digest-noreply"), never inside a name ("hnewsome").
+_MACHINE_LOCAL = re.compile(
+    r"no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer[-_.]?daemon|"
+    r"(?:^|[-_.+])(?:postmaster|bounces?|notifications?|notify|alerts?|newsletters?|news|digest|"
+    r"updates?|auto[-_.]?confirm|unsubscribe)(?:$|[-_.+])", re.I)
+# Role mailboxes a person writes from too (a support agent on a ticket, a small
+# business's info@): automated only with a second sign.
+_ROLE_MACHINE_LOCAL = re.compile(r"^(?:info|support|help|service|billing|team|hello|office|contact)$", re.I)
+# Words a notifier puts in its display name; never enough in a person's name.
+_MACHINE_NAME_WORDS = re.compile(r"\b(?:notifications?|alerts?|newsletters?|digest|unsubscribe|no[- ]?reply)\b", re.I)
+_ADDRESS_TOKEN = re.compile(r"[^\s<>@,;:\"'()\[\]\\]+@[^\s<>@,;:\"'()\[\]\\]+\.[^\s<>@,;:\"'()\[\]\\]+")
 
 # Known automated/marketing senders by NAME (case-insensitive, prefix match —
 # "Glassdoor Jobs" and "Glassdoor" both hit "glassdoor"). Deliberately excludes
@@ -1007,15 +1101,23 @@ _MACHINE_SENDER_NAME_RE = re.compile(
 # Mass mail sent under a person's name ("Katia Ameri <hello@tech-week.com>",
 # "Vercel <ship@info.vercel.com>"): a campaign mailbox, a bulk-mail sending
 # subdomain, or a Message-ID minted by a marketing-email service. Headers only,
-# like the rest. Deliberately narrow, because this takes away "a person's
+# like the rest, apart from a current-body list footer for a shared mailbox.
+# Deliberately narrow, because this takes away "a person's
 # unread email needs you": no hi@/contact@/mail@ (people write from those), no
 # transactional relays (SES, SendGrid, Mailgun, HubSpot carry one-to-one mail).
 _BROADCAST_LOCAL = re.compile(
-    r"^(?:hello|team|ship|events?|community|marketing|newsletters?|announcements?|launch|product|"
+    r"^(?:ship|events?|community|marketing|newsletters?|announcements?|launch|product|"
     r"community-team)$", re.I)
+# A small business, a daycare or a landlord writes from hello@ or team@ too: list
+# mail only with a second sign (a list footer in its own text, a sending
+# subdomain, a marketing service's Message-ID).
+_SHARED_LOCAL = re.compile(r"^(?:hello|team)$", re.I)
 # A sending subdomain, never the registrable domain itself ("mail.com", "news.com.au").
 _BROADCAST_DOMAIN = re.compile(r"^(?:info|mail|email|e|em|news|marketing|mkt|go|send|campaign|engage)\.(.+)$", re.I)
 _PUBLIC_SUFFIX = re.compile(r"^(?:[a-z]{2,}|(?:com|co|org|net|gov|edu|ac|or|ne)\.[a-z]{2})$", re.I)
+# A university's own mail host under a country code (anna.li@mail.utoronto.ca):
+# a person's mailbox there is not a sending subdomain.
+_INSTITUTION_MAIL_DOMAIN = re.compile(r"^mail\.[a-z0-9-]+\.[a-z]{2}$", re.I)
 _ESP_MESSAGE_ID = re.compile(
     r"@[\w.-]*(?:mcsv\.net|mcdlv\.net|rsgsv\.net|list-manage\.com|mktomail\.com|klaviyo\w*\.\w+|"
     r"cmail\d*\.com|createsend\w*\.com|exacttarget\.com|beehiiv\.com|substack\.com|convertkit\w*\.com)>?\s*$", re.I)
@@ -1050,26 +1152,68 @@ def is_broadcast(row: dict) -> bool:
     if domain:
         if _BROADCAST_LOCAL.match(local):
             return True
-        sub = _BROADCAST_DOMAIN.match(domain)
-        # A school's own mailbox (name@mail.<university>.edu) is a person; only
-        # its campaign locals (events@, hello@) are broadcast.
-        if sub and not _PUBLIC_SUFFIX.match(sub.group(1)) and not _INSTITUTION_DOMAIN.search(domain):
+        # A school's own mailbox (name@mail.<university>.edu, .ac.uk, mail.<university>.ca)
+        # is a person; only its campaign locals (events@) are broadcast.
+        if _sending_domain(domain) and not (_INSTITUTION_MAIL_DOMAIN.match(domain) and _personal_address(address)):
+            return True
+        if _SHARED_LOCAL.match(local) and _current_list_footer(row):
             return True
     return bool(_ESP_MESSAGE_ID.search(str(row.get("message_id", "") or "")))
+
+
+def _sending_domain(domain: str) -> bool:
+    """A bulk-mail sending subdomain (mail.shop.example), never a registrable
+    domain or an institution's own host."""
+    sub = _BROADCAST_DOMAIN.match(domain)
+    return bool(sub and not _PUBLIC_SUFFIX.match(sub.group(1)) and not _INSTITUTION_DOMAIN.search(domain))
+
+
+def _current_list_footer(row: dict) -> bool:
+    """The row's own text (not quoted history) ends like list mail."""
+    if row.get("_current_list_footer") is True:
+        return True
+    body = str(row.get("body") or "")
+    return bool(body) and bool(_LIST_FOOTER.search(_QUOTED_MAIL_HISTORY.split(body)[0]))
+
+
+def _split_sender(sender: str) -> tuple[str, str]:
+    """(display name, address) from a From value, or from "name address" as
+    callers join them; the address is the last one written, casefolded."""
+    text = unicodedata.normalize("NFKC", sender or "").strip()
+    found = _ADDRESS_TOKEN.findall(text)
+    name = " ".join(re.sub(r"[<>]", " ", _ADDRESS_TOKEN.sub(" ", text)).split()).strip("\"' ")
+    return name, (found[-1].casefold() if found else "")
+
+
+def _person_sender(name: str, address: str) -> bool:
+    """Reads as one person: a personal display name that names no brand, or a
+    personal mailbox (priya@, jane.doe@) under a name that names no brand."""
+    if name and _MACHINE_SENDER_NAME_RE.search(name.casefold()):
+        return False
+    return (bool(name) and _looks_like_person(name, address)) or _personal_address(address)
 
 
 def is_machine_sender(sender: str) -> bool:
     """True for an automated/marketing/notification sender, false for anyone
     who looks like they actually wrote the email themselves."""
-    s = (sender or "").strip().lower()
-    if not s:
+    name, address = _split_sender(sender)
+    if not name and not address:
         return False
-    if any(h in s for h in _MACHINE_SENDER_HINTS):
-        return True
+    local, _, domain = address.partition("@")
+    if local and _MACHINE_LOCAL.search(local):
+        return True                      # noreply@, alerts@: whoever's name it carries
+    if _person_sender(name, address):
+        return False
     # Whole word, not prefix: a real recruiter signs mail "Phil @ ZipRecruiter"
     # (name first), which a startswith("ziprecruiter") check misses entirely, but
     # "Gruber" and "Chapple" are people, not Uber and Apple.
-    return bool(_MACHINE_SENDER_NAME_RE.search(s))
+    if _MACHINE_SENDER_NAME_RE.search(f"{name} {domain}".casefold()):
+        return True
+    # A notifier's word in a name that is no person's ("Canvas Notifications"); a
+    # role mailbox only from a bulk-mail host (info@mailer.example.com).
+    role = bool(local and _ROLE_MACHINE_LOCAL.match(local))
+    named = bool(_MACHINE_NAME_WORDS.search(name))
+    return named or (role and bool(domain) and _sending_domain(domain))
 
 
 # Summary views should not spend space on codes, promotions, or duplicate
@@ -1628,6 +1772,22 @@ def _norm_mid(value: str) -> str:
     return (value or "").strip().strip("<>").strip().casefold()
 
 
+def mail_account_for(message_id: str) -> tuple[str, str]:
+    """(account name, native account ID) of the one Mail account whose cached copy
+    has this Message-ID, from the app's own Mail snapshot; ("", "") when none does
+    or several do (a message the user was cc'd on in two accounts)."""
+    wanted = _norm_mid(message_id)
+    if not wanted:
+        return "", ""
+    found = {(row["account"].strip(), row["account_id"].strip()) for row in _parse_raw_text(_swift_raw)
+             if row["account"].strip() and _norm_mid(row["message_id"]) == wanted}
+    names = {name for name, _ in found}
+    if len(names) != 1:
+        return "", ""
+    ids = {native for _, native in found if native}
+    return names.pop(), ids.pop() if len(ids) == 1 else ""
+
+
 def _rfc_mid(row: dict) -> str:
     """The row's Message-ID, or "" when it is only a numeric reader-local token.
 
@@ -1986,11 +2146,6 @@ def header_scan_coverage(rows: list[dict], *, raw_headers: str | None = None,
                              for key in keys)}
 
 
-def header_scan_cap_accounts(rows: list[dict], *, raw_headers: str | None = None) -> list[str]:
-    """Compatibility view of the native header-scan coverage metadata."""
-    return header_scan_coverage(rows, raw_headers=raw_headers)["cap_accounts"]
-
-
 def _parse_lines() -> list[tuple[float, str, str, str, bool | None]]:
     return _parse_pipe_lines(_headers)
 
@@ -2022,6 +2177,180 @@ def header_rows(*, since_ts: float | None = None, limit: int | None = None
     if since_ts is not None:
         rows = [r for r in rows if r["ts"] >= since_ts]
     return rows[:limit] if limit else rows
+
+
+# Unread mail of the last week that the person's own Mail rules or Gmail filters
+# moved out of the Inbox ("Finance", "School", "Receipts"). The Inbox reads never
+# see it, so a bank notice filed by a rule would never reach the Brief. Kept apart
+# from the Inbox headers: inbox counts, listings and summaries never include it;
+# attention_mail_rows (the Brief's candidates) does. Each source is H2 header lines
+# with the folder's name as an eleventh field, plus one "F2 label account_id cut"
+# line per account whose list the source's cap cut. The app's arrives with each
+# header sync (MailDBReader.readFolderHeaders), a linked Google account's with its
+# own (gmail_source._sync_folders); a copy older than FOLDER_MAX_AGE is not used,
+# so a source that stopped answering never leaves mail already read behind.
+_swift_folders = ""
+_swift_folders_at = 0.0
+FOLDER_MAX_AGE = 3600.0
+# Never a folder: Inbox, Sent, Drafts, Trash, Junk and Spam (noise and phishing),
+# Archive and All Mail, Outbox, and other system mailboxes; the app and Gmail
+# leave them out already, and this holds whatever an older or odd source sends.
+_SYSTEM_FOLDERS = frozenset({
+    "inbox", "sent", "sent messages", "sent mail", "sent items", "drafts", "draft", "trash", "bin",
+    "deleted", "deleted messages", "deleted items", "junk", "junk e-mail", "junk email", "spam",
+    "bulk mail", "archive", "archives", "all mail", "outbox", "notes", "starred", "important",
+    "chats", "recovered messages", "conversation history", "sync issues", "conflicts",
+    "local failures", "server failures", "scheduled", "snoozed", "[gmail]", "[google mail]"})
+
+
+def cache_folder_headers(text: str) -> None:
+    """The app's latest read of unread mail outside the Inbox (memory only)."""
+    global _swift_folders, _swift_folders_at
+    _swift_folders = str(text or "")
+    _swift_folders_at = time.time()
+
+
+def _system_folder(name: str) -> bool:
+    return any(part.strip().casefold() in _SYSTEM_FOLDERS for part in name.split("/"))
+
+
+def _folder_texts() -> list[str]:
+    now = time.time()
+    texts = [_swift_folders] if _swift_folders and 0 <= now - _swift_folders_at <= FOLDER_MAX_AGE else []
+    for item in list(_external_accounts.values()):
+        stamp = _source_receipt(item.get("folders_at"))
+        if item.get("folders") and stamp and now - stamp <= FOLDER_MAX_AGE:
+            texts.append(str(item["folders"]))
+    return texts
+
+
+def folder_rows(*, since_ts: float | None = None) -> list[dict]:
+    """Unread mail outside the Inbox as header rows (header_rows' shape), each with
+    its `folder`. Never a read message, and never one in a system mailbox."""
+    rows: list[dict] = []
+    for text in _folder_texts():
+        for line in text.split("\n"):
+            parts = line.rstrip("\r").split("\x01")
+            if len(parts) != 11 or parts[0] != "H2" or parts[2] != "U":
+                continue
+            folder = " ".join(parts[10].split())[:80]
+            if not folder or _system_folder(folder):
+                continue
+            for row in _parse_header_records("\x01".join(parts[:10]), snapshot="folder"):
+                rows.append({**row, "folder": folder})
+    if since_ts is not None:
+        rows = [r for r in rows if r["ts"] >= since_ts]
+    return sorted(rows, key=lambda r: r["ts"], reverse=True)
+
+
+def folder_cuts() -> list[tuple[str, str, int]]:
+    """(account label, account id, count) for each account whose unread mail outside
+    the Inbox was more than its source reads: how many it left out."""
+    out = []
+    for text in _folder_texts():
+        for line in text.split("\n"):
+            parts = line.rstrip("\r").split("\x01")
+            if len(parts) == 4 and parts[0] == "F2" and parts[3].isdigit() and int(parts[3]) > 0:
+                out.append((parts[1], parts[2], int(parts[3])))
+    return out
+
+
+ATTENTION_MAIL_WINDOW = 7 * 86400
+
+
+def attention_mail_rows(snapshot: RawEmailSnapshot | None, *, now: float,
+                        window: float = ATTENTION_MAIL_WINDOW) -> list[dict]:
+    """Every recent email that could need the person, one row per message, each
+    tagged `_origin`: "snapshot" (the admitted native body snapshot, the only
+    rows that are Mail evidence), "cache" (a cached body: Gmail-only accounts,
+    accounts whose own read failed, or a snapshot too old to admit) or "header"
+    (a cached header with no body).
+
+    The snapshot holds only each Mail account's newest messages and is all or
+    nothing, so it alone would drop a Google account Mail doesn't have, the
+    morning's email by evening on a busy day, and every account when one fails.
+    Cached bodies and headers fill in what it does not cover: an account it
+    lacks, and mail older than its oldest row for that account. Cached rows
+    come from the last `window` seconds. Choosing what needs the person stays
+    with the caller; this only decides what it may look at.
+    """
+    def account_key(row) -> str:
+        return str(row.get("account_id") or "").strip() or str(row.get("account") or "").strip().casefold()
+
+    def in_window(row) -> bool:
+        stamp = row.get("ts")
+        return (type(stamp) in (int, float) and math.isfinite(stamp)
+                and now - window <= stamp <= now + 300)
+
+    rows = [{**dict(r), "_origin": "snapshot"} for r in (snapshot.rows if snapshot is not None else ())]
+    try:
+        rows += [{**r, "_origin": "cache"} for r in _parse_raw() if in_window(r)]
+    except Exception:  # noqa: BLE001 — headers still stand in
+        pass
+    # The oldest body each account has: headers fill in only below it.
+    oldest: dict[str, float] = {}
+    for row in rows:
+        key, stamp = account_key(row), row.get("ts")
+        if key and type(stamp) in (int, float):
+            oldest[key] = min(oldest.get(key, stamp), stamp)
+    try:
+        headers = [{**r, "_origin": "header"} for r in header_rows(since_ts=now - window) if in_window(r)]
+    except Exception:  # noqa: BLE001
+        headers = []
+    # A Mail account whose last body read did not complete (skipped messages,
+    # partial, failed) may have gaps among its bodies too: all its headers count.
+    incomplete = _incomplete_body_accounts()
+    rows += [r for r in headers if r["ts"] < oldest.get(account_key(r), float("inf"))
+             or r.get("account_id") in incomplete]
+    # Unread mail a rule or filter moved out of the Inbox: no Inbox read holds it.
+    try:
+        rows += [{**r, "_origin": "header"} for r in folder_rows(since_ts=now - window) if in_window(r)]
+    except Exception:  # noqa: BLE001 — the Inbox rows still stand
+        pass
+    return _one_row_per_message(rows)
+
+
+def _incomplete_body_accounts() -> set[str]:
+    """Native account IDs the app's last body read reported as not complete
+    (raw_coverage's optional `account_status`); empty when an older app sent none."""
+    entries = (_raw_reference_scan or {}).get("account_status")
+    if not isinstance(entries, (list, tuple)):
+        return set()
+    return {str(e["id"]) for e in entries[:256] if isinstance(e, dict) and isinstance(e.get("id"), str)
+            and e["id"].strip() and (e.get("state") != "complete" or e.get("complete") is False)}
+
+
+_ORIGIN_RANK = {"snapshot": 2, "cache": 1, "header": 0}
+
+
+def _one_row_per_message(rows: list[dict]) -> list[dict]:
+    """The same email reaches Harbor through Mail's snapshot, the body cache and
+    the headers, and through Mail and Gmail for one mailbox: keep one, the copy
+    with a body first, then the snapshot's. Copies match by RFC Message-ID, and
+    a header without one by sender, subject and minute."""
+    def rank(row):
+        return (bool(row.get("body")), _ORIGIN_RANK.get(row.get("_origin"), 0))
+
+    def loose(row):
+        subject = re.sub(r"^(?:\s*(?:re|fwd?|aw|wg)\s*:)+", "", str(row.get("subject") or ""), flags=re.I)
+        return (_sender_real_address(row.get("sender", ""), row.get("sender_address", "")),
+                " ".join(subject.casefold().split()), int(float(row["ts"]) // 60))
+
+    best: dict[str, dict] = {}
+    without: list[dict] = []
+    for row in rows:
+        key = _norm_mid(row.get("message_id") or "")
+        if not key:
+            without.append(row)
+        elif key not in best or rank(row) > rank(best[key]):
+            best[key] = row
+    kept = list(best.values())
+    seen = {loose(r) for r in kept}
+    for row in sorted(without, key=rank, reverse=True):
+        if loose(row) not in seen:
+            seen.add(loose(row))
+            kept.append(row)
+    return sorted(kept, key=lambda r: r["ts"], reverse=True)
 
 
 def _unread_rows(rows: list) -> tuple[list, str]:
@@ -2123,17 +2452,6 @@ async def _ensure_email_cache(*, want_raw: bool = False,
             return
 
 
-async def ensure_current_email_headers(timeout_seconds: float = 8.0) -> str:
-    """Request the first live Mail header sync and return its readiness state.
-
-    Daily Summary uses the longer wait because an accurate snapshot is worth a
-    few seconds; normal agent mail calls keep the shorter default above.  A
-    timeout remains a normal ``syncing`` state, not an empty inbox.
-    """
-    await _ensure_email_cache(timeout_seconds=timeout_seconds)
-    return email_sync_state()
-
-
 def _day_bounds(day: str) -> tuple[float, float, str]:
     """Resolve "today" / "yesterday" / "YYYY-MM-DD" to a local-time
     [start, end) epoch window, plus a human label for the summary header."""
@@ -2146,11 +2464,6 @@ def _day_bounds(day: str) -> tuple[float, float, str]:
         d = datetime.fromisoformat(day).date()
     start = datetime(d.year, d.month, d.day)
     return start.timestamp(), (start + timedelta(days=1)).timestamp(), d.strftime("%A, %B %-d")
-
-
-def _fmt_line(account: str, sender: str, subject: str) -> str:
-    tag = f"[{account}] " if account else ""
-    return f"{tag}{sender} | {subject}"
 
 
 _ACCOUNT_FILLER_RE = re.compile(r"\b(?:e-?mail|account|inbox|mail)\b", re.I)
@@ -2439,7 +2752,7 @@ _COURSE_RE = re.compile(
     r"brightspace|coursera|\bcourse", re.I)
 _NEWSLETTER_RE = re.compile(
     r"substack|newsletter|digest|nytimes|new york times|washington ?post|bloomberg|"
-    r"morning brew|medium\.com|\bnews@|updates@|marketing|promo|\boffers?@|\bdeals?@", re.I)
+    r"morning brew|medium\.com|\bnews@|updates@|marketing|\bpromo(?:s|tions?)?\b|\boffers?@|\bdeals?@", re.I)
 _TIME_CHANGE_RE = re.compile(
     r"\b(?:cancel(?:l?ed)?|resched\w*|postponed|moved to|overdue|final notice|"
     r"expires?|expiring|missing)\b", re.I)
@@ -2505,6 +2818,22 @@ def _looks_like_person(name: str, address: str) -> bool:
     if any(len(w) > 3 and w.isupper() for w in words):
         return False                    # NVIDIA, ZIPRECRUITER
     return all(_is_name_word(w) for w in words)
+
+
+_SMALL_BUSINESS_LOCAL = re.compile(r"^(?:info|hello|team|office|contact|support|billing|frontdesk|reception)$", re.I)
+
+
+def _small_business_sender(name: str, address: str) -> bool:
+    """A role mailbox with no display name (team@ a landlord, hello@ a daycare)
+    from a domain that is no brand and no bulk-mail host: a person until proven
+    otherwise. Callers have already ruled out machine, list and social mail."""
+    shown = re.sub(r"\s*<[^>]*>", "", unicodedata.normalize("NFC", name or "")).strip()
+    address = (address or "").strip().casefold() or _sender_real_address(name)
+    local, _, domain = address.partition("@")
+    if shown and shown.casefold() != address:
+        return False
+    return (bool(_SMALL_BUSINESS_LOCAL.match(local)) and "." in domain
+            and not _MACHINE_SENDER_NAME_RE.search(domain) and not _sending_domain(domain))
 
 
 def _is_name_word(word: str) -> bool:
@@ -2660,6 +2989,35 @@ _CRITICAL_MAIL = (
         r"\b(?:two[- ]factor|2fa|two[- ]step|2-step|multi[- ]factor|mfa)\b[^.!?]{0,30}"
         r"\b(?:disabled|turned off|removed|changed|reset)\b", re.I)),
 )
+# Mail outside the account itself that must not be lost either: a fraud check
+# on a purchase, a changed trip, a doctor's secure message, an official notice,
+# a home or utility notice. Kept apart from the account kinds above because a
+# social network's subject is never read for these (it quotes other people).
+_CRITICAL_LIFE_MAIL = (
+    ("fraud_alert", re.compile(
+        r"\bfraud (?:alert|warning|protection alert)\b|"
+        r"\bdid you (?:just )?(?:make|authori[sz]e|attempt) (?:this|a|these) (?:purchase|transaction|charge|payment)s?\b|"
+        r"\bunusual (?:account |card )?(?:activity|purchase|transaction|charge)s?\b|"
+        r"\bsuspicious (?:activity|transaction|purchase|charge)s?\b", re.I)),
+    ("travel_change", re.compile(
+        r"\b(?:flight|train|trip|itinerary|booking|reservation)\b[^.!?]{0,40}"
+        r"\b(?:(?:has been|was|is|been) )?(?:cancel(?:l)?ed|changed|delayed|rescheduled|rebooked|moved)\b|"
+        r"\bgate (?:change|changed)\b|\brebook(?:ed|ing)\b|\bschedule change\b[^.!?]{0,30}\b(?:flight|trip|itinerary)\b",
+        re.I)),
+    ("patient_portal", re.compile(
+        r"\bnew (?:secure )?message from (?:dr\b|doctor\b|your (?:doctor|care team|provider|clinic))|"
+        r"\byou have (?:a )?new secure message\b|\bmychart\b[^.!?]{0,40}\bnew (?:message|test result|result)s?\b|"
+        r"\b(?:you have (?:a )?)?new (?:test|lab) results?\b|\b(?:test|lab) results? (?:are|is) (?:available|ready)\b",
+        re.I)),
+    ("legal_notice", re.compile(
+        r"\bjury (?:duty|summons|service)\b|\bsummons\b|\bsubpoena\b|\bnotice to appear\b|"
+        r"\bcourt (?:date|hearing|appearance|notice|order)\b", re.I)),
+    ("housing_notice", re.compile(
+        r"\blease (?:renewal|expir\w*|termination|violation)\b|\brent (?:increase|is (?:due|late|past due|overdue))\b|"
+        r"\b(?:service|water|power|electric(?:ity)?|gas|utility|utilities) (?:shut[- ]?off|disconnection|outage|interruption)\b|"
+        r"\b(?:shut[- ]?off|disconnection|eviction) notice\b|\bpast due\b|\bfinal notice\b|"
+        r"\bpayment (?:is )?(?:past due|overdue)\b", re.I)),
+)
 # A promo or event that names a security product is not an alert on the account.
 _CRITICAL_PROMO = re.compile(
     r"\b(?:webinar|workshop|hackathon|summit|conference|meetup|register|join us|is starting|starts|"
@@ -2675,6 +3033,11 @@ _CRITICAL_PHRASE = {
     "payment_failed": "reported a failed payment",
     "account_locked": "reported your account is locked or suspended",
     "two_factor": "reported a change to two-factor sign-in",
+    "fraud_alert": "asked about unusual activity on your account",
+    "travel_change": "reported a change to your trip",
+    "patient_portal": "sent you a new secure message or result",
+    "legal_notice": "sent a court or official notice",
+    "housing_notice": "sent a notice about your home, rent or a bill",
 }
 _REPO_PREFIX = re.compile(r"^\s*\[([A-Za-z0-9][\w.-]{0,38}/[\w.-]{1,60})\]")
 _SAFE_ORG = re.compile(r"[A-Za-z][A-Za-z .&'-]{0,29}")
@@ -2691,16 +3054,19 @@ def critical_account_mail(row: dict) -> str | None:
     # From such a sender only the narrow phrases about the reader's OWN account count.
     broadcast = is_broadcast(row)
     domain = str(row.get("sender_address", "") or "").lower().rpartition("@")[2]
-    if _SOCIAL_RE.search(domain) or _SOCIAL_RE.search(sender):
+    social = bool(_SOCIAL_RE.search(domain) or _SOCIAL_RE.search(sender))
+    if social:
         # A social network's mail quotes other people's posts: only words
         # outside a framed post title are about the reader's own account.
         subject = _social_account_security_subject(subject)
-    if broadcast and not (_ACCOUNT_SECURITY_RE.search(subject) or _PAYMENT_PROBLEM_RE.search(subject)):
+    # Airlines, banks and utilities send these from bulk-mail hosts too.
+    life = None if social else next((kind for kind, pattern in _CRITICAL_LIFE_MAIL if pattern.search(subject)), None)
+    if broadcast and not (_ACCOUNT_SECURITY_RE.search(subject) or _PAYMENT_PROBLEM_RE.search(subject) or life):
         return None
     for kind, pattern in _CRITICAL_MAIL:
         if pattern.search(subject):
             return kind
-    return None
+    return life
 
 
 def critical_mail_title(row: dict, kind: str | None = None) -> str:
@@ -2733,7 +3099,7 @@ def digest_category(row: dict) -> str:
     address = (row.get("sender_address", "") or "").lower()
     domain = address.rpartition("@")[2]
     identity = f"{sender} {address}"
-    machine = is_machine_sender(sender) or is_machine_sender(address) or is_broadcast(row)
+    machine = is_machine_sender(f"{sender} {address}") or is_broadcast(row)
     social = bool(_SOCIAL_RE.search(domain) or _SOCIAL_RE.search(sender))
     header_marketing = bool(_MARKETING_SUBJECT.search(subject) or _NEWSLETTER_RE.search(identity))
     marketing = header_marketing or row.get("_current_list_footer") is True
@@ -2741,7 +3107,7 @@ def digest_category(row: dict) -> str:
     school = domain.endswith(".edu") or course
     urgent = bool(_URGENT_SUBJECT.search(subject)) or bool(_TIME_CHANGE_RE.search(subject))
     human = (not machine and not social and not marketing
-             and _looks_like_person(sender, address))
+             and (_looks_like_person(sender, address) or _small_business_sender(sender, address)))
 
     # Security and payment problems matter whoever sent them, and even from a
     # sender that otherwise only sends promotions. A sign-in alert from a social
@@ -3371,7 +3737,13 @@ async def summarize_inbox_recent(count: int = 20, account: str | None = None,
     # a sync failure. Same invisible-incompleteness shape the backlog already
     # flags for view_emails; fixed here at the point the rows are actually cut.
     total = len(rows)
-    rows = rows[:count]
+    rows, passed_over = _recent_by_importance(rows, count)
+    if passed_over:
+        coverage_note = (f"Result coverage: chose {len(rows)} of the {len(rows) + passed_over} newest emails, "
+                         "unread mail, people and account or travel alerts first and bulk mail last; "
+                         f"{passed_over} lower-ranked {'email was' if passed_over == 1 else 'emails were'} "
+                         f"not included by count={count}.")
+        note = f"{coverage_note}\n{note}" if note else coverage_note
     out = sender_digest(rows, label, scanned=total, truncated=total - len(rows),
                         scan_cap_accounts=coverage["cap_accounts"],
                         scan_incomplete_accounts=coverage["incomplete_accounts"],
@@ -3380,7 +3752,28 @@ async def summarize_inbox_recent(count: int = 20, account: str | None = None,
     return f"{out}\n\n{note}" if note else out
 
 
-_PLAIN_EMPTY_PREFIXES = ("No emails found for ", "No emails found in your recent inbox",
+_RECENT_RANK = {"attention": 0, "people": 1, "school": 2, "accounts": 3, "social": 4, "news": 5}
+# "Anything important?" reads `count` emails; a burst of newsletters must not
+# push the one that matters out, so they are chosen from a wider recent window.
+_RECENT_POOL_FACTOR = 5
+_RECENT_POOL_DAYS = 3
+
+
+def _recent_by_importance(rows: list[dict], count: int) -> tuple[list[dict], int]:
+    """(the `count` most important of the newest emails, how many of that wider
+    pool were passed over). Newest first in, newest first out; headers only."""
+    rows = sorted(rows, key=lambda r: r["ts"], reverse=True)
+    if len(rows) <= count:
+        return rows, 0
+    floor = rows[0]["ts"] - _RECENT_POOL_DAYS * 86400
+    pool = rows[:count] + [r for r in rows[count:count * _RECENT_POOL_FACTOR] if r["ts"] >= floor]
+    ranked = sorted(range(len(pool)), key=lambda i: (
+        _RECENT_RANK.get(digest_category(pool[i]), 5), pool[i].get("unread") is not True, i))
+    chosen = sorted(ranked[:count])
+    return [pool[i] for i in chosen], len(pool) - len(chosen)
+
+
+_PLAIN_EMPTY_PREFIXES = ("No emails found for ","No emails found in your recent inbox",
                          "No unread email found in your recent inbox.",
                          "No emails in ", "I don\u2019t see any emails in ")
 _FRESHNESS_ONLY_EMPTY = "I couldn\u2019t verify whether you have email for "

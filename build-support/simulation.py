@@ -100,6 +100,7 @@ def main():
             ("document-attachment", ["DocumentAttachment.swift", "MediaAttachment.swift", "VideoSampler.swift"],
              "DocumentAttachmentChecks.swift"),
             ("chat-debug-archive", ["ChatDebugArchive.swift"], "ChatDebugArchiveChecks.swift"),
+            ("script-runner-html", ["ScriptRunner.swift"], "ScriptRunnerHTMLChecks.swift"),
         ):
             binary = str(build / (os.environ["HARBOR_BUILD_FIXTURE_PREFIX"] + "-" + name))
             result.extend([

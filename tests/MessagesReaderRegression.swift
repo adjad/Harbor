@@ -360,7 +360,9 @@ enum MessagesReaderRegression {
                      && bounded.truncated >= 27 + literalCases.count,
                      "Structured carrier has an explicit row cap and partial coverage")
         try checkTypedStream(root: root)
+        try checkUnreadablePlaceholders(root: root)
         checkDelivery(root: root)
+        checkAcknowledgedThrough()
         checkOwnTapbacks(root: root)
         checkAttachmentsRetractionAndEmojiTapbacks(root: root)
         checkPipeInChatName(root: root)
@@ -489,11 +491,14 @@ enum MessagesReaderRegression {
             sqlite3_finalize(stmt)
         }
         let scan = MessagesReader(dbPath: path).readRecentMessages()!
-        precondition(scan.attempted == 5 && scan.skipped == 2 && scan.lines.count == 3,
-                     "typedstream rows are read; only the undecodable ones are skipped")
+        precondition(scan.attempted == 5 && scan.skipped == 0 && scan.unreadable == 2 && scan.lines.count == 5,
+                     "typedstream rows are read; the undecodable ones stand as a placeholder")
         precondition(scan.lines[0].hasSuffix("Unknown: Hello there"))
         precondition(scan.lines[1].hasSuffix("Unknown: Link https://example.test ok"))
         precondition(scan.lines[2].hasSuffix(String(repeating: "\u{e9}", count: 100)))
+        precondition(scan.lines[3].hasSuffix("Unknown: " + MessagesReader.unreadableBodyMarker)
+                     && scan.lines[4].hasSuffix("Unknown: " + MessagesReader.unreadableBodyMarker),
+                     "a body that can't be decoded is still a message from them at that time")
         let records = try scan.structured.map {
             try JSONSerialization.jsonObject(with: Data($0.dropFirst(5).utf8)) as! [String: Any]
         }
@@ -505,6 +510,118 @@ enum MessagesReaderRegression {
         let coverage = link["coverage"] as! [String: String]
         precondition(coverage["text"] == "complete" && coverage["links"] == "partial",
                      "typedstream recovers text, not NSLink attributes, so links stay partial")
+    }
+
+    /// The acknowledged-through rules, without a store: kinds, removals, prefixes.
+    static func checkAcknowledgedThrough() {
+        typealias R = MessagesReader
+        precondition(R.tapbackTarget("p:0/AAA-1") == "AAA-1" && R.tapbackTarget("p:12/AAA-1") == "AAA-1")
+        precondition(R.tapbackTarget("bp:AAA-1") == "AAA-1" && R.tapbackTarget("AAA-1") == "AAA-1")
+        precondition(R.tapbackTarget("bp:") == nil && R.tapbackTarget("p:0/") == nil && R.tapbackTarget("") == nil)
+        precondition(R.acknowledgingTapbacks == [2000, 2001, 2004], "love, like, emphasis")
+        let second: Int64 = 1_000_000_000
+        let targets: [String: Int64] = ["ask": 100 * second, "meme": 200 * second, "old": 50 * second]
+        func through(_ rows: [(Int, String, Int64)]) -> Double? {
+            R.acknowledgedThrough(rows.map { R.OwnTapback(chat: "c", type: $0.0, associatedGUID: $0.1, dateNs: $0.2) },
+                                  targetDateNs: { targets[$0] })["c"]
+        }
+        let ask = 100 + 978307200 + 0.001
+        precondition(abs((through([(2001, "p:0/ask", 300 * second)]) ?? 0) - ask) < 0.0001,
+                     "a like answers through its target")
+        for kind in [2002, 2003, 2005, 2006, 2007] {
+            precondition(through([(kind, "p:0/ask", 300 * second)]) == nil, "kind \(kind) is not an answer")
+        }
+        precondition(through([(2001, "p:0/ask", 300 * second), (3001, "p:0/ask", 400 * second)]) == nil,
+                     "a removed like is no answer")
+        precondition(through([(2001, "p:0/ask", 300 * second), (3000, "p:0/ask", 400 * second)]) != nil,
+                     "removing a different kind leaves the like")
+        precondition(through([(3001, "p:0/ask", 300 * second), (2001, "p:0/ask", 400 * second)]) != nil,
+                     "a like added again after its removal stands")
+        precondition(through([(2001, "p:0/missing", 300 * second)]) == nil, "an unresolved target exports nothing")
+        let late = through([(2000, "p:0/meme", 300 * second), (2001, "p:0/old", 500 * second)]) ?? 0
+        precondition(abs(late - (200 + 978307200 + 0.001)) < 0.0001,
+                     "a later reaction on an older message does not pull the mark back")
+    }
+
+    /// Real messages whose body can't be read stand as a placeholder; group
+    /// events and empty rows do not.
+    static func checkUnreadablePlaceholders(root: URL) throws {
+        typealias R = MessagesReader
+        let checkIn = "com.apple.messages.MSMessageExtensionBalloonPlugin:0000000000:com.apple.SafetyMonitorApp.SafetyMonitorMessages"
+        let cash = "com.apple.messages.MSMessageExtensionBalloonPlugin:0000000000:com.apple.PassbookUIService.PeerPaymentMessagesExtension"
+        precondition(R.unreadableMarker(balloonBundleID: checkIn, bodyStored: false, itemType: 0) == "[Check In: open Messages]")
+        precondition(R.unreadableMarker(balloonBundleID: cash, bodyStored: true, itemType: 0) == "[Apple Cash: open Messages]")
+        precondition(R.unreadableMarker(balloonBundleID: "com.apple.messages.Polls", bodyStored: false, itemType: 0)
+                     == "[poll: open Messages]")
+        precondition(R.unreadableMarker(balloonBundleID: "com.example.game", bodyStored: false, itemType: 0)
+                     == R.appMessageMarker)
+        precondition(R.unreadableMarker(balloonBundleID: nil, bodyStored: true, itemType: 0) == R.unreadableBodyMarker)
+        precondition(R.unreadableMarker(balloonBundleID: "", bodyStored: false, itemType: 0) == nil,
+                     "no body and no app payload: nothing to stand for")
+        precondition(R.unreadableMarker(balloonBundleID: nil, bodyStored: true, itemType: 1) == nil,
+                     "a group event is not a message")
+
+        let path = root.appendingPathComponent("placeholders.db").path
+        var db: OpaquePointer?
+        precondition(sqlite3_open(path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        for statement in [
+            "CREATE TABLE message (date INTEGER, text TEXT, attributedBody BLOB, is_from_me INTEGER, " +
+                "handle_id INTEGER, is_read INTEGER, associated_message_type INTEGER, guid TEXT, date_edited INTEGER, " +
+                "balloon_bundle_id TEXT, item_type INTEGER)",
+            "CREATE TABLE handle (id TEXT)",
+            "CREATE TABLE chat (display_name TEXT, chat_identifier TEXT, guid TEXT)",
+            "CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER)",
+            "CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER)",
+            "INSERT INTO handle VALUES ('+15555550166')",
+            "INSERT INTO chat VALUES ('', 'p', 'ph-chat')",
+            "INSERT INTO chat_handle_join VALUES (1, 1)",
+        ] { precondition(sqlite3_exec(db, statement, nil, nil, nil) == SQLITE_OK, statement) }
+        let now = Int64((Date().timeIntervalSince1970 - 978307200 - 60) * 1_000_000_000)
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        // Newest first: Check In, Apple Cash with an object-replacement body, an
+        // unreadable archive, a group rename, an empty row, and plain text.
+        let rows: [(String?, [UInt8]?, String?, Int, String)] = [
+            (nil, nil, checkIn, 0, "ph-checkin"),
+            ("\u{FFFC}", nil, cash, 0, "ph-cash"),
+            (nil, Array("not an archive".utf8), nil, 0, "ph-garbage"),
+            (nil, Array("not an archive".utf8), nil, 2, "ph-rename"),
+            (nil, nil, nil, 0, "ph-empty"),
+            ("Plain words", nil, nil, 0, "ph-plain"),
+        ]
+        for (offset, row) in rows.enumerated() {
+            var stmt: OpaquePointer?
+            precondition(sqlite3_prepare_v2(db, "INSERT INTO message VALUES (?, ?, ?, 0, 1, 1, 0, ?, 0, ?, ?)",
+                                            -1, &stmt, nil) == SQLITE_OK)
+            sqlite3_bind_int64(stmt, 1, now - Int64(offset) * 1_000_000_000)
+            if let text = row.0 { sqlite3_bind_text(stmt, 2, text, -1, transient) } else { sqlite3_bind_null(stmt, 2) }
+            if let blob = row.1 {
+                _ = blob.withUnsafeBytes { sqlite3_bind_blob(stmt, 3, $0.baseAddress, Int32(blob.count), transient) }
+            } else { sqlite3_bind_null(stmt, 3) }
+            sqlite3_bind_text(stmt, 4, row.4, -1, transient)
+            if let bundle = row.2 { sqlite3_bind_text(stmt, 5, bundle, -1, transient) } else { sqlite3_bind_null(stmt, 5) }
+            sqlite3_bind_int64(stmt, 6, Int64(row.3))
+            precondition(sqlite3_step(stmt) == SQLITE_DONE)
+            sqlite3_finalize(stmt)
+            precondition(sqlite3_exec(db, "INSERT INTO chat_message_join VALUES (1, \(offset + 1))", nil, nil, nil) == SQLITE_OK)
+        }
+        let scan = R(dbPath: path).readRecentMessages()!
+        precondition(scan.attempted == 6 && scan.unreadable == 3 && scan.skipped == 2 && scan.lines.count == 4,
+                     "three placeholders, the rename and the empty row skipped: \(scan.lines)")
+        precondition(scan.lines[0].hasSuffix("+15555550166: [Check In: open Messages]"))
+        precondition(scan.lines[1].hasSuffix("+15555550166: [Apple Cash: open Messages]"))
+        precondition(scan.lines[2].hasSuffix("+15555550166: " + R.unreadableBodyMarker))
+        precondition(scan.lines[3].hasSuffix("+15555550166: Plain words"))
+        let records = try scan.structured.map {
+            try JSONSerialization.jsonObject(with: Data($0.dropFirst(5).utf8)) as! [String: Any]
+        }
+        for row in records.prefix(3) {
+            let coverage = row["coverage"] as! [String: String]
+            precondition(coverage["text"] == "partial" && coverage["links"] == "partial",
+                         "a placeholder is not the message's text")
+            precondition(((row["record"] as! [String: Any])["links"] as! [[String: String]]).isEmpty)
+        }
+        precondition((records[3]["coverage"] as! [String: String])["text"] == "complete")
     }
 
     /// Only "nothing is listening" is retried, on a bounded, growing schedule.
@@ -522,36 +639,45 @@ enum MessagesReaderRegression {
         }
         sql("CREATE TABLE message (date INTEGER, text TEXT, attributedBody BLOB, " +
             "is_from_me INTEGER, handle_id INTEGER, is_read INTEGER, " +
-            "associated_message_type INTEGER, guid TEXT, date_edited INTEGER)")
+            "associated_message_type INTEGER, guid TEXT, date_edited INTEGER, associated_message_guid TEXT)")
         sql("CREATE TABLE handle (id TEXT)")
         sql("CREATE TABLE chat (display_name TEXT, chat_identifier TEXT, guid TEXT)")
         sql("CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER)")
         sql("CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER)")
-        sql("INSERT INTO handle VALUES ('+15555550111'), ('+15555550122'), ('+15555550133')")
-        sql("INSERT INTO chat VALUES ('', 'a', 'tap-chat-a'), ('', 'b', 'tap-chat-b'), ('', 'c', 'tap-chat-c')")
-        sql("INSERT INTO chat_handle_join VALUES (1, 1), (2, 2), (3, 3)")
+        sql("INSERT INTO handle VALUES ('+15555550111'), ('+15555550122'), ('+15555550133'), ('+15555550144')")
+        sql("INSERT INTO chat VALUES ('', 'a', 'tap-chat-a'), ('', 'b', 'tap-chat-b'), ('', 'c', 'tap-chat-c'), " +
+            "('', 'd', 'tap-chat-d')")
+        sql("INSERT INTO chat_handle_join VALUES (1, 1), (2, 2), (3, 3), (4, 4)")
         let base = Int64((Date().timeIntervalSince1970 - 978307200 - 600) * 1_000_000_000)
-        // chat a: an incoming ask, then the user's own Like (2001).
+        let minute: Int64 = 60_000_000_000
+        // chat a: an incoming ask, then the user's own Like (2001) on it.
         // chat b: an incoming ask, then the OTHER person's Love (2000) on it.
-        // chat c: an incoming ask, then the user's removed Like (3001).
-        let rows: [(Int64, String, Int, Int, Int, String)] = [
-            (base, "Dinner Friday?", 0, 1, 0, "tap-in-a"),
-            (base + 60_000_000_000, "Liked \u{201C}Dinner Friday?\u{201D}", 1, 0, 2001, "tap-mine-a"),
-            (base, "Can you call?", 0, 2, 0, "tap-in-b"),
-            (base + 60_000_000_000, "Loved \u{201C}Can you call?\u{201D}", 0, 2, 2000, "tap-theirs-b"),
-            (base, "Notes ready?", 0, 3, 0, "tap-in-c"),
-            (base + 60_000_000_000, "Removed a like", 1, 0, 3001, "tap-removed-c"),
+        // chat c: an incoming ask, the user's Like, then its removal (3001).
+        // chat d: a question, a meme, and the user's Haha (2003) on the meme.
+        let rows: [(chat: Int, date: Int64, text: String, mine: Int, handle: Int, type: Int,
+                    guid: String, target: String?)] = [
+            (1, base, "Dinner Friday?", 0, 1, 0, "tap-in-a", nil),
+            (1, base + minute, "Liked \u{201C}Dinner Friday?\u{201D}", 1, 0, 2001, "tap-mine-a", "p:0/tap-in-a"),
+            (2, base, "Can you call?", 0, 2, 0, "tap-in-b", nil),
+            (2, base + minute, "Loved \u{201C}Can you call?\u{201D}", 0, 2, 2000, "tap-theirs-b", "p:0/tap-in-b"),
+            (3, base, "Notes ready?", 0, 3, 0, "tap-in-c", nil),
+            (3, base + minute, "Liked \u{201C}Notes ready?\u{201D}", 1, 0, 2001, "tap-like-c", "p:0/tap-in-c"),
+            (3, base + 2 * minute, "Removed a like", 1, 0, 3001, "tap-removed-c", "p:0/tap-in-c"),
+            (4, base, "Can you send me the lease PDF?", 0, 4, 0, "tap-ask-d", nil),
+            (4, base + minute, "meme", 0, 4, 0, "tap-meme-d", nil),
+            (4, base + 2 * minute, "Laughed at \u{201C}meme\u{201D}", 1, 0, 2003, "tap-haha-d", "p:0/tap-meme-d"),
         ]
         for (index, row) in rows.enumerated() {
-            sql("INSERT INTO message VALUES (\(row.0), '\(row.1)', NULL, \(row.2), \(row.3), 1, " +
-                "\(row.4), '\(row.5)', 0)")
-            sql("INSERT INTO chat_message_join VALUES (\(index / 2 + 1), \(index + 1))")
+            sql("INSERT INTO message VALUES (\(row.date), '\(row.text)', NULL, \(row.mine), \(row.handle), 1, " +
+                "\(row.type), '\(row.guid)', 0, \(row.target.map { "'\($0)'" } ?? "NULL"))")
+            sql("INSERT INTO chat_message_join VALUES (\(row.chat), \(index + 1))")
         }
         let scan = MessagesReader(dbPath: path).readRecentMessages()!
         precondition(Set(scan.acknowledged.keys) == ["tap-chat-a"],
-                     "Only the user's own, standing tapback acknowledges a chat: \(scan.acknowledged)")
-        let expected = Double(base + 60_000_000_000) / 1_000_000_000 + 978307200
-        precondition(abs(scan.acknowledged["tap-chat-a"]! - expected) < 0.01, "The tapback's own time")
+                     "Only the user's own, standing, acknowledging tapback counts: \(scan.acknowledged)")
+        let expected = Double(base) / 1_000_000_000 + 978307200 + 0.001
+        precondition(abs(scan.acknowledged["tap-chat-a"]! - expected) < 0.0005,
+                     "Acknowledged through the liked message's own time, plus a millisecond")
         precondition(!scan.lines.contains { $0.contains("Liked") }, "A tapback is never a conversation line")
     }
 
@@ -599,12 +725,19 @@ enum MessagesReaderRegression {
         precondition(joined.contains(MessagesReader.unsentMarker) && !joined.contains("secret plan"),
                      "Retracted message drops its text")
         precondition(joined.contains("See you at 5"))
-        precondition(scan.acknowledged.keys.contains("att-chat-a"),
-                     "An emoji tapback (2006) acknowledges the chat")
-        let acked = scan.acknowledged["att-chat-a"]!
-        let expected = Double(base + 4_000_000_000) / 1_000_000_000 + 978307200
-        precondition(abs(acked - expected) < 0.01, "Removal 3006 does not move the acknowledgement")
+        precondition(scan.acknowledged.isEmpty, "An emoji tapback (2006) is not an answer")
         precondition(!joined.contains("Reacted") && !joined.contains("Removed x"))
+        sql("ALTER TABLE message ADD COLUMN associated_message_guid TEXT")
+        sql("UPDATE message SET associated_message_guid = 'p:0/att-4' WHERE guid IN ('att-5', 'att-6')")
+        precondition(MessagesReader(dbPath: path).readRecentMessages()!.acknowledged.isEmpty,
+                     "An emoji tapback on a resolvable message is still not an answer")
+        sql("INSERT INTO message VALUES (\(base + 6_000_000_000), 'Emphasized x', NULL, 1, 0, 1, 2004, " +
+            "'att-7', 0, 0, 'bp:att-4')")
+        sql("INSERT INTO chat_message_join VALUES (1, 7)")
+        let emphasized = MessagesReader(dbPath: path).readRecentMessages()!
+        let expected = Double(base + 3_000_000_000) / 1_000_000_000 + 978307200 + 0.001
+        precondition(abs((emphasized.acknowledged["att-chat-a"] ?? 0) - expected) < 0.0005,
+                     "An emphasis (2004) acknowledges through its target")
     }
 
     /// A group named with " | " must not shift the V2 fields into the text.
@@ -723,7 +856,56 @@ enum MessagesReaderRegression {
         sqlite3_finalize(stmt)
         precondition(state("22821", "not a typedstream") == .unknown)
         checkSendHandle()
+        checkHandleMatching()
         checkLastWorkingService(root: root)
+    }
+
+    // One person's handle, written with or without its country code, and
+    // never a different number that only ends the same way.
+    static func checkHandleMatching() {
+        typealias Check = MessageDeliveryCheck
+        precondition(Check.sameHandle("+16505550100", "(650) 555-0100"), "A national number is its +1 form")
+        precondition(Check.sameHandle("+16505550100", "1 (650) 555-0100"))
+        precondition(Check.sameHandle("+442079460000", "2079460000"), "A two-digit country code is dropped too")
+        precondition(Check.sameHandle("+6591234567", "91234567"), "An 8-digit national number is its +65 form")
+        precondition(!Check.sameHandle("+16505550100", "555-0100"),
+                     "A local number without its area code names no one")
+        precondition(!Check.sameHandle("+16505550100", "+17075550100"), "Another area code is another person")
+        precondition(!Check.sameHandle("22821", "122821"), "A short code is matched only exactly")
+        // A national number written with its trunk 0 is its international form.
+        precondition(Check.sameHandle("+447911123456", "07911 123456"), "A UK mobile with its trunk 0")
+        precondition(Check.sameHandle("07911 123456", "+44 7911 123456"), "Either side may be the national one")
+        precondition(Check.sameHandle("+4930123456789", "030 123456789"), "A German number with its trunk 0")
+        precondition(Check.sameHandle("+353861234567", "086 123 4567"), "A three-digit country code")
+        precondition(!Check.sameHandle("+447911123456", "07911 123457"), "Another number is another person")
+        precondition(!Check.sameHandle("+17911123456", "07911123456"),
+                     "No trunk-0 country has a one-digit code")
+        precondition(!Check.sameHandle("+447911123456", "0123456"), "A short local number names no one")
+        precondition(!Check.sameHandle("+44123456", "0123456"), "Under seven national digits names no one")
+        precondition(!Check.sameHandle("00447911123456", "07911123456"),
+                     "An international dialling prefix is not a country code")
+        precondition(!Check.sameHandle("+447911123456", "007911123456"), "One trunk 0 only")
+        precondition(Check.sameHandle("Pat@Example.test", "pat@example.test"))
+        precondition(!Check.sameHandle("joann@example.test", "ann@example.test"))
+
+        // A draft selects only a one-to-one chat whose id is exactly this handle.
+        let phone = Check.oneToOneChatIDs("1 (650) 555-0100", region: "US")
+        precondition(phone == ["any;-;+16505550100", "iMessage;-;+16505550100", "SMS;-;+16505550100",
+                               "RCS;-;+16505550100", "any;-;16505550100", "iMessage;-;16505550100",
+                               "SMS;-;16505550100", "RCS;-;16505550100"], "\(phone)")
+        precondition(Check.oneToOneChatIDs("(650) 555-0100", region: "GB")
+                     == ["any;-;6505550100", "iMessage;-;6505550100", "SMS;-;6505550100", "RCS;-;6505550100"],
+                     "No country code is guessed")
+        precondition(Check.oneToOneChatIDs(" Ann@Example.test ", region: "US")
+                     == ["any;-;ann@example.test", "iMessage;-;ann@example.test", "SMS;-;ann@example.test",
+                         "RCS;-;ann@example.test", "any;-;Ann@Example.test", "iMessage;-;Ann@Example.test",
+                         "SMS;-;Ann@Example.test", "RCS;-;Ann@Example.test"])
+        precondition(Check.oneToOneChatIDs("ann@example.test").allSatisfy { $0.contains(";-;") && !$0.contains(";+;") },
+                     "Never a group chat")
+        precondition(Check.oneToOneChatIDs("ann@example.test").allSatisfy { !$0.hasSuffix("joann@example.test") })
+        precondition(Check.oneToOneChatIDs("Mom").isEmpty, "A name is no handle")
+        precondition(Check.oneToOneChatIDs("").isEmpty)
+        precondition(Check.oneToOneChatIDs("a@b.test;-;c@d.test").isEmpty, "A handle never carries a chat id")
     }
 
     // The handle a send goes to: E.164 only when the country code is known.
@@ -849,8 +1031,21 @@ enum MessagesReaderRegression {
         let mode = MessagesReadFailure.classify(systemErrno: EACCES, sqliteCode: SQLITE_CANTOPEN,
                                                 sqliteMessage: "unable to open database file")
         precondition(mode.kind == .unreadable && mode.reason == "Couldn't read Messages: unable to open database file.")
-        precondition(MessagesReadFailure.classify(systemErrno: 0, sqliteCode: SQLITE_BUSY,
-                                                  sqliteMessage: "database is locked").kind == .unreadable)
+        // A busy, locked or interrupted store is transient: the reader looks once
+        // more, and the service keeps the texts it has.
+        let busy = MessagesReadFailure.classify(systemErrno: 0, sqliteCode: SQLITE_BUSY,
+                                                sqliteMessage: "database is locked")
+        precondition(busy.kind == .transient && busy.diagnostics["reason_kind"] as? String == "transient"
+                     && busy.diagnostics["available"] as? Bool == false)
+        precondition(MessagesReadFailure.classify(systemErrno: 0, sqliteCode: SQLITE_LOCKED,
+                                                  sqliteMessage: "database table is locked").kind == .transient)
+        precondition(MessagesReadFailure.classify(systemErrno: 0, sqliteCode: SQLITE_INTERRUPT,
+                                                  sqliteMessage: "interrupted").kind == .transient)
+        precondition(MessagesReadFailure.classify(systemErrno: 0, sqliteCode: SQLITE_BUSY | (2 << 8),
+                                                  sqliteMessage: "database is locked").kind == .transient,
+                     "an extended busy code is still busy")
+        precondition(MessagesReadFailure.classify(systemErrno: 0, sqliteCode: SQLITE_CORRUPT,
+                                                  sqliteMessage: "database disk image is malformed").kind == .unreadable)
         let blank = MessagesReadFailure.classify(systemErrno: EIO, sqliteCode: SQLITE_IOERR, sqliteMessage: "")
         precondition(blank.kind == .unreadable && blank.reason.hasPrefix("Couldn't read Messages: ")
                      && !blank.reason.contains("Full Disk Access"))

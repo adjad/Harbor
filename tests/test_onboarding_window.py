@@ -50,9 +50,16 @@ def test_prompts_only_follow_a_click():
                          "Permissions.swift", "PageReader.swift", "Notifications.swift",
                          "DayCalendarWriter.swift"}, hits
     # The calendar sync asks for full Calendar access only when the person says Yes: the setup
-    # card's Yes and Settings' switch are the only callers.
+    # card's Yes and the switch in the notch's Settings › Brief are the only callers.
     callers = {name for name, text in _sources().items() if "DayCalendarWriter.ensureFullAccess()" in text}
-    assert callers == {"FirstRunSetupView.swift", "DayCalendarSettingsRow.swift"}, callers
+    assert callers == {"FirstRunSetupView.swift", "NotchSettings/NotchSettingsBrief.swift"}, callers
+    brief = _sources()["NotchSettings/NotchSettingsBrief.swift"]
+    assert brief.count("DayCalendarWriter.ensureFullAccess()") == 1
+    turn = _body(brief, "private func turnCalendar(_ on: Bool)")
+    assert "DayCalendarWriter.ensureFullAccess()" in turn
+    # Turning it off never asks, and only the switch turns it on.
+    assert turn.index("guard on else {") < turn.index("ensureFullAccess")
+    assert brief.count("turnCalendar(") == 2 and "set: { turnCalendar($0) }" in brief
     assert "requestFullAccessToEvents" in _sources()["DayCalendarWriter.swift"]
     notes = _sources()["Notifications.swift"]
     asking = _body(notes, "static func allowedAskingFirstTime() async -> Bool")
@@ -159,6 +166,10 @@ def test_every_harbor_window_can_be_minimized():
     for name, text in _sources().items():
         if name in {"main.swift", "NotchQA.swift", "Chat/ChatQA.swift"}:
             continue  # QA harness windows, never shown to a person
+        if name == "SettingsQADriver.swift":
+            # The settings render harness's capture window, compiled only into its QA build.
+            assert text.startswith("#if HARBOR_SETTINGS_QA\n") and text.rstrip().endswith("#endif"), name
+            continue
         for match in re.finditer(r"styleMask:\s*(\[[^\]]*\]|Self\.onboardingStyle)", text):
             mask = match.group(1)
             if mask == "Self.onboardingStyle":
@@ -247,7 +258,12 @@ def test_nothing_the_notch_opens_lands_under_it():
     assert start.index("Permissions.stepBack()") < start.index("self.beginRecording()")
     app = sources["AppDelegate.swift"]
     assert "stepAside()" in _body(app, "private func openFirstRunSetup(")
-    assert "stepAside()" in _body(app, "@objc private func openSettings()")
+    # Settings are the notch's own page: they open in the panel, which takes the
+    # keyboard, so nothing they show can land under it.
+    settings = _body(app, "private func showSettingsInNotch(")
+    assert "model.openSettings(section: section, modelsPage: modelsPage)" in settings
+    assert "panel.makeKeyAndOrderFront(nil)" in settings
+    assert "case .settings, .setup, .knowYou: break" in _body(app, "private func open(_ route: HarborRoute)")
     assert "stepAside()" in _body(app, "private func grantMoreAccess()")
     assert "case .chat, .chatList, .today, .research, .memory: stepAside()" in _body(app, "private func open(_ route: HarborRoute)")
     # It overrides the holds: this is what the person just asked for.
@@ -259,8 +275,10 @@ def test_nothing_the_notch_opens_lands_under_it():
     for name in ("OverlayView.swift", "Chat/ChatViews.swift", "NotchDayView.swift"):
         assert "Permissions.openFix(url)" in sources[name], name
     assert "harborOpenPermissions" not in sources["OverlayModel.swift"]
-    # The setup window stays where setup and Settings › Privacy use it.
-    assert "NotificationCenter.default.post(name: .harborOpenPermissions" in sources["SettingsView.swift"]
+    # The setup window stays where setup and Settings › General's Setup use it;
+    # Settings › Privacy's Review opens the notch's own permission page.
+    assert "NotificationCenter.default.post(name: .harborOpenPermissions" in sources["NotchSettings/NotchSettingsGeneral.swift"]
+    assert "model.openPermissionPage(nil)" in sources["NotchSettings/NotchSettingsPrivacy.swift"]
     page = sources["NotchPermissionPage.swift"]
     act = _body(page, "func act(_ item: Item)")
     assert "access.request(item)" in act and "settingsThroughRequest" in act and "openSettingsPane" in act
@@ -717,13 +735,17 @@ def test_notch_and_windows_wait_for_the_model_during_setup():
 
 
 def test_open_at_login_sits_with_the_permissions():
-    """dev8: the switch moved from How to use to the Permissions step (and Settings › Privacy)."""
+    """dev8: the switch moved from How to use to the Permissions step (and the notch's Settings › General)."""
     sources = _sources()
     setup = sources["FirstRunSetupView.swift"]
     assert "launchAtLoginRow" in _body(setup, "private var permissionsStep: some View")
     assert "launchAtLoginRow" not in _body(setup, "private var tourStep: some View")
-    settings = sources["SettingsView.swift"]
-    assert "launchAtLogin.set($0)" in settings and "LaunchAtLogin.isOn(launchAtLogin.status)" in settings
+    settings = sources["NotchSettings/NotchSettingsGeneral.swift"]
+    row = _body(settings, "private var launchAtLoginRow: some View")
+    assert 'NotchSettingsRow("Open Harbor when you log in"' in row
+    assert "launchAtLogin.set($0)" in row and "LaunchAtLogin.isOn(launchAtLogin.status)" in row
+    # Opt-in: only that switch adds Harbor to Login Items.
+    assert sum(text.count("launchAtLogin.set(") for text in sources.values()) == 2
 
 
 def test_how_to_use_starts_with_the_download():
@@ -811,11 +833,12 @@ def test_setup_can_be_changed_from_the_menu_for_two_days_and_the_notch_always():
     # Only the first finish starts the two days.
     assert "if defaults.object(forKey: FirstRunSetup.doneAtKey) == nil" in closed
     assert "openFirstRunSetup(at: .permissions)" in _body(app, "@objc private func changeSetupFromMenu()")
-    quick = sources["QuickSettingsView.swift"]
-    setup = _body(quick, "private var setupRow: some View")
+    general = sources["NotchSettings/NotchSettingsGeneral.swift"]
+    setup = _body(general, "private var setupRow: some View")
     assert "NotificationCenter.default.post(name: .harborOpenPermissions" in setup
     # No time limit in the notch.
-    assert "doneAt" not in setup and "offersChangeSetup" not in quick
+    assert "doneAt" not in setup and "offersChangeSetup" not in general
+    assert "offersChangeSetup" not in sources["QuickSettingsView.swift"]
 
 
 def test_ask_always_asks_the_service_even_after_setup_said_no_model():

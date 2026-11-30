@@ -321,7 +321,10 @@ def check_mtp_fallback(mx):
     originals = {name: getattr(bg, name) for name in (
         "_is_mtp_batch_eligible", "_mtp_common_eligible", "_allows_new_mtp_activation",
         "_singleton_mtp_handoff_ready", "_prepare_mtp_state_for_next", "_mtp_next",
-        "_reconcile_mtp_to_standard", "_spec_command_buffers", "_mtp_park_state_for_batch")}
+        "_reconcile_mtp_to_standard", "_mtp_park_state_for_batch")}
+    # oMLX up to 0.8.3 wrapped the MTP step in _spec_command_buffers; 0.8.4 has no such helper.
+    if hasattr(bg, "_spec_command_buffers"):
+        originals["_spec_command_buffers"] = bg._spec_command_buffers
     common = originals["_mtp_common_eligible"]
     import contextlib
 
@@ -329,6 +332,8 @@ def check_mtp_fallback(mx):
         batch = lm_generate.GenerationBatch.__new__(lm_generate.GenerationBatch)
         batch.model = SimpleNamespace()
         batch.uids = [7]
+        # Past its first token: oMLX 0.8.4 streams the prompt's token before MTP starts.
+        batch._num_tokens = [1]
         if activated:
             batch._omlx_mtp_state = state
         rebuilt = []
@@ -338,7 +343,8 @@ def check_mtp_fallback(mx):
         bg._allows_new_mtp_activation = lambda b, attr: True
         bg._singleton_mtp_handoff_ready = lambda b: False
         bg._mtp_park_state_for_batch = lambda b: None
-        bg._spec_command_buffers = lambda model=None: contextlib.nullcontext()
+        if "_spec_command_buffers" in originals:
+            bg._spec_command_buffers = lambda model=None: contextlib.nullcontext()
         if activated:
             bg._prepare_mtp_state_for_next = lambda b: state
             bg._mtp_next = lambda b, s: (_ for _ in ()).throw(error)

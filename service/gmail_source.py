@@ -211,6 +211,7 @@ _auth: dict[tuple[str, str], dict | None] = _Bounded(META_CACHE_MAX, keep=lambda
 _access: dict[str, dict] = {}
 _epochs: dict[str, int] = {}
 _locks: dict[tuple[str, str], asyncio.Lock] = {}
+_token_locks: dict[str, asyncio.Lock] = {}
 _context: ContextVar[tuple[str, dict, int] | None] = ContextVar("gmail_account", default=None)
 _pending_flow: dict | None = None
 _flow_generation = 0
@@ -783,6 +784,10 @@ def status() -> dict:
                "expired": expired, "expired_at": item.get("auth_expired") or None,
                "client_source": "builtin" if item.get("client_source") == "builtin" else "user",
                "mail_account_id": item.get("mail_account_id", ""),
+               # The Mail account found to hold this mailbox (email_tools binds it):
+               # the app needs no Mail read for an account a Google link covers.
+               "inferred_native_id": str((E._external_accounts.get(email) or {}).get("inferred_native_id")
+                                         or item.get("inferred_native_id", "") or ""),
                "calendar": has_calendar(email, item), **C.account_status(email)}
         rows.append({**row, **account_state(row, workspace), "note": account_note(row)})
     first = rows[0] if rows else {}
@@ -923,8 +928,20 @@ async def _access_token(http: httpx.AsyncClient) -> str:
     cached = _access.get(email, {})
     if cached.get("token") and time.time() < cached.get("expires", 0) - 60:
         return cached["token"]
+    # One refresh per account at a time: the parts sync concurrently, and each
+    # POSTing the same refresh token races Google into invalid_grant.
+    async with _token_locks.setdefault(email, asyncio.Lock()):
+        return await _refresh_access_token(http, email, cfg)
+
+
+async def _refresh_access_token(http: httpx.AsyncClient, email: str, cfg: dict) -> str:
     if not _still_connected():
         raise GmailError("Gmail connection changed during refresh")
+    cached = _access.get(email, {})
+    if cached.get("token") and time.time() < cached.get("expires", 0) - 60:
+        return cached["token"]  # Another part refreshed it while this one waited.
+    if (connected_accounts().get(email) or {}).get("auth_expired"):
+        raise GmailError("Google sign-in expired; reconnect this account in Settings ▸ Google")
     response = await http.post(TOKEN_URL, data={
         "client_id": cfg.get("client_id", ""), "client_secret": cfg.get("client_secret", ""),
         "refresh_token": cfg.get("refresh_token", ""), "grant_type": "refresh_token"})
@@ -1115,7 +1132,9 @@ def parse_metadata(message: dict) -> dict:
             "message_id": _clean(_header(payload, "Message-ID")),
             "in_reply_to": _clean(_header(payload, "In-Reply-To")),
             "auth_results": _auth_results(payload),
-            "unread": "UNREAD" in (message.get("labelIds") or [])}
+            "unread": "UNREAD" in (message.get("labelIds") or []),
+            # Which labels it carries (a filter's "Finance"): _sync_folders names its folder.
+            "labels": [str(label) for label in message.get("labelIds") or [] if isinstance(label, str)]}
 
 
 def _sender_field(meta: dict) -> str:
@@ -1489,8 +1508,9 @@ async def _list_ids(http, limit: int, *, query: str = "", unread: bool = False,
     ids: list[str] = []
     page = ""
     while len(ids) < limit:
-        params: list[tuple[str, str]] = [("labelIds", label),
-                                         ("maxResults", str(min(500, limit - len(ids))))]
+        # No label: the query alone decides (mail outside the Inbox, _sync_folders).
+        params: list[tuple[str, str]] = ([("labelIds", label)] if label else []) + [
+            ("maxResults", str(min(500, limit - len(ids))))]
         if unread:
             params.append(("labelIds", "UNREAD"))
         if query:
@@ -1505,11 +1525,27 @@ async def _list_ids(http, limit: int, *, query: str = "", unread: bool = False,
     return ids[:limit]
 
 
-async def _ensure_meta(http, ids: list[str]) -> None:
+def _one_message_failed(exc: Exception) -> bool:
+    """One message's own fetch failed (an HTTP error on its path, a timeout, a
+    payload that won't parse): the rest of the pass goes on without it. A
+    sign-in, token, connection or API-setup error is the account's and is not."""
+    if isinstance(exc, GmailError):
+        text = str(exc)
+        return text.startswith("messages/") and not text.endswith(": unauthorized")
+    return isinstance(exc, (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError))
+
+
+async def _ensure_meta(http, ids: list[str]) -> list[str]:
+    """Fetch the metadata not cached yet; returns the ids whose fetch failed,
+    which callers count as skipped. A message gone since the listing is skipped
+    silently, as before. When every one of several fetches fails the cause is
+    the account's (offline), so the first error is raised."""
     account = _current()[0]
     missing = [i for i in ids if (account, i) not in _meta]
     _touch(_meta, [(account, i) for i in ids])
     gate = asyncio.Semaphore(FETCH_CONCURRENCY)
+    failed: list[str] = []
+    errors: list[Exception] = []
 
     async def one(message_id: str) -> None:
         async with gate:
@@ -1520,13 +1556,24 @@ async def _ensure_meta(http, ids: list[str]) -> None:
                     ("metadataHeaders", "Message-ID"), ("metadataHeaders", "In-Reply-To"),
                     # Read by service/mail_auth.py; same gmail.readonly scope, no new consent.
                     ("metadataHeaders", "Authentication-Results")])
+                meta = parse_metadata(data)
             except GmailMessageGone:
                 return          # callers skip ids with no metadata
-            meta = parse_metadata(data)
+            except Exception as exc:  # noqa: BLE001 — only one message's own failure is kept
+                if not _one_message_failed(exc):
+                    raise
+                failed.append(message_id)
+                errors.append(exc)
+                return
             _meta[(account, message_id)] = meta
             _remember_auth(account, message_id, meta)
 
     await asyncio.gather(*(one(i) for i in missing))
+    if len(missing) > 1 and len(failed) == len(missing):
+        raise errors[0]
+    if failed:
+        print(f"[gmail] skipped {len(failed)} message(s) whose metadata could not be read", flush=True)
+    return failed
 
 
 async def tab_message_ids(days: int, tabs: tuple[str, ...] = ("promotions", "social", "forums"),
@@ -1564,17 +1611,66 @@ def _lines(ids: list[str], unread_ids: set[str], account: str) -> str:
     return "\n".join(rows)
 
 
-async def _sync_headers(http, account: str) -> None:
+async def _publish_mail(account: str, **parts: str) -> None:
+    """Publish one account's snapshot; its disk write runs off the event loop."""
     from service.tools import email_tools
+    async with email_tools.persistence_off_loop():
+        email_tools.cache_external_emails(account=account, **parts)
+
+
+async def _sync_headers(http, account: str) -> None:
     ids = await _list_ids(http, HEADERS_LIMIT)
     unread = set(await _list_ids(http, HEADERS_LIMIT, unread=True))
-    await _ensure_meta(http, ids)
+    skipped = len(await _ensure_meta(http, ids) or ())
     if not _still_connected():
         return
     cap = int(len(ids) >= HEADERS_LIMIT)
-    headers = _lines(ids, unread, account) + f"\nC2\x01{account}\x01{account}\x01{len(ids)}\x010\x01{cap}"
-    email_tools.cache_external_emails(account=account, headers=headers)
+    headers = _lines(ids, unread, account) + f"\nC2\x01{account}\x01{account}\x01{len(ids)}\x01{skipped}\x01{cap}"
+    await _publish_mail(account, headers=headers)
     _last.setdefault(account, {})["headers"] = time.time()
+    try:
+        await _sync_folders(http, account)
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 — mail outside the Inbox is an addition: the Inbox sync stands
+        pass
+
+
+# Unread mail of the last week that one of the person's own filters labelled and
+# moved out of the Inbox (a "Finance" or "School" label with Skip the Inbox): the
+# Inbox reads above never see it. Never Spam, Trash, Sent, Drafts, chats, the
+# Promotions or Social tabs, or archived mail with no label of the person's own.
+# Headers only, newest first, at most FOLDER_LIMIT; how many more there were is
+# reported ("F2"), from one listing of at most FOLDER_LIST_LIMIT ids.
+FOLDER_DAYS = 7
+FOLDER_LIMIT = 60
+FOLDER_LIST_LIMIT = 500
+FOLDER_QUERY = (f"is:unread newer_than:{FOLDER_DAYS}d has:userlabels -in:inbox -in:spam -in:trash "
+                "-in:sent -in:drafts -in:chats -category:promotions -category:social")
+_label_names: dict[str, dict[str, str]] = {}
+
+
+async def _sync_folders(http, account: str) -> None:
+    ids = await _list_ids(http, FOLDER_LIST_LIMIT, query=FOLDER_QUERY, label="")
+    kept = ids[:FOLDER_LIMIT]
+    await _ensure_meta(http, kept)
+    metas = [_meta[(account, i)] for i in kept if (account, i) in _meta]
+    names = _label_names.get(account, {})
+    if any(label not in names for meta in metas for label in meta.get("labels") or () if label.startswith("Label_")):
+        listing = await _get(http, "labels")
+        names = {str(item.get("id")): _clean(str(item.get("name") or ""))
+                 for item in listing.get("labels") or [] if isinstance(item, dict) and item.get("type") == "user"}
+        _label_names[account] = names
+    if not _still_connected():
+        return
+    # The listing decides what is outside the Inbox and unread; a label only names the
+    # folder (metadata is cached, so a label added since may be missing from it).
+    rows = [header_line(meta, account, True) + _FS
+            + next((names[label] for label in meta.get("labels") or () if names.get(label)), "Gmail label")
+            for meta in metas]
+    if len(ids) > len(kept):
+        rows.append(_FS.join(["F2", account, account, str(len(ids) - len(kept))]))
+    await _publish_mail(account, folders="\n".join(rows))
 
 
 async def _sync_sent(http, account: str) -> None:
@@ -1602,7 +1698,6 @@ def _with_read_state(record: str, unread: bool) -> str:
 
 
 async def _sync_raw(http, account: str) -> None:
-    from service.tools import email_tools
     cloud = _cloud()
     raw_limit = CLOUD_RAW_LIMIT if cloud else RAW_LIMIT
     week_limit = CLOUD_WEEK_RAW_LIMIT if cloud else WEEK_RAW_LIMIT
@@ -1639,7 +1734,7 @@ async def _sync_raw(http, account: str) -> None:
     records = {i: fetched[i] if i in fetched else _with_read_state(known[i], i in unread)
                for i in ids if i in fetched or i in known}
     _raw[account] = records
-    email_tools.cache_external_emails(account=account, raw=_RS.join(records.values()))
+    await _publish_mail(account, raw=_RS.join(records.values()))
     _last.setdefault(account, {})["raw"] = time.time()
 
 
@@ -1649,7 +1744,6 @@ async def _sync_raw_pass(http, account: str, ids: list[str], store: dict[str, st
     missing bodies, each kept in `store` (`_raw[account]`) the moment it lands, then
     every listed body held so far published newest first. Done (`_last`) only once
     nothing is missing, so the next run continues a busy inbox where this one stopped."""
-    from service.tools import email_tools
     batch = missing[:CLOUD_RAW_FETCHES_PER_PASS]        # `ids` lists newest first
     fresh: set[str] = set()
     gone: set[str] = set()
@@ -1673,7 +1767,7 @@ async def _sync_raw_pass(http, account: str, ids: list[str], store: dict[str, st
     records = {i: store[i] if i in fresh else _with_read_state(store[i], i in unread)
                for i in ids if i in store}
     _raw[account] = records
-    email_tools.cache_external_emails(account=account, raw=_RS.join(records.values()))
+    await _publish_mail(account, raw=_RS.join(records.values()))
     if len(records) == len(ids) - len(gone):
         _last.setdefault(account, {})["raw"] = time.time()
 
@@ -1699,7 +1793,6 @@ def _with_header_read_state(line: str, unread: bool) -> str:
 
 
 async def _sync_history(http, account: str) -> None:
-    from service.tools import email_tools
     cloud = _cloud()
     limit = CLOUD_HISTORY_LIMIT if cloud else HISTORY_LIMIT
     days = CLOUD_HISTORY_DAYS if cloud else HISTORY_DAYS
@@ -1708,12 +1801,12 @@ async def _sync_history(http, account: str) -> None:
     if cloud:
         await _sync_history_pass(http, account, ids, unread, limit)
         return
-    await _ensure_meta(http, ids)
+    skipped = len(await _ensure_meta(http, ids) or ())
     if not _still_connected():
         return
     cap = int(len(ids) >= limit)
-    history = _lines(ids, unread, account) + f"\nC2\x01{account}\x01{account}\x01{len(ids)}\x010\x01{cap}"
-    email_tools.cache_external_emails(account=account, history=history)
+    history = _lines(ids, unread, account) + f"\nC2\x01{account}\x01{account}\x01{len(ids)}\x01{skipped}\x01{cap}"
+    await _publish_mail(account, history=history)
     _last.setdefault(account, {})["history"] = time.time()
 
 
@@ -1722,7 +1815,6 @@ async def _sync_history_pass(http, account: str, ids: list[str], unread: set[str
     CLOUD_HISTORY_FETCHES_PER_PASS unseen headers (newest first), and publish every
     line held so far. A partial walk carries the cap flag, so coverage says there is
     more; it is done (`_last`) only once every listed id has a line."""
-    from service.tools import email_tools
     prior = _cached_history_lines(account)
     unseen = [i for i in ids if (account, i) not in _meta and i not in prior]
     await _ensure_meta(http, unseen[:CLOUD_HISTORY_FETCHES_PER_PASS])
@@ -1737,7 +1829,7 @@ async def _sync_history_pass(http, account: str, ids: list[str], unread: set[str
     done = len(rows) == len(ids)
     cap = int(len(ids) >= limit or not done)
     history = "\n".join(rows) + f"\nC2\x01{account}\x01{account}\x01{len(rows)}\x010\x01{cap}"
-    email_tools.cache_external_emails(account=account, history=history)
+    await _publish_mail(account, history=history)
     if done:
         _last.setdefault(account, {})["history"] = time.time()
 
@@ -1791,7 +1883,8 @@ async def _sync_account(account: str, parts: tuple[str, ...]) -> bool:
 async def sync(parts: tuple[str, ...] = ("headers",)) -> bool:
     from service.tools import email_tools as E
     accounts = connected_accounts()
-    E.configure_external_accounts(accounts)
+    async with E.persistence_off_loop():
+        E.configure_external_accounts(accounts)
     if not accounts:
         return False
     results = await asyncio.gather(*(_sync_account(account, parts) for account in accounts))
@@ -1805,7 +1898,8 @@ async def refresh_if_stale(max_age: float = 60.0, timeout: float = 12.0,
     accounts = connected_accounts()
     if not accounts:
         return
-    E.configure_external_accounts(accounts)
+    async with E.persistence_off_loop():
+        E.configure_external_accounts(accounts)
 
     async def refresh(account):
         needed = tuple(part for part in parts if not _last.get(account, {}).get(part) or
@@ -1829,7 +1923,8 @@ async def run() -> None:
     E.configure_external_accounts(connected_accounts())
     while True:
         accounts = connected_accounts()
-        E.configure_external_accounts(accounts)
+        async with E.persistence_off_loop():       # every minute: its disk write leaves the loop
+            E.configure_external_accounts(accounts)
         async def update(account, part):
             try:
                 await asyncio.wait_for(_sync_account(account, (part,)), 30)

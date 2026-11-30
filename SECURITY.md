@@ -42,4 +42,4 @@ oMLX or Google's services themselves, and the known limits listed in the README.
 
 ## Supported versions
 
-Only the latest commit on `main` and the most recent release, once there is one.
+Only the latest commit on `main` and the most recent published release.

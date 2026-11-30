@@ -100,6 +100,11 @@ enum StudyCredentialStore {
             throw StudyCredentialError.storage
         }
         trusted.append(me)
+        // Trusting /usr/bin/security lets the backend read the key without a prompt, but
+        // it also lets any process running as this user read it silently by running that
+        // tool. The narrower fix is to hand the key to the backend over the credential
+        // pipe (BackendCredentials.writePipe), which today carries only the engine keys
+        // at launch, and then drop this entry.
         var reader: SecTrustedApplication?
         guard SecTrustedApplicationCreateFromPath("/usr/bin/security", &reader) == errSecSuccess,
               let reader else { throw StudyCredentialError.storage }

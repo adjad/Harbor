@@ -90,6 +90,18 @@ struct ReminderRow: Equatable {
     var otherFacts: [String] = []
 }
 
+/// A reminder's due time as a whole minute since 1970. A time outside (0, year 10000), the
+/// backend's own bound (verified_reminders._timestamp), is a fault and has no minute, so a
+/// bad value from the backend can never trap the conversion.
+enum ReminderMinute {
+    static let latestTimestamp: Double = 253402300800
+
+    static func of(_ ts: Double) -> Int? {
+        guard ts.isFinite, ts > 0, ts < latestTimestamp else { return nil }
+        return Int(ts / 60)
+    }
+}
+
 /// What a claimed creation asked for.
 struct ReminderCreateTarget: Equatable {
     let title: String
@@ -99,7 +111,10 @@ struct ReminderCreateTarget: Equatable {
 
     func matches(_ row: ReminderRow) -> Bool {
         guard row.title == title else { return false }
-        if dueDate.isEmpty { return row.dueMinute == Int(dueTs / 60) && row.allDayDate == nil }
+        if dueDate.isEmpty {
+            guard let minute = ReminderMinute.of(dueTs) else { return false }
+            return row.dueMinute == minute && row.allDayDate == nil
+        }
         return row.allDayDate == dueDate && row.alarmCount == 0
     }
 }

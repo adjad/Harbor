@@ -12,6 +12,8 @@ enum OnboardingPalette {
     static let lilac = Color(red: 0.73, green: 0.74, blue: 0.96)
     /// The faint fill under an onboarding card and the "Try asking" prompts.
     static let cardFill = Color.white.opacity(0.04)
+    /// Done and connected: the notch's ok ink, for this always-dark window.
+    static let ok = Color(nsColor: HarborInk.rgb(HarborInk.ok.dark))
 }
 
 /// Dark and frosted: the window's own material, with a faint violet glow at
@@ -180,7 +182,7 @@ struct OnboardingGoogleStep: View {
             HStack(spacing: 12) {
                 Image(systemName: account.state == .connected ? "checkmark.circle.fill" : "exclamationmark.circle")
                     .font(.system(size: 15))
-                    .foregroundStyle(account.state == .connected ? Color.green.opacity(0.85) : Theme.warn)
+                    .foregroundStyle(account.state == .connected ? OnboardingPalette.ok : Theme.warn)
                     .frame(width: 30, height: 30)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
@@ -195,7 +197,7 @@ struct OnboardingGoogleStep: View {
                         .disabled(model.authorizing)
                 }
             }
-            toolLine("Shared", tools.granted, icon: "checkmark", color: Color.green.opacity(0.85))
+            toolLine("Shared", tools.granted, icon: "checkmark", color: OnboardingPalette.ok)
             if !tools.declined.isEmpty {
                 toolLine("Not shared", tools.declined, icon: "minus", color: Theme.textMuted)
                 Text("To add them, sign in again and tick their boxes on Google's screen.")

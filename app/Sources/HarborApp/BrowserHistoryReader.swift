@@ -127,16 +127,17 @@ final class PrivacySyncChannel: ObservableObject {
 // Reads recent Safari + Chrome browsing history directly from their SQLite
 // databases and pushes it to the backend for the search_browser_history tool
 // — same direct-SQLite pattern as MessagesReader (chat.db), for the same reason:
-// neither browser exposes history via AppleScript. Opens READ-ONLY; both
-// browsers keep their history DB in WAL mode while running, which safely
-// supports concurrent readers, so no copy-aside is needed (same reasoning
-// as MessagesReader).
+// neither browser exposes history via AppleScript. Safari's History.db is
+// opened READ-ONLY in place: Safari keeps it in WAL mode, which safely supports
+// concurrent readers (same reasoning as MessagesReader). Chrome holds its
+// History in exclusive locking mode while it runs, so it is read from a
+// private copy that is deleted right after (privateHistoryCopy).
 //
 // Off by default. Unlike Mail/Notes/Messages — which sync as soon as their
 // own TCC permission is granted — this piggybacks on the Full Disk Access
 // grant that Permissions.swift requests for the file/shell tools, so a
 // silent default-on here would repurpose that grant to read something the
-// user never separately agreed to. SettingsView's "Browser History" toggle
+// user never separately agreed to. The Privacy section's "Browser history" switch
 // (key below) is the actual consent; this class no-ops until it's on.
 //
 // Only domain + path + title + visit time leave the machine — query strings
@@ -329,10 +330,45 @@ final class BrowserHistoryReader {
         return Array(merged.prefix(limit))
     }
 
+    /// A private copy of a Chrome History file and its journal or WAL, if any, in a
+    /// fresh owner-only folder in this user's temporary directory; returns the folder,
+    /// which the caller deletes. The shared-memory index (-shm) is not copied: SQLite
+    /// rebuilds it from the WAL, and a live one copied mid-write would not match.
+    static func privateHistoryCopy(of path: String, fileManager: FileManager = .default) -> URL? {
+        let dir = fileManager.temporaryDirectory
+            .appendingPathComponent("harbor-history-" + UUID().uuidString, isDirectory: true)
+        do {
+            try fileManager.createDirectory(at: dir, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+        } catch { return nil }
+        let copy = dir.appendingPathComponent("History")
+        do {
+            try fileManager.copyItem(at: URL(fileURLWithPath: path), to: copy)
+            for suffix in ["-journal", "-wal"] where fileManager.fileExists(atPath: path + suffix) {
+                try fileManager.copyItem(at: URL(fileURLWithPath: path + suffix),
+                                         to: URL(fileURLWithPath: copy.path + suffix))
+            }
+            for file in (try? fileManager.contentsOfDirectory(atPath: dir.path)) ?? [] {
+                try fileManager.setAttributes([.posixPermissions: 0o600],
+                                              ofItemAtPath: dir.appendingPathComponent(file).path)
+            }
+        } catch {
+            try? fileManager.removeItem(at: dir)
+            return nil
+        }
+        return dir
+    }
+
     // visits.visit_time / urls.last_visit_time are Chrome-epoch microseconds.
     private func readChrome(_ path: String, days: Int = 30, limit: Int = 5000) -> [String]? {
+        guard let copyDir = Self.privateHistoryCopy(of: path) else { return nil }
+        // Registered first, so it runs after the database below is closed.
+        defer { try? FileManager.default.removeItem(at: copyDir) }
+        // Read-write on the private copy only, so SQLite can finish a journal or WAL
+        // copied with it; nothing here writes.
         var db: OpaquePointer?
-        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+        guard sqlite3_open_v2(copyDir.appendingPathComponent("History").path, &db,
+                              SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
             sqlite3_close(db)
             return nil
         }

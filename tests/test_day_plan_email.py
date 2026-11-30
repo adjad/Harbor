@@ -737,7 +737,9 @@ def native_observer_flows(tmp_path_factory):
     history = (root / "app/Sources/HarborApp/MailHistoryMerge.swift").read_text()
     labels = (root / "app/Sources/HarborApp/MailDBReader.swift").read_text()
     permissions = (root / "app/Sources/HarborApp/Permissions.swift").read_text()
+    recache = (root / "app/Sources/HarborApp/MailRecache.swift").read_text()
     pieces = {
+        "// HARBOR_OBSERVER_RAW_WINDOW": recache[recache.index("enum MailRawWindow {"):],
         "// HARBOR_OBSERVER_PERMISSIONS": permissions[permissions.index("    static func unaskedAutomation("):permissions.index("    // MARK: Grant More Access")],
         "// HARBOR_OBSERVER_PURE_HISTORY": history,
         "// HARBOR_OBSERVER_CAPTURE_ORDER": source[source.index("private final class MailIdentityCaptureOrder {"):source.index("// Reads recent Mail.app inbox headers.")],
@@ -1167,7 +1169,7 @@ def test_actual_native_scan_builders_compile_by_stable_identity(tmp_path):
                 precondition(selector.contains("enabled of scanAccount"))
                 precondition(!selector.contains("of account \""))
                 let sources = [generator.headerScript(account: target, limit: 2),
-                               generator.rawScript(account: target, limit: 2),
+                               generator.rawScript(account: target, start: 1, count: 2, cutoff: 1700000000),
                                generator.historyBatchScript(account: target, start: 1, count: 2),
                                generator.historyBatchScript(account: target, start: 2, count: 2, cutoff: 1700000000)]
                 for source in sources {
@@ -1183,7 +1185,8 @@ def test_actual_native_scan_builders_compile_by_stable_identity(tmp_path):
     binary = tmp_path / 'scan-compile'
     result = subprocess.run(['swiftc', '-parse-as-library', '-swift-version', '5',
         '-module-cache-path', str(tmp_path / 'module-cache'), str(generated),
-        str(root / 'app/Sources/HarborApp/MailHistoryMerge.swift'), '-o', str(binary)],
+        str(root / 'app/Sources/HarborApp/MailHistoryMerge.swift'),
+        str(root / 'app/Sources/HarborApp/MailRecache.swift'), '-o', str(binary)],
         capture_output=True, text=True, timeout=90)
     assert result.returncode == 0, result.stderr
     result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)

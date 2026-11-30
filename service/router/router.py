@@ -1,4 +1,4 @@
-"""The MoE router — decides which expert handles a request.
+"""Harbor's router — decides which expert handles a request.
 
 Layered for speed: cheap keyword rules catch the obvious cases instantly; an LLM
 fallback (the fast model) resolves the ambiguous ones. Output is a role + flags.
@@ -1534,10 +1534,9 @@ async def _semantic_core(text: str, *, context_open: bool = False) -> list[str]:
 
     Write intent comes from `has_write_intent` — the same test the domain routes
     use — rather than a second copy living in the retrieval layer. That matters
-    for the reason [[moe-tool-subset-routing]] records: a subset built from a
-    read-only reading of a request that was actually a send silently loses the
-    send tool, and the model then reasons correctly toward an action it has no
-    way to perform.
+    because a subset built from a read-only reading of a request that was
+    actually a send silently loses the send tool, and the model then reasons
+    correctly toward an action it has no way to perform.
     """
     writing = has_write_intent(text)
     provider = "lexical"
@@ -2525,7 +2524,7 @@ class RouteDecision:
     # user's message) and the configuration this project measured as worst at
     # tool selection (5-7 offered -> 3/3 correct, all 44 -> 2/3). It also does
     # not survive the Capability Atlas work: the same route is ~42,000 tokens at
-    # 198 tools. See [[moe-context-window-budget]].
+    # 198 tools.
     #
     # An earlier version made this opt-in via a `retrieve_tools` flag, which
     # covered only the one route it was added for — "what do I have open" hit a
@@ -4725,7 +4724,7 @@ def _domain_subset(t: str, pre_claims: list[_Claim] | None = None) -> RouteDecis
         # four _ALL_SOURCES separately — "what do I need to know this morning"
         # is exactly the composite question it exists to answer in one shot
         # instead of four, which also means four fewer decode-dominated steps
-        # (see [[moe-decode-dominates-latency]]) when the model reaches for it.
+        # when the model reaches for it.
         # get_my_day_plan is the Brief's own ranked plan for today, the answer
         # to "what should I do today" in one read.
         subset += [*_ALL_SOURCES, "daily_brief", "get_my_day_plan"]

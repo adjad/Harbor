@@ -26,7 +26,8 @@ How far back Sent mail counts: any time before the message. No cutoff is added h
 cutoff can only weaken the proof's reach, never its strength (a person who wrote to an address
 long ago did write to it). The real reach is what the readers supply: Google-linked accounts'
 Sent sync covers gmail_source.SENT_DAYS (8 days) and Apple Mail's Sent index is read for
-bridge.SENT_DAYS_MAX (31 days). An older correspondent is simply not proven by Sent mail.
+sources.NATIVE_SENT_READ_DAYS (31 days, bridge.SENT_DAYS_MAX). An older correspondent is
+simply not proven by Sent mail.
 
 What the rows expose: Gmail Sent rows carry the raw To header only (gmail_source._sync_sent);
 Apple Mail's carry up to five To recipients, or Cc when there is no To (MailMemoryReader's
@@ -42,9 +43,9 @@ SENT_UNCHECKED = "sent mail could not be checked"
 UNKNOWN = "not someone you have written to or saved"
 
 # A linked Google account's Sent list is current when synced this recently (the same bar
-# the follow-ups feature uses), and Apple Mail's Sent index is re-read at most this often.
+# the follow-ups feature uses). Apple Mail's Sent index is the shared read in
+# sources.read_native_sent, waited on at most this long.
 GMAIL_SENT_FRESH_S = 600.0
-NATIVE_SENT_EVERY_S = 300.0
 NATIVE_SENT_TIMEOUT_S = 10.0
 
 
@@ -115,9 +116,6 @@ def known(address, *, before_ts, sent_rows, sent_fresh, contact_addresses, mine)
 
 # --- production readers -----------------------------------------------------------------
 
-_native: dict = {"at": None, "rows": None}
-
-
 def _gmail_rows(now: float) -> tuple[list[dict], bool]:
     """Sent rows of the linked Google accounts whose Sent mail is current: signed in and
     synced within GMAIL_SENT_FRESH_S, and whether any account is current. A stale account's
@@ -137,20 +135,12 @@ def _gmail_rows(now: float) -> tuple[list[dict], bool]:
 
 
 async def _native_rows(now: float) -> list[dict] | None:
-    """Apple Mail's Sent rows, read through the app at most every NATIVE_SENT_EVERY_S, or
-    None when the last read failed (the app is away, Mail can't be read, it timed out)."""
-    import asyncio
-    at = _native["at"]
-    if at is None or not 0 <= now - at < NATIVE_SENT_EVERY_S:
-        _native.update(at=now, rows=None)
-        try:
-            from service.mail_memory import bridge
-            rows, _capped = await asyncio.wait_for(
-                bridge.read_sent(bridge.SENT_DAYS_MAX, timeout=NATIVE_SENT_TIMEOUT_S - 1), NATIVE_SENT_TIMEOUT_S)
-            _native.update(rows=list(rows))
-        except Exception:  # noqa: BLE001 — not read: not fresh
-            pass
-    return None if _native["rows"] is None else list(_native["rows"])
+    """Apple Mail's Sent rows from the shared read (sources.read_native_sent: every row it
+    read, re-read at most every few minutes), or None when the latest read failed (the app
+    is away, Mail can't be read, it timed out)."""
+    from service.proactive.sources import read_native_sent
+    read = await read_native_sent(now, timeout=NATIVE_SENT_TIMEOUT_S)
+    return None if read is None else list(read[0])
 
 
 async def read_sent(now: float | None = None) -> tuple[list[dict] | None, bool]:

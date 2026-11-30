@@ -7,10 +7,12 @@ dataset's ROUTER_FINDINGS.md: a family that fails here cannot be answered by
 any model, so it is a router fix, not a training target.
 
 No model and no engine: the oMLX port is closed and retrieval uses the stub
-embedder, so retrieval-dependent menus are approximate. Run:
+embedder, so retrieval-dependent menus are approximate. The families module is
+not part of this repository: supply the dataset's own families.py (a module
+that defines FAMILIES). Run:
 
     .venv/bin/python scripts/toolbench/family_route_audit.py \\
-        --families training/mellum-dataset-r1-20261014/families.py [--only id,id] [--json out.json]
+        --families path/to/dataset/families.py [--only id,id] [--json out.json]
 """
 from __future__ import annotations
 

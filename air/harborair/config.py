@@ -9,9 +9,12 @@ overlay pattern, and for the same reason, as the Pro's service/config.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import secrets
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -70,9 +73,22 @@ DEFAULTS: dict[str, Any] = {
     "max_items_per_call": 60,
 
     # --- Networking --------------------------------------------------------
-    "bind_host": "0.0.0.0",   # not 127.0.0.1, or the Pro can't reach it
+    # "" listens on loopback (the reader app) and on this Mac's Tailscale address
+    # (the Pro), never the LAN; see bind_hosts(). Any other value is the one
+    # address to listen on: "0.0.0.0" opens every network, on purpose only.
+    "bind_host": "",
     "bind_port": 8767,
 }
+
+LOOPBACK = "127.0.0.1"
+_TAILSCALE_V4 = ipaddress.ip_network("100.64.0.0/10")
+# The same places service/phone_gateway/tailscale.py looks (this package is
+# installed on its own, without the Pro's service/).
+_TAILSCALE_CANDIDATES = (
+    "/usr/local/bin/tailscale",
+    "/opt/homebrew/bin/tailscale",
+    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+)
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -112,13 +128,45 @@ def save(patch: dict[str, Any]) -> dict[str, Any]:
     return load()
 
 
+def tailscale_ipv4() -> str | None:
+    """This Mac's Tailscale IPv4 (`tailscale ip -4`), or None."""
+    binary = shutil.which("tailscale") or next(
+        (c for c in _TAILSCALE_CANDIDATES if os.access(c, os.X_OK)), None)
+    if binary is None:
+        return None
+    try:
+        proc = subprocess.run([binary, "ip", "-4"], capture_output=True, text=True,
+                              timeout=8, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    for line in proc.stdout.splitlines():
+        try:
+            addr = ipaddress.IPv4Address(line.strip())
+        except ValueError:
+            continue
+        if addr in _TAILSCALE_V4:
+            return str(addr)
+    return None
+
+
+def bind_hosts(cfg: dict[str, Any]) -> list[str]:
+    """The addresses the service listens on. An explicit `bind_host` is used as
+    given; otherwise loopback, plus the Tailscale address when there is one."""
+    host = str(cfg.get("bind_host") or "").strip()
+    if host:
+        return [host]
+    tailscale = tailscale_ipv4()
+    return [LOOPBACK, tailscale] if tailscale else [LOOPBACK]
+
+
 def api_key() -> str:
     """Shared secret required on every endpoint except /health.
 
-    Cheap defense in depth on top of Tailscale's own ACLs — this service binds
-    0.0.0.0 and serves summaries of the user's mail, so it should not be
-    readable by anything else that happens to be on the LAN. Generated once and
-    persisted; the same value has to be configured on the Pro.
+    Defense in depth on top of the bind address and Tailscale's own ACLs: this
+    service serves summaries of the user's mail. Generated once and persisted
+    (0600, never printed or logged); the same value has to be configured on the Pro.
     """
     ensure_state_dir()
     try:

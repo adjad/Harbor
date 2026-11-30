@@ -232,12 +232,10 @@ final class CheckInModel: ObservableObject {
         cancelQueue.onChange = { [weak self] in self?.syncCancelState() }
     }
 
-    /// A window is open or a request is out: the card must stay where the
-    /// person can see Undo and the outcome.
-    var hasCancelActivity: Bool { !pendingCancels.isEmpty || !cancelling.isEmpty }
-    var hasCancelOutcomes: Bool { !cancelled.isEmpty || !cancelFailures.isEmpty }
     /// The card's own cancels (an unknown origin is the card's, as before the timeline had any).
     func isCardCancel(_ id: String) -> Bool { cancelFromCard[id] ?? true }
+    /// A window is open or a request is out: the card must stay where the
+    /// person can see Undo and the outcome.
     var hasCardCancelActivity: Bool {
         pendingCancels.keys.contains(where: isCardCancel) || cancelling.contains(where: isCardCancel)
     }
@@ -387,20 +385,21 @@ final class CheckInModel: ObservableObject {
 
     func keep(_ event: CheckInEvent) { kept.insert(event.id) }
 
-    /// Other times for `event`, from the planner. Empty when nothing fits or
-    /// the service is away; the card then offers only "Other time".
-    func moveSuggestions(for event: CheckInEvent, day: String, timezone: String) async -> [MoveSlot] {
+    /// Other times for `event`, from the planner. Empty when nothing fits; nil
+    /// when the service is away or answered with something unreadable, so the
+    /// card can say so and offer a retry rather than claim nothing fits.
+    func moveSuggestions(for event: CheckInEvent, day: String, timezone: String) async -> [MoveSlot]? {
         var components = URLComponents(url: HarborClient.baseURL.appendingPathComponent("assistant/checkin/move_suggestions"),
                                        resolvingAgainstBaseURL: false)!
         components.queryItems = [URLQueryItem(name: "event_id", value: event.id),
                                  URLQueryItem(name: "day", value: day),
                                  URLQueryItem(name: "timezone", value: timezone)]
-        guard let url = components.url else { return [] }
+        guard let url = components.url else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false,
-              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return [] }
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
         return (object["suggestions"] as? [[String: Any]] ?? []).compactMap(MoveSlot.init)
     }
 
@@ -736,6 +735,10 @@ struct CheckInMovePanel: View {
 
     @State private var slots: [MoveSlot] = []
     @State private var loadingSlots = true
+    /// The last lookup failed (service away or a bad answer), not "nothing fits".
+    @State private var slotsFailed = false
+    /// Bumped by "Try again" to run the lookup once more.
+    @State private var lookups = 0
     @State private var choosingOther = false
     @State private var otherDate = Date()
 
@@ -745,8 +748,13 @@ struct CheckInMovePanel: View {
                 Button { onClose() } label: {
                     Label("Back", systemImage: "chevron.left").labelStyle(.titleAndIcon)
                         .font(.harbor(size: 11.5, weight: .medium)).foregroundStyle(Theme.textSecondary)
+                        .frame(minWidth: Theme.iconButtonSize)
+                        .frame(height: Theme.iconButtonSize)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).help(backHelp)
+                // The 24 pt hit area overhangs, so the header is no taller than its title.
+                .padding(.vertical, -4)
                 Text("Move “\(event.title)” to…").font(.harbor(size: 13, weight: .medium)).foregroundStyle(Theme.textPrimary).lineLimit(1)
                 Spacer()
                 if let when = event.whenTs {
@@ -755,6 +763,15 @@ struct CheckInMovePanel: View {
             }
             if loadingSlots {
                 ProcessingRow(label: "Looking at your days…")
+            } else if slotsFailed {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Harbor couldn't look for free times just now. Try again, or pick a time yourself.")
+                        .font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    chip("Try again") { lookups += 1 }
+                        .help("Look for free times again")
+                }
             } else if slots.isEmpty {
                 Text("Nothing free fits in the next few days' working hours. Pick a time yourself.")
                     .font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted)
@@ -772,16 +789,18 @@ struct CheckInMovePanel: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Move \(event.title)")
-        .task(id: event.id) {
+        .task(id: "\(event.id)|\(lookups)") {
             slots = []
+            slotsFailed = false
             choosingOther = false
             loadingSlots = true
             otherDate = Date(timeIntervalSince1970: (event.whenTs ?? Date().timeIntervalSince1970) + 86400)
             let found = await model.moveSuggestions(for: event, day: day, timezone: timezone.identifier)
             guard !Task.isCancelled else { return }
-            slots = found
+            slots = found ?? []
+            slotsFailed = found == nil
             loadingSlots = false
-            choosingOther = found.isEmpty
+            choosingOther = slots.isEmpty
         }
     }
 

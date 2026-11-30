@@ -1,57 +1,33 @@
 import SwiftUI
 
-/// The notch gear's short list: the settings people flip from week to week, one
-/// section at a time under a switcher that stays put, scrolling past `cap`.
-/// Everything that needs a form, a key, OAuth or widens what Harbor reads (models,
-/// Google, cloud keys, privacy sources such as browser history and contacts,
-/// the source controls under Memory › Routines) stays in Settings, in the Harbor window.
-/// One deliberate exception: a new user with no Google account connected gets a
-/// single "Connect Google" row for the first connect (NotchGoogleVisibility).
+/// Harbor's settings, all of them, behind the notch's gear: one section at a time
+/// under a switcher that stays put, scrolling past `cap`. There is no Settings
+/// window. Models, cloud keys, Google accounts, privacy sources and everything
+/// else that used to need the Harbor window is a section here, built from the
+/// same rows (NotchSettings/).
 ///
-/// It binds to the app's one SettingsLoader, the same object the Harbor window's
-/// Settings uses, so "waiting for confirmation" and "not confirmed" read the same in both
-/// places and a change in flight survives the notch collapsing. The panel is
-/// non-activating, so nothing here opens a sheet, an alert or a popup menu.
+/// It binds to the app's one SettingsLoader, so "waiting for confirmation" and
+/// "not confirmed" survive the notch collapsing and a change in flight is never
+/// shown as done. The panel is non-activating, so nothing here opens a sheet, an
+/// alert or a popup menu: a question is asked in its row and a choice is chips.
 struct QuickSettingsView: View {
     @ObservedObject var model: OverlayModel
     @ObservedObject var settings: SettingsLoader
-    /// Off only in the render fixture, which never contacts the service.
+    /// The app's one setup guide, for Models › Setup guide. Without one (the render
+    /// fixtures) the Models section has no such page.
+    var setup: SetupGuideModel?
+    /// Off only in the render fixtures, which never contact the service.
     var refreshes = true
     /// The page's room under the header (SurfaceLayout.pageContentCap).
     var cap: CGFloat?
     /// The section showing, as last left.
     @State var section = QuickSettingsSection.saved()
-    /// The brief time whose inline hour list is open.
-    @State var picking: BriefSlot?
-    /// The working hours and chosen Brief times; nil until the service says.
-    @State var hours: UserHours?
-    /// The voice list is open.
-    @State var choosingVoice = false
-    @State private var briefTimesError: String?
-    @State private var briefTimesSaving = false
-    @State private var voices: [ReadAloudVoice.Candidate] = []
-    @StateObject private var voicePreview = ReadAloudPreview()
-    @AppStorage(ReadAloudVoice.defaultsKey) private var voiceChoice = ""
-    @AppStorage(ReadAloudVoice.rateKey) private var voiceRate = 1.0
+    /// State a render fixture starts a section in (an open time list, a pressed chip).
+    var preset = NotchSettingsPreset()
     /// The title and switcher's laid-out height, which grows with Text size.
     @State private var fixedHeight: CGFloat = 0
-    @ObservedObject private var acting = ActForMeModel.shared
-    /// The person flipped "Let Harbor act for me" on and has not confirmed yet.
-    @State private var confirmingAct = false
-    /// Decides whether the Google row shows at all (new users only).
-    @StateObject var google = NotchGoogleModel()
-    @AppStorage(VoiceReplyMode.defaultsKey) private var voiceRepliesRaw = VoiceReplyMode.afterVoice.rawValue
-    /// The panel's Text size scale (Theme.textScale reads the same key).
-    @AppStorage(Theme.textSizeKey) private var textSize: Double = 1.0
 
-    /// The wildcard tabs and the Ideate variant, as saved (WildcardTabs).
-    @State private var wildcards = WildcardTabs.chosen()
-    /// Set when a third tab is pressed at the cap; cleared by the next change.
-    /// Not private so the QA render can show the pressed state.
-    @State var tabsBlockedNote: String?
-    @State private var ideateKind = QuaysidePersonaStore.ideateKind()
-
-    enum BriefSlot { case morning, evening }
+    typealias BriefSlot = NotchBriefSlot
 
     private static let spacing: CGFloat = 12
 
@@ -76,68 +52,50 @@ struct QuickSettingsView: View {
                 Color.clear.onAppear { fixedHeight = geo.size.height }
                     .onChange(of: geo.size.height) { fixedHeight = geo.size.height }
             })
-            CappedScroll(cap: cap.map(scrollCap), reveals: true) { scrollingPart }
+            // One section is built at a time: a section owns its own state and its
+            // own reads, and the ones not showing cost nothing. The scroll keeps a
+            // steady floor so moving between a short section and a long one does not
+            // snap the panel shut and open again.
+            CappedScroll(cap: cap.map(scrollCap), reveals: true) {
+                sectionBody
+                    .frame(maxWidth: .infinity, minHeight: cap.map(sectionFloor), alignment: .topLeading)
+                    .id(section)
+            }
         }
-        .onChange(of: section) { _, chosen in
-            picking = nil
-            choosingVoice = false
-            voicePreview.stop()
-            chosen.save()
-        }
-        .onAppear { voices = ReadAloudVoice.installedForOpening { voices = $0 } }
-        .onDisappear { voicePreview.stop() }
-        .onReceive(NotificationCenter.default.publisher(for: .harborWildcardTabsChanged)) { _ in
-            wildcards = WildcardTabs.chosen()
-            tabsBlockedNote = nil
-            ideateKind = QuaysidePersonaStore.ideateKind()
+        .onChange(of: section) { _, chosen in chosen.save() }
+        .onReceive(NotificationCenter.default.publisher(for: .harborSettingsSectionChanged)) { _ in
+            section = QuickSettingsSection.saved()
         }
         .task {
             guard refreshes else { return }
+            // Everything the sections show, read once as settings open; each
+            // section re-reads its own rows as it appears.
+            settings.refresh()
             await settings.refreshQuick()
-            await model.refreshModelMemory()
-            hours = await HarborClient().userHours()
-        }
-        // A reply or a brief may have loaded a model while this is open.
-        .onChange(of: model.conversationSettled) { _, settled in
-            if settled, refreshes { Task { await model.refreshModelMemory() } }
-        }
-        .onChange(of: model.briefComposing) { _, composing in
-            if !composing, refreshes { Task { await model.refreshModelMemory() } }
-        }
-        .onChange(of: settings.briefTimesPending) { _, pending in if pending { picking = nil } }
-        .task {
-            guard refreshes else { return }
-            await google.keepCurrent()
         }
     }
 
-    // MARK: Sections
+    // MARK: Layout
 
     /// What's left under the title and switcher.
     private func scrollCap(_ cap: CGFloat) -> CGFloat {
         max(cap - fixedHeight - Self.spacing, SurfaceLayout.minTabScroll)
     }
 
-    private var scrollingPart: some View {
-        VStack(alignment: .leading, spacing: Self.spacing) {
-            sectionCard
-            HStack {
-                Text("Models, Google, privacy, activity").font(.harbor(.callout)).foregroundStyle(Theme.textSecondary)
-                Spacer()
-                pillButton("All settings  ⌘,", primary: true) { HarborRouter.shared.open(.settings) }
-            }
-            .padding(.horizontal, 4)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    /// The least the section area takes: enough for the short sections to share
+    /// one height, never more than the room there is.
+    private func sectionFloor(_ cap: CGFloat) -> CGFloat {
+        min(scrollCap(cap), 300 * Theme.textScale)
     }
 
-    /// One row where all five fit, two where they don't (a narrow panel, large text).
+    /// One row where all eight fit, two rows of four where they don't (the
+    /// standard panel, large text).
     private var sectionSwitcher: some View {
         ViewThatFits(in: .horizontal) {
             sectionButtons(QuickSettingsSection.allCases)
             VStack(alignment: .leading, spacing: 4) {
-                sectionButtons(Array(QuickSettingsSection.allCases.prefix(3)))
-                sectionButtons(Array(QuickSettingsSection.allCases.dropFirst(3)))
+                sectionButtons(QuickSettingsSection.firstRow)
+                sectionButtons(QuickSettingsSection.secondRow)
             }
         }
         .accessibilityElement(children: .contain)
@@ -153,6 +111,7 @@ struct QuickSettingsView: View {
                         .font(.harbor(.body, weight: chosen ? .semibold : .regular))
                         .foregroundStyle(chosen ? Color.black : Theme.textSecondary)
                         .padding(.horizontal, 12).padding(.vertical, 5)
+                        .frame(minHeight: Theme.iconButtonSize)
                         .background(Capsule().fill(chosen ? Color.white : Color.clear))
                         .contentShape(Capsule())
                 }
@@ -167,783 +126,44 @@ struct QuickSettingsView: View {
         .overlay(Capsule().strokeBorder(Theme.chipStroke, lineWidth: 1))
     }
 
-    /// Every section is laid out and only the chosen one shows, so the card, and the
-    /// panel with it, keeps one height as the person moves between them. A hidden
-    /// section takes no clicks, keyboard focus or VoiceOver.
-    private var sectionCard: some View {
-        NotchSettingsChrome.card {
-            ZStack(alignment: .top) {
-                ForEach(QuickSettingsSection.allCases) { option in
-                    if option == section {
-                        rows(option)
-                    } else {
-                        rows(option).hidden()
-                    }
-                }
-            }
+    @ViewBuilder private var sectionBody: some View {
+        switch section {
+        case .general:
+            NotchSettingsGeneral(model: model, settings: settings, refreshes: refreshes, preset: preset)
+        case .brief:
+            NotchSettingsBrief(model: model, settings: settings, refreshes: refreshes, preset: preset)
+        case .voice:
+            NotchSettingsVoice(model: model, settings: settings, refreshes: refreshes, preset: preset)
+        case .models:
+            NotchSettingsModels(model: model, settings: settings, setup: setup, refreshes: refreshes, preset: preset)
+        case .power:
+            NotchSettingsPower(model: model, settings: settings, refreshes: refreshes, preset: preset)
+        case .google:
+            NotchSettingsGoogle(model: model, settings: settings, refreshes: refreshes, preset: preset)
+        case .privacy:
+            NotchSettingsPrivacy(model: model, settings: settings, refreshes: refreshes, preset: preset)
+        case .advanced:
+            NotchSettingsAdvanced(model: model, settings: settings, refreshes: refreshes, preset: preset)
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(section.title)
-    }
-
-    private func rows(_ section: QuickSettingsSection) -> some View {
-        VStack(spacing: 0) {
-            switch section {
-            case .general:
-                fullAccessRow
-                hairline
-                actForMeRow
-                hairline
-                learningRow
-                hairline
-                macPermissionsRow
-                hairline
-                tabsRow
-                if wildcards.contains(.ideate) {
-                    hairline
-                    ideateKindRow
-                }
-                hairline
-                setupRow
-                if google.showsRow {
-                    // The user's deliberate exception for the very first connect
-                    // only: a new user with no Google account (and an OAuth client
-                    // to use) gets one Connect button. Once any account is
-                    // connected there is no Google row here at all; accounts and
-                    // Disconnect & erase live in Settings ▸ Google
-                    // (NotchGoogleVisibility).
-                    hairline
-                    NotchConnectGoogle(model: google)
-                }
-            case .brief:
-                dailySummaryRow
-                hairline
-                briefUpdatesRow
-            case .voice:
-                voiceRepliesRow
-                hairline
-                voiceChoiceRow
-                hairline
-                speakingRateRow
-                hairline
-                textSizeRow
-            case .power:
-                saveWhenAwayRow
-                hairline
-                saveMemoryRow
-            case .advanced:
-                replyDetailsRow
-                hairline
-                memoryRow
-            }
-        }
-    }
-
-    // MARK: Rows
-
-    private var macPermissionsRow: some View {
-        row("Mac permissions", help: "What Harbor can reach on this Mac, and the one thing to do for each that's off.") {
-            Text("Calendar, Mail, Full Disk Access and more")
-        } control: {
-            pillButton("Review") { model.openPermissionPage(nil) }
-        }
-    }
-
-    /// Study, Meet and Ideate as chips, two at most. A picked chip is filled with a
-    /// checkmark, a free one is an outline with a plus, and at the cap the third is
-    /// dimmed (not disabled): pressing it says what to do instead of doing nothing.
-    private var tabsRow: some View {
-        row(WildcardTabs.rowTitle, help: QuickSettingsText.tabsHelp) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(WildcardTabs.rowSubtitle)
-                Text("\(WildcardTabs.stateLine(wildcards)) \u{00B7} \(WildcardTabs.countText(wildcards))")
-                    .foregroundStyle(Theme.textMuted)
-            }
-        } control: {
-            VStack(alignment: .trailing, spacing: 6) {
-                HStack(spacing: 6) {
-                    ForEach(WildcardTabs.candidates, id: \.self) { tab in
-                        tabChip(tab)
-                    }
-                }
-                if let note = tabsBlockedNote {
-                    Text(note).font(.harbor(.body)).foregroundStyle(Theme.warn)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityLabel(note)
-                }
-            }
-        }
-    }
-
-    private func tabChip(_ tab: NotchTab) -> some View {
-        let on = wildcards.contains(tab)
-        let blocked = !on && !WildcardTabs.canAdd(tab, to: wildcards)
-        let note = WildcardTabs.blockedNote(for: tab)
-        return Button {
-            let result = WildcardTabs.press(tab, in: wildcards)
-            tabsBlockedNote = result.blockedNote
-            if result.blockedNote == nil { wildcards = WildcardTabs.set(result.tabs) }
-        } label: {
-            NotchSettingsChrome.tabChipLabel(tab.title, on: on)
-                .opacity(blocked ? 0.4 : 1)
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .help(blocked ? note : WildcardTabs.chipHint(tab, in: wildcards))
-        .accessibilityLabel(tab.title)
-        .accessibilityValue(WildcardTabs.chipValue(tab, in: wildcards))
-        .accessibilityHint(WildcardTabs.chipHint(tab, in: wildcards))
-        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
-    }
-
-    /// The Ideate variant a new project starts with.
-    private var ideateKindRow: some View {
-        row("Ideate is set up for", help: "The kind of project Ideate starts with. You can still ask for anything.") {
-            Text(ideateKind.title)
-        } control: {
-            HStack(spacing: 6) {
-                ForEach(IdeateKind.allCases, id: \.self) { kind in
-                    pillButton(kind.title, primary: ideateKind == kind) {
-                        ideateKind = kind
-                        QuaysidePersonaStore.setIdeateKind(kind)
-                    }
-                    .accessibilityLabel(kind.title)
-                    .accessibilityAddTraits(ideateKind == kind ? [.isButton, .isSelected] : .isButton)
-                }
-            }
-        }
-    }
-
-    private var setupRow: some View {
-        row("Setup", help: QuickSettingsText.setupHelp) {
-            Text("Permissions, Google, About you and How to use")
-        } control: {
-            pillButton("Open") { NotificationCenter.default.post(name: .harborOpenPermissions, object: nil) }
-        }
-    }
-
-    private var replyDetailsRow: some View {
-        row("Reply details", help: "Open each reply's model, route, timing and tool calls by default (Debug Mode).") {
-            Text("Model, timing and tools under each reply")
-        } control: {
-            Toggle("Reply details", isOn: $model.debugMode).toggleStyle(NotchSwitch())
-        }
-    }
-
-    /// When Harbor says its answer out loud (VoiceReplyMode). Three chips, not a
-    /// menu: the panel is non-activating, so no popup.
-    private var voiceRepliesRow: some View {
-        row("Read answers aloud",
-            help: "Harbor speaks its answer with one of your Mac's voices; choose it in All settings › General › Voice. Ask by voice with the mic or ⌥⇧Space.") {
-            Text(voiceReplies == .afterVoice ? "When you ask by voice (⌥⇧Space)" : voiceReplies == .always ? "Every answer" : "Never")
-        } control: {
-            HStack(spacing: 6) {
-                ForEach([VoiceReplyMode.afterVoice, .always, .off], id: \.self) { mode in
-                    pillButton(mode == .afterVoice ? "Voice" : mode.title, primary: voiceReplies == mode) {
-                        voiceRepliesRaw = mode.rawValue
-                        if mode == .off { model.speaker.stop() }
-                    }
-                    .accessibilityLabel(mode.title)
-                    .accessibilityAddTraits(voiceReplies == mode ? [.isButton, .isSelected] : .isButton)
-                }
-            }
-        }
-    }
-
-    /// Text size for the whole panel: three chips, same pattern as the voice
-    /// row. Changing it rebuilds the panel (OverlayView watches the key).
-    private var textSizeRow: some View {
-        row("Text size", help: "Makes the text in Harbor's panel larger. Settings and the Harbor window are unchanged.") {
-            Text(Theme.textSizeChoices.first { abs($0.scale - textSize) < 0.01 }?.label ?? "Default")
-        } control: {
-            HStack(spacing: 6) {
-                ForEach(Theme.textSizeChoices, id: \.label) { choice in
-                    let chosen = abs(choice.scale - textSize) < 0.01
-                    pillButton(choice.label, primary: chosen) { textSize = choice.scale }
-                        .accessibilityLabel(choice.label)
-                        .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
-                }
-            }
-        }
-    }
-
-    private var voiceReplies: VoiceReplyMode { VoiceReplyMode(rawValue: voiceRepliesRaw) ?? .afterVoice }
-
-    private var saveWhenAwayRow: some View {
-        row("Save power", help: QuickSettingsText.saveWhenAwayHelp) {
-            Text(QuickSettingsText.saveWhenAway(on: settings.saveWhenAway, pending: settings.saveWhenAwayPending,
-                                                applies: settings.saveWhenAwayApplies))
-        } control: {
-            if settings.saveWhenAway != nil {
-                Toggle("Save power", isOn: Binding(get: { settings.saveWhenAway == true },
-                                                       set: { settings.setSaveWhenAway($0) }))
-                    .toggleStyle(NotchSwitch())
-                    .disabled(settings.saveWhenAwayPending)
-            } else {
-                pillButton("Check") { Task { await settings.refreshSaveWhenAway() } }
-                    .disabled(settings.saveWhenAwayPending)
-            }
-        }
-    }
-
-    private var saveMemoryRow: some View {
-        row("Save memory", help: QuickSettingsText.saveMemoryHelp(detail: settings.saveMemoryDetail)) {
-            Text(QuickSettingsText.saveMemory(on: settings.saveMemory, pending: settings.saveMemoryPending,
-                                              detail: settings.saveMemoryDetail))
-        } control: {
-            if settings.saveMemory != nil {
-                Toggle("Save memory", isOn: Binding(get: { settings.saveMemory == true },
-                                                        set: { settings.setSaveMemory($0) }))
-                    .toggleStyle(NotchSwitch())
-                    .disabled(settings.saveMemoryPending)
-            } else {
-                pillButton("Check") { Task { await settings.refreshSaveMemory() } }
-                    .disabled(settings.saveMemoryPending)
-            }
-        }
-    }
-
-    private var fullAccessRow: some View {
-        let line = QuickSettingsText.fullAccess(on: settings.fullAccess, pending: settings.fullAccessPending)
-        return row("Full access", help: settings.fullAccessExplanation) {
-            if let status = line.status {
-                Text(status).foregroundColor(settings.fullAccess == true ? Theme.warn : Theme.textSecondary)
-                    + Text(" · " + line.rest)
-            } else {
-                Text(line.rest)
-            }
-        } control: {
-            if let on = settings.fullAccess {
-                Toggle("Full access", isOn: Binding(get: { on }, set: { settings.setFullAccess($0) }))
-                    .toggleStyle(NotchSwitch(amber: true))
-                    .disabled(settings.fullAccessPending)
-            } else {
-                HStack(spacing: 6) {
-                    pillButton("Check") { Task { await settings.refreshFullAccess() } }
-                    pillButton("Turn off") { settings.setFullAccess(false) }
-                }
-                .disabled(settings.fullAccessPending)
-            }
-        }
-    }
-
-    /// "Let Harbor act for me" (service/proactive/acting.py). On asks once more, in the row itself
-    /// (a dialog would cover the notch); off is immediate. Unknown state offers Check and Turn off.
-    private var actForMeRow: some View {
-        let state = acting.state
-        let help = state?.consent ?? "Harbor does a few things without asking, each with an Undo."
-        if confirmingAct, acting.problem == nil, let state {
-            // Confirmed in place; the full text must stay readable, so this does not use row().
-            return AnyView(VStack(alignment: .leading, spacing: 8) {
-                Text(ActForMe.title).font(.harbor(.reading, weight: .medium)).foregroundStyle(Theme.textPrimary)
-                Text(state.confirmation).font(.harbor(.body)).foregroundStyle(Theme.textSecondary)
-                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 6) {
-                    pillButton("Turn on", primary: true) { confirmingAct = false; acting.set(true) }
-                    pillButton("Cancel") { confirmingAct = false }
-                }
-            }
-            .help(help)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14).padding(.vertical, 11)
-            .accessibilityElement(children: .contain)
-            .task { await acting.refresh() })
-        }
-        return AnyView(row(ActForMe.title, help: help) {
-            if let problem = acting.problem {
-                Text(problem)
-            } else if let state {
-                Text(!state.enabled ? "Off · none of this without your tap"
-                     : state.new.isEmpty ? "On · every action has an Undo"
-                     : state.new.count == 1 ? "On · one action waits for your yes"
-                     : "On · \(state.new.count) actions wait for your yes")
-            } else {
-                Text("Harbor couldn't check this yet.")
-            }
-        } control: {
-            if confirmingAct {
-                HStack(spacing: 6) {
-                    pillButton("Turn on", primary: true) { confirmingAct = false; acting.set(true) }
-                    pillButton("Cancel") { confirmingAct = false }
-                }
-            } else if let state {
-                Toggle(ActForMe.title, isOn: Binding(get: { state.enabled },
-                                                    set: { on in if on { confirmingAct = true } else { acting.set(false) } }))
-                    .toggleStyle(NotchSwitch())
-                    .disabled(acting.pending)
-            } else {
-                HStack(spacing: 6) {
-                    pillButton("Check") { Task { await acting.refresh() } }
-                    pillButton("Turn off") { acting.set(false) }
-                }
-            }
-        }
-        .task { await acting.refresh() })
-    }
-
-    private var learningRow: some View {
-        let line = QuickSettingsText.learning(enabled: settings.behaviorEnabled, changing: settings.behaviorChanging,
-                                              status: settings.behaviorStatus, remote: settings.behaviorRemote,
-                                              phraser: settings.behaviorPhraser)
-        // A failed change that left a known state says so in place of the usual line.
-        let failure = !settings.behaviorChanging && settings.behaviorEnabled != nil ? settings.behaviorStatus : nil
-        return row("Learn my routines", help: settings.behaviorExplanation) {
-            if let failure {
-                Text(failure)
-            } else if let local = line.local {
-                Text(line.text + " · ") + Text(local).foregroundColor(Theme.textPrimary)
-            } else {
-                Text(line.text)
-            }
-        } control: {
-            if settings.behaviorEnabled != nil {
-                Toggle("Learn my routines", isOn: Binding(get: { settings.behaviorEnabled == true },
-                                                          set: { settings.setBehaviorEnabled($0) }))
-                    .toggleStyle(NotchSwitch())
-                    .disabled(settings.behaviorChanging)
-            } else {
-                HStack(spacing: 6) {
-                    pillButton("Check") { Task { await settings.refreshBehavior() } }
-                    pillButton("Turn off") { settings.setBehaviorEnabled(false) }
-                }
-                .disabled(settings.behaviorChanging)
-            }
-        }
-    }
-
-    /// How often the Brief updates. It follows the working hours, which are set in
-    /// the Harbor window, so nothing here changes it.
-    @ViewBuilder private var briefUpdatesRow: some View {
-        let chosen = hours?.briefTimes
-        row("Brief updates", help: QuickSettingsText.briefUpdatesHelp) {
-            if let chosen {
-                Text(QuickSettingsText.briefUpdates(chosen: UserHours.clockList(chosen)))
-            } else {
-                Text(QuickSettingsText.briefUpdates(hours: hours.map {
-                    "\(UserHours.clock($0.working.start)) to \(UserHours.clock($0.working.end))"
-                }))
-            }
-        } control: {
-            if let hours {
-                HStack(spacing: 6) {
-                    choiceChip("Automatic", chosen: chosen == nil) { saveBriefTimes([]) }
-                    choiceChip("Choose times", chosen: chosen != nil) {
-                        if chosen == nil { saveBriefTimes(hours.suggestedBriefTimes) }
-                    }
-                }
-                .disabled(briefTimesSaving)
-            }
-        }
-        if let error = briefTimesError {
-            Text(error).font(.harbor(.footnote)).foregroundStyle(Theme.bad)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 14).padding(.bottom, 8)
-        }
-        if let hours {
-            briefHourGrid(hours)
-            if let chosen, chosen.count >= hours.maxBriefTimes {
-                Text("Up to \(hours.maxBriefTimes) a day. Turn one off to choose another.")
-                    .font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
-                    .padding(.horizontal, 14).padding(.bottom, 11)
-            }
-        }
-    }
-
-    /// A morning line and an afternoon line, where they fit; four across where they
-    /// don't. On Automatic it shows about when the day's updates fall, and pressing an
-    /// hour starts choosing from there.
-    private func briefHourGrid(_ hours: UserHours) -> some View {
-        let start = hours.briefTimes ?? hours.suggestedBriefTimes
-        return ViewThatFits(in: .horizontal) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 4) {
-                    Text("AM").frame(width: 26, alignment: .leading)
-                    ForEach(0..<12, id: \.self) { briefHourButton($0, hours: hours, start: start).frame(minWidth: 34) }
-                }
-                HStack(spacing: 4) {
-                    Text("PM").frame(width: 26, alignment: .leading)
-                    ForEach(12..<24, id: \.self) { briefHourButton($0, hours: hours, start: start).frame(minWidth: 34) }
-                }
-            }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
-                ForEach(0..<24, id: \.self) { hour in
-                    briefHourButton(hour, hours: hours, start: start, withPeriod: true)
-                }
-            }
-        }
-        .font(.harbor(.footnote)).foregroundStyle(Theme.textMuted)
-        .padding(.horizontal, 14).padding(.bottom, start.count >= hours.maxBriefTimes ? 4 : 11)
-        .disabled(briefTimesSaving)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Brief update times")
-    }
-
-    private func briefHourButton(_ hour: Int, hours: UserHours, start: [Int], withPeriod: Bool = false) -> some View {
-        let minute = hour * 60
-        let on = start.contains(minute)
-        let picked = on && hours.briefTimes != nil
-        var from = hours
-        from.briefTimes = start
-        let next = from.briefTimes(toggling: minute)
-        return Button {
-            if let next { saveBriefTimes(next) }
-        } label: {
-            Text(withPeriod ? QuickSettingsText.hourLabel(hour) : QuickSettingsText.hourLabel(hour).split(separator: " ").first.map(String.init) ?? "")
-                .monospacedDigit()
-                .font(.harbor(.body, weight: picked ? .semibold : .regular))
-                .foregroundStyle(picked ? Color.black : Theme.textPrimary)
-                .frame(maxWidth: .infinity).padding(.vertical, 3)
-                .background(RoundedRectangle(cornerRadius: 7).fill(
-                    picked ? Theme.textPrimary : on ? Color.white.opacity(0.24) : Theme.chipFill))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(next == nil)
-        .accessibilityLabel(QuickSettingsText.hourLabel(hour))
-        .accessibilityAddTraits(picked ? [.isButton, .isSelected] : .isButton)
-    }
-
-    private func saveBriefTimes(_ minutes: [Int]) {
-        guard refreshes else { return }
-        briefTimesSaving = true
-        briefTimesError = nil
-        Task {
-            let reply = await HarborClient().saveBriefTimes(minutes)
-            briefTimesSaving = false
-            if let saved = reply.hours { hours = saved } else { briefTimesError = reply.error }
-        }
-    }
-
-    // MARK: Voice
-
-    /// What the picker offers here: everything but the novelty voices (Zarvox, Bells…),
-    /// which All settings still lists.
-    private var listedVoices: [ReadAloudVoice.Candidate] {
-        ReadAloudVoice.listed(voices, preferredLanguage: Locale.preferredLanguages.first ?? "en").filter { !$0.isNovelty }
-    }
-
-    private var voiceLine: String {
-        if voiceChoice == ReadAloudVoice.systemChoice { return "Your Mac's system voice" }
-        if let saved = listedVoices.first(where: { $0.id == voiceChoice })
-            ?? voices.first(where: { $0.id == voiceChoice }) {
-            return ReadAloudVoice.shortLabel(saved, among: listedVoices)
-        }
-        return ReadAloudVoice.automatic(voices).map { "Automatic · \($0.name)" } ?? "Automatic"
-    }
-
-    @ViewBuilder private var voiceChoiceRow: some View {
-        row("Voice", help: "The voice Harbor reads answers with. It stays on this Mac. The same choice is in All settings › General › Voice.") {
-            Text(voiceLine)
-        } control: {
-            HStack(spacing: 6) {
-                pillButton(voicePreview.speaking ? "Stop" : "Hear it") {
-                    if voicePreview.speaking { voicePreview.stop() } else { voicePreview.play(choice: voiceChoice, rate: voiceRate) }
-                }
-                .accessibilityLabel(voicePreview.speaking ? "Stop the sample" : "Hear this voice")
-                pillButton(choosingVoice ? "Close" : "Change") { choosingVoice.toggle() }
-                    .accessibilityLabel(choosingVoice ? "Close the voice list" : "Change the voice")
-            }
-        }
-        if choosingVoice { voiceList.revealInPanel("voice-list") }
-    }
-
-    private var voiceList: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ScrollView(.vertical) {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 4)], spacing: 4) {
-                    voiceChip(ReadAloudVoice.automatic(voices).map { "Automatic · \($0.name)" } ?? "Automatic", id: "")
-                    voiceChip("System voice", id: ReadAloudVoice.systemChoice)
-                    ForEach(listedVoices, id: \.id) { voice in
-                        voiceChip(ReadAloudVoice.shortLabel(voice, among: listedVoices), id: voice.id)
-                    }
-                }
-            }
-            .frame(height: 104 * Theme.textScale)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
-                    voiceDownloadNote
-                    Spacer(minLength: 8)
-                    voiceDownloadButton
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    voiceDownloadNote
-                    voiceDownloadButton
-                }
-            }
-        }
-        .padding(.horizontal, 14).padding(.bottom, 11)
-    }
-
-    private var voiceDownloadNote: some View {
-        Text(ReadAloudVoice.onlyBasicVoices(listedVoices)
-             ? "These are all basic voices. Natural ones are a free download in System Settings."
-             : "More natural voices are a free download in System Settings.")
-            .font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(minWidth: 150, idealWidth: 150, alignment: .leading)
-            .help("System Settings › Accessibility › Spoken Content › System Voice › Manage Voices.")
-    }
-
-    private var voiceDownloadButton: some View {
-        pillButton("Get voices") {
-            if let url = URL(string: ReadAloudVoice.downloadPane) { Permissions.openFix(url) }
-        }
-        .accessibilityLabel("Get more voices in System Settings")
-    }
-
-    private func voiceChip(_ title: String, id: String) -> some View {
-        let chosen = voiceChoice == id
-            || (id.isEmpty && voiceChoice != ReadAloudVoice.systemChoice && !voices.contains { $0.id == voiceChoice })
-        return Button {
-            voiceChoice = id
-            voicePreview.stop()
-        } label: {
-            Text(title).lineLimit(1).font(.harbor(.body, weight: chosen ? .semibold : .regular))
-                .foregroundStyle(chosen ? Color.black : Theme.textPrimary)
-                .frame(maxWidth: .infinity).padding(.vertical, 4).padding(.horizontal, 6)
-                .background(RoundedRectangle(cornerRadius: 7).fill(chosen ? Theme.textPrimary : Theme.chipFill))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
-    }
-
-    /// How fast it reads. Chips, like the rows around it: the panel is non-activating,
-    /// and a slider's drag is untested there. All settings has the slider.
-    private var speakingRateRow: some View {
-        let multiple = ReadAloudVoice.rateMultiple(voiceRate)
-        return row("Speaking rate", help: "How fast Harbor reads answers aloud. Hear it with the Voice row's button.") {
-            Text(ReadAloudVoice.rateText(multiple))
-        } control: {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 4) { rateChips(ReadAloudVoice.rateChoices, multiple: multiple) }
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 4) { rateChips(Array(ReadAloudVoice.rateChoices.prefix(3)), multiple: multiple) }
-                    HStack(spacing: 4) { rateChips(Array(ReadAloudVoice.rateChoices.dropFirst(3)), multiple: multiple) }
-                }
-            }
-        }
-    }
-
-    private func rateChips(_ choices: [Double], multiple: Double) -> some View {
-        ForEach(choices, id: \.self) { choice in
-            let on = abs(choice - multiple) < 0.001
-            pillButton(choice == 1 ? "Normal" : "\(Int((choice * 100).rounded()))%", primary: on) { voiceRate = choice }
-                .accessibilityLabel(ReadAloudVoice.rateText(choice))
-                .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
-        }
-    }
-
-    /// A pill that shows which of two is on.
-    private func choiceChip(_ title: String, chosen: Bool, action: @escaping () -> Void) -> some View {
-        pillButton(title, primary: chosen, action: action)
-            .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
-    }
-
-    @ViewBuilder private var dailySummaryRow: some View {
-        row("Daily summary", help: QuickSettingsText.dailySummaryHelp) {
-            Text(QuickSettingsText.brief(pending: settings.briefTimesPending, confirmed: settings.briefTimes != nil))
-        } control: {
-            if let times = settings.briefTimes {
-                HStack(spacing: 4) {
-                    timePill(times.morning, slot: .morning)
-                    timePill(times.evening, slot: .evening)
-                }
-                .disabled(settings.briefTimesPending)
-            } else {
-                pillButton("Check") { Task { await settings.refreshBriefTimes() } }
-                    .disabled(settings.briefTimesPending)
-            }
-        }
-        if let slot = picking, let times = settings.briefTimes {
-            hourList(slot, current: slot == .morning ? times.morning : times.evening)
-        }
-    }
-
-    private var memoryRow: some View {
-        let line = QuickSettingsText.memory(model.modelMemory, physicalBytes: ProcessInfo.processInfo.physicalMemory)
-        return row("Model memory", help: model.modelMemory?.models.map(\.id).joined(separator: ", ")
-                   ?? "Unload models now. Harbor reloads them on the next ask.") {
-            Text(line.text)
-        } control: {
-            HStack(spacing: 10) {
-                if let fraction = line.fraction {
-                    Capsule().fill(Theme.controlFill).frame(width: 110, height: 5)
-                        .overlay(alignment: .leading) {
-                            Capsule().fill(Theme.textPrimary).frame(width: max(5, 110 * fraction), height: 5)
-                        }
-                        .accessibilityHidden(true)
-                }
-                pillButton(model.freeingMemory ? "Unloading…" : "Unload") { model.freeUpMemory() }
-                    .disabled(model.freeingMemory || !model.conversationSettled || model.briefComposing
-                              || model.modelMemory?.models.isEmpty == true)
-                    .help(model.conversationSettled ? "Unload models now" : "Available when Harbor finishes answering")
-            }
-        }
-    }
-
-    // MARK: Brief times
-
-    // Each pill names its run. Two pills led by "AM" and "PM" side by side read
-    // as the old AM/PM switch, when both briefs actually run.
-    private func timePill(_ hour: Int, slot: BriefSlot) -> some View {
-        let label = QuickSettingsText.pill(hour)
-        let open = picking == slot
-        return Button { picking = open ? nil : slot } label: {
-            HStack(spacing: 5) {
-                Text(slot == .morning ? "Morning" : "Evening").foregroundStyle(Theme.textSecondary)
-                Text("\(label.time) \(label.period)").foregroundStyle(Theme.textPrimary).monospacedDigit()
-            }
-            .font(.harbor(.body))
-            .padding(.horizontal, 9).padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 8).fill(open ? Theme.controlFill : Theme.chipFill))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(open ? Theme.textSecondary : Theme.chipStroke, lineWidth: 1))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(slot == .morning ? "Morning" : "Evening") summary, \(QuickSettingsText.hourLabel(hour))")
-        .accessibilityHint(open ? "Closes the time list" : "Shows the times to choose from")
-    }
-
-    private func hourList(_ slot: BriefSlot, current: Int) -> some View {
-        let hours = slot == .morning ? Array(0..<12) : Array(12..<24)
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 6), spacing: 4) {
-            ForEach(hours, id: \.self) { hour in
-                let chosen = hour == current
-                Button {
-                    picking = nil
-                    if chosen { return }
-                    if slot == .morning { settings.setBriefTimes(morning: hour) } else { settings.setBriefTimes(evening: hour) }
-                } label: {
-                    Text(QuickSettingsText.pill(hour).time).monospacedDigit()
-                        .font(.harbor(.body, weight: chosen ? .semibold : .regular))
-                        .foregroundStyle(chosen ? Color.black : Theme.textPrimary)
-                        .frame(maxWidth: .infinity).padding(.vertical, 4)
-                        .background(RoundedRectangle(cornerRadius: 7).fill(chosen ? Theme.textPrimary : Theme.chipFill))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(QuickSettingsText.hourLabel(hour))
-                .accessibilityAddTraits(chosen ? .isSelected : [])
-            }
-        }
-        .padding(.horizontal, 14).padding(.top, 2).padding(.bottom, 11)
-        .disabled(settings.briefTimesPending)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(slot == .morning ? "Morning summary times" : "Evening summary times")
-    }
-
-    // MARK: Pieces
-
-    private var hairline: some View { NotchSettingsChrome.hairline }
-
-    private func row<Detail: View, Control: View>(_ title: String, help: String,
-                                                  @ViewBuilder detail: () -> Detail,
-                                                  @ViewBuilder control: () -> Control) -> some View {
-        let label = VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.harbor(.reading, weight: .medium)).foregroundStyle(Theme.textPrimary)
-            detail().font(.harbor(.body)).foregroundStyle(Theme.textSecondary).lineLimit(2).truncationMode(.middle)
-        }
-        .help(help)
-        // Beside its control while the words keep room to read; under them on the
-        // narrowest panel or at large text, where a row would otherwise break words
-        // and push its control off the edge, out of the scroll's reach.
-        return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 12) {
-                label.frame(minWidth: 150, idealWidth: 150, alignment: .leading)
-                Spacer(minLength: 12)
-                control()
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                label
-                control()
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14).padding(.vertical, 11)
-        .accessibilityElement(children: .contain)
-    }
-
-    private func pillButton(_ title: String, primary: Bool = false, action: @escaping () -> Void) -> some View {
-        NotchSettingsChrome.pill(title, primary: primary, action: action)
     }
 }
 
-/// The card, hairline and pill quick settings and the permission page share.
-enum NotchSettingsChrome {
-    /// A card: rows separated by hairlines.
-    static func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(spacing: 0) { content() }
-            .background(RoundedRectangle(cornerRadius: 14).fill(Theme.raised))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.hairline, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 14))
-    }
+/// The Brief time whose inline hour list is open.
+enum NotchBriefSlot { case morning, evening }
 
-    static var hairline: some View { Rectangle().fill(Theme.hairline).frame(height: 1) }
-
-    /// How the page closes, so it can be found at a glance. Esc does the same.
-    static func doneButton(action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text("Done").font(.harbor(.callout, weight: .semibold)).foregroundStyle(Color.black)
-                .padding(.horizontal, 14).padding(.vertical, 5)
-                .background(Capsule().fill(Color.white))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-    }
-
-    /// A tab chip: filled with a checkmark when picked, an outline with a plus when not.
-    static func tabChipLabel(_ title: String, on: Bool) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: on ? "checkmark" : "plus").font(.harbor(size: 10, weight: .bold))
-                .accessibilityHidden(true)
-            Text(title).font(.harbor(.body, weight: on ? .semibold : .regular))
-        }
-        .foregroundStyle(on ? Color.black : Theme.textSecondary)
-        .padding(.horizontal, 12).padding(.vertical, 5)
-        .frame(minHeight: Theme.iconButtonSize)
-        .background(Capsule().fill(on ? Color(white: 0.95) : Color.clear))
-        .overlay(Capsule().strokeBorder(on ? Color.clear : Theme.chipStroke, lineWidth: 1))
-        .contentShape(Capsule())
-    }
-
-    static func pill(_ title: String, primary: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(.harbor(.body)).foregroundStyle(primary ? Theme.textPrimary : Theme.textSecondary)
-                .padding(.horizontal, 12).padding(.vertical, 5)
-                .frame(minHeight: Theme.iconButtonSize)
-                .background(Capsule().fill(Theme.chipFill))
-                .overlay(Capsule().strokeBorder(Theme.chipStroke, lineWidth: 1))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-    }
-}
-
-/// Quick settings' switch: a bright track with a dark knob when on, grey when off.
-/// The amber variant is for Full access.
-struct NotchSwitch: ToggleStyle {
-    var amber = false
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        let on = configuration.isOn
-        return Button { configuration.isOn.toggle() } label: {
-            Capsule()
-                .fill(on ? (amber ? Theme.warn : Color(white: 0.95)) : Theme.controlFill)
-                .frame(width: 38, height: 22)
-                .overlay(alignment: on ? .trailing : .leading) {
-                    Circle().fill(on ? Color.black : Theme.textMuted)
-                        .frame(width: 18, height: 18).padding(2)
-                }
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: on)
-                .opacity(isEnabled ? 1 : 0.45)
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch) }
-    }
+/// What a render fixture opens a section showing. The app itself never sets
+/// any of it: every field's default is the section's ordinary starting state.
+struct NotchSettingsPreset {
+    /// Brief: the daily summary time whose hour list is open.
+    var picking: NotchBriefSlot?
+    /// Brief: the working hours and chosen Brief times, in place of the service's.
+    var hours: UserHours?
+    /// Voice: the voice list is open.
+    var choosingVoice = false
+    /// General: the note a third tab pressed at the cap shows.
+    var tabsBlockedNote: String?
+    /// Google: the account state to show, in place of the service's.
+    var google: NotchGoogleModel?
+    /// Models: the page to open on, in place of the one last left.
+    var modelsPage: NotchModelsPage?
 }

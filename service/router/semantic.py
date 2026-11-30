@@ -29,7 +29,7 @@ first needed) against the 320MB embedder, plus a pure-Python cosine pass
 (~5-60ms at 500-1000 tools). It
 REPLACES ~1,000 tokens of schema prefill relative to the static core set, so net
 turn time is roughly flat. It adds zero decode tokens, and decode is 91% of
-latency here — see [[moe-decode-dominates-latency]]. The real win is upstream of
+latency here. The real win is upstream of
 all of that: a wrong tool call costs an entire extra agent step (5-20s of
 decode), which dwarfs every millisecond spent choosing correctly.
 

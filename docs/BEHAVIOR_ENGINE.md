@@ -12,8 +12,8 @@ relationships, preparation demands and tentative availability hypotheses. Those
 hypotheses remain uncertain; a model response grants no calendar or messaging
 authority and cannot establish attendance, completed work or importance.
 
-**On by default; turn off in Settings or with `HARBOR_BEHAVIOR=0`.** Settings ->
-Privacy & Access -> "Learn my routines" saves `behavior.enabled` in
+**On by default; turn off in Settings or with `HARBOR_BEHAVIOR=0`.** Settings (the
+gear in the notch, or ⌘,) -> Privacy -> "Learn my routines" saves `behavior.enabled` in
 `~/.moe/config.yaml` and takes effect at once, without a restart. Off stops
 ingesting, mining and nudging and hides the behavior tools; what was already
 learned stays in `behavior.db` until you erase it with **Forget what Harbor
@@ -23,7 +23,7 @@ but cannot be read (or is not a mapping), the saved setting is unknown and
 learning is treated as **off** (fail closed) until the file is fixed;
 `PUT /behavior/settings` answers 409 instead of overwriting it.
 
-**See what Harbor learned** (Settings -> Privacy & Access, or "What Harbor learned" in
+**See what Harbor learned** (Settings -> Privacy, or "What Harbor learned" in
 the Chat sidebar) opens a window listing every learned routine, grouped as
 Routines, People, Your days, Cancelling and moving, How you write, Your habits
 and How you use Harbor. Each

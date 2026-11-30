@@ -288,6 +288,46 @@ def test_stale_rollover_forced() -> None:
         jobs.model.complete = real
 
 
+def test_bind_hosts() -> None:
+    real = config.tailscale_ipv4
+    try:
+        config.tailscale_ipv4 = lambda: None
+        check("default binds loopback only without Tailscale",
+              config.bind_hosts(dict(config.DEFAULTS)) == ["127.0.0.1"])
+        config.tailscale_ipv4 = lambda: "100.101.102.103"
+        check("default adds the Tailscale address, never 0.0.0.0",
+              config.bind_hosts(dict(config.DEFAULTS)) == ["127.0.0.1", "100.101.102.103"])
+        check("an explicit bind_host is used as given",
+              config.bind_hosts({**config.DEFAULTS, "bind_host": "0.0.0.0"}) == ["0.0.0.0"])
+    finally:
+        config.tailscale_ipv4 = real
+
+
+def test_key_and_errors_stay_private() -> None:
+    import inspect
+
+    from fastapi.testclient import TestClient
+
+    import air_periodic
+    key = config.api_key()
+    check("key compare accepts the key", air_periodic._const_eq(key, key))
+    check("key compare refuses another key", not air_periodic._const_eq(key, key[:-1] + "x"))
+    check("key compare refuses a non-ASCII key", not air_periodic._const_eq("ключ", key))
+    check("the key is never printed", "api_key()}" not in inspect.getsource(air_periodic))
+
+    @air_periodic.app.get("/__boom")
+    async def boom():
+        raise RuntimeError("Subject: rent for flat 4B")
+    client = TestClient(air_periodic.app, raise_server_exceptions=False)
+    res = client.get("/__boom")
+    check("unhandled errors return no exception text",
+          res.status_code == 500 and "flat 4B" not in res.text, res.text)
+    check("a wrong key is refused",
+          client.get("/cursors", headers={"X-Harbor-Key": "nope"}).status_code == 401)
+    check("the right key is accepted",
+          client.get("/cursors", headers={"X-Harbor-Key": key}).status_code == 200)
+
+
 def main() -> int:
     print(f"state dir: {SCRATCH}")
     test_email_parsing()
@@ -299,6 +339,8 @@ def main() -> int:
     test_run_rollover_and_summarize()
     test_model_error_keeps_items()
     test_stale_rollover_forced()
+    test_bind_hosts()
+    test_key_and_errors_stay_private()
     print(f"\n{PASS} passed, {FAIL} failed")
     shutil.rmtree(SCRATCH, ignore_errors=True)
     return 1 if FAIL else 0

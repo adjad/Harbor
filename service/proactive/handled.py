@@ -63,9 +63,14 @@ def _bare_address(value) -> str:
 
 
 def latest_sent_texts(records, acknowledged: dict[str, float] | None = None) -> dict[str, float]:
-    """The newest text the user sent, or tapback they added, by conversation.
-    `acknowledged` is chat GUID -> newest tapback (imessage_tools.acknowledged_chats
-    by default); a record's chat GUID (its 4th field) ties it to a conversation."""
+    """By conversation, the time up to which the user answered: their newest
+    text, or the time up to which they acknowledged messages with a tapback.
+    `acknowledged` is chat GUID -> that acknowledged-up-to time
+    (imessage_tools.acknowledged_chats by default): only a like, love or emphasis
+    counts, a removed one never does, and the value is the reacted-to message's
+    time plus a millisecond, not when the tapback was added. So it answers an
+    incoming message exactly when the reaction was to that message or a later
+    one. A record's chat GUID (its 4th field) ties it to a conversation."""
     if acknowledged is None:
         from service.tools.imessage_tools import acknowledged_chats
         acknowledged = acknowledged_chats()
@@ -87,8 +92,10 @@ def answered_refs(seen: dict[str, dict], *, texts: dict[str, float], sent: list[
 
 
 def answered_times(seen: dict[str, dict], *, texts: dict[str, float], sent: list[dict]) -> dict[str, float]:
-    """answered_refs, each with when the answer went out: the newest text or
-    tapback in the conversation, or the newest sent mail that answers the thread."""
+    """answered_refs, each with when the answer went out: the newest text in the
+    conversation (for a tapback, the acknowledged message's time, the closest
+    known), or the newest sent mail that answers the thread. A group's entry is
+    answered only by a line or tapback reaching past its newest incoming message."""
     out: dict[str, float] = {}
     for ref, entry in seen.items():
         if entry.get("source") == "messages":

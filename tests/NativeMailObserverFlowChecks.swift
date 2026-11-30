@@ -9,6 +9,8 @@ enum MailAccountAddresses {
 }
 // Production retries a closed index after 5 s and 20 s (MailRecache.swift); these flows don't wait.
 enum MailRecache { static let closedRetryDelays: [TimeInterval] = [] }
+// The body window (MailRecache.swift), exactly as production has it.
+// HARBOR_OBSERVER_RAW_WINDOW
 
 // Only inert collaborators execute here. Python inserts the exact production
 // scan/capture/order/post/account-observation and pure history-state bodies.
@@ -116,6 +118,8 @@ final class URLSession {
 final class FakeDB {
     weak var reader: Reader?
     func readHeadersAndHistory() -> (String, String)? { ("old headers", "old history") }
+    // No personal folders in these flows: the folder read is an addition and may be absent.
+    func readFolderHeaders(accounts: Set<String>? = nil) -> String? { nil }
     func closedReadFailure() -> (kind: String, reason: String) { ("full_disk_access", "synthetic closed-read reason") }
     func readTrustedHistory(forAccounts accounts: [String: String]) -> String? {
         let reader = reader!
@@ -209,12 +213,19 @@ final class Reader {
         }
         if tag == "headers" { return ("synthetic header", 0) }
         if which == "duplicate_empty" && script == "two" { return ("", 0) }
+        if which == "batched" {
+            // Two batches of one account's body window: the first says the window goes on and
+            // that message 3 was unreadable; the second re-reads the overlap (same Message-ID).
+            let record = { (id: String) in ["1791800000", "U", "A", "one", "sender@synthetic.invalid", "self@synthetic.invalid",
+                                            "Synthetic subject", id, "Synthetic body"].joined(separator: "\u{01}") + "\u{02}" }
+            return contentCalls == 1 ? ("BATCH\u{01}1\u{01}51\u{01}3,\u{02}" + record("<same@synthetic.invalid>"), 0)
+                : ("BATCH\u{01}0\u{01}60\u{01}\u{02}" + record("<same@synthetic.invalid>") + record("<other@synthetic.invalid>"), 0)
+        }
         let label = ["duplicate", "duplicate_empty"].contains(which) || script == "one" ? "A" : "B"
         return (["1791800000", "U", label, script, "sender@synthetic.invalid", "self@synthetic.invalid",
                  "Synthetic subject", "<same@synthetic.invalid>", "Synthetic body"].joined(separator: "\u{01}") + "\u{02}", 0)
     }
-    func rawLimit(accountCount: Int) -> Int { 2 }
-    private func rawScript(account: AccountTarget?, limit: Int) -> String { account?.id ?? "unified" }
+    private func rawScript(account: AccountTarget?, start: Int, count: Int, cutoff: Double) -> String { account?.id ?? "unified" }
     private func headerScript(account: AccountTarget?, limit: Int) -> String { account?.id ?? "unified" }
     private func historyBatchScript(account: AccountTarget?, start: Int, count: Int, cutoff: Double?) -> String { account?.id ?? "unified" }
     func mergeRawChunks(_ chunks: [String]) -> String { chunks.joined() }
@@ -261,7 +272,8 @@ final class Reader {
             for which in ["success", "empty", "duplicate", "duplicate_empty", "duplicate_id", "malformed_inventory", "unavailable", "closed", "closed_mid", "closed_reopened",
                           "closed_before_identity", "closed_between", "closed_batch", "body_failed", "body_timeout", "body_missing", "partial", "two", "identity_failed",
                           "identity_malformed", "identity_empty", "changed", "expanded", "bad_http", "bad_json", "transport",
-                          "index", "index_superseded", "enumeration_superseded", "walk_malformed", "capped", "commit_superseded", "deferred"] {
+                          "index", "index_superseded", "enumeration_superseded", "walk_malformed", "capped", "commit_superseded", "deferred", "batched"] {
+                if lane == "history" && which == "batched" { continue }
                 if lane == "raw" && ["closed_batch", "index", "index_superseded", "enumeration_superseded", "walk_malformed", "capped", "commit_superseded", "deferred"].contains(which) { continue }
                 session.reset()
                 let reader = Reader(which)
@@ -305,6 +317,29 @@ final class Reader {
                         }
                     }
                     if which == "capped" { precondition(reader.contentCalls == 2) }
+                    if lane == "raw" && ["partial", "closed_between", "batched"].contains(which) {
+                        let raw = session.requests.compactMap { $0["body"] as? [String: Any] }.first { $0["raw"] != nil }!
+                        let coverage = raw["raw_coverage"] as! [String: Any]
+                        let status = coverage["account_status"] as! [[String: Any]]
+                        let states = status.map { "\($0["id"] as! String)=\($0["state"] as! String)" }
+                        if which == "batched" {
+                            // One unreadable message is recorded with its index; the account still counts.
+                            precondition(reader.contentCalls == 2 && reader.runningChecks == 4)  // entry, account, between batches, identity
+                            precondition(states == ["one=skipped_messages"] && status[0]["skipped_indexes"] as! [Int] == [3])
+                            precondition(status[0]["read"] as! Int == 2 && status[0]["complete"] as! Bool == false)
+                            precondition((raw["raw"] as! String).components(separatedBy: "\u{02}").filter { !$0.isEmpty }.count == 2)
+                            precondition(coverage["successful_account_ids"] as! [String] == ["one"] && coverage["complete"] as! Bool == false)
+                            precondition(coverage["decode_complete"] as! Bool == false)
+                        } else {
+                            // The account that was read is posted; the one that failed (or that Mail's
+                            // quit cut off) is reported as failed.
+                            precondition(states == ["one=complete", "two=failed"], "\(which): \(states)")
+                            precondition(coverage["successful_account_ids"] as! [String] == ["one"])
+                            precondition(coverage["failed_account_ids"] as! [String] == ["two"])
+                        }
+                        let window = coverage["body_window"] as! [String: Any]
+                        precondition(window["min"] as! Int == 50 && window["max"] as! Int == 150)
+                    }
                     if ["enumeration_superseded", "index_superseded", "commit_superseded"].contains(which) {
                         precondition(!session.requests.contains { ($0["body"] as? [String: Any])?["history"] != nil })
                     }

@@ -1,4 +1,4 @@
-"""MOE agent service.
+"""Harbor agent service.
 
 Endpoints:
   GET  /health           -> oMLX health
@@ -4399,17 +4399,10 @@ async def assistant_upcoming(days: int = 7) -> dict[str, Any]:
     return {"commitments": assistant_store.mark_read_only_calendars(rows)}
 
 
-@app.get("/assistant/status")
-async def assistant_status() -> dict[str, Any]:
-    from service.assistant.sync_status import summary_snapshot
-    return {"connectors": assistant_scheduler.connectors_status(),
-            "summary_sync": summary_snapshot()}
-
-
 @app.get("/assistant/sync/status")
 async def assistant_sync_status(sources: str = "calendar,reminders,email,messages") -> dict[str, Any]:
     """Small progress-only payload: polling must not repeatedly copy calendar
-    event titles/identifiers from the diagnostic /assistant/status response."""
+    event titles/identifiers from the full connector status."""
     from service.assistant.sync_status import SOURCE_IDS, sources_snapshot
     wanted = [source for source in sources.split(",") if source in SOURCE_IDS]
     return sources_snapshot(wanted)
@@ -4723,37 +4716,45 @@ async def assistant_sync_emails(body: dict[str, Any]) -> dict[str, Any]:
     a headers-only sync must not wipe out the still-fresh raw cache (and
     vice versa)."""
     from service.tools.email_tools import (
-        cache_emails, cache_history_headers, cache_raw_emails, set_email_availability)
-    if "account_addresses" in body:
-        from service.tools.email_tools import cache_account_addresses
-        cache_account_addresses(body.get("account_addresses"))
-    if "headers" in body:
-        cache_emails(str(body.get("headers") or ""))
-    if "raw" in body:
-        cache_raw_emails(str(body.get("raw") or ""), coverage=body.get("raw_coverage"))
-    # A separate, slower-cadence scan reaching back up to a year (headers only
-    # — no body) — see MailReader.swift's historyScript. Independent field so
-    # it can sync on its own timer without racing/clobbering "headers" (recent,
-    # 5-min) or "raw" (recent, 15-min).
-    if "history" in body:
-        cache_history_headers(str(body.get("history") or ""))
-    # The user's own account addresses — identity ground truth used by
-    # identity.py (brief.py, the summarizer tools) to tell the user's own
-    # outgoing mail apart from mail sent to them.
-    if "identity_emails" in body:
-        from service.tools.email_tools import cache_identity
-        cache_identity(list(body.get("identity_emails") or []))
-    # diagnostics: whether the AppleScript could read Mail at all (permission),
-    # reported on EVERY sync — including empty/failed ones that carry no headers
-    # — so the "no data" message can tell "still syncing / empty inbox" apart
-    # from "grant permission".
-    diag = body.get("diagnostics")
-    if diag is not None:
-        set_email_availability(bool(diag.get("available")),
-                               str(diag.get("reason") or ""),
-                               bool(diag.get("syncing", False)),
-                               str(diag.get("read_source") or ""),
-                               reason_kind=str(diag.get("reason_kind") or ""))
+        cache_emails, cache_history_headers, cache_raw_emails, persistence_off_loop,
+        set_email_availability)
+    # Memory updates apply at once; the multi-file disk write runs off the loop.
+    async with persistence_off_loop():
+        if "account_addresses" in body:
+            from service.tools.email_tools import cache_account_addresses
+            cache_account_addresses(body.get("account_addresses"))
+        if "headers" in body:
+            cache_emails(str(body.get("headers") or ""))
+        # Unread mail a Mail rule moved out of the Inbox; kept apart from the
+        # Inbox headers (email_tools.folder_rows).
+        if "folder_headers" in body:
+            from service.tools.email_tools import cache_folder_headers
+            cache_folder_headers(str(body.get("folder_headers") or ""))
+        if "raw" in body:
+            cache_raw_emails(str(body.get("raw") or ""), coverage=body.get("raw_coverage"))
+        # A separate, slower-cadence scan reaching back up to a year (headers only
+        # — no body) — see MailReader.swift's historyScript. Independent field so
+        # it can sync on its own timer without racing/clobbering "headers" (recent,
+        # 5-min) or "raw" (recent, 15-min).
+        if "history" in body:
+            cache_history_headers(str(body.get("history") or ""))
+        # The user's own account addresses — identity ground truth used by
+        # identity.py (brief.py, the summarizer tools) to tell the user's own
+        # outgoing mail apart from mail sent to them.
+        if "identity_emails" in body:
+            from service.tools.email_tools import cache_identity
+            cache_identity(list(body.get("identity_emails") or []))
+        # diagnostics: whether the AppleScript could read Mail at all (permission),
+        # reported on EVERY sync — including empty/failed ones that carry no headers
+        # — so the "no data" message can tell "still syncing / empty inbox" apart
+        # from "grant permission".
+        diag = body.get("diagnostics")
+        if diag is not None:
+            set_email_availability(bool(diag.get("available")),
+                                   str(diag.get("reason") or ""),
+                                   bool(diag.get("syncing", False)),
+                                   str(diag.get("read_source") or ""),
+                                   reason_kind=str(diag.get("reason_kind") or ""))
     return {"ok": True}
 
 
@@ -5156,13 +5157,6 @@ async def delete_skill(name: str) -> dict[str, Any]:
     return skills.uninstall(name)
 
 
-@app.get("/mcp/servers")
-async def list_mcp_servers() -> dict[str, Any]:
-    """Configured MCP servers, whether each is running, and the tools it
-    contributed. `config_path` is where the user edits the list."""
-    return mcp_manager.status()
-
-
 @app.get("/assistant/google/workspace/status")
 async def google_workspace_status() -> dict[str, Any]:
     from service import google_workspace
@@ -5321,6 +5315,10 @@ async def search(body: dict[str, Any]):
     return StreamingResponse(stream(), media_type="text/event-stream")
 
 
+# Strong references to the background prewarm passes: the loop keeps only weak ones.
+_prewarm_tasks: set[asyncio.Task] = set()
+
+
 @app.post("/search/prewarm")
 async def search_prewarm(body: dict[str, Any]) -> dict[str, Any]:
     """Kick off chunking + embedding for `text` without waiting on it.
@@ -5355,7 +5353,9 @@ async def search_prewarm(body: dict[str, Any]) -> dict[str, Any]:
         except Exception:  # noqa: BLE001 — best-effort warm; failures surface on the real search
             pass
 
-    asyncio.create_task(_index())
+    task = asyncio.create_task(_index())
+    _prewarm_tasks.add(task)
+    task.add_done_callback(_prewarm_tasks.discard)
     return {"ok": True, "chunks": len(chunks)}
 
 

@@ -231,6 +231,29 @@ enum PrivacySyncChecks {
         let profilePaths = BrowserHistoryReader.chromeHistoryPaths(root: chromeRoot.path)
             .map { $0.replacingOccurrences(of: chromeRoot.path + "/", with: "") }
         precondition(profilePaths == ["Default/History", "Profile 2/History", "Profile 10/History"], "\(profilePaths)")
+        // Chrome's History is read from a private, owner-only copy (with its WAL, never its -shm).
+        let livePath = chromeRoot.appendingPathComponent("Default/History").path
+        precondition((try? Data([1, 2]).write(to: URL(fileURLWithPath: livePath + "-wal"))) != nil, "fixture WAL")
+        precondition((try? Data([3]).write(to: URL(fileURLWithPath: livePath + "-shm"))) != nil, "fixture shm")
+        guard let copyDir = BrowserHistoryReader.privateHistoryCopy(of: livePath) else {
+            preconditionFailure("History copies")
+        }
+        let fm = FileManager.default
+        precondition(copyDir.path.hasPrefix(fm.temporaryDirectory.path) && copyDir.path != livePath,
+                     "the copy is in this user's temporary directory")
+        precondition(((try? fm.attributesOfItem(atPath: copyDir.path))?[.posixPermissions] as? Int) == 0o700,
+                     "the copy's folder is owner-only")
+        let copied = ((try? fm.contentsOfDirectory(atPath: copyDir.path)) ?? []).sorted()
+        precondition(copied == ["History", "History-wal"], "\(copied)")
+        for name in copied {
+            let path = copyDir.appendingPathComponent(name).path
+            precondition(((try? fm.attributesOfItem(atPath: path))?[.posixPermissions] as? Int) == 0o600,
+                         "\(name) is owner-only")
+        }
+        precondition(fm.contents(atPath: copyDir.appendingPathComponent("History-wal").path) == Data([1, 2]))
+        try? fm.removeItem(at: copyDir)
+        precondition(BrowserHistoryReader.privateHistoryCopy(of: chromeRoot.appendingPathComponent("Profile 3/History").path)
+                     == nil, "no History, no copy")
         print("PrivacySync: 17 synthetic contract scenarios passed")
     }
 }

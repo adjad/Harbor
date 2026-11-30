@@ -133,8 +133,7 @@ async def build_examples(conn: sqlite3.Connection) -> list[dict]:
                 # guess. Without this, the model trains on a `tools`-less
                 # prompt shape it will never actually see at inference,
                 # exactly the mismatch harvest_training_data.py's raw_model_io
-                # capture avoids. See moe-context-window-budget /
-                # moe-tool-subset-routing.
+                # capture avoids.
                 tools = None
                 if last_user_text:
                     decision = await route(last_user_text)

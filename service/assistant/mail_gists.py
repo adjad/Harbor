@@ -88,6 +88,8 @@ _FAILURE_GAP_S = 900
 _REWRITE_S = 15 * 60
 _FRESH_S = 6 * 3600
 _WINDOW_S = 24 * 3600
+# The TEXTS row's conversations; any beyond are counted ("more"), never silent.
+_MAX_TEXT_CONVERSATIONS = 40
 _MAX_GIST_CHARS = 70
 _MAX_LINES = 20
 # A call that fails (timeout, cut off, unusable) twice for the same inputs is
@@ -216,17 +218,13 @@ _PRIVATE = re.compile(r"^\s*(?:private details omitted|authentication details om
 
 
 def recent_mail(now: float) -> list[dict]:
-    """The last day's mail, newest first: the complete snapshot when there is
-    one, else the fresh per-account headers the day's evidence uses."""
-    from service.assistant.daily_workspace import finite, fresh_header_rows
+    """The last day's mail, newest first: the same mail the Brief looks at
+    (email_tools.attention_mail_rows): the body snapshot, plus cached bodies and
+    headers it does not cover (a Gmail-only account, mail below an account's
+    newest bodies), and with no snapshot those alone, never no mail."""
+    from service.assistant.daily_workspace import finite
     from service.tools import email_tools as mail
-    snapshot = mail.raw_email_snapshot()
-    if snapshot is not None:
-        rows = list(snapshot.rows)
-    elif callable(getattr(mail, "email_source_details", None)):
-        rows, _ = fresh_header_rows(mail, now)
-    else:
-        rows = []
+    rows = mail.attention_mail_rows(mail.raw_email_snapshot(), now=now, window=_WINDOW_S)
     rows = [r for r in rows if finite(r.get("ts")) and now - _WINDOW_S <= r["ts"] <= now]
     return sorted(rows, key=lambda r: r["ts"], reverse=True)
 
@@ -447,23 +445,37 @@ def mail_prose(rows: list[dict]) -> str:
     return " ".join(sentences) or "Nothing from people today."
 
 
-def recent_texts(now: float) -> list[dict]:
-    """The last day's important conversations, most recent first, each with up
-    to three of its latest incoming messages: never the user's own."""
-    from service.tools.imessage_tools import messages_sync_state
+def recent_texts(now: float, *, counted: dict | None = None) -> list[dict]:
+    """The important conversations of the last day, and those of the last
+    week (imessage_tools._UNANSWERED_SUMMARY_DAYS) the person has not answered
+    (no later message of theirs in that conversation), each with up to three of
+    its latest incoming messages: never the user's own. Real asks first, then
+    conversations holding only low-priority rows (a plain question, a group
+    request addressed to no one, an unreadable message); most recent first
+    within each. At most _MAX_TEXT_CONVERSATIONS; a given `counted` dict
+    receives "more", how many conversations that cap left out."""
+    from service.tools.imessage_tools import latest_outgoing_by_context, messages_sync_state
     if messages_sync_state() != "ready":
         return []
-    from service.assistant.brief import _message_rows
+    from service.assistant.brief import _conversation_label, _message_rows
+    answered: dict[str, float] = {}
+    for context, ts in latest_outgoing_by_context().items():
+        label = _conversation_label(context)[1]
+        answered[label] = max(answered.get(label, float("-inf")), ts)
+    strong: set[str] = set()
     conversations: dict[str, dict] = {}
-    for ts, label, speaker, body in _message_rows(now, limit=200):
-        if now - ts > _WINDOW_S:
+    for ts, label, speaker, body in _message_rows(now, strong=strong):
+        if now - ts > _WINDOW_S and (speaker == "you" or answered.get(label, float("-inf")) > ts):
             continue
         convo = conversations.setdefault(label, {"label": label, "ts": ts, "bodies": [], "names": []})
         if speaker != "you" and body and len(convo["bodies"]) < 3:
             convo["bodies"].append(body)
             if speaker:
                 convo["names"].append(speaker)
-    return list(conversations.values())
+    ordered = sorted(conversations.values(), key=lambda convo: convo["label"] not in strong)
+    if counted is not None:
+        counted["more"] = max(0, len(ordered) - _MAX_TEXT_CONVERSATIONS)
+    return ordered[:_MAX_TEXT_CONVERSATIONS]
 
 
 def attach_threads(conversations: list[dict], now: float) -> list[dict]:
@@ -516,16 +528,19 @@ def _attach_threads(conversations: list[dict], now: float) -> None:
             convo["thread"] = kept[::-1]
 
 
-def texts_fallback(conversations: list[dict]) -> str:
-    """"Texts with Priya and Mom", "Texts with Priya, Mom and 3 others", "Quiet"."""
+def texts_fallback(conversations: list[dict], more: int = 0) -> str:
+    """"Texts with Priya and Mom", "Texts with Priya, Mom and 3 others", "Quiet".
+    `more` conversations recent_texts left out count among the others."""
     names = [c["label"] for c in conversations if c["label"]]
     if not names:
         return "Quiet"
-    if len(names) == 1:
+    if len(names) == 1 and not more:
         return f"Texts with {names[0]}"
-    if len(names) == 2:
+    if len(names) == 2 and not more:
         return f"Texts with {names[0]} and {names[1]}"
-    rest = len(names) - 2
+    if len(names) == 1:
+        return f"Texts with {names[0]} and {more} other{'s' if more != 1 else ''}"
+    rest = len(names) - 2 + more
     return f"Texts with {names[0]}, {names[1]} and {rest} other{'s' if rest != 1 else ''}"
 
 
@@ -1065,6 +1080,12 @@ def attach(workspace: dict, now: float | None = None) -> None:
             traceback.print_exc()
     if (coverage.get("messages") or {}).get("ready"):
         try:
-            workspace["texts_overview"] = overview("texts", texts_fallback(recent_texts(now)), now)
+            counted: dict = {}
+            conversations = recent_texts(now, counted=counted)
+            texts = overview("texts", texts_fallback(conversations, counted.get("more", 0)), now)
+            # Optional: how many conversations the row's list left out ("+N more").
+            if counted.get("more"):
+                texts["more"] = counted["more"]
+            workspace["texts_overview"] = texts
         except Exception:  # noqa: BLE001
             traceback.print_exc()

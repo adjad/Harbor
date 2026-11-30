@@ -156,7 +156,7 @@ def test_a_download_frozen_before_the_window_opened_is_still_timed():
 
 def test_my_installed_omlx_is_greyed_out_when_there_is_none_to_run():
     """a03-setup-onboarding#4: the service saves external-omlx whether or not an
-    oMLX exists, and after the restart Harbor has no engine. The menu item is offered
+    oMLX exists, and after the restart Harbor has no engine. The engine chip is offered
     only with an oMLX app, an oMLX already answering, or to someone already on it."""
     view = _read("EngineSettingsView.swift")
     rule = _body(view, "nonisolated static func externalChoiceOffered(installed: Bool, externalRunning: Bool, "
@@ -167,16 +167,21 @@ def test_my_installed_omlx_is_greyed_out_when_there_is_none_to_run():
     assert "installed: engine.externalOmlxInstalled" in helper
     assert "externalRunning: engine.externalEngineRunning" in helper
     assert "onExternal: engine.mode == .externalOmlx" in helper
-    body = _body(view[view.index("struct EngineSettingsView: View"):], "var body: some View")
-    item = body[body.index("Button(Self.externalChoiceTitle(offered: externalOffered(engine)))"):body.index("Divider()")]
+    # Settings › Models offers the engine as two chips (no menu in the notch): the
+    # oMLX chip is dimmed, says why and can't be pressed without one to run.
+    chips = _body(view, "@ViewBuilder private func modeChips(_ engine: EngineSettingsResponse) -> some View")
+    item = chips[chips.index("NotchSettingsChrome.choice(Self.externalChoiceTitle(offered: externalOffered(engine))"):]
     assert "selectedMode.wrappedValue = .externalOmlx" in item and ".disabled(!externalOffered(engine))" in item
     assert '"My installed oMLX (not found)"' in _body(
         view, "nonisolated static func externalChoiceTitle(offered: Bool) -> String")
-    # A stale menu can't save it either, and the built-in engine's own gate is as it was.
+    assert "Menu(" not in view and "Picker(" not in view
+    # Nothing can be picked while a change is still being saved.
+    assert ".disabled(loader.isSaving)" in _body(view, "private func modeChoices(_ engine: EngineSettingsResponse) -> some View")
+    # A stale chip can't save it either, and the built-in engine's own gate is as it was.
     save = _body(view, "func setMode(_ mode: EngineMode) async")
     assert "mode != .externalOmlx || EngineSettingsView.externalChoiceOffered(" in save
     assert "mode != .bundled || engine.bundledAvailable" in save
-    assert ".disabled(!engine.bundledAvailable)" in body
+    assert ".disabled(!engine.bundledAvailable)" in chips[:chips.index("externalChoiceTitle")]
 
 
 def test_the_voice_card_and_ready_notice_teach_only_keys_harbor_holds():

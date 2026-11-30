@@ -2,6 +2,7 @@
 import asyncio
 
 from service.proactive import mail_known as K
+from service.proactive import sources
 
 T = 1_700_000_000.0
 MINE = {"me@school.edu"}
@@ -95,7 +96,7 @@ def test_read_sent_fails_closed(monkeypatch):
     async def boom_async(*_a, **_k):
         raise bridge.BridgeError("app_away")
 
-    monkeypatch.setattr(K, "_native", {"at": None, "rows": None})
+    sources.forget_native_sent()
     monkeypatch.setattr(gmail_source, "connected_accounts", boom)
     monkeypatch.setattr(bridge, "read_sent", boom_async)
     assert asyncio.run(K.read_sent(now=T)) == (None, False)
@@ -114,7 +115,7 @@ def test_read_sent_keeps_only_current_sources(monkeypatch):
     async def boom_async(*_a, **_k):
         raise bridge.BridgeError("app_away")
 
-    monkeypatch.setattr(K, "_native", {"at": None, "rows": None})
+    sources.forget_native_sent()
     monkeypatch.setattr(gmail_source, "connected_accounts", lambda: {"a@gmail.com": {}, "b@gmail.com": {}})
     monkeypatch.setattr(gmail_source, "_last", {"a@gmail.com": {"sent": T - 10}, "b@gmail.com": {"sent": T - 9999}})
     monkeypatch.setattr(gmail_source, "sent_rows", lambda: [row_a, row_b])
@@ -122,14 +123,14 @@ def test_read_sent_keeps_only_current_sources(monkeypatch):
     assert asyncio.run(K.read_sent(now=T)) == ([row_a], True)
 
     # Nothing current: refused even though rows exist.
-    monkeypatch.setattr(K, "_native", {"at": None, "rows": None})
+    sources.forget_native_sent()
     monkeypatch.setattr(gmail_source, "_last", {})
     assert asyncio.run(K.read_sent(now=T)) == (None, False)
 
     # Apple Mail read now, no Google: fresh.
     async def native(*_a, **_k):
         return [{"ts": T - 5, "to": [FRIEND]}], False
-    monkeypatch.setattr(K, "_native", {"at": None, "rows": None})
+    sources.forget_native_sent()
     monkeypatch.setattr(bridge, "read_sent", native)
     assert asyncio.run(K.read_sent(now=T)) == ([{"ts": T - 5, "to": [FRIEND]}], True)
 

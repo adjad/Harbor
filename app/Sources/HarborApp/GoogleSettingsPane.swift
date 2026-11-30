@@ -1,13 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Account and Workspace state colours from the shared ink, so the caption
-/// text stays readable on the light Settings window.
-private let googleOK = HarborInk.dynamic(light: HarborInk.rgb(HarborInk.ok.light), dark: HarborInk.rgb(HarborInk.ok.dark))
-private let googleAttention = HarborInk.dynamic(light: HarborInk.rgb(HarborInk.attention.light),
-                                              dark: HarborInk.rgb(HarborInk.attention.dark))
-
-/// Settings ▸ Google: one section, one sign-in per account.
+/// Google accounts, one sign-in per account: the notch's Settings ▸ Google
+/// (NotchSettingsGoogle) and onboarding's Google step both run on this.
 ///
 /// A Google sign-in serves everything: the Google Workspace tools Ask uses
 /// (Gmail, Calendar, Drive, Docs, Chat) and, as hidden plumbing, Brief's
@@ -17,7 +12,7 @@ private let googleAttention = HarborInk.dynamic(light: HarborInk.rgb(HarborInk.a
 /// corresponding Mail account, the user's own OAuth client and the
 /// Testing-mode note sit under Advanced.
 ///
-/// All OAuth work happens in the local backend; this pane only calls loopback
+/// All OAuth work happens in the local backend; this model only calls loopback
 /// routes, opens the consent URL in the default browser and shows status.
 @MainActor
 final class GoogleAccountModel: ObservableObject {
@@ -32,6 +27,8 @@ final class GoogleAccountModel: ObservableObject {
     @Published var authorizationState = "idle"
     @Published var authorizationError = ""
     @Published var authorizationGeneration: Int?
+    /// After a sign-in lands: "reading", "analyzing", then "ready" (gmail_source._after_connect).
+    @Published var authorizationPhase = ""
     @Published var authorizing = false
     @Published var message = ""
     /// The user's own OAuth client (Advanced ▸ Use your own OAuth client).
@@ -70,6 +67,7 @@ final class GoogleAccountModel: ObservableObject {
         authorizationState = authorization["state"] as? String ?? "idle"
         authorizationError = authorization["error"] as? String ?? ""
         authorizationGeneration = authorization["generation"] as? Int
+        authorizationPhase = authorization["phase"] as? String ?? ""
         if clientID.isEmpty { clientID = status.userClientID }
         if let w = s["workspace"] as? [String: Any] { applyWorkspace(w) }
         mailAccounts = (s["mail_accounts"] as? [[String: Any]] ?? []).compactMap { row in
@@ -113,7 +111,7 @@ final class GoogleAccountModel: ObservableObject {
                 return
             }
             clientSecret = ""
-            wsMessage = "Setting up the Google Workspace server — the first run downloads it."
+            wsMessage = "Setting up the Google Workspace server. The first run downloads it."
             wsPreparing = true
             watchWorkspace()
         }
@@ -231,197 +229,5 @@ final class GoogleAccountModel: ObservableObject {
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode)
         else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-    }
-}
-
-struct GoogleSettingsPane: View {
-    @StateObject private var model = GoogleAccountModel()
-    /// Black and white in a standalone Settings, the Harbor window's colours there.
-    @Environment(\.themePalette) private var palette
-    @State private var advanced = false
-    @State private var ownClient = false
-    /// Account notes the user chose "Not now" for (UserDefaults, per account).
-    @State private var dismissedNotes: [String: String] = [:]
-    /// Disconnect & erase asks first. The account stays set after the alert
-    /// closes, so its title never changes while it goes away.
-    @State private var confirmErase = false
-    @State private var accountToErase = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Google").font(.title2.weight(.medium))
-            Text("Gmail, Calendar, Drive, Docs and Chat through Google Workspace.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .help("Brief reads your mail and calendar; Ask can use Google tools and asks before anything that changes.")
-
-            if !model.status.accounts.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(model.status.accounts) { account in accountRow(account) }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Button { model.connect() } label: {
-                    Text(model.authorizing ? "Waiting for Google…" : "Connect Google account")
-                        .frame(minWidth: 170)
-                }
-                    .buttonStyle(.borderedProminent).tint(palette.accent)
-                    .disabled(model.authorizing || !model.canConnect)
-                if !model.consentNotice.isEmpty {
-                    Text(model.consentNotice).font(.caption).foregroundStyle(.secondary)
-                }
-                if model.loaded && !model.canConnect {
-                    Text("This copy of Harbor has no built-in Google sign-in. Add your own OAuth client under Advanced.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                if !model.message.isEmpty {
-                    Text(model.message).font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            DisclosureGroup("Advanced", isExpanded: $advanced) { advancedSection.padding(.top, 8) }
-                .font(.system(size: 13))
-        }
-        .alert(Text(verbatim: "Disconnect \(accountToErase) and erase its data from Harbor?"),
-               isPresented: $confirmErase) {
-            Button("Erase", role: .destructive) {
-                if !accountToErase.isEmpty { model.disconnect(accountToErase) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This revokes Harbor's Google access and deletes this account's mail, calendar events, "
-                 + "summaries and to-dos from Harbor. Mail.app's own copy, if any, is untouched.")
-        }
-        .onChange(of: model.status.accounts.map(\.id)) { _, ids in
-            for id in ids where dismissedNotes[id] == nil {
-                dismissedNotes[id] = UserDefaults.standard.string(forKey: "HarborGoogleNoteDismissed." + id) ?? ""
-            }
-        }
-        .task {
-            await model.refresh()
-            await model.refreshWorkspace()
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
-                guard !Task.isCancelled else { return }
-                await model.refresh()
-            }
-        }
-    }
-
-    private func color(_ state: GoogleStatus.Account.State) -> Color {
-        state == .connected ? googleOK : googleAttention
-    }
-
-    private func accountRow(_ account: GoogleStatus.Account) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: account.state == .connected ? "checkmark.circle.fill" : "exclamationmark.circle")
-                .foregroundStyle(color(account.state))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(account.id).font(.callout.weight(.medium))
-                Text(account.statusLine).font(.caption).foregroundStyle(color(account.state))
-                    .fixedSize(horizontal: false, vertical: true)
-                if GoogleAccountNote.shows(account, dismissed: dismissedNotes[account.id]) {
-                    HStack(spacing: 8) {
-                        Text(account.note).font(.caption2).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Button("Reconnect") { model.connect(reconnect: account.id) }
-                            .controlSize(.small).disabled(model.authorizing)
-                        Button("Not now") {
-                            UserDefaults.standard.set(account.note, forKey: GoogleAccountNote.key(account))
-                            dismissedNotes[account.id] = account.note
-                        }
-                        .controlSize(.small)
-                    }
-                }
-            }
-            Spacer()
-            if let title = account.reconnectTitle {
-                Button(title) { model.connect(reconnect: account.id) }
-                    .disabled(model.authorizing)
-            }
-            Button("Disconnect & erase…") {
-                accountToErase = account.id
-                confirmErase = true
-            }
-            .accessibilityLabel("Disconnect and erase")
-            .help("Revokes Harbor's Google access and deletes this account's mail, calendar events, summaries and to-dos from Harbor. Asks first.")
-        }
-    }
-
-    @ViewBuilder private var advancedSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // The Workspace server that serves Ask's Google tools.
-            HStack(spacing: 8) {
-                Image(systemName: model.wsRunning ? "checkmark.circle.fill" : "circle.dashed")
-                    .foregroundStyle(model.wsRunning ? googleOK : palette.textMuted)
-                Text(model.wsRunning ? "Running — \(model.wsTools) Google tools"
-                     : model.wsPreparing ? "Setting up Google tools…"
-                     : model.wsConfigured ? "Google tools configured but not running"
-                     : "Google tools not set up. Connecting an account sets them up.")
-                    .font(.caption)
-                Spacer()
-                Button { model.enableWorkspace() } label: {
-                    Text(model.wsPreparing ? "Setting up…" : "Update settings").frame(minWidth: 96)
-                }
-                    .disabled(model.wsPreparing || (!model.canConnect))
-                if model.wsConfigured { Button("Remove") { model.disableWorkspace() } }
-            }
-            // Workspace trouble shows once, here, never on an account row.
-            if !model.status.workspaceNote.isEmpty {
-                Text(model.status.workspaceNote).font(.caption).foregroundStyle(googleAttention)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !model.status.workspaceNoteDetail.isEmpty {
-                    Text(model.status.workspaceNoteDetail).font(.caption2).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } else if !model.wsError.isEmpty {
-                Text(model.wsError).font(.caption).foregroundStyle(googleAttention)
-            }
-            if !model.wsMessage.isEmpty {
-                Text(model.wsMessage).font(.caption).foregroundStyle(.secondary)
-            }
-
-            // The raw reason behind each account's status line.
-            ForEach(model.status.accounts.filter { !$0.detail.isEmpty }) { account in
-                Text("\(account.id): \(account.detail)").font(.caption2).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if !model.mailAccounts.isEmpty {
-                Picker("Corresponding Mail account", selection: $model.selectedMailAccountID) {
-                    Text("Match by email address").tag("")
-                    ForEach(model.mailAccounts) { account in
-                        Text(account.name).tag(account.id)
-                    }
-                }
-                .redrawsOnAppearanceChange()
-                Text("Select the same account if Mail uses a name such as “Google”. This keeps its older Mail copy from appearing twice. It applies to the next Connect.")
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
-
-            DisclosureGroup("Use your own OAuth client", isExpanded: $ownClient) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Optional. In Google Cloud Console enable the APIs you want, add yourself as a test user on the consent screen, and create an OAuth client of type \"Desktop app\". Your client is used instead of Harbor's.")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    TextField("OAuth client ID", text: $model.clientID).textFieldStyle(.roundedBorder)
-                    SecureField(model.status.hasSavedSecret ? "Client secret (saved — leave blank to keep)" : "Client secret",
-                                text: $model.clientSecret).textFieldStyle(.roundedBorder)
-                    Button("Open Google Cloud Console") {
-                        if let u = URL(string: "https://console.cloud.google.com/apis/credentials") {
-                            NSWorkspace.shared.open(u)
-                        }
-                    }
-                }
-                .padding(.top, 6)
-            }
-            .font(.caption)
-
-            Text("While Harbor's Google app is in Testing mode, Google ends each sign-in after 7 days. Harbor says when, and Reconnect signs you back in.")
-                .font(.caption2).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
     }
 }

@@ -129,6 +129,10 @@ def handler_for(fixture: Fixture):
                         if fixture.mode == "local_delete_500":
                             return self.respond({"detail": "Synthetic local post-disable close"}, 500)
                         return self.respond(fixture.local)
+                if path == "/inference/cloud/everything" and self.command == "GET":
+                    # Read by the Models section as it opens: no Gemini connection, off.
+                    return self.respond({"available": False, "enabled": False, "active": False,
+                                         "cloud_roles_on": False})
                 if path == "/engine" and self.command == "GET":
                     return self.respond(dict(ENGINE_FIXTURE))
                 if path == "/engine/mode" and self.command == "POST":
@@ -229,7 +233,7 @@ def main() -> int:
     finally:
         server.shutdown()
         server.server_close()
-        # AppStorage can persist a pane selection in its unique QA suite.
+        # AppStorage can persist a setting in its unique QA suite.
         # Preserve it for audit in HARBOR_HOME, remove only this run's domain,
         # then prove no QA preferences remain outside the fixture.
         result["qa_suite_was_written"] = suite_file.exists()

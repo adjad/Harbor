@@ -1013,6 +1013,9 @@ private struct StudyLibraryRow: View {
                 .disabled(disabled)
                 .help("Open")
                 .accessibilityLabel("\(item.kind.title): \(item.title), \(meta)")
+                // The ✕ only exists while the pointer is on the row; this is its
+                // way in for VoiceOver and keyboard users.
+                .accessibilityAction(named: Text("Delete")) { if !disabled && !confirming { onAskDelete() } }
             trailing
         }
         .padding(.horizontal, 8).padding(.vertical, 1)
@@ -1047,16 +1050,18 @@ private struct StudyLibraryRow: View {
                     .accessibilityLabel("Delete \(item.title)")
                 NotchChrome.small("Keep") { onKeep() }
             }
-        } else {
+        } else if hovering {
             Button(action: onAskDelete) {
                 Image(systemName: "xmark").font(.harbor(size: 9, weight: .bold)).foregroundStyle(Theme.textMuted)
                     .frame(width: 24, height: 24).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .opacity(hovering ? 1 : 0)
             .disabled(disabled)
             .help("Delete")
             .accessibilityLabel("Delete \(item.title)")
+        } else {
+            // Holds the ✕'s place, so the row doesn't shift on hover; never focusable.
+            Color.clear.frame(width: 24, height: 24).accessibilityHidden(true)
         }
     }
 

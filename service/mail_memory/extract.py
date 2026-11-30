@@ -29,10 +29,16 @@ from html.parser import HTMLParser
 from service.mail_memory.dates import resolve_due
 
 EXTRACTOR = "mail-memory-v1"
+# The rules `tier` applies. A row skipped under an older version is looked at once more
+# (store.upsert_index), so a rule that used to drop real mail never keeps it dropped.
+PREFILTER = 2
 BODY_CAP = 20_000
+MIN_BODY = 20
 MAX_ITEMS = 6
 WHAT_MAX = 120
 STALE_DAYS = 7
+# A bill or a lapsing account still has to be dealt with after its day: kept this long, marked overdue.
+OVERDUE_DAYS = 30
 TEXT_CAP = 4 * BODY_CAP
 MIN_QUOTE = 8
 _LINKISH = re.compile(r"https?://|www\.|\b[\w-]+\.(?:com|net|org|io|co|ly|me|app|link)\b|@\w", re.I)
@@ -42,6 +48,11 @@ _LINKISH = re.compile(r"https?://|www\.|\b[\w-]+\.(?:com|net|org|io|co|ly|me|app
 # over a run of blank lines; audit of bc5db6d8), and runs of whitespace are
 # collapsed before the splits.
 _QUOTED = re.compile(r"(?im)^[ \t]*(?:On [^\n]{1,300}wrote:|[- ]*Original Message[- ]*|Begin forwarded message:|>[^\n]*)$")
+# The same dividers without the bare ">" line, for mail memory's reminder pass: group 2 is
+# an "Original Message" rule, group 3 Apple Mail's forward.
+_HISTORY = re.compile(r"(?im)^[ \t]*(?:(On [^\n]{1,300}wrote:)|([- ]*Original Message[- ]*)|(Begin forwarded message:))$")
+FORWARDED_LABEL = "[Forwarded content below, written by someone else, not by this email's sender]"
+FOOTER_TAIL = 0.7          # a footer counts only in the last 30% of the body
 # Outlook quotes the original under a rule of underscores or a "From: / Sent:" block. In a
 # reply that original is the superseded version ("no meeting tomorrow" above the invite);
 # in a forward it is the content, so forwards keep it, and so does a body that STARTS with
@@ -74,29 +85,42 @@ PRIMARY, TRANSACTIONS, UPDATES, PROMOTIONS = 0, 1, 2, 3
 _PROMOTIONAL = re.compile(
     r"\b(?:sale|deals?|offer|promo(?:tion)?(?: code)?|discount|coupon|save \d+|\d+% off|"
     r"shop now|new arrivals|limited time|free shipping|black friday|cyber monday)\b", re.I)
+# An obligation in the subject: mail that may be filed as a promotion
+# (a domain renewal, a membership expiry, an offer letter to sign) but is still read.
+# Narrower than _TRANSACTIONAL, whose order, ship and class words most sales also carry.
+_OBLIGATION = re.compile(
+    r"\b(?:bill|invoice|statement|payment|due|overdue|balance|renew\w*|expir\w*|lapse\w*|lease|rent|"
+    r"appointment|reservation|booking|tax|tuition|registration|deadline|rsvp|membership|"
+    r"sign(?:ed)? by|sign and return|cancell?ed|reschedul\w*|postponed|interview|exam|permission)\b", re.I)
+LOW = 5
 
 
-def tier(row: dict, gmail_excluded: set[str] | frozenset = frozenset()) -> int | None:
-    """Queue order, lower first; None = never read. The user's rule (2026-10-26): only
-    Primary, Transactions and Updates, never Promotions, and the same for Gmail (no
-    Promotions, Social or Forums tabs). Spam, trash and archived mail never reach
+def tier(row: dict, gmail_excluded: set[str] | frozenset = frozenset(),
+         gmail_low: set[str] | frozenset = frozenset()) -> int | None:
+    """Queue order, lower first; None = never read. The user's rule (2026-10-26): no
+    Promotions, from Mail's category or Gmail's Promotions and Social tabs. The
+    owner's rule on top of it: important mail is never filtered out, so a promotion
+    whose subject carries an obligation (`_OBLIGATION`) is read last (LOW) instead,
+    and Gmail's Forums tab (`gmail_low`: mailing lists, which carry school and
+    community deadlines) is read last too. Spam, trash and archived mail never reach
     here: the index lists Inbox and Sent only.
 
     Sent mail first (the user's own promises), then Primary, Transactions, Updates.
     Mail's own category decides when it recorded one; otherwise a header guess."""
     if row.get("box") == "sent":
         return 1
-    if row.get("rfc_message_id") and row["rfc_message_id"] in gmail_excluded:
-        return None
+    headers = f"{row.get('subject', '')} {row.get('sender', '')}"
+    rfc = row.get("rfc_message_id")
     category = row.get("category", -1)
-    if category == PROMOTIONS:
-        return None
+    if (rfc and rfc in gmail_excluded) or category == PROMOTIONS:
+        return LOW if _OBLIGATION.search(headers) else None
+    if rfc and rfc in gmail_low:
+        return LOW
     if category in (PRIMARY, TRANSACTIONS, UPDATES):
         return 2 + category
-    headers = f"{row.get('subject', '')} {row.get('sender', '')}"
     if not row.get("bulk"):
         return 2
-    if _TRANSACTIONAL.search(headers):
+    if _TRANSACTIONAL.search(headers) or _OBLIGATION.search(headers):
         return 3
     if _PROMOTIONAL.search(headers):
         return None
@@ -188,11 +212,15 @@ def _html_text(markup: str) -> str:
     return parser.text()
 
 
-def _clean(body: str, *, forward: bool = False) -> str:
-    """Collapse whitespace, then cut quoted history and footers. Linear time."""
+def _clean(body: str, *, forward: bool = False, reminders: bool = False, sent_by_user: bool = False) -> str:
+    """Collapse whitespace, then cut quoted history and footers. Linear time.
+    `reminders` is mail memory's reminder pass, which must not lose a bill or a
+    deadline to the cut (`_clean_for_reminders`); every other reader keeps this cut."""
     body = body.replace("\r\n", "\n").replace("\r", "\n")[:TEXT_CAP * 2]
     body = _SPACES.sub(" ", body)
     body = _BLANKS.sub("\n\n", body)[:TEXT_CAP]
+    if reminders:
+        return _clean_for_reminders(body, forward=forward, sent_by_user=sent_by_user)
     body = _QUOTED.split(body, maxsplit=1)[0]
     if not forward:
         above = _OUTLOOK_QUOTED.split(body, maxsplit=1)[0]
@@ -201,11 +229,75 @@ def _clean(body: str, *, forward: bool = False) -> str:
     return body.strip()[:BODY_CAP]
 
 
+def _drop_quote_runs(text: str) -> str:
+    """Without runs of two or more "> " lines (quoted history; blank lines between them
+    belong to the run). A single quoted line between replies stays, as context, and
+    every unquoted line after a run stays."""
+    out: list[str] = []
+    run: list[str] = []
+    quoted = 0
+    for line in text.split("\n"):
+        bare = line.strip()
+        if bare.startswith(">"):
+            run.append(line)
+            quoted += 1
+            continue
+        if run and not bare:
+            run.append(line)
+            continue
+        if run:
+            out.extend(run if quoted < 2 else [""])
+            run, quoted = [], 0
+        out.append(line)
+    if run:
+        out.extend(run if quoted < 2 else [""])
+    return "\n".join(out)
+
+
+def _cut_footer(text: str) -> str:
+    """Cut at the first footer line in the last 30% of the text: a "You are receiving
+    this" banner at the top is not where the mail ends."""
+    floor = len(text) * FOOTER_TAIL
+    for match in _FOOTER.finditer(text):
+        if match.start() >= floor:
+            return text[:match.start()]
+    return text
+
+
+def _clean_for_reminders(body: str, *, forward: bool, sent_by_user: bool) -> str:
+    """The reminder pass's cut, for whitespace-collapsed text. Quoted history ends the
+    email only at an attribution line ("On ... wrote:") or an "Original Message" rule
+    of a reply; a run of quoted lines is dropped but the reply below it is kept. In mail
+    sent TO the user a forwarded message is the content ("Can you handle this?" above a
+    permission slip), so it is kept below FORWARDED_LABEL; in the user's own Sent mail it
+    is someone else's words, and is cut. Inbox mail that cleaning would leave nearly
+    empty keeps its whole text instead: a short cleaned body is never a reason to skip."""
+    whole = body
+    tail = ""
+    match = _HISTORY.search(body)
+    if match:
+        forwarded = match.group(3) is not None or (match.group(2) is not None and forward)
+        if forwarded and not sent_by_user:
+            tail = body[match.start():]
+        body = body[:match.start()]
+    if not forward:
+        above = _OUTLOOK_QUOTED.split(body, maxsplit=1)[0]
+        body = above if above.strip() else body
+    body = body.strip()
+    if tail:
+        body = (body + "\n\n" if body else "") + FORWARDED_LABEL + "\n" + tail
+    body = _cut_footer(_drop_quote_runs(body)).strip()
+    if len(body) < MIN_BODY and not sent_by_user and len(whole.strip()) >= MIN_BODY:
+        body = whole.strip()
+    return body[:BODY_CAP]
+
+
 HEADER_CAP = 32_768
 
 
-def parse_raw(raw: bytes, fallback_ts: float) -> Email:
+def parse_raw(raw: bytes, fallback_ts: float, *, reminders: bool = False, sent_by_user: bool = False) -> Email:
     """Headers and a cleaned plain-text body from RFC 822 bytes (an .emlx's message).
+    `reminders`: mail memory's reminder pass, which keeps more of the body (`_clean`).
     Raises ValueError for a header block over HEADER_CAP: real mail stays far below
     it, and the stdlib parser takes seconds on a crafted one (audit of 494a4bf3)."""
     end = min((i for i in (raw.find(b"\r\n\r\n"), raw.find(b"\n\n")) if i >= 0), default=len(raw))
@@ -227,7 +319,8 @@ def parse_raw(raw: bytes, fallback_ts: float) -> Email:
     # plain text is no text, or the model is handed an empty email.
     text = "\n".join(plain)
     forward = bool(_FORWARD.match(str(msg.get("Subject", ""))))
-    body = _clean(text if text.strip() else _html_text("\n".join(markup)), forward=forward)
+    body = _clean(text if text.strip() else _html_text("\n".join(markup)), forward=forward,
+                  reminders=reminders, sent_by_user=sent_by_user)
     try:
         sent = parsedate_to_datetime(str(msg.get("Date", "")))
         if sent.tzinfo is None:
@@ -293,10 +386,16 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", (s or "").translate(_GLYPHS)).strip().lower()
 
 
+def _still_owed(text: str) -> bool:
+    from service.mail_memory.importance import still_owed   # importance imports this module
+    return still_owed(text)
+
+
 def validate(items: list[dict], email: Email, *, tz: str, today: date,
              month_first: bool | None = None) -> tuple[list[dict], dict]:
     """Keep items whose quote and date phrase are verbatim in the body, with a due
-    date code can resolve, not already a week past. Returns (kept, why-dropped counts)."""
+    date code can resolve, not already a week past (a bill or a lapsing account: not
+    OVERDUE_DAYS past). Returns (kept, why-dropped counts)."""
     body = _norm(f"{email.subject}\n{email.body}")
     kept, dropped = [], {}
 
@@ -333,7 +432,8 @@ def validate(items: list[dict], email: Email, *, tz: str, today: date,
         if due.day is None:
             drop("date_unresolved")
             continue
-        if due.day < today - timedelta(days=STALE_DAYS):
+        if due.day < today - timedelta(days=STALE_DAYS) and not (
+                due.day >= today - timedelta(days=OVERDUE_DAYS) and _still_owed(f"{what} {evidence}")):
             drop("past")
             continue
         kept.append({"what": what, "date_phrase": phrase, "due": due.day.isoformat(),

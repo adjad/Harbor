@@ -1,4 +1,4 @@
-"""Deterministic safety layer for MOE.
+"""Deterministic safety layer for Harbor.
 
 This is intentionally NOT an LLM. Every state-changing action the model proposes
 passes through `policy.decide()`, which returns allow / confirm / deny based on

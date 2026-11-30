@@ -379,23 +379,46 @@ enum NotchQADriver {
         return nil
     }
 
-    /// Quick settings in its two tallest states: every switch known, and Full access
-    /// unconfirmed with the morning time list open. Also measured with the notch header.
+    /// Settings, each section with every switch known; Privacy with Full access
+    /// unconfirmed; Brief with the morning time list open; and the Models section's
+    /// Cloud and Local app pages. Also measured with the notch header.
     static func quickSettings(width: CGFloat, model: OverlayModel, offscreen: Bool = false) {
         model.qaShow(modelMemory: ModelMemory(models: [.init(id: "Mellum2.1-8B-oQ4e", bytes: 7_301_444_403)]))
-        for (name, unconfirmed) in [("settings", false), ("settings-unconfirmed", true)] {
+        // One connected account, invented, for the Google section.
+        let google = NotchGoogleModel()
+        google.status.clientSource = "builtin"
+        google.status.accounts = [GoogleStatus.Account(id: "sam@example.com", state: .connected, message: "",
+                                                       detail: "", lastSync: Date(timeIntervalSinceNow: -600),
+                                                       calendar: true)]
+        google.loaded = true
+        let renders: [(name: String, section: QuickSettingsSection, unconfirmed: Bool, preset: NotchSettingsPreset)] = [
+            ("settings", .general, false, NotchSettingsPreset()),
+            ("settings-unconfirmed", .privacy, true, NotchSettingsPreset()),
+            ("settings-brief-hours", .brief, false, NotchSettingsPreset(picking: .morning)),
+            ("settings-models", .models, false, NotchSettingsPreset(modelsPage: .overview)),
+            ("settings-models-cloud", .models, false, NotchSettingsPreset(modelsPage: .cloud)),
+            ("settings-models-local", .models, false, NotchSettingsPreset(modelsPage: .local)),
+            ("settings-google", .google, false, NotchSettingsPreset(google: google)),
+            ("settings-privacy", .privacy, false, NotchSettingsPreset()),
+            ("settings-power", .power, false, NotchSettingsPreset()),
+            ("settings-advanced", .advanced, false, NotchSettingsPreset()),
+        ]
+        for render in renders {
+            let name = render.name
+            let unconfirmed = render.unconfirmed
             let loader = SettingsLoader()
             loader.qaShow(fullAccess: unconfirmed ? nil : true,
-                          briefTimes: HarborClient.BriefTimes(morning: 8, evening: 20))
-            loader.behaviorEnabled = true
+                          briefTimes: HarborClient.BriefTimes(morning: 8, evening: 20),
+                          saveWhenAway: unconfirmed ? nil : true, saveMemory: unconfirmed ? nil : true,
+                          humanizer: unconfirmed ? nil : false)
+            loader.behaviorEnabled = unconfirmed ? nil : true
             let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: width, height: 760),
                                   styleMask: [.borderless], backing: .buffered, defer: false)
             let content = VStack(alignment: .leading, spacing: 0) {
                 // The notch header (orb, tabs, buttons) is about 44 pt tall.
                 Color.clear.frame(height: 44)
                 QuickSettingsView(model: model, settings: loader, refreshes: false,
-                                  section: unconfirmed ? .brief : .general,
-                                  picking: unconfirmed ? .morning : nil).padding(.top, 12)
+                                  section: render.section, preset: render.preset).padding(.top, 12)
             }
             .padding(EdgeInsets(top: 18, leading: 22, bottom: 16, trailing: 22))
             .frame(width: width, alignment: .topLeading)

@@ -323,7 +323,6 @@ struct StudyAssignment: Decodable, Equatable, Identifiable {
     var dueDate: Date? { dueTS.map { Date(timeIntervalSince1970: $0) } }
     /// Submitted or graded: nothing left to do.
     var isDone: Bool { status == "submitted" || status == "graded" }
-    var isTest: Bool { kind == "quiz" || kind == "exam" }
 
     /// Past its due time. An all-day item is due through the end of its day.
     func isPast(now: Date) -> Bool {
@@ -1486,7 +1485,6 @@ struct FlashRun: Equatable {
 
     var total: Int { deck.cards.count }
     var current: StudyCard? { queue.first.map { deck.cards[$0] } }
-    var currentIndex: Int? { queue.first }
     var finished: Bool { queue.isEmpty }
     var knownCount: Int { known.count }
     var remaining: Int { queue.count }
@@ -1536,7 +1534,6 @@ enum StudyText {
     static let nextButton = "Next"
     static let finishButton = "See score"
     static let tryAgainButton = "Try again"
-    static let flipButton = "Flip"
     static let knownButton = "Got it"
     static let againButton = "Again"
     static let coursesHeader = "Courses"
@@ -1569,7 +1566,6 @@ enum StudyText {
     // Connector
     static let connectorTitle = "Study model"
     static let connectorIntro = "Study uses its own cloud model. Your key is kept in the Keychain and used for Study only."
-    static let connectorNeeded = "Add a key so Study can write guides, quizzes, lessons and cards."
     static let connectorFallback = "Study is using this Mac's cloud connection. Add a Study key to keep them separate."
     static let connectorReady = "Study is ready."
     static let keyKept = "A key is saved. Leave this empty to keep it."
@@ -1597,7 +1593,6 @@ enum StudyText {
     static let notInCourse = "Not in a course"
     static let driveButton = "Add from Google Drive"
     static let driveHelp = "Pick a Google Doc or Slides deck to study from"
-    static let driveTitle = "Google Drive"
     static let driveSearch = "Search Docs and Slides"
     static let driveEmpty = "No Google Docs or Slides found"
     static let driveEmptySearch = "Nothing matches that. Try another word."
@@ -1916,11 +1911,6 @@ enum StudyText {
         if run.againCount == 0 { return "You knew all " + plural(run.total, "card") + "." }
         return "All " + plural(run.total, "card") + " known. " + plural(run.againCount, "card")
             + " took another look."
-    }
-
-    /// "3 of 12 known".
-    static func cardProgress(_ run: FlashRun) -> String {
-        "\(run.knownCount) of \(run.total) known"
     }
 
     /// "2 due" for a course row, or nil.

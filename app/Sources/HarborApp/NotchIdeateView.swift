@@ -22,6 +22,8 @@ struct NotchIdeateView: View {
     @State private var gpuCommandShown = false
     /// "Run in Terminal" was pressed once: the row asks before anything runs.
     @State private var gpuConfirming = false
+    /// "Check again" is waiting for the service's answer.
+    @State private var checking = false
     @FocusState private var promptFocused: Bool
     @FocusState private var followUpFocused: Bool
 
@@ -103,19 +105,10 @@ struct NotchIdeateView: View {
             Text(kind.subtitle).font(.harbor(.body)).foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             promptField
-            HStack(spacing: 8) {
-                ForEach(kind.starters, id: \.self) { starter in
-                    Button { prompt = starter; promptFocused = true } label: {
-                        Text(starter).font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
-                            .lineLimit(1)
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(Capsule().fill(Theme.chipFill))
-                            .overlay(Capsule().stroke(Theme.chipStroke, lineWidth: 1))
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Use the idea: \(starter)")
-                }
+            // One row when the three fit; otherwise one per line, so none is cut short.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { ForEach(kind.starters, id: \.self) { starterChip($0) } }
+                VStack(alignment: .leading, spacing: 6) { ForEach(kind.starters, id: \.self) { starterChip($0) } }
             }
             if ideate.showsGPULimit {
                 gpuRow.transition(.opacity)
@@ -330,7 +323,7 @@ struct NotchIdeateView: View {
     private var timelineRows: some View {
         VStack(alignment: .leading, spacing: 5) {
             if ideate.timeline.earlier > 0 {
-                Text("\(ideate.timeline.earlier) earlier steps").font(.harbor(.caption)).foregroundStyle(Theme.textMuted)
+                Text(ideate.timeline.earlier == 1 ? "1 earlier step" : "\(ideate.timeline.earlier) earlier steps").font(.harbor(.caption)).foregroundStyle(Theme.textMuted)
             }
             ForEach(ideate.timeline.rows) { row in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -400,7 +393,9 @@ struct NotchIdeateView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "doc").font(.harbor(size: 10)).foregroundStyle(Theme.textMuted).frame(width: 14)
                         .accessibilityHidden(true)
-                    Text(file.path).font(.harbor(.body)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                    Text(file.path).font(.harbor(.body)).foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1).truncationMode(.middle)
+                        .help(file.path)
                 }
             }
             if ideate.files.count > 5 {
@@ -481,7 +476,14 @@ struct NotchIdeateView: View {
                     }
                     .disabled(ideate.linking)
                 }
-                pill("Check again", icon: "arrow.clockwise", filled: false) { Task { await ideate.refresh() } }
+                pill(checking ? "Checking…" : "Check again", icon: "arrow.clockwise", filled: false) {
+                    checking = true
+                    Task {
+                        await ideate.refresh()
+                        checking = false
+                    }
+                }
+                .disabled(checking)
             }
             if ideate.linking {
                 Text("Linking. This takes a moment and uses no extra space.")
@@ -495,6 +497,20 @@ struct NotchIdeateView: View {
     }
 
     // MARK: Pieces
+
+    private func starterChip(_ starter: String) -> some View {
+        Button { prompt = starter; promptFocused = true } label: {
+            Text(starter).font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(Capsule().fill(Theme.chipFill))
+                .overlay(Capsule().stroke(Theme.chipStroke, lineWidth: 1))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(starter)
+        .accessibilityLabel("Use the idea: \(starter)")
+    }
 
     private func label(_ text: String) -> some View {
         Text(text).font(.harbor(.footnote, weight: .semibold)).foregroundStyle(Theme.textSecondary)

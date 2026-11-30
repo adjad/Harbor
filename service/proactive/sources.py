@@ -12,6 +12,7 @@ the verbatim incoming lines a quote may be copied from, by code.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
 import re
@@ -23,6 +24,10 @@ from service.proactive.guard import clean
 
 MAIL_WINDOW_S = 7 * 86400
 TEXT_WINDOW_S = 4 * 86400
+# After a gap (the Mac closed for days), the look-back reaches back to the last
+# completed cycle, a little before it, up to this far.
+MAX_LOOKBACK_S = 14 * 86400
+LOOKBACK_MARGIN_S = 3600
 PAST_CALENDAR_DAYS = 7
 MAX_MAIL_THREADS = 40
 MAX_CONVERSATIONS = 20
@@ -30,6 +35,7 @@ MAX_TEXT_LINES = 8
 MAX_EXCERPT = 500
 MAX_ITEM_CHARS = 1600
 OWN = "me"
+NO_SUBJECT = "(no subject)"
 
 
 def _digest(*parts) -> str:
@@ -103,16 +109,6 @@ def calendar_account(row: dict, *, linked: set[str], own: str) -> str:
     return own
 
 
-def account_of(raw: str | None, *, linked: set[str] | None = None, own: str | None = None) -> str:
-    """Only for a label already known to come from a linked account's own
-    source; anything else is the owner's."""
-    linked = gmail_accounts() if linked is None else linked
-    value = str(raw or "").strip()
-    if value.casefold() in linked:
-        return value.casefold()
-    return own if own is not None else own_account()
-
-
 # --- mail -----------------------------------------------------------------------
 
 _PREFIX = re.compile(r"^\s*(?:re|fwd?|aw|sv)\s*:\s*", re.I)
@@ -144,29 +140,77 @@ def sent_rows() -> list[dict]:
 # request to the app, which reads Mail's own index on disk. Never a network call.
 NATIVE_SENT_EVERY_S = 300.0
 NATIVE_SENT_DAYS = 8                     # Gmail's window (gmail_source.SENT_DAYS); outlasts MAIL_WINDOW_S
-_native_sent: list[dict] = []
-_native_sent_at: float | None = None
+# One read of Apple Mail's Sent list serves every caller: followups needs the app's
+# limit (its 30-day "writes to often" window), all_sent_rows keeps NATIVE_SENT_DAYS.
+NATIVE_SENT_READ_DAYS = 31
+NATIVE_SENT_TIMEOUT_S = 10.0
+NATIVE_SENT_RETRY_S = 30.0               # after a failed read, before the next try
+_native_sent: list[dict] = []            # the last good read, NATIVE_SENT_DAYS of it
+_native_sent_all: list[dict] = []        # the last good read, all of it
+_native_sent_at: float | None = None     # when the last good read began
+_native_sent_failed_at: float | None = None
+_native_sent_task: asyncio.Task | None = None
+
+
+def forget_native_sent() -> None:
+    """Drop the shared Sent read (tests start each case cold)."""
+    global _native_sent, _native_sent_all, _native_sent_at, _native_sent_failed_at, _native_sent_task
+    _native_sent, _native_sent_all, _native_sent_at, _native_sent_failed_at, _native_sent_task = [], [], None, None, None
+
+
+async def _read_native_sent(began: float, timeout: float) -> tuple[list[dict], float] | None:
+    global _native_sent, _native_sent_all, _native_sent_at, _native_sent_failed_at
+    try:
+        from service.mail_memory import bridge
+        rows, _capped = await asyncio.wait_for(
+            bridge.read_sent(NATIVE_SENT_READ_DAYS, timeout=max(timeout - 1, timeout / 2)), timeout)
+        rows = list(rows)
+    except Exception:  # noqa: BLE001 — the app is away, Mail can't be read, or it took too long
+        _native_sent_failed_at = began
+        return None
+    cutoff = began - NATIVE_SENT_DAYS * 86400
+    _native_sent_all = rows
+    _native_sent = [r for r in rows if not _finite(r.get("ts")) or float(r["ts"]) >= cutoff]
+    _native_sent_at, _native_sent_failed_at = began, None
+    return list(rows), began
+
+
+async def read_native_sent(now: float | None = None, *,
+                           timeout: float = NATIVE_SENT_TIMEOUT_S) -> tuple[list[dict], float] | None:
+    """(Apple Mail's Sent rows for NATIVE_SENT_READ_DAYS, when that read began), or None
+    when the latest read failed. Headers only, from Mail's own index on disk through the
+    app; never a network call.
+
+    Read at most every NATIVE_SENT_EVERY_S after a good read and NATIVE_SENT_RETRY_S
+    after a failed one. A caller that comes while a read is in flight waits for that
+    read instead of starting another or getting nothing; one that gives up (`timeout`)
+    leaves it running for the next."""
+    global _native_sent_task
+    now = time.time() if now is None else now
+    if _native_sent_at is not None and 0 <= now - _native_sent_at < NATIVE_SENT_EVERY_S:
+        return list(_native_sent_all), _native_sent_at
+    if _native_sent_failed_at is not None and 0 <= now - _native_sent_failed_at < NATIVE_SENT_RETRY_S:
+        return None
+    loop = asyncio.get_running_loop()
+    task = _native_sent_task
+    if task is None or task.done() or task.get_loop() is not loop:
+        task = _native_sent_task = loop.create_task(_read_native_sent(now, timeout))
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), timeout)
+    except Exception:  # noqa: BLE001 — too slow for this caller: not read
+        return None
 
 
 async def all_sent_rows(now: float | None = None) -> list[dict]:
-    """sent_rows() plus Apple Mail's Sent mailboxes, headers only, for sent_check
-    and for answered_by_sent.
+    """sent_rows() plus Apple Mail's Sent mailboxes (NATIVE_SENT_DAYS), headers only,
+    for sent_check and for answered_by_sent.
 
-    sent_rows alone misses every account that isn't Google-linked. Read at most every
-    NATIVE_SENT_EVERY_S: before each Brief build that reads mail, when a suggestion
+    sent_rows alone misses every account that isn't Google-linked. Read through
+    read_native_sent: before each Brief build that reads mail, when a suggestion
     to contact someone is checked, and in the handled sweep while a mail item or such
     a suggestion stands. A read that fails keeps the last list: what's in it was sent
     either way, and no list means no match."""
-    global _native_sent, _native_sent_at
-    now = time.time() if now is None else now
-    if _native_sent_at is None or not 0 <= now - _native_sent_at < NATIVE_SENT_EVERY_S:
-        _native_sent_at = now
-        try:
-            from service.mail_memory import bridge
-            rows, _capped = await bridge.read_sent(NATIVE_SENT_DAYS)
-            _native_sent = rows
-        except Exception:  # noqa: BLE001 — the app is away or Mail can't be read right now
-            pass
+    await read_native_sent(now)
     return sent_rows() + list(_native_sent)
 
 
@@ -353,10 +397,33 @@ def dedupe_copies(rows: list[dict], linked: set[str]) -> list[dict]:
     return kept
 
 
-def mail_rows(now: float, linked: set[str] | None = None) -> list[dict]:
-    """The last week's mail rows, one per message: the body snapshot, the raw
-    body cache (Mail.app and Google-linked accounts, the rows W3's reply path
-    reads), and cached headers for anything without a body."""
+def lookback(base: float, now: float, last_cycle_ts: float | None) -> float:
+    """How far back a source reads: its fixed window, or, when the last completed
+    cycle is further back than that, back to it (with a margin), at most MAX_LOOKBACK_S.
+    Nothing that arrived while no cycle ran falls out of view."""
+    if not _finite(last_cycle_ts) or float(last_cycle_ts) > now:
+        return base
+    return max(base, min(now - float(last_cycle_ts) + LOOKBACK_MARGIN_S, MAX_LOOKBACK_S))
+
+
+def last_cycle_ts() -> float | None:
+    """When the last completed cycle read the sources (the Brief state's as_of), or None."""
+    try:
+        from service.proactive.store import store
+        stamp = (store().state() or {}).get("as_of")
+    except Exception:  # noqa: BLE001 — no state: the fixed windows
+        return None
+    return float(stamp) if _finite(stamp) else None
+
+
+def mail_rows(now: float, linked: set[str] | None = None, window: float = MAIL_WINDOW_S,
+              counts: dict | None = None) -> list[dict]:
+    """The last week's mail rows (`window`, wider after a gap: lookback), one per
+    message: the body snapshot, the raw body cache (Mail.app and Google-linked
+    accounts, the rows W3's reply path reads), cached headers for anything
+    without a body, and unread mail a rule or filter moved out of the Inbox
+    (email_tools.folder_rows, each with its `folder`). What the folder reads' cap
+    left out is counted under `counts`' "cut"."""
     from service.tools import email_tools as mail
     linked = gmail_accounts() if linked is None else linked
     rows: list[dict] = []
@@ -371,10 +438,19 @@ def mail_rows(now: float, linked: set[str] | None = None) -> list[dict]:
     except Exception:  # noqa: BLE001
         pass
     try:
-        rows += [dict(r) for r in mail.header_rows(since_ts=now - MAIL_WINDOW_S)]
+        rows += [dict(r) for r in mail.header_rows(since_ts=now - window)]
     except Exception:  # noqa: BLE001
         pass
-    rows = [r for r in rows if _finite(r.get("ts")) and now - MAIL_WINDOW_S <= r["ts"] <= now + 300]
+    try:
+        rows += [dict(r) for r in mail.folder_rows(since_ts=now - window)]
+        if counts is not None:
+            own = own_account()
+            for label, account_id, n in mail.folder_cuts():
+                note_cut(counts, mail_account({"account": label, "account_id": account_id}, linked=linked, own=own),
+                         "mail", n)
+    except Exception:  # noqa: BLE001 — the Inbox rows still stand
+        pass
+    rows = [r for r in rows if _finite(r.get("ts")) and now - window <= r["ts"] <= now + 300]
     return dedupe_copies(rows, linked)
 
 
@@ -401,9 +477,10 @@ def user_addresses() -> set[str]:
 
 
 def _sent_to_list(row: dict) -> bool:
-    """Addressed to a list or undisclosed recipients, not to the user: the user
-    is in neither To nor Cc. Only when Cc is known (a row from a reader that
-    doesn't carry it can't tell a copied person from a list)."""
+    """None of the user's known addresses is in To or Cc. Only when Cc is known
+    (a row from a reader that doesn't carry it can't tell a copied person from a
+    list). A weak sign: a blind copy, a group alias (team@, a family list) and a
+    forwarding address the user never sends from all look the same."""
     to = str(row.get("to") or "").casefold()
     if not to or "cc" not in row:
         return False
@@ -412,24 +489,117 @@ def _sent_to_list(row: dict) -> bool:
     return bool(mine) and not any(m in addressed for m in mine)
 
 
-def bulk_mail(row: dict) -> bool:
-    """Newsletters, alerts, promos and organizations' mass mail: never a card."""
-    from service.assistant.daily_workspace import display_name, not_a_need
-    from service.assistant.mail_gists import is_mass_mail
-    from service.tools.email_tools import is_machine_sender
-    from service.proactive.guard import bulk_sender
-    from service.assistant.daily_workspace import _QUOTED_HISTORY
-    name = display_name(row.get("sender"), _address(row))
-    machine = is_machine_sender(f"{row.get('sender', '')} {_address(row)}") or bulk_sender(name, _address(row))
+# Signs that settle it alone: a mailing list's own header, when the reader carries
+# one, a no-reply mailbox (no person writes from one), and mail that is only about
+# a subscription or a withheld sign-in code. What still needs the user from such
+# mail is read anyway (recall_reason, critical_account_mail).
+DECISIVE_BULK = frozenset({"list_header", "list_platform", "no_reply", "list_mailbox", "notice"})
+# The independent kinds of evidence the two-sign rule counts. Every sign about who
+# sent it (mailbox, domain, display name) is one fact: "Jane (Apple) <jane@apple.com>"
+# is an Apple employee, not two signs. Footer, sales words and a list's tag are the
+# content's one fact. The recipients' shape and a marketing service's Message-ID
+# are each their own.
+_SIGN_FAMILY = {"sender_local": "sender", "sender_domain": "sender", "sender_name": "sender",
+                "footer": "content", "promo": "content", "list_tag": "content"}
+# Sales wording in the message's own opening (narrow: a friend's "garage sale?"
+# alone is one sign of content and nothing else).
+_BODY_PROMO = re.compile(r"\b(?:\d+% off|save \d+%?|shop now|new arrivals|limited time|coupon|promo code|"
+                         r"job alerts?|jobs? (?:for you|near you|matching)|new jobs?)\b", re.I)
+# A mailing list's own subject tag: lowercase, no spaces ("[psychugrads]", "[cs-101]").
+# A person's tag ("[URGENT]", "[Draft]") is not one.
+_LIST_TAG = re.compile(r"^\s*(?:(?i:re|fwd?)\s*:\s*)*\[(?=[^\]]*[a-z])[a-z0-9._-]{3,40}\]")
+
+
+def bulk_signals(row: dict) -> set[str]:
+    """The independent signs that a row is mass mail, each counted once however
+    many rules find it:
+    "list_header" a List-Unsubscribe or List-Id header on the row;
+    "no_reply"    a no-reply mailbox (guard.no_reply_mailbox);
+    "list_mailbox" a machine's or a list's own mailbox (guard.list_mailbox: notifications@, alerts@);
+    "list_platform" a platform that sends only lists (guard.list_platform);
+    "list_tag"    a mailing list's subject tag (_LIST_TAG);
+    "notice"      a subscription confirmation, or a sign-in or code mail whose subject is withheld;
+    "sender_local", "sender_domain", "sender_name" the sender's mailbox, domain or
+                  display name reads as an organization's or a machine's (guard.sender_signs,
+                  email_tools.is_machine_sender, the newsletter and promo sender rules);
+    "esp"         a Message-ID minted by a marketing-email service;
+    "footer"      a list footer in the message's own words;
+    "promo"       a marketing or roll-up subject, or a social network's mail;
+    "not_addressed" the user in neither To nor Cc (_sent_to_list)."""
+    from service.assistant.daily_workspace import (_DIGEST_SUBJECT, _PROMO_SENDER, _PROMO_SUBJECT, _QUOTED_HISTORY,
+                                                   _SUBSCRIBED_SUBJECT, _WITHHELD_AUTH_SUBJECT, display_name)
+    from service.assistant.mail_gists import _list_footer
+    from service.proactive.guard import list_mailbox, list_platform, no_reply_mailbox, sender_signs
+    from service.tools.email_tools import (_BROADCAST_LOCAL, _ESP_MESSAGE_ID, _MARKETING_SUBJECT, _NEWSLETTER_RE,
+                                           digest_category, is_broadcast, is_machine_sender)
+    from service.tools.imessage_tools import redact_summary_codes
+    address = _address(row)
+    name = display_name(row.get("sender"), address)
+    subject = str(row.get("subject") or "")
+    signs = set()
+    if any(str(row.get(key) or "").strip() for key in ("list_unsubscribe", "list_id")):
+        signs.add("list_header")
+    if no_reply_mailbox(address):
+        signs.add("no_reply")
+    if list_platform(address):
+        signs.add("list_platform")
+    if list_mailbox(address) and "no_reply" not in signs:
+        signs.add("list_mailbox")
+    if _LIST_TAG.search(subject):
+        signs.add("list_tag")
+    if _SUBSCRIBED_SUBJECT.search(subject) or _WITHHELD_AUTH_SUBJECT.search(redact_summary_codes(subject)):
+        signs.add("notice")
+    # The sender's mailbox, domain and display name are separate signs: one alone
+    # (support@acme.com, jane@apple.com, "Dana, Program Manager") is a hint only.
+    local, _, domain = address.partition("@")
+    shown = "" if "@" in name else name
+    signs |= sender_signs(shown, address)
+    for pattern in (_NEWSLETTER_RE, _PROMO_SENDER):
+        if local and pattern.search(local + "@"):
+            signs.add("sender_local")
+        if domain and pattern.search("@" + domain):
+            signs.add("sender_domain")
+        if shown and pattern.search(shown):
+            signs.add("sender_name")
+    if local and is_machine_sender(local + "@"):
+        signs.add("sender_local")
+    if domain and is_machine_sender(domain):
+        signs.add("sender_domain")
+    if shown and is_machine_sender(shown):
+        signs.add("sender_name")
+    if is_broadcast(row) and not _ESP_MESSAGE_ID.search(str(row.get("message_id") or "")):
+        signs.add("sender_local" if _BROADCAST_LOCAL.match(local) else "sender_domain")
+    if _ESP_MESSAGE_ID.search(str(row.get("message_id") or "")):
+        signs.add("esp")
     # A footer counts only in the message's own words: a person's reply that
     # quotes a newsletter ("Count me in!" above its "Unsubscribe") is not bulk.
     own = _QUOTED_HISTORY.split(str(row.get("body") or ""))[0]
-    footer = bool(re.search(r"\bunsubscribe\b|manage (?:your )?(?:email )?preferences|"
-                            r"view (?:this email )?in (?:your )?browser|you(?:'|’)re receiving this", own, re.I))
-    # A [tag] subject is no mark of a list on its own: people write "[URGENT] need
-    # your signature" and "Re: [Draft] paper intro". A list's tag comes from a
-    # machine-like sender, which `machine` already counts.
-    return not_a_need(row) or is_mass_mail(row) or machine or _sent_to_list(row) or footer
+    if re.search(r"\bunsubscribe\b|manage (?:your )?(?:email )?preferences|"
+                 r"view (?:this email )?in (?:your )?browser|you(?:'|’)re receiving this", own, re.I) \
+            or _list_footer(row):
+        signs.add("footer")
+    # A [tag] subject is no mark of a list by itself (_LIST_TAG): people write
+    # "[URGENT] need your signature" and "Re: [Draft] paper intro".
+    if (_MARKETING_SUBJECT.search(subject) or _PROMO_SUBJECT.search(subject) or _DIGEST_SUBJECT.search(subject)
+            or _BODY_PROMO.search(own[:600]) or digest_category(row) == "social"):
+        signs.add("promo")
+    if _sent_to_list(row):
+        signs.add("not_addressed")
+    return signs
+
+
+def is_bulk(signs: set[str]) -> bool:
+    """Dropped as mass mail: a decisive sign, or signs of two independent kinds
+    (_SIGN_FAMILY: who sent it, what it says, whom it went to, a marketing
+    service's Message-ID). One kind alone (a role mailbox at a brand's domain, a
+    blind copy, a pasted footer) is not enough: a false positive costs a glance,
+    a dropped person costs trust."""
+    return bool(signs & DECISIVE_BULK) or len({_SIGN_FAMILY.get(s, s) for s in signs}) >= 2
+
+
+def bulk_mail(row: dict) -> bool:
+    """Newsletters, alerts, promos and organizations' mass mail: never a card."""
+    return is_bulk(bulk_signals(row))
 
 
 def _deadline(row: dict) -> bool:
@@ -560,11 +730,45 @@ def institution_notice(row: dict) -> bool:
             or bool(_PERSONAL_NOTICE.search(subject)))
 
 
+# Automated mail about the user's own money, travel, health, civic duty or home that
+# must be seen whoever sent it: a fraud alert, a cancelled flight, a message in a
+# patient portal, a jury summons, a lease to renew. Read from the subject and the
+# opening of the message's own words.
+_URGENT_NOTICE = re.compile(
+    r"\bfraud (?:alert|prevention|department)\b|\b(?:suspicious|unusual|unauthori[sz]ed|fraudulent) "
+    r"(?:activity|charges?|transactions?|purchases?)\b|\bdid you (?:make|authori[sz]e|use your card)\b|"
+    r"\bconfirm (?:this|a|your recent) (?:transaction|purchase|charge)\b|"
+    r"\b(?:flight|trip|reservation|booking|train)\b[^.!?\n]{0,40}\b(?:cancel(?:l?ed|lation)|delayed|"
+    r"schedule change|rebooked|changed)\b|\b(?:cancel(?:l?ed|lation)|delay|schedule change)\b[^.!?\n]{0,20}\b"
+    r"(?:to your |of your )?(?:flight|trip)\b|\bgate change\b|"
+    r"\bpatient portal\b|\b(?:mychart|my chart)\b|\bnew (?:secure )?message from (?:your )?(?:doctor|provider|"
+    r"care team|clinic)\b|\b(?:test|lab) results?\b[^.!?\n]{0,30}\b(?:available|ready|posted)\b|"
+    r"\bjury (?:summons|duty|service)\b|\bsummons\b|"
+    r"\blease (?:renewal|expir\w*|is up|ends?)\b|\brenew (?:your|the) lease\b|\brent increase\b|\bnotice to (?:vacate|quit)\b",
+    re.I)
+# A sales subject: narrower than _MARKETING_SUBJECT, whose "offer" would rule out a lease renewal offer.
+_URGENT_PROMO = re.compile(r"\b(?:sale|deals?|discount|coupon|save \d|\d+% off|shop now|new arrivals|limited time|"
+                           r"webinar|sweepstakes|giveaway)\b", re.I)
+
+
+def urgent_notice(row: dict) -> bool:
+    """_URGENT_NOTICE in the subject or the opening of the message's own words,
+    from any sender; never a sales or a newsletter's subject."""
+    from service.assistant.daily_workspace import _QUOTED_HISTORY
+    from service.tools.email_tools import _NEWSLETTER_RE
+    subject = str(row.get("subject") or "")
+    if _URGENT_PROMO.search(subject) or _NEWSLETTER_RE.search(subject):
+        return False
+    lead = _QUOTED_HISTORY.split(str(row.get("body") or ""))[0][:600]
+    return bool(_URGENT_NOTICE.search(f"{subject}\n{lead}"))
+
+
 def recall_reason(row: dict) -> str | None:
     """Why automated mail that the bulk filters drop is still read: "school"
     (a course or the school asking for something), "notice" (the user's own
-    appointment, bill, application, job offer or account, or a government or
-    university office asking for something),
+    appointment, bill, application, job offer or account, a government or
+    university office asking for something, or an urgent notice: a fraud alert,
+    a travel change, a patient-portal message, a jury summons, a lease renewal),
     "doc_comment" (a person's comment in a shared doc). None for everything else.
     A recalled item is shown to the user, never treated as a person: nothing is
     done on its own from it (followups and auto-add need `person`)."""
@@ -573,7 +777,7 @@ def recall_reason(row: dict) -> str | None:
             return "school"
         if doc_comment(row):
             return "doc_comment"
-        if personal_notice(row) or institution_notice(row):
+        if personal_notice(row) or institution_notice(row) or urgent_notice(row):
             return "notice"
     except Exception:  # noqa: BLE001 — a classifier failure recalls nothing
         return None
@@ -844,23 +1048,45 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
     `on_device` (reading_on_device() by default): False keeps item text strictly
     redacted, for a model off this Mac."""
     on_device = reading_on_device() if on_device is None else on_device
-    from service.assistant.daily_workspace import display_name, mass_mail_filter
     from service.proactive.triage import raw_secret
     from service.tools.email_tools import critical_account_mail, critical_mail_title
     from service.tools.imessage_tools import redact_summary_codes
+    from service.proactive import mail_known
     linked = gmail_accounts() if linked is None else linked
     own = own_account() if own is None else own
     rows = sorted(rows, key=lambda r: r["ts"])
-    skip = mass_mail_filter(rows)
+    # The same message synced through two accounts can lack, in one copy, what marks
+    # it as list mail (its Message-ID): copies, by sender address and subject, share signs.
+    copy = lambda r: ((r.get("sender_address") or "").casefold(), str(r.get("subject") or "").strip().casefold())
+    signs_of: dict[int, set[str]] = {id(r): bulk_signals(r) for r in rows}
+    by_copy: dict[tuple, set[str]] = {}
+    for row in rows:
+        if copy(row) != ("", ""):
+            by_copy.setdefault(copy(row), set()).update(signs_of[id(row)])
+    for row in rows:
+        signs_of[id(row)] |= by_copy.get(copy(row), set())
+    # Whom the user already knows: a saved contact, or someone their own Sent mail
+    # went to before the message arrived. Their mail is never sender-filtered.
+    contacts = mail_known.read_contact_addresses()
+    sent_list = list(sent or [])
+
+    def known(row: dict) -> bool:
+        if odd_sender(row):
+            return False                  # a dressed-up sender vouches for nobody
+        return mail_known.known(_address(row), before_ts=row["ts"], sent_rows=sent_list, sent_fresh=True,
+                                contact_addresses=contacts, mine=mine)[0]
+
     threads: dict[tuple[str, str, str], list[dict]] = {}
     for row in rows:
         subject = clean(row.get("subject"), 200)
-        if not subject:
-            continue
+        # A message with no subject (photos from a phone, a quick note) is its own
+        # thread, keyed by its sender and Message-ID.
+        key = bare_subject(subject).casefold() if subject else \
+            "\x00no subject:" + _address(row) + ":" + (_message_key(row) or str(row["ts"]))
         # The bucket is part of the key: a Mail.app copy and a Google-fetched
         # copy under one address never merge into one thread.
-        threads.setdefault((mail_account(row, linked=linked, own=own), str(row.get("account") or ""),
-                            bare_subject(subject).casefold()), []).append(row)
+        threads.setdefault((mail_account(row, linked=linked, own=own), str(row.get("account") or ""), key),
+                           []).append(row)
     zone = ZoneInfo(tz)
     items = []
     # Different people writing under one subject ("Question", "Hello") are
@@ -876,9 +1102,20 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
         incoming = [m for m in messages if not _is_mine(m, mine)]
         if not incoming:
             continue
+        user_wrote = any(_is_mine(m, mine) for m in messages)
         # A person wrote, or a school sent something with a deadline: anything
         # else (newsletters, job alerts, launches, campaigns) is not read at all.
-        people = [m for m in incoming if not skip(m) and not bulk_mail(m)]
+        # A thread the user wrote in, and mail from someone they know, is never
+        # filtered by its sender: a support agent asking for an order number on
+        # the user's own ticket is a person.
+        # Never a decisive sign (a no-reply mailbox is no person, even one saved in
+        # Contacts), and a critical account alert keeps its own fixed-sentence path.
+        # Mail with one sign of mass mail that also reads as an organization's own
+        # notice (a course system's reminder, a bill) is read as that notice below.
+        people = [m for m in incoming
+                  if ((user_wrote or known(m)) and not signs_of[id(m)] & DECISIVE_BULK
+                      and not critical_account_mail(m))
+                  or not (is_bulk(signs_of[id(m)]) or (signs_of[id(m)] and recall_reason(m)))]
         # Automated mail that still needs the user: a course's own action mail,
         # their appointment, bill or application, a collaborator's doc comment.
         recalled = [] if people else [m for m in incoming if recall_reason(m)]
@@ -894,12 +1131,16 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
                 recalled = []
         if counts is not None:
             used = {id(m) for m in people + recalled + critical}
-            tally(counts, bucket, mail=len(incoming),
-                  filtered=sum(1 for m in incoming if id(m) not in used))
+            dropped = [m for m in incoming if id(m) not in used]
+            tally(counts, bucket, mail=len(incoming), filtered=len(dropped))
+            for m in dropped:
+                note_filtered(counts, bucket, _filtered_mail_entry(m, account))
         if not people and not recalled and not critical:
             continue
         last_in = (people or critical or recalled)[-1]
         reason = None if people or critical else recall_reason(last_in)
+        # Messages are in time order (rows were sorted by ts): the newest is last, so
+        # an incoming message that arrived after the user's reply is never "replied".
         last = messages[-1]
         replied = _is_mine(last, mine) and last["ts"] >= last_in["ts"]
         if not replied and sent:
@@ -913,7 +1154,7 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
         odd = any(odd_sender(m) or not _address(m) for m in messages)
         if reason == "doc_comment":
             who = _DOC_APP.sub("", who).strip() or who
-        subject = shown_title(raw_subject, who, school=reason == "school" or school_mail(last_in))
+        subject = shown_title(raw_subject, who, school=reason == "school" or school_mail(last_in)) or NO_SUBJECT
         # Whether the source itself, before redaction, carries a real secret.
         secret = any(raw_secret(f"{m.get('subject') or ''}\n{m.get('body') or ''}") for m in messages[-3:])
         # A withheld subject is keyed by the raw thread subject, so two threads
@@ -983,6 +1224,8 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
         reply_ref = None if reason == "doc_comment" else reply_ref_for_row(last_in)
         items.append(dict(id=item_id, source="mail", account=bucket,
                           raw_account=account, who=who, title=subject, text=text, lines=quotes,
+                          # The folder a rule or filter moved it to, when it is not in the Inbox.
+                          folder=str(last_in.get("folder") or ""),
                           received_ts=float(last_in["ts"]), replied=replied, ref=ref, reply_ref=reply_ref,
                           # A sender name made to look like someone else's address (odd_sender).
                           odd_sender=odd,
@@ -1001,24 +1244,82 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
                           person=bool(people) or reason == "doc_comment", secret=secret,
                           # The newest incoming message's To header ("" when the cache has none).
                           to_header=str(last_in.get("to") or "")[:2000],
-                          user_wrote=any(_is_mine(m, mine) for m in messages),
+                          user_wrote=user_wrote,
                           **({"recall": reason} if reason else {}),
+                          # The one sign of mass mail the newest person's message carries (a
+                          # role mailbox, a brand's domain, a blind copy): kept, ranked lower.
+                          **({"bulk_signs": sorted(signs_of[id(people[-1])])}
+                             if people and signs_of[id(people[-1])] else {}),
                           hash=_digest(text, replied)))
     # The cap is per account: a busy linked inbox never pushes out the owner's mail.
     # Open threads are kept before answered ones, so twenty answered threads never
-    # push out the one still waiting; what is kept is listed newest first.
+    # push out the one still waiting; what is kept is listed newest first. What the
+    # cap leaves out is counted, so the Brief can say how many more there were.
     kept, per = [], {}
     for item in sorted(items, key=_cap_rank):
         per[item["account"]] = per.get(item["account"], 0) + 1
         if per[item["account"]] <= MAX_MAIL_THREADS:
             kept.append(item)
+        elif counts is not None:
+            note_cut(counts, item["account"], "mail")
     kept.sort(key=lambda i: i["received_ts"], reverse=True)
     return kept
 
 
 def _cap_rank(item: dict) -> tuple:
-    """Which items a cap keeps first: unanswered, then unread, then newest."""
-    return (bool(item.get("replied")), item.get("unread") is not True, -float(item.get("received_ts") or 0))
+    """Which items a cap keeps first: unanswered; among those a person's own
+    one-to-one mail or text and a critical alert, then a group chat or mail with
+    one sign of mass mail, then an organization's notice; then unread; then newest.
+    A cap falls on what was answered and on bulk or FYI items first."""
+    if item.get("critical") or (item.get("person", True) and not item.get("group") and not item.get("bulk_signs")):
+        tier = 0
+    elif item.get("person", True):
+        tier = 1
+    else:
+        tier = 2
+    return (bool(item.get("replied")), tier, item.get("unread") is not True, -float(item.get("received_ts") or 0))
+
+
+# --- what was left out --------------------------------------------------------------
+
+MAX_FILTERED_ROWS = 50     # per account, newest first: what "skipped N" can open
+
+
+def _stats_row(counts: dict, account: str) -> dict:
+    return counts.setdefault(account, {"mail": 0, "texts": 0, "notes": 0, "filtered": 0})
+
+
+def note_filtered(counts: dict, account: str, entry: dict | None) -> None:
+    """Keep one dropped row ({id, source, sender, title, ts}) under the account's
+    "filtered_rows", the newest MAX_FILTERED_ROWS only. The count stays "filtered"."""
+    if entry is None:
+        return
+    kept = _stats_row(counts, account).setdefault("filtered_rows", [])
+    kept.append(entry)
+    kept.sort(key=lambda e: -float(e.get("ts") or 0))
+    del kept[MAX_FILTERED_ROWS:]
+
+
+def note_cut(counts: dict, account: str, source: str, n: int = 1) -> None:
+    """Count items a cap left out, under the account's "cut" by source
+    ("mail", "texts", "reminders", "notes")."""
+    if n > 0:
+        cut = _stats_row(counts, account).setdefault("cut", {})
+        cut[source] = cut.get(source, 0) + n
+
+
+def _filtered_mail_entry(row: dict, account: str) -> dict | None:
+    """A dropped mail row as the Brief may list it: its sender and the subject as
+    shown. None for a row that carries a secret (it is never listed)."""
+    from service.proactive.triage import raw_secret
+    from service.tools.imessage_tools import redact_summary_codes
+    if raw_secret(f"{row.get('subject') or ''}\n{row.get('body') or ''}"):
+        return None
+    who = shown_sender(row)
+    title = shown_title(redact_summary_codes(clean(row.get("subject"), 200)), who) or NO_SUBJECT
+    ident = _message_key(row) or f"{_address(row)}|{bare_subject(clean(row.get('subject'), 200)).casefold()}|{row['ts']}"
+    return {"id": "mail:" + _digest(account, "filtered", ident), "source": "mail", "sender": who,
+            "title": title, "ts": float(row["ts"])}
 
 
 # --- texts ----------------------------------------------------------------------
@@ -1145,18 +1446,82 @@ def tally(counts: dict, account: str, **add) -> None:
         row[key] += value
 
 
-_AUTOMATED = re.compile(r"https?://|www\.|\breply\s+stop\b|\btext\s+stop\b|\bopt[ -]?out\b|\bunsubscribe\b|"
+# A service's or a campaign's own wording (opt-out lines, a code notice).
+_AUTOMATED = re.compile(r"\breply\s+stop\b|\btext\s+stop\b|\bopt[ -]?out\b|\bunsubscribe\b|"
                         r"\bverification code\b|\bmsg\s*&\s*data\b", re.I)
+# Not a person's wording either way, but no reason to drop: a link, a long message.
+_LINK_OR_BLAST = re.compile(r"https?://|www\.", re.I)
+# Automated texts that need the person, in the classes important_message_reason
+# does not name: a YES/NO confirmation, a sign-in to verify, an appointment, a
+# prescription, a delivery that needs them, a school closure, a travel change.
+_TEXT_NOTICE = re.compile(
+    r"\breply\s+(?:yes|y)\b[^.!?\n]{0,40}\b(?:no|n)\b|"
+    r"\bdid you (?:use|make|authori[sz]e|attempt)\b|\bwas this you\b|\bnew (?:sign|log)[- ]?in\b|"
+    r"\bunrecogni[sz]ed (?:device|sign[- ]?in|log[- ]?in)\b|"
+    r"\b(?:suspicious|unusual|fraudulent)\b[^.!?\n]{0,40}\b(?:activity|charges?|transactions?|purchases?)\b|"
+    r"\bappointment\b|\bprescriptions?\b|\brefill\b|"
+    r"\b(?:delivery|package|parcel|shipment)\b[^.!?\n]{0,60}\b(?:failed|missed|attempted|held|on hold|"
+    r"signature (?:is )?required|action (?:is )?required|could not be delivered|undeliverable)\b|"
+    r"\b(?:school|schools|classes|campus|district)\b[^.!?\n]{0,60}\b(?:closed|closing|closure|cancel(?:l?ed)|"
+    r"early (?:release|dismissal)|delayed opening|lockdown)\b|"
+    r"\b(?:emergency alert|evacuat\w*|boil water|shelter in place|lockdown)\b|"
+    r"\b(?:flight|train|trip|reservation|booking|gate)\b[^.!?\n]{0,60}\b(?:cancel(?:l?ed)|delayed|changed|"
+    r"rescheduled|schedule change)\b", re.I)
 
 
-def _looks_automated(bare: str, rows: list[tuple[float, str, str]]) -> bool:
-    """A sender with no contact name that the user never texted is dropped only
-    when it reads like a service or campaign: a short code, a link, opt-out
-    wording, or a long blast. A friend texting from a new number gets through."""
-    if re.fullmatch(r"\d{3,8}", bare) or "@" in bare:
-        return True
-    incoming = [r[2].partition(":")[2] for r in rows if r[2].partition(":")[0].strip() != "Me"]
-    return any(_AUTOMATED.search(t) or len(t) > 280 for t in incoming)
+def text_importance(text: str) -> str | None:
+    """Why one incoming text ("Sender: words") needs the person even from an
+    automated sender: important_message_reason's classes (a request, a security
+    notice, a logistics change, a deadline…), or _TEXT_NOTICE's ("notice").
+    None for a one-time code and for a promotion, whatever else it says."""
+    from service.tools import imessage_tools as im
+    body = text.partition(":")[2] if ":" in text else text
+    if im._MARKETING_MESSAGE.search(body) or im._SHORT_CODE_MARKETING_MESSAGE.search(body) \
+            or im._OBVIOUS_SCAM_MESSAGE.search(body):
+        return None
+    if im._OTP_MESSAGE.search(body) and not im._SECURITY_INCIDENT.search(body):
+        return None                       # a one-time code ("expires in 10 minutes" is no deadline)
+    try:
+        reason = im.important_message_reason(text)
+    except Exception:  # noqa: BLE001 — the detector failing keeps the narrower rule below
+        reason = None
+    if reason in ("authentication_notice", "uncertain_private_request"):
+        reason = None
+    if reason in CRITICAL_TEXT_REASONS:
+        return reason
+    return "notice" if _TEXT_NOTICE.search(body) else reason
+
+
+# The classes that make an automated sender's text worth seeing (text_importance):
+# not a deadline or a request in a campaign's words ("Priority deadline Nov 3. Apply:").
+CRITICAL_TEXT_REASONS = frozenset({"security_notice", "health_or_safety", "logistics_change", "notice"})
+
+
+def unknown_sender_kind(bare: str, rows: list[tuple[float, str, str]]) -> tuple[str, str | None]:
+    """(kind, importance) for a conversation whose sender is only a number, a
+    short code or an address, with no contact name, that the user never texted.
+
+    kind "person": kept as a person (an Apple ID address, or a new number writing
+    like a person); "service": kept, marked not a person (a short code or opt-out
+    wording with something in CRITICAL_TEXT_REASONS, a link or a long message
+    from a new number); "drop": a short code or opt-out wording with nothing
+    critical, or texts that are all one-time codes or promotions. A link or the
+    length of a message never drops it."""
+    from service.tools.imessage_tools import is_summary_noise_message
+    incoming = [r[2] for r in rows if r[2].partition(":")[0].strip() != "Me"]
+    reasons = [text_importance(t) for t in incoming]
+    important = next((r for r in reversed(reasons) if r), None)
+    critical = next((r for r in reversed(reasons) if r in CRITICAL_TEXT_REASONS), None)
+    bodies = [t.partition(":")[2] for t in incoming]
+    if re.fullmatch(r"\d{3,8}", bare) or any(_AUTOMATED.search(b) for b in bodies):
+        return ("service", critical) if critical else ("drop", None)
+    if not critical and incoming and all(is_summary_noise_message(t) for t in incoming):
+        return "drop", None
+    if "@" in bare:
+        return "person", important
+    if any(_LINK_OR_BLAST.search(b) or len(b) > 280 for b in bodies):
+        return "service", critical
+    return "person", important
 
 
 def _pretty_number(label: str) -> str:
@@ -1175,12 +1540,19 @@ def _raw_secret(text: str) -> bool:
 
 def text_items(records: list[tuple], *, now: float, own: str | None = None,
                counts: dict | None = None, acknowledged: dict[str, float] | None = None,
-               on_device: bool | None = None) -> list[dict]:
+               on_device: bool | None = None, window: float = TEXT_WINDOW_S) -> list[dict]:
     """One item per conversation active in the last few days: its latest lines,
     rendered sender-first so the model can't credit the user's words to the
-    other person. `acknowledged` (chat GUID -> the user's newest tapback there,
-    imessage_tools.acknowledged_chats by default) counts a reaction after the
-    last incoming line as the user's answer."""
+    other person. `acknowledged` (chat GUID -> the time up to which the user
+    acknowledged messages there with a like, love or emphasis tapback: the
+    reacted-to message's time plus a millisecond, imessage_tools.acknowledged_chats
+    by default) counts the last incoming line as answered when that time reaches it.
+    `window` is how far back to read (lookback: wider after a long gap).
+
+    The newest MAX_TEXT_LINES lines are read, plus the newest incoming line since
+    the user last wrote that asks something, however far back in the window. A
+    sender that is only a number, a short code or an address is judged by
+    unknown_sender_kind."""
     from service.tools.imessage_tools import redact_secret_values, redact_summary_codes
     # Off this Mac (reading_on_device), the model reads the strict lines too.
     on_device = reading_on_device() if on_device is None else on_device
@@ -1201,7 +1573,7 @@ def text_items(records: list[tuple], *, now: float, own: str | None = None,
         unread_at[(context, ts)] = record[4] if len(record) > 4 else None
         if text.partition(":")[0].strip() == "Me":
             ever_sent.add(context)
-        if now - TEXT_WINDOW_S <= ts <= now + 300:
+        if now - window <= ts <= now + 300:
             conversations.setdefault(context, []).append((ts, context, redact_summary_codes(text)))
             reading.setdefault(context, []).append((ts, context, lighter(text)))
             raw_texts.setdefault(context, []).append((ts, context, text))
@@ -1214,20 +1586,27 @@ def text_items(records: list[tuple], *, now: float, own: str | None = None,
                                                     service if service in _SERVICES else "", sender))
     items = []
     for context, rows in conversations.items():
-        # A sender who is only a number or a short code that the user never
-        # texted is a campaign or a service ("Vote YES on Measure I"), not a person.
+        # A sender who is only a number, a short code or an address that the user
+        # never texted may be a campaign or a service ("Vote YES on Measure I"), or a
+        # bank asking about a charge, or a relative on a new number: unknown_sender_kind.
         bare = context[len("Group "):].strip().strip('"') if context.startswith("Group ") else context
         bare = re.sub(r"\s*\(conversation \d+\)\s*$", "", bare).strip()
         if counts is not None:
             tally(counts, own, texts=1)
-        if ((_LITERAL_LABEL.match(bare) or re.fullmatch(r"\d{3,8}", bare)) and context not in ever_sent
-                and _looks_automated(bare, raw_texts.get(context, rows))):
+        raw_rows = raw_texts.get(context, rows)
+        kind, importance = "person", None
+        if (_LITERAL_LABEL.match(bare) or re.fullmatch(r"\d{3,8}", bare)) and context not in ever_sent:
+            kind, importance = unknown_sender_kind(bare, raw_rows)
+        if kind == "drop":
             if counts is not None:
                 tally(counts, own, filtered=1)
+                note_filtered(counts, own, _filtered_text_entry(context, raw_rows))
             continue
-        row_origins = origins.get(context, [])[-MAX_TEXT_LINES:]
-        read_rows = reading.get(context, rows)[-MAX_TEXT_LINES:]
-        rows = rows[-MAX_TEXT_LINES:]
+        keep = _kept_lines(raw_rows)
+        row_origins = [o for i, o in enumerate(origins.get(context, [])) if i in keep]
+        read_rows = [r for i, r in enumerate(reading.get(context, rows)) if i in keep]
+        raw_rows = [r for i, r in enumerate(raw_rows) if i in keep]
+        rows = [r for i, r in enumerate(rows) if i in keep]
         incoming = [(r, o) for r, o in zip(rows, row_origins) if r[2].partition(":")[0].strip() != "Me"]
         incoming_origins = [o for _, o in incoming]
         incoming = [r for r, _ in incoming]
@@ -1240,7 +1619,9 @@ def text_items(records: list[tuple], *, now: float, own: str | None = None,
             if acknowledged is None:
                 from service.tools.imessage_tools import acknowledged_chats
                 acknowledged = acknowledged_chats()
-            # A tapback from the user after the last incoming line answers it.
+            # The user acknowledged messages up to `reacted` with a tapback (the
+            # reacted-to message's time plus a millisecond): reaching the last
+            # incoming line answers it; a reaction to an older line does not.
             reacted = max((acknowledged.get(g, float("-inf")) for g in chats.get(context, set()) if isinstance(g, str)),
                           default=float("-inf"))
             replied = reacted >= incoming[-1][0]
@@ -1280,7 +1661,11 @@ def text_items(records: list[tuple], *, now: float, own: str | None = None,
                           who=who, title=label, text=text, lines=quotes, line_ts=line_ts,
                           line_chat=line_chat, line_service=line_service, line_sender=line_sender, pending=pending,
                           received_ts=last_in[0],
-                          replied=replied, group=group, person=True, unread=unread_at.get((context, last_in[0])),
+                          replied=replied, group=group, person=kind == "person",
+                          # An automated sender's text kept for what it needs (unknown_sender_kind).
+                          **({"automated": True} if kind == "service" else {}),
+                          **({"important": importance} if importance else {}),
+                          unread=unread_at.get((context, last_in[0])),
                           user_wrote=any(r[2].partition(":")[0].strip() == "Me" for r in rows),
                           # Whom a reply goes to: the one one-to-one chat among the lines that
                           # joined to a chat ("" for a group or a mix). For reply cards and display
@@ -1293,14 +1678,58 @@ def text_items(records: list[tuple], *, now: float, own: str | None = None,
                           service=next(iter(services.get(context) or {""})) if len(services.get(context) or ()) == 1 else "",
                           # Read from the raw lines before redaction: Harbor's own
                           # "(private details omitted)" alone never withholds a chat.
-                          secret=_raw_secret("\n".join(r[2] for r in raw_texts.get(context, [])[-MAX_TEXT_LINES:])),
+                          secret=_raw_secret("\n".join(r[2] for r in raw_rows)),
                           ref={"kind": "text", "conversation": context, "label": label},
                           reply_ref="messages:" + context, hash=_digest(text, replied)))
     # Unanswered conversations are kept before answered ones (an unanswered
     # three-day-old ask outranks twenty chats the user already replied to).
-    kept = sorted(items, key=_cap_rank)[:MAX_CONVERSATIONS]
+    # A person's one-to-one conversation outranks a group and an automated sender's
+    # (_cap_rank); what the cap leaves out is counted.
+    ranked = sorted(items, key=_cap_rank)
+    kept = ranked[:MAX_CONVERSATIONS]
+    if counts is not None:
+        note_cut(counts, own, "texts", len(ranked) - len(kept))
     kept.sort(key=lambda i: i["received_ts"], reverse=True)
     return kept
+
+
+def _asks(text: str) -> bool:
+    """An incoming line ("Sender: words") that asks something of the user."""
+    body = text.partition(":")[2]
+    if "?" in body:
+        return True
+    try:
+        from service.tools.imessage_tools import important_message_reason
+        return important_message_reason(text) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _kept_lines(rows: list[tuple[float, str, str]]) -> set[int]:
+    """Indexes of the lines a text item reads: the newest MAX_TEXT_LINES, and
+    the newest incoming line since the user's own last one that asks something,
+    when it is older than those (an ask nine lines back, then chatter)."""
+    keep = set(range(max(0, len(rows) - MAX_TEXT_LINES), len(rows)))
+    first = min(keep, default=0)
+    last_mine = max((i for i, r in enumerate(rows) if r[2].partition(":")[0].strip() == "Me"), default=-1)
+    for i in range(first - 1, last_mine, -1):
+        if rows[i][2].partition(":")[0].strip() != "Me" and _asks(rows[i][2]):
+            keep.add(i)
+            break
+    return keep
+
+
+def _filtered_text_entry(context: str, rows: list[tuple[float, str, str]]) -> dict | None:
+    """A dropped conversation as the Brief may list it: who, the newest incoming
+    text's first 80 characters, when. None when its lines carry a secret."""
+    from service.tools.imessage_tools import redact_summary_codes
+    incoming = [r for r in rows if r[2].partition(":")[0].strip() != "Me"]
+    if not incoming or _raw_secret("\n".join(r[2] for r in rows)):
+        return None
+    ts, _, text = incoming[-1]
+    title = clean(redact_summary_codes(text.partition(":")[2]), 200)[:80]
+    return {"id": "messages:" + _digest(context), "source": "texts", "sender": clean(_pretty_number(context), 60),
+            "title": title, "ts": float(ts)}
 
 
 # --- notes ------------------------------------------------------------------------
@@ -1309,8 +1738,12 @@ def text_items(records: list[tuple], *, now: float, own: str | None = None,
 _TODO_LINE = re.compile(r"^\s*(?:[-*]\s+\[ \]\s+|TODO:?\s+|Action(?: item)?:\s+)(.+)", re.I)
 
 
-def note_items(*, own: str | None = None) -> list[dict]:
-    """Explicit unchecked tasks in Notes ("- [ ] …", "TODO: …"): to-dos as written."""
+MAX_NOTE_TODOS = 60
+
+
+def note_items(*, own: str | None = None, counts: dict | None = None) -> list[dict]:
+    """Explicit unchecked tasks in Notes ("- [ ] …", "TODO: …"): to-dos as written,
+    the first MAX_NOTE_TODOS; the rest are counted under `counts`' "cut"."""
     from service.tools.imessage_tools import redact_summary_codes
     from service.tools.notes_tools import raw_notes_snapshot
     own = own_account() if own is None else own
@@ -1329,13 +1762,16 @@ def note_items(*, own: str | None = None) -> list[dict]:
             from service.proactive.guard import source_sensitive
             if source_sensitive(quote):
                 continue
+            if len(items) >= MAX_NOTE_TODOS:
+                if counts is None:
+                    return items
+                note_cut(counts, own, "notes")
+                continue
             ident = f"{row.get('reference')}:{index}"
             items.append(dict(id="notes:" + _digest(ident), source="notes", account=own, raw_account="",
                               who=clean(row.get("title"), 80), title=quote, text=quote, lines=[quote],
                               received_ts=None, replied=False, ref={"kind": "note", "reference": row.get("reference")},
                               reply_ref=None, hash=_digest(quote)))
-            if len(items) >= 60:
-                return items
     return items
 
 
@@ -1348,14 +1784,27 @@ def _midnight(now: float, tz: str) -> float:
     return datetime.combine(local.date(), datetime.min.time(), zone).timestamp()
 
 
-def schedule(store, now: float, tz: str, *, own: str | None = None, linked: set[str] | None = None) -> dict:
+def _midnight_after(start: float, tz: str, days: int) -> float:
+    """The local midnight `days` calendar days from the one at `start`: a day
+    that changes the clock is 23 or 25 hours long, never a fixed 86400 s."""
+    zone = ZoneInfo(tz)
+    day = datetime.fromtimestamp(start, zone).date() + timedelta(days=days)
+    return datetime.combine(day, datetime.min.time(), zone).timestamp()
+
+
+MAX_UNDATED_REMINDERS = 20
+
+
+def schedule(store, now: float, tz: str, *, own: str | None = None, linked: set[str] | None = None,
+             counts: dict | None = None) -> dict:
     """{"calendar": today's and tomorrow's events, "past_calendar": linked Google accounts' last week, "reminders": open reminders
     (overdue, due by tomorrow, and undated)}, each row {id, title, when_ts,
-    all_day, account, source}."""
+    all_day, account, source}. `counts` gets how many undated reminders the cap left out."""
     own = own_account() if own is None else own
     linked = gmail_accounts() if linked is None else linked
     start = _midnight(now, tz)
-    end = start + 2 * 86400
+    end = _midnight_after(start, tz, 2)
+    past_start = _midnight_after(start, tz, -PAST_CALENDAR_DAYS)
     try:
         rows = store.upcoming(now - 14 * 86400, days=16)
     except Exception:  # noqa: BLE001
@@ -1382,7 +1831,7 @@ def schedule(store, now: float, tz: str, *, own: str | None = None, linked: set[
         if row.get("source") == "calendar" or row.get("kind") in ("event", "meeting"):
             if start <= entry["when_ts"] < end:
                 calendar.append(entry)
-            elif (start - PAST_CALENDAR_DAYS * 86400 <= entry["when_ts"] < start
+            elif (past_start <= entry["when_ts"] < start
                   and str(entry["account"]).casefold() in linked_set):
                 # A linked Google account's last week: a meeting that just
                 # happened can need a follow-up.
@@ -1393,7 +1842,9 @@ def schedule(store, now: float, tz: str, *, own: str | None = None, linked: set[
         undated = store.undated_reminders()
     except Exception:  # noqa: BLE001
         undated = []
-    for row in undated[:20]:
+    if counts is not None:
+        note_cut(counts, own, "reminders", len(undated) - MAX_UNDATED_REMINDERS)
+    for row in undated[:MAX_UNDATED_REMINDERS]:
         title = clean(row.get("title"), 200)
         if title:
             reminders.append(dict(id="undated:" + str(row.get("source_id")), title=title, when_ts=None,
@@ -1401,15 +1852,15 @@ def schedule(store, now: float, tz: str, *, own: str | None = None, linked: set[
     calendar.sort(key=lambda r: r["when_ts"])
     past.sort(key=lambda r: r["when_ts"], reverse=True)
     return {"calendar": calendar, "reminders": reminders, "past_calendar": past,
-            "ongoing": _ongoing(store, now, start, hidden, linked=linked, own=own)}
+            "ongoing": _ongoing(store, now, start, _midnight_after(start, tz, 1), hidden, linked=linked, own=own)}
 
 
-def _ongoing(store, now: float, start: float, hidden: set, *, linked, own: str) -> list[dict]:
+def _ongoing(store, now: float, start: float, day_end: float, hidden: set, *, linked, own: str) -> list[dict]:
     """Today's events that already started and haven't ended (a conference that
     began yesterday, a meeting in progress), each with its end_ts. For the
     Brief's summary sentence only: never to-dos or cards."""
     try:
-        rows = store.calendar_events_overlapping(start, start + 86400)
+        rows = store.calendar_events_overlapping(start, day_end)
     except Exception:  # noqa: BLE001 — no end times: nothing is known to be on now
         return []
     out = []
@@ -1430,13 +1881,17 @@ def _ongoing(store, now: float, start: float, hidden: set, *, linked, own: str) 
 
 
 def collect(now: float | None = None, tz: str = "UTC", counts: dict | None = None,
-            sent: list[dict] | None = None) -> list[dict]:
+            sent: list[dict] | None = None, since: float | None = None) -> list[dict]:
     """Every mail, text and note item, each source on its own: one failing
     never takes the others with it. `counts` gets, per account, everything
-    looked at, including the bulk mail and campaign texts left out. `sent` is
-    the user's own sent mail; by default the Google-linked accounts' plus the
-    Apple Mail Sent rows the cycle last read (no I/O here)."""
+    looked at, including the bulk mail and campaign texts left out ("filtered",
+    and the newest of them as "filtered_rows") and what a cap left out ("cut",
+    by source). `sent` is the user's own sent mail; by default the Google-linked
+    accounts' plus the Apple Mail Sent rows the cycle last read (no I/O here).
+    `since` is when the last completed cycle ran (last_cycle_ts() by default):
+    after a longer gap than a source's window, it reads back to then (lookback)."""
     now = time.time() if now is None else now
+    since = last_cycle_ts() if since is None else since
     if sent is None:
         sent = sent_rows() + cached_native_sent()
     linked, own = gmail_accounts(), own_account()
@@ -1447,18 +1902,19 @@ def collect(now: float | None = None, tz: str = "UTC", counts: dict | None = Non
     except Exception:  # noqa: BLE001
         mine = set()
     try:
-        items += mail_items(mail_rows(now, linked), mine=mine, now=now, tz=tz, linked=linked, own=own,
+        items += mail_items(mail_rows(now, linked, lookback(MAIL_WINDOW_S, now, since), counts=counts), mine=mine, now=now, tz=tz, linked=linked, own=own,
                             counts=counts, sent=sent)
     except Exception:  # noqa: BLE001
         import traceback
         traceback.print_exc()
     try:
-        items += text_items(text_records(), now=now, own=own, counts=counts)
+        items += text_items(text_records(), now=now, own=own, counts=counts,
+                            window=lookback(TEXT_WINDOW_S, now, since))
     except Exception:  # noqa: BLE001
         import traceback
         traceback.print_exc()
     try:
-        notes = note_items(own=own)
+        notes = note_items(own=own, counts=counts)
         items += notes
         if counts is not None:
             for note in notes:

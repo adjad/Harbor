@@ -1,5 +1,27 @@
 # Manual test plan
 
+## Running the tests
+
+The automated suites have fixed entry points. A bare `pytest` over the tree is
+not one of them: the regression runner starts every module in its own process
+with its own disposable `HOME`/`HARBOR_HOME`, and some modules are legacy
+scripts that pytest would not run.
+
+```bash
+./scripts/harbor-build test --jobs 2                         # Python tests and Swift contracts (Simulation QA)
+.venv/bin/python scripts/test_replay_failure_fixes.py --jobs 2   # complete isolated Python regression gate
+.venv/bin/python -m pytest -q -rs tests/test_x.py              # one pytest module
+.venv/bin/python tests/test_x.py                               # one legacy script module
+./scripts/harbor-build swift --jobs 2                        # native contracts and a release-mode Swift compile
+bash scripts/test_<name>.sh                                  # one Swift contract
+```
+
+`--jobs N` sets how many modules or Simulation QA gates run at once (`--jobs 1`
+is sequential). Legacy script modules are the ones listed in
+`LEGACY_SCRIPT_TESTS` in `scripts/test_replay_failure_fixes.py`; run every other
+module through pytest. Swift compiles are heavy: run one build, Swift contract or
+test gate at a time on your machine.
+
 ## Adversarial router prompts (static, no models)
 
 The data-only corpus in `tests/router_adversarial_cases.py` covers compound

@@ -1348,6 +1348,17 @@ struct TodayDeadlineDraft {
     var selectedDate: Date? { enabled ? date : nil }
 }
 
+/// The planner's status text in the Harbor window, which follows the Mac's
+/// appearance: the window palette's danger and "needs you" inks (ChatTheme's
+/// `danger` and `amber`), built from Theme.swift alone because the planner's
+/// standalone checks compile it without the Chat folder.
+enum TodayInk {
+    static let danger = HarborInk.dynamic(light: HarborInk.rgb(HarborInk.danger.light),
+                                          dark: HarborInk.rgb(HarborInk.danger.dark))
+    static let attention = HarborInk.dynamic(light: HarborInk.rgb(HarborInk.attention.light),
+                                             dark: HarborInk.rgb(HarborInk.attention.dark))
+}
+
 struct TodayView: View {
     @StateObject private var model: TodayModel
     private let onPresentation: ((TodayPresentation) -> Void)?
@@ -1362,6 +1373,9 @@ struct TodayView: View {
     @State private var editingTask: TodayTask?
     @State private var selectedTab = 1
     @State private var showingEmailSettings = false
+    /// Tasks removed from Your tasks while this planner is open, with the
+    /// status each had, so Undo can put it back.
+    @State private var removedTasks: [String: String] = [:]
 
     @MainActor
     init() { self.init(model: TodayModel()) }
@@ -1391,7 +1405,7 @@ struct TodayView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading) {
-                    Text("Today").font(.largeTitle.bold())
+                    Text("Today").font(.harbor(size: 26, weight: .bold))
                     Text("What matters, and a realistic plan for it.").foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -1418,13 +1432,16 @@ struct TodayView: View {
                             detailsLabel: "Include planner details", look: .window,
                             save: { model.report.chooseLocationAndSave() })
             Toggle("Capture planner details for a problem report", isOn: $model.capturePlannerDetails)
-                .font(.caption)
+                .font(.harbor(.caption, on: .window))
                 .help("Includes private task and calendar titles. Capture starts on the next refresh; reports ask again before including it.")
                 .onChange(of: model.capturePlannerDetails) {
                     model.clearPlannerDetails()
                     Task { await model.refresh() }
                 }
-            if !model.error.isEmpty { Text(model.error).foregroundStyle(.red).textSelection(.enabled) }
+            // With no plan to show, the failed-day view below says it instead.
+            if !model.error.isEmpty, visiblePlan != nil {
+                Text(model.error).foregroundStyle(TodayInk.danger).textSelection(.enabled)
+            }
             HStack {
                 Picker("Daily summary view", selection: $selectedTab) {
                     Text("Needs my attention").tag(0)
@@ -1435,7 +1452,7 @@ struct TodayView: View {
             }
             if let plan = visiblePlan {
                 sourceStatus(plan)
-                if let error = plan.workspace_error { Text(error).font(.caption).foregroundStyle(.orange) }
+                if let error = plan.workspace_error { Text(error).font(.harbor(.caption, on: .window)).foregroundStyle(TodayInk.attention) }
                 if selectedTab == 0 {
                     DailyAttentionView(workspace: plan.workspace, model: model)
                 } else {
@@ -1451,8 +1468,8 @@ struct TodayView: View {
                         }
                         agenda(plan)
                         if let workspace = plan.workspace {
-                            Text(workspace.explanation).font(.caption).foregroundStyle(.secondary)
-                            Text(workspace.behavior_detail).font(.caption).foregroundStyle(.secondary)
+                            Text(workspace.explanation).font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
+                            Text(workspace.behavior_detail).font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                         }
                         if !plan.displayUnscheduled.isEmpty {
                             GroupBox("Still to fit") {
@@ -1460,7 +1477,7 @@ struct TodayView: View {
                                     ForEach(plan.displayUnscheduled) { item in
                                         VStack(alignment: .leading) {
                                             Text(item.title).bold()
-                                            Text(item.reason).font(.caption).foregroundStyle(.secondary)
+                                            Text(item.reason).font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                                         }.frame(maxWidth: .infinity, alignment: .leading)
                                     }
                                 }.padding(6)
@@ -1479,15 +1496,34 @@ struct TodayView: View {
                         DisclosureGroup("Make time for something else") { taskForm }
                         taskList(plan)
                         Text("Calendar and Reminders stay unchanged. Task durations are your estimates. Flexible slots update as your day changes; pin one to keep its time.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                     }.padding(.trailing, 6)
                 }
                 }
+            } else if !model.error.isEmpty {
+                // A real failure (a refusal or an unreadable plan): say so, and
+                // offer the read again. Passing failures retry on their own.
+                ContentUnavailableView {
+                    Label("Harbor couldn’t load this day", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(model.error).textSelection(.enabled)
+                } actions: {
+                    Button("Refresh") { Task { await model.refresh() } }.disabled(model.busy)
+                }
             } else {
-                ContentUnavailableView("Your day is loading", systemImage: "calendar",
-                                       description: Text("Harbor’s local service needs to be running."))
+                VStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Loading your day…").foregroundStyle(.secondary)
+                    if let notice = model.outageNotice {
+                        Text(notice).font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityElement(children: .combine)
             }
         }
+        // The window's body size, so Text size reaches the planner's plain text too.
+        .font(.harbor(.body, on: .window))
         // Fits the Harbor window's main column beside its sidebar.
         .padding(22).frame(minWidth: 540, minHeight: 520, alignment: .topLeading)
         .onAppear { onPresentation?(presentation) }
@@ -1537,7 +1573,7 @@ struct TodayView: View {
                 if let info = plan.sources[source] {
                     Label(source.capitalized + ": " + info.reason,
                           systemImage: info.ready ? "checkmark.circle" : "clock.badge.exclamationmark")
-                        .font(.caption).foregroundStyle(info.ready ? Color.secondary : Color.orange)
+                        .font(.harbor(.caption, on: .window)).foregroundStyle(info.ready ? Color.secondary : TodayInk.attention)
                         .help(info.last_sync.map { "Last sync: \(model.clock($0))" } ?? "No sync yet")
                 }
             }
@@ -1588,7 +1624,7 @@ struct TodayView: View {
                         DatePicker("Due", selection: Binding(get: { deadline.date }, set: { deadline.selectDate($0) }))
                             .labelsHidden()
                             .environment(\.timeZone, model.timezone)
-                            .environment(\.locale, Locale(identifier: "en_US"))
+                            .environment(\.locale, model.clockLocale)
                         if !deadline.usesDefault {
                             Button("Reset to day end") {
                                 deadline.resetToDefault(day: model.day, zone: model.timezone)
@@ -1618,13 +1654,13 @@ struct TodayView: View {
                 ForEach(plan.displayBlocks) { block in
                     HStack(alignment: .top) {
                         Text(model.clock(block.start) + (block.end.map { "–" + model.clock($0) } ?? "–?"))
-                            .font(.caption.monospacedDigit()).frame(width: 148, alignment: .leading)
+                            .font(.harbor(.caption, on: .window).monospacedDigit()).frame(width: 148 * Theme.textScale, alignment: .leading)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(block.title).bold()
                             Text(block.evidenceLabel)
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                             ForEach(Array(block.warnings.enumerated()), id: \.offset) { _, warning in
-                                Text(warning).font(.caption).foregroundStyle(.orange)
+                                Text(warning).font(.harbor(.caption, on: .window)).foregroundStyle(TodayInk.attention)
                             }
                         }
                         Spacer()
@@ -1658,20 +1694,47 @@ struct TodayView: View {
         GroupBox("Your tasks") {
             VStack(alignment: .leading, spacing: 10) {
                 if plan.tasks.isEmpty { Text("Add your first study or project block above.").foregroundStyle(.secondary) }
-                ForEach(plan.tasks.filter { $0.status != "dismissed" }) { task in
-                    HStack {
-                        Button {
-                            Task { await model.edit(task, values: ["status": task.status == "done" ? "active" : "done"]) }
-                        } label: { Image(systemName: task.status == "done" ? "checkmark.circle.fill" : "circle") }
-                        .buttonStyle(.plain).help(task.status == "done" ? "Reopen task" : "Mark done")
-                        Text(task.title).strikethrough(task.status == "done")
-                        Spacer()
-                        Text("\(task.duration_minutes) min")
-                        Button("Edit") { editingTask = task }
-                        Button("−15") { Task { await model.edit(task, values: ["duration_minutes": max(1, task.duration_minutes - 15)]) } }
-                        Button("+15") { Task { await model.edit(task, values: ["duration_minutes": min(1440, task.duration_minutes + 15)]) } }
-                        Button("Remove") { Task { await model.edit(task, values: ["status": "dismissed"]) } }
-                    }.disabled(model.busy)
+                // A task removed here stays on its day as "dismissed", so it keeps
+                // its place as an Undo row until the planner closes.
+                ForEach(plan.tasks.filter { $0.status != "dismissed" || removedTasks[$0.id] != nil }) { task in
+                    if task.status == "dismissed", let before = removedTasks[task.id] {
+                        HStack {
+                            Text("Removed \u{201C}\(task.title)\u{201D}").foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Undo") {
+                                Task {
+                                    if await model.edit(task, values: ["status": before]) { removedTasks[task.id] = nil }
+                                }
+                            }
+                        }.disabled(model.busy)
+                    } else {
+                        HStack {
+                            Button {
+                                Task { await model.edit(task, values: ["status": task.status == "done" ? "active" : "done"]) }
+                            } label: {
+                                // A 24 pt target around the unchanged glyph.
+                                Image(systemName: task.status == "done" ? "checkmark.circle.fill" : "circle")
+                                    .frame(width: 24, height: 24)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).help(task.status == "done" ? "Reopen task" : "Mark done")
+                            .accessibilityLabel(task.title)
+                            .accessibilityValue(task.status == "done" ? "Done" : "Not done")
+                            .accessibilityHint(task.status == "done" ? "Reopens the task" : "Marks the task done")
+                            Text(task.title).strikethrough(task.status == "done")
+                            Spacer()
+                            Text("\(task.duration_minutes) min")
+                            Button("Edit") { editingTask = task }
+                            Button("−15") { Task { await model.edit(task, values: ["duration_minutes": max(1, task.duration_minutes - 15)]) } }
+                            Button("+15") { Task { await model.edit(task, values: ["duration_minutes": min(1440, task.duration_minutes + 15)]) } }
+                            Button("Remove") {
+                                removedTasks[task.id] = task.status
+                                Task {
+                                    if !(await model.edit(task, values: ["status": "dismissed"])) { removedTasks[task.id] = nil }
+                                }
+                            }
+                        }.disabled(model.busy)
+                    }
                 }
             }.padding(6)
         }
@@ -1706,8 +1769,8 @@ private struct TodayTaskEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Edit task").font(.title2.bold())
-            Text("Times shown in \(task.editingTimeZone.identifier)").font(.caption).foregroundStyle(.secondary)
+            Text("Edit task").font(.harbor(size: 17, weight: .bold))
+            Text("Times shown in \(task.editingTimeZone.identifier)").font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
             TextField("Title", text: $title)
             Picker("Type", selection: $kind) {
                 Text("Study").tag("study"); Text("Project").tag("project"); Text("Task").tag("task")
@@ -1717,15 +1780,15 @@ private struct TodayTaskEditor: View {
                 Text("High").tag(1); Text("Normal").tag(2); Text("Low").tag(3)
             }
             Toggle("Has a deadline", isOn: $hasDue)
-            if hasDue { DatePicker("Due", selection: $due).environment(\.locale, Locale(identifier: "en_US")) }
+            if hasDue { DatePicker("Due", selection: $due).environment(\.locale, model.clockLocale) }
             Toggle("Pin a time", isOn: $pinned)
             if pinned {
                 DatePicker("Start on \(task.day)", selection: $start)
-                    .environment(\.locale, Locale(identifier: "en_US"))
+                    .environment(\.locale, model.clockLocale)
                 Text("Pins keep their time during replanning. Conflicts are shown in the itinerary.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
             }
-            if !model.error.isEmpty { Text(model.error).foregroundStyle(.red) }
+            if !model.error.isEmpty { Text(model.error).foregroundStyle(TodayInk.danger) }
             HStack {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
@@ -1737,7 +1800,7 @@ private struct TodayTaskEditor: View {
                 }.keyboardShortcut(.defaultAction)
                     .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-        }.padding(24).frame(width: 470).disabled(model.busy)
+        }.font(.harbor(.body, on: .window)).padding(24).frame(width: 470).disabled(model.busy)
             .environment(\.timeZone, task.editingTimeZone)
     }
 }

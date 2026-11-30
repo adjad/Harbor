@@ -616,17 +616,6 @@ class FactStore:
 store = FactStore()
 
 
-def _select_for_context(max_chars=_CONTEXT_CHARS, query=''):
-    rows = store.search(query, 30) if query.strip() else store.all(30)
-    result, used = [], 0
-    for row in rows:
-        cost = len(row['text']) + 100
-        if used + cost <= max_chars:
-            result.append(row)
-            used += cost
-    return result
-
-
 def memory_context_block(max_chars=_CONTEXT_CHARS, query='', *, mail_facts=False):
     if not query.strip():
         return ''

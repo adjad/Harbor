@@ -89,6 +89,8 @@ final class ProactiveActions: ObservableObject {
     @Published var showAllThreads = false
     /// READY FOR YOU lists every prepared thing, not only the first few.
     @Published var showAllReady = false
+    /// NEEDS ATTENTION lists what this cycle skipped as newsletters.
+    @Published var showSkipped = false
     /// The acting-for-you box's log (what Harbor did lately) is open.
     @Published var showActingLog = false
     /// The card shown large; nil is the first.
@@ -655,9 +657,11 @@ struct ProactiveBriefSection: View, Equatable {
                      due: dueSoon.filter { BriefReady.dueTag(day: $0.day) != nil })
     }
 
-    /// "Found in your mail" while the person has it showing ("live"): the first three, as before.
+    /// "Found in your mail" while the person has it showing ("live"): every
+    /// suggestion, counted in READY FOR YOU's heading; the rows past the first
+    /// few wait under its "+N more · Show all".
     private var foundItems: [MailSuggestion] {
-        mailMemory.mode == "live" ? Array(mailMemory.suggestions.prefix(3)) : []
+        mailMemory.mode == "live" ? mailMemory.suggestions : []
     }
 
     /// The left zone (first, stacked). Found in your mail refreshes here, as
@@ -736,6 +740,10 @@ struct ProactiveBriefSection: View, Equatable {
                     .transition(.opacity)
             }
             if !rest.isEmpty || studyCards.moreLine != nil { otherCards(rest) }
+            if MailMemoryNotes.shows(mailMemory) {
+                MailMemoryNotes(memory: mailMemory, addLabel: "Add?", onResize: { model.onResize() })
+                    .padding(.leading, tagColumn + 10)
+            }
             actingArea(held.did)
         }
         .padding(EdgeInsets(top: 8, leading: 12, bottom: 10, trailing: 12))
@@ -804,6 +812,11 @@ struct ProactiveBriefSection: View, Equatable {
                 analyzeControl
             }
             if let state = actingState, state.enabled, actions.showActingLog { actingLog(state) }
+            // What Found in your mail couldn't check or held back, under the one line.
+            if MailMemoryNotes.shows(mailMemory) {
+                MailMemoryNotes(memory: mailMemory, addLabel: "Add?", onResize: { model.onResize() })
+                    .padding(.leading, 18)
+            }
         }
         .padding(.vertical, 2)
     }
@@ -1024,11 +1037,10 @@ struct ProactiveBriefSection: View, Equatable {
         if canExpand || study != nil {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 if canExpand {
-                    Button(actions.showAllReady ? "Show fewer" : "+\(hidden) more · Show all") {
+                    BriefShowAllButton(hidden: hidden, expanded: actions.showAllReady) {
                         actions.showAllReady.toggle()
                         model.onResize()
                     }
-                    .buttonStyle(StudyRowButtonStyle())
                 }
                 if canExpand && study != nil { Text("·") }
                 if let study {
@@ -1290,10 +1302,11 @@ struct ProactiveBriefSection: View, Equatable {
         }
     }
 
-    /// Found in your mail: Add (to Reminders), Open the email, Dismiss.
+    /// Found in your mail: Add (to Reminders), Open the email, Dismiss. One whose
+    /// day has passed says "Overdue" first.
     private func foundRow(_ item: MailSuggestion) -> some View {
-        let detail: String = item.dueLabel() + " · " + item.detail
-        let spoken: String = "Found in your mail: \(item.what), \(item.dueLabel()). \(item.detail)"
+        let detail: String = MailMemoryText.dueLine(item) + " · " + item.detail
+        let spoken: String = "Found in your mail: \(item.what), \(MailMemoryText.dueLine(item)). \(item.detail)"
         return VStack(alignment: .leading, spacing: 2) {
             compactRow(tag: BriefReady.foundTag, title: item.what, detail: detail, help: item.what + "\n" + detail,
                        spoken: spoken) {
@@ -1899,9 +1912,12 @@ struct ProactiveBriefSection: View, Equatable {
                     model.onResize()
                 }
                 ForEach(visible) { todo in todoRow(todo) }
+                cutLine(proactive.stats?.cutCount("reminders", "notes") ?? 0)
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("To-dos")
+        } else {
+            cutLine(proactive.stats?.cutCount("reminders", "notes") ?? 0)
         }
     }
 
@@ -2124,11 +2140,89 @@ struct ProactiveBriefSection: View, Equatable {
                     model.onResize()
                 }
                 ForEach(visible) { thread in threadRow(thread) }
+                attentionFoot
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Mail and texts")
+        } else {
+            attentionFoot
         }
+    }
+
+    /// Under the mail and texts: how many the service left out at its caps,
+    /// then what it skipped as newsletters, which opens in place to list them.
+    /// Nothing from an older service, which sends neither.
+    @ViewBuilder private var attentionFoot: some View {
+        let stats: ProactiveState.Stats? = proactive.stats
+        let cut: Int = stats?.cutCount("mail", "texts", "threads") ?? 0
+        let rows: [ProactiveState.FilteredRow] = stats?.filteredRows ?? []
+        if cut > 0 || !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 1) {
+                cutLine(cut)
+                if !rows.isEmpty { skippedList(rows, total: max(stats?.filtered ?? 0, rows.count)) }
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+    }
+
+    /// "3 more not shown": a list the service cut at its cap. Harbor never got
+    /// those rows, so there is nothing to open; the count keeps the list honest.
+    @ViewBuilder private func cutLine(_ count: Int) -> some View {
+        if count > 0 {
+            Text(BriefLists.cutLine(count)).font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted)
+                .frame(minHeight: 24).padding(.leading, 6)
+        }
+    }
+
+    /// "Skipped 12 newsletters · Show": opened, who sent each and its subject,
+    /// muted and read-only, newest first, so a mail skipped by mistake is seen.
+    private func skippedList(_ rows: [ProactiveState.FilteredRow], total: Int) -> some View {
+        let open: Bool = actions.showSkipped
+        return VStack(alignment: .leading, spacing: 1) {
+            Button {
+                actions.showSkipped.toggle()
+                model.onResize()
+            } label: {
+                Text(BriefLists.skippedLabel(total, open: open))
+                    .font(.harbor(size: 11.5, weight: .medium)).foregroundStyle(Theme.textSecondary)
+                    .frame(minHeight: 24).contentShape(Rectangle())
+            }
+            .buttonStyle(StudyRowButtonStyle())
+            .padding(.leading, 6)
+            .help(open ? "Hide what Harbor skipped" : "List what Harbor skipped as newsletters")
+            .accessibilityValue(open ? "Expanded" : "Collapsed")
+            .accessibilityHint(open ? "Hides the list" : "Lists who sent each one and its subject")
+            if open {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in skippedRow(row) }
+                    if total > rows.count {
+                        Text(BriefLists.notListed(total - rows.count)).font(.harbor(size: 11)).foregroundStyle(Theme.textMuted)
+                    }
+                }
+                .padding(.leading, 6)
+                .revealInPanel("skipped-newsletters")
+            }
+        }
+    }
+
+    private func skippedRow(_ row: ProactiveState.FilteredRow) -> some View {
+        let who: String = row.sender.isEmpty ? "Someone" : BriefMail.displayName(row.sender)
+        let what: String = row.title.isEmpty ? BriefMail.noSubject : row.title
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: DayTimeline.sourceSymbol(row.source.isEmpty ? "mail" : row.source))
+                .font(.harbor(size: 10)).foregroundStyle(Theme.textMuted).frame(width: 15)
+                .accessibilityHidden(true)
+            Text(who + " · " + what).font(.harbor(size: 12)).foregroundStyle(Theme.textMuted).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let ts = row.ts {
+                Text(timeLabel(ts)).font(.harbor(size: 10, design: .monospaced)).foregroundStyle(Theme.textMuted)
+                    .lineLimit(1).fixedSize()
+            }
+        }
+        .help(who + ": " + what)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Skipped: \(who), \(what)")
     }
 
     /// Mail and texts as listed: none just cleared, none a reply card holds.
@@ -2320,6 +2414,25 @@ struct ProactiveBriefSection: View, Equatable {
 /// side, each half as wide and the hairline between them as tall as the
 /// taller zone, or stacked in that order with the hairline across. Which one
 /// is BriefPlate.sideBySide's call, made once for the Brief's width.
+/// "+N more · Show all" (or "Show fewer"): how the Brief opens a list cut
+/// short, in place, everywhere (READY FOR YOU, the tiles' lists via
+/// BriefDetail.visible). The notch panel never takes focus, so no sheet or menu.
+struct BriefShowAllButton: View {
+    let hidden: Int
+    let expanded: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(expanded ? BriefDetail.showFewer : BriefDetail.moreLabel(hidden))
+                .font(.harbor(size: 11.5, weight: .medium)).foregroundStyle(Theme.textSecondary)
+                .frame(minHeight: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(StudyRowButtonStyle())
+        .accessibilityHint(expanded ? "Shows the first few" : "Shows \(hidden) more")
+    }
+}
+
 struct BriefZones: Layout {
     let sideBySide: Bool
     var gap: CGFloat = 28

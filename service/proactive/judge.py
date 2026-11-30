@@ -276,11 +276,25 @@ def _due_from_source(phrase: str, survivor: dict) -> str:
     return ""
 
 
-def _schedule_duplicate(text: str, sched: dict) -> bool:
+# An ask to change something already planned is not a duplicate of the plan.
+_CHANGE = re.compile(r"\b(?:reschedul\w*|move|moved|moving|cancel\w*|change\w*|confirm\w*|postpon\w*|"
+                     r"push(?:ed)? back|running late|run late|can'?t make it|cannot make it)\b", re.I)
+
+
+def _schedule_duplicate(text: str, sched: dict, due_ts: float | None = None, tz: str | None = None) -> bool:
+    """The ask is already on the calendar or a reminder: the entry's words are all in it and,
+    when both carry a time, it is the same day. An ask to change the plan never is."""
+    if _CHANGE.search(guard.normalize_slang(text or "")):
+        return False
     words = _content_words(text)
     for row in sched.get("calendar", []) + sched.get("reminders", []):
         event = _content_words(row.get("title"))
         if len(event) >= 2 and event <= words:
+            when = row.get("when_ts")
+            if due_ts is not None and type(when) in (int, float) and tz:
+                zone = ZoneInfo(tz)
+                if datetime.fromtimestamp(due_ts, zone).date() != datetime.fromtimestamp(when, zone).date():
+                    continue
             return True
     return False
 
@@ -393,7 +407,7 @@ def _finalize_item(raw: dict, primary: dict, extra: list[dict], *, item: dict, r
             due_ts, fixed, has_clock = guard.resolve_due(text, arrival, tz)
             if due_ts is not None:
                 break
-    if kind != "reply" and _schedule_duplicate(" ".join([title, result.get("asks_of_me", "")]), sched):
+    if kind != "reply" and _schedule_duplicate(" ".join([title, result.get("asks_of_me", "")]), sched, due_ts, tz):
         return None                               # already on the calendar or a reminder
     if not item.get("person", True) and (due_ts is None or due_ts < now - 86400):
         return None                               # an organization's mail needs a live deadline
