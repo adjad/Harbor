@@ -673,6 +673,55 @@ async def prewarm(client) -> str:
     return "loading"
 
 
+BRIEF_LOAD_TIMEOUT_S = 120.0
+
+
+async def load_for_brief(client, *, asked: bool) -> str:
+    """Bring the chat model up for a Brief build that needs it, and wait for it.
+
+    "resident" or "loaded" when the model is there, else why not. A build the user
+    asked for (Analyze now) counts as intent. A scheduled build loads too, except a
+    model Save memory parked (its batch windows build then) or when memory is tight.
+    Never evicts: on the user's oMLX.app it stays away while any other model is
+    loaded or loading, since oMLX could evict that one to make room; on the bundled
+    engine it stays away from anything but the keep-warm set."""
+    from service.config import role_to_model
+    from service.inference.remote_policy import remote_only_profile
+    if remote_only_profile() is not None or getattr(client, "managed", False) is not True:
+        return "remote"
+    if idle.foreground_busy():
+        return "busy"                  # the turn loads what it needs
+    model = role_to_model("fast")
+    try:
+        loaded = set(await client.loaded_models())
+        if model in loaded:
+            return "resident"
+        level = pressure_level()
+        if level == CRITICAL or (not asked and level == WARN):
+            return "pressure"
+        if not asked and save_memory() and _state.parked:
+            return "parked"
+        if bundled_engine(client):
+            try:
+                warm = set(client.keep_warm())
+            except Exception:  # noqa: BLE001 — unknown keep-warm set: allow nothing extra
+                warm = set()
+            if loaded - warm - {model}:
+                return "others"
+        else:
+            view = await _look_at_omlx(client, model)
+            if view.others or view.row.get("is_loading"):
+                return "others"
+        if asked:
+            note_intent()
+        with hold():
+            await asyncio.wait_for(_load_shared(client, model), BRIEF_LOAD_TIMEOUT_S)
+            return "loaded" if model in set(await client.loaded_models()) else "failed"
+    except Exception as exc:  # noqa: BLE001 — best effort: the Brief falls back to rules
+        log.info("memory saver: Brief load failed: %s", type(exc).__name__)
+        return "failed"
+
+
 def prewarm_pending() -> bool:
     """A prewarm load is in flight on this loop (what settle_prewarm would wait on)."""
     task = _prewarm_task

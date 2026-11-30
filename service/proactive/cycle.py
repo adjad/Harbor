@@ -116,6 +116,23 @@ def _digest(value) -> str:
 # --- the model ----------------------------------------------------------------------
 
 
+async def load_model_for_brief(*, asked: bool) -> str:
+    """Bring the fast model up for a Brief build (memory_saver.load_for_brief). The
+    calls below stay resident-only, so they run on it once it is here."""
+    try:
+        from service import memory_saver
+        from service.assistant.brief import _c
+        why = await memory_saver.load_for_brief(_c(), asked=asked)
+    except Exception:  # noqa: BLE001 — the Brief falls back to rules
+        traceback.print_exc()
+        return "failed"
+    if why == "loaded":
+        _log("loaded the model for the Brief" + (" (Analyze now)" if asked else ""))
+    elif why not in ("resident", "remote"):
+        _log(f"didn't load the model for the Brief: {why}")
+    return why
+
+
 def _hold_mail_gists() -> None:
     try:
         from service.assistant import mail_gists
@@ -1283,15 +1300,18 @@ async def _light_tick() -> None:
 
 async def _build_tick() -> None:
     """One of the day's builds: read what changed, then rewrite the overviews whose
-    mail or texts changed. With nothing changed it costs no model call. Waits for a
-    resident model and never loads one, so it can't defeat Save memory; a light
-    tick keeps the Brief current meanwhile, and the build stays due."""
+    mail or texts changed. With nothing changed it costs no model call. Loads the
+    model when nothing else is loaded and memory isn't tight, but never one Save
+    memory parked (its batch windows build then); otherwise a light tick keeps the
+    Brief current meanwhile, and the build stays due."""
     global _next_tick_at
     from service.proactive import return_refresh
     from service.proactive.store import store as default_store
     if not await return_refresh.model_ready():
-        await _light_tick()
-        return
+        why = await load_model_for_brief(asked=False)
+        if why not in ("resident", "loaded") or not await return_refresh.model_ready():
+            await _light_tick()
+            return
     store = default_store()
     now = time.time()
     _log("building the Brief (a scheduled time passed)")
@@ -1472,9 +1492,30 @@ def schedule_tick() -> asyncio.Task | None:
     except Exception:  # noqa: BLE001
         pass
     _spend_warm(warm)
-    _task = asyncio.create_task(_build_tick() if plan == "build" else _return_tick() if catch_up
-                                else _idle_tick() if refresh else _tick())
+    tick = _build_tick() if plan == "build" else _return_tick() if catch_up else _idle_tick() if refresh else _tick()
+    if plan != "build" and (catch_up or refresh or _model_brief_stale(state)):
+        # A catch-up, an idle refresh, or a Brief the model hasn't written lately: the
+        # model is brought up first (the build tick does so itself).
+        tick = _loaded_then(tick)
+    _task = asyncio.create_task(tick)
     return _task
+
+
+def _model_brief_stale(state: dict) -> bool:
+    """The model hasn't written the Brief lately (or ever): an automatic cycle on
+    rules alone would keep it that way."""
+    stamp = state.get("model_as_of")
+    if not brief_pace._is_stamp(stamp):
+        return True
+    return not 0 <= time.time() - stamp < brief_pace.LONG_ABSENCE_S
+
+
+async def _loaded_then(tick) -> None:
+    try:
+        await load_model_for_brief(asked=False)
+    except Exception:  # noqa: BLE001 — the cycle runs on rules
+        traceback.print_exc()
+    await tick
 
 
 ANALYZE_RETRIES = 3
@@ -1507,6 +1548,7 @@ def analyze(account: str | None = None, **kwargs) -> dict:
         global _rerun
         retries = 0
         _log("analyze: starting")
+        await load_model_for_brief(asked=True)
         result = await full(account)
         while True:
             if _rerun is None and isinstance(result, dict) and result.get("status") == "yielded" \

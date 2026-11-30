@@ -81,6 +81,10 @@ enum DayCalendarSync {
     static let floatingLead: Double = 15 * 60
     /// A floating block's event keeps its time through a shift this small.
     static let floatingTolerance: Double = 5 * 60
+    /// A floating block's event that starts within this long stays put when the block slides later the
+    /// same day. Day re-plans an unstarted block with the clock; every move re-arms the calendar's own
+    /// alert, so chasing it set the alert off again every few minutes.
+    static let floatingSettle: Double = 60 * 60
     /// Any other block's event is moved for a shift of a minute or more.
     static let exactTolerance: Double = 60
     /// Study blocks carry this id prefix (service/study/blocks_api.py).
@@ -124,7 +128,10 @@ enum DayCalendarSync {
     ///   - canRemove: false while the plan can't be trusted to be whole (Calendar not current).
     ///   - calendarID: the calendar the person chose.
     static func plan(wanted: [Block], existing all: [Existing], scope: ClosedRange<Double>?, canRemove: Bool,
-                     calendarID: String, now: Double, installID: String) -> Plan {
+                     calendarID: String, now: Double, installID: String,
+                     sameDay: (Double, Double) -> Bool = { Calendar.current.isDate(Date(timeIntervalSince1970: $0),
+                                                                                 inSameDayAs: Date(timeIntervalSince1970: $1)) })
+        -> Plan {
         var plan = Plan()
         let existing = all.filter { $0.installID == installID }
         var byBlock: [String: [Existing]] = [:]
@@ -132,8 +139,13 @@ enum DayCalendarSync {
         let wantedIDs = Set(wanted.map(\.id))
 
         for block in wanted {
+            // The one kept: in the chosen calendar, not over yet, nearest the block's time.
+            let rank = { (e: Existing) in (e.calendarID == calendarID ? 0 : 1, e.end <= now ? 1 : 0) }
             let events = (byBlock[block.id] ?? []).sorted {
-                ($0.calendarID == calendarID ? 0 : 1, $0.eventID) < ($1.calendarID == calendarID ? 0 : 1, $1.eventID)
+                let (a, b) = (rank($0), rank($1))
+                if a != b { return a < b }
+                let (da, db) = (abs($0.start - block.start), abs($1.start - block.start))
+                return da != db ? da < db : $0.eventID < $1.eventID
             }
             guard let keep = events.first else {
                 if block.end <= now { continue }
@@ -143,11 +155,21 @@ enum DayCalendarSync {
             }
             // A second event for the same block is a duplicate: it goes, unless it is history.
             for extra in events.dropFirst() where extra.start > now { plan.deletes.append(extra.eventID) }
-            if keep.end <= now { continue }
+            if keep.end <= now {
+                // Over: history stays. A block carried to a later day gets an event of its own there.
+                if block.end > now && !sameDay(keep.start, block.start)
+                    && !(block.floating && block.start < now + floatingLead) {
+                    plan.creates.append(block)
+                }
+                continue
+            }
+            // A floating block's event about to start (or under way) doesn't chase the block later today.
+            let settled = block.floating && keep.start <= now + floatingSettle && block.start >= keep.start
+                && sameDay(keep.start, block.start)
             let tolerance = block.floating ? floatingTolerance : exactTolerance
-            let moved = abs(keep.start - block.start) >= tolerance
+            let moved = !settled && abs(keep.start - block.start) >= tolerance
                 || (!block.floating && abs(keep.end - block.end) >= exactTolerance)
-                || (block.floating && abs((keep.end - keep.start) - (block.end - block.start)) >= tolerance)
+                || (!settled && block.floating && abs((keep.end - keep.start) - (block.end - block.start)) >= tolerance)
             let renamed = keep.title != block.title
             let elsewhere = keep.calendarID != calendarID
             guard moved || renamed || elsewhere else { continue }
