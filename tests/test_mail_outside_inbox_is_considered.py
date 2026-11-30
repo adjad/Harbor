@@ -165,6 +165,7 @@ def _fake_gmail(monkeypatch, *, folder_fails=False, folder_ids=("f1",), junk_fai
                 if junk_fails:
                     raise G.GmailError("messages: HTTP 500")
                 assert ("labelIds", "INBOX") not in params and ("includeSpamTrash", "true") in params
+                assert ("labelIds", "SPAM") in params
                 assert ("maxResults", str(G.JUNK_LIMIT)) in params
                 return {"messages": [{"id": i} for i in junk_ids]}
             return {"messages": [{"id": "i1"}]}

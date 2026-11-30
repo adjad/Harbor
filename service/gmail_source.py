@@ -1516,7 +1516,7 @@ async def _list_ids(http, limit: int, *, query: str = "", unread: bool = False,
         if query:
             params.append(("q", query))
         if spam:
-            params.append(("includeSpamTrash", "true"))   # the query still says which (in:spam)
+            params.append(("includeSpamTrash", "true"))   # the label and query still say which
         if page:
             params.append(("pageToken", page))
         data = await _get(http, "messages", params)
@@ -1684,7 +1684,9 @@ JUNK_QUERY = f"in:spam is:unread newer_than:{FOLDER_DAYS}d"
 
 
 async def _sync_junk(http, account: str) -> None:
-    ids = await _list_ids(http, JUNK_LIMIT, query=JUNK_QUERY, label="", spam=True)
+    # The SPAM label and includeSpamTrash are the API's documented way to list Spam;
+    # the query narrows it to unread mail from the last week.
+    ids = await _list_ids(http, JUNK_LIMIT, query=JUNK_QUERY, label="SPAM", spam=True)
     await _ensure_meta(http, ids)
     if not _still_connected():
         return
