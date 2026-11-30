@@ -155,6 +155,20 @@ enum Theme {
         /// One slide step, in points: a tab moves one step, a pushed page
         /// (quick settings, a permission page) three.
         static let slideStep: CGFloat = 12
+        /// A leaving page's fade: gone in a tenth of a second. On the panel's
+        /// spring it was still at 18 % at 0.15 s and 8 % at 0.2 s, a faint copy
+        /// of the old page under the new one and, going from a tall page to a
+        /// short one, in the strip the surface was still gliding up over.
+        static let pageFadeOut = Animation.easeOut(duration: 0.1)
+        /// An arriving page's fade: the panel's spring, held back until the
+        /// leaving page is mostly gone, so the two never show at once. Its
+        /// slide and the panel's height start at once, on the spring.
+        static let pageFadeIn = panel.delay(0.05)
+        /// The fade for a page that is arriving (`shown`) or leaving, or nil
+        /// with Reduce Motion: an instant swap.
+        static func pageFade(shown: Bool, reduceMotion: Bool) -> Animation? {
+            reduceMotion ? nil : (shown ? pageFadeIn : pageFadeOut)
+        }
     }
 
     // Soft radial glow, not a glossy sphere — a bright core fading fully to

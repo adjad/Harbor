@@ -184,14 +184,30 @@ private struct NotchDeckStack: Layout {
 
 /// A kept page out of the front: shifted the step it would arrive from (or
 /// the step it is leaving to) and faded. In front: where it belongs.
+///
+/// The shift is on the page change's spring, as the panel's height is. The
+/// fade is not (Theme.Motion.pageFade): a page leaving the front is gone in
+/// 0.1 s and the arriving one fades in just after. On the spring the old page
+/// lingered at a few percent for most of the change, a ghost under the new
+/// page and in the strip a shrinking surface still covered.
+///
+/// The open's and close's veil is a second fade, on the page in front only,
+/// on whatever animation the veil itself carries.
 private struct NotchDeckShift: ViewModifier {
     let steps: Double
-    let visible: Bool
+    let front: Bool
+    let veiled: Bool
+    let reduceMotion: Bool
 
     func body(content: Content) -> some View {
         content
             .offset(x: CGFloat(steps) * Theme.Motion.slideStep)
-            .opacity(visible ? 1 : 0)
+            .animation(Theme.Motion.pageFade(shown: front, reduceMotion: reduceMotion)) {
+                $0.opacity(front ? 1 : 0)
+            }
+            // Constant for a page out of front, so a close's veil never
+            // animates (or redraws) the hidden ones.
+            .opacity(front && veiled ? 0 : 1)
     }
 }
 
@@ -230,6 +246,8 @@ struct NotchPageDeck<Page: View>: View {
     /// The open's and close's veil (OverlayModel.contentVeiled): it fades the
     /// page in front only, so a close never redraws the hidden ones.
     var veiled = false
+    /// Reduce Motion: a change of page swaps at once, fade and all.
+    var reduceMotion = false
     let content: (NotchTab, NotchDeckLayout) -> Page
 
     var body: some View {
@@ -239,7 +257,8 @@ struct NotchPageDeck<Page: View>: View {
                 let layout = deck.layouts[tab] ?? NotchDeckLayout(width: 0, wide: false)
                 NotchDeckPage(tab: tab, role: role, layout: layout) { content(tab, layout) }
                     .equatable()
-                    .modifier(NotchDeckShift(steps: steps(tab, role), visible: role == .front && !veiled))
+                    .modifier(NotchDeckShift(steps: steps(tab, role), front: role == .front,
+                                             veiled: veiled, reduceMotion: reduceMotion))
                     .environment(\.notchPageShown, role == .front)
                     .disabled(role != .front)
                     .allowsHitTesting(role == .front)
