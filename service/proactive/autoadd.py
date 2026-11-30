@@ -708,6 +708,8 @@ def plan_for(item: dict, result: dict | None, *, now: float, tz: str,
         return None, "not mail or texts"
     if item.get("critical"):
         return None, "account alert"
+    if item.get("junk"):
+        return None, "in Junk"           # a known sender's mail a spam filter caught: shown only
     if triage.withheld(item) or item.get("secret"):
         return None, "withheld"
     if not isinstance(result, dict) or result.get("sensitive") or result.get("junk"):

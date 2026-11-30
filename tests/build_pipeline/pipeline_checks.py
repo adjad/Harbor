@@ -2465,8 +2465,10 @@ print('external venv readable; private home and writes denied')
                          "dependencies.json", "simulation-qa.json"):
             self.assertIn(f"dist/candidate/{evidence}\n", diagnostics)
         self.assertNotIn("*.zip", diagnostics)
-        self.assertEqual(workflow.count("environment: release"), 1)
-        self.assertNotIn("environment:", adhoc)
+        # Each publishing job waits on its own environment's reviewers.
+        self.assertEqual(workflow.count("environment: release\n"), 1)
+        self.assertEqual(workflow.count("environment: release-ad-hoc\n"), 1)
+        self.assertIn("    environment: release-ad-hoc\n", adhoc)
 
     def adhoc_fixture(self, features=None):
         checkout = self.root

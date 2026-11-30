@@ -397,7 +397,6 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_cache_restore_recorded_install.py",
     "tests/test_email_triage_account.py",
     "tests/test_harbor_reset_legacy_keychain.py",
-    "tests/test_message_draft_paste.py",
     "tests/test_notch_overlay_audit_fixes.py",
     "tests/test_notch_settings_complete.py",
     "tests/test_notch_ui_hit_targets_and_states.py",

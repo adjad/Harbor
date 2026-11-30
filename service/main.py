@@ -4730,6 +4730,10 @@ async def assistant_sync_emails(body: dict[str, Any]) -> dict[str, Any]:
         if "folder_headers" in body:
             from service.tools.email_tools import cache_folder_headers
             cache_folder_headers(str(body.get("folder_headers") or ""))
+        # Unread Junk, kept apart from everything; only known senders are used.
+        if "junk_headers" in body:
+            from service.tools.email_tools import cache_junk_headers
+            cache_junk_headers(str(body.get("junk_headers") or ""))
         if "raw" in body:
             cache_raw_emails(str(body.get("raw") or ""), coverage=body.get("raw_coverage"))
         # A separate, slower-cadence scan reaching back up to a year (headers only

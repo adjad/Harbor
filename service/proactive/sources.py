@@ -417,13 +417,16 @@ def last_cycle_ts() -> float | None:
 
 
 def mail_rows(now: float, linked: set[str] | None = None, window: float = MAIL_WINDOW_S,
-              counts: dict | None = None) -> list[dict]:
+              counts: dict | None = None, sent: list[dict] | None = None,
+              mine: set[str] | None = None) -> list[dict]:
     """The last week's mail rows (`window`, wider after a gap: lookback), one per
     message: the body snapshot, the raw body cache (Mail.app and Google-linked
     accounts, the rows W3's reply path reads), cached headers for anything
     without a body, and unread mail a rule or filter moved out of the Inbox
     (email_tools.folder_rows, each with its `folder`). What the folder reads' cap
-    left out is counted under `counts`' "cut"."""
+    left out is counted under `counts`' "cut". Unread Junk/Spam (email_tools.junk_rows,
+    marked `junk`) only from a sender the person knows (known_junk_sender); the rest
+    of Junk is left out uncounted. `sent` and `mine` as in collect (read when None)."""
     from service.tools import email_tools as mail
     linked = gmail_accounts() if linked is None else linked
     rows: list[dict] = []
@@ -450,8 +453,32 @@ def mail_rows(now: float, linked: set[str] | None = None, window: float = MAIL_W
                          "mail", n)
     except Exception:  # noqa: BLE001 — the Inbox rows still stand
         pass
+    try:
+        junk = mail.junk_rows(since_ts=now - window)
+        if junk:
+            if sent is None:
+                sent = sent_rows() + cached_native_sent()
+            if mine is None:
+                from service.memory.identity import user_emails
+                mine = {e.casefold() for e in user_emails()}
+            from service.proactive import mail_known
+            contacts = mail_known.read_contact_addresses()
+            rows += [dict(r) for r in junk if known_junk_sender(r, sent=sent, contacts=contacts, mine=mine)]
+    except Exception:  # noqa: BLE001 — Junk is an addition: everything else stands
+        pass
     rows = [r for r in rows if _finite(r.get("ts")) and now - window <= r["ts"] <= now + 300]
     return dedupe_copies(rows, linked)
+
+
+def known_junk_sender(row: dict, *, sent, contacts, mine) -> bool:
+    """A Junk row's exact sender address is a saved contact or one the person wrote to
+    before it arrived (mail_known.known). Never a display-name match (a spoofed name is
+    the whole risk in Junk), never a sender whose name poses as an address."""
+    from service.proactive import mail_known
+    if odd_sender(row):
+        return False
+    return mail_known.known(_address(row), before_ts=row.get("ts"), sent_rows=list(sent or []), sent_fresh=True,
+                            contact_addresses=contacts, mine=mine or set())[0]
 
 
 def user_addresses() -> set[str]:
@@ -1121,7 +1148,8 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
         recalled = [] if people else [m for m in incoming if recall_reason(m)]
         # A critical account alert (an exposed secret, a new sign-in, a failed
         # payment) is machine mail that still matters: it skips the bulk filters.
-        critical = [] if people else [m for m in incoming if critical_account_mail(m)]
+        # Never from Junk: an alert's sender there is unproven, and it would be announced.
+        critical = [] if people else [m for m in incoming if critical_account_mail(m) and not m.get("junk")]
         entries = None
         if recalled and not critical:
             # A course roll-up counts only for what in it is still due: its
@@ -1138,6 +1166,9 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
         if not people and not recalled and not critical:
             continue
         last_in = (people or critical or recalled)[-1]
+        # From Junk (a known sender's mail a spam filter caught): shown, never acted on,
+        # announced or drafted for (autoadd, followups, urgent_notice check `junk`).
+        junk = bool(last_in.get("junk"))
         reason = None if people or critical else recall_reason(last_in)
         # Messages are in time order (rows were sorted by ts): the newest is last, so
         # an incoming message that arrived after the user's reply is never "replied".
@@ -1186,8 +1217,9 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
             text = (f"Subject: {title}\n" + "\n".join(lines))[:MAX_ITEM_CHARS]
             items.append(dict(id=item_id, source="mail", account=bucket, raw_account=account, who=who, title=title,
                               text=text, lines=lines, received_ts=float(last_in["ts"]), replied=replied, ref=ref,
-                              reply_ref=reply_ref_for_row(last_in), unread=last_in.get("unread"), person=False,
+                              reply_ref=None if junk else reply_ref_for_row(last_in), unread=last_in.get("unread"), person=False,
                               secret=secret, user_wrote=False, recall="school", digest=True,
+                              **({"junk": True, "folder": "Junk"} if junk else {}),
                               entries=[{k: e[k] for k in ("name", "due_phrase")} for e in entries[:8]],
                               hash=_digest(text, replied)))
             continue
@@ -1221,11 +1253,13 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
             timing["body_ts"] = None
         timing["mail_blocks_in"] = len(shown_in)
         # A doc comment came from Google's no-reply address: nothing to answer by email.
-        reply_ref = None if reason == "doc_comment" else reply_ref_for_row(last_in)
+        # Nor is a reply to Junk mail prepared without the person opening it.
+        reply_ref = None if reason == "doc_comment" or junk else reply_ref_for_row(last_in)
         items.append(dict(id=item_id, source="mail", account=bucket,
                           raw_account=account, who=who, title=subject, text=text, lines=quotes,
                           # The folder a rule or filter moved it to, when it is not in the Inbox.
                           folder=str(last_in.get("folder") or ""),
+                          **({"junk": True} if junk else {}),
                           received_ts=float(last_in["ts"]), replied=replied, ref=ref, reply_ref=reply_ref,
                           # A sender name made to look like someone else's address (odd_sender).
                           odd_sender=odd,
@@ -1902,7 +1936,8 @@ def collect(now: float | None = None, tz: str = "UTC", counts: dict | None = Non
     except Exception:  # noqa: BLE001
         mine = set()
     try:
-        items += mail_items(mail_rows(now, linked, lookback(MAIL_WINDOW_S, now, since), counts=counts), mine=mine, now=now, tz=tz, linked=linked, own=own,
+        items += mail_items(mail_rows(now, linked, lookback(MAIL_WINDOW_S, now, since), counts=counts,
+                                      sent=sent, mine=mine), mine=mine, now=now, tz=tz, linked=linked, own=own,
                             counts=counts, sent=sent)
     except Exception:  # noqa: BLE001
         import traceback

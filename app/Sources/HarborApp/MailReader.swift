@@ -1306,7 +1306,8 @@ final class MailReader {
                         self.post(headers: headers, available: true, reason: "",
                                   readSource: live ? "mail_fetch" : "local_index", history: history,
                                   historyGeneration: generation,
-                                  folders: self.dbReader.readFolderHeaders())
+                                  folders: self.dbReader.readFolderHeaders(),
+                                  junk: self.dbReader.readJunkHeaders())
                         // The index holds only what Mail fetched before it closed: open it
                         // hidden for a live read once none is fresh (MailRecache).
                         if !live { self.considerOpeningMail(failure: nil) }
@@ -1393,14 +1394,18 @@ final class MailReader {
                     return
                 }
                 // Unread mail a Mail rule filed in another folder, from Mail's index
-                // (Full Disk Access; nil without it). Only the accounts Mail has enabled.
+                // (Full Disk Access; nil without it), and unread Junk the service sifts
+                // for senders the person knows. Only the accounts Mail has enabled.
                 var folders: String?
+                var junk: String?
                 if case .accounts(let accounts) = enumeration {
                     folders = self.dbReader.readFolderHeaders(accounts: Set(accounts.keys))
+                    junk = self.dbReader.readJunkHeaders(accounts: Set(accounts.keys))
                 }
                 // Ran fine — permission is OK even if the inbox scan was empty.
                 self.post(headers: self.mergeHeaderChunks(chunks),
-                          available: true, reason: "", readSource: "mail_app", folders: folders)
+                          available: true, reason: "", readSource: "mail_app", folders: folders,
+                          junk: junk)
                 identityMayRead = allSucceeded && enumeration != .unavailable
             }
         }
@@ -1837,7 +1842,8 @@ final class MailReader {
 
     private func post(headers: String, available: Bool, reason: String,
                       readSource: String, history: String? = nil,
-                      historyGeneration: UInt64? = nil, folders: String? = nil) {
+                      historyGeneration: UInt64? = nil, folders: String? = nil,
+                      junk: String? = nil) {
         // The launch header read has reached a terminal state, so the history
         // walk may start (see syncHistory).
         markHeadersCompleted()
@@ -1866,6 +1872,8 @@ final class MailReader {
         if let history { payload["history"] = history }
         // Unread mail outside the Inbox, kept apart from it by the service (an older one ignores it).
         if let folders { payload["folder_headers"] = folders }
+        // Unread Junk, apart from everything else: the service keeps only known senders.
+        if let junk { payload["junk_headers"] = junk }
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         if history != nil {
             if !historyState.replace(generation: historyGeneration, enqueue: {

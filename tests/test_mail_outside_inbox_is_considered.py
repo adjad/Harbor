@@ -47,6 +47,8 @@ def mail(monkeypatch):
     monkeypatch.setattr(E, "_headers_at", E._headers_at)
     monkeypatch.setattr(E, "_swift_folders", "")
     monkeypatch.setattr(E, "_swift_folders_at", 0.0)
+    monkeypatch.setattr(E, "_swift_junk", "")
+    monkeypatch.setattr(E, "_swift_junk_at", 0.0)
     monkeypatch.setattr(E, "_external_accounts", {})
     monkeypatch.setattr(E, "_raw_reference_scan", {})
     monkeypatch.setattr(sources, "gmail_accounts", lambda: set())
@@ -141,11 +143,12 @@ def _message(mid, subject, labels):
                                     {"name": "Message-ID", "value": f"<{mid}@lakebank.example>"}]}}
 
 
-def _fake_gmail(monkeypatch, *, folder_fails=False, folder_ids=("f1",)):
+def _fake_gmail(monkeypatch, *, folder_fails=False, folder_ids=("f1",), junk_fails=False, junk_ids=()):
     published: list[dict] = []
     messages = {"i1": _message("i1", "Inbox note", ["INBOX", "UNREAD"]),
                 "f1": _message("f1", "Card payment overdue", ["Label_9", "UNREAD"]),
-                "f2": _message("f2", "Second", ["Label_9", "UNREAD"])}
+                "f2": _message("f2", "Second", ["Label_9", "UNREAD"]),
+                "s1": _message("s1", "Are you still looking for a flat?", ["SPAM", "UNREAD"])}
     queries: list[list] = []
 
     async def get(http, path, params=None):
@@ -158,6 +161,12 @@ def _fake_gmail(monkeypatch, *, folder_fails=False, folder_ids=("f1",)):
                     raise G.GmailError("messages: HTTP 500")
                 assert ("labelIds", "INBOX") not in params
                 return {"messages": [{"id": i} for i in folder_ids]}
+            if q == G.JUNK_QUERY:
+                if junk_fails:
+                    raise G.GmailError("messages: HTTP 500")
+                assert ("labelIds", "INBOX") not in params and ("includeSpamTrash", "true") in params
+                assert ("maxResults", str(G.JUNK_LIMIT)) in params
+                return {"messages": [{"id": i} for i in junk_ids]}
             return {"messages": [{"id": "i1"}]}
         if path == "labels":
             return {"labels": [{"id": "Label_9", "name": "Finance", "type": "user"},
@@ -190,7 +199,8 @@ def test_gmail_folder_rows_carry_the_label_and_count_the_cut(monkeypatch):
 def test_a_failing_gmail_folder_read_leaves_the_inbox_sync_intact(monkeypatch):
     published, _ = _fake_gmail(monkeypatch, folder_fails=True)
     asyncio.run(G._sync_headers(None, "me@gmail.example"))
-    assert len(published) == 1 and "Inbox note" in published[0]["headers"]
+    assert "Inbox note" in published[0]["headers"]
+    assert not any("folders" in p for p in published), "a failed folder read publishes nothing"
 
 
 def test_gmail_folder_rows_reach_the_candidates_but_not_the_inbox(mail, monkeypatch):
@@ -219,3 +229,134 @@ def test_the_app_reads_only_personal_folders_and_posts_them_apart():
     assert "readFolderHeaders(accounts: Set(accounts.keys))" in sync
     regression = (ROOT / "tests/MailDBReaderRegression.swift").read_text()
     assert "personalFolderName" in regression and "readFolderHeaders" in regression
+
+
+# --- Junk/Spam: only a sender the person already knows ---------------------------------------
+
+LANDLORD = "maria.ortiz@lettings.example"
+
+
+def junk_line(ts, subject, *, name="Maria Ortiz", address=LANDLORD, mid=None):
+    return folder_line(ts, subject, "Junk", name=name, address=address,
+                       mid=mid or f"<{subject[:8].replace(' ', '-')}@lettings.example>")
+
+
+@pytest.fixture
+def known(mail, monkeypatch):
+    """The person wrote to LANDLORD two days ago; Contacts hold one other address."""
+    from service.proactive import mail_known
+    monkeypatch.setattr(mail_known, "read_contact_addresses", lambda: {"ivy@friends.example"})
+    monkeypatch.setattr(sources, "sent_rows", lambda: [{"ts": NOW - 2 * 86400, "to": LANDLORD,
+                                                        "subject": "Viewing", "account": "Home"}])
+    monkeypatch.setattr(sources, "cached_native_sent", lambda: [])
+    return mail
+
+
+def test_junk_from_someone_the_person_wrote_to_is_a_candidate_marked_junk(known):
+    E.cache_junk_headers(junk_line(NOW - 3600, "Lease ready to sign") + "\n")
+    rows = [r for r in sources.mail_rows(NOW, set(), mine={"me@home.example"}) if r["subject"] == "Lease ready to sign"]
+    assert rows and rows[0]["junk"] is True and rows[0]["folder"] == "Junk"
+    items = sources.mail_items(rows, mine={"me@home.example"}, now=NOW, tz="UTC", linked=set(), own="me")
+    assert items and items[0]["junk"] is True and items[0]["folder"] == "Junk"
+    assert items[0]["reply_ref"] is None, "no reply is prepared for Junk mail"
+
+
+def test_junk_from_a_saved_contact_is_a_candidate(known):
+    E.cache_junk_headers(junk_line(NOW - 3600, "Photos from Sunday", name="Ivy Rowe",
+                                   address="ivy@friends.example") + "\n")
+    assert "Photos from Sunday" in subjects(sources.mail_rows(NOW, set(), mine={"me@home.example"}))
+
+
+def test_junk_from_an_unknown_address_is_dropped_uncounted(known):
+    E.cache_junk_headers(junk_line(NOW - 3600, "You won a prize", name="Prize Desk",
+                                   address="winner@prizes.example") + "\nF2\x01Home\x01acct-home\x015\n")
+    counts: dict = {}
+    assert "You won a prize" not in subjects(sources.mail_rows(NOW, set(), counts=counts, mine={"me@home.example"}))
+    assert counts == {}, "the rest of Junk is never counted as filtered or cut"
+
+
+def test_a_lookalike_of_a_contact_with_another_address_is_dropped(known):
+    E.cache_junk_headers(junk_line(NOW - 3600, "Urgent: new bank details", name="Maria Ortiz",
+                                   address="maria.ortiz@lettings-secure.example") + "\n"
+                         + junk_line(NOW - 3500, "Pay now", name=LANDLORD, address="x@evil.example") + "\n")
+    got = subjects(sources.mail_rows(NOW, set(), mine={"me@home.example"}))
+    assert "Urgent: new bank details" not in got and "Pay now" not in got
+
+
+def test_junk_never_reaches_inbox_counts_or_the_daily_selection(known):
+    before = E.header_rows()
+    E.cache_junk_headers(junk_line(NOW - 3600, "Lease ready to sign") + "\n")
+    assert E.header_rows() == before
+    assert "Lease ready to sign" not in subjects(E.attention_mail_rows(None, now=NOW))
+    assert "Lease ready to sign" not in subjects(E.folder_rows())
+
+
+def test_a_junk_item_never_qualifies_for_the_urgent_notice_nor_auto_acts(known):
+    from service.proactive import autoadd, followups, urgent_notice
+    E.cache_junk_headers(junk_line(NOW - 3600, "Can we move the viewing to Friday at 5pm?") + "\n"
+                         + junk_line(NOW - 3000, "Your account password was changed") + "\n")
+    rows = sources.mail_rows(NOW, set(), mine={"me@home.example"})
+    items = sources.mail_items(rows, mine={"me@home.example"}, now=NOW, tz="UTC", linked=set(), own="me",
+                               sent=sources.sent_rows())
+    assert items and all(not i.get("critical") for i in items), "Junk is never a critical alert"
+    item = next(i for i in items if "viewing" in i["title"])
+    assert item["junk"] is True
+    # A security alert's sender in Junk is unproven: never the critical-alert path.
+    alert = {"ts": NOW - 600, "account": "Home", "account_id": "acct-home", "sender": "Lake Bank",
+             "sender_address": "security@lakebank.example", "subject": "New sign-in to your account",
+             "message_id": "<a1@lakebank.example>", "unread": True, "junk": True, "folder": "Junk"}
+    assert not any(i.get("critical") for i in sources.mail_items([alert], mine={"me@home.example"}, now=NOW,
+                                                                    tz="UTC", linked=set(), own="me"))
+    plain = {**alert, "junk": False, "folder": ""}
+    from service.tools.email_tools import critical_account_mail
+    assert critical_account_mail(plain), "fixture: the same alert outside Junk is a critical one"
+    assert any(i.get("critical") for i in sources.mail_items([plain], mine={"me@home.example"}, now=NOW,
+                                                                tz="UTC", linked=set(), own="me")), \
+        "the same alert outside Junk still is one (the guard is Junk's alone)"
+    assert urgent_notice.qualifies({**item, "critical": True, "title": item["title"]}, {}) is None
+    assert urgent_notice.qualifies(item, {}) is None
+    assert autoadd.plan_for(item, {}, now=NOW, tz="UTC") == (None, "in Junk")
+    assert followups.plan_for(item, now=NOW, tz="UTC", since_ts=NOW - 86400) == (None, "in Junk")
+
+
+def test_the_gmail_junk_query_is_spam_and_capped(monkeypatch):
+    assert G.JUNK_QUERY.split() == ["in:spam", "is:unread", "newer_than:7d"] and G.JUNK_LIMIT == 30
+    published, _ = _fake_gmail(monkeypatch, junk_ids=("s1",))
+    asyncio.run(G._sync_headers(None, "me@gmail.example"))
+    junk = [p["junk"] for p in published if "junk" in p]
+    fields = junk[0].split("\x01")
+    assert len(fields) == 11 and fields[8] == "Are you still looking for a flat?" and fields[10] == "Junk"
+
+
+def test_a_failing_junk_read_leaves_the_inbox_and_folder_syncs_intact(monkeypatch):
+    published, _ = _fake_gmail(monkeypatch, junk_fails=True)
+    asyncio.run(G._sync_headers(None, "me@gmail.example"))
+    assert "Inbox note" in published[0]["headers"]
+    assert any("Card payment overdue" in (p.get("folders") or "") for p in published)
+    assert not any("junk" in p for p in published)
+
+
+def test_gmail_junk_rows_are_kept_apart_and_go_with_the_account(mail):
+    address = "me@gmail.example"
+    E._external_accounts[address] = {"headers": ""}
+    E.cache_external_emails(account=address, junk=junk_line(NOW - 600, "Lease ready to sign"))
+    assert subjects(E.junk_rows()) == ["Lease ready to sign"] and E.junk_rows()[0]["junk"] is True
+    assert "Lease ready to sign" not in subjects(E.header_rows()) + subjects(E.attention_mail_rows(None, now=NOW))
+    E.configure_external_accounts({address: {}})
+    assert E.junk_rows(), "a reconfigure keeps the last Junk read"
+    E.configure_external_accounts({})
+    assert E.junk_rows() == []
+
+
+def test_the_sync_handler_and_the_app_post_junk_apart(mail):
+    from service.main import assistant_sync_emails
+    asyncio.run(assistant_sync_emails({"junk_headers": junk_line(NOW - 60, "Lease ready to sign") + "\n"}))
+    assert subjects(E.junk_rows()) == ["Lease ready to sign"]
+    assert "Lease ready to sign" not in subjects(E.header_rows())
+    reader = (ROOT / "app/Sources/HarborApp/MailDBReader.swift").read_text()
+    sync = (ROOT / "app/Sources/HarborApp/MailReader.swift").read_text()
+    assert "static func isJunkMailbox(url: String) -> Bool" in reader and "junkLimitPerAccount = 30" in reader
+    assert 'payload["junk_headers"] = junk' in sync
+    assert "readJunkHeaders(accounts: Set(accounts.keys))" in sync
+    for check in ("tests/NativeMailIdentityFlowChecks.swift", "tests/NativeMailObserverFlowChecks.swift"):
+        assert "func readJunkHeaders(accounts: Set<String>? = nil) -> String?" in (ROOT / check).read_text()

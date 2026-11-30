@@ -371,6 +371,13 @@ enum MailDBReaderRegression {
                      && MailDBReader.personalFolderName(url: "local://L/Re%C3%A7us") == "Reçus"
                      && MailDBReader.personalFolderName(url: "imap://A/Work/Receipts") == "Work/Receipts",
                      "The person's own folders keep their names")
+        for url in ["imap://A/Junk", "ews://A/Junk%20E-mail", "imap://A/%5BGmail%5D/Spam", "imap://A/INBOX/Junk",
+                    "imap://A/spam"] {
+            precondition(MailDBReader.isJunkMailbox(url: url), "A Junk or Spam mailbox is recognized")
+        }
+        for url in ["imap://A/INBOX", "imap://A/Finance", "imap://A/Spam%20filters", "imap://A/Trash", "imap://A"] {
+            precondition(!MailDBReader.isJunkMailbox(url: url), "Only Junk/Spam itself is Junk")
+        }
         do {
             let folderPath = root.appendingPathComponent("Folder Envelope Index").path
             var fdb: OpaquePointer?
@@ -410,6 +417,13 @@ enum MailDBReaderRegression {
             precondition(folders.readFolderHeaders(accounts: ["acct-a"])!.contains("Trip form") == false,
                          "A Mail account that is not enabled is left out")
             precondition(folders.readFolderHeaders()! == text, "Reads must not change Mail's index")
+            let junk = folders.readJunkHeaders()!.split(separator: "\n")
+                .map { String($0).components(separatedBy: "\u{01}") }
+            precondition(junk.count == 1 && junk[0].count == 11 && junk[0][8] == "Win a prize"
+                         && junk[0][10] == "Junk" && junk[0][2] == "U" && junk[0][4] == "acct-a",
+                         "Unread Junk is read apart, only from the Junk mailbox, marked Junk")
+            precondition(folders.readJunkHeaders(accounts: ["acct-b"]) == "",
+                         "Junk of an account Mail has not enabled is left out")
             fsql("WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<64) " +
                  "INSERT INTO messages SELECT \(now) - 200 - x, 0, 1, 1, 2 FROM seq")
             let capped = folders.readFolderHeaders()!.split(separator: "\n")

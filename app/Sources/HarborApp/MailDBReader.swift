@@ -164,6 +164,9 @@ final class MailDBReader {
     // without this a bank notice filed by a rule never reaches the Brief.
     private let folderDays = 7
     private let folderLimitPerAccount = 60
+    // Junk is never read as a whole (noise and phishing); its unread mail of the same
+    // week goes to the service apart, which keeps only senders the person knows.
+    private let junkLimitPerAccount = 30
 
     /// What servers call the mailboxes that are not the person's own folders, with case
     /// and accents folded away: Inbox (read already), Sent, Drafts, Trash, Junk (noise and
@@ -198,6 +201,29 @@ final class MailDBReader {
         return name.isEmpty ? nil : name
     }
 
+    /// True for an account's Junk or Spam mailbox ("Junk", "Junk E-mail", "Spam",
+    /// "[Gmail]/Spam", "INBOX/Junk"), by the last path component only. Pure.
+    static func isJunkMailbox(url: String) -> Bool {
+        guard let scheme = url.range(of: "://") else { return false }
+        let rest = url[scheme.upperBound...]
+        guard let slash = rest.firstIndex(of: "/") else { return false }
+        let parts = rest[rest.index(after: slash)...].split(separator: "/", omittingEmptySubsequences: true)
+            .map { String($0).removingPercentEncoding ?? String($0) }
+        guard let last = parts.last else { return false }
+        let folded = last.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .trimmingCharacters(in: .whitespaces)
+        return ["junk", "junk e-mail", "junk email", "spam", "bulk mail"].contains(folded)
+    }
+
+    /// Unread messages of the last `folderDays` days in each account's Junk/Spam mailbox,
+    /// in readFolderHeaders' format with "Junk" as the folder, at most `junkLimitPerAccount`
+    /// per account. nil when the index can't be read: the caller posts nothing.
+    func readJunkHeaders(accounts: Set<String>? = nil) -> String? {
+        readUnreadOutsideInbox(accounts: accounts, limit: junkLimitPerAccount) {
+            Self.isJunkMailbox(url: $0) ? "Junk" : nil
+        }
+    }
+
     /// Unread messages of the last `folderDays` days in the person's own folders, headers
     /// only, newest first, at most `folderLimitPerAccount` per account: H2 lines with the
     /// folder's name as an eleventh field, and an "F2 label accountID cut" line for each
@@ -206,6 +232,15 @@ final class MailDBReader {
     /// `accounts` (native IDs), when given, keeps only those accounts and On My Mac.
     /// nil when the index can't be read (no Full Disk Access): the caller posts nothing.
     func readFolderHeaders(accounts: Set<String>? = nil) -> String? {
+        readUnreadOutsideInbox(accounts: accounts, limit: folderLimitPerAccount) {
+            Self.personalFolderName(url: $0)
+        }
+    }
+
+    /// The read behind readFolderHeaders and readJunkHeaders: `name` gives the folder
+    /// name of each mailbox read, nil for one that is not.
+    private func readUnreadOutsideInbox(accounts: Set<String>?, limit: Int,
+                                        name folderName: (String) -> String?) -> String? {
         guard let path = indexPath ?? envelopeIndexPath() else { return nil }
         var db: OpaquePointer?
         guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
@@ -227,7 +262,7 @@ final class MailDBReader {
             defer { listStep = sqlite3_step(list) }
             let rowid = sqlite3_column_int64(list, 0)
             let url = text(list, 1) ?? ""
-            if let name = Self.personalFolderName(url: url) {
+            if let name = folderName(url) {
                 folderNames[rowid] = name
             } else if url.hasSuffix("/INBOX") || url.hasSuffix("/Inbox") {
                 inboxIDs.append(rowid)
@@ -293,7 +328,7 @@ final class MailDBReader {
             let account = local ? "On My Mac"
                 : AccountLabelCache.label(forURL: url, orderedUUIDs: orderedUUIDs, stored: labels)
             let accountKey = local || accountID.isEmpty ? account : accountID
-            guard keptByAccount[accountKey, default: 0] < folderLimitPerAccount else {
+            guard keptByAccount[accountKey, default: 0] < limit else {
                 cutByAccount[accountKey, default: (account, 0)].count += 1
                 continue
             }

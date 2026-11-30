@@ -117,7 +117,7 @@ def test_an_outbound_action_is_carried_out_once():
     types = model[model.index("static let outboundActionTypes: Set<String> = ["):]
     types = types[:types.index("]")]
     for kind in ("send_email", "send_message", "reply_to_email", "forward_email", "prepare_email_reply",
-                 "draft_email", "draft_message", "mark_email_read", "archive_email", "flag_email"):
+                 "draft_email", "mark_email_read", "archive_email", "flag_email"):
         assert f'"{kind}"' in types, kind
         assert f'case "{kind}":' in handle, kind
     ids = body(model, "struct HandledActionIDs {")

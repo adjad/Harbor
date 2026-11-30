@@ -120,6 +120,7 @@ final class FakeDB {
     func readHeadersAndHistory() -> (String, String)? { ("old headers", "old history") }
     // No personal folders in these flows: the folder read is an addition and may be absent.
     func readFolderHeaders(accounts: Set<String>? = nil) -> String? { nil }
+    func readJunkHeaders(accounts: Set<String>? = nil) -> String? { nil }
     func closedReadFailure() -> (kind: String, reason: String) { ("full_disk_access", "synthetic closed-read reason") }
     func readTrustedHistory(forAccounts accounts: [String: String]) -> String? {
         let reader = reader!

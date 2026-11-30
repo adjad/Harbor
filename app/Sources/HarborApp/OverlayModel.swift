@@ -488,7 +488,7 @@ final class OverlayModel: ObservableObject {
     private var handledOutboundActions = HandledActionIDs()
     static let outboundActionTypes: Set<String> = [
         "send_email", "send_message", "prepare_email_reply", "reply_to_email", "draft_email",
-        "draft_message", "mark_email_read", "archive_email", "forward_email", "flag_email",
+        "mark_email_read", "archive_email", "forward_email", "flag_email",
     ]
 
     /// Whether a scheduled brief event replaces the Brief tab's brief: not when
@@ -2970,10 +2970,6 @@ final class OverlayModel: ObservableObject {
                 to: ev.payload["to"] as? [String] ?? [],
                 cc: ev.payload["cc"] as? [String] ?? [],
                 subject: ev.str("subject"), body: ev.str("body"))
-        case "draft_message":
-            OutboundSender.draftMessage(
-                actionId: ev.str("action_id"),
-                to: ev.str("to"), text: ev.str("text"))
         case "mark_email_read":
             OutboundSender.markEmailRead(
                 actionId: ev.str("action_id"),

@@ -1504,7 +1504,7 @@ async def attachment_bytes(account: str, message_id: str, attachment_id: str) ->
 # --- syncing ------------------------------------------------------------------
 
 async def _list_ids(http, limit: int, *, query: str = "", unread: bool = False,
-                    label: str = "INBOX") -> list[str]:
+                    label: str = "INBOX", spam: bool = False) -> list[str]:
     ids: list[str] = []
     page = ""
     while len(ids) < limit:
@@ -1515,6 +1515,8 @@ async def _list_ids(http, limit: int, *, query: str = "", unread: bool = False,
             params.append(("labelIds", "UNREAD"))
         if query:
             params.append(("q", query))
+        if spam:
+            params.append(("includeSpamTrash", "true"))   # the query still says which (in:spam)
         if page:
             params.append(("pageToken", page))
         data = await _get(http, "messages", params)
@@ -1628,12 +1630,13 @@ async def _sync_headers(http, account: str) -> None:
     headers = _lines(ids, unread, account) + f"\nC2\x01{account}\x01{account}\x01{len(ids)}\x01{skipped}\x01{cap}"
     await _publish_mail(account, headers=headers)
     _last.setdefault(account, {})["headers"] = time.time()
-    try:
-        await _sync_folders(http, account)
-    except asyncio.CancelledError:
-        raise
-    except Exception:  # noqa: BLE001 — mail outside the Inbox is an addition: the Inbox sync stands
-        pass
+    for extra in (_sync_folders, _sync_junk):
+        try:
+            await extra(http, account)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — mail outside the Inbox is an addition: the Inbox sync stands
+            pass
 
 
 # Unread mail of the last week that one of the person's own filters labelled and
@@ -1671,6 +1674,22 @@ async def _sync_folders(http, account: str) -> None:
     if len(ids) > len(kept):
         rows.append(_FS.join(["F2", account, account, str(len(ids) - len(kept))]))
     await _publish_mail(account, folders="\n".join(rows))
+
+
+# Unread Spam of the last week, headers only, newest first, at most JUNK_LIMIT. Spam as
+# a whole stays out (noise, phishing); the service uses a row only when the person
+# already knows its exact sender (email_tools.junk_rows, sources.mail_rows).
+JUNK_LIMIT = 30
+JUNK_QUERY = f"in:spam is:unread newer_than:{FOLDER_DAYS}d"
+
+
+async def _sync_junk(http, account: str) -> None:
+    ids = await _list_ids(http, JUNK_LIMIT, query=JUNK_QUERY, label="", spam=True)
+    await _ensure_meta(http, ids)
+    if not _still_connected():
+        return
+    rows = [header_line(_meta[(account, i)], account, True) + _FS + "Junk" for i in ids if (account, i) in _meta]
+    await _publish_mail(account, junk="\n".join(rows))
 
 
 async def _sync_sent(http, account: str) -> None:

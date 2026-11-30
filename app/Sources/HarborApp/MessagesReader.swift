@@ -945,39 +945,6 @@ enum MessageDeliveryCheck {
             && (2...3).contains(long.count - national.count) && long.hasSuffix(national)
     }
 
-    /// The ids Messages gives a one-to-one chat with this recipient, for an
-    /// exact match: "any;-;<handle>" on newer systems, "<service>;-;<handle>"
-    /// before. A group chat's id has ";+;" and is never among them. A handle
-    /// is E.164 when its country code is known (sendHandle), or the bare digit
-    /// run (short codes, numbers Messages stored without one); an email is
-    /// lowercase, as given otherwise. Empty when the recipient is no handle.
-    ///
-    /// VERIFIED FAILURE 2026-08-10: `lookup_contact` returns the display form,
-    /// `1 (555) 555-0142`, and no chat id contains it, so a draft typed into
-    /// an unrelated group chat. A substring match on the digit run fixed that
-    /// and then matched the wrong person: `ann@x.com` is inside
-    /// `any;-;joann@x.com`, and a digit run is inside a longer number.
-    static func oneToOneChatIDs(_ to: String, region: String? = Locale.current.region?.identifier) -> [String] {
-        let t = to.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, !t.contains(";"), !t.contains("\"") else { return [] }
-        var handles: [String]
-        if t.contains("@") {
-            handles = [t.lowercased(), t]
-        } else {
-            let digits = t.filter(\.isNumber)
-            guard digits.count >= 3, t.allSatisfy({ $0.isNumber || " +-().".contains($0) }) else { return [] }
-            let e164 = sendHandle(t, region: region)
-            handles = (e164.hasPrefix("+") ? [e164] : []) + [digits]
-        }
-        var ids: [String] = []
-        for handle in handles {
-            for service in ["any", "iMessage", "SMS", "RCS"] where !ids.contains("\(service);-;\(handle)") {
-                ids.append("\(service);-;\(handle)")
-            }
-        }
-        return ids
-    }
-
     static let query = """
         SELECT h.id, m.text, m.attributedBody, COALESCE(m.is_sent, 0),
                COALESCE(m.is_delivered, 0), COALESCE(m.error, 0), COALESCE(m.service, '')

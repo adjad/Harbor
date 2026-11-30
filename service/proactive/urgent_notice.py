@@ -112,6 +112,8 @@ def qualifies(item: dict, result: dict | None) -> str | None:
         return None
     if isinstance(result, dict) and (result.get("junk") or result.get("sensitive")):
         return None
+    if item.get("junk"):                 # mail from the Junk mailbox (sources.mail_rows): never announced
+        return None
     if item.get("replied") or item.get("group"):
         return None
     if item["source"] == "mail" and item.get("critical"):

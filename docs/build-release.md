@@ -553,6 +553,11 @@ to create a draft and upload the verified bytes. Only a complete upload is
 published. Existing releases (including failed drafts) are never overwritten;
 review a failed draft before any manual recovery.
 
+The job runs in the `release-ad-hoc` environment. Create it under the repository's
+Settings > Environments and name the required reviewers there: GitHub creates a
+missing environment with no protection, so until reviewers are set the job
+publishes without waiting for an approval.
+
 The release benchmark (`scripts/release_performance.py`) is an optional measurement tool and is no
 longer a publication gate (removed by owner decision). Neither publisher takes performance inputs.
 

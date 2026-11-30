@@ -524,6 +524,8 @@ def plan_for(item: dict, *, now: float, tz: str, history: dict | None = None, se
         return None, "not mail or texts"
     if source == "messages" and not TEXTS_ENABLED:
         return None, "texts are off: reactions aren't visible yet"
+    if item.get("junk"):
+        return None, "in Junk"           # mail a spam filter caught is shown, never acted on
     if not _finite(since_ts):
         return None, "acting for the user is off"
     blocked = blocked or frozenset()

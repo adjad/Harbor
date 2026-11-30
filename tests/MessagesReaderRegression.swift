@@ -887,25 +887,6 @@ enum MessagesReaderRegression {
         precondition(!Check.sameHandle("+447911123456", "007911123456"), "One trunk 0 only")
         precondition(Check.sameHandle("Pat@Example.test", "pat@example.test"))
         precondition(!Check.sameHandle("joann@example.test", "ann@example.test"))
-
-        // A draft selects only a one-to-one chat whose id is exactly this handle.
-        let phone = Check.oneToOneChatIDs("1 (650) 555-0100", region: "US")
-        precondition(phone == ["any;-;+16505550100", "iMessage;-;+16505550100", "SMS;-;+16505550100",
-                               "RCS;-;+16505550100", "any;-;16505550100", "iMessage;-;16505550100",
-                               "SMS;-;16505550100", "RCS;-;16505550100"], "\(phone)")
-        precondition(Check.oneToOneChatIDs("(650) 555-0100", region: "GB")
-                     == ["any;-;6505550100", "iMessage;-;6505550100", "SMS;-;6505550100", "RCS;-;6505550100"],
-                     "No country code is guessed")
-        precondition(Check.oneToOneChatIDs(" Ann@Example.test ", region: "US")
-                     == ["any;-;ann@example.test", "iMessage;-;ann@example.test", "SMS;-;ann@example.test",
-                         "RCS;-;ann@example.test", "any;-;Ann@Example.test", "iMessage;-;Ann@Example.test",
-                         "SMS;-;Ann@Example.test", "RCS;-;Ann@Example.test"])
-        precondition(Check.oneToOneChatIDs("ann@example.test").allSatisfy { $0.contains(";-;") && !$0.contains(";+;") },
-                     "Never a group chat")
-        precondition(Check.oneToOneChatIDs("ann@example.test").allSatisfy { !$0.hasSuffix("joann@example.test") })
-        precondition(Check.oneToOneChatIDs("Mom").isEmpty, "A name is no handle")
-        precondition(Check.oneToOneChatIDs("").isEmpty)
-        precondition(Check.oneToOneChatIDs("a@b.test;-;c@d.test").isEmpty, "A handle never carries a chat id")
     }
 
     // The handle a send goes to: E.164 only when the country code is known.

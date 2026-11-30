@@ -394,6 +394,7 @@ def configure_external_accounts(accounts: dict[str, dict]) -> None:
                          "headers": old.get("headers"), "history": old.get("history"),
                          "raw": old.get("raw"), "folders": old.get("folders"),
                          "folders_at": old.get("folders_at", 0.0),
+                         "junk": old.get("junk"), "junk_at": old.get("junk_at", 0.0),
                          "auth_expired": bool(config.get("auth_expired"))}
     _external_accounts = selected
     _refresh_native_bindings()
@@ -625,7 +626,7 @@ def _recompose_all() -> None:
 
 def cache_external_emails(*, account: str, headers: str | None = None,
                           history: str | None = None, raw: str | None = None,
-                          folders: str | None = None) -> None:
+                          folders: str | None = None, junk: str | None = None) -> None:
     global _headers_at, _history_at, _raw_emails_at, _headers_sync_generation
     if account not in _external_accounts:
         return  # Disconnected or superseded while the request was in flight.
@@ -636,6 +637,10 @@ def cache_external_emails(*, account: str, headers: str | None = None,
         # Inbox headers, so it changes no inbox count (folder_rows).
         item["folders"] = folders
         item["folders_at"] = now
+    if junk is not None:
+        # Unread Spam, apart from everything (junk_rows): only known senders are used.
+        item["junk"] = junk
+        item["junk_at"] = now
     for part, data in (("headers", headers), ("history", history), ("raw", raw)):
         if data is not None:
             item[part] = data
@@ -2214,14 +2219,47 @@ def _system_folder(name: str) -> bool:
     return any(part.strip().casefold() in _SYSTEM_FOLDERS for part in name.split("/"))
 
 
-def _folder_texts() -> list[str]:
+def _folder_texts(part: str = "folders") -> list[str]:
     now = time.time()
-    texts = [_swift_folders] if _swift_folders and 0 <= now - _swift_folders_at <= FOLDER_MAX_AGE else []
+    native, native_at = (_swift_junk, _swift_junk_at) if part == "junk" else (_swift_folders, _swift_folders_at)
+    texts = [native] if native and 0 <= now - native_at <= FOLDER_MAX_AGE else []
     for item in list(_external_accounts.values()):
-        stamp = _source_receipt(item.get("folders_at"))
-        if item.get("folders") and stamp and now - stamp <= FOLDER_MAX_AGE:
-            texts.append(str(item["folders"]))
+        stamp = _source_receipt(item.get(part + "_at"))
+        if item.get(part) and stamp and now - stamp <= FOLDER_MAX_AGE:
+            texts.append(str(item[part]))
     return texts
+
+
+# Unread Junk/Spam mail of the last week, in the folder rows' format (the app's
+# MailDBReader.readJunkHeaders, a linked Google account's gmail_source._sync_junk).
+# Junk as a whole stays out (noise and phishing): kept apart from the Inbox and
+# folder rows, and the proactive layer uses a row only when the person already
+# knows its exact sender address (sources.mail_rows). Never counted anywhere else.
+_swift_junk = ""
+_swift_junk_at = 0.0
+
+
+def cache_junk_headers(text: str) -> None:
+    """The app's latest read of unread Junk (memory only)."""
+    global _swift_junk, _swift_junk_at
+    _swift_junk = str(text or "")
+    _swift_junk_at = time.time()
+
+
+def junk_rows(*, since_ts: float | None = None) -> list[dict]:
+    """Unread Junk/Spam mail as header rows, each marked `junk` and `folder` "Junk".
+    Every sender, known or not: the caller decides (sources.mail_rows)."""
+    rows: list[dict] = []
+    for text in _folder_texts("junk"):
+        for line in text.split("\n"):
+            parts = line.rstrip("\r").split("\x01")
+            if len(parts) != 11 or parts[0] != "H2" or parts[2] != "U":
+                continue
+            for row in _parse_header_records("\x01".join(parts[:10]), snapshot="junk"):
+                rows.append({**row, "folder": "Junk", "junk": True})
+    if since_ts is not None:
+        rows = [r for r in rows if r["ts"] >= since_ts]
+    return sorted(rows, key=lambda r: r["ts"], reverse=True)
 
 
 def folder_rows(*, since_ts: float | None = None) -> list[dict]:
