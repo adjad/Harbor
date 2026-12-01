@@ -588,6 +588,9 @@ ADDITIONAL_FULL_TESTS = {
     # stored reply of a draft turn: fake model clients, synthetic tools, the
     # synthetic /agent entrypoint over a scratch SessionStore; no model or network.
     "tests/test_ask_claimed_action_guard.py",
+    # A described send is written and called, not handed back for its wording:
+    # fake model clients, synthetic tools; no model or network.
+    "tests/test_ask_send_wording_nudge.py",
     # Brief items beside day/week and schedule answers: stubbed snapshot and
     # store, fixture calendars, fake behavior engine; no model, source or network.
     "tests/test_schedule_brief_items.py",
