@@ -1058,31 +1058,30 @@ final class HarborClient {
     // GET /skills -> whether the "humanizer" style skill is enabled. Backend
     // already tracks this generically per-skill (service/skills/__init__.py's
     // `enabled` frontmatter field); this just reads the one skill Settings
-    // exposes a toggle for.
-    func humanizerEnabled() async -> Bool {
+    // exposes a toggle for. Nil when the service didn't answer: never a guessed off.
+    func humanizerEnabled() async -> Bool? {
         let url = Self.baseURL.appendingPathComponent("skills")
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              let http = response as? HTTPURLResponse, http.statusCode == 200,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let list = obj["skills"] as? [[String: Any]],
-              let humanizer = list.first(where: { ($0["name"] as? String) == "humanizer" })
-        else { return false }
-        return humanizer["enabled"] as? Bool ?? false
+              let list = obj["skills"] as? [[String: Any]]
+        else { return nil }
+        // A service without the skill has nothing to turn on.
+        guard let humanizer = list.first(where: { ($0["name"] as? String) == "humanizer" }) else { return false }
+        return humanizer["enabled"] as? Bool
     }
 
     // POST /skills/humanizer/enable -> toggle the humanizer style skill.
-    // Returns the requested state on success, or re-reads the real state on
-    // failure so the UI never shows a toggle position the backend rejected.
+    // Its reply is only {"ok": Bool}, so the saved state is always read back
+    // afterwards: the row never shows a position the service didn't confirm.
     @discardableResult
-    func setHumanizerEnabled(_ on: Bool) async -> Bool {
+    func setHumanizerEnabled(_ on: Bool) async -> Bool? {
         var req = URLRequest(url: Self.baseURL.appendingPathComponent("skills/humanizer/enable"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["enabled": on])
-        guard let (data, _) = try? await URLSession.shared.data(for: req),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              obj["ok"] as? Bool == true
-        else { return await humanizerEnabled() }
-        return on
+        _ = try? await URLSession.shared.data(for: req)
+        return await humanizerEnabled()
     }
 
 

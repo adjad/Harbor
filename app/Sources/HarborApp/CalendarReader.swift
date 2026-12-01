@@ -164,10 +164,21 @@ final class CalendarReader {
         }
     }
 
+    /// Whether a fresh store has loaded fewer calendars than the app's own store
+    /// lists. Just after wake a new EKEventStore can hold two of four accounts;
+    /// such a read speaks only for the calendars it has.
+    static func loadIsPartial(loaded: Int, expected: Int) -> Bool { loaded < expected }
+
     /// One read of the synced window with its own event store, for use off the
     /// main thread (as startHistoryScan does). Nil means nothing may be posted:
     /// Calendar access went away, or the new store has not loaded the calendars yet,
-    /// and an empty post would drop every event the service holds.
+    /// and an empty post would drop every event the service holds. A store that has
+    /// loaded only some of the calendars posts a partial report (`partial`, with the
+    /// calendars it did read in `reported_calendars`): the service then replaces only
+    /// those calendars' events and keeps the rest. `expectedCalendars` comes from the
+    /// app's long-lived store, which can itself lag a deleted calendar; the partial
+    /// report is safe either way, so a lagging count only delays removing that one
+    /// calendar's rows until a full report.
     static func readSnapshot(start: Date, end: Date, snapshotStartedAt: TimeInterval,
                              expectedCalendars: Int) -> (events: [[String: Any]], diagnostics: [String: Any])? {
         let store = EKEventStore()
@@ -244,7 +255,7 @@ final class CalendarReader {
             return row
         }
         guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return nil }
-        let diagnostics: [String: Any] = [
+        var diagnostics: [String: Any] = [
             "authorized": true,
             "snapshot_started_at": snapshotStartedAt,
             "coverage_start": start.timeIntervalSince1970,
@@ -256,6 +267,13 @@ final class CalendarReader {
             "harbor_events": ownEvents,
             "event_ids": payload.map { "\($0["title"] ?? "") | \($0["source_id"] ?? "")" },
         ]
+        if loadIsPartial(loaded: cals.count, expected: expectedCalendars) {
+            // Keyed as each event row is: its calendar's title ("context") and account.
+            diagnostics["partial"] = true
+            diagnostics["reported_calendars"] = cals.map {
+                ["context": $0.title, "account": $0.source?.title ?? ""]
+            }
+        }
         return (events: payload, diagnostics: diagnostics)
     }
 
@@ -385,7 +403,10 @@ final class CalendarReader {
     // event the same identifier, and `event(withIdentifier:)` alone only ever
     // returns one representative occurrence — not necessarily the one the user
     // meant. Searching a narrow window around the occurrence's own start time
-    // and matching the identifier there finds the exact instance.
+    // and matching the identifier there finds the exact instance. The payload
+    // carries no title or invitee count, so CalendarMove.deleteRefusal refuses a
+    // read-only calendar, someone else's event and any event with invitees; a
+    // removal is then read back at the occurrence's start.
     func deleteEvent(identifier: String, occurrenceTs: Double? = nil) -> [String: Any] {
         defer { scheduleChangeSync(afterOwnWrite: true) }
         guard isAuthorized else { return ["ok": false, "error": "Calendar access denied"] }
@@ -408,12 +429,20 @@ final class CalendarReader {
             target = store.event(withIdentifier: identifier)
         }
         guard let ev = target else { return ["ok": false, "error": "Exact Calendar occurrence was not found"] }
+        if let reason = CalendarMove.deleteRefusal(calendarWritable: ev.calendar?.allowsContentModifications ?? false,
+                                                   invitees: Self.inviteeCount(ev),
+                                                   organizerIsUser: ev.organizer?.isCurrentUser) {
+            return ["ok": false, "error": reason]
+        }
+        let removedStart = ev.startDate?.timeIntervalSince1970
         do {
             try store.remove(ev, span: .thisEvent)
-            return ["ok": true]
         } catch {
             return ["ok": false, "error": "Calendar delete failed: \(error.localizedDescription)"]
         }
+        let stillThere = removedStart.map { occurrence(identifier, at: $0) != nil }
+            ?? (store.event(withIdentifier: identifier) != nil)
+        return CalendarMove.deletedResult(stillThere: stillThere)
     }
 
     // Move one exact occurrence to a new start (CalendarMove has the rules). The event is

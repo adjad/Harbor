@@ -197,10 +197,15 @@ struct SearchView: View {
                     Image(systemName: "doc.on.doc")
                         .font(.harbor(size: 10))
                         .foregroundStyle(Theme.textMuted)
+                        .frame(width: Theme.iconButtonSize, height: Theme.iconButtonSize)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Copy answer with source")
                 .accessibilityLabel("Copy answer with source")
+                // The 24 pt hit area overhangs, so the glyph stays where it was and the row is no taller.
+                .padding(.trailing, -6)
+                .padding(.vertical, -6)
             }
 
             if let n = model.expandedCitation,
@@ -356,18 +361,20 @@ struct SearchView: View {
             (Text(r.prefix).foregroundColor(Theme.textMuted)
              + Text(r.match).foregroundColor(Theme.textPrimary).bold()
              + Text(r.suffix).foregroundColor(Theme.textMuted))
-                .font(.harbor(size: 11))
+                .font(.harbor(.footnote))
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             Text("\(r.line)")
-                .font(.harbor(size: 9, design: .monospaced))
+                .font(.harbor(.caption, design: .monospaced))
                 .foregroundStyle(Theme.textMuted)
         }
         .padding(.vertical, 6).padding(.horizontal, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8)
             .fill(selected ? Theme.chipFill : Color.clear))
+        // The whole row takes the click, not only its text and icon.
+        .contentShape(RoundedRectangle(cornerRadius: 8))
     }
 
     private func icon(for kind: String) -> String {

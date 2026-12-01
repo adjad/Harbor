@@ -5,7 +5,7 @@ under the old service, where the renamed app no longer looks. The first time a k
 actually needed and the current service has no item for it, this copies the old item
 to the current service and returns it. Reading the old item makes macOS ask the person
 first ("security wants to use your confidential information..."). Nothing runs at
-launch, and the old item is left in place.
+launch, and the old item is left in place until a reset removes it (remove).
 
 The key's value is never logged, shown, written to disk, put in argv or put in an
 error: it is read from `security`'s stdout and written through `security -i`'s stdin.
@@ -99,6 +99,20 @@ def legacy_exists(kind: str, current: str, account: str, *, timeout: float = 10)
         return _run(["find-generic-password", "-s", old, "-a", account], timeout=timeout).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def remove(kind: str, current: str, account: str, *, timeout: float = 5) -> bool:
+    """Delete the old item for this account, so a reset's deleted key is not copied
+    back by copy_forward on the next use. True when it is gone or was never there.
+    Never reads the key."""
+    old = legacy_service(kind, current)
+    if old is None or not _SAFE.fullmatch(account):
+        return True   # nothing copy_forward could ever read
+    try:
+        result = _run(["delete-generic-password", "-s", old, "-a", account], timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode in (0, NOT_FOUND)
 
 
 def copy_forward(kind: str, current: str, account: str,

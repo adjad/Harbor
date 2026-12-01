@@ -489,6 +489,54 @@ struct AssistantDeliveryChecks {
             precondition((try? Data(contentsOf: aside)) == data, "the damaged bytes are kept aside")
             scenarios += 1
         }
+        // Finished receipts age out after the retention window; unstamped (older-build),
+        // recent and unfinished ones stay, and every receipt keeps its exact shape.
+        do {
+            let file = path()
+            let old = Date().timeIntervalSince1970 - AssistantDelivery.receiptRetention - 86_400
+            let pending: [String: Any] = ["kind": "create_reminder", "action_id": "a-old",
+                                          "claim_token": "t-old", "started": true]
+            var seeded: [String: Any] = [
+                "stale-done": ["kind": "reminder", "done": true],
+                "stale-pending": pending,
+                "legacy-done": ["kind": "reminder", "done": true],
+            ]
+            seeded[AssistantDelivery.savedAtKey] = ["stale-done": old, "stale-pending": old]
+            try JSONSerialization.data(withJSONObject: seeded).write(to: file)
+            let server = ReceiptServer(note)
+            DeliveryMock.handler = server.respond
+            let delivered = await AssistantDelivery(path: file).handle(note, client: client,
+                perform: { _ in true }, calendar: { _ in fatalError() })
+            precondition(delivered, "delivery with an aged receipt file")
+            let after = read(file)
+            precondition(after["stale-done"] == nil, "a finished receipt past the window is pruned")
+            precondition(after["stale-pending"].map { Set($0.keys) == Set(pending.keys) } == true,
+                         "an unfinished receipt is never pruned")
+            precondition(after["legacy-done"].map { Set($0.keys) == ["kind", "done"] } == true,
+                         "an unstamped receipt is kept, unchanged")
+            precondition(after["r1"].map { Set($0.keys) == ["kind", "done"] } == true, "the new receipt keeps its shape")
+            let stamps = after[AssistantDelivery.savedAtKey] ?? [:]
+            precondition(Set(stamps.keys) == ["stale-pending", "legacy-done", "r1"], "stamps follow the receipts: \(stamps)")
+            precondition((stamps["legacy-done"] as? Double ?? 0) > old, "an unstamped receipt counts from now")
+            // A replay of a kept receipt still skips the effect after a reload.
+            let replay = await AssistantDelivery(path: file).handle(note, client: client,
+                perform: { _ in fatalError() }, calendar: { _ in fatalError() })
+            precondition(replay, "a kept receipt still stops redelivery")
+            scenarios += 1
+        }
+        // Times beyond year 10000 are refused at the entry point, never converted.
+        do {
+            let huge: [String: Any] = ["type": "create_reminder", "action_id": "reminder:huge",
+                "title": "Fixture", "commitment_kind": "reminder", "due_ts": 1e21]
+            precondition(AssistantDelivery.calendarPayload(huge, kind: "create_reminder") == nil)
+            precondition(AssistantDelivery.calendarPayload(huge.merging(["due_ts": 1_900_000_000.0]) { _, b in b },
+                                                           kind: "create_reminder") != nil)
+            let move: [String: Any] = ["type": "move_calendar_event", "action_id": "a", "source_id": "s",
+                "expected_title": "t", "expected_start_ts": 1_900_000_000.0, "when_ts": 1e300,
+                "duration_min": NSNull(), "invitee_count": 0]
+            precondition(AssistantDelivery.calendarPayload(move, kind: "move_calendar_event") == nil)
+            scenarios += 1
+        }
         // An update, completion or delete of an undated reminder carries expected_due_ts:
         // null. 0 is never a stand-in for null, and the NEW due time of an update is never null.
         do {

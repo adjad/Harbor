@@ -254,7 +254,7 @@ def test_a_port_that_changes_mid_check_is_never_trusted():
     """Whatever the second look finds, the request is not sent: every way out of
     the mismatch branch is unreachable or refused."""
     trust = _code(TRUST.read_text(encoding="utf-8"))
-    tail = trust[trust.index("let current = inspect()"):trust.index("return decide(current, answer)")]
+    tail = trust[trust.index("let current = await look()"):trust.index("return decide(current, answer)")]
     assert "guard let current else { return .refused(.cannotInspect) }" in tail
     assert "if current.isEmpty { return .unreachable }" in tail
     returns = re.findall(r"return ([^\n}]+)", tail)

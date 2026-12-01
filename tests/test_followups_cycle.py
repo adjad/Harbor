@@ -88,7 +88,7 @@ def native(monkeypatch, tmp_path):
     monkeypatch.setattr(gmail_source, "_last", {ME: {"sent": NOW - 60}})
     monkeypatch.setattr(gmail_source, "sent_rows", fakes.sent_rows)
     monkeypatch.setattr(bridge, "read_sent", fakes.read_sent)
-    followups._sent_cache.update(at=None, rows=[], fresh=False)
+    sources.forget_native_sent()
 
     async def no_sent(now=None):
         return []

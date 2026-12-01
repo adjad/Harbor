@@ -342,8 +342,12 @@ def test_the_brief_no_longer_shows_the_big_card(setting):
     brief = cards[cards.index("func beforeYouAsk("):cards.index("private func otherCards(")]
     assert re.search(r"\.task\(id: shown\.cards\.map\(\\\.id\)\) \{ await ActForMeModel\.shared\.refresh\(\) \}", brief)
     assert '"Harbor is acting for you · \\(today) today"' in act and "perDay" not in act
-    # The full explanatory list stays in Settings.
-    assert "ActForMeSettingsRow" in act and "state.consent" in act or "model.state?.consent" in act
+    # The full explanatory list stays in Settings › Privacy (in the notch), and On asks
+    # once more in the row with the service's own confirmation.
+    privacy = strip((app / "NotchSettings" / "NotchSettingsPrivacy.swift").read_text())
+    assert "NotchSettingsRow(ActForMe.title, help: help)" in privacy and "state?.consent" in privacy
+    assert "NotchSettingsChrome.confirm(ActForMe.title, message: state.confirmation" in privacy
+    assert "set: { on in if on { confirmingAct = true } else { acting.set(false) } }" in privacy
     # The service still gives the states and the count.
     client = _client()
     assert client.get("/assistant/proactive/act").json()["asked"] is False

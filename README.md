@@ -70,7 +70,7 @@ Harbor is a Swift app plus a bundled Python (FastAPI) service. It is Apache-2.0 
   Scripts & data). Ideate is for Apple silicon Macs with more than 16 GB of memory.
 
 Ask, Brief and Day are always in the notch. You can add up to two extra tabs from Meet, Study and
-Ideate, in setup or in Settings.
+Ideate, in setup or in Settings (the gear in the notch, or ⌘,) › General.
 
 Also in the app: meeting notes, reading files attached to email, and an optional mode where Harbor
 adds events and reminders by itself from trusted sources (off until you say yes, with an Undo on
@@ -101,7 +101,7 @@ where you connect it.
   thought signature and sends it back unchanged on the next request of the same turn, as Google
   requires, then drops it when the turn ends. Signatures are never logged, shown or stored in
   history. Only the exact Gemini origin is accepted for a Gemini key.
-- **Gemini for everything.** On Apple silicon, a switch in Settings > Advanced lets the Gemini API
+- **Gemini for everything.** On Apple silicon, a switch in Settings › Models lets the Gemini API
   handle every role. While it is on, pictures and voice recordings also go to Gemini.
 - **Study.** Study has its own connector: OpenRouter or the Gemini API, with a key used for Study and
   nothing else. On the Gemini API each kind of material, and page extraction, has its own response
@@ -128,7 +128,7 @@ What stays on the Mac by default:
 
 What can leave the Mac, only after you turn it on:
 
-- **A cloud chat model.** If you connect one in Settings > Models > Cloud (or run the cloud-only
+- **A cloud chat model.** If you connect one in Settings › Models › Cloud (or run the cloud-only
   build), the prompts, conversation context and tool schemas for the roles you moved go to that
   provider, and it may charge you.
 - **Study.** Page text from your courses and the text of Drive files you add are sent to the Study
@@ -143,11 +143,11 @@ Text from mail, web pages, school pages and files is treated as untrusted data, 
 instructions. Some actions always need your approval whatever the setting: sending mail or messages,
 calendar changes, AppleScript, permanent deletes, installing a tool.
 
-To turn cloud use off:
+To turn cloud use off (Settings is the gear in the notch, or ⌘,):
 
-- Settings > Models > Cloud: disconnect the provider.
+- Settings › Models › Cloud: disconnect the provider.
 - Study: use Remove key on the Study key card. Keys are in the macOS Keychain, not in files.
-- Settings > Google > Disconnect & erase removes the account and everything Harbor read from it.
+- Settings › Google › Disconnect & erase removes the account and everything Harbor read from it.
 - `/resetharbor` deletes everything Harbor stored and revokes its permissions.
 
 ## Requirements

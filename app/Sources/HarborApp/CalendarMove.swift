@@ -102,6 +102,21 @@ enum CalendarMove {
         return nil
     }
 
+    /// Why this occurrence must not be deleted, or nil when it may. A delete names only the
+    /// identifier and start (no title or invitee count was shown on a card), so it keeps
+    /// cancel's calendar and organizer rules and goes further: an event with invitees is
+    /// never deleted, since nobody was told who Calendar would notify.
+    static func deleteRefusal(calendarWritable: Bool, invitees: Int, organizerIsUser: Bool?) -> String? {
+        if !calendarWritable { return "That event's calendar can't be changed from this Mac" }
+        if organizerIsUser == false {
+            return "Only the organizer can delete this event; decline it in Calendar instead"
+        }
+        if invitees > 0 {
+            return "That event has invitees who would be notified, so Harbor won't delete it; cancel it from Day or in Calendar"
+        }
+        return nil
+    }
+
     /// The native result for a removal EventKit accepted, from whether the occurrence can
     /// still be found at its start.
     static func cancelledResult(stillThere: Bool) -> [String: Any] {
@@ -109,6 +124,14 @@ enum CalendarMove {
             ? ["ok": false, "status": "unknown",
                "error": "Calendar accepted the cancel but the event still reads back; the outcome is unknown. Check Calendar before trying again"]
             : ["ok": true, "is_absent": true]
+    }
+
+    /// The same for a delete, in the shape a delete result takes (AssistantDelivery.terminalResult).
+    static func deletedResult(stillThere: Bool) -> [String: Any] {
+        stillThere
+            ? ["ok": false, "status": "unknown",
+               "error": "Calendar accepted the delete but the event still reads back; the outcome is unknown. Check Calendar before trying again"]
+            : ["ok": true]
     }
 
     /// The new end: the requested length, or the event's own length when none is given.

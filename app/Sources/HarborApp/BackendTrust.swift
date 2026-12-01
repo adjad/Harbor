@@ -286,9 +286,11 @@ actor BackendTrustGate {
                        facts: (Int32) -> BackendOwnership.ProcessFacts? = BackendOwnership.processFacts(pid:),
                        receipt: () -> BackendOwnership.ReceiptState = { BackendLaunchReceiptStore.shared.current },
                        identity: (() async -> BackendTrust.IdentityResult)? = nil) async -> BackendTrust.Verdict {
-        let inspect = inspect ?? { PortGuard.listeners(port: port) }
-        var listeners = inspect()
-        if listeners == nil { listeners = inspect() }   // one retry under load
+        // lsof is waited on PortGuard's own queue, not on the cooperative pool this runs on.
+        let look: () async -> [PortGuard.Listener]?
+        if let inspect { look = { inspect() } } else { look = { await PortGuard.inspectListeners(port: port) } }
+        var listeners = await look()
+        if listeners == nil { listeners = await look() }   // one retry under load
         let launched = receipt()
         func decide(_ listeners: [PortGuard.Listener]?, _ answer: BackendTrust.IdentityResult) -> BackendTrust.Verdict {
             BackendTrust.decide(listeners: listeners, identity: answer, receipt: launched, facts: facts)
@@ -307,7 +309,7 @@ actor BackendTrustGate {
         // Identity is asynchronous. Inspect again before allowing the private request,
         // including kernel start times (a reused pid is not the same process) and the
         // receipt itself (a launch meanwhile names a different process).
-        let current = inspect()
+        let current = await look()
         let latest = receipt()
         guard current == found, found.map({ facts($0.pid)?.start }) == incarnations, latest == launched else {
             // The port changed while the backend was being asked, so the answer is not

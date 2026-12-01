@@ -4,6 +4,28 @@ All notable changes to Harbor are documented here.
 
 ## [Unreleased]
 
+### Changed
+- **Settings** all live in the notch now: the gear, ⌘, and the menu bar's Settings… open them there, one section at a time: General, Brief, Voice, Models, Power, Google, Privacy and Advanced. Models holds the engine, cloud keys, local apps and the setup guide. Questions such as Disconnect & erase are asked in the row itself. The Harbor window no longer has a Settings section; its Settings row opens the notch's.
+- **Models has an Advanced page**: the folders the built-in engine finds models in (add, remove, show in Finder, or go back to the usual oMLX folders), sampling for replies on this Mac (temperature, top-p, top-k, or the model's own), and the GPU power limits on battery and in the background.
+
+### Fixed
+- Settings keeps showing the model saved for each kind of work when the engine isn't running, instead of a fallback.
+- **Mail and texts that matter are no longer filtered out.** A text with a "Reply STOP" footer (bank, pharmacy, school, airline and delivery alerts) is kept when it says something important; plain questions, requests in group chats, and texts from unsaved numbers or Apple ID addresses reach the Brief; an unanswered text stays for a week instead of three days; a message Harbor can't read shows as a placeholder instead of vanishing.
+- Mail from a real person is no longer dropped on one weak sign (a company address, a role mailbox such as info@ or billing@, a name containing "news"); fraud alerts, travel changes, patient-portal messages, legal and housing notices always get through; mail with no subject is listed; the Brief's mail also covers Google accounts that aren't in Mail and mail older than Mail's newest 50.
+- Bills and deadlines in mail that Mail or Gmail files as Promotions or Forums are found; forwarded mail and overdue bills are kept; what Harbor held back or couldn't check is counted in the Brief ("N possible deadlines not shown") and can be opened.
+- Unread mail from the last week that one of your Mail rules or Gmail filters moved out of the Inbox is considered for the Brief too (your own folders, never Trash or Sent), and its line says which folder it is in. Mail in Junk is considered only when it is from an address you have written to or saved as a contact.
+- A critical account alert (a fraud or charge check, a new sign-in, a travel change, a legal or housing notice) gets one quiet notification that opens the Brief: once per item, held through quiet hours, at most three a day, and off when Mail suggestions is Off or Record only.
+- When the model fails or gives an odd answer, the item stays in the Brief as a plain line instead of disappearing, and "no reply needed, but you should know" items are kept as FYI. Lists in the Brief no longer cut rows off: "+N more · Show all" opens the rest, and "Skipped N newsletters" opens what was skipped.
+- Text drafts are prepared only in Harbor's own card: the unused code that typed a draft into Messages (and could send it on a line break, or type into another app) is removed. A reaction counts as your answer only when it is a like, love or emphasis on the latest message.
+- A partly loaded Calendar after wake no longer removes events and their alert history; one failed read of Messages no longer blanks your texts; a failed Google Calendar merge keeps the Google events.
+- Reset also removes the Study keys and keys saved under the app's old name. Password-protected notes are no longer read. Chrome history is read while Chrome is open.
+- The "Harbor is working" dot pulses again; the header no longer cuts "Harbor" short at large text sizes; small buttons across the notch are easier to hit; time pickers follow your Mac's 12 or 24-hour setting.
+
+### Security
+- Reading a file under a hidden folder or `~/Library` now asks first, like the same read in Terminal, and key files (`.npmrc`, `.git-credentials`, shell history, Harbor's own databases) always ask.
+- Attachments and documents are read in a sandbox with no network access. A model-written web page opens with scripts off. A phone that hasn't been used for 90 days must pair again.
+- Publishing a release now stops unless its GitHub environment names reviewers, so a release can't go out without an approval.
+
 ## [0.1.8] - 2026-11-20
 
 See [docs/releases/0.1.8.md](docs/releases/0.1.8.md) for the release notes.

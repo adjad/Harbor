@@ -245,6 +245,13 @@ final class RemindersWriter {
         return reminderCalendarIDs.contains(calendarID) && !completed && hasDueDate
     }
 
+    /// A due date Harbor can place: components EventKit gave that Calendar turns into a date.
+    /// A reminder whose components don't convert is treated as undated, so it still shows
+    /// (in the undated list, with its title) instead of in neither list.
+    static func hasUsableDueDate(_ components: DateComponents?) -> Bool {
+        components.flatMap { Calendar.current.date(from: $0) } != nil
+    }
+
     /// An incomplete reminder in a current list that has NO due date. These are not
     /// commitments (nothing is scheduled), so they ride a separate list and never
     /// enter the time-windowed store; they exist so "what is on my reminders" is
@@ -407,14 +414,18 @@ final class RemindersWriter {
             return ["ok": true, "status": "succeeded", "error": "", "source_id": row.id,
                     "title": row.title ?? "", "all_day": true, "due_date": row.allDayDate ?? ""]
         }
+        guard let minute = ReminderMinute.of(dueTs) else {
+            return failure("Reminder due time is invalid", uncertain: true)
+        }
         return ["ok": true, "status": "succeeded", "error": "", "source_id": row.id,
-                "title": title, "due_ts": Double(Int(dueTs / 60) * 60)]
+                "title": title, "due_ts": Double(minute * 60)]
     }
 
     private func dueMinute(_ reminder: EKReminder) -> Int? {
         guard let components = reminder.dueDateComponents,
               let date = Calendar.current.date(from: components) else { return nil }
-        return Int(date.timeIntervalSince1970 / 60)
+        // Int(exactly:) is nil, never a trap, for a value no Int holds.
+        return Int(exactly: (date.timeIntervalSince1970 / 60).rounded(.towardZero))
     }
 
     static func allDayComponents(_ value: String) -> DateComponents? {
@@ -456,7 +467,7 @@ final class RemindersWriter {
 
         if kind == "create_reminder" {
             guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  (dueDate.isEmpty ? (dueTs.isFinite && dueTs > 0) : Self.allDayComponents(dueDate) != nil),
+                  (dueDate.isEmpty ? ReminderMinute.of(dueTs) != nil : Self.allDayComponents(dueDate) != nil),
                   ["reminder", "assignment", "exam", "meeting", "event"].contains(commitmentKind),
                   let list = store.defaultCalendarForNewReminders() else {
                 return failure("Reminder title, due date, or destination is unavailable")
@@ -498,7 +509,7 @@ final class RemindersWriter {
         }
         switch target {
         case .undated:
-            guard Self.undatedTitle(item.title) == expectedTitle, item.dueDateComponents == nil,
+            guard Self.undatedTitle(item.title) == expectedTitle, !Self.hasUsableDueDate(item.dueDateComponents),
                   !item.isCompleted else {
                 return failure("Reminder changed since selection; nothing changed")
             }
@@ -508,7 +519,7 @@ final class RemindersWriter {
             }
         case .dated(let expectedDue):
             guard item.title == expectedTitle, allDayDate(item) == nil,
-                  dueMinute(item) == Int(expectedDue / 60) else {
+                  let expectedMinute = ReminderMinute.of(expectedDue), dueMinute(item) == expectedMinute else {
                 return failure("Reminder changed since selection; nothing changed")
             }
         }
@@ -517,8 +528,9 @@ final class RemindersWriter {
             guard !item.isCompleted else {
                 return failure("Reminder was completed since selection; nothing changed")
             }
+            let wantedMinute = ReminderMinute.of(dueTs)
             guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  (dueDate.isEmpty ? (dueTs.isFinite && dueTs > 0) : Self.allDayComponents(dueDate) != nil)
+                  (dueDate.isEmpty ? wantedMinute != nil : Self.allDayComponents(dueDate) != nil)
             else { return failure("Invalid reminder update") }
             item.title = title
             for alarm in item.alarms ?? [] { item.removeAlarm(alarm) }
@@ -534,7 +546,7 @@ final class RemindersWriter {
             catch { return failure("Native reminder update outcome is unknown", uncertain: true) }
             guard let readback = store.calendarItem(withIdentifier: sourceID) as? EKReminder,
                   !readback.isCompleted, readback.title == title,
-                  (dueDate.isEmpty ? (dueMinute(readback) == Int(dueTs / 60) && allDayDate(readback) == nil)
+                  (dueDate.isEmpty ? (dueMinute(readback) == wantedMinute && allDayDate(readback) == nil)
                                    : (allDayDate(readback) == dueDate && (readback.alarms ?? []).isEmpty)) else {
                 return failure("Updated reminder could not be read back", uncertain: true)
             }
@@ -542,8 +554,11 @@ final class RemindersWriter {
                 return ["ok": true, "status": "succeeded", "error": "", "source_id": sourceID,
                         "title": readback.title ?? "", "all_day": true, "due_date": allDayDate(readback)!]
             }
+            guard let minute = wantedMinute else {
+                return failure("Updated reminder could not be read back", uncertain: true)
+            }
             return ["ok": true, "status": "succeeded", "error": "", "source_id": sourceID,
-                    "title": title, "due_ts": Double(Int(dueTs / 60) * 60)]
+                    "title": title, "due_ts": Double(minute * 60)]
         }
 
         if kind == "complete_reminder" {
@@ -603,8 +618,9 @@ final class RemindersWriter {
             return ["ok": true, "status": "succeeded", "error": "", "source_id": sourceID,
                     "is_completed": true]
         }
+        let wantedMinute = ReminderMinute.of(dueTs)
         guard kind == "update_reminder", !item.isCompleted, item.title == title,
-              (dueDate.isEmpty ? (dueMinute(item) == Int(dueTs / 60) && allDayDate(item) == nil)
+              (dueDate.isEmpty ? (wantedMinute != nil && dueMinute(item) == wantedMinute && allDayDate(item) == nil)
                                : (allDayDate(item) == dueDate && (item.alarms ?? []).isEmpty)) else {
             return failure("Reminder update remains uncertain", uncertain: true)
         }
@@ -612,8 +628,9 @@ final class RemindersWriter {
             return ["ok": true, "status": "succeeded", "error": "", "source_id": sourceID,
                     "title": item.title ?? "", "all_day": true, "due_date": allDayDate(item)!]
         }
+        guard let minute = wantedMinute else { return failure("Reminder update remains uncertain", uncertain: true) }
         return ["ok": true, "status": "succeeded", "error": "", "source_id": sourceID,
-                "title": title, "due_ts": Double(Int(dueTs / 60) * 60)]
+                "title": title, "due_ts": Double(minute * 60)]
     }
 
     var isAuthorized: Bool {
@@ -728,7 +745,7 @@ final class RemindersWriter {
                           calendarID: calendar.calendarIdentifier,
                           reminderCalendarIDs: reminderCalendarIDs,
                           completed: r.isCompleted,
-                          hasDueDate: r.dueDateComponents != nil),
+                          hasDueDate: Self.hasUsableDueDate(r.dueDateComponents)),
                       let due = r.dueDateComponents,
                       let date = Calendar.current.date(from: due)
                 else { return nil }
@@ -751,7 +768,7 @@ final class RemindersWriter {
                           calendarID: calendar.calendarIdentifier,
                           reminderCalendarIDs: reminderCalendarIDs,
                           completed: r.isCompleted,
-                          hasDueDate: r.dueDateComponents != nil)
+                          hasDueDate: Self.hasUsableDueDate(r.dueDateComponents))
                 else { return nil }
                 return Self.undatedEntry(id: r.calendarItemIdentifier, title: r.title,
                                          list: calendar.title, created: r.creationDate)

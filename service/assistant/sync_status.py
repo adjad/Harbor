@@ -68,7 +68,13 @@ def source_status(source: str) -> dict:
         return _scheduled_source(source)
     if source == "email":
         from service.tools import email_tools as email
+        # Mail served from an account's older good read (its own refresh not
+        # fresh): "stale", and the oldest such read, so the row can say so.
+        behind = [row for row in email.email_source_details() if not row.get("fresh")]
+        reads = [row.get("last_success") for row in behind
+                 if isinstance(row.get("last_success"), (int, float)) and row.get("last_success")]
         return {"id": source, "label": _LABELS[source],
+                "stale": bool(behind), "last_read_at": float(min(reads)) if reads else 0.0,
                 "state": email.email_sync_state(), "count": 0,
                 "reason": email._email_reason,
                 # The MailReader's reason_kind. "mail_not_configured" comes with
@@ -82,15 +88,20 @@ def source_status(source: str) -> dict:
                 "fresh": bool(email.email_source_details()) and all(
                     row["fresh"] for row in email.email_source_details())}
     if source == "messages":
-        from service.tools.imessage_tools import (messages_sync_state, messages_unavailable_kind,
+        from service.tools.imessage_tools import (messages_stale, messages_sync_state, messages_unavailable_kind,
                                                   messages_unavailable_reason)
         state = messages_sync_state()
         # The reader's own reason ("Harbor needs Full Disk Access…"), so the row
         # says what to do instead of "Could not read this source".
         unavailable = state == "unavailable"
+        # Texts kept from the last good read while later reads fail transiently:
+        # the row says they are from that read, not current.
+        stale = messages_stale()
         return {"id": source, "label": _LABELS[source], "state": state, "count": 0,
                 "reason": messages_unavailable_reason() if unavailable else "",
-                "reason_kind": messages_unavailable_kind() if unavailable else ""}
+                "reason_kind": messages_unavailable_kind() if unavailable else "",
+                "stale": bool(stale.get("stale")), "last_read_at": stale.get("last_read_at") or 0.0,
+                "stale_since": stale.get("since") or 0.0, "stale_reason": stale.get("reason") or ""}
     if source == "notes":
         from service.tools.notes_tools import notes_sync_state, notes_unavailable
         reason, kind = notes_unavailable()

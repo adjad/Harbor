@@ -92,6 +92,31 @@ def new_token() -> str:
 
 MAX_NAME_LEN = 64
 LAST_SEEN_INTERVAL_S = 60.0
+# A paired phone that has not been used for this long must be paired again. Each
+# authenticated request refreshes last_seen, so a phone in use never expires.
+IDLE_EXPIRY_S = 90 * 24 * 3600.0
+_wall = time.time
+
+
+def _parse_iso(value: Any) -> float | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
+def idle_expired(device: dict[str, Any], now: float | None = None) -> bool:
+    """Whether the device's token has gone unused for IDLE_EXPIRY_S: judged on
+    last_seen, or created_at for a phone never used. A record with neither
+    readable counts as used now, so no phone is signed out by a file it predates."""
+    seen = _parse_iso(device.get("last_seen"))
+    if seen is None:
+        seen = _parse_iso(device.get("created_at"))
+    if seen is None:
+        return False
+    return (_wall() if now is None else now) - seen > IDLE_EXPIRY_S
 
 
 def clean_name(name: str) -> str:
@@ -147,20 +172,26 @@ class DeviceStore:
                 self._sig = sig
             return [dict(d) for d in self._cache]
 
-    def match(self, token_hash: str) -> dict[str, Any] | None:
-        """Constant-time compare against every stored hash (no early exit)."""
+    def match(self, token_hash: str, now: float | None = None) -> dict[str, Any] | None:
+        """Constant-time compare against every stored hash (no early exit). A token
+        unused for IDLE_EXPIRY_S matches nothing."""
         found = None
         probe = token_hash.encode("ascii")
         for device in self.devices():
             stored = str(device.get("token_sha256", "")).encode("utf-8", "replace")
             if hmac.compare_digest(probe, stored) and found is None:
                 found = device
+        if found is not None and idle_expired(found, now):
+            return None
         return found
 
-    def ping_proofs(self, nonce: str) -> list[str]:
-        """One proof per paired device, sorted so the order says nothing about pairing order."""
+    def ping_proofs(self, nonce: str, now: float | None = None) -> list[str]:
+        """One proof per paired device still in use, sorted so the order says nothing
+        about pairing order."""
         proofs = []
         for device in self.devices():
+            if idle_expired(device, now):
+                continue
             try:
                 proofs.append(ping_proof(device["token_sha256"], nonce))
             except ValueError:  # a hand-edited, non-hex hash simply proves nothing

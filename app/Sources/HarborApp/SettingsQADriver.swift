@@ -43,8 +43,13 @@ enum SettingsQADriver {
     }
 
     private static func saveScreenshot(_ window: NSWindow) throws -> URL {
-        guard let view = window.contentView,
-              let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+        guard let view = window.contentView else {
+            throw Failure.check("Could not capture the QA Settings window")
+        }
+        // The page's whole height, as the notch's scroll would hold it.
+        window.setContentSize(view.fittingSize)
+        view.layoutSubtreeIfNeeded()
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
             throw Failure.check("Could not capture the QA Settings window")
         }
         view.cacheDisplay(in: view.bounds, to: bitmap)
@@ -56,44 +61,54 @@ enum SettingsQADriver {
         return url
     }
 
-    /// The Harbor window's Settings section (SettingsHomeView) beside the standalone
-    /// render: Models and Models › Setup, light and dark, at the narrowest column
-    /// the Harbor window allows (its 820 pt minimum less the 268 pt sidebar). The
-    /// guide's own requests are all refused (NotchQASetup). Each render is built in
-    /// its appearance; models-switched-light is the Models pane after a live switch
-    /// from dark, where pop-up Pickers once kept white titles.
-    private static func saveEmbeddedRenders(loader: SettingsLoader) async throws {
-        let defaults = SettingsQAEnvironment.defaults
-        let root = SettingsHomeView(loader: loader, setup: NotchQASetup.model(NotchQASetup.status()),
-                                    setupStandsInForWelcome: false, sidebarVisible: .constant(true))
-            .background(ChatAurora())
-            .defaultAppStorage(defaults)
-        let host = NSWindow(contentRect: NSRect(x: 120, y: 60, width: 552, height: 760),
-                            styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered,
-                            defer: false)
-        host.titleVisibility = .hidden
-        host.titlebarAppearsTransparent = true
+    /// The panel's content width: the standard 640 pt notch panel less its 22 pt sides.
+    private static let pageWidth: CGFloat = 596
+    /// The Models section reads nothing from it; one is kept for the whole run.
+    private static let overlay = OverlayModel(loadDebugMode: { false }, saveDebugMode: { _ in })
+
+    /// Settings › Models on one of its pages, as the notch draws it: the section's own
+    /// view at the panel's width on its black surface. The page comes from the preset,
+    /// so nothing reads or writes the saved page. Nothing here refreshes the loader by
+    /// itself; the engine rows and Gemini's switch read their own routes as they appear.
+    static func modelsPage(_ page: NotchModelsPage, loader: SettingsLoader,
+                           setup: SetupGuideModel? = nil) -> some View {
+        NotchSettingsModels(model: overlay, settings: loader, setup: setup, refreshes: true,
+                            preset: NotchSettingsPreset(modelsPage: page))
+            .frame(width: pageWidth, alignment: .topLeading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(EdgeInsets(top: 18, leading: 22, bottom: 16, trailing: 22))
+            .background(Theme.surface)
+            .environment(\.colorScheme, .dark)
+            .defaultAppStorage(SettingsQAEnvironment.defaults)
+    }
+
+    /// Every Models page after the checks, for a look: the overview, Local app and
+    /// Cloud on the loader the checks drove, and Setup guide on a fixture guide whose
+    /// own requests are all refused (NotchQASetup).
+    private static func saveModelsRenders(loader: SettingsLoader) async throws {
+        let host = NSWindow(contentRect: NSRect(x: 120, y: 60, width: pageWidth + 44, height: 760),
+                            styleMask: [.titled, .closable], backing: .buffered, defer: false)
         host.isReleasedWhenClosed = false
         host.makeKeyAndOrderFront(nil)
         defer { host.close() }
-        for (name, subpane) in [("models", "assignments"), ("setup", "setup"), ("models-switched", "assignments")] {
-            defaults.set("models", forKey: SettingsView.paneKey)
-            defaults.set(subpane, forKey: SettingsView.modelsPaneKey)
-            for (suffix, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", NSAppearance.Name.aqua)] {
-                host.appearance = NSAppearance(named: appearance)
-                let switchedLive = name == "models-switched" && suffix == "light"
-                if !switchedLive { host.contentView = NSHostingView(rootView: root) }
-                try await Task.sleep(nanoseconds: 700_000_000)
-                guard let view = host.contentView,
-                      let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
-                    throw Failure.check("Could not capture the embedded Settings render")
-                }
-                view.cacheDisplay(in: view.bounds, to: bitmap)
-                try bitmap.representation(using: .png, properties: [:])?.write(
-                    to: SettingsQAEnvironment.home.appendingPathComponent("settings-embedded-\(name)-\(suffix).png"))
+        let setup = NotchQASetup.model(NotchQASetup.status())
+        for page in NotchModelsPage.allCases {
+            host.contentView = NSHostingView(rootView: modelsPage(page, loader: loader,
+                                                                  setup: page == .setup ? setup : nil))
+            try await Task.sleep(nanoseconds: 700_000_000)
+            guard let view = host.contentView else {
+                throw Failure.check("Could not capture the Models \(page.rawValue) render")
             }
+            host.setContentSize(view.fittingSize)
+            view.layoutSubtreeIfNeeded()
+            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+                throw Failure.check("Could not capture the Models \(page.rawValue) render")
+            }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let name = page == .overview ? "overview" : page.rawValue
+            try bitmap.representation(using: .png, properties: [:])?.write(
+                to: SettingsQAEnvironment.home.appendingPathComponent("settings-models-\(name).png"))
         }
-        defaults.set("assignments", forKey: SettingsView.modelsPaneKey)
     }
 
     private static func visibleText(in image: URL) throws -> String {
@@ -271,13 +286,12 @@ enum SettingsQADriver {
         let text = try visibleText(in: screenshot)
         try require(text.localizedCaseInsensitiveContains("Assignment unknown"),
                     "Assignment unknown is missing from rendered Settings window: \(text.prefix(300))")
-        // The compact engine row (since ab148d3f): Open engine dashboard sits in the
-        // closed Change engine menu, so the menu's own title is what renders.
+        // The engine row: its two engines are chips, so both names render.
         try require(text.localizedCaseInsensitiveContains("Built-in engine")
-                    && text.localizedCaseInsensitiveContains("Change engine")
+                    && text.localizedCaseInsensitiveContains("My installed oMLX")
                     && text.localizedCaseInsensitiveContains("both engines use memory"),
                     "Engine section is missing from rendered Settings window: \(text.prefix(300))")
-        try await saveEmbeddedRenders(loader: loader)
+        try await saveModelsRenders(loader: loader)
 
         try await setMode("ambiguous")
         loader.cloudAPIKey = "synthetic-key-2"

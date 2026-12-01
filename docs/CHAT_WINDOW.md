@@ -1,6 +1,6 @@
 # Harbor's notch and window
 
-Harbor lives in the notch. Asking, the Brief, your Day, research, quick settings, first-run
+Harbor lives in the notch. Asking, the Brief, your Day, research, all of Settings, first-run
 setup and problem reports all happen in the black panel under the notch, and
 Harbor starts there: launching it opens no window. One Harbor window holds the work
 that needs room (long chats, Memory and saved research), and it opens only when
@@ -39,15 +39,24 @@ asked for. Both talk to the same service and the same saved chats.
   window.
 - **Keep open** (pin, ⌘P). Any edit in progress also holds the panel open: typed
   input, a message draft, a Day task, an open setup card or an open report.
-- **Quick settings** (the gear or `/settings`), one section at a time under a
-  switcher that stays put: General (Full access, Learn my routines, Mac permissions,
-  Setup), Brief (the Daily summary's two times, each opening an inline hour list, and
-  how often the Brief updates), Voice (Read answers aloud, Text size), Power (Save
-  power, Save memory) and Advanced (Reply details, which is Debug Mode, and Model
-  memory). It and the permission page stop at 60% of the screen's height, then scroll.
-  Model memory shows what the engine measured from `GET /models/memory`,
-  and no number or bar when it measured nothing. Everything that needs a form, a
-  key, OAuth or widens what Harbor reads stays in Settings (⌘,).
+- **Settings** (the gear, `/settings`, ⌘,, the menu bar's Settings…, and the
+  Harbor window's sidebar row and footer gear, which all open the notch), one
+  section at a time under a switcher that stays put: General (open at login, tabs,
+  Text size, Setup, Memory), Brief (the Daily summary's two times, each opening an
+  inline hour list, how often the Brief updates, working and quiet hours, Harbor's
+  plan on your calendar), Voice (Read answers aloud, the voice, Speaking rate),
+  Models (the engine, a model for each kind of work, Gemini handles everything,
+  and the Local app, Cloud and Setup guide pages), Power (Save power, Save memory,
+  Auto-unload idle models, Model memory), Google (accounts, Connect, Reconnect,
+  Disconnect & erase, your own OAuth client), Privacy (Full access, acting for you,
+  Always allow rules, what Harbor reads and learns, Mac permissions) and Advanced
+  (Reply details, which is Debug Mode, Human-sounding replies, the chat debug log,
+  Report a problem, Reset Harbor). It and the permission page stop at 60% of the
+  screen's height, then scroll. Model memory shows what the engine measured from
+  `GET /models/memory`, and no number or bar when it measured nothing. Questions
+  (turning on Gemini handles everything, Disconnect & erase, Forget) are asked in
+  the row itself; choices are chips; unconfirmed states show Check (and Turn off
+  where it narrows access), never a guessed off.
 - **First-run setup**: on a Mac that can't answer yet, the first launch opens Ask
   on a setup card (engine, model, Use & test). The card downloads the model for
   Harbor's own engine in place (Download, progress with size and speed, Cancel,
@@ -56,7 +65,7 @@ asked for. Both talk to the same service and the same saved chats.
   shrinks the card to a line, which shows the download's progress, until Harbor is
   ready. Smart Search, other local apps, an external oMLX's downloads and models
   with no public download continue in the full guide, Settings › Models › Setup
-  in the Harbor window. On a Mac whose memory no downloadable model fits, the card
+  guide in the notch. On a Mac whose memory no downloadable model fits, the card
   says so and offers the guide's other routes instead of a download.
 - **Report a problem** unfolds under the reply (or under the Day tab), with a
   preview of exactly what is saved. Nothing is uploaded.
@@ -66,7 +75,7 @@ asked for. Both talk to the same service and the same saved chats.
 ## The Harbor window
 
 - Sidebar: New chat (⌘N), search over chat titles (⌘K), Today, Research,
-  Memory, Settings, and every saved chat grouped Today / Yesterday / Previous 7
+  Memory, Settings (which opens the notch's), and every saved chat grouped Today / Yesterday / Previous 7
   days / Earlier. Smart Search (⇧⌘F) has no row: it reads the app in front,
   which from here would be Harbor itself.
 - Thread: your messages, then Harbor's. Tool calls are listed above the answer
@@ -86,15 +95,14 @@ asked for. Both talk to the same service and the same saved chats.
 - **Research**: your 30 most recent research jobs and every pinned one. Opening
   a job shows it in the notch without starting a new search; New research opens
   the notch's research prompt.
-- **Settings** (⌘,, the menu bar's Settings…, the sidebar, the footer gear and
-  the notch's All settings): General, Models, Google, Activity and Privacy &
-  Access as one segmented row. Models › Setup is the full setup guide (engine,
-  model and downloads, Smart Search, other local apps, the test) with Check
-  again; Setup guide…, the engine settings and the notch card's ⤢ open it there.
-  While it stands in for the first-run window, that window is hidden and comes
-  back, at its step, when Setup is left (Back to Welcome, another pane or
-  section, or closing the window). It replaces the main column, so Settings and
-  a chat can't sit side by side.
+- The window has no Settings section: its sidebar row and footer gear open the
+  notch's Settings. The full setup guide (engine, model and downloads, Smart
+  Search, other local apps, the test) is the notch's Settings › Models › Setup
+  guide, with Check again; the engine's Set up engine and models, the setup card's
+  ⤢ and the first-run window's detailed-setup links open it there. While it
+  stands in for the first-run window, that window is hidden and comes back, at
+  its step, when the guide is left (back to Models, another section, Done, or the
+  panel closing).
 - Appearance: follows the Mac. Dark is the aurora; light is a pale daylight blue.
 - It opens from the Dock icon (or opening Harbor again while it runs), the menu
   bar's Open Harbor Window, Window ▸ Harbor Window (⌘1), the notch's ⤢ or ⌘O (on
@@ -113,7 +121,7 @@ window.
 | Where each route lands (`AppDelegate.open(_:)`) | `app/Sources/HarborApp/AppDelegate.swift` |
 | Notch panel, tabs, Ask | `OverlayView.swift`, `OverlayModel.swift`, `NotchTab.swift` |
 | Brief and Day tabs | `NotchBriefView.swift`, `NotchDayView.swift`, logic in `NotchDay.swift` and `BriefSummary.swift` (share `TodayModel` with the planner window) |
-| Quick settings | `QuickSettingsView.swift` (shares the app's one `SettingsLoader`), lines in `QuickSettingsText.swift` |
+| Settings | `QuickSettingsView.swift` (the host and switcher; shares the app's one `SettingsLoader` in `SettingsLoader.swift`), one file per section in `NotchSettings/`, lines in `QuickSettingsText.swift` |
 | Setup card | `NotchSetupView.swift` (shares the app's one `SetupGuideModel` with `SetupGuideView`) |
 | Inline reports | `ReportDraftView.swift`, `DiagnosticReport.swift` (`ReportDraft`) |
 | Slash commands | `NotchCommand.swift` |
@@ -135,16 +143,16 @@ so the notch collapsing or a tab being rebuilt can't drop a change in flight:
 
 - `TodayModel`: the notch's Brief and Day tabs and the planner window show the
   same day. It loads while Brief or Day is on screen, never at launch or on hover.
-- `SettingsLoader`: quick settings, the window's Settings and its Full access
-  pill share one source. Full access is a `Bool?`: nil is "unconfirmed",
+- `SettingsLoader`: the notch's Settings and the window's Full access pill
+  share one source. Full access is a `Bool?`: nil is "unconfirmed",
   never "off". A change shows only once the service confirms it, and a lost reply
   is followed by a re-read.
 - `SetupGuideModel`: the setup card, the first-run window and Settings ›
-  Models › Setup. Each host calls `show(in:)` and `hide(from:)` (counted); the
+  Models › Setup guide. Each host calls `show(in:)` and `hide(from:)` (counted); the
   first starts the status poll, the last stops it and drops the test result.
-  Settings' host ("settings") is AppDelegate's `settingsSetupShown`: the window
-  open on Settings › Models › Setup, read from the window and the stored panes,
-  never from SwiftUI's onAppear. Settings posts `harborInferenceConfigurationChanged` after writing a
+  Settings' host ("settings") is AppDelegate's `settingsSetupShown`: the panel
+  open on Settings › Models › Setup guide, read from the panel's state and the
+  saved section and page, never from SwiftUI's onAppear. Settings posts `harborInferenceConfigurationChanged` after writing a
   role's model (`POST /config`), a provider or the engine mode, which also drops
   the test result. A card set aside with Later leaves only when it sees Harbor
   ready, so its "!" can outlast readiness until Ask is next opened.
@@ -158,16 +166,15 @@ so the notch collapsing or a tab being rebuilt can't drop a change in flight:
   `OverlayModel.pickingFile` set. Turning off planner-detail capture closes a
   Today report holding those details.
 - `HarborWindowNavigation`: the window's section (chats, Today, Memory,
-  Research, Settings), the planner's and Memory's tabs, the Routines model (it lives as
+  Research), the planner's and Memory's tabs, the Routines model (it lives as
   long as the window, so a consent write in flight reports its outcome), the
   research library and the shared `TodayModel`. `TodayWindow` remains only as a
   standalone host for the mounted planner checks.
 
 `MarkdownView` reads its colors from `\.markdownPalette`; the default is the
-notch's monochrome look. Settings and the setup guide read theirs from
-`\.themePalette` (`Theme.swift`): `ThemePalette.notch` by default, and
-`ThemePalette.harborWindow` (`ChatTheme`'s colors, following the Mac's appearance)
-in the Harbor window.
+notch's monochrome look. The setup guide reads its colors from
+`\.themePalette` (`Theme.swift`): `ThemePalette.notch` unless its host supplies
+another. The Harbor window follows the Mac's appearance.
 
 ## Known limits
 
@@ -179,7 +186,7 @@ in the Harbor window.
 
 ```bash
 scripts/test_chat_contract.sh            # window reducer, history, titles, grouping, store (scripted backend)
-scripts/test_overlay_transition.sh       # notch motion, collapse holds, tabs, quick settings, setup card, reports
+scripts/test_overlay_transition.sh       # notch motion, collapse holds, tabs, settings, setup card, reports
 scripts/test_today_contract.sh           # Today model and planner, including its inline report
 scripts/test_diagnostic_report.sh        # redaction, journals, private saves, report drafts
 .venv/bin/python tests/test_chat_list.py # GET /chats storage

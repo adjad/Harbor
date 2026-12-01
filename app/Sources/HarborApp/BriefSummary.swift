@@ -168,7 +168,13 @@ struct BriefDetail: Equatable {
         var paragraph = false
         /// The Needs you row this line shows, for its Clear and Mark done.
         var need: NeedsYouRow? = nil
+        /// Past the list's first few: under "+N more · Show all" until the
+        /// person opens the list in place (`visible`).
+        var folded = false
+        /// The "+N more · Show all" / "Show fewer" control, not a line of the list.
+        var toggle = false
     }
+    /// Every line, folded ones included, so a view that doesn't fold still shows them all.
     let lines: [Line]
     let source: DayTimeline.BriefSource
     /// A link in place of "Open <app>", for something the user must grant first.
@@ -177,6 +183,38 @@ struct BriefDetail: Equatable {
         let url: String
     }
     var action: Action? = nil
+
+    /// The lines on screen. Closed, the folded lines give way to one "+N more ·
+    /// Show all" control where they begin; open, every line, then "Show fewer"
+    /// after the last folded one. A list with nothing folded is as it is.
+    func visible(showAll: Bool) -> [Line] {
+        guard let first = lines.firstIndex(where: \.folded), let last = lines.lastIndex(where: \.folded) else { return lines }
+        if showAll {
+            var out = lines
+            out.insert(Line(id: "more", leading: "", text: Self.showFewer, muted: true, toggle: true), at: last + 1)
+            return out
+        }
+        var out = Array(lines[..<first])
+        out.append(Line(id: "more", leading: "", text: Self.moreLabel(foldedCount), muted: true, toggle: true))
+        out += lines[first...].filter { !$0.folded }
+        return out
+    }
+
+    /// How many lines "+N more · Show all" opens.
+    var foldedCount: Int { lines.filter(\.folded).count }
+
+    /// The Brief's one wording for a list cut short (READY FOR YOU's too).
+    static func moreLabel(_ hidden: Int) -> String { "+\(hidden) more · Show all" }
+    static let showFewer = "Show fewer"
+
+    /// `lines` with all but the first `shown` folded under "+N more · Show all".
+    static func folding(_ lines: [Line], after shown: Int) -> [Line] {
+        lines.enumerated().map { index, line in
+            var line = line
+            line.folded = index >= shown
+            return line
+        }
+    }
 
     /// System Settings > Privacy & Security > Full Disk Access.
     static let fullDiskAccess = Action(label: "Open Full Disk Access settings ↗",
@@ -258,7 +296,7 @@ struct BriefDetail: Equatable {
             fix = access.fixLink
         }
         lines += written.isEmpty
-            ? section.prefix(8).enumerated().map { Line(id: "summary-\($0.offset)", leading: "", text: $0.element) }
+            ? folding(section.enumerated().map { Line(id: "summary-\($0.offset)", leading: "", text: $0.element) }, after: 8)
             : [Line(id: "prose", leading: "", text: written, paragraph: true)]
         let said = BriefMail.words(section.joined(separator: " "))
         let shown = BriefMail.shown(needing).filter { need in
@@ -266,8 +304,8 @@ struct BriefDetail: Equatable {
             return said.isEmpty || words.isEmpty || !said.contains(words)
         }
         if !shown.isEmpty, !lines.isEmpty { lines.append(Line(id: "needs", leading: "", text: "Needs you", muted: true)) }
-        lines += shown.prefix(5).enumerated().map { Line(id: "need-\($0.offset)", leading: $0.element.tag, text: $0.element.line) }
-        if shown.count > 5 { lines.append(Line(id: "more", leading: "", text: "+\(shown.count - 5) more", muted: true)) }
+        lines += folding(shown.enumerated().map { Line(id: "need-\($0.offset)", leading: $0.element.tag, text: $0.element.line) },
+                         after: 5)
         let hidden = BriefMail.privateCount(needing)
         let bulk = BriefMail.bulkCount(needing)
         if hidden > 0 {
@@ -303,15 +341,14 @@ struct BriefDetail: Equatable {
         }
         let waiting = BriefTexts.waiting(needing)
         let names = Set(waiting.map { $0.name.lowercased() })
-        var lines = BriefTexts.unquoted(summary ?? [])
+        var lines = folding(BriefTexts.unquoted(summary ?? [])
             .filter { !names.contains(BriefTexts.conversation($0).lowercased()) && !(waiting.isEmpty == false && BriefTexts.isQuiet($0)) }
-            .prefix(6).enumerated().map { Line(id: "summary-\($0.offset)", leading: "", text: $0.element) }
+            .enumerated().map { Line(id: "summary-\($0.offset)", leading: "", text: $0.element) }, after: 6)
         if !waiting.isEmpty, !lines.isEmpty { lines.append(Line(id: "waiting", leading: "", text: "Waiting on you", muted: true)) }
-        lines += waiting.prefix(6).map { person in
+        lines += folding(waiting.map { person in
             Line(id: "person-" + person.name, leading: person.latest.map(age) ?? "",
                  text: person.name + " · \(person.count) text\(person.count == 1 ? "" : "s")")
-        }
-        if waiting.count > 6 { lines.append(Line(id: "more", leading: "", text: "+\(waiting.count - 6) more", muted: true)) }
+        }, after: 6)
         if lines.isEmpty { lines = [Line(id: "empty", leading: "", text: "No texts need you", muted: true)] }
         return BriefDetail(lines: noted(lines, missing: summary == nil, note: noSummary), source: .messages)
     }
@@ -406,6 +443,11 @@ struct BriefNeed: Equatable {
     var replied = false
 
     var who: String { sender.trimmingCharacters(in: .whitespaces) }
+
+    /// Nothing to show: no sender and only a placeholder title ("nothing", "…").
+    /// A mail or text from someone is never this, whatever its subject or words
+    /// ("Yes", "?", "ok" are real quick replies).
+    var isPlaceholder: Bool { who.isEmpty && DayTimeline.isJunk(title) }
 }
 
 enum BriefMail {
@@ -423,9 +465,10 @@ enum BriefMail {
     }
 
     /// Mail worth describing: no placeholders, newsletters, promos or redacted
-    /// subjects; people first, then newest.
+    /// subjects; people first, then newest. A subject never hides a mail that
+    /// has a sender (BriefNeed.isPlaceholder).
     static func important(_ needs: [BriefNeed]) -> [BriefNeed] {
-        needs.filter { !DayTimeline.isJunk($0.title) && !DayTimeline.isBulkMail($0.title) && !isPrivate($0.title) }
+        needs.filter { !$0.isPlaceholder && !DayTimeline.isBulkMail($0.title) && !isPrivate($0.title) }
             .enumerated()
             .sorted { a, b in
                 if a.element.person != b.element.person { return a.element.person }
@@ -436,7 +479,7 @@ enum BriefMail {
     }
 
     static func bulkCount(_ needs: [BriefNeed]) -> Int {
-        needs.filter { !DayTimeline.isJunk($0.title) && DayTimeline.isBulkMail($0.title) && !isPrivate($0.title) }.count
+        needs.filter { !$0.isPlaceholder && DayTimeline.isBulkMail($0.title) && !isPrivate($0.title) }.count
     }
 
     /// Emails whose subject Harbor withheld (a code or private detail): counted, never shown as a subject.
@@ -517,10 +560,14 @@ enum BriefMail {
         describing(need).line.line
     }
 
+    /// Said for an email whose subject is blank.
+    static let noSubject = "(no subject)"
+
     /// One email's line, and the key repeats of it share.
     private static func describing(_ need: BriefNeed) -> (key: String, line: Shown) {
         let name = displayName(need.who)
-        let (tag, subject) = splitPrefix(need.title)
+        let (tag, split) = splitPrefix(need.title)
+        let subject = split.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? noSubject : split
         return (name.lowercased() + "\u{1F}" + subject.lowercased(),
                 Shown(tag: tag, text: name.isEmpty ? subject : "\(name) · \(subject)", count: 1, subject: subject))
     }
@@ -560,7 +607,7 @@ enum BriefTexts {
     static func waiting(_ needs: [BriefNeed]) -> [Person] {
         var order: [String] = []
         var people: [String: Person] = [:]
-        let open = needs.filter { !$0.replied && !DayTimeline.isJunk($0.title) && name($0) != "Me" }
+        let open = needs.filter { !$0.replied && !$0.isPlaceholder && name($0) != "Me" }
             .sorted { ($0.received ?? -.infinity) > ($1.received ?? -.infinity) }
         for need in open {
             let name = name(need)
@@ -677,7 +724,7 @@ struct BriefTodo: Equatable {
 }
 
 enum BriefTiles {
-    /// Most rows the Today list shows before "+N more".
+    /// Most rows the Today list shows before "+N more · Show all".
     static let shown = 8
 
     /// What the user has to do today: what's overdue (today only), then what's
@@ -725,17 +772,14 @@ enum BriefTiles {
             return BriefDetail(lines: [BriefDetail.Line(id: "empty", leading: "", text: "Nothing to do today", muted: true)],
                                source: .reminders)
         }
-        var lines = todos.prefix(shown).map { todo -> BriefDetail.Line in
+        var lines = BriefDetail.folding(todos.map { todo -> BriefDetail.Line in
             let label: String
             if isOverdue(todo, now: now, dayStart: dayStart) { label = "Overdue" }
             else if let due = todo.due { label = todo.allDay ? "Today" : "Due " + clock(due) }
             else if let start = todo.start { label = clock(start) }
             else { label = "To do" }
             return BriefDetail.Line(id: "todo-" + todo.id, leading: label, text: todo.title)
-        }
-        if todos.count > shown {
-            lines.append(BriefDetail.Line(id: "more", leading: "", text: "+\(todos.count - shown) more", muted: true))
-        }
+        }, after: shown)
         if let unread {
             lines.append(BriefDetail.Line(id: "access", leading: "", text: unread.headline, muted: true))
             return BriefDetail(lines: lines, source: .reminders, action: unread.fixLink)
@@ -1157,6 +1201,17 @@ enum BriefLists {
             return due >= dayStart && due < dayEnd
         }.count
     }
+
+    /// What a list says for the rows the service left out at its cap.
+    static func cutLine(_ count: Int) -> String { "\(count) more not shown" }
+
+    /// The skipped-newsletters control: "Skipped 12 newsletters · Show", or Hide once open.
+    static func skippedLabel(_ count: Int, open: Bool) -> String {
+        open ? "Hide skipped" : "Skipped \(count) newsletter\(count == 1 ? "" : "s") · Show"
+    }
+
+    /// Past the listed skipped rows (the service lists the newest 50).
+    static func notListed(_ count: Int) -> String { "+\(count) older not listed" }
 
     /// A to-do's due word as the one-line row shows it: "Tomorrow" is "Tmrw".
     static func dueWord(_ label: String) -> String {

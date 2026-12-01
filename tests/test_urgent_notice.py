@@ -1,0 +1,343 @@
+"""The quiet, once-only notification for the few mail and texts that cannot wait
+(service/proactive/urgent_notice.py) and its app side (OverlayModel.handleAssistantEvent).
+
+Synthetic items and a temporary store only; nothing native, no model, no hub.
+"""
+import asyncio
+import json
+import os
+import tempfile
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+_scratch = tempfile.TemporaryDirectory(prefix="harbor-urgent-notice-")
+os.environ.setdefault("HARBOR_HOME", _scratch.name)
+os.environ.setdefault("MOE_DIR", _scratch.name)
+
+import pytest
+
+from service.proactive import cycle, stable, urgent_notice as U
+from service.proactive.store import ProactiveStore
+from service.tools.email_tools import critical_mail_title
+
+ROOT = Path(__file__).resolve().parents[1]
+TZ = "America/Los_Angeles"
+NOW = datetime(2026, 11, 2, 10, 0, tzinfo=ZoneInfo(TZ)).timestamp()
+ME = "owner@example.test"
+
+
+def critical(n=1, kind="fraud_alert", ago=60.0, **extra):
+    row = {"sender": "Example Bank <alerts@examplebank.test>", "sender_address": "alerts@examplebank.test",
+           "subject": "Fraud alert on your card"}
+    title = critical_mail_title(row, kind)
+    return {"id": f"mail:critical{n}", "source": "mail", "account": ME, "raw_account": ME, "who": "Example Bank",
+            "title": title, "text": f"Subject: {title}", "lines": [], "received_ts": NOW - ago, "replied": False,
+            "ref": {"kind": "email", "message_id": f"<c{n}@x>", "to": "alerts@examplebank.test"},
+            "unread": True, "person": False, "critical": True, "secret": False, "user_wrote": False,
+            "hash": f"h{n}"} | extra
+
+
+def notice(n=1, subject="Your flight UA 100 has been cancelled", line="We rebooked you on the next flight.",
+           ago=60.0, **extra):
+    return {"id": f"mail:notice{n}", "source": "mail", "account": ME, "raw_account": ME, "who": "Example Air",
+            "title": subject, "text": f"Subject: {subject}\nFrom Example Air:\n{line}", "lines": [subject, line],
+            "received_ts": NOW - ago, "replied": False,
+            "ref": {"kind": "email", "message_id": f"<n{n}@x>", "to": "news@exampleair.test"},
+            "unread": True, "person": False, "secret": False, "user_wrote": False, "recall": "notice",
+            "hash": f"n{n}"} | extra
+
+
+def text(n=1, line="Example Bank: Did you use your card at Store for $5? Reply YES or NO", ago=60.0, **extra):
+    return {"id": f"messages:t{n}", "source": "messages", "account": "me", "raw_account": "", "who": "72000",
+            "title": "72000", "text": f"Conversation: 72000\n72000: {line}", "lines": [line], "pending": [],
+            "received_ts": NOW - ago, "replied": False, "group": False, "person": False, "automated": True,
+            "important": "notice", "user_wrote": False, "hash": f"t{n}"} | extra
+
+
+def person(n=1, ago=60.0):
+    return {"id": f"messages:p{n}", "source": "messages", "account": "me", "who": "Sam", "title": "Sam",
+            "text": "Sam: are you coming tonight?", "lines": ["are you coming tonight?"], "pending": [],
+            "received_ts": NOW - ago, "replied": False, "group": False, "person": True, "hash": f"p{n}"}
+
+
+OK = {"junk": False, "sensitive": False, "title": "", "summary": "", "asks_of_me": ""}
+
+
+def s(item, result=None):
+    return {"item": item, "result": dict(OK) if result is None else result}
+
+
+# --- what qualifies ----------------------------------------------------------------------------------
+
+
+def test_critical_alerts_of_the_named_classes_qualify_in_their_fixed_words():
+    for kind in ("fraud_alert", "new_sign_in", "security_alert", "travel_change", "legal_notice", "housing_notice",
+                 "exposed_secret", "account_locked"):
+        item = critical(kind=kind)
+        assert U.qualifies(item, OK) == item["title"], kind
+        assert item["title"].startswith("Example Bank ") and item["title"].endswith("— review")
+    # A repository's vulnerability alert, a failed subscription payment, a patient-portal message: Brief only.
+    for kind in ("security_advisory", "payment_failed", "patient_portal"):
+        assert U.qualifies(critical(kind=kind), OK) is None, kind
+
+
+def test_a_critical_alert_is_announced_only_in_its_fixed_sentence_even_when_its_source_held_a_secret():
+    item = critical(kind="exposed_secret", secret=True)
+    words = U.qualifies(item, OK)
+    assert words == item["title"] and "ghp_" not in words
+
+
+def test_recalled_notices_qualify_only_for_the_urgent_classes_and_in_code_built_words():
+    words = U.qualifies(notice(), OK)
+    assert words == "Example Air reported a change to your trip — review"
+    assert "UA 100" not in words and "rebooked" not in words
+    assert U.qualifies(notice(subject="Your jury summons", line="Report on Monday."), OK) \
+        == "Example Air sent a court or official notice — review"
+    assert U.qualifies(notice(subject="Rent is past due", line="Please pay."), OK) is not None
+    # An appointment, a bill, an application: the Brief shows them, no notification.
+    assert U.qualifies(notice(subject="Your appointment is confirmed", line="See you Tuesday."), OK) is None
+    assert U.qualifies(notice(subject="Your application was received", line="We will be in touch."), OK) is None
+    # School mail, a course roll-up, a doc comment: not this rule.
+    assert U.qualifies(notice(recall="school"), OK) is None
+    assert U.qualifies(notice(digest=True), OK) is None
+
+
+def test_automated_texts_qualify_only_for_a_charge_check_or_a_yes_no_reply():
+    assert U.qualifies(text(), OK) == "72000 asked about a charge on your account — review"
+    assert U.qualifies(text(line="Example Pharmacy: Reply Y to confirm pickup or N to cancel"), OK) \
+        == "72000 asked for a YES or NO reply — review"
+    assert U.qualifies(text(line="Example Pharmacy: your prescription is ready for pickup"), OK) is None
+    # Only rescued automated texts.
+    assert U.qualifies(text(automated=False), OK) is None
+    assert U.qualifies(text(important=None), OK) is None
+    # Never a one-time code.
+    assert U.qualifies(text(line="Example Bank: your verification code is 482913. Did you make this login?"),
+                       OK) is None
+
+
+def test_nothing_else_qualifies():
+    assert U.qualifies(person(), OK) is None, "an ordinary person waiting on a reply"
+    assert U.qualifies(notice(recall=None, person=True), OK) is None
+    newsletter = notice(recall=None, subject="Weekly travel deals: flights cancelled? We have you covered")
+    assert U.qualifies(newsletter, OK) is None, "a newsletter"
+    assert U.qualifies(critical(), {**OK, "junk": True}) is None, "anything triage marked junk"
+    assert U.qualifies(notice(), {**OK, "sensitive": True}) is None
+    assert U.qualifies(critical(replied=True), OK) is None, "already answered"
+    assert U.qualifies(text(group=True), OK) is None
+    assert U.qualifies({"source": "notes", "id": "notes:1", "title": "fraud alert"}, OK) is None
+    assert U.qualifies({"source": "reminders", "id": "r", "title": "pay rent", "critical": True}, OK) is None
+
+
+def test_a_withheld_item_is_never_announced():
+    assert U.qualifies(notice(secret=True), OK) is None
+    withheld = text(line="Example Bank: Did you use your card? Reply YES or NO")
+    withheld["text"] = "Conversation: 72000\n72000: Authentication details omitted."
+    withheld.pop("secret", None)
+    assert U.qualifies(withheld, OK) is None
+
+
+# --- limits ------------------------------------------------------------------------------------------
+
+
+class Pub:
+    def __init__(self, fail=False):
+        self.events, self.fail = [], fail
+
+    def __call__(self, event, key):
+        if self.fail:
+            raise RuntimeError("hub down")
+        self.events.append((event, key))
+
+
+@pytest.fixture
+def store(tmp_path):
+    return ProactiveStore(tmp_path / "proactive")
+
+
+def run(store, survivors, *, at, quiet=False, on=True, pub=None, previous=None):
+    pub = pub if pub is not None else Pub()
+    out = U.step(survivors, now=at, previous_as_of=at - 120 if previous is None else previous, store=store,
+                 quiet=lambda: quiet, switched_on=lambda: on, publish=pub)
+    return out, pub
+
+
+def baseline(store, at=NOW - 300):
+    run(store, [], at=at)
+
+
+def test_the_first_run_does_not_fire_for_the_backlog(store):
+    out, pub = run(store, [s(critical())], at=NOW)
+    assert out == [] and pub.events == []
+    # Still nothing for it on the next cycle: it was there before.
+    out, pub = run(store, [s(critical())], at=NOW + 120)
+    assert out == []
+
+
+def test_after_a_long_gap_only_the_backlog_is_recorded(store):
+    baseline(store, at=NOW - 8 * 3600)
+    out, _ = run(store, [s(critical(ago=3600))], at=NOW, previous=NOW - 8 * 3600)
+    assert out == []
+    out, _ = run(store, [s(critical(ago=3600)), s(critical(2, ago=30))], at=NOW + 120)
+    assert out == [critical(2)["title"]], "something new after the gap still goes out"
+
+
+def test_a_new_item_is_announced_once_and_never_again_after_a_restart(store):
+    baseline(store)
+    out, pub = run(store, [s(critical())], at=NOW)
+    assert out == [critical()["title"]]
+    event, key = pub.events[0]
+    assert event["type"] == "urgent_notice" and event["body"] == critical()["title"]
+    assert event["notice"] and key == "urgent:" + event["notice"]
+    assert set(event) == {"type", "notice", "body", "received_ts"}, "no message words, no ids beyond the hash"
+    assert stable.ask_key(critical()) not in json.dumps(event)
+    # A restart: a fresh store object and module state reading the same files.
+    again = ProactiveStore(store.base)
+    out, pub = run(again, [s(critical())], at=NOW + 3600)
+    assert out == [] and pub.events == []
+    saved = (store.base / U.FILE)
+    assert oct(saved.stat().st_mode & 0o777) == "0o600"
+
+
+def test_a_new_message_in_the_same_thread_is_a_new_item(store):
+    baseline(store)
+    run(store, [s(critical())], at=NOW)
+    newer = critical(ago=10)
+    newer["received_ts"] = NOW + 3000
+    out, _ = run(store, [s(newer)], at=NOW + 3600)
+    assert out == [newer["title"]]
+
+
+def test_quiet_hours_hold_then_deliver_while_still_relevant(store):
+    baseline(store)
+    out, pub = run(store, [s(critical())], at=NOW, quiet=True)
+    assert out == [] and pub.events == []
+    out, _ = run(store, [s(critical())], at=NOW + 4 * 3600, quiet=True)
+    assert out == []
+    # Quiet hours end eight hours later (a held one outlasts FRESH_S): it goes out now.
+    out, _ = run(store, [s(critical())], at=NOW + 8 * 3600)
+    assert out == [critical()["title"]]
+
+
+def test_a_held_item_the_person_answered_or_cleared_is_dropped(store):
+    baseline(store)
+    run(store, [s(critical()), s(critical(2))], at=NOW, quiet=True)
+    store.clear_item("thread:" + critical(2)["id"], "fp", NOW + 60, ask=stable.ask_key(critical(2)))
+    out, _ = run(store, [s(critical(replied=True)), s(critical(2))], at=NOW + 3600)
+    assert out == []
+    # And it doesn't come back once the person's reply is no longer the latest.
+    out, _ = run(store, [s(critical()), s(critical(2))], at=NOW + 7200)
+    assert out == []
+
+
+def test_a_dismissed_card_is_not_announced(store):
+    baseline(store)
+    item = critical()
+    store.dismiss_card({"id": "card1", "fingerprints": [f"{item['id']}:{item['hash']}"],
+                        "asks": [stable.ask_key(item)], "sources": [{"ref": item["id"]}]}, now=NOW - 30)
+    out, _ = run(store, [s(item)], at=NOW)
+    assert out == []
+
+
+def test_at_most_three_a_day_and_ten_minutes_apart(store):
+    baseline(store)
+    items = [critical(n, ago=60 - n) for n in range(1, 6)]
+    sent = []
+    at = NOW
+    out, _ = run(store, [s(i) for i in items], at=at)
+    sent += out
+    assert len(out) == 1, "one now, the next waits out the gap"
+    out, _ = run(store, [s(i) for i in items], at=at + 300)
+    assert out == [], "five minutes later: still inside the gap"
+    for step in (601, 1202, 1803, 2404):
+        out, _ = run(store, [s(i) for i in items], at=at + step)
+        sent += out
+    assert len(sent) == 3
+    data = json.loads((store.base / U.FILE).read_text())
+    assert len(data["sent"]) == 3 and len(data["settled"]) >= 2 and data["held"] == {}
+    # Past the cap the rest are dropped, not saved for tomorrow.
+    out, _ = run(store, [s(i) for i in items], at=at + 2 * 86400)
+    assert out == []
+
+
+def test_switched_off_with_mail_suggestions_sends_nothing_and_never_later(store):
+    baseline(store)
+    out, pub = run(store, [s(critical())], at=NOW, on=False)
+    assert out == [] and pub.events == []
+    out, _ = run(store, [s(critical())], at=NOW + 600, on=True)
+    assert out == []
+
+
+def test_a_failed_publish_is_tried_again(store):
+    baseline(store)
+    out, _ = run(store, [s(critical())], at=NOW, pub=Pub(fail=True))
+    assert out == []
+    out, _ = run(store, [s(critical())], at=NOW + 120)
+    assert out == [critical()["title"]]
+
+
+def test_an_unreadable_state_file_changes_nothing(store, monkeypatch):
+    baseline(store)
+    path = store.base / U.FILE
+    before = path.read_text()
+    monkeypatch.setattr(U, "_load", lambda p: None)
+    out, pub = run(store, [s(critical())], at=NOW)
+    assert out == [] and pub.events == [] and path.read_text() == before
+
+
+# --- the cycle hook ---------------------------------------------------------------------------------
+
+
+class Model:
+    async def __call__(self, system, material, abort, tokens):
+        return json.dumps({"summary": "", "items": []})
+
+
+def test_the_cycle_announces_a_new_critical_alert_once(store, monkeypatch):
+    found = []
+    monkeypatch.setattr(U, "_publish", lambda event, key: found.append(event))
+    monkeypatch.setattr(U, "_quiet", lambda: False)
+    monkeypatch.setattr(U, "_switched_on", lambda: True)
+    current: list = []
+    monkeypatch.setattr(cycle.sources, "collect", lambda n, z, counts=None: [dict(i) for i in current])
+
+    async def no_sent(now):
+        return []
+    monkeypatch.setattr(cycle.sources, "all_sent_rows", no_sent)
+
+    def go(at):
+        cycle._status.update(state="idle", progress={"done": 0, "total": 0}, error="")
+        return asyncio.run(cycle.run_cycle(
+            now=at, tz=TZ, force=True, reply_fn=Model(), abort=lambda: False,
+            schedule_fn=lambda n, z: {"calendar": [], "reminders": []}, store=store, resolve=lambda i: None,
+            linked=set(), own=ME, allowed=set(), freeze=lambda ref: None))
+
+    assert go(NOW - 300)["status"] == "done"
+    current.append(critical())
+    assert go(NOW)["status"] == "done"
+    assert [e["body"] for e in found] == [critical()["title"]]
+    assert go(NOW + 600)["status"] == "done"
+    assert len(found) == 1
+
+
+def test_an_injected_collect_announces_nothing():
+    src = (ROOT / "service/proactive/cycle.py").read_text()
+    hook = src[src.index("if collect is None:\n        # The few items"):]
+    assert "urgent_notice.after_cycle(survivors" in hook[:600]
+    assert src.index("store.save_state(\n        as_of=now") < src.index("urgent_notice.after_cycle(")
+
+
+# --- the app -----------------------------------------------------------------------------------------
+
+
+def test_the_app_posts_the_notice_through_the_existing_helper_and_ignores_unknown_kinds():
+    model = (ROOT / "app/Sources/HarborApp/OverlayModel.swift").read_text()
+    start = model.index("private func handleAssistantEvent(_ ev: HarborClient.Event) async -> Bool {")
+    handler = model[start:model.index("// --- behavior nudges", start)]
+    assert "func post(title: String, body: String) async {" in handler
+    case = handler[handler.index('case "urgent_notice":'):]
+    case = case[:case.index("case \"create_apple_reminder\":")]
+    assert 'guard !body.isEmpty, !ev.str("notice").isEmpty else { return false }' in case
+    assert 'await post(title: "Needs your attention", body: body)' in case
+    # An older app with no such case falls to default and posts nothing.
+    assert "default:\n            return false" in handler

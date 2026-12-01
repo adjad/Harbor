@@ -14,7 +14,10 @@ enum HarborRoute: Equatable {
     case today(focus: TodayFocus)
     case research
     case memory(MemoryFocus)
+    /// Settings, in the notch, on the section last left.
     case settings
+    /// Setup forward: the first-run window, the setup guide standing in for it, or
+    /// the notch's setup card.
     case setup
     /// Getting to know you, in the notch (KnowYouView.swift).
     case knowYou

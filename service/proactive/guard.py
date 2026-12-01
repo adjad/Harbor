@@ -17,10 +17,13 @@ _SSN = re.compile(r"(?<!\d)\d{3}[- ]\d{2}[- ]\d{4}(?!\d)")
 _DIGIT_RUN = re.compile(r"(?<![\d])(?:\d[ -]?){12,18}\d(?![\d])")
 # A code or secret stated with its value: "code is 482913", "password: hunter2",
 # "OTP 4829". The value is what matters; the word alone is not an identifier.
+# A bare "code" counts only with a value that has a digit in it ("code: A1B2C3",
+# "your code is 492013"): "the code is ready" is no secret.
 _SECRET_WITH_VALUE = re.compile(
     r"\b(?:password|passcode|passwd|pwd|pin|otp|one[- ]time (?:code|password|passcode)|"
     r"verification code|security code|confirmation code|2fa code|auth(?:entication)? code|login code|"
-    r"sign[- ]in code|access code|code)\b\s*(?:is|:|=|-)?\s*[\"'“]?[A-Za-z0-9!#$%^&*_-]{4,}", re.I)
+    r"sign[- ]in code|access code)\b\s*(?:is|:|=|-)?\s*[\"'“]?[A-Za-z0-9!#$%^&*_-]{4,}|"
+    r"\bcode\b\s*(?:is|:|=|-)?\s*[\"'“]?(?=[A-Za-z!#$%^&*_-]*\d)[A-Za-z0-9!#$%^&*_-]{4,}", re.I)
 # In model OUTPUT even the bare words are enough to drop a summary: a summary
 # never needs to talk about a credential.
 _SECRET_WORD = re.compile(r"\b(?:password|passcode|passwd|otp|one[- ]time code|verification code|security code|"
@@ -336,20 +339,6 @@ _IRREGULAR = {"is": "are", "was": "were", "has": "have", "does": "do", "goes": "
               "replies": "reply", "applies": "apply"}
 
 
-def _you_verb(match: re.Match) -> str:
-    you, verb = match.group(1), match.group(2)
-    low = verb.casefold()
-    if low not in _VERB_S or low == "posted":
-        return match.group(0)
-    if low in _IRREGULAR:
-        fixed = _IRREGULAR[low]
-    elif low.endswith(("sses", "shes", "ches", "xes")):
-        fixed = low[:-2]
-    else:
-        fixed = low[:-1]
-    return f"{you} {fixed}"
-
-
 def _conjugate(word: str) -> str:
     low = word.casefold()
     if low in _IRREGULAR:
@@ -395,36 +384,83 @@ def names_user(text: str, names) -> bool:
 
 # --- bulk senders ---------------------------------------------------------------------
 
+# A mailbox nobody answers from, or one that exists to send a list: automated by itself.
 _BULK_LOCAL = re.compile(
-    r"^(?:no[-_.]?reply|do[-_.]?not[-_.]?reply|donotreply|noreply|notifications?|notify|alerts?|news|newsletters?|"
-    r"info|hello|hi|team|marketing|updates?|digest|mailer|mail|bounce|support|contact|community|events?|"
-    r"announce(?:ments?)?|promo(?:tions?)?|offers?|deals?|store|shop|billing|accounts?|admin|outreach|"
-    r"campaigns?|members?|membership|subscriptions?|welcome|feedback|jobs?|careers?|recruiting|"
-    r"invitations?|reminders?|calendar-notification|postmaster|messages?|edu|learn|courses?)(?:[-_.+].*)?$", re.I)
+    r"^(?:no[-_.]?reply|do[-_.]?not[-_.]?reply|donotreply|noreply|notifications?|notify|alerts?|newsletters?|"
+    r"marketing|digest|mailer(?:-daemon)?|bounces?|announce(?:ments?)?|promo(?:tions?)?|campaigns?|"
+    r"calendar-notification|postmaster)(?:[-_.+].*)?$", re.I)
+# A role mailbox: people answer from these (support@ on a ticket, info@ at a daycare,
+# billing@ at a landlord), so it is only a hint, never bulk on its own.
+_ROLE_LOCAL = re.compile(
+    r"^(?:news|info|hello|hi|team|updates?|mail|support|contact|community|events?|offers?|deals?|"
+    r"store|shop|billing|accounts?|admin|outreach|members?|membership|subscriptions?|welcome|feedback|"
+    r"jobs?|careers?|recruiting|invitations?|reminders?|messages?|edu|learn|courses?)(?:[-_.+].*)?$", re.I)
+# Mailing-list and campaign platforms: their domains send lists, not people.
 _BULK_DOMAIN = re.compile(
-    r"(?:^|\.)(?:indeed\.com|kaggle\.com|princetonreview\.com|review\.com|devpost\.com|mlh\.io|substack\.com|"
-    r"linkedin\.com|medium\.com|mailchimp\.com|mcsv\.net|sendgrid\.net|hubspot(?:email)?\.(?:com|net)|"
-    r"vote\.org|actblue\.com|ngpvan\.com|eab\.com|e2ma\.net|constantcontact\.com|campaign-archive\.com|"
-    r"beehiiv\.com|convertkit\.com|klaviyo(?:mail)?\.com|ccsend\.com|mktomail\.com|salesforce\.com|"
-    r"exacttarget\.com|amazonses\.com|quora\.com|glassdoor\.com|handshake\.com|joinhandshake\.com|"
-    r"ziprecruiter\.com|youtube\.com|facebookmail\.com|instagram\.com|twitter\.com|"
+    r"(?:^|\.)(?:substack\.com|mailchimp\.com|mcsv\.net|sendgrid\.net|hubspot(?:email)?\.(?:com|net)|"
+    r"actblue\.com|ngpvan\.com|e2ma\.net|constantcontact\.com|campaign-archive\.com|"
+    r"beehiiv\.com|convertkit\.com|klaviyo(?:mail)?\.com|ccsend\.com|mktomail\.com|"
+    r"exacttarget\.com|amazonses\.com)$", re.I)
+# A company's own domain: its staff are people (jane@apple.com), so only a hint.
+_BRAND_DOMAIN = re.compile(
+    r"(?:^|\.)(?:indeed\.com|kaggle\.com|princetonreview\.com|review\.com|devpost\.com|mlh\.io|"
+    r"linkedin\.com|medium\.com|vote\.org|eab\.com|salesforce\.com|quora\.com|glassdoor\.com|handshake\.com|"
+    r"joinhandshake\.com|ziprecruiter\.com|youtube\.com|facebookmail\.com|instagram\.com|twitter\.com|"
     r"discord\.com|notion\.so|canva\.com|coursera\.org|udemy\.com|duolingo\.com|"
     r"uber\.com|doordash\.com|amazon\.com|apple\.com|paypal\.com|venmo\.com|chase\.com|spotify\.com|"
     r"netflix\.com|hacktoberfest\.com|digitalocean\.com|outreach\.senate\.ca\.gov|senate\.ca\.gov|house\.gov)$",
     re.I)
 # Campus and civic mass-mail platforms send under a staff member's name
 # ("Vanessa via Navigate", a councilmember's newsletter).
-_BULK_PLATFORM = re.compile(r"(?:^|\.)navigate[\w-]*\.|(?:^|\.)(?:lists?|listserv|mailman|bulk|news|e|em|email|"
-                            r"mail\d*|send|go|info|marketing|comms?|communications)\.[\w-]+\.|\.gov$", re.I)
-_BULK_NAME = re.compile(r"\b(?:team|newsletter|briefing|digest|weekly|daily|news|alerts?|updates?|notifications?|"
-                        r"department|office|services|housing|police|university|college|program|center|"
+_BULK_PLATFORM = re.compile(r"(?:^|\.)navigate[\w-]*\.|(?:^|\.)(?:lists?|listserv|mailman|bulk|news|e|em|"
+                            r"marketing|comms?|communications)\.[\w-]+\.", re.I)
+# A company's or an agency's ordinary mail host (kim@mail.company.com, a .gov person): only a hint.
+_ROLE_PLATFORM = re.compile(r"(?:^|\.)(?:email|mail\d*|send|go|info)\.[\w-]+\.|\.gov$", re.I)
+# Whole words only: "Hannah Newsome" is not "news", "Fletcher" is not "letter".
+_BULK_NAME = re.compile(r"\b(?:newsletters?|briefing|digest|weekly|daily|alerts?|updates?|notifications?|"
+                        r"\w*news|\w*letters?)\b", re.I)
+# A person signs as their role ("Dana, Program Manager", "Pat (Housing)"): only a hint.
+_ROLE_NAME = re.compile(r"\b(?:team|department|office|services|housing|police|university|college|program|center|"
                         r"foundation|campaign|committee|club|society|association|hq|official|advising|advisors?|"
-                        r"admissions|registrar|financial aid|career center|student life|residential|"
-                        r"\w*news\w*|\w*letter)\b", re.I)
+                        r"admissions|registrar|financial aid|career center|student life|residential)\b", re.I)
+
+
+# A mailbox that cannot be answered at all (no-reply@, comments-noreply@, bounces@).
+_NO_REPLY_LOCAL = re.compile(r"(?:^|[-_.+])(?:no[-_.]?reply|do[-_.]?not[-_.]?reply|donotreply)(?:$|[-_.+])|"
+                             r"^(?:mailer-daemon|bounces?|postmaster)(?:$|[-_.+])", re.I)
+
+
+# Platforms that send only lists and campaigns. Not the relays that also carry one-to-one
+# mail (SendGrid, Amazon SES, HubSpot).
+_LIST_PLATFORM = re.compile(
+    r"(?:^|\.)(?:substack\.com|mailchimp\.com|mcsv\.net|actblue\.com|ngpvan\.com|e2ma\.net|constantcontact\.com|"
+    r"campaign-archive\.com|beehiiv\.com|convertkit\.com|klaviyo(?:mail)?\.com|ccsend\.com|mktomail\.com|"
+    r"exacttarget\.com)$|(?:^|\.)navigate[\w-]*\.|(?:^|\.)(?:lists?|listserv|mailman|bulk)\.[\w-]+\.", re.I)
+
+
+def list_platform(address: str) -> bool:
+    """The address is on a platform that sends only lists and campaigns ("Vanessa via Navigate")."""
+    _local, sep, domain = (address or "").strip().casefold().partition("@")
+    return bool(sep and domain and _LIST_PLATFORM.search(domain))
+
+
+def list_mailbox(address: str) -> bool:
+    """The mailbox itself is a machine's or a list's (newsletter@, notifications@,
+    alerts@, marketing@, no-reply@): no person writes from one."""
+    local, sep, _domain = (address or "").strip().casefold().partition("@")
+    return bool(sep and local and (_BULK_LOCAL.match(local) or _NO_REPLY_LOCAL.search(local)))
+
+
+def no_reply_mailbox(address: str) -> bool:
+    """The address is a no-reply mailbox: no person writes from one."""
+    local, sep, _domain = (address or "").strip().casefold().partition("@")
+    return bool(sep and local and _NO_REPLY_LOCAL.search(local))
 
 
 def bulk_sender(name: str, address: str) -> bool:
-    """An organization or an automated sender, not a person writing to the user."""
+    """An automated sender by itself: a no-reply-style mailbox, a mailing-list
+    platform, or a list's own name ("Campus Newsletter"). A brand's domain or a
+    role mailbox alone is not one (bulk_sender_hint)."""
     address = (address or "").strip().casefold()
     local, _, domain = address.partition("@")
     if local and _BULK_LOCAL.match(local):
@@ -434,3 +470,37 @@ def bulk_sender(name: str, address: str) -> bool:
     if name and _BULK_NAME.search(name):
         return True
     return False
+
+
+def sender_signs(name: str, address: str) -> set[str]:
+    """Which parts of a sender look like an organization's or a machine's, each an
+    independent sign: "sender_local" (a role or list mailbox), "sender_domain" (a
+    list platform, a brand's or an agency's domain, a sending host), "sender_name"
+    (a list's or a role's display name). One part alone is a hint, not bulk."""
+    address = (address or "").strip().casefold()
+    local, _, domain = address.partition("@")
+    signs = set()
+    if local and (_BULK_LOCAL.match(local) or _ROLE_LOCAL.match(local)):
+        signs.add("sender_local")
+    if domain and (_BULK_DOMAIN.search(domain) or _BULK_PLATFORM.search(domain) or _BRAND_DOMAIN.search(domain)
+                   or _ROLE_PLATFORM.search(domain)):
+        signs.add("sender_domain")
+    if name and (_BULK_NAME.search(name) or _ROLE_NAME.search(name)):
+        signs.add("sender_name")
+    return signs
+
+
+def bulk_sender_hint(name: str, address: str) -> bool:
+    """bulk_sender, or a weaker sign that it may be an organization: a role
+    mailbox (support@, info@, billing@), a brand's or an agency's domain, a
+    company mail host, a role in the display name. Counts toward bulk only
+    together with another sign (sources.bulk_mail)."""
+    if bulk_sender(name, address):
+        return True
+    address = (address or "").strip().casefold()
+    local, _, domain = address.partition("@")
+    if local and _ROLE_LOCAL.match(local):
+        return True
+    if domain and (_BRAND_DOMAIN.search(domain) or _ROLE_PLATFORM.search(domain)):
+        return True
+    return bool(name and _ROLE_NAME.search(name))

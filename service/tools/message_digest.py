@@ -118,6 +118,9 @@ class Conversation:
     # an implicit antecedent. Untracked source content is a boundary too.
     preceding_state: "StateReport | None" = None
     source_position: int | None = None
+    # Every row is summary_low_priority (a plain question, a group request
+    # addressed to no one, an unreadable message): ranked after real asks.
+    low_priority: bool = True
 
     def candidates(self) -> list[str]:
         return [topic for topic, _ in self.topics.most_common(12)]
@@ -382,6 +385,10 @@ def analyze(rows: list[tuple[float, str, str]], addressees: list[str]) -> list[C
         sender, body = split_sender(text)
         body = split_sender(redact_summary_codes(text))[1]
         group.priority = max(group.priority, message_priority(text))
+        if not getattr(source, "summary_low_priority", False):
+            group.low_priority = False
+        # A group request addressed to no one may or may not be for the person.
+        maybe_yours = " (from a group; may be for you)" if getattr(source, "summary_group_request", False) else ""
         if _REACTION.fullmatch(body) or not _WORDS.search(body):
             group.reactions += 1
             continue
@@ -446,14 +453,14 @@ def analyze(rows: list[tuple[float, str, str]], addressees: list[str]) -> list[C
                 commitment = bool(re.search(r"\bi(?:'|’)ll\b|\bi will\b", clause, re.I))
                 kind = "commitment" if commitment else "request"
                 group.signals["Action items mentioned"].append(
-                    f"{actor}{addressed}: {qualifier}{kind} — {_proposition(clause)}{source_day}")
+                    f"{actor}{addressed}: {qualifier}{kind} — {_proposition(clause)}{source_day}{maybe_yours}")
             if question:
                 scope = ("your question/request" if sender == "Me" else
                          f"question/request to {plain(recipient, 40)}" if recipient else
                          "group question/request" if context.startswith("Group") else
                          "question/request to you")
                 detail = "" if action else f" about {subject} — {_proposition(clause)}{time_detail}"
-                group.signals["Reply check"].append(f"{actor}: {scope}{detail}")
+                group.signals["Reply check"].append(f"{actor}: {scope}{detail}{maybe_yours}")
             if not (decision or action or question or plan):
                 # "You shared X" under a contact's heading was read back as
                 # "you received X" (2026-10-29): an outgoing line says sent.
@@ -463,9 +470,10 @@ def analyze(rows: list[tuple[float, str, str]], addressees: list[str]) -> list[C
             # An unread suffix may contain a different subject, even when the
             # analyzed prefix ends with a complete, established event report.
             group.preceding_state = None
-    # Safety, security and deadlines first, then requests/decisions.
+    # Safety, security and deadlines first, then real asks before low-priority
+    # conversations, then requests/decisions.
     return sorted(groups.values(), key=lambda g: (
-        g.priority, bool(g.signals["Reply check"]), bool(g.signals["Action items mentioned"]),
+        g.priority, not g.low_priority, bool(g.signals["Reply check"]), bool(g.signals["Action items mentioned"]),
         bool(g.signals["Decisions mentioned"])), reverse=True)
 
 

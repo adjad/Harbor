@@ -89,7 +89,6 @@ final class StudyModel: ObservableObject {
 
     var hasData: Bool { state?.hasData ?? false }
     var connectorReady: Bool { state?.connector.ready ?? false }
-    var isSample: Bool { state?.sample ?? false }
 
     func material(_ id: String) -> StudyMaterialSummary? {
         state?.materials.first { $0.id == id }

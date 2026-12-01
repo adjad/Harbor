@@ -1,0 +1,568 @@
+import SwiftUI
+
+/// The Local app page inside Models: connect an OpenAI-compatible app running on
+/// this Mac, test that it can call tools, and choose what Harbor uses it for.
+struct NotchSettingsLocalApp: View {
+    @ObservedObject var settings: SettingsLoader
+    /// Off only in the render fixtures, which never contact the service.
+    let refreshes: Bool
+    @State private var confirmingDisconnect = false
+
+    init(settings: SettingsLoader, refreshes: Bool) {
+        self.settings = settings
+        self.refreshes = refreshes
+    }
+
+    private static let roles: [(id: String, title: String, detail: String)] = [
+        ("reasoning", "Reasoning", "Answers questions; no tools."),
+        ("agent", "Agent", "Runs Harbor's tools: calendar, mail, messages, files, and more."),
+        ("coding", "Coding", "Code questions, with tools when needed."),
+    ]
+
+    private var rolesLocked: Bool {
+        settings.localProviderStateUnknown || settings.localProviderSaving || settings.localProviderTesting
+    }
+
+    private var testDisabled: Bool {
+        settings.localProviderSaving || settings.localProviderTesting
+            || settings.localProviderModelID.isEmpty || settings.localProviderStateUnknown
+    }
+
+    private var connectDisabled: Bool {
+        settings.localProviderSaving || settings.localProviderTesting
+            || settings.localProviderStateUnknown
+            || settings.localProviderModelID.isEmpty
+            || settings.localProviderRoles.isEmpty
+    }
+
+    private var disconnectDisabled: Bool {
+        settings.localProviderSaving || settings.localProviderStateUnknown
+    }
+
+    private var privacyText: String {
+        settings.localProviderStateUnknown
+            ? "Harbor cannot confirm the current assignment. Use Refresh models before changing this connection."
+            : settings.localProviderConnected && !settings.localProviderSavedAssigned
+            ? "This app is connected but nothing is assigned to it. Choose what to use it for, then Test & Save."
+            : settings.localProviderRoles.contains("agent") || settings.localProviderRoles.contains("coding")
+            ? "With Agent or Coding selected, the results of Harbor's tools (your calendar, mail, messages, notes and files) are sent to this app to answer you. Harbor tests tool calling first and saves the context window the app really uses. Routing, summaries, search and memory still use Harbor's managed models, and skills stay on this Mac's managed model. A local app without an API key is not identity-verified; connect only one you trust."
+            : "Reasoning prompts are sent to this app when Super Model is off. Harbor does not automatically send earlier conversation summaries or remembered facts. Routing, summary generation, and tool use stay with managed models. A local app without an API key is not identity-verified; connect only one you trust."
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            NotchSettingsChrome.card { header }
+            NotchSettingsChrome.card { connection }
+            NotchSettingsChrome.card { rolesCard }
+            NotchSettingsChrome.card { testCard }
+            NotchSettingsChrome.card { saveCard }
+        }
+        .onChange(of: settings.localProviderConnected) { _, connected in
+            if !connected { confirmingDisconnect = false }
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            NotchSettingsRow("Local",
+                             help: "An app on this Mac that serves models, such as Ollama or LM Studio.",
+                             detailLines: nil) {
+                Text("Connect Ollama, LM Studio, llama.cpp, Ling, or another OpenAI-compatible app running on this Mac.")
+            } control: {
+                NotchSettingsChrome.status(
+                    settings.localProviderDisplayStatus,
+                    symbol: settings.localProviderStateUnknown ? "questionmark.circle"
+                        : settings.localProviderActive ? "checkmark.circle.fill" : "circle.dashed",
+                    tone: settings.localProviderActive && !settings.localProviderStateUnknown ? .good : .plain)
+            }
+            if settings.localProviderStatus != settings.localProviderDisplayStatus {
+                ConnectionInfoLine(text: settings.localProviderStatus)
+            }
+        }
+    }
+
+    private var connection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            NotchSettingsRow("App address", help: "Where the app listens on this Mac.") {
+                EmptyView()
+            } control: {
+                NotchSettingsChrome.field("http://127.0.0.1:8767", text: $settings.localProviderBaseURL,
+                                          label: "App address", monospaced: true)
+            }
+            NotchSettingsChrome.hairline
+            NotchSettingsRow("API prefix", help: "The path the app's OpenAI-compatible API starts with.") {
+                EmptyView()
+            } control: {
+                NotchSettingsChrome.field("/v1", text: $settings.localProviderAPIPrefix,
+                                          label: "API prefix", width: 160, monospaced: true)
+            }
+            NotchSettingsChrome.hairline
+            NotchSettingsRow("Models in the app", help: "Asks the app which models it can serve.") {
+                Text(settings.localProviderModels.isEmpty
+                     ? "Find the models the app can serve."
+                     : "Found \(settings.localProviderModels.count). Choose one below.")
+            } control: {
+                NotchSettingsChrome.pill("Find Models") {
+                    guard refreshes else { return }
+                    settings.discoverLocalProviderModels()
+                }
+                .disabled(settings.localProviderSaving)
+                .connectionDimmed(settings.localProviderSaving)
+            }
+            if !settings.localProviderModels.isEmpty {
+                ConnectionChipFlow(spacing: 6) {
+                    ForEach(settings.localProviderModels, id: \.self) { id in
+                        ConnectionModelChip(id: id, chosen: settings.localProviderModelID == id) {
+                            settings.localProviderModelID = id
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 11)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Available models")
+            }
+            NotchSettingsChrome.hairline
+            NotchSettingsRow("Model ID", help: "The exact model ID the app serves.") {
+                EmptyView()
+            } control: {
+                NotchSettingsChrome.field("Exact model ID", text: $settings.localProviderModelID,
+                                          label: "Model ID", monospaced: true)
+            }
+            NotchSettingsChrome.hairline
+            NotchSettingsRow("Context window", help: "The context window the app loads the model with.") {
+                EmptyView()
+            } control: {
+                ConnectionContextStepper(value: $settings.localProviderContextWindow)
+            }
+            NotchSettingsChrome.note("What you set the app to load. Harbor measures the real window when it tests tool use and saves the smaller of the two.")
+        }
+    }
+
+    private var rolesCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Use this app for").font(.harbor(.reading, weight: .medium)).foregroundStyle(Theme.textPrimary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, NotchSettingsChrome.inset).padding(.top, 11)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(Self.roles, id: \.id) { role in
+                NotchSettingsRow(role.title, help: role.detail, detailLines: nil) {
+                    Text(role.detail)
+                } control: {
+                    Toggle(role.title, isOn: Binding(
+                        get: { settings.localProviderRoles.contains(role.id) },
+                        set: { enabled in
+                            if enabled { settings.localProviderRoles.insert(role.id) }
+                            else { settings.localProviderRoles.remove(role.id) }
+                        }))
+                    .toggleStyle(NotchSwitch())
+                }
+            }
+        }
+        .disabled(rolesLocked)
+    }
+
+    private var testCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            NotchSettingsRow("Tool calling", help: "Tests the app with made-up prompts only.", detailLines: nil) {
+                Text("Checks the real context window and that the model can call tools. Uses only made-up prompts.")
+            } control: {
+                HStack(spacing: 8) {
+                    if settings.localProviderTesting { NotchSettingsChrome.spinner }
+                    NotchSettingsChrome.pill("Test Tool Calling") {
+                        guard refreshes else { return }
+                        settings.testLocalProviderTools()
+                    }
+                    .disabled(testDisabled)
+                    .connectionDimmed(testDisabled)
+                }
+            }
+            if let report = settings.localProviderQualification {
+                QualificationReport(report: report)
+            }
+        }
+    }
+
+    @ViewBuilder private var saveCard: some View {
+        NotchSettingsChrome.note(privacyText).padding(.top, 11)
+        NotchSettingsChrome.hairline
+        if confirmingDisconnect && settings.localProviderConnected {
+            NotchSettingsChrome.confirm(
+                "Disconnect this app?",
+                message: "Everything Harbor used this app for goes back to Harbor's managed model.",
+                confirmTitle: "Disconnect", destructive: true,
+                confirm: {
+                    confirmingDisconnect = false
+                    guard refreshes else { return }
+                    settings.disconnectLocalProvider()
+                },
+                cancel: { confirmingDisconnect = false })
+        } else {
+            HStack(spacing: 8) {
+                if settings.localProviderConnected {
+                    NotchSettingsChrome.dangerPill("Disconnect") { confirmingDisconnect = true }
+                        .disabled(disconnectDisabled)
+                        .connectionDimmed(disconnectDisabled)
+                }
+                Spacer(minLength: 8)
+                if settings.localProviderSaving { NotchSettingsChrome.spinner }
+                NotchSettingsChrome.pill(settings.localProviderConnected ? "Test & Save" : "Connect", primary: true) {
+                    guard refreshes else { return }
+                    settings.connectLocalProvider()
+                }
+                .disabled(connectDisabled)
+                .connectionDimmed(connectDisabled)
+            }
+            .padding(.horizontal, NotchSettingsChrome.inset).padding(.vertical, 11)
+        }
+    }
+}
+
+/// The Cloud page inside Models: connect a cloud provider with a key kept in
+/// Keychain, and choose which workloads, if any, it answers.
+struct NotchSettingsCloud: View {
+    @ObservedObject var settings: SettingsLoader
+    /// Off only in the render fixtures, which never contact the service.
+    let refreshes: Bool
+    @State private var confirmingDisconnect = false
+
+    init(settings: SettingsLoader, refreshes: Bool) {
+        self.settings = settings
+        self.refreshes = refreshes
+    }
+
+    private var statusUnknown: Bool { settings.cloudStateUnknown || settings.cloudTestOutcomeUnknown }
+
+    private var connectDisabled: Bool {
+        settings.cloudSaving || settings.cloudStateUnknown
+            || settings.cloudBaseURL.isEmpty || settings.cloudModelID.isEmpty
+    }
+
+    private var disconnectDisabled: Bool { settings.cloudSaving || settings.cloudStateUnknown }
+
+    private var rolesText: String {
+        settings.superModelEnabled
+            ? "Super Model overrides these workload choices while it is on. Public web tools run locally; the cloud model explains their results."
+            : settings.cloudRoles.contains("everything")
+            ? "All of Harbor runs on this model (set in config.yaml): Ask, Brief, summaries, drafts and tools. Your mail, texts and calendar go to the provider. Disconnect to return to local models."
+            : "Fast routing, message/email summaries, embeddings, and tool execution stay local."
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            NotchSettingsChrome.card { header }
+            NotchSettingsChrome.card { connection }
+            NotchSettingsChrome.card { workloads }
+            NotchSettingsChrome.card { saveCard }
+        }
+        .onChange(of: settings.cloudConnected) { _, connected in
+            if !connected { confirmingDisconnect = false }
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            NotchSettingsRow("Cloud inference",
+                             help: "A cloud model for the workloads you choose.",
+                             detailLines: nil) {
+                Text("Connect selected workloads while keeping routing and summaries local.")
+            } control: {
+                NotchSettingsChrome.status(
+                    settings.cloudStateUnknown ? "Status unknown" : settings.cloudStatus,
+                    symbol: statusUnknown ? "questionmark.circle"
+                        : settings.cloudConnected ? "checkmark.circle.fill" : "circle.dashed",
+                    tone: settings.cloudConnected && !statusUnknown ? .good : .plain)
+            }
+            if settings.cloudStateUnknown {
+                ConnectionInfoLine(text: settings.cloudStatus)
+            }
+        }
+    }
+
+    private var connection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            NotchSettingsRow("Provider", help: "Which cloud service answers.") {
+                EmptyView()
+            } control: {
+                ConnectionChipFlow(spacing: 6) {
+                    ForEach(settings.cloudPresets) { preset in
+                        NotchSettingsChrome.choice(preset.label, chosen: settings.cloudPreset == preset.id) {
+                            settings.selectCloudPreset(preset.id)
+                        }
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Provider")
+            }
+            NotchSettingsChrome.hairline
+            NotchSettingsRow("HTTPS endpoint", help: "The provider's address.") {
+                EmptyView()
+            } control: {
+                NotchSettingsChrome.field("https://provider.example", text: $settings.cloudBaseURL,
+                                          label: "HTTPS endpoint", monospaced: true)
+            }
+            if settings.cloudPreset == "custom" {
+                NotchSettingsChrome.hairline
+                NotchSettingsRow("API prefix", help: "The path the provider's API starts with.") {
+                    EmptyView()
+                } control: {
+                    NotchSettingsChrome.field("/v1", text: $settings.cloudAPIPrefix,
+                                              label: "API prefix", width: 160, monospaced: true)
+                }
+            }
+            NotchSettingsChrome.hairline
+            NotchSettingsRow("Model ID", help: "The exact model ID at the provider.") {
+                EmptyView()
+            } control: {
+                NotchSettingsChrome.field("provider/model-name", text: $settings.cloudModelID,
+                                          label: "Model ID", monospaced: true)
+            }
+            NotchSettingsChrome.hairline
+            NotchSettingsRow("API key", help: "Saved only in macOS Keychain.") {
+                EmptyView()
+            } control: {
+                NotchSettingsChrome.field(settings.cloudConnected
+                                          ? "Leave blank to keep saved key" : "Stored only in Keychain",
+                                          text: $settings.cloudAPIKey, label: "API key", secure: true)
+            }
+            NotchSettingsChrome.hairline
+            NotchSettingsRow("Context window", help: "The context window the provider gives this model.") {
+                EmptyView()
+            } control: {
+                ConnectionContextStepper(value: $settings.cloudContextWindow)
+            }
+        }
+    }
+
+    private var workloads: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            NotchSettingsRow("Super Model", help: "Sends non-sensitive questions to the cloud model.",
+                             detailLines: nil) {
+                Text("Use this cloud model for non-sensitive questions and public web synthesis. Private data, context-dependent follow-ups, Mac access, and outbound actions stay local. Other apps and windows remain open.")
+            } control: {
+                Toggle("Super Model", isOn: $settings.superModelEnabled)
+                    .toggleStyle(NotchSwitch(amber: true))
+                    .disabled(settings.cloudStateUnknown)
+            }
+            NotchSettingsChrome.hairline
+            Text("Use cloud model for").font(.harbor(.reading, weight: .medium)).foregroundStyle(Theme.textPrimary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, NotchSettingsChrome.inset).padding(.top, 11)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(settings.cloudRoleOptions, id: \.id) { role in
+                NotchSettingsRow(role.label, help: "Send \(role.label) prompts to the cloud model.") {
+                    EmptyView()
+                } control: {
+                    Toggle(role.label, isOn: Binding(
+                        get: { settings.cloudRoles.contains(role.id) },
+                        set: { settings.setCloudRole(role.id, enabled: $0) }))
+                    .toggleStyle(NotchSwitch(amber: true))
+                    .disabled(settings.superModelEnabled || settings.cloudStateUnknown)
+                }
+            }
+            NotchSettingsChrome.note(rolesText)
+        }
+    }
+
+    @ViewBuilder private var saveCard: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "lock.shield").font(.harbor(size: Theme.iconGlyphSize, weight: .medium))
+                .accessibilityHidden(true)
+            Text("Selected prompts and their conversation context are sent to the provider and may incur charges. Your API key stays in macOS Keychain.")
+                .font(.harbor(.footnote))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(Theme.textSecondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, NotchSettingsChrome.inset).padding(.vertical, 11)
+        NotchSettingsChrome.hairline
+        if confirmingDisconnect && settings.cloudConnected {
+            NotchSettingsChrome.confirm(
+                "Disconnect the cloud model?",
+                message: "Cloud workloads go back to local models, Super Model turns off, and the saved API key is removed from Keychain.",
+                confirmTitle: "Disconnect", destructive: true,
+                confirm: {
+                    confirmingDisconnect = false
+                    guard refreshes else { return }
+                    settings.disconnectCloud()
+                },
+                cancel: { confirmingDisconnect = false })
+        } else {
+            HStack(spacing: 8) {
+                if settings.cloudConnected {
+                    NotchSettingsChrome.dangerPill("Disconnect") { confirmingDisconnect = true }
+                        .disabled(disconnectDisabled)
+                        .connectionDimmed(disconnectDisabled)
+                }
+                Spacer(minLength: 8)
+                if settings.cloudSaving { NotchSettingsChrome.spinner }
+                NotchSettingsChrome.pill(settings.cloudConnected ? "Test & Save" : "Connect", primary: true) {
+                    guard refreshes else { return }
+                    settings.connectCloud()
+                }
+                .disabled(connectDisabled)
+                .connectionDimmed(connectDisabled)
+            }
+            .padding(.horizontal, NotchSettingsChrome.inset).padding(.vertical, 11)
+        }
+    }
+}
+
+/// The service's own status line under a page's title, when it says more than
+/// the status word does.
+private struct ConnectionInfoLine: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "info.circle").font(.harbor(size: Theme.iconGlyphSize, weight: .medium))
+                .accessibilityHidden(true)
+            Text(text).font(.harbor(.footnote)).fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(Theme.textSecondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 10)
+    }
+}
+
+/// A context window in tokens, stepped by 1,024 between 512 and 262,144 like the
+/// system stepper it replaces.
+private struct ConnectionContextStepper: View {
+    @Binding var value: Int
+    private static let range = 512...262_144
+    private static let step = 1024
+
+    var body: some View {
+        NotchSettingsChrome.stepper(
+            "\(value.formatted()) tokens", label: "Context window",
+            decrease: value > Self.range.lowerBound
+                ? { value = max(Self.range.lowerBound, value - Self.step) } : nil,
+            increase: value < Self.range.upperBound
+                ? { value = min(Self.range.upperBound, value + Self.step) } : nil)
+    }
+}
+
+/// One model the local app reported. Ids can be long, so the chip truncates in
+/// the middle and keeps the full id for hover and VoiceOver.
+private struct ConnectionModelChip: View {
+    let id: String
+    let chosen: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(id).lineLimit(1).truncationMode(.middle)
+                .font(.harbor(.body, weight: chosen ? .semibold : .regular, design: .monospaced))
+                .foregroundStyle(chosen ? Color.black : Theme.textSecondary)
+                .padding(.horizontal, 12).padding(.vertical, 5)
+                .frame(minHeight: Theme.iconButtonSize)
+                .background(Capsule().fill(chosen ? Color(white: 0.95) : Theme.chipFill))
+                .overlay(Capsule().strokeBorder(chosen ? Color.clear : Theme.chipStroke, lineWidth: 1))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(id)
+        .accessibilityLabel(id)
+        .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+/// Chips laid out left to right, wrapping onto new lines. Each chip is offered
+/// at most a capped width so one long id cannot push the rest off the panel.
+private struct ConnectionChipFlow: Layout {
+    var spacing: CGFloat = 6
+
+    private var chipCap: CGFloat { 280 * Theme.textScale }
+
+    private func arrange(_ subviews: Subviews, width: CGFloat?) -> (frames: [CGRect], size: CGSize) {
+        let limit = width ?? .infinity
+        let offer = min(limit, chipCap)
+        var frames: [CGRect] = []
+        var x: CGFloat = 0, y: CGFloat = 0, lineHeight: CGFloat = 0, widest: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: offer, height: nil))
+            if x > 0 && x + size.width > limit {
+                x = 0
+                y += lineHeight + spacing
+                lineHeight = 0
+            }
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+            x += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
+            widest = max(widest, x - spacing)
+        }
+        return (frames, CGSize(width: widest, height: frames.isEmpty ? 0 : y + lineHeight))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(subviews, width: proposal.width).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let frames = arrange(subviews, width: bounds.width).frames
+        for (subview, frame) in zip(subviews, frames) {
+            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                          proposal: ProposedViewSize(frame.size))
+        }
+    }
+}
+
+/// The local app's tool-calling test: each check's result in words and a symbol,
+/// what went wrong, and the hint for fixing it.
+private struct QualificationReport: View {
+    let report: SettingsLoader.LocalQualification
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(report.checks) { check in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Image(systemName: symbol(check)).font(.harbor(size: Theme.iconGlyphSize, weight: .medium))
+                            .foregroundStyle(tone(check).color)
+                            .accessibilityHidden(true)
+                        Text(check.label).font(.harbor(.body)).foregroundStyle(Theme.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 6)
+                        Text(word(check)).font(.harbor(.footnote, weight: .medium))
+                            .foregroundStyle(tone(check).color)
+                    }
+                    if !check.ok && !check.detail.isEmpty {
+                        Text(check.detail).font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 18)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+            if !report.hint.isEmpty {
+                Text(report.hint).font(.harbor(.footnote)).foregroundStyle(Theme.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Theme.warn.opacity(0.14)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.warn.opacity(0.35), lineWidth: 1))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 11)
+    }
+
+    private func symbol(_ check: SettingsLoader.LocalQualificationCheck) -> String {
+        check.ok ? "checkmark.circle.fill" : check.required ? "xmark.circle.fill" : "exclamationmark.triangle.fill"
+    }
+
+    private func word(_ check: SettingsLoader.LocalQualificationCheck) -> String {
+        check.ok ? "Passed" : check.required ? "Failed" : "Optional, not met"
+    }
+
+    private func tone(_ check: SettingsLoader.LocalQualificationCheck) -> NotchSettingsTone {
+        check.ok ? .good : check.required ? .bad : .warn
+    }
+}
+
+private extension View {
+    /// Dims a pill that cannot be pressed right now; the kit's pills do not.
+    func connectionDimmed(_ off: Bool) -> some View {
+        opacity(off ? 0.45 : 1)
+    }
+}

@@ -668,11 +668,13 @@ def test_a_friend_texting_from_an_unsaved_number_is_an_item_but_a_campaign_is_no
     friend = sources.text_items([(NOW - 60, "+14083298560", "+14083298560: Please study for the exam", "")],
                                 now=NOW, own=ME)
     assert [t["who"] for t in friend] == ["(408) 329-8560"]
+    # A link alone never drops a text (a friend on a new number sends links too): it
+    # is kept, marked not a person. Opt-out wording with nothing critical is dropped.
     campaign = sources.text_items(
         [(NOW - 60, "+15412303649", "+15412303649: Priority deadline Nov 3. Apply: https://beav.es/xKX", ""),
          (NOW - 50, "+15102917003", "+15102917003: Reply STOP to opt out of city updates", "")],
         now=NOW, own=ME)
-    assert campaign == []
+    assert [(t["who"], t["person"]) for t in campaign] == [("(541) 230-3649", False)]
 
 
 # --- read state: a card for an unread action item, or one read a day ago and still unanswered ----------------

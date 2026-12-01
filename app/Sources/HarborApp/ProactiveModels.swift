@@ -65,6 +65,44 @@ struct ProactiveState: Decodable, Equatable {
         var drafted: Int = 0
         var filtered: Int = 0
         var asOf: Double? = nil
+        /// What each source left out at its cap ("mail", "texts", "reminders",
+        /// "notes", "threads"), so a cut list says so; empty from an older service.
+        var cut: [String: Int] = [:]
+        /// The newest rows skipped as newsletters (`filtered_rows`, at most 50),
+        /// listed read-only so a wrongly skipped mail can be spotted; nil from an
+        /// older service, which only counts them.
+        var filteredRows: [FilteredRow]? = nil
+
+        /// How many a source left out at its cap; 0 when it cut nothing.
+        func cutCount(_ sources: String...) -> Int { sources.reduce(0) { $0 + max(0, cut[$1] ?? 0) } }
+    }
+
+    /// One mail or text skipped as bulk: who, what, when. Never acted on.
+    struct FilteredRow: Decodable, Equatable, Identifiable {
+        var id = ""
+        var source = ""
+        var sender = ""
+        var title = ""
+        var ts: Double? = nil
+
+        private enum Keys: String, CodingKey { case id, source, sender, title, ts }
+
+        init(id: String = "", source: String = "", sender: String = "", title: String = "", ts: Double? = nil) {
+            self.id = id
+            self.source = source
+            self.sender = sender
+            self.title = title
+            self.ts = ts
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: Keys.self)
+            id = c.lenientString(.id) ?? ""
+            source = c.lenientString(.source) ?? ""
+            sender = c.lenientString(.sender) ?? ""
+            title = c.lenientString(.title) ?? ""
+            ts = c.lenient(.ts, Double.self)
+        }
     }
     var cards: [ProactiveCard] = []
     var todos: [ProactiveTodo] = []
@@ -127,7 +165,7 @@ struct ProactiveState: Decodable, Equatable {
 
     private enum Keys: String, CodingKey { case state, as_of, progress, accounts, summary, cards, todos, threads, lede, stats, owner, reason, unread, mail_read_by, mail_unread_by, mail_unread_reasons, updating, building, building_for, late }
     private enum OwnerKeys: String, CodingKey { case id, label }
-    private enum StatsKeys: String, CodingKey { case read, found, drafted, filtered, as_of }
+    private enum StatsKeys: String, CodingKey { case read, found, drafted, filtered, as_of, cut, filtered_rows }
 
     init(from decoder: Decoder) {
         guard let c = try? decoder.container(keyedBy: Keys.self) else { return }
@@ -151,6 +189,11 @@ struct ProactiveState: Decodable, Equatable {
             stats = Stats(read: st.lenient(.read, Int.self) ?? 0, found: st.lenient(.found, Int.self) ?? 0,
                           drafted: st.lenient(.drafted, Int.self) ?? 0,
                           filtered: st.lenient(.filtered, Int.self) ?? 0, asOf: st.lenient(.as_of, Double.self))
+            if let cut = try? st.nestedContainer(keyedBy: AnyKey.self, forKey: .cut) {
+                for key in cut.allKeys { if let n = cut.lenient(key, Int.self), n > 0 { stats?.cut[key.stringValue] = n } }
+            }
+            stats?.filteredRows = st.lenient(.filtered_rows, LossyList<FilteredRow>.self)?.items
+                .filter { !$0.sender.isEmpty || !$0.title.isEmpty }
         }
         summary = c.lenientString(.summary) ?? ""
         updating = c.lenient(.updating, Bool.self) ?? false

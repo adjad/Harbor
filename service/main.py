@@ -1,4 +1,4 @@
-"""MOE agent service.
+"""Harbor agent service.
 
 Endpoints:
   GET  /health           -> oMLX health
@@ -678,6 +678,8 @@ from service.mail_memory.api import router as mail_memory_router
 app.include_router(mail_memory_router)
 from service.power_api import router as power_router
 app.include_router(power_router)
+from service.advanced_settings_api import router as advanced_settings_router  # noqa: E402
+app.include_router(advanced_settings_router)
 from service.attachment_api import router as attachment_router
 app.include_router(attachment_router)
 from service.meetings_api import router as meetings_router
@@ -861,12 +863,16 @@ async def _ensure_bundled_engine() -> None:
 
 @app.get("/health")
 async def health() -> dict[str, Any]:
+    import httpx
     try:
         return await client.health()
     except ModelLoadError as exc:
         # An engine that can't be verified right now is "unavailable", not a
         # server bug: answer 503 with the plain message instead of a 500 trace.
         raise HTTPException(status_code=503, detail=str(exc)) from None
+    except httpx.TransportError:
+        # So is one that isn't running or doesn't answer (a refused or timed-out connection).
+        raise HTTPException(status_code=503, detail="The AI engine isn't reachable right now.") from None
 
 
 # Quitting must finish inside the app's wait for /shutdown_omlx (HarborClient.shutdownOMLX).
@@ -1049,7 +1055,16 @@ def _direct_generation_budget(target: Target) -> tuple[int, bool]:
 
 @app.get("/models")
 async def models() -> dict[str, Any]:
-    installed = await client.models()
+    import httpx
+    # The role map is Harbor's own configuration and Settings reads it back after every
+    # save: an engine that isn't running or can't be verified right now must not turn
+    # it into a 500 (the app then showed fallback models as if they were the saved ones).
+    # The installed list is empty then, `available` says why, and nothing is saved.
+    available = True
+    try:
+        installed = await client.models()
+    except (ModelLoadError, httpx.TransportError):
+        installed, available = [], False
     # A cloud provider's list (hundreds of ids) is not this Mac's roster: never saved.
     if installed and remote_only_profile() is None:  # nor a transient empty read
         try:
@@ -1062,7 +1077,7 @@ async def models() -> dict[str, Any]:
             roles[role] = role_target(role).model
         except EndpointConfigurationError:
             roles[role] = role_to_model(role)
-    return {"installed": installed, "roles": roles}
+    return {"installed": installed, "roles": roles, "available": available}
 
 
 @app.get("/inference/cloud")
@@ -4399,17 +4414,10 @@ async def assistant_upcoming(days: int = 7) -> dict[str, Any]:
     return {"commitments": assistant_store.mark_read_only_calendars(rows)}
 
 
-@app.get("/assistant/status")
-async def assistant_status() -> dict[str, Any]:
-    from service.assistant.sync_status import summary_snapshot
-    return {"connectors": assistant_scheduler.connectors_status(),
-            "summary_sync": summary_snapshot()}
-
-
 @app.get("/assistant/sync/status")
 async def assistant_sync_status(sources: str = "calendar,reminders,email,messages") -> dict[str, Any]:
     """Small progress-only payload: polling must not repeatedly copy calendar
-    event titles/identifiers from the diagnostic /assistant/status response."""
+    event titles/identifiers from the full connector status."""
     from service.assistant.sync_status import SOURCE_IDS, sources_snapshot
     wanted = [source for source in sources.split(",") if source in SOURCE_IDS]
     return sources_snapshot(wanted)
@@ -4723,37 +4731,49 @@ async def assistant_sync_emails(body: dict[str, Any]) -> dict[str, Any]:
     a headers-only sync must not wipe out the still-fresh raw cache (and
     vice versa)."""
     from service.tools.email_tools import (
-        cache_emails, cache_history_headers, cache_raw_emails, set_email_availability)
-    if "account_addresses" in body:
-        from service.tools.email_tools import cache_account_addresses
-        cache_account_addresses(body.get("account_addresses"))
-    if "headers" in body:
-        cache_emails(str(body.get("headers") or ""))
-    if "raw" in body:
-        cache_raw_emails(str(body.get("raw") or ""), coverage=body.get("raw_coverage"))
-    # A separate, slower-cadence scan reaching back up to a year (headers only
-    # — no body) — see MailReader.swift's historyScript. Independent field so
-    # it can sync on its own timer without racing/clobbering "headers" (recent,
-    # 5-min) or "raw" (recent, 15-min).
-    if "history" in body:
-        cache_history_headers(str(body.get("history") or ""))
-    # The user's own account addresses — identity ground truth used by
-    # identity.py (brief.py, the summarizer tools) to tell the user's own
-    # outgoing mail apart from mail sent to them.
-    if "identity_emails" in body:
-        from service.tools.email_tools import cache_identity
-        cache_identity(list(body.get("identity_emails") or []))
-    # diagnostics: whether the AppleScript could read Mail at all (permission),
-    # reported on EVERY sync — including empty/failed ones that carry no headers
-    # — so the "no data" message can tell "still syncing / empty inbox" apart
-    # from "grant permission".
-    diag = body.get("diagnostics")
-    if diag is not None:
-        set_email_availability(bool(diag.get("available")),
-                               str(diag.get("reason") or ""),
-                               bool(diag.get("syncing", False)),
-                               str(diag.get("read_source") or ""),
-                               reason_kind=str(diag.get("reason_kind") or ""))
+        cache_emails, cache_history_headers, cache_raw_emails, persistence_off_loop,
+        set_email_availability)
+    # Memory updates apply at once; the multi-file disk write runs off the loop.
+    async with persistence_off_loop():
+        if "account_addresses" in body:
+            from service.tools.email_tools import cache_account_addresses
+            cache_account_addresses(body.get("account_addresses"))
+        if "headers" in body:
+            cache_emails(str(body.get("headers") or ""))
+        # Unread mail a Mail rule moved out of the Inbox; kept apart from the
+        # Inbox headers (email_tools.folder_rows).
+        if "folder_headers" in body:
+            from service.tools.email_tools import cache_folder_headers
+            cache_folder_headers(str(body.get("folder_headers") or ""))
+        # Unread Junk, kept apart from everything; only known senders are used.
+        if "junk_headers" in body:
+            from service.tools.email_tools import cache_junk_headers
+            cache_junk_headers(str(body.get("junk_headers") or ""))
+        if "raw" in body:
+            cache_raw_emails(str(body.get("raw") or ""), coverage=body.get("raw_coverage"))
+        # A separate, slower-cadence scan reaching back up to a year (headers only
+        # — no body) — see MailReader.swift's historyScript. Independent field so
+        # it can sync on its own timer without racing/clobbering "headers" (recent,
+        # 5-min) or "raw" (recent, 15-min).
+        if "history" in body:
+            cache_history_headers(str(body.get("history") or ""))
+        # The user's own account addresses — identity ground truth used by
+        # identity.py (brief.py, the summarizer tools) to tell the user's own
+        # outgoing mail apart from mail sent to them.
+        if "identity_emails" in body:
+            from service.tools.email_tools import cache_identity
+            cache_identity(list(body.get("identity_emails") or []))
+        # diagnostics: whether the AppleScript could read Mail at all (permission),
+        # reported on EVERY sync — including empty/failed ones that carry no headers
+        # — so the "no data" message can tell "still syncing / empty inbox" apart
+        # from "grant permission".
+        diag = body.get("diagnostics")
+        if diag is not None:
+            set_email_availability(bool(diag.get("available")),
+                                   str(diag.get("reason") or ""),
+                                   bool(diag.get("syncing", False)),
+                                   str(diag.get("read_source") or ""),
+                                   reason_kind=str(diag.get("reason_kind") or ""))
     return {"ok": True}
 
 
@@ -5156,13 +5176,6 @@ async def delete_skill(name: str) -> dict[str, Any]:
     return skills.uninstall(name)
 
 
-@app.get("/mcp/servers")
-async def list_mcp_servers() -> dict[str, Any]:
-    """Configured MCP servers, whether each is running, and the tools it
-    contributed. `config_path` is where the user edits the list."""
-    return mcp_manager.status()
-
-
 @app.get("/assistant/google/workspace/status")
 async def google_workspace_status() -> dict[str, Any]:
     from service import google_workspace
@@ -5321,6 +5334,10 @@ async def search(body: dict[str, Any]):
     return StreamingResponse(stream(), media_type="text/event-stream")
 
 
+# Strong references to the background prewarm passes: the loop keeps only weak ones.
+_prewarm_tasks: set[asyncio.Task] = set()
+
+
 @app.post("/search/prewarm")
 async def search_prewarm(body: dict[str, Any]) -> dict[str, Any]:
     """Kick off chunking + embedding for `text` without waiting on it.
@@ -5355,7 +5372,9 @@ async def search_prewarm(body: dict[str, Any]) -> dict[str, Any]:
         except Exception:  # noqa: BLE001 — best-effort warm; failures surface on the real search
             pass
 
-    asyncio.create_task(_index())
+    task = asyncio.create_task(_index())
+    _prewarm_tasks.add(task)
+    task.add_done_callback(_prewarm_tasks.discard)
     return {"ok": True, "chunks": len(chunks)}
 
 

@@ -729,14 +729,6 @@ def _read_mode() -> dict[str, bool]:
     return data
 
 
-def _saved_mode() -> dict[str, bool]:
-    """The saved choice, or {} when it is missing or can't be trusted."""
-    try:
-        return _read_mode()
-    except _BadModeFile:
-        return {}
-
-
 def _startup_mode() -> dict[str, bool]:
     """The saved choice laid over policy.yaml at import. A file that is there but
     bad fails closed: Full access off, whatever policy.yaml says, since it may
@@ -1078,9 +1070,17 @@ def _credential_roots() -> list[Path]:
     from service.paths import MOE_DIR
     home = Path.home()
     roots = [home / ".ssh", home / ".aws", home / ".gnupg", home / ".netrc",
-             home / ".config" / "gh", home / ".config" / "gcloud", home / "Library" / "Keychains"]
+             home / ".config" / "gh", home / ".config" / "gcloud", home / "Library" / "Keychains",
+             # Package-registry, git, container and cluster tokens, other agents' sign-ins,
+             # shell history (commands typed with keys in them) and the engine's API key
+             # (the same places service/ideate/sandbox.py keeps a harness out of).
+             home / ".npmrc", home / ".pypirc", home / ".git-credentials",
+             home / ".config" / "git" / "credentials", home / ".docker", home / ".kube",
+             home / ".claude", home / ".claude.json", home / ".bash_history", home / ".zsh_history",
+             home / ".omlx" / "settings.json"]
     for moe in dict.fromkeys((MOE_DIR, home / ".moe")):
-        roots += [moe / "gmail.json", moe / "mcp.json", moe / "google_workspace",
+        roots += [moe / "engine" / "base" / "settings.json",
+                  moe / "gmail.json", moe / "mcp.json", moe / "google_workspace",
                   moe / "grants.json", moe / "access_mode.json",
                   # "Let Harbor act for me" (service/proactive/acting.py): writing it would give, or
                   # backdate, the person's consent for Harbor to act without asking.
@@ -1100,6 +1100,9 @@ _SHELL_SECRET = [
     r"\.config/(?:gh|gcloud)\b", r"\bkeychains?\b", r"\bsecurity\s+(?:find|dump|export)-",
     r"\b(?:gmail|mcp|grants|access_mode|act_for_me(?:_asked)?)\.json\b", r"\bgoogle_workspace\b", r"\.reset-pending\b",
     r"\bphone_gateway\b", r"\bgateway-link\.key\b",
+    r"(?<![\w-])\.(?:npmrc|pypirc|git-credentials|bash_history|zsh_history)(?![\w-])",
+    r"(?<![\w-])\.(?:docker/config\.json|kube/config)\b", r"\.omlx/settings\.json\b",
+    r"\bengine/base/settings\.json\b",
 ]
 # The ~/.moe folder itself (not a file in it): moving or replacing it swaps
 # grants.json and access_mode.json without naming them (#409 audit). Any run
@@ -1165,8 +1168,8 @@ def credential_path_hit(args: dict, tool: str | None = None, *, mutating: bool =
     operands = _path_operands(args, tool)
     if not operands:
         return None
+    folders = _harbor_folders()
     if mutating:
-        folders = set(_harbor_folders())
         for _, operand in operands:
             try:
                 forms = _path_forms(operand)
@@ -1188,6 +1191,55 @@ def credential_path_hit(args: dict, tool: str | None = None, *, mutating: bool =
             return operand            # cannot tell where it points: ask
         if any(_within(form, roots) for form in forms):
             return operand
+        # Harbor's databases (mail memory, sessions, facts) and their SQLite sidecars.
+        if any(_within(form, folders) and _HARBOR_DB.search(form) for form in forms):
+            return operand
+    return None
+
+
+_HARBOR_DB = re.compile(r"\.(?:db|sqlite3?)(?:-wal|-shm|-journal)?$", re.IGNORECASE)
+# iCloud Drive and the cloud-storage providers' folders (Dropbox, Google Drive)
+# hold the person's ordinary documents, though they sit in ~/Library.
+_LIBRARY_DOCUMENTS = (("mobile documents", "com~apple~clouddocs"), ("cloudstorage",))
+
+
+def _private_home_parts(parts: tuple[str, ...]) -> bool:
+    if any(part.startswith(".") for part in parts):
+        return True
+    if parts and parts[0].casefold() == "library":
+        rest = tuple(part.casefold() for part in parts[1:])
+        return not any(rest[:len(docs)] == docs for docs in _LIBRARY_DOCUMENTS)
+    return False
+
+
+def private_read_path_hit(args: dict, tool: str | None = None) -> str | None:
+    """The location a file read names in a hidden part of the home folder or in
+    ~/Library, or None: the places a read-only `cat`/`ls` needs shell authority
+    for (_read_only_shell_path), because sign-ins, app databases and other
+    private state live there. Judged on every spelling (_path_forms), so a
+    visible symlink to a hidden file counts."""
+    operands = _path_operands(args, tool)
+    if not operands:
+        return None
+    homes = [str(Path.home())]
+    try:
+        homes.append(str(Path.home().resolve()))
+    except (OSError, RuntimeError):
+        pass
+    homes = [home.rstrip("/").casefold() for home in dict.fromkeys(homes)]
+    for _, operand in operands:
+        try:
+            forms = _path_forms(operand)
+        except (ValueError, OSError, RuntimeError):
+            return operand            # cannot tell where it points: ask
+        for form in forms:
+            if not os.path.isabs(form):
+                continue
+            folded = form.rstrip("/").casefold()
+            for home in homes:
+                if folded.startswith(home + "/") and _private_home_parts(
+                        Path(folded[len(home) + 1:]).parts):
+                    return operand
     return None
 
 
@@ -4336,7 +4388,7 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
     if secret:
         if read_only():
             return Decision(Tier.DENY, "view-only mode: keys and saved sign-ins are off limits")
-        return Decision(Tier.CONFIRM, f"{secret} holds keys or saved sign-ins — always confirmed")
+        return Decision(Tier.CONFIRM, f"{secret} holds keys, saved sign-ins or Harbor's own data — always confirmed")
 
     if persists:
         if read_only():
@@ -4431,6 +4483,13 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
         return Decision(Tier.CONFIRM, "shell command may change system state")
 
     if category == "fs_read":
+        # The same boundary a read-only `cat` keeps (_read_only_shell_path): a file
+        # read in a hidden folder or ~/Library asks first outside full access.
+        if (private := private_read_path_hit(args, tool)):
+            if ro:
+                return Decision(Tier.DENY, "view-only mode: hidden files and ~/Library are off limits")
+            return Decision(Tier.CONFIRM, f"{private} is a hidden file or in ~/Library, where sign-ins "
+                            "and app data are kept — confirmed before reading")
         return Decision(Tier.ALLOW, "reading a file")
 
     if category == "screen":

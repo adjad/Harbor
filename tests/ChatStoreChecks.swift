@@ -126,6 +126,24 @@ struct ChatStoreChecks {
     }
 
     @MainActor static func run() async {
+        // The sidebar's one-pass grouping puts every chat where ChatGrouping does,
+        // midnight edges and a clock set ahead included.
+        do {
+            var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "UTC")!
+            let now = Date(timeIntervalSince1970: 1_700_000_000)   // 2023-11-14 22:13 UTC
+            let bounds = ChatSectionBounds(now: now, calendar: cal)
+            let midnight = cal.startOfDay(for: now)
+            var dates = [midnight, midnight.addingTimeInterval(-1), midnight.addingTimeInterval(86_400),
+                         midnight.addingTimeInterval(-86_400), midnight.addingTimeInterval(-86_401),
+                         now.addingTimeInterval(-7 * 86_400), now.addingTimeInterval(-7 * 86_400 + 1)]
+            for hours in stride(from: -24 * 40, through: 24 * 3, by: 5) { dates.append(now.addingTimeInterval(Double(hours) * 3_600)) }
+            for date in dates {
+                check(ChatGrouping.order[bounds.index(for: date)] == ChatGrouping.section(for: date, now: now, calendar: cal),
+                      "one-pass section for \(date)")
+            }
+            let store = ChatStore(backend: ScriptedBackend())
+            check(store.sections.isEmpty, "no chats, no sections")
+        }
         for number in 1...10 {
             if case .live(let selector)? = try! AssistantTaskCorpusCommand.resolve("/corpus batch-\(number)") {
                 check(selector == "batch-\(number)", "batch command reaches the live backend")

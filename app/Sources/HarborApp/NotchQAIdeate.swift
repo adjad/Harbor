@@ -2,7 +2,7 @@
 import SwiftUI
 import AppKit
 
-// Ideate, the tab strip with wildcard tabs, and quick settings' Tabs row, rendered
+// Ideate, the tab strip with wildcard tabs, and Settings › General's Tabs row, rendered
 // to 2x PNGs for docs/ideate/mockups. The Ideate tab draws from
 // IdeateModel.qaFixture (invented data, no networking). The strip is the real
 // OverlayView's own header, mounted once per choice of tabs and cropped; the
@@ -77,7 +77,7 @@ enum NotchQAIdeate {
             await write(view, to: outDir, name: name, width: 640, settle: true)
         }
 
-        // Quick settings, General, with Ideate and Study on.
+        // Settings, General, with Ideate and Study on.
         choose([.ideate, .study], kind: .ui)
         let google = NotchGoogleModel()
         let overlay = OverlayModel()
@@ -88,15 +88,16 @@ enum NotchQAIdeate {
         kept += [overlay, loader]
         let settings = panel(header: ideateHeader) {
             QuickSettingsView(model: overlay, settings: loader, refreshes: false, cap: ideateRoom, section: .general,
-                              picking: nil, hours: UserHours(), choosingVoice: false, google: google)
+                              preset: NotchSettingsPreset(hours: UserHours(), google: google))
         }
         await write(settings, to: outDir, name: "settings-tabs-row", width: 640, settle: true)
 
         // The same row with Meet pressed at the cap: the note the press shows.
         let blocked = panel(header: ideateHeader) {
             QuickSettingsView(model: overlay, settings: loader, refreshes: false, cap: ideateRoom, section: .general,
-                              picking: nil, hours: UserHours(), choosingVoice: false, google: google,
-                              tabsBlockedNote: WildcardTabs.blockedNote(for: .meet))
+                              preset: NotchSettingsPreset(hours: UserHours(),
+                                                          tabsBlockedNote: WildcardTabs.blockedNote(for: .meet),
+                                                          google: google))
         }
         await write(blocked, to: outDir, name: "settings-tabs-row-blocked", width: 640, settle: true)
 

@@ -478,17 +478,36 @@ def stored_items(store=None, accounts: set[str] | None = None) -> list[dict]:
 def merge_native_items(items: list[dict], store=None) -> list[dict]:
     """Hook for POST /assistant/sync/calendar: EventKit's items plus the stored
     Google rows that don't duplicate an EventKit event, so the replace-set
-    keeps them. Never raises; on any error EventKit's items pass unchanged."""
+    keeps them.
+
+    Fails open: the replace-set deletes every stored Google row it is not given,
+    so when the usual merge fails (the connected-account list, say) every stored
+    Google row rides along unfiltered until the next good merge. Only when the
+    stored rows themselves cannot be read does this raise, so that sync is not
+    applied and nothing is deleted."""
     native = [it for it in items if not str(it.get("source_id") or "").startswith(PREFIX)]
-    try:
-        google = stored_items(store)
-    except Exception as exc:  # noqa: BLE001
-        print(f"[google_calendar] merge skipped: {type(exc).__name__}", flush=True)
-        return native
-    keys = {_dupe_key(it.get("title"), it.get("when_ts")) for it in native}
     from service.assistant import harbor_events
-    google = harbor_events.without_recorded(google)
+    try:
+        google = harbor_events.without_recorded(stored_items(store))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[google_calendar] merge failed, keeping every stored Google row: "
+              f"{type(exc).__name__}: {exc}", flush=True)
+        google = stored_items(store, accounts=_stored_accounts(store))
+        try:
+            google = harbor_events.without_recorded(google)
+        except Exception:  # noqa: BLE001 — a Day block shown twice beats a lost meeting
+            pass
+    keys = {_dupe_key(it.get("title"), it.get("when_ts")) for it in native}
     return native + [it for it in google if _dupe_key(it["title"], it["when_ts"]) not in keys]
+
+
+def _stored_accounts(store=None) -> set[str]:
+    """Every account that has a stored Google row, connected or not."""
+    store = store or _store()
+    with store.transaction(write=False) as db:
+        return {str(r["account"] or "").lower() for r in db.execute(
+            "SELECT DISTINCT account FROM commitments WHERE source='calendar' AND substr(source_id,1,?)=?",
+            (len(PREFIX), PREFIX))}
 
 
 _NATIVE_WRITE_KINDS = frozenset({"create_reminder", "create_calendar_event"})

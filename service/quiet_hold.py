@@ -23,7 +23,7 @@ from datetime import datetime
 from service import user_hours
 
 HELD_TYPES = frozenset({"nudge", "attention_added", "checkin", "daily_brief", "email_summary",
-                        "node_result", "codex_task_update", "google_signin_expired"})
+                        "node_result", "codex_task_update", "google_signin_expired", "urgent_notice"})
 # A week's or a day's notice can wait until morning. Nearer stages are the alert the
 # person set for this time ("T-3h", "T-30m", "T-10m", "due").
 _LEAD_REMINDER_STAGES = frozenset({"T-1w", "T-1d"})

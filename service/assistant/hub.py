@@ -24,6 +24,8 @@ class Hub:
     def __init__(self, store=None) -> None:
         self._store = store
         self._subs: set[asyncio.Queue] = set()
+        # Each subscriber's queue belongs to the loop it subscribed on.
+        self._sub_loops: dict[asyncio.Queue, asyncio.AbstractEventLoop] = {}
         self._waiters: set[asyncio.Future] = set()
         self._last_unsubscribed: float | None = None
         self._owner_loop = None
@@ -43,12 +45,17 @@ class Hub:
     def subscribe(self) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue()
         self._subs.add(q)
+        try:
+            self._sub_loops[q] = asyncio.get_running_loop()
+        except RuntimeError:
+            pass
         for waiter in self._waiters:
             if not waiter.done():
                 waiter.set_result(True)
         return q
 
     def unsubscribe(self, q: asyncio.Queue) -> None:
+        self._sub_loops.pop(q, None)
         if q in self._subs:
             self._subs.discard(q)
             if not self._subs:
@@ -98,9 +105,28 @@ class Hub:
             event = {**row['payload'], 'event_id': row['id']}
             if row['state'] != 'pending':
                 return event
-        for q in list(self._subs):
-            q.put_nowait(event)
+        self._fan_out(event)
         return event
+
+    def _fan_out(self, event: dict) -> None:
+        """Queue `event` for every subscriber, from any thread.
+
+        asyncio.Queue is not thread-safe: from another thread, put_nowait does
+        not reliably wake the stream waiting in get(), so the put is handed to
+        the queue's own loop. On that loop it happens at once, as before."""
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        for q in list(self._subs):
+            loop = self._sub_loops.get(q)
+            if loop is None or loop is running or loop.is_closed():
+                q.put_nowait(event)
+            else:
+                try:
+                    loop.call_soon_threadsafe(q.put_nowait, event)
+                except RuntimeError:
+                    pass   # the loop closed meanwhile: its stream is gone, replay delivers a durable event
 
     def prepare_nudge_delivery(self, store):
         """Bind the actual store and loop before any publication lease."""

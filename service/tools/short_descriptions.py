@@ -157,8 +157,3 @@ KEEP_PARAMETER_PROSE: dict[str, frozenset[str]] = {
     "view_emails": frozenset({"period", "strict_match", "mailbox"}),
     "view_messages": frozenset({"period", "conversation"}),
 }
-
-
-def short_description(name: str, full: str) -> str:
-    """The terse line for `name`, or `full` when the tool has no entry."""
-    return SHORT.get(name, full)

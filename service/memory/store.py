@@ -508,7 +508,10 @@ class SessionStore:
                  "turn_count": int(r["turn_count"])} for r in rows]
 
     def delete_session(self, sid: str) -> None:
-        with self._lock:
+        # Several statements, one transaction: `with self._db` commits them
+        # together or rolls them back, so a failure leaves nothing open for the
+        # next writer on this shared connection to commit.
+        with self._lock, self._db:
             workflow_ids = [row["id"] for row in self._db.execute(
                 "SELECT id FROM workflows WHERE session_id=?", (sid,)).fetchall()]
             for workflow_id in workflow_ids:
@@ -517,7 +520,6 @@ class SessionStore:
             self._db.execute("DELETE FROM workflows WHERE session_id=?", (sid,))
             self._db.execute("DELETE FROM turns WHERE session_id=?", (sid,))
             self._db.execute("DELETE FROM sessions WHERE id=?", (sid,))
-            self._db.commit()
 
     # --- persistent task workflows --------------------------------------
     def save_workflow(self, sid: str, workflow: dict) -> None:
@@ -526,7 +528,7 @@ class SessionStore:
         status = str(workflow["status"])
         now = time.time()
         payload = json.dumps(workflow, sort_keys=True, separators=(",", ":"))
-        with self._lock:
+        with self._lock, self._db:
             existing = self._db.execute(
                 "SELECT created_at FROM workflows WHERE id=?", (workflow_id,)).fetchone()
             created = float(existing["created_at"]) if existing else now
@@ -536,7 +538,6 @@ class SessionStore:
                 "VALUES (?,?,?,?,?,?,?)",
                 (workflow_id, sid, str(workflow.get("kind") or ""), status,
                  payload, created, now))
-            self._db.commit()
 
     def save_workflow_revision(self, sid: str, workflow: dict,
                                *, expected_revision: int) -> bool:
@@ -985,7 +986,7 @@ class SessionStore:
                            payload: dict | None = None) -> int:
         """Append an auditable state transition or execution observation."""
         encoded = json.dumps(payload or {}, sort_keys=True, separators=(",", ":"))
-        with self._lock:
+        with self._lock, self._db:
             row = self._db.execute(
                 "SELECT COALESCE(MAX(seq) + 1, 0) AS n FROM workflow_events "
                 "WHERE workflow_id=?", (workflow_id,)).fetchone()
@@ -994,7 +995,6 @@ class SessionStore:
                 "INSERT INTO workflow_events "
                 "(workflow_id, seq, event, payload_json, created_at) VALUES (?,?,?,?,?)",
                 (workflow_id, seq, event, encoded, time.time()))
-            self._db.commit()
         return seq
 
     def workflow_events(self, workflow_id: str) -> list[dict]:
@@ -1037,7 +1037,8 @@ class SessionStore:
             # model, or returned by a tool) is never stored.
             from service.safety.redaction import scrub
             content = scrub(content)[0]
-        with self._lock:
+        # The insert, its index triggers and the last_used update commit together or roll back.
+        with self._lock, self._db:
             # A chat deleted while its turn was still settling (DELETE /sessions/{sid}
             # mid-turn) gets nothing written back: the turns and the full-text index
             # would keep the deleted chat's text with no session row (swarm #6).
@@ -1056,7 +1057,6 @@ class SessionStore:
                 (sid, idx, role, content, tool_digest, time.time(), display_content, display_kind))
             self._db.execute("UPDATE sessions SET last_used=? WHERE id=?",
                              (time.time(), sid))
-            self._db.commit()
         return idx
 
     def turns_from(self, sid: str, start_idx: int) -> list[dict]:

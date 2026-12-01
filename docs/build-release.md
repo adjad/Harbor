@@ -104,12 +104,12 @@ tree before signing. Structure validation rechecks the modified Python files.
 The normal bundle manifest binds the final signed bytes. The signed source app
 and its upstream lock are never modified by staging.
 Changing the engine input also requires reviewing and updating this overlay;
-an unmatched engine is refused even for a preview. For 0.7.3 the overlay covers
+an unmatched engine is refused even for a preview. `engine_guard/manifest.json` is the
+authoritative list of patched files; it currently covers
 `engine_pool.py`, `process_memory_enforcer.py`, `server.py`, `engine/vlm.py`, and for the
 Metal threadgroup guard `__init__.py`, `patches/gemma4_verify_kernel.py`,
 `patches/gemma4_verify_attention.py` and `patches/mlx_lm_mtp/batch_generator.py`
-(see "Metal threadgroup limits" below). Every edit
-made for 0.7.3rc1 applies unchanged to 0.7.3; only the checksums moved. In 0.7.3rc1 oMLX removed the separate
+(see "Metal threadgroup limits" below). In 0.7.3rc1 oMLX removed the separate
 DFlash engine, so its patch and the guard's child-engine binding are gone. Engine types
 the guard has no pinned residency convention for (Splash, Decision, and any new one) are
 refused a start rather than admitted unchecked.
@@ -186,12 +186,12 @@ Source or non-commercial terms. The CPython interpreter and the oMLX DeepSeek pa
 under `components` in `engine-licenses.json`; their licence files must exist at the named path.
 oMLX's own Apache-2.0 text is `build-support/engine-licenses/oMLX-LICENSE.txt`: the oMLX
 app carries no top-level LICENSE, so it is the LICENSE file from the pinned tag of
-github.com/jundot/omlx (the repository has no NOTICE file); it is unchanged from `v0.7.0`
-through `v0.7.3`. When `engine.lock.json` moves to a new oMLX release, refresh it from
-that release's tag. The pinned release is 0.7.3 build 3574
-(`oMLX-0.7.3-macos26-27.dmg`, sha256 2acfde41…86f2, Developer ID team PSK5Q5T46L): the
-same version the user runs, whose selected tree is byte-identical to that release. Its
-admin UI lives in `omlx_web`. Harbor tracks the user's installed oMLX version, release
+github.com/jundot/omlx (the repository has no NOTICE file); it was last compared unchanged
+from `v0.7.0` through `v0.7.3`. Whenever `engine-source.json` / `engine.lock.json` move to a new
+oMLX release, re-check it against that release's tag and refresh it if it changed. The pinned
+release (tag, asset name, size and SHA-256) is recorded only in `build-support/engine-source.json`,
+and the selected tree in `engine.lock.json`; the image must carry the Developer ID team
+PSK5Q5T46L. Its admin UI lives in `omlx_web`. Harbor tracks the user's installed oMLX version, release
 candidates included; the build still takes the signed release image, never the installed
 copy, because an installed app's signature can be invalidated in place.
 
@@ -552,6 +552,11 @@ ZIP roundtrip and ad-hoc signature, then uses the repository `GITHUB_TOKEN`
 to create a draft and upload the verified bytes. Only a complete upload is
 published. Existing releases (including failed drafts) are never overwritten;
 review a failed draft before any manual recovery.
+
+The job runs in the `release-ad-hoc` environment. Create it under the repository's
+Settings > Environments and name the required reviewers there: GitHub creates a
+missing environment with no protection, so until reviewers are set the job
+publishes without waiting for an approval.
 
 The release benchmark (`scripts/release_performance.py`) is an optional measurement tool and is no
 longer a publication gate (removed by owner decision). Neither publisher takes performance inputs.

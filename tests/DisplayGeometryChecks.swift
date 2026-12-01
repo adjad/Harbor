@@ -519,22 +519,22 @@ struct DisplayGeometryChecks {
         guard let overlay = try? String(contentsOf: app.appendingPathComponent("OverlayView.swift"), encoding: .utf8),
               let cards = try? String(contentsOf: app.appendingPathComponent("ProactiveCards.swift"), encoding: .utf8)
         else { preconditionFailure("tab scroll: read the overlay's source") }
-        check(overlay.contains("case .brief:\n            tabScroll { NotchBriefView(model: model, today: todayModel, wide: panelIsWide) }"),
+        check(overlay.contains("case .brief:\n            tabScroll(.brief) { NotchBriefView(model: model, today: todayModel, wide: wide) }"),
               "Brief sits in the tab scroll")
-        check(overlay.contains("case .day:\n            tabScroll { NotchDayView(model: model, today: todayModel, wide: panelIsWide) }"),
+        check(overlay.contains("case .day:\n            tabScroll(.day) { NotchDayView(model: model, today: todayModel, wide: wide) }"),
               "Day sits in the tab scroll")
-        check(overlay.contains("case .meet:\n            tabScroll { NotchMeetingView(model: MeetingModel.shared) }"),
+        check(overlay.contains("case .meet:\n            tabScroll(.meet) { NotchMeetingView(model: MeetingModel.shared) }"),
               "Meet sits in the tab scroll")
         check(overlay.contains("NotchStudyView(model: model, study: StudyModel.shared,\n                           cap: layout.studyContentCap(headerHeight: headerHeight))"),
               "Study gets its half-screen cap and scrolls inside itself")
-        check(overlay.components(separatedBy: "tabScroll {").count - 1 == 3, "only Brief, Day and Meet scroll as a tab")
+        check(overlay.components(separatedBy: "tabScroll(.").count - 1 == 3, "only Brief, Day and Meet scroll as a tab")
         check(overlay.contains("CappedScroll(cap: layout.tabScrollCap(headerHeight: headerHeight), reveals: true,"),
               "the tab scroll is capped from the display's geometry")
         check(overlay.contains("bottom: SurfaceLayout.panelBottomPadding"), "the cap and the panel share one bottom padding")
         // Permissions and Settings are capped at the page limit and scroll inside themselves.
         check(overlay.contains("NotchPermissionsView(model: model, cap: layout.pageContentCap(headerHeight: headerHeight))"),
               "Permissions gets the page cap")
-        check(overlay.contains("QuickSettingsView(model: model, settings: settings,\n                              cap: layout.pageContentCap(headerHeight: headerHeight))"),
+        check(overlay.contains("QuickSettingsView(model: model, settings: settings, setup: setup,\n                              cap: layout.pageContentCap(headerHeight: headerHeight))"),
               "Settings gets the page cap")
         for page in ["NotchPermissionsView.swift", "QuickSettingsView.swift"] {
             let text = (try? String(contentsOf: app.appendingPathComponent(page), encoding: .utf8)) ?? ""

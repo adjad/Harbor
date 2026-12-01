@@ -611,11 +611,6 @@ def _terminal_destination(payload: str) -> tuple[int, str] | None:
     return relation.start(), recipient
 
 
-def split_delivery(text: str) -> tuple[str, Delivery | None]:
-    composed = _compose(text, _clauses(text))
-    return composed.source, composed.delivery
-
-
 def _compose(text: str, clauses: tuple[Clause, ...]) -> Composition:
     """Separate a source from effect clauses, retaining original query bytes."""
     source_end, delivery, continuations = len(text), None, []

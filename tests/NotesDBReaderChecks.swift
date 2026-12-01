@@ -219,6 +219,29 @@ import SQLite3
         check(R(storePath: legacyPath).readNotes() == "1678307200\u{01}Kept\u{01}Home\u{01}Kept\u{02}",
               "an older store still leaves Recently Deleted out")
 
+        // A store that marks locked notes: a locked note is left out, title and all. A date
+        // too large for Int64 reads as unknown (0) instead of trapping.
+        let lockedTables = noteTables.replacingOccurrences(
+            of: "ZMARKEDFORDELETION INTEGER);", with: "ZMARKEDFORDELETION INTEGER, ZISPASSWORDPROTECTED INTEGER);")
+        check(lockedTables != noteTables, "the locked fixture adds its column")
+        let lockedRows = """
+            INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (10, 3, NULL, 'Home', NULL, NULL, 0, NULL);
+            INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (1, 5, 'Open', NULL, 700000000, 10, 0, 0);
+            INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (2, 5, 'Locked secret title', NULL, 710000000, 10, 0, 1);
+            INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (3, 5, 'Unmarked', NULL, 1e300, 10, 0, NULL);
+            INSERT INTO ZICNOTEDATA VALUES (1, X'\(hex(store("Open")))');
+            INSERT INTO ZICNOTEDATA VALUES (2, X'\(hex(store("Locked body")))');
+            INSERT INTO ZICNOTEDATA VALUES (3, X'\(hex(store("Unmarked")))');
+            """
+        let lockedPath = root.appendingPathComponent("Locked.sqlite").path
+        check(sqlite3_open(lockedPath, &db) == SQLITE_OK, "fixture open")
+        check(sqlite3_exec(db, lockedTables + lockedRows, nil, nil, nil) == SQLITE_OK, "fixture")
+        sqlite3_close(db)
+        let lockedGot = R(storePath: lockedPath).readNotes()
+        check(lockedGot == "0\u{01}Unmarked\u{01}Home\u{01}Unmarked\u{02}"
+                         + "1678307200\u{01}Open\u{01}Home\u{01}Open\u{02}",
+              "a password-protected note is never read: \(String(describing: lockedGot))")
+
         // The same store with every page after the first two blanked: it opens
         // and its tables are known, but the read stops before any row. That is
         // a failed read with the plain reason, never an empty or shorter Notes.

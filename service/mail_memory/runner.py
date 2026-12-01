@@ -26,7 +26,10 @@ IMPORTANT rules:
   walk runs on the user's chosen cloud model, with no local residency checks;
   mail text goes nowhere else and the facts stay in facts.db.
 - One email that keeps failing (no reply, a truncated reply, an unreadable
-  file) is retried once and then retired; it never holds up the queue.
+  file) is retried an hour later, then a day, two and four days later
+  (store.fail), and counted as unchecked meanwhile; it never holds up the queue.
+- Important mail is never filtered out: the prefilter reads doubtful mail last
+  instead of never (extract.tier), and mail from the last 48 hours is read first.
 - A user's turn wins: the call is cancelled the moment one starts.
 - Mode "live" (the default, the user's choice for rc2) lets the Brief show
   the important suggestions (`importance.judge`); "shadow" extracts and records
@@ -107,7 +110,12 @@ def _prune(st, now: float) -> None:
 def window_days() -> int:
     from service.inference.remote_policy import cloud_everything_active
     return CLOUD_WINDOW_DAYS if cloud_everything_active() else WINDOW_DAYS
-INDEX_EVERY_S = 6 * 3600
+# Reading Mail's index takes no model time, so today's mail is queued within the hour on
+# power; on battery it stays at the old six hours. Low Power Mode or battery under 30%
+# skips it entirely (`tick`).
+INDEX_EVERY_S = 3600
+INDEX_BATTERY_EVERY_S = 6 * 3600
+RECONSIDER_DAYS = 14
 BETWEEN_GAP_S = 90
 AWAY_GAP_S = 5
 # The assistant scheduler's own pace (scheduler.TICK_S), kept here so the walk
@@ -489,16 +497,36 @@ def note_ok(*, now: float | None = None) -> None:
 
 # --- the tick -----------------------------------------------------------------------
 
-async def _gmail_excluded() -> frozenset:
-    """Message-IDs Gmail filed under Promotions, Social or Forums, for connected Gmail
-    accounts. Unknown (not connected, or a read failed) leaves Mail's own categories
-    and the header guess to decide."""
+async def _gmail_tab(tabs: tuple[str, ...]) -> frozenset:
     try:
         from service import gmail_source
-        found = await gmail_source.tab_message_ids(window_days())
+        found = await gmail_source.tab_message_ids(window_days(), tabs=tabs)
     except Exception:  # noqa: BLE001
         found = None
     return frozenset(found or ())
+
+
+async def _gmail_excluded() -> frozenset:
+    """Message-IDs Gmail filed under Promotions or Social, for connected Gmail
+    accounts. Unknown (not connected, or a read failed) leaves Mail's own categories
+    and the header guess to decide."""
+    return await _gmail_tab(("promotions", "social"))
+
+
+async def _gmail_forums() -> frozenset:
+    """Message-IDs in Gmail's Forums tab: mailing lists, which carry real school and
+    community deadlines, so they are read last (extract.LOW), never dropped."""
+    return await _gmail_tab(("forums",))
+
+
+def _gmail_connected() -> bool:
+    """Whether gmail.json names any account (no Keychain read); True when that can't be
+    told, so an empty tab list is never taken for "Gmail answered"."""
+    try:
+        from service import gmail_source
+        return bool(gmail_source.named_accounts())
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def _model_key() -> str:
@@ -538,11 +566,22 @@ async def tick(*, now: float | None = None) -> float:
     on_ac, pct, low = power
     saving = low or (not on_ac and pct is not None and pct < 30)
     last_index = float(st.meta("last_index") or 0)
-    if not saving and now - last_index >= INDEX_EVERY_S:
+    if not saving and now - last_index >= (INDEX_EVERY_S if on_ac else INDEX_BATTERY_EVERY_S):
         rows, capped = await read_index(window_days())
         excluded = await _gmail_excluded()
-        merged = await asyncio.to_thread(st.upsert_index, rows, lambda r: extract.tier(r, excluded), now)
-        merged["gmail_tab"] = await asyncio.to_thread(st.exclude, excluded) if excluded else 0
+        forums = await _gmail_forums()
+        # Skips made under older prefilter rules are looked at again once, for recent
+        # mail, and only when Gmail's tabs are known (or no Gmail is connected), so a
+        # failed tab lookup never brings back every promotion.
+        known = bool(excluded) or not await asyncio.to_thread(_gmail_connected)
+        merged = await asyncio.to_thread(
+            st.upsert_index, rows, lambda r: extract.tier(r, excluded, forums), now,
+            prefilter=extract.PREFILTER, reconsider_since=now - RECONSIDER_DAYS * 86400 if known else None)
+        # A tab list that arrives after the first index retires pending mail, except
+        # mail whose subject carries an obligation (tier() keeps it, read last).
+        retire = {r["rfc_message_id"] for r in rows
+                  if r.get("rfc_message_id") in excluded and extract.tier(r, excluded, forums) is None}
+        merged["gmail_tab"] = await asyncio.to_thread(st.exclude, retire) if retire else 0
         if rows and not capped:
             merged["accounts_forgotten"] = await asyncio.to_thread(_forget_gone_accounts, st, rows, now)
         st.set_meta("last_index", str(now))
@@ -600,7 +639,8 @@ async def tick(*, now: float | None = None) -> float:
     note_ok(now=now)
     try:
         # Off the loop: a 256 KB HTML body is parsed in pure Python, which yields the GIL.
-        email = await asyncio.to_thread(extract.parse_raw, raw, row["ts"])
+        email = await asyncio.to_thread(extract.parse_raw, raw, row["ts"], reminders=True,
+                                        sent_by_user=row["box"] == "sent")
     except Exception as exc:  # noqa: BLE001 — a malformed message is this email's problem only
         if facts_only:
             st.set_facts_state(row["key"], "failed")
@@ -612,7 +652,7 @@ async def tick(*, now: float | None = None) -> float:
         st.set_meta("last_index", "0")
         log.info("mail memory: index moved under us; refreshing")
         return gap
-    if len(email.body) < 20:
+    if len(email.body) < extract.MIN_BODY:     # inbox mail falls back to its whole text first (`_clean`)
         if facts_only:
             st.set_facts_state(row["key"], "skipped")
         else:

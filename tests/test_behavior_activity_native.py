@@ -119,17 +119,18 @@ def test_signal_settings_async_order(tmp_path):
 def test_global_learning_settings_confirmation(tmp_path):
     """Actual consent state/methods/copy, with manually ordered HTTP outcomes."""
     root = Path(__file__).resolve().parents[1]
-    source = (root / "app/Sources/HarborApp/SettingsView.swift").read_text()
+    source = (root / "app/Sources/HarborApp/SettingsLoader.swift").read_text()
     properties = source[source.index("    @Published var behaviorEnabled"):
                         source.index("    @Published var behaviorForgetStatus")]
     methods = source[source.index("    func refreshBehavior() async"):
                      source.index("    /// Deletes everything Harbor learned")]
-    # The copy lives on the app-scoped loader, so Settings and the notch's
-    # quick settings show exactly the same words.
+    # The copy lives on the app-scoped loader, and the notch's Settings › Privacy
+    # shows exactly those words.
     copy_start = source.index("    var behaviorExplanation: String {")
     copy_end = source.index("    func setIdleMinutes", copy_start)
     copy = source[copy_start:copy_end]
-    assert "private var behaviorExplanation: String { loader.behaviorExplanation }" in source
+    privacy = (root / "app/Sources/HarborApp/NotchSettings/NotchSettingsPrivacy.swift").read_text()
+    assert 'NotchSettingsRow("Learn my routines", help: settings.behaviorExplanation)' in privacy
     client_source = (root / "app/Sources/HarborApp/HarborClient.swift").read_text()
     client_methods = client_source[client_source.index("    func setBehaviorEnabled("):
                                    client_source.index("    // DELETE /behavior/data")]

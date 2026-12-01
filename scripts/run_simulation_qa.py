@@ -255,6 +255,8 @@ PROFILE_TESTS = {
         # The notch panel takes the keyboard on every asked-for open and every press (source checks).
         "tests/test_panel_keyboard.py",
         "tests/test_model_use_groups.py",
+        # Settings › Models › Advanced: sampling, model folders, GPU caps; tmp_path state, no engine or port.
+        "tests/test_advanced_settings.py",
         # Full Disk Access's live probe, the single relaunch path, provisional notifications, per-version names (source checks).
         "tests/test_access_probe.py",
         "tests/test_shell_local_service_deny.py",
@@ -273,8 +275,8 @@ PROFILE_TESTS = {
     # Fresh-install model detection over fake model folders and fake /v1/models answers.
     "tests/test_setup_existing_omlx.py",
     "tests/test_onboarding_window.py",
-    # Settings and Setup as sections of the Harbor window, read from the Swift sources.
-    "tests/test_settings_in_window.py",
+    # Settings and the setup guide in the notch, read from the Swift sources.
+    "tests/test_settings_in_notch.py",
     # The app's idle-time polling cadences, read from the Swift and service sources.
     "tests/test_idle_polling_swift_contract.py",
     "tests/test_super_model_routing.py",
@@ -376,6 +378,40 @@ PROFILE_TESTS = {
 # is classified here; this prevents an innocently named live test from entering
 # an offline release gate without review.
 ADDITIONAL_FULL_TESTS = {
+    # The audit's regression tests: pure Python over scratch stores, fakes and source text; the
+    # reader-sandbox module starts real sandboxed children on synthetic files and skips where
+    # a sandbox cannot be nested.
+    "tests/test_mail_outside_inbox_is_considered.py",
+    # Renders every Mail and Messages script from the Swift builders and compiles it with
+    # osacompile (dictionary only; nothing is sent to either app). Skips where that is unavailable.
+    "tests/test_mail_scripts_compile.py",
+    "tests/test_urgent_notice.py",
+    # Each Gmail and Calendar request in the code against Google's published description of it.
+    "tests/test_google_requests_match_api.py",
+    # Found by the live run of the packaged service with no engine: /models and /health.
+    "tests/test_engine_down_routes.py",
+    "tests/test_brief_lists_show_everything.py",
+    "tests/test_important_mail_not_filtered.py",
+    "tests/test_important_texts_not_filtered.py",
+    "tests/test_mail_held_and_unchecked_visible.py",
+    "tests/test_mail_memory_keeps_important.py",
+    "tests/test_notch_rows_keep_unanswered.py",
+    "tests/test_partial_sync_keeps_items.py",
+    "tests/test_proactive_keeps_important_candidates.py",
+    "tests/test_triage_keeps_important.py",
+    "tests/test_audit_background_resilience.py",
+    "tests/test_audit_document_child_sandbox.py",
+    "tests/test_audit_fs_read_private_paths.py",
+    "tests/test_audit_phone_token_idle_expiry.py",
+    "tests/test_cache_restore_recorded_install.py",
+    "tests/test_email_triage_account.py",
+    "tests/test_harbor_reset_legacy_keychain.py",
+    "tests/test_notch_overlay_audit_fixes.py",
+    "tests/test_notch_settings_complete.py",
+    "tests/test_notch_ui_hit_targets_and_states.py",
+    "tests/test_script_runner_html_policy.py",
+    "tests/test_sync_persist_and_proactive_races.py",
+    "tests/test_window_planner_memory_ui.py",
     "tests/test_final_weather_place.py",
     "tests/test_final_emails_to_answer.py",
     # rc3 fix batch: one file per fixed area (pure Python, stub models, scratch stores, or source
@@ -1081,6 +1117,7 @@ _NATIVE_GATE_DEPENDENCIES = {
     "native/mail-recache-contract": "native/mail-recache-compile",
     "native/panel-key-contract": "native/panel-key-compile",
     "native/model-use-groups-contract": "native/model-use-groups-compile",
+    "native/advanced-settings-contract": "native/advanced-settings-compile",
     "native/access-probe-contract": "native/access-probe-compile",
     "native/look-capture-path-contract": "native/look-capture-path-compile",
     "native/relaunch-speed-contract": "native/relaunch-speed-compile",
@@ -1380,6 +1417,7 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
     mail_recache = str(build_dir / "mail-recache")
     panel_key = str(build_dir / "panel-key")
     model_use_groups = str(build_dir / "model-use-groups")
+    advanced_settings = str(build_dir / "advanced-settings")
     access_probe = str(build_dir / "access-probe")
     look_capture_path = str(build_dir / "look-capture-path")
     know_you = str(build_dir / "know-you")
@@ -1588,6 +1626,16 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
             ],
         ),
         ("native/model-use-groups-contract", [model_use_groups]),
+        (
+            "native/advanced-settings-compile",
+            [
+                TRUSTED_SWIFTC, "-parse-as-library", "-swift-version", "5",
+                "-module-cache-path", module_cache,
+                "app/Sources/HarborApp/AdvancedSettings.swift",
+                "tests/AdvancedSettingsChecks.swift", "-o", advanced_settings,
+            ],
+        ),
+        ("native/advanced-settings-contract", [advanced_settings]),
         (
             "native/access-probe-compile",
             [

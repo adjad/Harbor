@@ -34,6 +34,8 @@ struct NotchBriefView: View {
     @State private var keyboardNav = false
     /// "Keeping in mind" shows four lines until the person asks for all.
     @State private var showAllInMind = false
+    /// The tiles whose list is opened past its first few lines ("+N more · Show all").
+    @State private var showAllIn: Set<BriefTile> = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// The QA driver's full render: the proactive section without its scroll cap.
@@ -506,6 +508,8 @@ struct NotchBriefView: View {
                             .lineLimit(1).fixedSize()
                     }
                     .padding(.leading, width + Self.labelGap)
+                    // The title and course may be cut short; the whole of both on hover.
+                    .help([assignment.title, item.course].filter { !$0.isEmpty }.joined(separator: " · "))
                 }
                 if let more = rows.moreLine {
                     Text(more).font(.harbor(size: 11)).foregroundStyle(Theme.textMuted)
@@ -524,11 +528,24 @@ struct NotchBriefView: View {
     }
 
     private func tileList(_ tile: BriefTile, _ detail: BriefDetail) -> some View {
-        let width = Self.labelWidth(detail.lines)
+        let showAll = showAllIn.contains(tile)
+        // Every line is kept; the ones past the first few sit under "+N more · Show all".
+        let lines = detail.visible(showAll: showAll)
+        let width = Self.labelWidth(lines)
         return VStack(alignment: .leading, spacing: 6) {
             Text(tile.title.uppercased()).font(.harbor(size: 10, design: .monospaced)).foregroundStyle(Theme.textMuted)
                 .accessibilityAddTraits(.isHeader)
-            ForEach(detail.lines) { row($0, width: width) }
+            ForEach(lines) { line in
+                if line.toggle {
+                    BriefShowAllButton(hidden: detail.foldedCount, expanded: showAll) {
+                        if showAll { showAllIn.remove(tile) } else { showAllIn.insert(tile) }
+                        model.onResize()
+                    }
+                    .padding(.leading, width + Self.labelGap)
+                } else {
+                    row(line, width: width)
+                }
+            }
             Button {
                 if let action = detail.action { BriefFix.open(action) }
                 else { NotchChrome.open(detail.source) }
@@ -871,15 +888,13 @@ struct BriefContent {
     }
 }
 
-/// Opens a Brief or Day fix link. Harbor's own Settings > Google (a Google
-/// account to reconnect) opens on its Google pane, through the notification
-/// AppDelegate observes (.harborOpenSettings); everything else is a System Settings page
+/// Opens a Brief or Day fix link. A Google account to reconnect opens Harbor's
+/// own settings on the Google section, through the notification AppDelegate
+/// observes (.harborOpenSettings); everything else is a System Settings page
 /// (Permissions.openFix, which asks in Harbor first when macOS never has).
 enum BriefFix {
     @MainActor static func open(_ action: BriefDetail.Action) {
         if action == BriefDetail.googleSettings {
-            // SettingsView's @AppStorage pane, so an open Settings window switches too.
-            UserDefaults.standard.set("google", forKey: "HarborSettingsPane")
             NotificationCenter.default.post(name: .harborOpenSettings, object: nil)
             return
         }

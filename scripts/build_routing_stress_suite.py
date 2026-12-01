@@ -10,6 +10,7 @@ import collections
 import hashlib
 import itertools
 import json
+import os
 import random
 import re
 from pathlib import Path
@@ -886,12 +887,14 @@ The first 750 cases vary five-tool combinations and request order; the remaining
         heading = f"## {gn:02d}. {title}\n\n{purpose}\n\n"
         content = heading + "\n".join(case_markdown(c) for c in selected)
         p.write_text("# Review only — no tests run\n\n" + content)
-        toc.append(f"| {selected[0]['id']}–{selected[-1]['id']} | [{title}]({p}) | 50 |")
+        toc.append(f"| {selected[0]['id']}–{selected[-1]['id']} | [{title}]({p.name}) | 50 |")
     index.append("\n".join(toc))
+    # Links relative to the docs folder, so the index reads the same in any checkout.
+    fixtures = os.path.relpath(OUT, DOCS)
     index += ["", "## Full files", "",
-              f"- [Machine-readable suite and context]({OUT / 'suite.json'})",
-              f"- [Per-tool coverage map]({OUT / 'coverage.json'})",
-              f"- [Execution and grading protocol]({OUT / 'manifest.json'})", "",
+              f"- [Machine-readable suite and context]({fixtures}/suite.json)",
+              f"- [Per-tool coverage map]({fixtures}/coverage.json)",
+              f"- [Execution and grading protocol]({fixtures}/manifest.json)", "",
               "## Coverage summary", "", "```json", json.dumps(stats, indent=2), "```", "",
               "## Representative cases", ""]
     # Preview the exact first entry in each of the 20 categories, not new prompts.

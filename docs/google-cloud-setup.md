@@ -157,7 +157,7 @@ Testing-mode limits:
 
 ## 8. Paste it into Harbor and connect your own account
 
-1. Open Harbor's Settings (**⌘,** or the notch gear ▸ **All settings**; it opens in the Harbor window) ▸ **Google**.
+1. Open Harbor's Settings (**⌘,** or the gear in the notch; it opens in the notch) ▸ **Google**.
 2. Open **Advanced ▸ Use your own OAuth client**:
    - Paste the **OAuth client ID**.
    - Paste the **Client secret**.

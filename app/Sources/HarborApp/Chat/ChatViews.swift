@@ -1,8 +1,9 @@
 import SwiftUI
 import AppKit
+import Combine
 
 /// What the sidebar's shortcuts open, through HarborRouter (AppDelegate), which
-/// lands each on its section of this window or in the notch.
+/// lands each on its section of this window or in the notch (Settings).
 struct ChatLaunchers {
     var today: () -> Void = {}
     var research: () -> Void = {}
@@ -50,13 +51,6 @@ struct ChatRootView: View {
                     ResearchHomeView(library: library, launchers: launchers, sidebarVisible: $sidebarVisible)
                         .transition(.opacity)
                 }
-            case .settings:
-                if let loader = navigation.settings {
-                    SettingsHomeView(loader: loader, setup: navigation.setup,
-                                     setupStandsInForWelcome: navigation.setupStandsInForWelcome,
-                                     sidebarVisible: $sidebarVisible)
-                        .transition(.opacity)
-                }
             }
             }
             .animation(Theme.Motion.panel(reduceMotion: reduceMotion), value: navigation.section)
@@ -75,10 +69,10 @@ struct ChatRootView: View {
         // VoiceOver hears a reply as words, not Markdown: the notch's own cleanup.
         .onAppear { store.spokenText = SpokenText.plain }
         .task { await store.refreshWhenReady() }
-        // Coming back from Settings (or any window) re-reads whether answers may
-        // go to the cloud, so the Local label is never older than the last switch.
-        // Settings is a section of this same window, so a model change there and
-        // the switch back to Chats re-read it too: no window becomes key for those.
+        // Coming back from any window re-reads whether answers may go to the cloud,
+        // so the Local label is never older than the last switch. A model change in
+        // the notch's settings need not move the keyboard here, so the change itself
+        // and the switch back to Chats re-read it too.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             Task { await store.refreshCloudUse() }
         }
@@ -164,19 +158,21 @@ struct ChatSidebar: View {
                            action: launchers.memory)
                 // Smart Search (⇧⌘F) reads the app in front, which from here is Harbor
                 // itself, so it has no row: ⌘K searches chats.
-                ChatNavRow(symbol: "gearshape", title: "Settings", selected: navigation.section == .settings,
-                           action: launchers.settings)
+                // Settings are in the notch: this opens them there.
+                ChatNavRow(symbol: "gearshape", title: "Settings", action: launchers.settings)
+                    .help("Settings are in the notch")
             }
             .padding(.horizontal, 8)
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1, pinnedViews: []) {
-                    if store.sections.isEmpty {
+                    let sections = store.sections
+                    if sections.isEmpty {
                         Text(store.search.isEmpty ? (store.reachable ? "No chats yet." : "Harbor isn't running.") : "No matches.")
                             .font(.harbor(.footnote, on: .window)).foregroundStyle(ChatTheme.text3)
                             .padding(.horizontal, 12).padding(.top, 14)
                     }
-                    ForEach(store.sections, id: \.title) { section in
+                    ForEach(sections, id: \.title) { section in
                         Text(section.title.uppercased())
                             .font(.harbor(.caption, on: .window, weight: .medium)).tracking(1.0)
                             .foregroundStyle(ChatTheme.text3)
@@ -227,22 +223,46 @@ private struct ChatNavRow: View {
 }
 
 private struct ChatHistoryRow: View {
-    @ObservedObject var conversation: ChatConversation
+    // Not observed as a whole: a chat publishes on every streamed token, and the
+    // row shows only its title and whether a card waits, kept below as they change.
+    let conversation: ChatConversation
     let isSelected: Bool
     let select: () -> Void
     let delete: () -> Void
     @State private var hovering = false
     @State private var confirmDelete = false
+    @State private var title: String
+    /// ChatConversation.hasPendingApproval.
+    @State private var waiting: Bool
+
+    init(conversation: ChatConversation, isSelected: Bool,
+         select: @escaping () -> Void, delete: @escaping () -> Void) {
+        self.conversation = conversation
+        self.isSelected = isSelected
+        self.select = select
+        self.delete = delete
+        _title = State(initialValue: conversation.title)
+        _waiting = State(initialValue: conversation.hasPendingApproval)
+    }
+
+    /// hasPendingApproval from the values being published (a publisher sends
+    /// before the property is stored), told only when it changes.
+    private var waitingChanges: AnyPublisher<Bool, Never> {
+        conversation.$busy.combineLatest(conversation.$messages)
+            .map { busy, messages in ChatConversation.pendingApproval(busy: busy, messages: messages) }
+            .removeDuplicates()
+            .eraseToAnyPublisher()
+    }
 
     var body: some View {
         Button(action: select) {
             HStack(spacing: 8) {
-                Text(conversation.title)
+                Text(title)
                     .font(.harbor(.body, on: .window)).lineLimit(1).truncationMode(.tail)
                     .foregroundStyle(isSelected ? ChatTheme.text : ChatTheme.text2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 // A card in this chat is waiting for a yes, wherever the reader is now.
-                if conversation.hasPendingApproval {
+                if waiting {
                     Circle().fill(ChatTheme.amber).frame(width: 7, height: 7)
                         .help("Waiting for your OK")
                         .accessibilityHidden(true)
@@ -254,17 +274,19 @@ private struct ChatHistoryRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(conversation.title)
+        .help(title)
         .contextMenu { Button("Delete chat…", role: .destructive) { confirmDelete = true } }
         .confirmationDialog("Delete this chat?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete chat", role: .destructive, action: delete)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("\"\(conversation.title)\" and its history will be removed from this Mac.")
+            Text("\"\(title)\" and its history will be removed from this Mac.")
         }
-        .accessibilityLabel(conversation.title)
-        .accessibilityValue(conversation.hasPendingApproval ? "Waiting for your OK" : "")
+        .accessibilityLabel(title)
+        .accessibilityValue(waiting ? "Waiting for your OK" : "")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .onReceive(conversation.$title.removeDuplicates()) { title = $0 }
+        .onReceive(waitingChanges) { waiting = $0 }
     }
 }
 
@@ -277,15 +299,18 @@ private struct ChatSidebarFooter: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 7) {
                     Circle().fill(store.reachable ? ChatTheme.ok : ChatTheme.amber).frame(width: 7, height: 7)
-                    Text(store.reachable ? status : "Harbor isn't running")
-                        .font(.harbor(.footnote, on: .window, design: .monospaced)).foregroundStyle(ChatTheme.text2).lineLimit(1)
+                    if store.reachable, let selected = store.selected {
+                        ChatFooterStatus(conversation: selected)
+                    } else {
+                        ChatFooterStatus.line(store.reachable ? "Ready" : "Harbor isn't running")
+                    }
                 }
                 Text(store.reachable ? machineLine : "Start Harbor from the menu bar")
                     .font(.harbor(.footnote, on: .window, design: .monospaced)).foregroundStyle(ChatTheme.text3)
             }
             Spacer()
             Button(action: launchers.settings) { Image(systemName: "slider.horizontal.3") }
-                .buttonStyle(ChatIconButtonStyle()).help("Settings").accessibilityLabel("Settings")
+                .buttonStyle(ChatIconButtonStyle()).help("Settings, in the notch").accessibilityLabel("Settings")
         }
         .padding(.horizontal, 16).padding(.vertical, 11)
     }
@@ -297,11 +322,25 @@ private struct ChatSidebarFooter: View {
         case .none: return "This Mac"
         }
     }
+}
+
+/// The footer's model and speed, from the open chat's latest answer. It observes
+/// that chat itself (the store does not pass a chat's changes on), so the line
+/// changes when an answer finishes.
+private struct ChatFooterStatus: View {
+    @ObservedObject var conversation: ChatConversation
+
+    var body: some View { Self.line(status) }
 
     private var status: String {
-        guard let meta = store.selected?.latestAssistant?.meta, !meta.model.isEmpty else { return "Ready" }
+        guard let meta = conversation.latestAssistant?.meta, !meta.model.isEmpty else { return "Ready" }
         let speed = meta.tokensPerSecond > 0 ? " · \(meta.tokensPerSecond) tok/s" : ""
         return meta.shortModel + speed
+    }
+
+    static func line(_ text: String) -> some View {
+        Text(text)
+            .font(.harbor(.footnote, on: .window, design: .monospaced)).foregroundStyle(ChatTheme.text2).lineLimit(1)
     }
 }
 
@@ -897,9 +936,11 @@ struct ChatTraceView: View {
                     HStack(spacing: 10) {
                         Image(systemName: tool.kind.symbol).font(.harbor(size: 12)).foregroundStyle(ChatTheme.blue).frame(width: 16)
                         Text(tool.title).font(.harbor(.body, on: .window)).foregroundStyle(ChatTheme.text2).lineLimit(1)
+                            .help(tool.title)
                         Spacer(minLength: 8)
                         Text(tool.detail).font(.harbor(.footnote, on: .window, design: .monospaced))
                             .foregroundStyle(tool.decision == "deny" ? ChatTheme.danger : ChatTheme.text3).lineLimit(1)
+                            .help(tool.detail)
                     }
                     .padding(.horizontal, 12).padding(.vertical, 8)
                 }

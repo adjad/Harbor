@@ -10,7 +10,9 @@ import Foundation
 // the background, so what runs is always in plain sight. Terminal gets a private
 // `.command` file opened like any document (NSWorkspace), not Apple Events, so macOS
 // never asks for Automation access to Terminal; the files delete themselves when the
-// window's shell exits.
+// window's shell exits. An HTML block opens in Safari from one click because the page
+// can't act: it is written with a policy that turns off script, network loads and form
+// posts (lockedDownHTML), since the model's HTML may be shaped by a mail or web page.
 enum ScriptRunner {
     // Where a code block's language tag says it belongs. `interpreter == nil`
     // for shell/sh/bash/zsh means "run the file directly" (it is written 0700);
@@ -71,7 +73,7 @@ enum ScriptRunner {
         case .terminal:
             return
         case .safari:
-            guard let path = writeTemp(code, ext: "html") else { return }
+            guard let path = writeTemp(lockedDownHTML(code), ext: "html") else { return }
             openWithApp("Safari", path: path)
         case .pages:
             guard let path = writeTemp(code, ext: "txt") else { return }
@@ -169,13 +171,43 @@ enum ScriptRunner {
         try? p.run()
     }
 
-    private static func writeTemp(_ content: String, ext: String) -> String? {
-        let path = FileManager.default.temporaryDirectory
-            .appendingPathComponent("harbor-\(UUID().uuidString).\(ext)")
+    /// The Content-Security-Policy an HTML block opens under: no script at all (inline
+    /// script could still navigate away with data), nothing fetched from the network
+    /// (images only as data: URLs, styles only inline), no form posts and no <base>.
+    static let htmlPolicy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+        + "form-action 'none'; base-uri 'none'"
+
+    /// `html` as it is written to disk. Every `http-equiv` in it is renamed, so a meta
+    /// refresh can't navigate on its own; then the policy and DNS prefetching off go in as
+    /// the document's first elements (after a doctype, so the page keeps standards mode),
+    /// which the parser places in <head> ahead of anything the page says.
+    static func lockedDownHTML(_ html: String) -> String {
+        let neutral = html.replacingOccurrences(of: "http-equiv", with: "data-harbor-blocked",
+                                                options: .caseInsensitive)
+        let policy = "<meta http-equiv=\"Content-Security-Policy\" content=\"\(htmlPolicy)\">"
+            + "<meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">"
+        let trimmed = neutral.drop(while: { $0.isWhitespace })
+        if trimmed.lowercased().hasPrefix("<!doctype"), let close = trimmed.firstIndex(of: ">") {
+            let after = trimmed.index(after: close)
+            return String(trimmed[..<after]) + policy + String(trimmed[after...])
+        }
+        return policy + neutral
+    }
+
+    /// A new folder only this user can read (0700), holding the one file (0600).
+    static func writeTemp(_ content: String, ext: String,
+                          in base: URL = FileManager.default.temporaryDirectory) -> String? {
+        let fm = FileManager.default
+        let dir = base.appendingPathComponent("harbor-open-\(UUID().uuidString)", isDirectory: true)
+        let path = dir.appendingPathComponent("harbor.\(ext)")
         do {
-            try content.write(to: path, atomically: true, encoding: .utf8)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: false,
+                                   attributes: [.posixPermissions: 0o700])
+            try Data(content.utf8).write(to: path, options: .withoutOverwriting)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
             return path.path
         } catch {
+            try? fm.removeItem(at: dir)
             return nil
         }
     }

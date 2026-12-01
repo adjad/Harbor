@@ -32,14 +32,24 @@ _available = False
 _unavailable_reason = ""
 # Why the last read failed, as MessagesReader.swift classified the error itself
 # (MessagesReadFailure): "full_disk_access" only when macOS refused chat.db or
-# SQLite said "authorization denied"; "missing" or "unreadable" otherwise.
+# SQLite said "authorization denied"; "missing" for no chat.db; "transient" for
+# a busy, locked or interrupted read (after one retry); "unreadable" otherwise.
 _unavailable_kind = ""
-_READ_FAILURE_KINDS = frozenset({"full_disk_access", "missing", "unreadable"})
+_READ_FAILURE_KINDS = frozenset({"full_disk_access", "missing", "transient", "unreadable"})
 FULL_DISK_ACCESS_REASON = ("Harbor needs Full Disk Access to read Messages. Open System Settings "
                            "\u2192 Privacy & Security \u2192 Full Disk Access and turn on Harbor.")
 # A restored cache belongs to the previous process. Only cache_messages(),
 # reached by a live MessagesReader POST, completes the current launch.
 _sync_completed = False
+# A failed read of kind "transient" or "unreadable" (a busy or locked chat.db, an SQLite error)
+# keeps this launch's last good read on show instead of blanking every text for
+# the next five-minute cycle. When those reads started failing (0.0: the data
+# is current) and what the reader said. Permission loss and a missing chat.db
+# still clear, and the last good read is kept at most _STALE_GRACE_SECONDS.
+_stale_since = 0.0
+_stale_reason = ""
+_TRANSIENT_READ_FAILURE_KINDS = frozenset({"transient", "unreadable"})
+_STALE_GRACE_SECONDS = 30 * 60
 
 _client: OMLXClient | None = None
 
@@ -427,13 +437,25 @@ def cache_messages(lines: str, available: bool, reason: str = "", kind: str = ""
     with _snapshot_lock:
         global _lines, _available, _unavailable_reason, _unavailable_kind, _sync_completed
         global _snapshot_generation, _snapshot_captured_at, _publication_expires_monotonic, _issued_snapshot
-        global _records_memo, _digits_blob
+        global _records_memo, _digits_blob, _stale_since, _stale_reason
         _publication_authority.withdraw()
+        now = time.time()
+        if (not available and kind in _TRANSIENT_READ_FAILURE_KINDS and _available and _sync_completed
+                and 0 <= now - _snapshot_captured_at <= _STALE_GRACE_SECONDS):
+            # Serve the last good read, marked stale. It stays "ready" for the
+            # Brief, Ask and the workspace; the receipt-bound getters below
+            # refuse it, so nothing certifies it as a current read.
+            _issued_snapshot = None
+            _snapshot_generation += 1
+            _stale_since = _stale_since or now
+            _stale_reason = reason
+            return
+        _stale_since, _stale_reason = 0.0, ""
         _records_memo = None
         _digits_blob = (None, "")
         _issued_snapshot = None
         _snapshot_generation += 1
-        _snapshot_captured_at = time.time()
+        _snapshot_captured_at = now
         _lines = lines or ""
         _available = available
         _unavailable_reason = "" if available else reason
@@ -510,16 +532,24 @@ def structured_messages_snapshot() -> dict:
                     or type(item.get("reached_row_limit")) is not bool:
                 malformed += 1
                 continue
+            # Optional: placeholder rows for messages whose body could not be decoded.
+            unreadable = item.get("unreadable", 0)
+            if type(unreadable) is not int or unreadable < 0:
+                malformed += 1
+                continue
             coverage = {key: item[key] for key in ("attempted", "emitted", "skipped", "truncated",
                                                     "limit", "byte_limit", "window_days", "row_limit",
                                                     "reached_row_limit")}
+            coverage["unreadable"] = unreadable
             continue
         if coverage is None:
             malformed += 1
             break
         if item.get("kind") == "acknowledged":
-            # The user's own newest tapback per chat (MessagesReader.readOwnTapbacks):
-            # an answer to the chat, never a line. Only right after coverage, once.
+            # Per chat, the sent time (plus 1 ms) of the newest message the user
+            # loved, liked or emphasized and has not un-reacted to
+            # (MessagesReader.readOwnTapbacks): an incoming line older than it
+            # is answered. Never a line itself. Only right after coverage, once.
             chats = item.get("chats")
             if index != 1 or acknowledged or not isinstance(chats, list):
                 malformed += 1
@@ -608,7 +638,9 @@ def structured_messages_snapshot() -> dict:
 
 
 def acknowledged_chats() -> dict[str, float]:
-    """Chat GUID -> when the user last reacted there with a tapback; {} when unknown."""
+    """Chat GUID -> the sent time, plus 1 ms, of the newest message the user loved,
+    liked or emphasized there (and has not un-reacted to); an incoming line
+    earlier than that value is answered. {} when unknown."""
     try:
         return dict(structured_messages_snapshot().get("acknowledged") or {})
     except Exception:  # noqa: BLE001 — no structured feed: no acknowledgements
@@ -711,6 +743,7 @@ _OTP_MESSAGE = re.compile(
     r"\b(?:otp|one[ -]?time|verification|confirm(?:ation)?|security|login|"
     r"authentication|auth)\b.{0,40}\b(?:code|passcode|pin)\b|"
     r"\b\d{4,8}\s+is your\b|"
+    r"\byour\s+code\s+is\s*:?\s*(?=[A-Z0-9-]*\d)[A-Z0-9-]{4,10}\b|"
     r"\b(?:scam|fraud)\b.{0,100}\b(?:code|passcode|pin)\b|"
     r"\b(?:code|passcode|pin)\b.{0,100}\b(?:scam|fraud)\b", re.IGNORECASE)
 _OTP_NOTICE_CLAUSE = re.compile(
@@ -737,16 +770,61 @@ _OBVIOUS_SCAM_MESSAGE = re.compile(
     r"guaranteed cash|exclusive prize)\b", re.IGNORECASE)
 
 
+# Words that make a text a promotion. A promotion's own deadline ("sale ends
+# tonight") or call to action ("share with a friend") is not a reason to keep it.
+_PROMOTION = re.compile(
+    r"\b\d{1,3}\s*%\s*off\b|[$£€]\s?\d+\s+off\b|\b(?:sale|deals?|promo(?:tion)?|discount|coupon|"
+    r"shop now|limited time|bogo|free shipping)\b", re.IGNORECASE)
+_PROMOTION_WEAK_REASONS = frozenset({"deadline", "direct_request"})
+
+
+# "It expires in 10 minutes" is the code's own lifetime, not a deadline.
+_CODE_LIFETIME = re.compile(
+    r"\b(?:expires?|valid|good)\b.{0,20}\b(?:in|for|within)\s+\d+\s*"
+    r"(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\b", re.IGNORECASE)
+
+
+def _keeps_important_reason(content: str) -> bool:
+    """Whether an OTP- or opt-out-looking text still carries something the
+    person needs (a fraud check, a delayed flight, a prescription, a closure).
+    US carriers require the opt-out footer on nearly every business text, so
+    the footer alone never decides it."""
+    reason = important_message_reason("Sender: " + content)
+    if not reason:
+        return False
+    return not (reason in _PROMOTION_WEAK_REASONS and _PROMOTION.search(content))
+
+
+# What may keep a code-bearing text: news about something else. Never a
+# request or a deadline, which next to a code is a request to pass the code on.
+_CODE_TEXT_KEEP_REASONS = frozenset({"health_or_safety", "security_notice",
+                                     "logistics_change", "consequential_update"})
+
+
+def _code_text_keeps_important_reason(content: str) -> bool:
+    """Whether a code-bearing text says something important besides the code:
+    "Flight delayed to 9:40. Confirmation code XYZ123" keeps the delay, "Your
+    code is 123456. It expires in 10 minutes" keeps nothing."""
+    rest = " . ".join(part for part in re.split(r"[.!?;,\n]+", content)
+                      if part.strip() and not _OTP_MESSAGE.search(part)
+                      and not _CODE_LIFETIME.search(part))
+    return bool(rest.strip()) and important_message_reason("Sender: " + rest) in _CODE_TEXT_KEEP_REASONS
+
+
 def is_summary_noise_message(text: str) -> bool:
-    """Whether a cached text should be left out of synthesized summaries."""
+    """Whether a cached text should be left out of synthesized summaries.
+
+    A code, an opt-out footer or promotional words make a text noise only when
+    it carries no important reason: a pure sign-in code or a pure promotion."""
     sender, sep, body = (text or "").partition(":")
     content = body if sep else text
     if (_OTP_MESSAGE.search(content) and not _SECURITY_INCIDENT.search(content)
             and not _has_substantive_work_request(content)
             and not _uncertain_credential_request(content)
-            and not _has_separate_authentication_request(content)):
+            and not _has_separate_authentication_request(content)
+            and not _code_text_keeps_important_reason(content)):
         return True
-    if _HARD_MARKETING_MESSAGE.search(content):
+    if _HARD_MARKETING_MESSAGE.search(content) and not _keeps_important_reason(content):
         return True
     if (_OBVIOUS_SCAM_MESSAGE.search(content)
             and (_AUTOMATED_MESSAGE_SENDER.match(sender.strip())
@@ -756,7 +834,8 @@ def is_summary_noise_message(text: str) -> bool:
     # a friend telling the user about a sale is not thrown away.
     return bool(_AUTOMATED_MESSAGE_SENDER.match(sender.strip())
                 and (_MARKETING_MESSAGE.search(content)
-                     or _SHORT_CODE_MARKETING_MESSAGE.search(content)))
+                     or _SHORT_CODE_MARKETING_MESSAGE.search(content))
+                and not _keeps_important_reason(content))
 
 
 def _has_separate_authentication_request(body: str) -> bool:
@@ -764,6 +843,14 @@ def _has_separate_authentication_request(body: str) -> bool:
     return any(_AUTH_MATERIAL.search(clause) and not _OTP_MESSAGE.search(clause)
                and _IMPORTANT_REQUEST.search(clause) and not _NEGATED_REQUEST.search(clause)
                for clause in _assertion_clauses(body))
+
+
+# What summary_message_rows says about a row, kept through filtering:
+# summary_reason (why it is shown), summary_group_request (a group request not
+# addressed by name: it may be for the user) and summary_low_priority (a plain
+# question, an unreadable-message placeholder or such a group request, shown
+# after everything else).
+_ROW_MARKS = ("summary_reason", "summary_group_request", "summary_low_priority")
 
 
 def filter_summary_message_rows(rows: list[tuple[float, str, str]]) -> list[tuple[float, str, str]]:
@@ -787,7 +874,10 @@ def filter_summary_message_rows(rows: list[tuple[float, str, str]]) -> list[tupl
         # Strip sensitive authentication clauses before model input, diagnostics,
         # and all summary consumers (including the Daily Summary).
         redacted_text = redact_summary_codes(text)
+        marks = {name: getattr(row, name) for name in _ROW_MARKS if hasattr(row, name)}
         row = digest.SummaryRow((_ts, context, redacted_text), row.source_before, row.source_after)
+        for name, value in marks.items():
+            setattr(row, name, value)
         if redacted_text != text or already_redacted:
             row.summary_redacted = True
         if recipient:
@@ -839,7 +929,11 @@ _IMPORTANT_HEALTH_SAFETY = re.compile(
 _SECURITY_INCIDENT = re.compile(
     r"\b(?:fraud alert|security alert|suspicious (?:activity|login|sign[ -]?in)|"
     r"unauthori[sz]ed (?:charge|transaction|access)|account (?:was |has been )?"
-    r"(?:compromised|locked)|security incident notice|card.{0,30}(?:charged|blocked)|data breach)\b", re.I)
+    r"(?:compromised|locked)|security incident notice|card.{0,30}(?:charged|blocked)|data breach|"
+    # A bank's "did you make this purchase?" check is a fraud alert in question form.
+    r"did you (?:attempt|authori[sz]e|make|try|request)\b.{0,40}?(?:[$£€]\s?\d|\b(?:purchase|charge|"
+    r"transaction|transfer|withdrawal|sign[ -]?in|log[ -]?in))|"
+    r"(?:purchase|charge|transaction|transfer|withdrawal|sign[ -]?in|log[ -]?in)\b.{0,80}\bwas (?:this|that|it) you)\b", re.I)
 _DEADLINE = re.compile(
     r"\b(?:deadline|due|expires?|ends?|closes?)\b.{0,60}"
     r"\b(?:today|tomorrow|tonight|in \d+|\d{1,2}(?::\d{2})?\s*(?:am|pm)|"
@@ -848,11 +942,39 @@ _DEADLINE = re.compile(
     r"\b(?:by|before|within)\b.{1,35}\b(?:\d+|today|tomorrow|tonight|"
     r"monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", re.I)
 _CONSEQUENTIAL = re.compile(
-    r"\b(?:application|enrollment|coverage|payment|reservation|order|offer|refund|meeting|dinner|flight)\b"
+    r"\b(?:application|enrollment|coverage|payment|reservation|order|offer|refund|meeting|dinner|flight|"
+    r"appointment|booking|visit)\b"
     r".{0,60}\b(?:approved|denied|rejected|failed|revoked|accepted|confirmed)\b|"
     r"\b(?:form|document|prescription|order)\b.{0,40}\bready for pickup\b|"
     r"\b(?:I(?:'|’)ll|I will)\s+(?:send|submit|pay|bring|book|finish|review|"
     r"pick you up|call)\b", re.I)
+# Service interruptions, closures and delivery problems: logistics the person
+# has to plan around even when nobody asks them anything.
+_SERVICE_NOTICE = re.compile(
+    r"\b(?:water|power|electricity|gas|heat|internet|wi-?fi|elevator)\b.{0,40}"
+    r"\b(?:shut\s*off|shut\s*down|turned\s+off|out(?:age)?|interrupted|suspended|disconnected)\b|"
+    r"\b(?:outage|shut-?off|boil[- ]water)\b|"
+    r"\b(?:school|class(?:es)?|campus|daycare|office|clinic|pharmacy|store|library|road|bridge|"
+    r"practice|rehearsal|game|match|event|show|concert|delivery|service|bus|ferry)\b.{0,40}"
+    r"\b(?:closed|closing|closure|cancel(?:l)?ed|rescheduled|postponed|delayed|suspended)\b|"
+    r"\b(?:closed|cancel(?:l)?ed|delayed|postponed)\b.{0,15}\b(?:today|tomorrow|tonight|due to)\b|"
+    r"\bsignature required\b|\b(?:missed|attempted|failed)\s+(?:a\s+|your\s+)?delivery\b|"
+    r"\b(?:delivery|package|parcel|shipment)\b.{0,40}\b(?:attempt(?:ed)?|missed|on hold|held at|"
+    r"returned to sender|exception|needs? (?:a )?signature)\b|"
+    r"\b(?:door|gate|garage|lock(?:box)?|alarm|building)\s+code\b.{0,30}\b(?:changed|is now|new)\b",
+    re.I)
+_NEGATED_SERVICE = re.compile(
+    r"\b(?:not|no longer|isn't|wasn't|won't be|will not be|never)\s+(?:be\s+)?"
+    r"(?:closed|cancel(?:l)?ed|delayed|postponed|shut\s*off|interrupted)\b|\bno\s+(?:outage|delay)\b",
+    re.I)
+# A need, an amount or an obligation with a near relative deadline: "I need
+# $200 for rent by tonight" is due even without a "due" or a "pay ... by".
+_NEED = re.compile(
+    r"\b(?:need|needs|needed|owe|owes|have to|has to|must|required|requires)\b|[$£€]\s?\d", re.I)
+_RELATIVE_DUE = re.compile(
+    r"\b(?:tonight|today|tomorrow|this\s+(?:week|weekend|morning|afternoon|evening)|"
+    r"end of (?:the )?(?:day|week)|eod|(?:by|before|until)\s+(?:monday|tuesday|wednesday|thursday|"
+    r"friday|saturday|sunday|noon|midnight|\d{1,2}(?::\d{2})?\s*(?:am|pm)?))\b", re.I)
 
 
 # Authentication material can arrive as a request rather than an alert. Keep
@@ -1542,6 +1664,61 @@ def _assertion_clauses(body: str) -> list[str]:
     return clauses
 
 
+def _has_deadline(part: str) -> bool:
+    return bool(_DEADLINE.search(part) or (_NEED.search(part) and _RELATIVE_DUE.search(part)))
+
+
+# Someone asking the person something. Kept readable on purpose: each line is
+# one way people ask in a text. A question only counts from someone else, and
+# it ranks below every other reason (see _summary_reason).
+_QUESTION_START = re.compile(
+    r"^\s*(?:"
+    r"(?:can|could|would|will|do|did|are|were|have|should|shall)\s+(?:you|u|ya|we|i)\b|"
+    r"(?:what|which)\s+(?:time|day|date|works)\b|"
+    r"(?:when|where|who|how)\s+(?:is|are|do|does|did|can|could|should|will|would|much|many|long|about)\b|"
+    r"is\s+(?:it|that|this)\s+(?:ok|okay|fine|alright)\b)", re.I)
+_QUESTION_ANYWHERE = re.compile(
+    r"\b(?:can|could|would|will)\s+(?:you|u|ya)\b|"
+    r"\bneed\s+(?:you|u)\s+to\b|"
+    r"\b(?:are|r)\s+(?:you|u)\s+(?:coming|free|around|able|going|ok|okay|home|up|still|there|joining|in)\b|"
+    r"\bdo\s+(?:you|u)\s+(?:want|need|have|know|mind|still)\b|"
+    r"\bwhat time\b|\bshould i\b|\blmk\b", re.I)
+
+
+def _is_direct_question(text: str) -> bool:
+    """An incoming text from someone else that asks the person something."""
+    from service.tools.message_digest import _REACTION
+    sender, sep, body = (text or "").partition(":")
+    if sep and sender.strip() == "Me":
+        return False
+    body = _SUMMARY_URL.sub(" ", body if sep else text)
+    if not body.strip() or _REACTION.fullmatch(body.strip()):
+        return False
+    if "?" in body:
+        return True
+    return any(_QUESTION_START.match(part) or _QUESTION_ANYWHERE.search(part)
+               for part in re.split(r"[.!;\n]+", body))
+
+
+# The reader's placeholder for a message whose body it could not decode
+# (MessagesReader.unreadableMarker). Content unknown: never noise, never an
+# answer; from someone else it still means they wrote to the person.
+_UNREADABLE_PLACEHOLDER = re.compile(
+    r"^\s*\[(?:message Harbor couldn['’]t read|Check In|Apple Cash|poll|app message): open Messages\]\s*$")
+
+
+def _is_unreadable_placeholder(text: str) -> bool:
+    return bool(_UNREADABLE_PLACEHOLDER.match((text or "").partition(":")[2]))
+
+
+def _summary_reason(text: str) -> str | None:
+    """important_message_reason, then a placeholder or a plain question, the
+    lowest reasons."""
+    if _is_unreadable_placeholder(text):
+        return None if text.partition(":")[0].strip() == "Me" else "unreadable_message"
+    return important_message_reason(text) or ("direct_question" if _is_direct_question(text) else None)
+
+
 def important_message_reason(text: str) -> str | None:
     """Material signals, independent of whether the user already read them."""
     sender, sep, body = (text or "").partition(":")
@@ -1571,7 +1748,9 @@ def important_message_reason(text: str) -> str | None:
     if (_CORRECTION.search(body.strip()) and _STATUS.search(body)
             and _entity(body.strip()) is not None):
         return "logistics_change"
-    if any(_DEADLINE.search(part) and not _NEGATED_REQUEST.search(part) for part in clauses):
+    if any(_SERVICE_NOTICE.search(part) and not _NEGATED_SERVICE.search(part) for part in clauses):
+        return "logistics_change"
+    if any(_has_deadline(part) and not _NEGATED_REQUEST.search(part) for part in clauses):
         return "deadline"
     if any(_CONSEQUENTIAL.search(part) for part in clauses):
         return "consequential_update"
@@ -1625,16 +1804,33 @@ def message_priority(text: str) -> int:
     if reason == "logistics_change":
         return 1
     body = text.partition(":")[2]
-    if reason and any(_DEADLINE.search(clause) and not _NEGATED_REQUEST.search(clause)
+    if reason and any(_has_deadline(clause) and not _NEGATED_REQUEST.search(clause)
              for clause in _assertion_clauses(body)):
         return 1
     return 0
 
 
-def _clearly_resolved(records, index: int, reason: str) -> bool:
-    if reason not in {"direct_question", "direct_request", "consequential_update"}:
+def _latest_reply_by_conversation(records) -> dict[tuple[str | None, str], float]:
+    """(conversation id, context) -> when the person last wrote there."""
+    latest: dict[tuple[str | None, str], float] = {}
+    for ts, conversation_id, context, text, _unread in records:
+        key = (conversation_id, context)
+        if (text.partition(":")[0].strip() == "Me" and ts > latest.get(key, float("-inf"))
+                and not _is_unreadable_placeholder(text)):
+            latest[key] = ts
+    return latest
+
+
+def _clearly_resolved(records, index: int, reason: str, latest_reply=None) -> bool:
+    if reason not in {"direct_question", "unreadable_message", "direct_request", "consequential_update"}:
         return False
     ts, conversation_id, context, text, _unread = records[index]
+    if reason in {"direct_question", "unreadable_message"}:
+        # Answered when the person wrote back in that conversation afterwards:
+        # decided by their reply, never by the question's age.
+        if latest_reply is None:
+            latest_reply = _latest_reply_by_conversation(records)
+        return latest_reply.get((conversation_id, context), float("-inf")) > ts
     requester, _sep, request = text.partition(":")
     if reason == "consequential_update" and not re.search(r"\b(?:I(?:'|’)ll|I will)\b", request, re.I):
         return False
@@ -1682,17 +1878,18 @@ def _message_reasons(texts) -> dict[str, str | None]:
     texts of the latest snapshot, so nothing outlives the cache it came from.
     """
     global _reason_memo
-    classify = important_message_reason
+    # The memo belongs to the classifiers _summary_reason calls right now.
+    classifiers = (important_message_reason, _is_direct_question)
     with _reason_memo_lock:
         owner, previous = _reason_memo
-    if owner is not classify:
+    if owner != classifiers:
         previous = {}
     current: dict[str, str | None] = {}
     for text in texts:
         if text not in current:
-            current[text] = previous[text] if text in previous else classify(text)
+            current[text] = previous[text] if text in previous else _summary_reason(text)
     with _reason_memo_lock:
-        _reason_memo = (classify, current)
+        _reason_memo = (classifiers, current)
     return current
 
 
@@ -1722,20 +1919,60 @@ def summary_message_rows(*, require_read_state: bool = False) -> list[tuple[floa
             established = bool(reason and (digest._entity(body) or (implicit and previous and previous[2])))
             preceding[(identity, context)] = (ts, sender, established)
     selected = []
+    latest_reply = _latest_reply_by_conversation(records)
     for index, (ts, _identity, context, text, unread) in enumerate(records):
         if unread is None and require_read_state:
             continue
         reason = reasons[index]
         sender = digest.split_sender(text)[0]
-        if reason in {"direct_request", "uncertain_private_request", "authentication_notice"}:
+        group_request = False
+        if reason in _ASKS_THE_PERSON:
             if sender == "Me":
                 continue
-            if context.startswith("Group"):
-                if not _read_group_request_is_for_user(context, text):
+            if context.startswith("Group") and not _read_group_request_is_for_user(context, text):
+                # Drop it only when it plainly names someone else; an unknown
+                # addressee stays visible, ranked low, as possibly for the user.
+                if _group_request_names_someone_else(context, text):
                     continue
-        if reason and not _clearly_resolved(records, index, reason):
-            selected.append(source[index])
+                group_request = True
+        if reason and not _clearly_resolved(records, index, reason, latest_reply):
+            row = source[index]
+            row.summary_reason = reason
+            if group_request:
+                row.summary_group_request = True
+            if group_request or reason in {"direct_question", "unreadable_message"}:
+                row.summary_low_priority = True
+            selected.append(row)
     return filter_summary_message_rows(sorted(selected, key=lambda row: row[0], reverse=True))
+
+
+# Reasons that ask the person for something: never the person's own lines,
+# and in a group only when not plainly addressed to someone else.
+_ASKS_THE_PERSON = frozenset({"direct_request", "uncertain_private_request",
+                              "authentication_notice", "direct_question", "unreadable_message"})
+
+
+def _same_person(name: str, other: str) -> bool:
+    """A full or first-name match ("Hollis" for "Hollis Marlow")."""
+    name, other = name.strip().casefold(), other.strip().casefold()
+    return bool(name and other) and (name == other or name.split()[0] == other.split()[0])
+
+
+def _group_request_names_someone_else(context: str, text: str) -> bool:
+    """Whether a group message is addressed by name to someone who is not the
+    user. Unknown when the user's own name is unknown: then nothing is dropped."""
+    from service.memory.identity import user_name
+    name = user_name().strip()
+    sender, sep, body = text.partition(":")
+    if not name or not sep:
+        return False
+    mentions = re.findall(r"@\s*([A-Za-z][\w'’.-]*)", body)
+    if any(_same_person(mention, name) for mention in mentions):
+        return False
+    if mentions:
+        return True  # every @mention names someone else
+    addressee = _addressee(context, sender.strip(), body)
+    return bool(addressee) and not _same_person(addressee, name)
 
 
 def latest_outgoing_by_context() -> dict[str, float]:
@@ -1747,7 +1984,9 @@ def latest_outgoing_by_context() -> dict[str, float]:
     from service.tools import message_digest as digest
     latest: dict[str, float] = {}
     for ts, _identity, context, text, _unread in _parse_records():
-        if digest.split_sender(text)[0] == "Me" and ts > latest.get(context, float("-inf")):
+        # A placeholder for an undecodable message is no evidence of an answer.
+        if (digest.split_sender(text)[0] == "Me" and ts > latest.get(context, float("-inf"))
+                and not _is_unreadable_placeholder(text)):
             latest[context] = ts
     return latest
 
@@ -1772,13 +2011,24 @@ def _window_label(days: int) -> str:
         "the last day" if days == 1 else f"the last {days} days")
 
 
+# By default an important text stays for three days, and one the person has
+# not answered (no later message from them in that conversation) for a week.
+_UNANSWERED_SUMMARY_DAYS = 7
+
+
 def recent_priority_message_rows(*, now: float | None = None,
                                  days: int | None = None) -> list[tuple[float, str, str]]:
-    """Important read or unread messages within the prior 72 hours (or `days` days)."""
+    """Important read or unread messages: the prior 72 hours, plus the
+    unanswered ones from the prior week; exactly `days` days when given."""
     now = time.time() if now is None else now
-    window = _window_days(days) * 86400
-    return [row for row in summary_message_rows(require_read_state=True)
-            if now - window <= row[0] <= now]
+    rows = summary_message_rows(require_read_state=True)
+    if days is not None:
+        window = _window_days(days) * 86400
+        return [row for row in rows if now - window <= row[0] <= now]
+    answered = latest_outgoing_by_context()
+    short, long = _window_days(None) * 86400, _UNANSWERED_SUMMARY_DAYS * 86400
+    return [row for row in rows if now - long <= row[0] <= now
+            and (now - short <= row[0] or answered.get(row[1], float("-inf")) <= row[0])]
 
 
 def conversation_rows(context: str, *, since: float = float("-inf")) -> list[tuple[float, str, str]]:
@@ -2002,9 +2252,12 @@ def render_for_summary(rows: list[tuple[float, str, str]]) -> list[str]:
     me = f"{verified_user} (you)" if verified_user else "you (the user)"
 
     out: list[str] = []
-    for (_ts, ctx, txt), who in zip(rows, summary_addressees(rows), strict=True):
+    for row, who in zip(rows, summary_addressees(rows), strict=True):
+        _ts, ctx, txt = row
         sender = txt.partition(":")[0].strip()
         line = _directed(ctx, txt, sender, me)
+        if not who and getattr(row, "summary_group_request", False):
+            line += "   [group message addressed to no one by name — it may or may not be for the user]"
         if who:
             same_name = who.casefold() == verified_user.casefold()
             if same_name and _group_roster_supports_self(ctx, verified_user):
@@ -2073,7 +2326,7 @@ def messages_unavailable_reason() -> str:
 
 
 def messages_unavailable_kind() -> str:
-    """"full_disk_access", "missing" or "unreadable" when the last read failed
+    """"full_disk_access", "missing", "transient" or "unreadable" when the last read failed
     and the reader classified why; "" otherwise."""
     return _unavailable_kind if _sync_completed and not _available else ""
 
@@ -2083,6 +2336,18 @@ def messages_sync_state() -> str:
     if not _sync_completed:
         return "syncing"
     return "ready" if _available else "unavailable"
+
+
+def messages_stale() -> dict:
+    """Whether the texts on show are this launch's last good read after later
+    reads failed transiently: {"stale": bool, "since": when reads started
+    failing, "last_read_at": that good read, "reason": what the reader said}.
+    The state stays "ready" meanwhile, so callers that show texts keep them."""
+    with _snapshot_lock:
+        if not _stale_since:
+            return {"stale": False, "since": 0.0, "last_read_at": 0.0, "reason": ""}
+        return {"stale": True, "since": _stale_since, "last_read_at": _snapshot_captured_at,
+                "reason": _stale_reason}
 
 
 def _day_bounds(day: str) -> tuple[float, float, str]:
@@ -2118,6 +2383,10 @@ async def _summarize(rows: list[tuple[float, str, str]], header_label: str) -> s
                                  row.source_before, row.source_after)
         if recipient:
             safe.summary_recipient = recipient
+        # The digest ranks by these and says when a request came from a group.
+        for name in _ROW_MARKS:
+            if hasattr(row, name):
+                setattr(safe, name, getattr(row, name))
         sanitized.append(safe)
     rows = sanitized
     # Structured rows keep the actual conversation identity, even when a
@@ -2276,18 +2545,26 @@ async def summarize_messages_recent(count: int = 30, days: int | None = None) ->
     if messages_sync_state() != "ready":
         return _unavailable_message()
     window_days = _window_days(days)
-    meaningful = sorted(recent_priority_message_rows(days=window_days),
+    meaningful = sorted(recent_priority_message_rows(days=days),
                         key=lambda r: r[0], reverse=True)
+    window_label = _window_label(window_days) if days is not None else (
+        _window_label(window_days) + " and unanswered ones from the last week")
     if not meaningful:
         now = time.time()
-        return _empty_summary(now - window_days * 86400, now + 0.001, _window_label(window_days))
+        span = window_days if days is not None else _UNANSWERED_SUMMARY_DAYS
+        return _empty_summary(now - span * 86400, now + 0.001, window_label)
     budget = max(1, min(count, 150))
     priority_rows = sorted((row for row in meaningful if message_priority(row[2])),
                            key=lambda row: (message_priority(row[2]), row[0]), reverse=True)
     urgent = priority_rows[:budget]
     urgent_ids = {id(row) for row in urgent}
-    others, _ = _recent_rows([row for row in meaningful if id(row) not in urgent_ids],
+    rest = [row for row in meaningful if id(row) not in urgent_ids]
+    # Plain questions and group requests not addressed by name only fill what
+    # is left, so a group's chit-chat cannot push out a real request.
+    low = [row for row in rest if getattr(row, "summary_low_priority", False)]
+    others, _ = _recent_rows([row for row in rest if not getattr(row, "summary_low_priority", False)],
                              budget - len(urgent))
+    others += low[:max(0, budget - len(urgent) - len(others))]
     rows = sorted(urgent + others, key=lambda row: row[0], reverse=True)
     shown = {row[1] for row in rows}
     dropped = list({row[1] for row in meaningful} - shown)
@@ -2296,7 +2573,9 @@ async def summarize_messages_recent(count: int = 30, days: int | None = None) ->
     # the same invisible-incompleteness problem view_emails has (see
     # docs/OPTIMIZATION_BACKLOG.md). Naming the threads makes the gap actionable: the
     # user can ask about one by name.
-    label = f"important messages from {_window_label(window_days)} (read or unread)"
+    label = f"important messages from {window_label} (read or unread)"
+    if len(meaningful) > len(rows):
+        label += f" — {len(meaningful) - len(rows)} more important message(s) not shown"
     if len(priority_rows) > budget:
         label += f" — {len(priority_rows) - budget} other priority messages not shown; ask for a narrower scope"
     if dropped:
@@ -2703,7 +2982,7 @@ def structured_messages_snapshot_with_receipt(*, expected_generation=None):
         return value
     with _snapshot_lock:
         generation, captured = _snapshot_generation, _snapshot_captured_at
-        if (_available is not True or not _sync_completed
+        if (_available is not True or not _sync_completed or _stale_since
                 or generation == 0 or not 0 <= time.time()-captured <= 600
                 or (expected_generation is not None and expected_generation != generation)):
             return None
@@ -2730,7 +3009,7 @@ def behavior_messages_snapshot_with_receipt(*, expected_generation=None, expecte
 
     with _snapshot_lock:
         generation, captured, now = _snapshot_generation, _snapshot_captured_at, time.time()
-        if (_available is not True or _sync_completed is not True
+        if (_available is not True or _sync_completed is not True or _stale_since
                 or type(generation) is not int or generation <= 0
                 or any(type(t) not in (int, float) or not math.isfinite(t) for t in (captured, now))
                 or not 0 <= now-captured <= 600
@@ -2797,7 +3076,7 @@ def prepare_publication_witness(snapshot) -> Witness | None:
     """
     with _snapshot_lock:
         if (snapshot is None or snapshot is not _issued_snapshot
-                or _available is not True or _sync_completed is not True
+                or _available is not True or _sync_completed is not True or _stale_since
                 or snapshot.get("generation") != _snapshot_generation
                 or snapshot.get("captured_at") != _snapshot_captured_at):
             return None

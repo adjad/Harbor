@@ -97,26 +97,59 @@ enum NotchQAPages {
     private static func settings(_ name: String, _ layout: SurfaceLayout, header: CGFloat,
                                  section: QuickSettingsSection, known: Bool = true,
                                  picking: QuickSettingsView.BriefSlot? = nil, chosenTimes: [Int]? = nil,
-                                 choosingVoice: Bool = false, width: CGFloat? = nil) {
-        // A new user: no account yet, and a client to connect with.
+                                 choosingVoice: Bool = false, modelsPage: NotchModelsPage = .overview,
+                                 width: CGFloat? = nil) {
+        // Known: one connected account, invented. A new user: no account yet, and a
+        // client to connect with.
         let google = NotchGoogleModel()
-        if !known {
-            google.status.clientSource = "builtin"
-            google.loaded = true
+        google.status.clientSource = "builtin"
+        if known {
+            google.status.accounts = [GoogleStatus.Account(id: "sam@example.com", state: .connected, message: "",
+                                                           detail: "", lastSync: Date(timeIntervalSinceNow: -600),
+                                                           calendar: true)]
         }
+        google.loaded = true
         let model = OverlayModel()
         model.qaShow(modelMemory: ModelMemory(models: [.init(id: "gemma-4-e4b", bytes: 11_200_000_000),
                                                        .init(id: "whisper", bytes: 800_000_000)]))
         let loader = SettingsLoader()
         loader.qaShow(fullAccess: known ? true : nil, briefTimes: known ? HarborClient.BriefTimes(morning: 10, evening: 20) : nil,
-                      saveWhenAway: known ? true : nil, saveMemory: known ? true : nil)
+                      saveWhenAway: known ? true : nil, saveMemory: known ? true : nil, humanizer: known ? false : nil)
         loader.behaviorEnabled = known ? true : nil
         kept.append(model)
         kept.append(loader)
         add(name, layout, header: header, width: width) { cap in
             QuickSettingsView(model: model, settings: loader, refreshes: false, cap: cap, section: section,
-                              picking: picking, hours: { var hours = UserHours(); hours.briefTimes = chosenTimes; return hours }(),
-                              choosingVoice: choosingVoice, google: google)
+                              preset: NotchSettingsPreset(
+                                picking: picking,
+                                hours: { var hours = UserHours(); hours.briefTimes = chosenTimes; return hours }(),
+                                choosingVoice: choosingVoice, google: google, modelsPage: modelsPage))
+        }
+    }
+
+    /// Models › Advanced once the service has answered: invented folders (one on a
+    /// disk that is not connected), saved sampling and GPU limits, a restart asked for.
+    private static func modelsAdvancedConfirmed(_ name: String, _ layout: SurfaceLayout, header: CGFloat,
+                                                width: CGFloat? = nil) {
+        let reply = Data("""
+        {"sampling": {"temperature": 0.7, "top_p": null, "top_k": 40},
+         "gpu": {"battery_w": 15, "background_w": 0, "save_power": true, "applies": true},
+         "model_folders": {"custom": true, "applies": true, "restart_required": true, "folders": [
+           {"path": "/Users/sam/Library/Application Support/Harbor/models", "own": true, "available": true,
+            "models": ["gemma-4-e4b"]},
+           {"path": "/Volumes/Models", "own": false, "available": true,
+            "models": ["Invented-Alpha-7B", "Invented-Beta-12B", "Invented-Gamma-4B", "Invented-Delta-2B", "Invented-Eps-1B"]},
+           {"path": "/Volumes/Old Disk/Models", "own": false, "available": false, "models": []}]}}
+        """.utf8)
+        let advanced = AdvancedSettingsModel()
+        if let state = AdvancedSettingsState(json: reply) { advanced.qaShow(state) }
+        let loader = SettingsLoader()
+        kept.append(advanced)
+        kept.append(loader)
+        add(name, layout, header: header, width: width) { cap in
+            CappedScroll(cap: cap) {
+                NotchSettingsModelsAdvanced(settings: loader, refreshes: false, openOverview: {}, advanced: advanced)
+            }
         }
     }
 
@@ -143,6 +176,12 @@ enum NotchQAPages {
                 settings("settings-\(screen)-brief-chosen-hours", l, header: header, section: .brief, picking: .morning,
                          chosenTimes: [540, 780, 1020])
                 settings("settings-\(screen)-voice-list", l, header: header, section: .voice, choosingVoice: true)
+                settings("settings-\(screen)-models-cloud", l, header: header, section: .models, modelsPage: .cloud)
+                settings("settings-\(screen)-models-local", l, header: header, section: .models, modelsPage: .local)
+                settings("settings-\(screen)-models-advanced", l, header: header, section: .models, modelsPage: .advanced)
+                modelsAdvancedConfirmed("settings-\(screen)-models-advanced-confirmed", l, header: header)
+                settings("settings-\(screen)-google-new-user", l, header: header, section: .google, known: false)
+                settings("settings-\(screen)-privacy-unconfirmed", l, header: header, section: .privacy, known: false)
             }
             // The panel's 320 pt floor.
             let small = layout(1352, 878)
@@ -151,6 +190,13 @@ enum NotchQAPages {
             settings("settings-320-voice", small, header: header, section: .voice, width: 320)
             settings("settings-320-brief-chosen", small, header: header, section: .brief, chosenTimes: [540, 780, 1020], width: 320)
             settings("settings-320-voice-list", small, header: header, section: .voice, choosingVoice: true, width: 320)
+            for section in [QuickSettingsSection.models, .power, .google, .privacy, .advanced] {
+                settings("settings-320-\(section.rawValue)", small, header: header, section: section, width: 320)
+            }
+            settings("settings-320-models-cloud", small, header: header, section: .models, modelsPage: .cloud, width: 320)
+            settings("settings-320-models-local", small, header: header, section: .models, modelsPage: .local, width: 320)
+            settings("settings-320-models-advanced", small, header: header, section: .models, modelsPage: .advanced, width: 320)
+            modelsAdvancedConfirmed("settings-320-models-advanced-confirmed", small, header: header, width: 320)
 
             // A CappedScroll learns its content's height over a pass or two.
             for _ in 0..<3 {
@@ -248,7 +294,9 @@ enum NotchQAPages {
             if !opened || !reclosed { failed = true; print("  FAILED: row click on \(name)") }
         }
 
-        // Each section's left edge: 12 pt inset, measured from the render.
+        // A click on the switcher's last row, just above the section: General is the
+        // first button of the first row, so whether the eight sections fit on one row
+        // or take two, the point is another section's button and the page changes.
         let before = settings.contentView.flatMap { $0.bitmapImageRepForCachingDisplay(in: $0.bounds) }
         if let view = settings.contentView, let before {
             view.cacheDisplay(in: view.bounds, to: before)
@@ -260,15 +308,13 @@ enum NotchQAPages {
                 view.cacheDisplay(in: view.bounds, to: after)
                 let changed = before.tiffRepresentation != after.tiffRepresentation
                 try? after.representation(using: .png, properties: [:])?
-                    .write(to: outDir.appendingPathComponent("settings-after-clicking-voice.png"))
-                print("click Voice section: the page changed \(changed), height stays \(Int(height)) pt")
+                    .write(to: outDir.appendingPathComponent("settings-after-clicking-a-section.png"))
+                print("click a section: the page changed \(changed), height stays \(Int(height)) pt")
                 if !changed { failed = true; print("  FAILED: section click") }
             }
         }
 
-        // Back to the first section, then what an assistive client reads and presses.
-        await click(settings, x: 58, fromTop: (settings.contentView?.bounds.height ?? 0)
-                    - SurfaceLayout.panelBottomPadding - (settings.contentView?.subviewsScrollHeight ?? 0) - 12 - 13)
+        // Then what an assistive client reads and presses, General first.
         await accessibilityChecks(&failed, permissions: permissions, settings: settings)
     }
 
@@ -323,7 +369,10 @@ enum NotchQAPages {
         func page(containing text: String) -> AXUIElement? {
             all.first { window in walk(window).contains { ($0.label + $0.value).contains(text) } }
         }
-        guard let permissionsAX = page(containing: "Notifications"), let settingsAX = page(containing: "Full access") else {
+        // Settings is found by its switcher, which every section shows.
+        let switcher = page(containing: "Settings sections")
+            ?? all.first { window in walk(window).contains { $0.role == "AXButton" && $0.label == "Advanced" } }
+        guard let permissionsAX = page(containing: "Notifications"), let settingsAX = switcher else {
             failed = true
             print("  FAILED: pages not found in the tree")
             return
@@ -343,11 +392,17 @@ enum NotchQAPages {
         if !pressedRow || !explained || open <= closed { failed = true; print("  FAILED: row press") }
         dump("Permissions with Calendar open", walk(permissionsAX))
 
+        let pressedGeneral = press(settingsAX, "General")
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        let generalShown = walk(settingsAX).contains { ($0.label + $0.value).contains("Open Harbor when you log in") }
+        print("press General section: \(pressedGeneral), General rows in the tree: \(generalShown)")
+        if !pressedGeneral || !generalShown { failed = true; print("  FAILED: section press") }
+
         let pressedSection = press(settingsAX, "Voice")
         try? await Task.sleep(nanoseconds: 500_000_000)
         let voice = walk(settingsAX)
         let voiceShown = voice.contains { ($0.label + $0.value).contains("Read answers aloud") }
-        let generalGone = !voice.contains { ($0.label + $0.value).contains("Learn my routines") }
+        let generalGone = !voice.contains { ($0.label + $0.value).contains("Open Harbor when you log in") }
         print("press Voice section: \(pressedSection), Voice rows in the tree: \(voiceShown), General rows gone: \(generalGone)")
         if !pressedSection || !voiceShown || !generalGone { failed = true; print("  FAILED: section press") }
         dump("Settings, Voice", voice)

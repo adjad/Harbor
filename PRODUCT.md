@@ -24,10 +24,10 @@ search and fetch are the one routine outbound path.
 
 ## Operating Context
 Notch panel (⌥Space or hover) with the tabs Ask · Brief · Day · Meet · Study, a hidden
-Research mode and quick settings. When collapsed it is a black bar around the
+Research mode and Settings (all of them, one section at a time). When collapsed it is a black bar around the
 camera housing (a virtual notch on built-in screens without one, a capsule on
 external monitors). The Harbor window holds chats, the Today planner, the
-Research library, Memory and Settings. ⌘⇧F opens Smart Search; ⌥⇧Space asks
+Research library and Memory; its Settings row opens the notch's. ⌘⇧F opens Smart Search; ⌥⇧Space asks
 by voice. The notch panel never takes focus from other apps, so it can't
 show sheets or alerts.
 

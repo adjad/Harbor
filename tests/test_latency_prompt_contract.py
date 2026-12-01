@@ -191,12 +191,14 @@ def test_required_clock_survives_every_forced_retry(monkeypatch):
 
 
 def test_installed_ling_template_places_schemas_before_changing_clock(monkeypatch):
-    # Use the actual model template when installed; portable invariant tests
+    # Use the actual model template when one is named; portable invariant tests
     # above still run on machines without the local Ling model.
-    path = Path(os.environ.get("HARBOR_LING_TEMPLATE", str(
-        Path.home() / "Desktop/OMLX_Model_Files/Ling-3.0-tiny-Wisp-V2-merged-oQ4e/chat_template.jinja")))
+    configured = os.environ.get("HARBOR_LING_TEMPLATE", "")
+    if not configured:
+        pytest.skip("set HARBOR_LING_TEMPLATE to a Ling chat_template.jinja to run this check")
+    path = Path(configured).expanduser()
     if not path.exists():
-        pytest.skip("Ling's installed chat template is unavailable")
+        pytest.skip(f"HARBOR_LING_TEMPLATE does not exist: {path}")
     from jinja2 import Environment
     template = Environment().from_string(path.read_text())
     rendered = []

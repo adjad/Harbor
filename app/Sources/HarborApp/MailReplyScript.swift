@@ -169,6 +169,10 @@ enum MailActionScript {
     /// sandbox/outbound.py mirrors this text; change both together.
     static let messageNotFound = "couldn't find that message in the inbox — it may have been moved or is older than the synced window"
 
+    /// Raised by the triage lookup when the Message-ID is in more than one
+    /// account's inbox: nothing is changed, since the request names no account.
+    static let messageAmbiguous = "that message is in more than one Mail account's inbox, so nothing was changed"
+
     /// Raised when Mail's `send` answers false. Mail may still hold the
     /// message, so the wording must not invite a blind second send.
     static let sendNotAccepted = "Mail did not accept the email for sending; check Mail before retrying."
@@ -193,8 +197,9 @@ enum MailActionScript {
     /// application and a message viewer do), so this names the mailbox the way
     /// MailReader and the reply script do: "INBOX", then "Inbox". The outer
     /// `try` skips an account that has neither instead of ending the search.
-    /// `account` pins the search to one account by name; without it the first
-    /// account holding the Message-ID wins.
+    /// `account` pins the search to one account by name. Every searched
+    /// account is looked in: when more than one holds the Message-ID, the
+    /// script raises `messageAmbiguous` rather than act on whichever came first.
     static func findInboxMessage(messageID: String, account: String = "") -> String {
         let accountList = account.isEmpty
             ? "accounts"
@@ -203,24 +208,25 @@ enum MailActionScript {
         return """
             set theMsg to missing value
             set theAcct to ""
+            set acctHits to 0
             repeat with acct in \(accountList)
-                if theMsg is missing value then
+                try
                     try
-                        try
-                            set mbx to mailbox "INBOX" of acct
-                            set hits to (every message of mbx whose message id is \(wanted))
-                        on error
-                            set mbx to mailbox "Inbox" of acct
-                            set hits to (every message of mbx whose message id is \(wanted))
-                        end try
-                        if (count of hits) > 0 then
-                            set theMsg to item 1 of hits
-                            set theAcct to (name of acct)
-                        end if
+                        set mbx to mailbox "INBOX" of acct
+                        set hits to (every message of mbx whose message id is \(wanted))
+                    on error
+                        set mbx to mailbox "Inbox" of acct
+                        set hits to (every message of mbx whose message id is \(wanted))
                     end try
-                end if
+                    if (count of hits) > 0 then
+                        set acctHits to acctHits + 1
+                        set theMsg to item 1 of hits
+                        set theAcct to (name of acct)
+                    end if
+                end try
             end repeat
             if theMsg is missing value then error "\(messageNotFound)"
+            if acctHits > 1 then error "\(messageAmbiguous)"
         """
     }
 

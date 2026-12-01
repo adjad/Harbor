@@ -1,0 +1,333 @@
+{
+ "_source": "Trimmed from Google's public API discovery documents (gmail v1: https://gmail.googleapis.com/$discovery/rest?version=v1, calendar v3: https://www.googleapis.com/discovery/v1/apis/calendar/v3/rest), fetched 2026-11-30. Only the methods Harbor calls, and only path, verb, scopes and parameters (Google's own wording kept for the page-size and Spam parameters, where the limit is only in the text).",
+ "calendar": {
+  "common": [
+   "alt",
+   "fields",
+   "key",
+   "oauth_token",
+   "prettyPrint",
+   "quotaUser",
+   "userIp"
+  ],
+  "methods": {
+   "calendar.calendarList.list": {
+    "httpMethod": "GET",
+    "parameters": {
+     "maxResults": {
+      "description": "Maximum number of entries returned on one result page. By default the value is 100 entries. The page size can never be larger than 250 entries. Optional.",
+      "location": "query",
+      "minimum": "1",
+      "type": "integer"
+     },
+     "minAccessRole": {
+      "enum": [
+       "freeBusyReader",
+       "owner",
+       "reader",
+       "writer",
+       "writerWithoutPrivateAccess"
+      ],
+      "location": "query",
+      "type": "string"
+     },
+     "pageToken": {
+      "location": "query",
+      "type": "string"
+     },
+     "showDeleted": {
+      "location": "query",
+      "type": "boolean"
+     },
+     "showHidden": {
+      "location": "query",
+      "type": "boolean"
+     },
+     "showOwnOrganizationOnly": {
+      "location": "query",
+      "type": "boolean"
+     },
+     "syncToken": {
+      "location": "query",
+      "type": "string"
+     }
+    },
+    "path": "users/me/calendarList",
+    "scopes": [
+     "https://www.googleapis.com/auth/calendar",
+     "https://www.googleapis.com/auth/calendar.calendarlist",
+     "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+     "https://www.googleapis.com/auth/calendar.readonly"
+    ]
+   },
+   "calendar.events.list": {
+    "httpMethod": "GET",
+    "parameters": {
+     "alwaysIncludeEmail": {
+      "location": "query",
+      "type": "boolean"
+     },
+     "calendarId": {
+      "location": "path",
+      "required": true,
+      "type": "string"
+     },
+     "eventTypes": {
+      "enum": [
+       "birthday",
+       "default",
+       "focusTime",
+       "fromGmail",
+       "outOfOffice",
+       "workingLocation"
+      ],
+      "location": "query",
+      "repeated": true,
+      "type": "string"
+     },
+     "iCalUID": {
+      "location": "query",
+      "type": "string"
+     },
+     "maxAttendees": {
+      "location": "query",
+      "minimum": "1",
+      "type": "integer"
+     },
+     "maxResults": {
+      "description": "Maximum number of events returned on one result page. The number of events in the resulting page may be less than this value, or none at all, even if there are more events matching the query. Incomplete pages can be detected by a non-empty nextPageToken field in the response. By default the value is 250 events. The page size can never be larger than 2500 events. Optional.",
+      "location": "query",
+      "minimum": "1",
+      "type": "integer"
+     },
+     "orderBy": {
+      "enum": [
+       "startTime",
+       "updated"
+      ],
+      "location": "query",
+      "type": "string"
+     },
+     "pageToken": {
+      "location": "query",
+      "type": "string"
+     },
+     "privateExtendedProperty": {
+      "location": "query",
+      "repeated": true,
+      "type": "string"
+     },
+     "q": {
+      "location": "query",
+      "type": "string"
+     },
+     "sharedExtendedProperty": {
+      "location": "query",
+      "repeated": true,
+      "type": "string"
+     },
+     "showDeleted": {
+      "location": "query",
+      "type": "boolean"
+     },
+     "showHiddenInvitations": {
+      "location": "query",
+      "type": "boolean"
+     },
+     "singleEvents": {
+      "location": "query",
+      "type": "boolean"
+     },
+     "syncToken": {
+      "location": "query",
+      "type": "string"
+     },
+     "timeMax": {
+      "location": "query",
+      "type": "string"
+     },
+     "timeMin": {
+      "location": "query",
+      "type": "string"
+     },
+     "timeZone": {
+      "location": "query",
+      "type": "string"
+     },
+     "updatedMin": {
+      "location": "query",
+      "type": "string"
+     }
+    },
+    "path": "calendars/{calendarId}/events",
+    "scopes": [
+     "https://www.googleapis.com/auth/calendar",
+     "https://www.googleapis.com/auth/calendar.app.created",
+     "https://www.googleapis.com/auth/calendar.events",
+     "https://www.googleapis.com/auth/calendar.events.freebusy",
+     "https://www.googleapis.com/auth/calendar.events.owned",
+     "https://www.googleapis.com/auth/calendar.events.owned.readonly",
+     "https://www.googleapis.com/auth/calendar.events.public.readonly",
+     "https://www.googleapis.com/auth/calendar.events.readonly",
+     "https://www.googleapis.com/auth/calendar.readonly"
+    ]
+   }
+  },
+  "revision": "20261118",
+  "rootUrl": "https://www.googleapis.com/",
+  "servicePath": "calendar/v3/"
+ },
+ "gmail": {
+  "common": [
+   "$.xgafv",
+   "access_token",
+   "alt",
+   "callback",
+   "fields",
+   "key",
+   "oauth_token",
+   "prettyPrint",
+   "quotaUser",
+   "uploadType",
+   "upload_protocol"
+  ],
+  "methods": {
+   "gmail.users.labels.list": {
+    "httpMethod": "GET",
+    "parameters": {
+     "userId": {
+      "location": "path",
+      "required": true,
+      "type": "string"
+     }
+    },
+    "path": "gmail/v1/users/{userId}/labels",
+    "scopes": [
+     "https://mail.google.com/",
+     "https://www.googleapis.com/auth/gmail.labels",
+     "https://www.googleapis.com/auth/gmail.labels.readonly",
+     "https://www.googleapis.com/auth/gmail.metadata",
+     "https://www.googleapis.com/auth/gmail.modify",
+     "https://www.googleapis.com/auth/gmail.readonly"
+    ]
+   },
+   "gmail.users.messages.attachments.get": {
+    "httpMethod": "GET",
+    "parameters": {
+     "id": {
+      "location": "path",
+      "required": true,
+      "type": "string"
+     },
+     "messageId": {
+      "location": "path",
+      "required": true,
+      "type": "string"
+     },
+     "userId": {
+      "location": "path",
+      "required": true,
+      "type": "string"
+     }
+    },
+    "path": "gmail/v1/users/{userId}/messages/{messageId}/attachments/{id}",
+    "scopes": [
+     "https://mail.google.com/",
+     "https://www.googleapis.com/auth/gmail.addons.current.message.action",
+     "https://www.googleapis.com/auth/gmail.addons.current.message.readonly",
+     "https://www.googleapis.com/auth/gmail.messages",
+     "https://www.googleapis.com/auth/gmail.messages.readonly",
+     "https://www.googleapis.com/auth/gmail.modify",
+     "https://www.googleapis.com/auth/gmail.readonly"
+    ]
+   },
+   "gmail.users.messages.get": {
+    "httpMethod": "GET",
+    "parameters": {
+     "format": {
+      "enum": [
+       "minimal",
+       "full",
+       "raw",
+       "metadata"
+      ],
+      "location": "query",
+      "type": "string"
+     },
+     "id": {
+      "location": "path",
+      "required": true,
+      "type": "string"
+     },
+     "metadataHeaders": {
+      "location": "query",
+      "repeated": true,
+      "type": "string"
+     },
+     "userId": {
+      "location": "path",
+      "required": true,
+      "type": "string"
+     }
+    },
+    "path": "gmail/v1/users/{userId}/messages/{id}",
+    "scopes": [
+     "https://mail.google.com/",
+     "https://www.googleapis.com/auth/gmail.addons.current.message.action",
+     "https://www.googleapis.com/auth/gmail.addons.current.message.metadata",
+     "https://www.googleapis.com/auth/gmail.addons.current.message.readonly",
+     "https://www.googleapis.com/auth/gmail.messages",
+     "https://www.googleapis.com/auth/gmail.messages.readonly",
+     "https://www.googleapis.com/auth/gmail.metadata",
+     "https://www.googleapis.com/auth/gmail.modify",
+     "https://www.googleapis.com/auth/gmail.readonly"
+    ]
+   },
+   "gmail.users.messages.list": {
+    "httpMethod": "GET",
+    "parameters": {
+     "includeSpamTrash": {
+      "description": "Include messages from `SPAM` and `TRASH` in the results.",
+      "location": "query",
+      "type": "boolean"
+     },
+     "labelIds": {
+      "location": "query",
+      "repeated": true,
+      "type": "string"
+     },
+     "maxResults": {
+      "description": "Maximum number of messages to return. This field defaults to 100. The maximum allowed value for this field is 500.",
+      "location": "query",
+      "type": "integer"
+     },
+     "pageToken": {
+      "location": "query",
+      "type": "string"
+     },
+     "q": {
+      "location": "query",
+      "type": "string"
+     },
+     "userId": {
+      "location": "path",
+      "required": true,
+      "type": "string"
+     }
+    },
+    "path": "gmail/v1/users/{userId}/messages",
+    "scopes": [
+     "https://mail.google.com/",
+     "https://www.googleapis.com/auth/gmail.messages",
+     "https://www.googleapis.com/auth/gmail.messages.readonly",
+     "https://www.googleapis.com/auth/gmail.metadata",
+     "https://www.googleapis.com/auth/gmail.modify",
+     "https://www.googleapis.com/auth/gmail.readonly"
+    ]
+   }
+  },
+  "revision": "20261116",
+  "rootUrl": "https://gmail.googleapis.com/",
+  "servicePath": ""
+ }
+}

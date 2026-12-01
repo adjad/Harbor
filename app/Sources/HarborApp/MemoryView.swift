@@ -188,14 +188,14 @@ struct MemoryView: View {
                     if status.jobs["failed", default: 0] > 0 {
                         Button("Retry") { Task { await model.mutate("/memory/retry") } }
                     }
-                }.font(.caption).foregroundStyle(.secondary)
+                }.font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
             }
             Picker("View", selection: $filter) {
                 ForEach(scope.filters, id: \.status) { Text($0.title).tag($0.status) }
             }.pickerStyle(.segmented).labelsHidden().fixedSize()
             TextField("Search memories", text: $query).textFieldStyle(.roundedBorder)
             if !model.error.isEmpty {
-                Text(model.error).font(.callout).foregroundStyle(ChatTheme.danger)
+                Text(model.error).font(.harbor(.footnote, on: .window)).foregroundStyle(ChatTheme.danger)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
             ScrollView {
@@ -209,19 +209,20 @@ struct MemoryView: View {
             if scope == .review {
             DisclosureGroup("Review a small historical pilot") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Historical statements become review candidates, never automatic facts. Old chats may contain tests or outdated information. At most 2,000 user turns are queued per pilot.").font(.caption)
+                    Text("Historical statements become review candidates, never automatic facts. Old chats may contain tests or outdated information. At most 2,000 user turns are queued per pilot.").font(.harbor(.caption, on: .window))
                     HStack {
                         Stepper("Latest \(pilotSize) conversations", value: $pilotSize, in: 1...100)
                         Button("Queue pilot") { Task { await model.mutate("/memory/backfill", body: ["sessions": pilotSize]) } }
                         Button("Cancel pending pilot") { Task { await model.mutate("/memory/backfill/cancel") } }
                     }
-                    Text("Capture must be enabled and the agent model already loaded for queued work to run.").font(.caption).foregroundStyle(.secondary)
+                    Text("Capture must be enabled and the agent model already loaded for queued work to run.").font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                 }.padding(.top, 6)
             }
             }
             Text(model.status?.retention_policy ?? "Explicit, confirmed and pinned memories remain when a conversation is deleted. Use Forget to remove a memory and its correction history.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
         }
+        .font(.harbor(.body, on: .window))
         .padding(.bottom, 20)
         .task {
             while !Task.isCancelled {
@@ -255,8 +256,8 @@ struct MemoryView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(fact.text).textSelection(.enabled)
             Text("\(fact.category.capitalized) · \(fact.origin) · \(Date(timeIntervalSince1970: fact.observed_at).formatted(date: .abbreviated, time: .omitted))")
-                .font(.caption).foregroundStyle(.secondary)
-            if !fact.explanation.isEmpty { Text(fact.explanation).font(.caption) }
+                .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
+            if !fact.explanation.isEmpty { Text(fact.explanation).font(.harbor(.caption, on: .window)) }
             HStack {
                 Button(fact.status == "superseded" ? "History…" : "Details…") {
                     Task {
@@ -281,20 +282,20 @@ struct MemoryView: View {
 
     private func editor(_ fact: MemoryFact) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Memory details").font(.title2.bold())
-            Text("Memory #\(fact.id)").font(.caption).foregroundStyle(.secondary)
+            Text("Memory details").font(.harbor(size: 17, weight: .bold))
+            Text("Memory #\(fact.id)").font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
             if fact.status == "superseded" {
                 Text(fact.text).textSelection(.enabled)
                 Text("Historical version; excluded from active memory.").foregroundStyle(.secondary)
             } else {
                 TextEditor(text: $correction).frame(height: 95).border(.quaternary)
             }
-            if let prior = fact.supersedes, !prior.isEmpty { Text("Replaces memory IDs: \(prior.map(String.init).joined(separator: ", "))").font(.caption) }
-            if let next = fact.superseded_by, !next.isEmpty { Text("Replaced by memory IDs: \(next.map(String.init).joined(separator: ", "))").font(.caption) }
+            if let prior = fact.supersedes, !prior.isEmpty { Text("Replaces memory IDs: \(prior.map(String.init).joined(separator: ", "))").font(.harbor(.caption, on: .window)) }
+            if let next = fact.superseded_by, !next.isEmpty { Text("Replaced by memory IDs: \(next.map(String.init).joined(separator: ", "))").font(.harbor(.caption, on: .window)) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(fact.evidence ?? []) { evidence in
-                        Text("\(evidence.label) · \(Date(timeIntervalSince1970: evidence.observed_at).formatted())").font(.caption).foregroundStyle(.secondary)
+                        Text("\(evidence.label) · \(Date(timeIntervalSince1970: evidence.observed_at).formatted())").font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                         Text(evidence.quote).textSelection(.enabled)
                         if let sid = evidence.session_id, let idx = evidence.turn_idx {
                             Button("Show source context") {
@@ -314,7 +315,7 @@ struct MemoryView: View {
                         }
                     }
                     if fact.evidence?.isEmpty ?? true { Text("No source passage is retained for this version.").foregroundStyle(.secondary) }
-                    if !sourceText.isEmpty { Divider(); Text(sourceText).font(.caption).textSelection(.enabled) }
+                    if !sourceText.isEmpty { Divider(); Text(sourceText).font(.harbor(.caption, on: .window)).textSelection(.enabled) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             if fact.status == "proposed" || fact.status == "deferred" {
@@ -322,10 +323,10 @@ struct MemoryView: View {
                     Text("Keep as a separate memory").tag(0)
                     ForEach(model.activeFacts) { prior in Text("Replace #\(prior.id): \(prior.text)").lineLimit(1).truncationMode(.tail).tag(prior.id) }
                 }
-                Text("Choose the old memory when this statement is a correction. Dates alone never overwrite a confirmed memory.").font(.caption).foregroundStyle(.secondary)
+                Text("Choose the old memory when this statement is a correction. Dates alone never overwrite a confirmed memory.").font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
             }
             if !model.error.isEmpty {
-                Text(model.error).font(.callout).foregroundStyle(ChatTheme.danger)
+                Text(model.error).font(.harbor(.footnote, on: .window)).foregroundStyle(ChatTheme.danger)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
@@ -350,7 +351,7 @@ struct MemoryView: View {
                     }.disabled(model.busy || correction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || correction == fact.text)
                 }
             }
-        }.padding(20).frame(width: 650, height: 540)
+        }.font(.harbor(.body, on: .window)).padding(20).frame(width: 650, height: 540)
     }
 
     private struct SourceResponse: Decodable { let turns: [SourceTurn] }
@@ -363,13 +364,14 @@ struct MemoryReviewNotice: View {
         Group {
             if count > 0 {
                 Button("Review \(count) new memor\(count == 1 ? "y" : "ies")") { HarborRouter.shared.open(.memory(.review)) }
-                    .font(.caption).buttonStyle(.plain).foregroundStyle(.secondary)
+                    .font(.harbor(.caption)).buttonStyle(.plain).foregroundStyle(.secondary)
             }
-        }.task {
-            let model = MemoryModel()
+        }
+        // On the notch's Ask page: only the status count, and only while Ask is
+        // in front. A failed read keeps the last count.
+        .notchPageTask {
             while !Task.isCancelled {
-                await model.refresh()
-                count = model.status?.unreviewed ?? 0
+                if let unreviewed = await MemoryModel.unreviewedCount() { count = unreviewed }
                 do { try await Task.sleep(for: .seconds(15)) } catch { break }
             }
         }

@@ -299,10 +299,12 @@ def test_unparseable_triage_fails_closed():
     assert triage.validate("Sure! Here's the summary.", item, allowed=set()) is None
     assert triage.validate('{"title": "x", "summary": "y", "junk": "no"}', item, allowed=set()) is None
     assert triage.validate("<think>{\"title\": 1", item, allowed=set()) is None
-    # An invented name in the summary drops it.
-    invented = json.dumps({"title": "Coffee", "summary": "Sam and Rebecca want coffee.", "junk": False,
+    # An invented name in the summary drops the summary, never the item: code's sentence stands in.
+    invented = json.dumps({"title": "Coffee", "summary": "Sam and Rebecca want coffee.", "junk": True,
                            "sensitive": False, "asks_of_me": ""})
-    assert triage.validate(invented, item, allowed=set()) is None
+    result = triage.validate(invented, item, allowed=set())
+    assert result["junk"] is False and result["neutral"] is True
+    assert "Rebecca" not in result["summary"] and result["summary"] == triage.template_summary(item, result)
 
 
 def test_newsletters_never_become_cards(store):

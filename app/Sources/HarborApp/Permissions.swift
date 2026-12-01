@@ -38,7 +38,7 @@ extension Notification.Name {
     static let harborStepBack = Notification.Name("HarborStepBack")
     /// Asks for the next extra that is still off (Settings › Privacy's More Access…).
     static let harborGrantMoreAccess = Notification.Name("HarborGrantMoreAccess")
-    /// Opens Settings in the Harbor window, on the pane `HarborSettingsPane` names
+    /// Opens settings in the notch, on the Google section
     /// (the Brief's Gmail reconnect link, BriefFix.open).
     static let harborOpenSettings = Notification.Name("HarborOpenSettings")
 }

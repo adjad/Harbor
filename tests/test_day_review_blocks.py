@@ -35,7 +35,10 @@ def mail(subject, sender, address, *, message_id="<m@example.org>", unread=True,
                 account_id="acct", account="me@example.edu")
 
 
-TECH_WEEK = mail("LA Tech Week starts today", "Katia Ameri", "hello@tech-week.com")
+# A shared hello@ mailbox is list mail by its own footer: a daycare or a landlord
+# writes from hello@ too (tests/test_important_mail_not_filtered.py).
+TECH_WEEK = mail("LA Tech Week starts today", "Katia Ameri", "hello@tech-week.com",
+                 body="Join us this week.\n\nUnsubscribe")
 SUBSCRIBED = mail("You’re subscribed: The AI Builder’s Briefing", "Luis", "luis@mindstudio.ai")
 CANVAS_DIGEST = mail("Recent Canvas Notifications", "Canvas", "notifications@instructure.com")
 CANVAS_ACTION = mail("PA 2 has been posted: Introduction to Programming", "Canvas",

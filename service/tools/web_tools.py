@@ -57,49 +57,6 @@ def _clean_html(body: str) -> str:
     return body.strip()
 
 
-_RSS_ITEM_RE = re.compile(r"<item>(.*?)</item>", re.S)
-_RSS_TITLE_RE = re.compile(r"<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</title>", re.S)
-_RSS_PUBDATE_RE = re.compile(r"<pubDate>(.*?)</pubDate>", re.S)
-_RSS_SOURCE_RE = re.compile(r"<source[^>]*>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</source>", re.S)
-
-
-def _clean_rss(body: str) -> str:
-    """Google News RSS (the tool's own documented "news" recipe) as readable
-    headline lines instead of raw XML soup.
-
-    MEASURED FAILURE (2026-08-18, immediately after fixing the web_fetch/
-    _yahoo_get registry collision above): with real RSS finally reaching the
-    model, it answered "what is on the news today?" by prefixing "**From the
-    web:**" onto the ENTIRE raw XML document — tags, CDATA, generator/link
-    boilerplate and all — rather than extracting headlines. It also called
-    web_fetch six times with trivially varied query params (num=, start=)
-    apparently hunting for a response shape it could parse. A model this size
-    isn't going to reliably parse RSS out of raw markup; do that here, the
-    same principle as _clean_html already applies to HTML.
-
-    Deliberately narrow — Google News RSS's actual shape (title/pubDate/
-    source per <item>) — not a general XML-to-text reducer.
-    """
-    items = _RSS_ITEM_RE.findall(body)
-    if not items:
-        return body  # not the shape expected; caller falls back to raw text
-    lines = []
-    for item in items[:20]:
-        m = _RSS_TITLE_RE.search(item)
-        if not m:
-            continue
-        title = _WS_RE.sub(" ", m.group(1)).strip()
-        if not title:
-            continue
-        src = _RSS_SOURCE_RE.search(item)
-        when = _RSS_PUBDATE_RE.search(item)
-        bits = [b.strip() for b in (src.group(1) if src else "",
-                                    when.group(1) if when else "") if b.strip()]
-        suffix = f" ({', '.join(bits)})" if bits else ""
-        lines.append(f"- {title}{suffix}")
-    return "\n".join(lines) if lines else body
-
-
 def _clip(s: str) -> str:
     return s if len(s) <= MAX_CHARS else s[:MAX_CHARS] + f"\n…[truncated {len(s) - MAX_CHARS} chars]"
 

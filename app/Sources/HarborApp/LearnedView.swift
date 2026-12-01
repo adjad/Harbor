@@ -518,6 +518,7 @@ struct LearnedView: View {
             Divider()
             content
         }
+        .font(.harbor(.body, on: .window))
         .task { await model.refresh() }
     }
 
@@ -528,7 +529,7 @@ struct LearnedView: View {
                     Text(model.sourceLine).foregroundStyle(.secondary)
                     if let mined = model.lastMined {
                         Text("Updated \(Date(timeIntervalSince1970: mined).formatted(.relative(presentation: .named)))")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -567,7 +568,7 @@ struct LearnedView: View {
                     let rows = model.active.filter { LearnedSection.of($0.kind) == section }
                     if !rows.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Label(section.title, systemImage: section.symbol).font(.headline)
+                            Label(section.title, systemImage: section.symbol).font(.harbor(.body, on: .window, weight: .bold))
                             ForEach(rows) { row($0) }
                         }
                     }
@@ -579,11 +580,11 @@ struct LearnedView: View {
                         }.padding(.top, 6)
                     }
                 }
-                if !model.error.isEmpty { Text(model.error).font(.callout).foregroundStyle(ChatTheme.danger) }
+                if !model.error.isEmpty { Text(model.error).font(.harbor(.footnote, on: .window)).foregroundStyle(ChatTheme.danger) }
                 Text("Calendar patterns describe scheduled activities. Recorded completions and observed interactions are separate evidence. "
                      + "\"Not true\" stops Harbor from using it for predictions, nudges and answers. "
                      + "To erase everything, use \"Forget what Harbor learned…\" in Settings.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
             }
             .padding(.vertical, 20)
         }
@@ -591,40 +592,40 @@ struct LearnedView: View {
 
     private var weeklySection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Your last seven complete days", systemImage: "chart.bar").font(.headline)
+            Label("Your last seven complete days", systemImage: "chart.bar").font(.harbor(.body, on: .window, weight: .bold))
             if let first = model.weekly["start_date"] as? String,
                let end = model.weekly["end_date_exclusive"] as? String {
                 Text("\(first) to \(end) · ending at midnight")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
             }
             ForEach(model.weekly["metrics"] as? [[String: Any]] ?? [], id: \.selfID) { metric in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(metric["label"] as? String ?? "Activity").font(.subheadline)
+                    Text(metric["label"] as? String ?? "Activity").font(.harbor(.caption, on: .window))
                     let unit = metric["unit"] as? String ?? ""
                     let coverage = (metric["coverage"] as? NSNumber)?.doubleValue ?? 0
                     if let value = (metric["value"] as? NSNumber)?.doubleValue {
                         Text("\(value.formatted(.number.precision(.fractionLength(0...1)))) \(unit) observed · \(Int(coverage * 100))% of period covered")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                     } else {
-                        Text(LearnedWeeklyValue.unknownReason(metric)).font(.caption).foregroundStyle(.secondary)
+                        Text(LearnedWeeklyValue.unknownReason(metric)).font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                     }
                     if let baseline = metric["baseline_weekly_average"] as? NSNumber,
                        let change = metric["change"] as? NSNumber {
                         Text("Prior four-week average: \(baseline.doubleValue.formatted(.number.precision(.fractionLength(0...1)))) · change: \(change.doubleValue.formatted(.number.sign(strategy: .always()).precision(.fractionLength(0...1))))")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                     } else {
-                        Text("More complete history is needed for comparison.").font(.caption).foregroundStyle(.secondary)
+                        Text("More complete history is needed for comparison.").font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                     }
                 }
             }
             if let usage = LearnedWeeklyValue.usageLines(model.weekly["usage"]) {
-                Text("How you used Harbor").font(.subheadline.weight(.semibold)).padding(.top, 4)
+                Text("How you used Harbor").font(.harbor(.caption, on: .window, weight: .semibold)).padding(.top, 4)
                 ForEach(Array(usage.enumerated()), id: \.offset) { _, line in
-                    Text(line).font(.caption).foregroundStyle(.secondary)
+                    Text(line).font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                 }
             }
             Text("Unbooked calendar time does not establish focused work. Missing history is not zero activity.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
@@ -632,14 +633,14 @@ struct LearnedView: View {
 
     private var signalSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Learn from more context", systemImage: "sparkle.magnifyingglass").font(.headline)
+            Label("Learn from more context", systemImage: "sparkle.magnifyingglass").font(.harbor(.body, on: .window, weight: .bold))
             Text("Choose sources for tentative availability and planning suggestions. These start off. Recurring activity does not prove attendance or free time.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
             if model.signalState != .ready {
                 Text(model.signalState == .saving ? "Saving source settings…" :
                      model.signalState == .loading ? "Loading source settings…" :
                      "Source settings are unavailable. Refresh to check which sources are enabled.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
             }
             signalToggle("activity", "App, idle and screen-state metadata")
             signalToggle("websites", "Website visit context from enabled Browser History")
@@ -652,9 +653,9 @@ struct LearnedView: View {
             signalToggle("remote_analysis", "Allow selected context to reach a configured remote model")
             signalToggle("writing_profile", "Learn how I write from sent mail, messages, notes and reminder titles")
             Text("Text is read in memory and never saved. Only counts and a few common greetings and sign-offs are kept, and they are used only for drafts written by a model on this Mac. Turning this off deletes what it learned.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
             if model.signalValue("interpretation") == true {
-                Text("Initial context analysis").font(.subheadline.weight(.semibold))
+                Text("Initial context analysis").font(.harbor(.caption, on: .window, weight: .semibold))
                 let sources = model.seedProgress["sources"] as? [String: [String: Any]] ?? [:]
                 ForEach(["email", "messages", "notes", "calendar", "reminders"], id: \.self) { source in
                     let info = sources[source] ?? [:]
@@ -663,22 +664,22 @@ struct LearnedView: View {
                     let indexed = info["indexed"] as? Int ?? 0
                     let omitted = info["omitted"] as? Int ?? 0
                     Text("\(source.capitalized): \(analyzed) of \(indexed) accessible records processed · \(state)\(omitted > 0 ? " · \(omitted) omitted" : "")")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                 }
                 Text("Progress resumes across launches and advances through bounded passages. A processed seed covers accessible cached records, not your whole mailbox or account history. Links and work suggestions remain hypotheses and require current source evidence.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
             }
             if model.signalValue("activity") == true,
                let seconds = model.activitySummary["covered_seconds"] as? Double {
                 Text("Last seven days: \(Int(seconds / 60)) minutes of device observations collected.")
-                    .font(.caption)
+                    .font(.harbor(.caption, on: .window))
                 if let awake = model.activitySummary["known_screen_awake_seconds"] as? Double {
                     Text("\(Int(awake / 60)) minutes with the main display awake; this does not measure attention.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                 }
             }
             Text("Only selected sources enter interpretation. Source passages can contain sensitive information. Remote analysis requires its separate permission. Raw device intervals last seven days; coarse activity lasts eight weeks. No screenshots or keystrokes are collected. Focus/DND is unknown where no supported source exists. Website visits are points, not time spent. History cannot reconstruct past device activity.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
         }.padding(12)
     }
 
@@ -708,13 +709,13 @@ struct LearnedView: View {
 
     private var emailHistorySection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Gmail history", systemImage: "envelope.badge").font(.headline)
+            Label("Gmail history", systemImage: "envelope.badge").font(.harbor(.body, on: .window, weight: .bold))
             if model.emailHistoryState == .unavailable {
                 Text("History status is unavailable. Refresh to check your connection and scan progress.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
             } else if model.emailHistory["available"] as? Bool != true || model.emailHistoryAccounts.isEmpty {
                 Text("History is unavailable until a Gmail connection is ready. Your existing email setting does not start a history scan.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
             } else {
                 HStack {
                     DatePicker("From", selection: $emailScanFrom, displayedComponents: .date)
@@ -737,19 +738,19 @@ struct LearnedView: View {
                                 Text("\(label.isEmpty ? "Gmail account \(index + 1)" : label) · \(state.capitalized)")
                                 if let fetched = counts["fetched"] as? Int, let cached = counts["cached_eligible"] as? Int {
                                     Text("\(fetched) messages fetched · \(cached) currently usable")
-                                        .font(.caption).foregroundStyle(.secondary)
+                                        .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                                 }
                                 if counts["capped"] as? Bool == true {
-                                    Text("The selected query was capped; more history may exist.").font(.caption)
+                                    Text("The selected query was capped; more history may exist.").font(.harbor(.caption, on: .window))
                                 } else if counts["eof_observed"] as? Bool == true {
-                                    Text("All result pages listed; message fetching and interpretation may still be pending.").font(.caption)
+                                    Text("All result pages listed; message fetching and interpretation may still be pending.").font(.harbor(.caption, on: .window))
                                 }
                                 if let detail = account["detail"] as? String, !detail.isEmpty {
-                                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                                    Text(detail).font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                                 }
                                 if let continuation = account["continuation"] as? [String: Any],
                                    continuation["incomplete"] as? Bool == true {
-                                    Text("Some of the selected history remains unread.").font(.caption)
+                                    Text("Some of the selected history remains unread.").font(.harbor(.caption, on: .window))
                                 }
                             }
                             Spacer()
@@ -764,15 +765,15 @@ struct LearnedView: View {
                 }
                 .disabled(model.emailHistoryState != .ready || model.signalState != .ready)
                 Text("Choose up to two years and an explicit message limit. Start allows a bounded read for that account; pause withdraws its current evidence. Reset does not start another scan. Planning uses only current source evidence.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                 if model.signalValue("interpretation") != true {
                     Text("Interpretation is off. Reading email history will not create planning suggestions.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                 }
                 if let sources = model.seedProgress["sources"] as? [String: Any],
                    let email = sources["email"] as? [String: Any], let analyzed = email["analyzed"] as? Int {
                     Text("\(analyzed) cached email records interpreted; this does not mean the mailbox is fully analyzed.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                 }
             }
         }
@@ -780,7 +781,7 @@ struct LearnedView: View {
 
     private var historySection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("History scan", systemImage: "clock.arrow.circlepath").font(.headline)
+            Label("History scan", systemImage: "clock.arrow.circlepath").font(.harbor(.body, on: .window, weight: .bold))
             ForEach(["calendar", "completed_reminders"], id: \.self) { source in
                 let job = model.history[source] as? [String: Any]
                 let state = job?["state"] as? String ?? "waiting"
@@ -788,13 +789,13 @@ struct LearnedView: View {
                     VStack(alignment: .leading) {
                         Text(source == "calendar" ? "Calendar plans" : "Completed reminders")
                         Text(state == "waiting" ? "Waiting for source access and sync" : state.capitalized)
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                         if let count = job?["rows"] as? Int {
                             Text("\(count) records scanned; recent evidence informs current routines")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                         }
                         if let error = job?["error"] as? String, !error.isEmpty {
-                            Text(error).font(.caption).foregroundStyle(.secondary)
+                            Text(error).font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                         }
                     }
                     Spacer()
@@ -804,22 +805,22 @@ struct LearnedView: View {
                 }
             }
             Text("Reads records currently accessible to Calendar and Reminders. Deleted records and past app usage cannot be reconstructed. Older records remain subject to retention.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
         }
     }
 
     private var todaySection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Coming up today", systemImage: "sun.max").font(.headline)
+            Label("Coming up today", systemImage: "sun.max").font(.harbor(.body, on: .window, weight: .bold))
             ForEach(model.today) { p in
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(Date(timeIntervalSince1970: p.ts).formatted(date: .omitted, time: .shortened))
-                        .font(.system(.body, design: .monospaced)).foregroundStyle(.secondary)
+                        .font(.harbor(.body, on: .window, design: .monospaced)).foregroundStyle(.secondary)
                         .frame(width: 78, alignment: .leading)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(p.headline)
                         if !p.because.isEmpty {
-                            Text(p.because).font(.caption).foregroundStyle(.secondary)
+                            Text(p.because).font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -834,13 +835,13 @@ struct LearnedView: View {
             Text(p.statement).textSelection(.enabled)
             HStack(spacing: 8) {
                 Text(p.strength)
-                    .font(.caption.weight(.medium))
+                    .font(.harbor(.caption, on: .window, weight: .medium))
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(.quaternary, in: Capsule())
-                if !p.evidence.isEmpty { Text(p.evidence).font(.caption).foregroundStyle(.secondary) }
+                if !p.evidence.isEmpty { Text(p.evidence).font(.harbor(.caption, on: .window)).foregroundStyle(.secondary) }
                 if let seen = p.lastSeen {
                     Text("· last seen \(Date(timeIntervalSince1970: seen).formatted(.relative(presentation: .named)))")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 actions(p)
@@ -856,7 +857,7 @@ struct LearnedView: View {
         case "rejected":
             Button("Restore") { Task { await model.set(p, to: "active") } }
         case "confirmed":
-            Label("You confirmed", systemImage: "checkmark").font(.caption).foregroundStyle(.secondary)
+            Label("You confirmed", systemImage: "checkmark").font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
             Button("Not true") { Task { await model.set(p, to: "rejected") } }
         default:
             Button("That's right") { Task { await model.set(p, to: "confirmed") } }
@@ -866,7 +867,7 @@ struct LearnedView: View {
 
     private func message(_ title: String, _ body: String) -> some View {
         VStack(spacing: 8) {
-            Text(title).font(.headline)
+            Text(title).font(.harbor(.body, on: .window, weight: .bold))
             Text(body).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

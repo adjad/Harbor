@@ -650,9 +650,10 @@ def test_the_guide_shows_the_disclosure_and_never_the_old_claim():
     assert "Nothing leaves this Mac" not in view and "leaves this Mac" not in view
     assert "Text(s.disclosure)" in view                  # rendered from the backend text
     assert "let disclosure: String" in view
-    # Settings' own panel carries the same identity warning, so the two cannot drift apart.
-    settings = (app / "SettingsView.swift").read_text()
-    assert "not identity-verified; connect only one you trust" in settings
+    # Settings › Models › Local app (in the notch) carries the same identity warning,
+    # in both of its texts, so the two cannot drift apart.
+    settings = (app / "NotchSettings" / "NotchSettingsModelConnections.swift").read_text()
+    assert settings.count("not identity-verified; connect only one you trust") == 2
     assert "not identity-verified; connect only one you trust" in guide.EXTERNAL_ENGINE_DISCLOSURE
 
 
@@ -859,7 +860,8 @@ def _chat_pipeline(raw):
           "idle": SimpleNamespace(begin=lambda *a: None, end=lambda *a: None)}
     path = root / "service/inference/omlx_client.py"
     _functions(path, {"_ensure_choices", "_demote_unclosed_think", "_power_fields",
-                         "_lift_gpu_power", "_power_call_started", "_power_call_ended"}, ns)
+                         "_lift_gpu_power", "_power_call_started", "_power_call_ended",
+                         "_sampling_fields", "_default_temperature"}, ns)
     _functions(path, {"_chat", "_completion_data", "_check_response"}, ns, methods=True)
 
     class Managed:

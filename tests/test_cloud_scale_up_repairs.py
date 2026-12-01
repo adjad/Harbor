@@ -327,8 +327,9 @@ def test_texts_threads_stay_within_the_budget(gate, texts, monkeypatch):
     convos = g.attach_threads(g.recent_texts(texts), texts)
     thread = convos[0]["thread"]
     assert sum(len(body) + len(who) + 30 for who, body in thread) <= 4000 // 20
-    # The newest kept (the last is the code message, redacted), and few of them.
-    assert "line 1 " in thread[-2][1] + " " and "123456" not in thread[-1][1] and len(thread) < 10
+    # The newest kept, and few of them. The bare sign-in code is noise, left out.
+    assert "line 1 " in thread[-1][1] + " " and len(thread) < 10
+    assert all("123456" not in body for _who, body in thread)
 
 
 def test_the_dead_brief_builders_are_back_to_their_old_selves():

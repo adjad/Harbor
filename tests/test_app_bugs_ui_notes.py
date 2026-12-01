@@ -12,11 +12,13 @@ def read(name: str) -> str:
 
 
 def test_the_writing_style_refresh_button_is_spoken_as_it_reads():
-    source = read("WritingStyleSettingsRow.swift")
-    button = source[source.index('Button("Refresh")'):]
-    button = button[:button.index(".task")]
-    assert '.accessibilityLabel("Refresh writing style status")' in button
-    assert "Check whether" not in source
+    # The row is in the notch's Settings › Privacy now.
+    source = read("NotchSettings/NotchSettingsPrivacySources.swift")
+    rows = source[source.index("@ViewBuilder private var writingStyleRows: some View"):
+                  source.index("// MARK: Linked accounts")]
+    button = rows[rows.index('NotchSettingsChrome.pill("Refresh")'):]
+    assert button.split("\n")[1].strip() == '.accessibilityLabel("Refresh writing style status")'
+    assert "Check whether" not in rows
 
 
 def test_the_calendar_toggle_says_what_adds_by_itself_and_what_waits_for_a_tap():

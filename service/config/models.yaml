@@ -1,4 +1,4 @@
-# MOE expert roster — maps logical roles to oMLX model ids.
+# Harbor expert roster — maps logical roles to oMLX model ids.
 # The router emits a ROLE; this file resolves the role to a concrete model.
 #
 # SINGLE-MODEL ROSTER (2026-08-08). Every chat/tool role now resolves to one

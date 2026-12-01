@@ -19,9 +19,14 @@ final class MessagesReader {
         let attempted: Int
         let skipped: Int
         let truncated: Int
-        /// The user's own newest tapback per chat (chat GUID -> Unix seconds): a
-        /// reaction answers the chat (the Brief stops asking for a reply), but it
-        /// is never a line of the conversation.
+        /// Real messages whose body Harbor could not show, sent as a placeholder
+        /// line (unreadableMarker) instead of dropped. Not part of `skipped`.
+        var unreadable = 0
+        /// Per chat (chat GUID -> Unix seconds): how far the user's own reactions
+        /// acknowledged it. The value is the sent time of the newest message the user
+        /// loved, liked or emphasized (and did not take back), plus one millisecond,
+        /// so every message up to and including it counts as answered and any later
+        /// one does not. A reaction is never a line of the conversation.
         var acknowledged: [String: Double] = [:]
     }
 
@@ -30,6 +35,73 @@ final class MessagesReader {
     /// 3000-3007 are their removals.
     static let tapbackTypes = 2000...2007
     static let tapbackRemovalTypes = 3000...3007
+
+    /// The reactions that acknowledge a message: love (2000), like (2001) and
+    /// emphasis (2004). Dislike, laugh, question, emoji and sticker do not answer it.
+    static let acknowledgingTapbacks: Set<Int> = [2000, 2001, 2004]
+
+    /// One of the user's own tapback rows, added or removed.
+    struct OwnTapback {
+        let chat: String
+        let type: Int
+        /// The reacted-to message, as Messages names it: "p:N/<guid>" (part N of
+        /// it) or "bp:<guid>".
+        let associatedGUID: String
+        let dateNs: Int64
+    }
+
+    /// The message GUID a tapback points at, without its part prefix; nil when
+    /// nothing is left.
+    static func tapbackTarget(_ associated: String) -> String? {
+        var guid = Substring(associated)
+        if guid.hasPrefix("p:"), let slash = guid.firstIndex(of: "/") {
+            guid = guid[guid.index(after: slash)...]
+        } else if guid.hasPrefix("bp:") {
+            guid = guid.dropFirst(3)
+        }
+        return guid.isEmpty ? nil : String(guid)
+    }
+
+    /// Chat GUID -> the acknowledged-through time (see MessageScan.acknowledged):
+    /// only acknowledging kinds, never one the user removed afterwards, and never a
+    /// reaction whose target message is not in the store.
+    static func acknowledgedThrough(_ tapbacks: [OwnTapback],
+                                    targetDateNs: (String) -> Int64?) -> [String: Double] {
+        var removedAt: [String: Int64] = [:]
+        for tapback in tapbacks where tapbackRemovalTypes.contains(tapback.type) {
+            let key = "\(tapback.type - 1000)|\(tapback.associatedGUID)"
+            removedAt[key] = max(removedAt[key] ?? Int64.min, tapback.dateNs)
+        }
+        var out: [String: Double] = [:]
+        for tapback in tapbacks where acknowledgingTapbacks.contains(tapback.type) {
+            if let removed = removedAt["\(tapback.type)|\(tapback.associatedGUID)"],
+               removed > tapback.dateNs { continue }
+            guard let target = tapbackTarget(tapback.associatedGUID),
+                  let targetNs = targetDateNs(target), targetNs > 0 else { continue }
+            let through = Double(targetNs) / 1_000_000_000 + appleEpochOffset + 0.001
+            out[tapback.chat] = max(out[tapback.chat] ?? 0, through)
+        }
+        return out
+    }
+
+    /// What a real message whose body Harbor can't show reads as: an app message
+    /// by its kind when the bundle id says it, else a pointer to Messages. Nil when
+    /// the row is not a message (a group event: item_type other than 0) or holds
+    /// no body and no app payload at all, which leaves nothing to stand for.
+    static func unreadableMarker(balloonBundleID: String?, bodyStored: Bool, itemType: Int64) -> String? {
+        guard itemType == 0 else { return nil }
+        let bundle = (balloonBundleID ?? "").lowercased()
+        if !bundle.isEmpty {
+            if bundle.contains("safetymonitor") { return "[Check In: open Messages]" }
+            if bundle.contains("peerpayment") { return "[Apple Cash: open Messages]" }
+            if bundle.contains("poll") { return "[poll: open Messages]" }
+            return appMessageMarker
+        }
+        return bodyStored ? unreadableBodyMarker : nil
+    }
+
+    static let unreadableBodyMarker = "[message Harbor couldn't read: open Messages]"
+    static let appMessageMarker = "[app message: open Messages]"
 
     /// What a retracted (unsent) message shows in place of its removed text.
     static let unsentMarker = "[unsent message]"
@@ -50,29 +122,43 @@ final class MessagesReader {
         return count > 1 ? "[\(count) attachments: \(kind)]" : "[attachment: \(kind)]"
     }
 
-    /// The newest tapback the user added in each chat since `cutoffNs`, or none
-    /// when the store has no chat GUID column. Read-only, like every read here.
+    /// How far the user's own reactions since `cutoffNs` acknowledged each chat
+    /// (MessageScan.acknowledged), or none when the store has no chat GUID, message
+    /// GUID or associated-message column. Read-only, like every read here.
     func readOwnTapbacks(_ db: OpaquePointer?, cutoffNs: Int64) -> [String: Double] {
-        guard hasColumn(db, table: "chat", name: "guid") else { return [:] }
+        guard hasColumn(db, table: "chat", name: "guid"), hasColumn(db, table: "message", name: "guid"),
+              hasColumn(db, table: "message", name: "associated_message_guid") else { return [:] }
         let sql = """
-        SELECT c.guid, MAX(m.date) FROM message m
+        SELECT c.guid, m.associated_message_type, m.associated_message_guid, m.date FROM message m
         JOIN chat_message_join cmj ON m.ROWID = cmj.message_id
         JOIN chat c ON cmj.chat_id = c.ROWID
-        WHERE m.is_from_me = 1 AND m.associated_message_type BETWEEN \(Self.tapbackTypes.lowerBound) AND \(Self.tapbackTypes.upperBound)
+        WHERE m.is_from_me = 1
+          AND (m.associated_message_type BETWEEN \(Self.tapbackTypes.lowerBound) AND \(Self.tapbackTypes.upperBound)
+               OR m.associated_message_type BETWEEN \(Self.tapbackRemovalTypes.lowerBound) AND \(Self.tapbackRemovalTypes.upperBound))
           AND m.date > \(cutoffNs)
-        GROUP BY c.guid
         """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [:] }
-        defer { sqlite3_finalize(stmt) }
-        var out: [String: Double] = [:]
+        var tapbacks: [OwnTapback] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
-            guard let guid = columnText(stmt, 0), !guid.isEmpty else { continue }
-            let dateNs = sqlite3_column_int64(stmt, 1)
-            guard dateNs > 0 else { continue }
-            out[guid] = Double(dateNs) / 1_000_000_000 + Self.appleEpochOffset
+            guard let chat = columnText(stmt, 0), !chat.isEmpty,
+                  let associated = columnText(stmt, 2), !associated.isEmpty else { continue }
+            tapbacks.append(OwnTapback(chat: chat, type: Int(sqlite3_column_int64(stmt, 1)),
+                                       associatedGUID: associated, dateNs: sqlite3_column_int64(stmt, 3)))
         }
-        return out
+        sqlite3_finalize(stmt)
+        var target: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT date FROM message WHERE guid = ? LIMIT 1", -1, &target, nil) == SQLITE_OK
+        else { return [:] }
+        defer { sqlite3_finalize(target) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        return Self.acknowledgedThrough(tapbacks) { guid in
+            sqlite3_reset(target)
+            sqlite3_clear_bindings(target)
+            sqlite3_bind_text(target, 1, guid, -1, transient)
+            guard sqlite3_step(target) == SQLITE_ROW else { return nil }
+            return sqlite3_column_int64(target, 0)
+        }
     }
 
     private struct DecodedBody {
@@ -119,6 +205,8 @@ final class MessagesReader {
     // offset between them in seconds — same constant used on the AppleScript
     // side for Mail's date received.
     private static let appleEpochOffset: Double = 978307200
+    /// The one retry after a busy or locked store (MessagesReadFailure.Kind.transient).
+    static let transientRetryDelay: TimeInterval = 1
 
     func start() {
         sync()
@@ -142,7 +230,14 @@ final class MessagesReader {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             defer { self?.inFlight = false }
             guard let self else { return }
-            guard let scan = self.readRecentMessages() else {
+            var read = self.readRecentMessages()
+            if read == nil, self.lastFailure?.kind == .transient {
+                // Messages holds chat.db while it checkpoints or writes; one more
+                // look a moment later beats blanking the texts until the next tick.
+                Thread.sleep(forTimeInterval: Self.transientRetryDelay)
+                read = self.readRecentMessages()
+            }
+            guard let scan = read else {
                 let failure = self.lastFailure ?? MessagesReadFailure.classify(
                     systemErrno: 0, sqliteCode: SQLITE_ERROR, sqliteMessage: "")
                 self.post(lines: "", diagnostics: failure.diagnostics)
@@ -151,7 +246,7 @@ final class MessagesReader {
             let coverage: [String: Any] = [
                 "version": 1, "kind": "coverage", "attempted": scan.attempted,
                 "emitted": scan.structured.count, "skipped": scan.skipped,
-                "truncated": scan.truncated,
+                "unreadable": scan.unreadable, "truncated": scan.truncated,
                 "limit": Self.structuredLimit,
                 "byte_limit": Self.structuredByteLimit,
                 "window_days": 365, "row_limit": 20000,
@@ -165,11 +260,12 @@ final class MessagesReader {
             let structured = [Self.wire(coverage)] + acknowledged + scan.structured
             // V3 occupies the leading, reader-controlled block. Message text
             // can never precede it or append a trusted record to that block.
-            // `skipped` counts rows with no readable text at all, so a decoding
-            // gap shows up in diagnostics instead of as quietly missing messages.
+            // `skipped` counts rows with nothing to show at all; `unreadable` the
+            // messages sent as a placeholder line because their body couldn't be read.
             self.post(lines: (structured + scan.lines).joined(separator: "\n"),
                       diagnostics: ["available": true, "count": scan.lines.count,
-                                    "attempted": scan.attempted, "skipped": scan.skipped])
+                                    "attempted": scan.attempted, "skipped": scan.skipped,
+                                    "unreadable": scan.unreadable])
         }
     }
 
@@ -195,6 +291,9 @@ final class MessagesReader {
             return nil
         }
         defer { sqlite3_close(db) }
+        // Messages checkpoints its WAL while it runs; wait that out instead of
+        // reporting the store unreadable until the next tick.
+        sqlite3_busy_timeout(db, 2000)
 
         // associated_message_type = 0 filters out tapback reactions ("Liked a
         // message") and similar noise, keeping only real message content.
@@ -223,6 +322,10 @@ final class MessagesReader {
         let attachmentMime = hasAttachments
             ? "(SELECT a.mime_type FROM message_attachment_join maj JOIN attachment a ON a.ROWID = maj.attachment_id WHERE maj.message_id = m.ROWID ORDER BY maj.attachment_id LIMIT 1)"
             : "NULL"
+        // App messages (Check In, Apple Cash, polls) often carry no text at all.
+        let balloonBundle = hasColumn(db, table: "message", name: "balloon_bundle_id") ? "m.balloon_bundle_id" : "NULL"
+        // 0 is a message; other kinds are group events (renamed, someone left).
+        let itemType = hasColumn(db, table: "message", name: "item_type") ? "COALESCE(m.item_type, 0)" : "0"
         let sql = """
         SELECT m.date, m.text, m.attributedBody, m.is_from_me,
                h.id AS handle_id, c.display_name AS chat_name, c.chat_identifier,
@@ -231,7 +334,8 @@ final class MessagesReader {
                \(messageGUID) AS message_guid, \(chatGUID) AS chat_guid,
                \(dateEdited) AS date_edited, \(messageService) AS service,
                COALESCE(\(dateRetracted), 0) AS date_retracted,
-               \(attachmentCount) AS attachment_count, \(attachmentMime) AS attachment_mime
+               \(attachmentCount) AS attachment_count, \(attachmentMime) AS attachment_mime,
+               \(balloonBundle) AS balloon_bundle_id, \(itemType) AS item_type
         FROM message m
         LEFT JOIN handle h ON m.handle_id = h.ROWID
         LEFT JOIN chat_message_join cmj ON m.ROWID = cmj.message_id
@@ -261,6 +365,7 @@ final class MessagesReader {
         var structuredBytes = 0
         var attempted = 0
         var skipped = 0
+        var unreadable = 0
         var truncated = 0
         var step = sqlite3_step(stmt)
         while step == SQLITE_ROW {
@@ -283,14 +388,26 @@ final class MessagesReader {
             // The attachment placeholder (U+FFFC) is not text.
             let visibleBody = bodyText?.replacingOccurrences(of: "\u{FFFC}", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            // A message whose body can't be read (an odd archive, an app message
+            // with no text) stands as a placeholder, so the chat still shows that
+            // this person wrote at this time.
+            let placeholder = !wasRetracted && attachmentCount == 0 && visibleBody.isEmpty
+                && ((bodyText?.isEmpty ?? true) || columnText(stmt, 18)?.isEmpty == false)
+                ? Self.unreadableMarker(balloonBundleID: columnText(stmt, 18),
+                                        bodyStored: sqlite3_column_type(stmt, 2) != SQLITE_NULL,
+                                        itemType: sqlite3_column_int64(stmt, 19))
+                : nil
             // A retracted message drops its text; an attachment-only message
             // keeps a marker so the conversation does not silently lose it.
-            let synthetic = wasRetracted || (visibleBody.isEmpty && attachmentCount > 0)
+            let synthetic = wasRetracted || (visibleBody.isEmpty && attachmentCount > 0) || placeholder != nil
             let text: String
             if wasRetracted {
                 text = Self.unsentMarker
             } else if visibleBody.isEmpty && attachmentCount > 0 {
                 text = Self.attachmentMarker(count: attachmentCount, mime: columnText(stmt, 17))
+            } else if let placeholder {
+                text = placeholder
+                unreadable += 1
             } else if let bodyText, !bodyText.isEmpty {
                 text = bodyText
             } else {
@@ -359,8 +476,10 @@ final class MessagesReader {
             let wire = Self.wire([
                 "version": 1, "kind": "record", "record": record, "source": source,
                 "coverage": ["text": clipped.count < text.count || (wasEdited && attributed == nil)
+                                 || placeholder != nil
                                  ? "partial" : "complete",
                              "links": clipped.count < text.count || attributedUnreadable
+                                 || placeholder != nil
                                  || attributedBodyMismatch
                                  || extracted.partial || links.count < extracted.links.count
                                  || links.count > Self.structuredLinkLimit
@@ -379,6 +498,7 @@ final class MessagesReader {
         }
         var scan = MessageScan(lines: out, structured: structured, attempted: attempted,
                                skipped: skipped, truncated: truncated)
+        scan.unreadable = unreadable
         scan.acknowledged = readOwnTapbacks(db, cutoffNs: cutoffNs)
         return scan
     }
@@ -655,10 +775,13 @@ final class MessagesReader {
 
     // Modern Messages.app often stores rich/edited text as an archived
     // NSAttributedString blob (`attributedBody`) instead of plain `text`.
-    // Three decode attempts: the direct secure-coding path, then a manual
+    // Three decode attempts: the direct secure-coding path, then a secure
     // unarchiver reading the well-known "NSString" key, then the typedstream
     // scan (TypedStreamText), since most real rows use the older typedstream
     // format that neither keyed path reads; those rows used to be skipped.
+    // Part of the blob comes from other people, so every keyed read names the
+    // classes it accepts: an insecure unarchiver instantiates whatever the
+    // archive names.
     private func decodeAttributedBody(_ stmt: OpaquePointer?, _ idx: Int32) -> DecodedBody? {
         guard let blob = sqlite3_column_blob(stmt, idx) else { return nil }
         let len = Int(sqlite3_column_bytes(stmt, idx))
@@ -676,8 +799,8 @@ final class MessagesReader {
             return DecodedBody(text: attr.string, links: links)
         }
         if let unarchiver = try? NSKeyedUnarchiver(forReadingFrom: data) {
-            unarchiver.requiresSecureCoding = false
-            if let s = unarchiver.decodeObject(forKey: "NSString") as? String {
+            unarchiver.requiresSecureCoding = true
+            if let s = unarchiver.decodeObject(of: NSString.self, forKey: "NSString").map({ $0 as String }) {
                 unarchiver.finishDecoding()
                 return DecodedBody(text: s, links: [])
             }
@@ -766,6 +889,7 @@ enum MessageDeliveryCheck {
             return nil
         }
         defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 1000)
         var ids: [Int64] = []
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, "SELECT ROWID, id FROM handle", -1, &stmt, nil) == SQLITE_OK else { return nil }
@@ -806,8 +930,19 @@ enum MessageDeliveryCheck {
         let a = stored.filter(\.isNumber), b = wanted.filter(\.isNumber)
         if a.isEmpty || b.isEmpty { return false }
         if a == b { return true }
-        // "+1 650…" against "650…": the same number with and without a country code.
-        return a.count >= 7 && b.count >= 7 && (a.hasSuffix(b) || b.hasSuffix(a))
+        // "+1 650…" against "650…": the same number with and without a country
+        // code, which is one to three digits. A longer gap is a local number
+        // without its area code ("555 0100" inside every "+1 … 555 0100"), so
+        // it names no one.
+        let (short, long) = a.count < b.count ? (a, b) : (b, a)
+        if short.count >= 7 && (1...3).contains(long.count - short.count) && long.hasSuffix(short) { return true }
+        // "07911 123456" against "+44 7911 123456": the national form keeps a
+        // trunk 0 that the international form drops. Every country that dials a
+        // trunk 0 has a two- or three-digit code, and no code starts with 0.
+        guard short.hasPrefix("0") else { return false }
+        let national = String(short.dropFirst())
+        return national.count >= 7 && !national.hasPrefix("0") && !long.hasPrefix("0")
+            && (2...3).contains(long.count - national.count) && long.hasSuffix(national)
     }
 
     static let query = """
@@ -836,6 +971,7 @@ enum MessageDeliveryCheck {
             return .unreadable
         }
         defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 1000)
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, query, -1, &stmt, nil) == SQLITE_OK else { return .unreadable }
         defer { sqlite3_finalize(stmt) }
@@ -1027,8 +1163,10 @@ final class NativeBackendRetry {
 ///   wrong setting.
 /// - `reason_kind` tells the service and the Brief which case this is; they key
 ///   the Full Disk Access button on it, never on the wording.
+/// - `transient` is a store that was busy, locked or interrupted mid-read: the
+///   texts already known stay, and the next read will most likely work.
 struct MessagesReadFailure: Equatable {
-    enum Kind: String { case fullDiskAccess = "full_disk_access", missing, unreadable }
+    enum Kind: String { case fullDiskAccess = "full_disk_access", missing, transient, unreadable }
 
     static let fullDiskAccessReason = "Harbor needs Full Disk Access to read Messages. Open System Settings "
         + "\u{2192} Privacy & Security \u{2192} Full Disk Access and turn on Harbor."
@@ -1063,6 +1201,11 @@ struct MessagesReadFailure: Equatable {
         }
         let detail = !sqliteMessage.isEmpty ? sqliteMessage
             : systemErrno != 0 ? String(cString: strerror(systemErrno)) : "unknown error"
+        let primary = sqliteCode & 0xff
+        if primary == SQLITE_BUSY || primary == SQLITE_LOCKED || primary == SQLITE_INTERRUPT {
+            return MessagesReadFailure(kind: .transient,
+                                       reason: "Messages was busy, so Harbor couldn't read it just now: \(detail).")
+        }
         return MessagesReadFailure(kind: .unreadable, reason: "Couldn't read Messages: \(detail).")
     }
 }

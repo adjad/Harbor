@@ -1,21 +1,38 @@
 #!/usr/bin/env bash
 # Restore ~/.moe/cache from the backup install_cache_fixtures.sh recorded when
-# it installed the fixtures, or else from the most recent backup (or a
-# specific one: pass its full path as $1).
+# it installed the fixtures (or a specific one: pass its full path as $1). The
+# most recent ~/.moe/cache_backup_* is used only when no install is on record,
+# since an older session's backup would put stale content back.
 set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+FIXTURES="$ROOT/test_fixtures/cache"
 CACHE="$HOME/.moe/cache"
 MARKER="$CACHE/.harbor_fixtures_installed"
 
 BACKUP=""
 if [ "${1:-}" != "" ]; then
   BACKUP="$1"
+elif [ -f "$MARKER" ]; then
+  IFS= read -r BACKUP < "$MARKER" || true
+  if [ -z "$BACKUP" ]; then
+    # The fixtures went into a cache with no real content: there is nothing to
+    # put back, so only the fixture copies are removed (Harbor re-syncs).
+    for file in "$CACHE"/*.txt; do
+      [ -f "$file" ] || continue
+      if cmp -s "$file" "$FIXTURES/${file##*/}" 2>/dev/null; then rm -f "$file"; fi
+    done
+    rm -f "$MARKER"
+    echo "no cache backup found for this install: there was no real cache to back up." >&2
+    echo "Removed the fixtures; Harbor rebuilds the cache on its next sync." >&2
+    exit 1
+  fi
+  if [ ! -d "$BACKUP" ]; then
+    echo "the recorded cache backup $BACKUP is missing — nothing was restored." >&2
+    echo "Pass the backup to restore as an argument if you still have it." >&2
+    exit 1
+  fi
 else
-  if [ -f "$MARKER" ]; then
-    IFS= read -r BACKUP < "$MARKER" || true
-  fi
-  if [ -z "$BACKUP" ] || [ ! -d "$BACKUP" ]; then
-    BACKUP="$(ls -dt "$HOME"/.moe/cache_backup_* 2>/dev/null | head -1 || true)"
-  fi
+  BACKUP="$(ls -dt "$HOME"/.moe/cache_backup_* 2>/dev/null | head -1 || true)"
 fi
 
 if [ -z "${BACKUP:-}" ] || [ ! -d "$BACKUP" ]; then

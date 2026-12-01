@@ -199,12 +199,8 @@ def test_real_engine_uses_phraser_and_payloads_fit_remote_profile(tmp_path):
     """BehaviorEngine + OpenAIPhraser end to end (mock HTTP): phrased bodies
     land on nudges, and every request passes the remote-only profile contract."""
     from service.behavior.engine import BehaviorEngine
+    from tests.fixtures.behavior_persona import generate_persona
     from tests.fixtures.remote_inference import example_profile
-    try:
-        from tests.fixtures.behavior_persona import generate_persona
-        BehaviorEngine(tmp_path / "probe.db").close()
-    except (NotImplementedError, ImportError):
-        pytest.skip("BehaviorEngine not implemented yet")
 
     seen = []
 

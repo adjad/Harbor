@@ -2465,8 +2465,21 @@ print('external venv readable; private home and writes denied')
                          "dependencies.json", "simulation-qa.json"):
             self.assertIn(f"dist/candidate/{evidence}\n", diagnostics)
         self.assertNotIn("*.zip", diagnostics)
-        self.assertEqual(workflow.count("environment: release"), 1)
-        self.assertNotIn("environment:", adhoc)
+        # Each publishing job waits on its own environment's reviewers.
+        self.assertEqual(workflow.count("environment: release\n"), 1)
+        self.assertEqual(workflow.count("environment: release-ad-hoc\n"), 1)
+        self.assertIn("    environment: release-ad-hoc\n", adhoc)
+        # GitHub runs a job at once when its environment names no reviewers, so each
+        # publishing job checks for them itself, before checkout or any credential.
+        for section, name in ((signed, "release"), (adhoc, "release-ad-hoc")):
+            guard = self.workflow_step(section, f"Require reviewers on the {name} environment")
+            self.assertIn(f"RELEASE_ENVIRONMENT: {name}\n", guard)
+            self.assertIn('select(.type == "required_reviewers") | .reviewers[]?] | length', guard)
+            self.assertIn('if ! [ "$reviewers" -ge 1 ]', guard)
+            self.assertIn("exit 1", guard)
+            steps = section.split("    steps:\n", 1)[1]
+            self.assertLess(steps.index(guard), steps.index("actions/checkout@"))
+            self.assertLess(steps.index(guard), steps.index("secrets."))
 
     def adhoc_fixture(self, features=None):
         checkout = self.root

@@ -75,6 +75,7 @@ _IDLE_PROBE_TIMEOUT_S = 2.0
 _status = {"state": "idle", "phase": "", "progress": {"done": 0, "total": 0}, "account": None,
            "error": "", "started_at": None, "finished_at": None}
 _task: asyncio.Task | None = None
+_sweeps: set[asyncio.Task] = set()
 _running = False
 _rerun: dict | None = None
 _next_tick_at = 0.0
@@ -324,7 +325,8 @@ def _survivor(item: dict, store, offline_results: dict) -> dict | None:
 
 def _add_candidates(items: list[dict], survivors: list[dict], store) -> list[dict]:
     """What auto-add may look at: the survivors, plus every mail or text whose triage reading
-    FAILED (the model's reply could not be trusted) and so has no result at all.
+    FAILED (the model's reply could not be trusted) and so has no model result: none at all,
+    or only the neutral thread code built for it (triage.neutral_result).
 
     Without this, a dated text was eligible only when the model's reading of it happened to
     validate, while with no model every item got a rule result: the model path was the weaker
@@ -343,7 +345,9 @@ def _add_candidates(items: list[dict], survivors: list[dict], store) -> list[dic
             entry = store.triage_get(item["id"], _tkey(item))
         except Exception:  # noqa: BLE001 — unreadable: not a candidate
             continue
-        if isinstance(entry, dict) and entry.get("status") == "failed" and entry.get("result") is None:
+        stored = entry.get("result") if isinstance(entry, dict) else None
+        if isinstance(entry, dict) and entry.get("status") == "failed" and (
+                stored is None or (isinstance(stored, dict) and stored.get("neutral"))):
             extra.append({"item": item, "add_only": True,
                           "result": {"junk": False, "sensitive": False, "title": "", "summary": "",
                                      "asks_of_me": "", "fallback": True}})
@@ -409,6 +413,26 @@ def _key_items(survivors: list[dict]) -> list[str]:
     return sorted(f"{s['item']['id']}:{s['item']['hash']}:{_digest(s['result'])}" for s in survivors)
 
 
+# A failed reading is tried again on a later cycle, this long after each failure, and then
+# no more; its neutral thread (triage.neutral_result) shows the item meanwhile.
+RETRY_AFTER_S = (0, 3600, 6 * 3600, 24 * 3600)
+
+
+def retry_due(entry: dict, now: float) -> bool:
+    """A failed checkpoint whose next attempt is due as of `now`."""
+    attempts = int(entry.get("attempts") or 0)
+    if entry.get("status") != "failed" or attempts > len(RETRY_AFTER_S):
+        return False
+    wait = RETRY_AFTER_S[max(attempts, 1) - 1]
+    return not wait or now - float(entry.get("at") or 0) >= wait
+
+
+def thread_only(result: dict) -> bool:
+    """A reading that earns a thread in the lists zone and nothing more: nothing asked, and
+    either "worth knowing" (fyi) or built by code because no model reading could be used."""
+    return not str(result.get("asks_of_me") or "").strip() and bool(result.get("fyi") or result.get("neutral"))
+
+
 def _tkey(item: dict) -> str:
     """The triage checkpoint key: content hash plus the triage rules' version,
     so a summary written under older rules is read again."""
@@ -469,6 +493,28 @@ def _text_asks(item: dict, result: dict) -> bool:
     return bool(lines) and _line_asks(str(lines[-1]))
 
 
+# A line in a group chat aimed at the user: a request in the second person.
+_DIRECT = re.compile(r"\b(?:can|could|would|will) you\b|\bare you (?:free|around|coming|in|up|down|able|ok)\b|"
+                     r"\bdid you\b|\bcan u\b|\bu (?:free|around|coming)\b", re.I)
+
+
+def group_direct(item: dict) -> bool:
+    """A group conversation whose lines since the user's last reply (else its latest line)
+    ask the user directly: by their name, or "can you…". Waiting, below one-to-one chats."""
+    if not item.get("group") or item.get("source") != "messages":
+        return False
+    lines = [str(line) for line in item.get("pending") or [] if str(line).strip()] or \
+        [str(line) for line in (item.get("lines") or [])[-1:]]
+    names = [n for n in triage.user_names() if n]
+    for line in lines:
+        if not _line_asks(line):
+            continue
+        if _DIRECT.search(guard.normalize_slang(line)) or any(
+                re.search(rf"(?<![\w]){re.escape(n)}\b", line, re.I) for n in names):
+            return True
+    return False
+
+
 def _asks_something(candidate: dict) -> bool:
     """An unanswered text carries an action item (_text_asks)."""
     return _text_asks(candidate["item"], candidate.get("result") or {})
@@ -484,7 +530,8 @@ def with_waiting_people(ranked: list[dict], pool: list[dict], sched: dict, *, no
     waiting = []
     for candidate in sorted(pool, key=lambda s: -(s["item"].get("received_ts") or 0)):
         item = candidate["item"]
-        reason = ("group chat" if item.get("group") else "you answered last" if item.get("replied")
+        reason = ("group chat" if item.get("group") and not group_direct(item)
+                  else "you answered last" if item.get("replied")
                   else "not a person" if not item.get("person") else "already judged" if item["id"] in have
                   else "older than 7 days" if now - (item.get("received_ts") or 0) > WAITING_S
                   else "no action item" if not _asks_something(candidate) else "")
@@ -499,6 +546,9 @@ def with_waiting_people(ranked: list[dict], pool: list[dict], sched: dict, *, no
         if made is not None:
             made["waiting"] = True
             waiting.append(made)
+    # A direct ask in a group waits below every one-to-one conversation.
+    waiting = [w for w in waiting if not (w.get("item") or {}).get("group")] + \
+        [w for w in waiting if (w.get("item") or {}).get("group")]
     taken = {w["primary"] for w in waiting}
     # A critical alert leads even when the judge left it out (it then arrives
     # unranked): prepare stops at the card cap, so a last place means no card.
@@ -543,7 +593,7 @@ _ANSWER = re.compile(r"\b(?:reply|respond|answer|confirm|let (?:him|her|them|\w+
 def needs_reply(item: dict, result: dict, now: float) -> bool:
     """A real person's last message is incoming and unanswered: a one-to-one
     text, or an email from a person that asks the user something."""
-    if item.get("replied") or item.get("group") or not item.get("person", True):
+    if item.get("replied") or not item.get("person", True) or (item.get("group") and not group_direct(item)):
         return False
     age = now - float(item.get("received_ts") or 0)
     if item["source"] == "messages":
@@ -618,7 +668,9 @@ def read_fyi_expired(thread: dict, now: float) -> bool:
 
 def order_threads(threads: list[dict]) -> list[dict]:
     rank = {"reply": 0, "deadline": 1, "fyi": 2}
-    return sorted(threads, key=lambda t: (rank.get(t.get("attention"), 2), -(t.get("received_ts") or 0)))
+    # Within a kind, a group chat comes after the one-to-one conversations.
+    return sorted(threads, key=lambda t: (rank.get(t.get("attention"), 2), bool(t.get("group")),
+                                          -(t.get("received_ts") or 0)))
 
 
 def _threads(survivors: list[dict], now: float | None = None, tz: str = "UTC") -> list[dict]:
@@ -628,14 +680,20 @@ def _threads(survivors: list[dict], now: float | None = None, tz: str = "UTC") -
         item, result = survivor["item"], survivor["result"]
         if item["source"] not in ("mail", "messages"):
             continue
+        # A withheld item's title is only what withheld_result vetted, never the raw item's.
+        title = result.get("title") or ("" if result.get("withheld") else item.get("title"))
+        # Mail a rule filed outside the Inbox says where it is, so it can be found in Mail.
+        folder = guard.clean_title(str(item.get("folder") or ""), 40)
+        if folder and title:
+            title = f"{title} \u00b7 in {folder}"
         out.append({"id": "thread:" + item["id"], "source": item["source"], "account": item["account"],
-                    "who": item.get("who", ""), "title": guard.clean_title(result.get("title") or item.get("title"), 90),
+                    "who": item.get("who", ""), "title": guard.clean_title(title, 90), "folder": folder,
                     "summary": guard.clean(result.get("summary") or result.get("asks_of_me")
                                            or (item.get("title") if item["source"] == "mail" else ""), 400),
                     "user_wrote": bool(item.get("user_wrote")),
                     "needs_reply": needs_reply(item, result, now),
                     "asked": "?" in (item.get("text") or "") and bool(result.get("asks_of_me")),
-                    "replied": bool(item.get("replied")),
+                    "replied": bool(item.get("replied")), "group": bool(item.get("group")),
                     # True, False, or None when the cache doesn't say (read_fyi_expired).
                     "unread": item.get("unread"),
                     "deadline": mentioned_deadline(item, now, tz),
@@ -723,36 +781,42 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         if item["source"] not in ("mail", "messages"):
             continue
         entry = store.triage_get(item["id"], _tkey(item))
-        if entry and (entry["status"] in ("ok", "sensitive") or entry.get("attempts", 0) >= 2):
+        if entry and (entry["status"] in ("ok", "sensitive") or not retry_due(entry, now)):
             continue
         pending.append(item)
     _status["progress"] = {"done": 0, "total": len(pending)}
     # Light: a new item is read by rule until the next build reads it properly.
     model_ok, yielded = not light, False
     offline_results: dict[str, dict] = {}
-    for index, item in enumerate(pending):
-        if model_ok and not await _wait_out_turn(abort, patient):
-            yielded = True
-            _stood_down("a turn is in progress")
-            break
-        if model_ok:
-            state, result = await triage.triage_item(item, reply_fn, abort)
-            if state == "standdown":
-                if abort() and await _wait_out_turn(abort, patient):
-                    state, result = await triage.triage_item(item, reply_fn, abort)
+    # One checkpoint write per batch of items, not per item; the rest when the loop ends.
+    with store.triage_batch():
+        for index, item in enumerate(pending):
+            if model_ok and not await _wait_out_turn(abort, patient):
+                yielded = True
+                _stood_down("a turn is in progress")
+                break
+            if model_ok:
+                state, result = await triage.triage_item(item, reply_fn, abort)
                 if state == "standdown":
-                    if abort():
-                        yielded = True
-                        break
-                    model_ok = False        # the model isn't resident: go on by rule
-                    _stood_down("the model isn't available; using rules")
-            if state != "standdown" and not store.erased_since(item.get("account", ""), started):
-                store.triage_put(item["id"], _tkey(item), result, status=state, account=item.get("account", ""))
-        if not model_ok:
-            rule = triage.fallback(item)
-            if rule is not None:
-                offline_results[item["id"]] = rule
-        _status["progress"] = {"done": index + 1, "total": len(pending)}
+                    if abort() and await _wait_out_turn(abort, patient):
+                        state, result = await triage.triage_item(item, reply_fn, abort)
+                    if state == "standdown":
+                        if abort():
+                            yielded = True
+                            break
+                        model_ok = False        # the model isn't resident: go on by rule
+                        _stood_down("the model isn't available; using rules")
+                if state != "standdown" and not store.erased_since(item.get("account", ""), started):
+                    store.triage_put(item["id"], _tkey(item), result, status=state, account=item.get("account", ""))
+            if not model_ok:
+                # Read by rule until the next build: a person's message keeps a neutral thread
+                # even when no line reads as an ask ("Did you land? Is everything ok?").
+                rule = triage.fallback(item)
+                if rule is None and (item.get("person", True) or triage.rescued(item)) and not triage.withheld(item):
+                    rule = triage.neutral_result(item)
+                if rule is not None:
+                    offline_results[item["id"]] = rule
+            _status["progress"] = {"done": index + 1, "total": len(pending)}
     if yielded:
         # Leave the last output in place; the next tick resumes from the checkpoint.
         _status.update(state="idle", phase="", finished_at=time.time())
@@ -760,7 +824,10 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
 
     # 2. Judge and prepare, per account.
     survivors = [s for s in (_survivor(i, store, offline_results) for i in items) if s is not None]
-    sched = (schedule_fn or (lambda n, z: _default_schedule(n, z, own=own, linked=linked)))(now, tz)
+    # What the judge, the cards and auto-add work from; the rest (worth knowing, or read by
+    # code alone) are threads in the lists zone, never an urgent card.
+    actionable = [s for s in survivors if not thread_only(s["result"])]
+    sched = (schedule_fn or (lambda n, z: _default_schedule(n, z, own=own, linked=linked, counts=looked)))(now, tz)
     accounts = account_list(own, linked, [i.get("account") for i in items]
                             + [r.get("account") for r in sched.get("calendar", []) + sched.get("reminders", [])])
     suppressed = store.suppressed_fingerprints()
@@ -776,7 +843,7 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
     debug_by_account: dict = dict(previous.get("debug") or {})
     _status["phase"] = "judging"
     for acct in () if light else accounts:
-        mine = [s for s in survivors if (s["item"].get("account") or own) == acct]
+        mine = [s for s in actionable if (s["item"].get("account") or own) == acct]
         acct_sched = _account_schedule(sched, acct, own)
         key = _digest({"s": _key_items(mine),
                        "c": [r["id"] for r in acct_sched["calendar"]], "r": [r["id"] for r in acct_sched["reminders"]],
@@ -923,7 +990,7 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
     # on Calendar/Reminders through the verified writes, then a "Harbor did this"
     # card leads. Never once a turn has started; every write re-checks it.
     if not light:      # adding from mail and texts waits for a build
-        await _auto_add(cards_by_account, accounts, own, _add_candidates(items, survivors, store), sched,
+        await _auto_add(cards_by_account, accounts, own, _add_candidates(items, actionable, store), sched,
                         now=now, tz=tz, store=store,
                         abort=abort, autoadd_fn=None if yielded or abort() else autoadd_fn)
     else:
@@ -934,8 +1001,9 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
             await _light_add(items, sched, now=now, tz=tz, store=store, abort=abort)
         _merge_done(cards_by_account, accounts, own, store, now)
     # What Harbor looked at, bulk mail it skipped included. An injected collect
-    # (tests) reports nothing, so its items stand in.
-    if not looked:
+    # (tests) reports nothing (at most the reminders cap), so its items stand in.
+    if not any(isinstance(row, dict) and any(row.get(k) for k in ("mail", "texts", "notes", "filtered"))
+               for row in looked.values()):
         for i in items:
             if i["source"] in ("mail", "messages", "notes"):
                 key = {"mail": "mail", "messages": "texts", "notes": "notes"}[i["source"]]
@@ -944,6 +1012,14 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
     erased = {a for a in accounts if a != own and store.erased_since(a, started)}
     accounts = [a for a in accounts if a not in erased]
     survivors = [s for s in survivors if (s["item"].get("account") or own) not in erased]
+    # A message withheld for a secret still shows who wrote, with no content (withheld_result).
+    kept_ids = {s["item"]["id"] for s in survivors}
+    listed = survivors + [{"item": i, "result": triage.withheld_result(i)} for i in items
+                          if i["id"] in withheld_ids and i["id"] not in kept_ids and not i.get("critical")
+                          and (i.get("account") or own) not in erased]
+    threads = _threads(listed, now, tz)
+    looked_stats = {a: _looked_stats(looked.get(a)) for a in sorted(set(accounts) | (set(looked) - erased))}
+    _count_cut(looked_stats, listed, threads, own)
     notes = [i for i in items if i["source"] == "notes"]
     summaries = {k: v for k, v in summaries.items() if k not in erased}
     judged = {k: v for k, v in judged.items() if k not in erased}
@@ -959,7 +1035,7 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         cards=[c for a in accounts for c in cards_by_account.get(a, [])],
         todos=[t for a in accounts for t in todos_by_account.get(a, [])],
         notes=[{k: n[k] for k in ("id", "title", "account", "who", "hash")} for n in notes],
-        threads=_threads(survivors, now, tz), summaries=summaries, judged=judged,
+        threads=threads, summaries=summaries, judged=judged,
         model=bool(previous.get("model")) if light else model_ok,
         # When the model last read it: a rules-only cycle (the model parked) keeps
         # as_of current, so return_refresh judges staleness by this instead.
@@ -972,7 +1048,12 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
               and (e := handled.seen_entry(i)) is not None},
         debug={a: v for a, v in debug_by_account.items() if a in accounts},
         # Every account looked at counts, even one whose mail was all bulk.
-        stats={a: _looked_stats(looked.get(a)) for a in sorted(set(accounts) | (set(looked) - erased))})
+        stats=looked_stats)
+    if collect is None:
+        # The few items that cannot wait for the Brief get one quiet notification
+        # (urgent_notice.py). Only from the real caches: an injected collect (tests) announces nothing.
+        from service.proactive import urgent_notice
+        urgent_notice.after_cycle(survivors, now=now, previous_as_of=previous.get("as_of"), store=store)
     _status.update(state="idle" if not yielded else "idle", phase="", finished_at=time.time())
     _log(f"cycle done: {len(items)} items, {len(pending)} read, {len(survivors)} kept, "
          f"{sum(len(v) for v in cards_by_account.values())} cards"
@@ -1137,9 +1218,10 @@ def owned(record: dict, own: str, linked: set[str]) -> dict:
     return record
 
 
-def _default_schedule(now: float, tz: str, *, own: str, linked: set[str]) -> dict:
+def _default_schedule(now: float, tz: str, *, own: str, linked: set[str], counts: dict | None = None) -> dict:
+    """`counts` (a cycle's per-account looked-at counts) gets what the reminders cap left out."""
     from service.assistant.store import assistant_store
-    return sources.schedule(assistant_store, now, tz, own=own, linked=linked)
+    return sources.schedule(assistant_store, now, tz, own=own, linked=linked, counts=counts)
 
 
 # --- background scheduling ---------------------------------------------------------------------
@@ -1426,7 +1508,9 @@ def schedule_tick() -> asyncio.Task | None:
     if handled.due():
         handled.mark_swept()
         try:
-            asyncio.get_running_loop().create_task(_sweep_handled())
+            sweep = asyncio.get_running_loop().create_task(_sweep_handled())
+            _sweeps.add(sweep)             # the loop keeps only a weak reference
+            sweep.add_done_callback(_sweeps.discard)
         except RuntimeError:
             pass                           # no loop here (a synchronous caller): the next tick sweeps
     if _rerun is not None:
@@ -1695,11 +1779,36 @@ def _lede(cards: list[dict], todos: list[dict], summary: str, now: float, tz: st
     return summary
 
 
+FILTERED_ROWS_SHOWN = 50
+
+
 def _looked_stats(row: dict | None) -> dict:
+    """One account's published stats. `filtered` is the bulk count; any other key the sources
+    layer reports (`cut`: items a cap left out, by source; the bulk rows themselves) is kept,
+    and a list of bulk rows is published as `filtered_rows` beside the count."""
     row = row or {}
     breakdown = {k: int(row.get(k) or 0) for k in ("mail", "texts", "notes")}
-    return {"read": breakdown["mail"] + breakdown["texts"], "filtered": int(row.get("filtered") or 0),
-            "read_breakdown": breakdown}
+    bulk = row.get("filtered")
+    rows = bulk if isinstance(bulk, list) else row.get("filtered_rows")
+    count = bulk if isinstance(bulk, (int, float)) and not isinstance(bulk, bool) else \
+        len(rows) if isinstance(rows, list) else 0
+    out = {k: v for k, v in row.items() if k not in ("mail", "texts", "notes", "filtered", "filtered_rows")}
+    out.update(read=breakdown["mail"] + breakdown["texts"], filtered=int(count), read_breakdown=breakdown)
+    if isinstance(rows, list):
+        out["filtered_rows"] = list(rows)
+    return out
+
+
+def _count_cut(stats: dict, listed: list[dict], threads: list[dict], own: str) -> None:
+    """Add to each account's `cut` how many threads MAX_THREADS left out, so the Brief can say
+    "N more not shown"."""
+    kept = {t["id"] for t in threads}
+    for entry in listed:
+        item = entry["item"]
+        if item["source"] in ("mail", "messages") and "thread:" + item["id"] not in kept:
+            row = stats.setdefault(item.get("account") or own, _looked_stats(None))
+            cut = row["cut"] = dict(row.get("cut") or {})
+            cut["threads"] = int(cut.get("threads") or 0) + 1
 
 
 def _stats(state: dict, cards: list[dict], todos: list[dict], account: str | None) -> dict:
@@ -1715,9 +1824,22 @@ def _stats(state: dict, cards: list[dict], todos: list[dict], account: str | Non
     from service.proactive.deadlines import is_test
     open_todos = {t["id"] for t in todos if not t["done"] and t["source"] != "calendar" and not is_test(t["title"])}
     extra = {c["id"] for c in cards if c.get("todo_id") not in open_todos}
-    return {"read": read, "found": len(open_todos) + len(extra),
-            "drafted": sum(1 for c in cards if (c.get("action") or {}).get("draft")),
-            "filtered": filtered, "read_breakdown": breakdown, "as_of": state.get("as_of")}
+    out = {"read": read, "found": len(open_todos) + len(extra),
+           "drafted": sum(1 for c in cards if (c.get("action") or {}).get("draft")),
+           "filtered": filtered, "read_breakdown": breakdown, "as_of": state.get("as_of")}
+    # What a cap left out ("N more not shown"), by source, and the bulk rows, newest first.
+    cut: dict[str, int] = {}
+    for v in per:
+        for name, n in (v.get("cut") or {}).items() if isinstance(v.get("cut"), dict) else ():
+            if isinstance(n, (int, float)) and not isinstance(n, bool):
+                cut[str(name)] = cut.get(str(name), 0) + int(n)
+    if cut:
+        out["cut"] = cut
+    rows = [r for v in per if isinstance(v.get("filtered_rows"), list) for r in v["filtered_rows"] if isinstance(r, dict)]
+    if rows:
+        rows.sort(key=lambda r: -float(r.get("ts") or 0) if isinstance(r.get("ts"), (int, float)) else 0)
+        out["filtered_rows"] = rows[:FILTERED_ROWS_SHOWN]
+    return out
 
 
 def snapshot(*, account: str | None = None, now: float | None = None, tz: str | None = None, store=None,

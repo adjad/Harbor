@@ -120,6 +120,17 @@ enum PortGuard {
 
     // MARK: - Inspection
 
+    /// Where async callers wait for lsof: one dedicated thread, never Swift's cooperative
+    /// pool, so a per-request check cannot starve other tasks while lsof runs.
+    private static let inspectionQueue = DispatchQueue(label: "harbor.portguard.inspection", qos: .userInitiated)
+
+    /// `listeners(port:)` for async callers, waited on `inspectionQueue`.
+    static func inspectListeners(port: Int) async -> [Listener]? {
+        await withCheckedContinuation { continuation in
+            inspectionQueue.async { continuation.resume(returning: PortGuard.listeners(port: port)) }
+        }
+    }
+
     /// Processes listening on `port`, or nil when the system could not be asked.
     static func listeners(port: Int) -> [Listener]? {
         let process = Process()
@@ -128,10 +139,13 @@ enum PortGuard {
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         do { try process.run() } catch { return nil }
-        let deadline = Date().addingTimeInterval(3)
-        while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
-        guard !process.isRunning else { process.terminate(); return nil }
+        guard exited.wait(timeout: .now() + 3) == .success else {
+            if process.isRunning { process.terminate() }
+            return nil
+        }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         guard let text = String(data: data, encoding: .utf8) else { return nil }
         let lines = text.split(separator: "\n", omittingEmptySubsequences: true)

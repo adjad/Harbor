@@ -2254,11 +2254,6 @@ def _loose_cased(text: str) -> str:
     return plain.translate(_LOOSE_APOSTROPHES)
 
 
-def _loose_text(text: str) -> str:
-    """_loose_cased, lower-cased: "Is Mam\u00e1\u02b9s open?" reads as "is mama's open?"."""
-    return _loose_cased(text).lower()
-
-
 # The longest text the ownership checks read. A question about someone is
 # short; a cap keeps every pattern below linear in what it is given.
 _OWNER_TEXT_CAP = 600

@@ -64,10 +64,6 @@ def key(title, when_ts) -> tuple[str, int]:
     return (re.sub(r"\s+", " ", str(title or "")).strip().casefold(), int(round(float(when_ts or 0) / 60.0)))
 
 
-def without_marked(items: list[dict]) -> list[dict]:
-    return [item for item in items if not is_marked(item)]
-
-
 def record(events) -> None:
     """Remember the events Harbor wrote, as the app last reported them (a whole replacement)."""
     now = time.time()

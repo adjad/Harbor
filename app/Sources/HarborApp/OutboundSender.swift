@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 // Sends mail and iMessages on the backend's behalf, and reports the outcome
@@ -30,30 +31,6 @@ enum OutboundSender {
     // AppleScript string literals; the rules live with the script builders.
     private static func escape(_ s: String) -> String {
         MailActionScript.escape(s)
-    }
-
-    /// A recipient in the form Messages' own chat ids can actually be matched
-    /// against.
-    ///
-    /// VERIFIED FAILURE 2026-08-10. Messages chat ids are E.164 —
-    /// `any;-;+15555550142` — while `lookup_contact` returns the display form,
-    /// `1 (555) 555-0142`. `id contains "1 (555) 555-0142"` is therefore FALSE
-    /// for the very chat it names, so draftMessage's lookup matched nothing and
-    /// (see below) typed a message to the user's mother into an unrelated group
-    /// chat. Confirmed against the real Messages library: the display form
-    /// returns no chat, the digit run returns `any;-;+15555550142`.
-    ///
-    /// Matching on the bare DIGIT RUN rather than reconstructing a `+1…` E.164
-    /// is deliberate: it makes `1 (555) 555-0142`, `(555) 555-0142` and
-    /// `+15555550142` all match the same chat (verified, all three), without
-    /// this having to guess a country code it doesn't know.
-    static func messagesHandle(_ s: String) -> String {
-        if s.contains("@") { return s }          // an iMessage email address
-        let digits = s.filter(\.isNumber)
-        // Below ~7 digits a substring match stops identifying anyone — "0142"
-        // matches half the library — so keep the original and let the lookup
-        // fail closed rather than select a stranger's thread.
-        return digits.count >= 7 ? digits : s
     }
 
     static func sendEmail(actionId: String, to: [String], cc: [String],
@@ -347,91 +324,11 @@ enum OutboundSender {
         }
     }
 
-    static func draftMessage(actionId: String, to: String, text: String) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            // Messages exposes no "create draft" verb, so this opens the
-            // conversation and types the text into the compose field without
-            // pressing send. System Events needs Accessibility, which is a
-            // different grant from Automation — reported as such if missing.
-            // FAILS CLOSED. The previous version wrapped the chat lookup in a
-            // bare `try … end try` and then typed REGARDLESS of whether it had
-            // found anything — so when the lookup missed (which it always did,
-            // see messagesHandle above) `keystroke` went to whatever
-            // conversation happened to be selected in Messages. Verified
-            // 2026-08-10 from a user report: asked to draft their mother an
-            // update, Harbor typed the whole message into an unrelated group
-            // chat she is not even a member of, and still reported
-            // `ok: true` — the tool then told the user "Messages opened with a
-            // draft to 1 (555) 555-0142", naming a recipient it had never
-            // targeted.
-            //
-            // So the selection is now VERIFIED before a single character is
-            // typed: didTarget is only set on the success path, and the script
-            // returns NOTFOUND (typing nothing at all) otherwise. Typing into
-            // an unverified conversation is the one outcome this must never
-            // produce — the text lands in a live compose field where one
-            // stray Return sends it to the wrong people.
-            let handle = messagesHandle(to)
-            let script = """
-            tell application "Messages"
-                activate
-                set targetHandle to "\(escape(handle))"
-                set didTarget to false
-                try
-                    set theChat to 1st chat whose id contains targetHandle
-                    set selected of theChat to true
-                    set didTarget to true
-                end try
-                if didTarget is false then return "NOTFOUND"
-            end tell
-            delay 0.4
-            tell application "System Events"
-                tell process "Messages"
-                    keystroke "\(escape(text))"
-                end tell
-            end tell
-            return "OK"
-            """
-            var err: NSDictionary?
-            guard let s = NSAppleScript(source: script) else {
-                post(actionId: actionId, ok: false, error: "couldn't build the Messages script")
-                return
-            }
-            let out = s.executeAndReturnError(&err)
-            if let err {
-                let code = err[NSAppleScript.errorNumber] as? Int ?? 0
-                let reason: String
-                switch code {
-                case -1743:
-                    reason = "Messages Automation access isn't granted — allow it in System Settings › Privacy & Security › Automation"
-                case -25211, -1719:
-                    reason = "typing the draft needs \(PrivacyNames.accessibility) access — allow Harbor in \(PrivacyNames.accessibilityPath)"
-                default:
-                    reason = err[NSAppleScript.errorMessage] as? String ?? "Messages refused the draft"
-                }
-                post(actionId: actionId, ok: false, error: reason)
-                return
-            }
-            // The script ran cleanly but found no conversation, so it typed
-            // NOTHING. Reported as a failure rather than swallowed: the whole
-            // point is that the caller must not go on to tell the user a draft
-            // is waiting for someone it never reached.
-            if out.stringValue == "NOTFOUND" {
-                post(actionId: actionId, ok: false,
-                     error: "no existing Messages conversation matches \(to) — "
-                          + "nothing was typed. Open or start that conversation "
-                          + "once, or send it directly instead of drafting.")
-                return
-            }
-            post(actionId: actionId, ok: true, error: "")
-        }
-    }
-
-    static func markEmailRead(actionId: String, messageId: String, read: Bool) {
+    static func markEmailRead(actionId: String, messageId: String, account: String = "", read: Bool) {
         DispatchQueue.global(qos: .userInitiated).async {
             let script = """
             tell application "Mail"
-            \(MailActionScript.findInboxMessage(messageID: messageId))
+            \(MailActionScript.findInboxMessage(messageID: messageId, account: account))
                 set read status of theMsg to \(read ? "true" : "false")
             end tell
             """
@@ -439,14 +336,14 @@ enum OutboundSender {
         }
     }
 
-    static func archiveEmail(actionId: String, messageId: String) {
+    static func archiveEmail(actionId: String, messageId: String, account: String = "") {
         DispatchQueue.global(qos: .userInitiated).async {
             // Prefer the account's real Archive mailbox; fall back to a
             // top-level one. Deliberately a MOVE, never `delete` — the tool
             // promises the message stays findable.
             let script = """
             tell application "Mail"
-            \(MailActionScript.findInboxMessage(messageID: messageId))
+            \(MailActionScript.findInboxMessage(messageID: messageId, account: account))
                 set acct to account of mailbox of theMsg
                 set archiveBox to missing value
                 try
@@ -503,11 +400,11 @@ enum OutboundSender {
         }
     }
 
-    static func flagEmail(actionId: String, messageId: String, flagged: Bool) {
+    static func flagEmail(actionId: String, messageId: String, account: String = "", flagged: Bool) {
         DispatchQueue.global(qos: .userInitiated).async {
             let script = """
             tell application "Mail"
-            \(MailActionScript.findInboxMessage(messageID: messageId))
+            \(MailActionScript.findInboxMessage(messageID: messageId, account: account))
                 set flagged status of theMsg to \(flagged ? "true" : "false")
             end tell
             """

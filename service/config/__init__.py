@@ -1,4 +1,4 @@
-"""Configuration loading for the MOE service."""
+"""Configuration loading for the Harbor service."""
 from __future__ import annotations
 
 import json
@@ -456,7 +456,7 @@ def omlx_api_key() -> str:
 #              read-then-open route, …) — see router.RouteDecision.multi_round,
 #              which agent/loop.run_agent's `multi_round` param forces off
 #              regardless of this setting. Needs its own A/B before shipping as
-#              the default; see moe-narration-broad-mode memory once measured.
+#              the default.
 #
 # tool_choice stays "auto" on a narration step in every mode except "off":
 # measured, forcing "none" gave no speed or quality benefit (21.4s, and a

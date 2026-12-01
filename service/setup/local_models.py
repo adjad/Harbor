@@ -118,6 +118,39 @@ def catalogue_models_on_disk(model_dirs: Iterable[Path | str],
     return sorted(found)
 
 
+# At most this many model ids are listed per folder (Settings › Models › Advanced).
+MAX_LISTED = 200
+
+
+def models_in_folder(raw: Path | str) -> list[str]:
+    """Every complete model in one folder the person chose, in the layout the engine
+    scans (`<dir>/<model id>/` or `<dir>/<organisation>/<model id>/`), sorted.
+
+    Not limited to the catalogue: this is what the engine will offer from that folder.
+    Bounded like the catalogue scan; adapters and partial downloads are left out.
+    """
+    root = Path(raw).expanduser()
+    found: set[str] = set()
+    try:
+        if not root.is_dir():
+            return []
+    except OSError:
+        return []
+    for entry in _folders(root):
+        if len(found) >= MAX_LISTED:
+            break
+        if (entry / "config.json").exists():
+            if weights_complete(entry):
+                found.add(entry.name)
+            continue
+        for child in _folders(entry):
+            if len(found) >= MAX_LISTED:
+                break
+            if weights_complete(child):
+                found.add(child.name)
+    return sorted(found)
+
+
 # (path, size, mtime_ns) -> sha256, so a status poll hashes a 5.6 GB download once. One lock per
 # file, so a poll checking a small file never waits behind another file's hash.
 _hashes: dict[tuple[str, int, int], str] = {}

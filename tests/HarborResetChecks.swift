@@ -44,7 +44,9 @@ enum HarborResetChecks {
         defaults.set(OnboardingStep.tour.rawValue, forKey: FirstRunSetup.stepKey)
         defaults.set(2, forKey: FirstRunSetup.reopensKey)
         defaults.set("Not now", forKey: "HarborGoogleNoteDismissed.someone@example.com")
-        defaults.set("google", forKey: "HarborSettingsPane")
+        // The notch's settings section and Models page (QuickSettingsSection, NotchModelsPage).
+        defaults.set("google", forKey: "harbor.quickSettings.section")
+        defaults.set("setup", forKey: "HarborModelsPane")
         defaults.set("frame", forKey: "NSWindow Frame Welcome to Harbor")
     }
 
@@ -67,7 +69,8 @@ enum HarborResetChecks {
             }
             check(defaults.object(forKey: "HarborGoogleNoteDismissed.someone@example.com") == nil,
                   "per-account notes are gone")
-            check(defaults.object(forKey: "HarborSettingsPane") == nil, "window and pane choices are gone")
+            check(defaults.object(forKey: "harbor.quickSettings.section") == nil
+                  && defaults.object(forKey: "HarborModelsPane") == nil, "settings section and page choices are gone")
             check(useDomain ? defaults.domain.isEmpty : defaults.domain.keys.sorted() == ["NSWindow Frame Welcome to Harbor"],
                   "the whole domain goes when it is Harbor's own")
             check(defaults.global["AppleLocale"] != nil, "the global domain is untouched")
@@ -305,6 +308,22 @@ enum HarborResetChecks {
               && card.components(separatedBy: "URL(fileURLWithPath: HarborReset.tccutil)").count == 2,
               "tccutil runs only with HarborReset's Harbor-only arguments")
         check(card.contains("removeAllDeliveredNotifications()"), "delivered notifications go")
+        let keys = card.components(separatedBy: "static func removeProviderKeys() -> Int {")[1]
+            .components(separatedBy: "\n    }\n")[0]
+        check(keys.contains("for provider in StudyCredentialStore.providers.sorted() {\n"
+                            + "            StudyCredentialStore.remove(provider: provider)")
+              && keys.range(of: "StudyCredentialStore.remove")!.lowerBound > keys.range(of: "#else")!.lowerBound
+              && keys.range(of: "StudyCredentialStore.remove")!.lowerBound
+                 < keys.range(of: "return removeInferenceKeys(service: inferenceService)")!.lowerBound,
+              "reset deletes every Study key too, outside the Settings QA build and before any early return")
+        check(keys.contains("kSecAttrService as String: legacyStudyService")
+              && keys.contains("_ = removeInferenceKeys(service: legacyInferenceService)")
+              && card.contains("static let legacyInferenceService = \"com.wisp.inference\"")
+              && card.contains("static let legacyStudyService = \"com.wisp.study\""),
+              "reset deletes the keys saved under the pre-rename services, which would otherwise be copied forward")
+        let study = source("app/Sources/HarborApp/StudyCredentialStore.swift")
+        check(study.contains("_ = SecItemDelete(query(provider: SecretReplacement.spare(for: provider)) as CFDictionary)"),
+              "removing a Study key also drops its spare account")
 
         let model = source("app/Sources/HarborApp/OverlayModel.swift")
         check(model.contains("case .resetharbor: openResetCard()"), "/resetharbor opens the card, nothing more")
@@ -314,7 +333,7 @@ enum HarborResetChecks {
         check(model.contains("guard !NotchCommand.isReset(s) else { return }"), "a starter can never open the card")
 
         for name in ["AppDelegate.swift", "OverlayView.swift", "HarborClient.swift", "QuickSettingsView.swift",
-                     "NotchCommand.swift"] {
+                     "NotchSettings/NotchSettingsAdvanced.swift", "NotchCommand.swift"] {
             check(!source("app/Sources/HarborApp/" + name).contains("confirmReset()"),
                   "only the card calls confirmReset (\(name))")
         }

@@ -204,6 +204,17 @@ struct ProactiveChecks {
         check(decode(#"{"stats":{"read":1,"found":1,"drafted":0}}"#)?.workLine == "Harbor read 1 email and texts · found 1 thing",
               "singular, and no drafted part at zero")
         check(decode(#"{"stats":{"read":0}}"#)?.workLine == nil && decode(#"{"stats":"x"}"#)?.stats == nil, "nothing read hides the line")
+        // What the cycle cut at its caps and the rows it skipped as bulk: optional, read leniently.
+        let skipped = decode(#"{"stats":{"read":12,"found":2,"drafted":0,"filtered":7,"cut":{"mail":3,"texts":"x","notes":-1,"threads":2},"filtered_rows":[{"id":"m1","source":"mail","sender":"Shop <s@x.com>","title":"50% off","ts":5},{"id":2,"sender":"Club"},{"title":""},7]}}"#)
+        check(skipped?.stats?.filtered == 7 && skipped?.stats?.cut == ["mail": 3, "threads": 2]
+              && skipped?.stats?.cutCount("mail", "texts", "threads") == 5 && skipped?.stats?.cutCount("reminders", "notes") == 0
+              && skipped?.stats?.filteredRows == [.init(id: "m1", source: "mail", sender: "Shop <s@x.com>", title: "50% off", ts: 5),
+                                                  .init(id: "2", sender: "Club")],
+              "cut counts and skipped rows decode leniently: \(String(describing: skipped?.stats))")
+        check(top?.stats?.cut == [:] && top?.stats?.filteredRows == nil
+              && decode(#"{"stats":{"read":1,"cut":7,"filtered_rows":"x"}}"#)?.stats?.filteredRows == nil
+              && decode(#"{"stats":{"read":1,"cut":7}}"#)?.stats?.cut == [:],
+              "an older service, or a wrong shape, leaves the Brief as it was")
         let rows = ProactiveState(todos: [
             .init(id: "1", title: "Readings", source: "reminders"), .init(id: "2", title: "readings!", source: "reminders"),
             .init(id: "3", title: "Worksheet 3", source: "reminders"), .init(id: "4", title: "Done", source: "mail", done: true),

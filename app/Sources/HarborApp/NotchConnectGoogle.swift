@@ -1,17 +1,14 @@
 import AppKit
 import SwiftUI
 
-/// "Connect Google" in the notch's Quick Settings, for a new user only.
+/// A first Google connect's account state and sign-in progress.
 ///
-/// This is the user's deliberate exception to the rule that controls which
-/// widen what Harbor reads stay in Settings (in the Harbor window): the very first connect
-/// may start here. QuickSettingsView shows the row only while no Google
-/// account is connected and an OAuth client exists
-/// (NotchGoogleVisibility.showsConnect); once an account is connected the row
-/// disappears entirely. Accounts, their status, Reconnect and
-/// "Disconnect & erase" live in Settings ▸ Google only.
+/// The notch's Settings ▸ Google (NotchSettingsGoogle) holds every Google
+/// account: the list, Connect, Reconnect and "Disconnect & erase". This model's
+/// status and stage are also what the render fixtures hand that section
+/// (NotchSettingsPreset.google), which then shows them without the service.
 ///
-/// All OAuth work stays in the backend (gmail_source.py); this view only calls
+/// All OAuth work stays in the backend (gmail_source.py); this model only calls
 ///   GET  /assistant/gmail/status      accounts, the client source, sign-in progress
 ///   POST /assistant/gmail/connect {}  the user's own client, else the built-in one
 @MainActor
@@ -23,7 +20,7 @@ final class NotchGoogleModel: ObservableObject {
 
     private var watch: Task<Void, Never>?
 
-    /// Whether Quick Settings shows the Google row at all.
+    /// Whether this first-connect row shows at all.
     var showsRow: Bool {
         NotchGoogleVisibility.showsConnect(loaded: loaded, status: status, signInInProgress: stage.busy)
     }
@@ -33,7 +30,7 @@ final class NotchGoogleModel: ObservableObject {
         apply(s)
     }
 
-    /// Keep the decision current while Quick Settings is open (Settings may
+    /// Keep the decision current while the row shows (another sign-in may
     /// connect or erase an account meanwhile).
     func keepCurrent() async {
         await refresh()
@@ -53,9 +50,11 @@ final class NotchGoogleModel: ObservableObject {
         }
     }
 
-    var consentLine: String {
+    /// What a Google sign-in lets Harbor read, said before the browser opens.
+    nonisolated static let consentText =
         "Gmail, Calendar, Drive, Docs and Chat, read-only. Harbor builds your to-dos on this Mac."
-    }
+
+    var consentLine: String { Self.consentText }
 
     func connect() {
         guard !stage.busy else { return }
@@ -162,67 +161,5 @@ enum NotchGoogleStage: Equatable {
         case "cancelled": return .idle
         default: return current
         }
-    }
-}
-
-/// The notch's one Google row: a Connect button for a new user, with the
-/// unverified-app notice before the browser opens and the sign-in's progress.
-struct NotchConnectGoogle: View {
-    @ObservedObject var model: NotchGoogleModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "person.crop.circle.badge.plus").foregroundStyle(Theme.textPrimary)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Google account").font(.harbor(.body, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                    Text(model.consentLine)
-                        .font(.harbor(.footnote)).foregroundStyle(Theme.textMuted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 8)
-                chip(model.stage.busy ? "Connecting…" : "Connect Google", primary: !model.stage.busy) {
-                    model.connect()
-                }
-                .disabled(model.stage.busy)
-            }
-            let notice = GoogleConsentCopy.notice(model.status)
-            if !notice.isEmpty && !model.stage.busy {
-                Text(notice).font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if !model.stage.line.isEmpty {
-                HStack(spacing: 6) {
-                    if model.stage.busy {
-                        ProgressView().controlSize(.mini).accessibilityLabel("Connecting to Google")
-                    }
-                    Text(model.stage.line).font(.harbor(.footnote, weight: .medium))
-                        .foregroundStyle(isFailure ? Theme.warn : Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.chipFill))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.chipStroke, lineWidth: 1))
-    }
-
-    private var isFailure: Bool {
-        if case .failed = model.stage { return true }
-        return false
-    }
-
-    private func chip(_ title: String, primary: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(.harbor(.footnote, weight: primary ? .semibold : .medium))
-                .foregroundStyle(primary ? Color.black : Theme.textSecondary)
-                .padding(.horizontal, 9).padding(.vertical, 4)
-                .background(Capsule().fill(primary ? Color.white : Theme.chipFill))
-                .overlay(Capsule().stroke(primary ? Color.clear : Theme.chipStroke, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
     }
 }

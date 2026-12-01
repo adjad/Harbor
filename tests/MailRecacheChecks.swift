@@ -51,7 +51,7 @@ struct MailRecacheChecks {
         check(M.route(f, now: now) == .envelopeIndex, "the index is read even when Google covers mail")
         check(M.route(base, now: now) == .openMail, "(c) neither, Google off, allowed: open Mail")
         f = base; f.gmailCovers = true
-        check(M.route(f, now: now) == .none(.gmailCovers), "Google covering mail: never open Mail")
+        check(M.route(f, now: now) == .none(.gmailCovers), "Google covering every Mail account: never open Mail")
         f = base; f.automationAllowed = false
         check(M.route(f, now: now) == .none(.automationNotAllowed), "Automation not allowed: today's behaviour")
         f = base; f.mailOpen = true; f.automationAllowed = false
@@ -95,6 +95,60 @@ struct MailRecacheChecks {
         check(M.route(u, now: now) == .envelopeIndex, "all healthy: the index, unchanged")
         u = base; u.gmailCovers = true
         check(M.route(u, now: now) == .none(.gmailCovers), "all healthy, no index: covers, unchanged")
+
+        // Mixed accounts: a healthy Gmail covers only the Mail accounts bound to it.
+        let gmail = M.GmailAccount(connected: true, lastSync: ago(1), email: "Person@Gmail.example")
+        let googleInMail = M.MailAccount(id: "G-1", name: "Google", address: "person@gmail.example")
+        let iCloud = M.MailAccount(id: "I-1", name: "iCloud", address: "person@icloud.example")
+        let exchange = M.MailAccount(id: "E-1", name: "Work", address: "")
+        check(M.mailHoldsUncovered([googleInMail, iCloud], google: [gmail]), "Gmail + iCloud: iCloud is uncovered")
+        check(M.mailHoldsUncovered([googleInMail, exchange], google: [gmail]), "Gmail + Exchange: Exchange is uncovered")
+        check(!M.mailHoldsUncovered([googleInMail], google: [gmail]), "Gmail only, bound by its signed-in address: covered")
+        check(!M.mailHoldsUncovered([.init(id: "G-1", name: "person@gmail.example")], google: [gmail]),
+              "Gmail only, Mail names it by the address: covered")
+        var picked = gmail; picked.mailAccountID = "G-1"
+        check(!M.mailHoldsUncovered([.init(id: "G-1", name: "Google")], google: [picked]),
+              "Gmail only, the Mail account the person picked: covered")
+        check(M.mailHoldsUncovered([.init(id: "G-1", name: "Google")], google: [gmail]),
+              "Gmail only but unmatched (no address): read, not assumed covered")
+        check(M.mailHoldsUncovered([iCloud], google: []), "no Gmail: every Mail account is uncovered")
+        check(!M.mailHoldsUncovered([], google: [gmail]), "no Mail accounts known: nothing uncovered")
+        check(!M.mailHoldsUncovered([.init(id: "*", name: "Mail")], google: [gmail]), "the unified fallback isn't an account")
+        check(M.gmailCovers([gmail], now: now) && !M.gmailLeavesUnchecked([gmail], now: now), "the Gmail itself is healthy")
+        // Gmail + iCloud/Exchange, Mail closed: Mail is opened for the other accounts, at the
+        // non-Gmail cadence (stale cache, 30-minute limit, person-quit grace, offline).
+        var mixed = base; mixed.gmailCovers = true; mixed.mailUncovered = true
+        check(M.route(mixed, now: now) == .openMail, "Gmail + another account, no index: open Mail")
+        mixed.indexRead = true
+        check(M.route(mixed, now: now) == .openMail, "Gmail + another account, index read, no live read: open Mail")
+        mixed.lastRead = ago(1)
+        check(M.route(mixed, now: now) == .openMail, "an index read can't vouch for the other account")
+        mixed.lastLiveRead = ago(10)
+        check(M.route(mixed, now: now) == .none(.cacheFresh), "live read 10 min ago: leave Mail closed")
+        mixed.lastLiveRead = ago(31)
+        check(M.route(mixed, now: now) == .openMail, "live read 31 min ago: open Mail")
+        mixed.lastOpenedByHarbor = ago(29)
+        check(M.route(mixed, now: now) == .none(.openedRecently), "opened 29 min ago: wait")
+        mixed.lastOpenedByHarbor = nil; mixed.offHours = true; mixed.lastLiveRead = ago(45)
+        check(M.route(mixed, now: now) == .none(.cacheFresh), "off-hours: once an hour, as without Gmail")
+        mixed = base; mixed.gmailCovers = true; mixed.mailUncovered = true; mixed.userQuitAt = ago(14)
+        check(M.route(mixed, now: now) == .none(.userQuitRecently), "person quit 14 min ago: leave it")
+        mixed = base; mixed.gmailCovers = true; mixed.mailUncovered = true; mixed.online = false
+        check(M.route(mixed, now: now) == .none(.offline), "offline: leave Mail closed")
+        mixed = base; mixed.gmailCovers = true; mixed.mailUncovered = true; mixed.mailOpen = true
+        check(M.route(mixed, now: now) == .mailApp, "Mail open: script it")
+        mixed = base; mixed.gmailCovers = true; mixed.mailUncovered = true; mixed.automationAllowed = false
+        check(M.route(mixed, now: now) == .none(.automationNotAllowed), "no Automation, no index: today's report")
+        // Gmail only (every Mail account bound): unchanged, Mail is never opened for it.
+        mixed = base; mixed.gmailCovers = true; mixed.indexRead = true
+        check(M.route(mixed, now: now) == .envelopeIndex, "Gmail only, index read: the index")
+        mixed.indexRead = false
+        check(M.route(mixed, now: now) == .none(.gmailCovers), "Gmail only, no index: covered")
+        // No Gmail: uncovered changes nothing.
+        mixed = base; mixed.mailUncovered = true
+        check(M.route(mixed, now: now) == .openMail, "no Gmail: open Mail as before")
+        mixed.lastRead = ago(10)
+        check(M.route(mixed, now: now) == .none(.cacheFresh), "no Gmail, read 10 min ago: fresh as before")
 
         // Only when the cache is stale.
         f = base; f.lastRead = ago(10)

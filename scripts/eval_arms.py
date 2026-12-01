@@ -23,7 +23,7 @@ real one: ports 8765/8000 are refused outright, HARBOR_HOME is a scratch
 directory, and HARBOR_SANDBOX_HOME marks the process as a sandbox. The live
 `roles:` block is copied into the scratch config so the isolated backend keeps
 the resident model warm instead of swapping it for the packaged default (a
-mistake this repo has made before — see the memory note in moe-safe-live-testing).
+mistake this repo has made before).
 
 Web tools (news, weather, markets) still reach the public internet; file tools
 still read the real disk. Both are read-only.

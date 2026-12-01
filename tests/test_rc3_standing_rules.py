@@ -1,4 +1,4 @@
-"""Settings > Privacy & Access lists the standing "Always allow" rules and removes
+"""Settings › Privacy (in the notch) lists the standing "Always allow" rules and removes
 one at a time (0.5.0 rc3). The list reads GET /permissions and each Remove calls
 DELETE /permissions/{tool}?scope=...; these tests pin the reply shape the app
 parses and the exact request form the app builds, against the real routes with
@@ -127,16 +127,22 @@ def test_a_web_page_cannot_remove_a_rule(client):
 
 
 def test_settings_lists_the_rules_and_only_removes(client):
-    settings = (APP / "SettingsView.swift").read_text()
-    # The list sits in Privacy & Access, right under Full access.
-    pane = settings[settings.index('if selectedPane == "privacy" {'):]
-    assert pane.index("fullAccessLabel") < pane.index("standingRulesSection") < pane.index('Text("Browser history")')
-    section = settings[settings.index("private var standingRulesSection: some View"):
-                       settings.index("private var behaviorLearningLabel: some View")]
+    privacy = (APP / "NotchSettings/NotchSettingsPrivacy.swift").read_text()
+    # The list sits in Privacy's "What Harbor may do", right under Full access,
+    # before what Harbor reads.
+    body = privacy[privacy.index("    var body: some View {"):]
+    assert body.index("fullAccessRow") < body.index("standingRulesRows") < body.index("NotchSettingsPrivacySources(")
+    section = privacy[privacy.index("@ViewBuilder private var standingRulesRows: some View"):
+                      privacy.index("// MARK: What Harbor learns")]
+    assert "NotchSettingsRow(StandingRule.title" in section
     assert "ForEach(rules) { rule in" in section and "Text(rule.summary)" in section
-    assert 'Button("Remove") { loader.removeStandingRule(rule) }' in section
-    assert "Text(StandingRule.noRules)" in section and "Text(StandingRule.unread)" in section
-    assert ".task { await loader.refreshStandingRules() }" in section
+    assert 'NotchSettingsChrome.dangerPill("Remove") { settings.removeStandingRule(rule) }' in section
+    assert "NotchSettingsChrome.note(StandingRule.noRules)" in section
+    assert "NotchSettingsChrome.note(StandingRule.unread, tone: .warn)" in section
+    # An unread list shows Checking… or the failure, never "no rules".
+    assert "if let rules = settings.standingRules {" in section and "if rules.isEmpty {" in section
+    assert "await settings.refreshStandingRules()" in body[:body.index("// MARK:")]
+    settings = (APP / "SettingsLoader.swift").read_text()
     loader = settings[settings.index("    func refreshStandingRules() async"):
                       settings.index("    #if HARBOR_NOTCH_QA || HARBOR_CHAT_QA")]
     assert 'req.httpMethod = "DELETE"' in loader and "rule.removeURL(base: HarborClient.baseURL)" in loader

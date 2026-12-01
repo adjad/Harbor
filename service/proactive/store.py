@@ -21,11 +21,16 @@ import os
 import threading
 import time
 import traceback
+from contextlib import contextmanager
 from pathlib import Path
 
 _DONE_SHOWN_S = 24 * 3600
 _KEEP_S = 14 * 86400
 _AUTO_KEEP_S = 90 * 86400
+# Inside triage_batch(), checkpoints are written at most this many puts or
+# seconds apart, and once more when the batch ends.
+_TRIAGE_FLUSH_PUTS = 20
+_TRIAGE_FLUSH_S = 30.0
 
 
 def base_dir() -> Path:
@@ -38,6 +43,18 @@ class ProactiveStore:
         self.base = Path(base) if base is not None else base_dir()
         self._lock = threading.RLock()
         self._cache: dict[str, dict] = {}
+        self._triage_batching = 0
+        self._triage_unwritten = 0
+        self._triage_written_at = 0.0
+        self._triage_last_at = 0.0
+
+    def _mutating(self) -> bool:
+        """Whether this thread holds the lock: a writer, which gets the live
+        dicts it changes and then _write()s. Every other caller (the Today
+        endpoint reads from a worker thread) gets a copy that cannot change
+        while it iterates."""
+        owned = getattr(self._lock, "_is_owned", None)
+        return bool(owned and owned())
 
     # --- files ---------------------------------------------------------------
 
@@ -106,21 +123,51 @@ class ProactiveStore:
             entry = {"hash": content_hash, "status": status, "result": result, "account": account,
                      "at": time.time() if now is None else now, "attempts": attempts}
             data[item_id] = entry
-            # Nothing older than 14 days is kept: sources are read 7 days back.
-            cutoff = entry["at"] - _KEEP_S
-            for key in [k for k, v in data.items() if float((v or {}).get("at") or 0) < cutoff]:
-                data.pop(key, None)
-            # Bounded: the oldest checkpoints go first.
-            if len(data) > 2000:
-                for key in sorted(data, key=lambda k: data[k].get("at", 0))[:len(data) - 2000]:
-                    data.pop(key, None)
-            self._write("triage.json")
+            self._triage_last_at = entry["at"]
+            self._triage_unwritten += 1
+            if (not self._triage_batching or self._triage_unwritten >= _TRIAGE_FLUSH_PUTS
+                    or time.monotonic() - self._triage_written_at >= _TRIAGE_FLUSH_S):
+                self._triage_flush()
             return entry
+
+    @contextmanager
+    def triage_batch(self):
+        """A cycle's run of triage_put calls: one write per _TRIAGE_FLUSH_PUTS puts
+        or _TRIAGE_FLUSH_S seconds, and the rest when the batch ends however it ends."""
+        with self._lock:
+            if not self._triage_batching:
+                self._triage_written_at = time.monotonic()
+            self._triage_batching += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._triage_batching -= 1
+                if not self._triage_batching and self._triage_unwritten:
+                    self._triage_flush()
+
+    def _triage_flush(self) -> None:
+        data = self._read("triage.json")
+        # Nothing older than 14 days is kept: sources are read 7 days back.
+        cutoff = self._triage_last_at - _KEEP_S
+        for key in [k for k, v in data.items() if float((v or {}).get("at") or 0) < cutoff]:
+            data.pop(key, None)
+        # Bounded: the oldest checkpoints go first.
+        if len(data) > 2000:
+            for key in sorted(data, key=lambda k: data[k].get("at", 0))[:len(data) - 2000]:
+                data.pop(key, None)
+        self._write("triage.json")
+        self._triage_unwritten = 0
+        self._triage_written_at = time.monotonic()
 
     # --- cycle output ---------------------------------------------------------
 
     def state(self) -> dict:
-        return self._read("state.json")
+        mutating = self._mutating()
+        with self._lock:
+            data = self._read("state.json")
+            # Writers replace the values they change, so a shallow copy is a stable view.
+            return data if mutating else dict(data)
 
     def save_state(self, **values) -> None:
         with self._lock:
@@ -148,11 +195,16 @@ class ProactiveStore:
     # --- decisions --------------------------------------------------------------
 
     def decisions(self) -> dict:
-        data = self._read("decisions.json")
-        for key in ("dismissed", "done", "fired", "suppressed", "unknown", "unknown_threads"):
-            if not isinstance(data.get(key), dict):
-                data[key] = {}
-        return data
+        mutating = self._mutating()
+        with self._lock:
+            data = self._read("decisions.json")
+            for key in ("dismissed", "done", "fired", "suppressed", "unknown", "unknown_threads"):
+                if not isinstance(data.get(key), dict):
+                    data[key] = {}
+            if mutating:
+                return data
+            # Writers add to these maps in place: copy each one level down.
+            return {k: dict(v) if isinstance(v, dict) else v for k, v in data.items()}
 
     def prune(self, now: float | None = None) -> None:
         """Forget decisions older than 14 days; their sources are long out of the window."""
@@ -192,15 +244,17 @@ class ProactiveStore:
 
     def auto_added_since(self, since: float) -> int:
         """Writes dispatched since `since` that may have landed (the daily cap)."""
-        return sum(1 for v in self.auto_added().values()
-                   if isinstance(v, dict) and v.get("status") in ("added", "undone", "unknown", "undo_unknown")
-                   and float(v.get("at") or 0) >= since)
+        with self._lock:
+            return sum(1 for v in self.auto_added().values()
+                       if isinstance(v, dict) and v.get("status") in ("added", "undone", "unknown", "undo_unknown")
+                       and float(v.get("at") or 0) >= since)
 
     def suppressed_fingerprints(self) -> set[str]:
         """Source fingerprints (item id + content hash) the user already handled:
         a dismissed or fired card, a done to-do. An item built only from these
         never comes back."""
-        return set(self.decisions()["suppressed"])
+        with self._lock:
+            return set(self.decisions()["suppressed"])
 
     @staticmethod
     def _hold_asks(data: dict, asks, now: float) -> None:
@@ -243,16 +297,18 @@ class ProactiveStore:
             self._write("decisions.json")
 
     def unknown_cards(self) -> set[str]:
-        return set(self.decisions()["unknown"])
+        with self._lock:
+            return set(self.decisions()["unknown"])
 
     def locked(self, card: dict, now: float | None = None) -> bool:
         """The card, or its conversation within the last hour, had an unknown send."""
         now = time.time() if now is None else now
-        data = self.decisions()
-        if card.get("id") in data["unknown"]:
-            return True
-        return any(now - float(data["unknown_threads"].get(ref) or 0) < THREAD_LOCK_S for ref in _card_refs(card)
-                   if ref in data["unknown_threads"])
+        with self._lock:
+            data = self.decisions()
+            if card.get("id") in data["unknown"]:
+                return True
+            return any(now - float(data["unknown_threads"].get(ref) or 0) < THREAD_LOCK_S
+                       for ref in _card_refs(card) if ref in data["unknown_threads"])
 
     def dismiss_card(self, card: dict, now: float | None = None) -> None:
         now = time.time() if now is None else now
@@ -345,20 +401,23 @@ class ProactiveStore:
 
     def cleared(self) -> dict[str, str]:
         """{item id: fingerprint} for every row cleared from the Brief."""
-        value = self._read("decisions.json").get("cleared")
-        if not isinstance(value, dict):
-            return {}
-        return {k: v["fp"] for k, v in value.items() if isinstance(v, dict) and isinstance(v.get("fp"), str)}
+        with self._lock:
+            value = self._read("decisions.json").get("cleared")
+            if not isinstance(value, dict):
+                return {}
+            return {k: v["fp"] for k, v in value.items() if isinstance(v, dict) and isinstance(v.get("fp"), str)}
 
     def cleared_asks(self) -> set[str]:
         """The asks (stable.ask_key) of every row cleared from the Brief."""
-        value = self._read("decisions.json").get("cleared")
-        if not isinstance(value, dict):
-            return set()
-        return {v["ask"] for v in value.values() if isinstance(v, dict) and isinstance(v.get("ask"), str)}
+        with self._lock:
+            value = self._read("decisions.json").get("cleared")
+            if not isinstance(value, dict):
+                return set()
+            return {v["ask"] for v in value.values() if isinstance(v, dict) and isinstance(v.get("ask"), str)}
 
     def is_done(self, todo_id: str) -> bool:
-        return todo_id in self.decisions()["done"]
+        with self._lock:
+            return todo_id in self.decisions()["done"]
 
     def mark_added_to_day(self, todo_id: str, task_id: str, now: float | None = None) -> None:
         with self._lock:
@@ -368,8 +427,9 @@ class ProactiveStore:
             self._write("decisions.json")
 
     def added_to_day(self) -> dict:
-        value = self._read("decisions.json").get("added_to_day")
-        return value if isinstance(value, dict) else {}
+        with self._lock:
+            value = self._read("decisions.json").get("added_to_day")
+            return dict(value) if isinstance(value, dict) else {}
 
     def erase_account(self, account: str) -> None:
         """Forget every proactive record for one account (a linked account's
@@ -415,7 +475,8 @@ class ProactiveStore:
             self._write("decisions.json")
 
     def erased_accounts(self) -> set[str]:
-        return {str(a).casefold() for a in (self._read("decisions.json").get("erased_at") or {})}
+        with self._lock:
+            return {str(a).casefold() for a in (self._read("decisions.json").get("erased_at") or {})}
 
     def erased_since(self, account: str, started: float) -> bool:
         value = (self._read("decisions.json").get("erased_at") or {}).get((account or "").casefold())
@@ -451,9 +512,3 @@ def store() -> ProactiveStore:
 def erase_account(account: str) -> None:
     """Sync entry point for W4's Disconnect & erase."""
     store().erase_account(account)
-
-
-def set_store(value: ProactiveStore | None) -> None:
-    """Tests point the engine at a scratch directory."""
-    global _store
-    _store = value

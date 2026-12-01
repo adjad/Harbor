@@ -149,9 +149,6 @@ final class AccessProbeMonitor: ObservableObject {
         if shows != reopenPromptVisible { reopenPromptVisible = shows }
     }
 
-    /// The prompt's second check, once its 10 s are up.
-    func recheckPrompt() { updatePrompt() }
-
     func dismissPrompt() {
         promptDismissed = true
         updatePrompt()

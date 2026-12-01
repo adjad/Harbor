@@ -157,6 +157,11 @@ enum Notifications {
     /// Clicking any other Harbor notification (a reminder, something Harbor added
     /// for you, a notice about a scheduled message) opens Today in the notch.
     @MainActor static var onOpenToday: (@MainActor () -> Void)?
+    /// A click on an urgent notice (a critical account alert, OverlayModel's "urgent_notice")
+    /// lands on the Brief, where the item is, not on Day.
+    @MainActor static var onOpenBrief: (@MainActor () -> Void)?
+    /// The urgent notice's title, which ends its notification identifier (event id + ":" + title).
+    static let urgentTitle = "Needs your attention"
 
     /// Registers the nudge categories and the delegate that routes their
     /// button presses. Call once at launch (OverlayModel.startAssistant).
@@ -203,6 +208,8 @@ final class NudgeNotificationDelegate: NSObject, UNUserNotificationCenterDelegat
             if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
                 if response.notification.request.identifier == Notifications.readyId {
                     Task { @MainActor in Notifications.onOpenAsk?() }
+                } else if response.notification.request.identifier.hasSuffix(":" + Notifications.urgentTitle) {
+                    Task { @MainActor in (Notifications.onOpenBrief ?? Notifications.onOpenToday)?() }
                 } else {
                     Task { @MainActor in Notifications.onOpenToday?() }
                 }

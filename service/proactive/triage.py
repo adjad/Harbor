@@ -1,16 +1,20 @@
 """Per-item triage: one small model call per thread or conversation slice.
 
 Each call is a fresh conversation asking for one JSON object
-``{title, summary, junk, sensitive, asks_of_me}``. The reply is parsed fail
+``{title, summary, junk, fyi, sensitive, asks_of_me}``. The reply is parsed fail
 closed, held to its source (guard.grounded), and checked for personal
-identifiers; a summary that fails any check is dropped, never shown.
+identifiers; a summary that fails any check is never shown (a sentence built by
+code stands in).
 
 A source that itself carries an identifier (an SSN, a card number, a code with
-its value) is never sent to the model at all.
+its value) is never sent to the model at all; it shows as "X texted you —
+details withheld" (withheld_result).
 
 When the model's reply is unusable, a rule fallback keeps the item useful
 without trusting any model text: it copies the incoming line that reads as a
-plan or a request ("let's talk tmrw", "coffee chat this week?") verbatim.
+plan or a request ("let's talk tmrw", "coffee chat this week?") verbatim, and
+otherwise keeps the item as a neutral thread (neutral_result). A failure never
+reads as "nothing needs you".
 """
 from __future__ import annotations
 
@@ -21,12 +25,12 @@ from service.proactive import guard
 TOKENS = (160, 1400)
 # Bump whenever RULES or validate() change what a stored result means: older
 # checkpoints are then read again instead of served.
-VERSION = "9"
+VERSION = "10"
 
 RULES = (
     "You read ONE email thread or text conversation for the user's daily brief. "
     "Reply with ONE JSON object and nothing else:\n"
-    '{"title": "...", "summary": "...", "junk": false, "sensitive": false, "asks_of_me": "..."}\n'
+    '{"title": "...", "summary": "...", "junk": false, "fyi": false, "sensitive": false, "asks_of_me": "..."}\n'
     "IMPORTANT rules:\n"
     "- title: at most 8 words saying what it is about.\n"
     "- summary: 1 or 2 short sentences addressed to the user as \"you\" (never \"the user\" or their name). "
@@ -34,9 +38,10 @@ RULES = (
     "- asks_of_me: what the user is asked, invited or has agreed to do, starting with a verb, "
     "with any time it states, like \"Get coffee with Sam this week\". Soft plans count: "
     "\"let's talk tomorrow\" is an ask. Empty string if nothing.\n"
-    "- junk: default true. false ONLY when a real person asks the user for something, makes a plan with them, "
-    "or a deadline concerns the user. Promos, newsletters, job alerts, launches, campaigns, receipts and "
-    "automated alerts, and announcements or workshops sent to many people are junk.\n"
+    "- junk: default false. true ONLY for promos, newsletters, job alerts, launches, campaigns, receipts with "
+    "nothing to do, one-time codes, and announcements or workshops sent to many people.\n"
+    "- fyi: true when nothing is asked but the user should know: news about family, a change of plan, an outage, "
+    "closure, cancellation or reschedule, a decision or result they were waiting for. That is never junk.\n"
     "- In an email, \"From X\" lines were written BY X. Only lines \"From You (the user)\" are the user's.\n"
     "- sensitive: true if it holds passwords, codes, account or card numbers, or medical or legal details.\n"
     "- Use only what the material says. Never invent a date, time, name or request.\n"
@@ -131,17 +136,23 @@ def validate(reply: str | None, item: dict, *, allowed: set[str] | None = None) 
     data = guard.parse_object(reply or "")
     if data is None:
         return None
-    if not isinstance(data.get("junk"), bool) or not isinstance(data.get("sensitive"), bool):
-        return None
+    flags = {}
+    for name in ("junk", "fyi", "sensitive"):
+        # A missing flag keeps the item; "true"/"false" written as strings mean what they say.
+        flags[name] = _flag(data.get(name, False))
+        if flags[name] is None:
+            return None
     fields = {}
     for name, limit in (("title", 90), ("summary", 400), ("asks_of_me", 200)):
-        value = data.get(name, "")
+        value = data.get(name) or ""
         if not isinstance(value, str):
             return None
         fields[name] = guard.clean(value, limit)
     if not fields["title"] and not fields["summary"]:
         return None
-    result = {"junk": data["junk"], "sensitive": data["sensitive"], **fields}
+    result = {"junk": flags["junk"], "sensitive": flags["sensitive"], **fields}
+    if flags["fyi"]:
+        result["fyi"] = True
     if any(guard.output_has_pii(result[f]) for f in ("title", "summary", "asks_of_me")):
         # The backstop. An identifier's VALUE (an SSN, a card number, a code or password with
         # its value) is cut out of the words, so it reaches no later model call (the judge and
@@ -161,11 +172,16 @@ def validate(reply: str | None, item: dict, *, allowed: set[str] | None = None) 
         result["summary"] = ""           # the model describing its own labels, not the message
     allowed = allowed_words() if allowed is None else allowed
     source = item["text"] + "\n" + item.get("who", "") + "\n" + item.get("title", "")
+    ungrounded = False
     for name in ("title", "summary", "asks_of_me"):
         if result[name] and not guard.grounded(result[name], source, allowed=allowed):
-            if name == "summary":
-                return None          # an invented fact in the summary: the whole reply is suspect
+            ungrounded = ungrounded or name == "summary"
             result[name] = ""
+    if ungrounded:
+        # An invented fact in the summary makes the whole reading suspect, its junk verdict
+        # included: the item stays, under a sentence built by code from its own fields.
+        result.update(junk=False, summary=template_summary(item, result), neutral=True)
+        result.pop("fyi", None)
     names = user_names()
     result["summary"] = attribute(result["summary"], names, item.get("who", ""), bool(item.get("user_wrote")))
     for name in ("title", "asks_of_me"):
@@ -174,11 +190,49 @@ def validate(reply: str | None, item: dict, *, allowed: set[str] | None = None) 
         # "Your email to Ferris…" about Ferris's own email: credit the sender.
         result["summary"] = re.sub(r"\b[Yy]our (email|message) to " + re.escape(item["who"]) + r"\b",
                                    item["who"] + r"'s \1 to you", result["summary"])
-    if not item.get("person", True) and not result["junk"]:
-        # From an organization: only a deadline makes it worth a to-do.
-        if not _DEADLINE.search(guard.normalize_slang(item["text"])):
+    text = guard.normalize_slang(item["text"])
+    if _DEADLINE.search(text):
+        result.pop("fyi", None)          # a deadline is for the judge to weigh, not only to know
+    if not item.get("person", True) and rescued(item):
+        # Rescued on purpose by the sources layer (a fraud alert, a YES/NO reply, a travel
+        # change, an appointment): never junk. The model's "not junk" reading stands, asks
+        # included; a junk verdict is replaced by the sentence code builds.
+        if result["junk"]:
+            result = {**result, "junk": False, "summary": template_summary(item, result), "neutral": True}
+            result.pop("fyi", None)
+    elif not item.get("person", True) and not result["junk"] and not _DEADLINE.search(text):
+        # From an organization, only a deadline makes it worth a to-do; a notice still shows,
+        # as something to know.
+        if _NOTICE.search(text):
+            result["fyi"] = True
+        else:
             result["junk"] = True
+    elif item.get("person", True) and result["junk"] and _NOTICE.search(text):
+        # A person telling the user about a cancellation, an outage or a result is not junk.
+        result["junk"] = False
+        if not _DEADLINE.search(text):
+            result["fyi"] = True
     return result
+
+
+def rescued(item: dict) -> bool:
+    """An automated item the sources layer kept because it needs the person: an important
+    text (`important`, imessage_tools.important_message_reason) or recalled mail (`recall`)."""
+    return bool(item.get("important") or item.get("recall"))
+
+
+def _flag(value) -> bool | None:
+    """A JSON boolean, or the strings "true"/"false" in any case; None for anything else."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().casefold() in ("true", "false"):
+        return value.strip().casefold() == "true"
+    return None
+
+
+# A notice about something the user should know even with nothing asked.
+_NOTICE = re.compile(r"\b(?:cancel(?:l?ed|s|ling|lation)?|reschedul\w*|moved|postponed|delayed|outage|"
+                     r"shut(?:ting)?[ -]?off|closed|closure|due|expir\w*|renew\w*|decision|results?|offer)\b", re.I)
 
 
 _DEADLINE = re.compile(r"\b(?:due|deadline|exam|midterm|quiz|final|assignment|homework|by (?:mon|tue|wed|thu|fri|sat|sun|tomorrow|tonight|today|\d)|"
@@ -291,8 +345,9 @@ def fallback(item: dict) -> dict | None:
         return critical_result(item)
     if withheld(item):
         return None
-    if not item.get("person", True) and not _DEADLINE.search(guard.normalize_slang(item["text"])):
-        return None                      # an organization's mail needs a deadline to matter
+    if not item.get("person", True) and not rescued(item) \
+            and not _DEADLINE.search(guard.normalize_slang(item["text"])):
+        return None                      # an organization's mail needs a deadline (or a rescue) to matter
     for line in reversed(item.get("lines") or []):
         if _ASK.search(guard.normalize_slang(line)) and not guard.has_contact_or_link(line):
             return {"junk": False, "sensitive": False, "title": guard.clean_title(item.get("title"), 90),
@@ -300,24 +355,58 @@ def fallback(item: dict) -> dict | None:
     return None
 
 
+def _safe_title(item: dict) -> str:
+    """The item's own title (a redacted subject, or the contact's name), unless it holds an identifier."""
+    title = guard.clean_title(item.get("title"), 90)
+    return "" if not title or raw_secret(title) or has_identifier_value(title) or _WITHHELD.search(title) else title
+
+
+def neutral_result(item: dict) -> dict:
+    """The reading of an item no model has read usefully (the call failed, the reply could
+    not be used, or the model isn't resident): not junk, built by code from who wrote, the
+    subject and when, so a real message never turns into "nothing needs you"."""
+    title = _safe_title(item)
+    return {"junk": False, "sensitive": False, "title": title, "asks_of_me": "", "neutral": True,
+            "summary": template_summary({**item, "title": title}, {"title": title})}
+
+
+def withheld_result(item: dict) -> dict:
+    """What the Brief shows for an item withheld for a secret: who wrote, and that the
+    details are withheld. No content: the item never reached a model."""
+    who = guard.clean(item.get("who"), 60) or "Someone"
+    verb = "emailed" if item.get("source") == "mail" else "texted"
+    # A text's title is the contact's name; an email's subject is content, so it is left out.
+    title = _safe_title(item) if item.get("source") == "messages" else "Details withheld"
+    return {"junk": False, "sensitive": True, "title": title, "asks_of_me": "", "withheld": True,
+            "summary": f"{who} {verb} you — details withheld."}
+
+
 # Harbor's own stand-ins for text the privacy layer withheld (imessage_tools.
 # redact_summary_codes): the item held a credential or private detail.
 _WITHHELD = re.compile(r"\b(?:private|authentication) details omitted\b|\bdetails omitted\)", re.I)
+# The masks imessage_tools.redact_secret_values puts where a value was.
+_OWN_MASK = re.compile(r"\[(?:secret |code |number |link details )?omitted\]|\[removed\]", re.I)
 # A real secret in the raw source: a provider's token format, a private key,
 # a key or token stated with its value, or a one-time code next to its digits.
+# A sign-in or one-time code's own words: a bare "code" (a gate, a dress code, a
+# postal code) near a number is not one.
+_ONE_TIME = (r"\b(?:passcode|pin|otp|2fa|mfa|(?:verification|security|confirmation|one[- ]time|login|log[- ]?in|"
+             r"sign[- ]?in|auth(?:entication)?|access|reset|recovery|backup|single[- ]use)\s+code)\b")
 _RAW_SECRET = re.compile(
     r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|"
     r"sk_(?:live|test)_[A-Za-z0-9]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|"
     r"glpat-[A-Za-z0-9_-]{20,})|-----BEGIN [A-Z ]*PRIVATE KEY-----|"
     r"\b(?:api[ _-]?key|secret(?:[ _-]?key)?|access[ _-]?(?:key|token)|auth[ _-]?token|token|bearer)\b"
     r"\s*[:=]?\s*[\"'“]?[A-Za-z0-9_\-./+]{16,}|"
-    r"(?<![\d])\d{4,8}(?![\d])[^\n]{0,30}\b(?:code|passcode|pin|otp)\b|"
-    r"\b(?:code|passcode|pin|otp)\b[^\n]{0,30}(?<![\d])\d{4,8}(?![\d])", re.I)
+    r"(?<![\d])\d{4,8}(?![\d])[^\n]{0,30}" + _ONE_TIME + r"|" + _ONE_TIME + r"[^\n]{0,30}(?<![\d])\d{4,8}(?![\d])",
+    re.I)
 
 
 def raw_secret(text: str) -> bool:
-    """The source itself, before any redaction, holds a credential's value."""
-    return guard.source_sensitive(text or "") or bool(_RAW_SECRET.search(text or ""))
+    """The source itself, before any redaction, holds a credential's value. Benign "code"
+    phrases ("dress code", "postal code 94107") are taken out first, as the source check does."""
+    text = text or ""
+    return guard.source_sensitive(text) or bool(_RAW_SECRET.search(guard._without_benign_code(text)))
 
 
 def withheld(item: dict) -> bool:
@@ -326,7 +415,8 @@ def withheld(item: dict) -> bool:
     details omitted") is Harbor's own words, not a secret, and the model only ever
     sees the redacted text. Items without that flag keep the placeholder rule."""
     if "secret" in item:
-        return bool(item["secret"]) or guard.source_sensitive(item["text"])
+        # Harbor's own masks ("[code omitted]") are not a secret's value.
+        return bool(item["secret"]) or guard.source_sensitive(_OWN_MASK.sub(" ", item["text"]))
     return guard.source_sensitive(item["text"]) or bool(_WITHHELD.search(item["text"]))
 
 
@@ -355,12 +445,12 @@ async def triage_item(item: dict, reply_fn, abort) -> tuple[str, dict | None]:
     except Exception:  # noqa: BLE001 — a failed call is a failed triage, retried later
         import traceback
         traceback.print_exc()
-        return "failed", fallback(item)
+        return "failed", fallback(item) or neutral_result(item)
     if reply is None:
         return "standdown", None
     result = validate(reply, item)
     if result is None:
-        return "failed", fallback(item)
+        return "failed", fallback(item) or neutral_result(item)
     if result["summary"] and not sane(result["summary"], item):
         # One stricter retry; then a plain sentence built by code.
         try:

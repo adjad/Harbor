@@ -56,6 +56,19 @@ enum HarborClient { static let baseURL = URL(string: "http://offline.fixture/")!
         precondition(!RemindersWriter.eligibleForUndatedSync(
             calendarID: nil, reminderCalendarIDs: active,
             completed: false, hasDueDate: false))
+        // A due date that doesn't convert to a date is no due date: the reminder is listed
+        // as undated instead of in neither list.
+        precondition(!RemindersWriter.hasUsableDueDate(nil), "no components: undated")
+        precondition(RemindersWriter.hasUsableDueDate(due), "a real all-day date is dated")
+        var hourOnly = DateComponents(); hourOnly.hour = 9
+        for components in [due, DateComponents(), hourOnly] {
+            precondition(RemindersWriter.hasUsableDueDate(components) == (Calendar.current.date(from: components) != nil),
+                         "usable exactly when Calendar converts it")
+        }
+        precondition(RemindersWriter.eligibleForUndatedSync(
+            calendarID: "active-list", reminderCalendarIDs: active,
+            completed: false, hasDueDate: RemindersWriter.hasUsableDueDate(nil)),
+            "a reminder without a usable date is listed as undated")
         // The undated payload carries at most the cap plus the TRUE eligible count.
         func rows(_ n: Int) -> [[String: Any]] { (0..<n).map { ["source_id": "id\($0)", "title": "t\($0)"] } }
         precondition(RemindersWriter.maxUndatedReminders == 1000, "the app and store.UNDATED_MAX agree")

@@ -1,11 +1,12 @@
 # Runtime dependencies for the packaged Harbor backend — what the running
-# service actually imports over HTTP against oMLX, NOT what the dev .venv
-# happens to have installed (mlx/mlx-lm/transformers/numpy/tokenizers/etc are
-# NEVER imported by service/ — Harbor does no local inference, oMLX does).
-# Verified via an AST import scan of service/, scripts/, tests/, sandbox/,
-# plus a live `import service.main` + every tool module. See the plan in
-# docs/OPTIMIZATION_BACKLOG.md-adjacent notes for the methodology. Re-verify this
-# file with the same scan before adding a new service/ dependency.
+# service actually imports, NOT what the dev .venv happens to have installed.
+# Chat and embeddings run in oMLX over HTTP, so mlx/mlx-lm/transformers are not
+# dependencies and service/ never imports numpy or tokenizers itself. They are
+# still in build-support/requirements-runtime.lock as transitive dependencies of
+# laya-coreml (the lazily loaded local Laya classifier), not as direct imports.
+# Listed by an AST import scan of service/, scripts/, tests/, sandbox/, plus a
+# live `import service.main` + every tool module. Re-run that scan before
+# adding a new service/ dependency.
 fastapi==0.138.1
 uvicorn[standard]==0.49.0
 httpx==0.28.1

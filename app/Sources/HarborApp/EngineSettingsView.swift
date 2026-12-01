@@ -3,10 +3,6 @@ import CoreFoundation
 import Foundation
 import SwiftUI
 
-/// The other-engine warning colour from the shared ink, readable on the light Settings window.
-private let engineAttention = HarborInk.dynamic(light: HarborInk.rgb(HarborInk.attention.light),
-                                              dark: HarborInk.rgb(HarborInk.attention.dark))
-
 private enum EngineMode: String {
     case bundled
     case externalOmlx = "external-omlx"
@@ -209,8 +205,23 @@ private final class EngineSettingsLoader: ObservableObject {
     }
 }
 
+/// Settings › Models › Engine: which engine runs Harbor's local models, as notch
+/// rows. The engine is a choice of two chips in place of a menu; a change waits for
+/// the service and is never shown as done before it answers.
 struct EngineSettingsView: View {
     @StateObject private var loader = EngineSettingsLoader()
+    /// Off only in the render fixtures, which never contact the service.
+    private let refreshes: Bool
+    /// A change re-reads the engine (Refresh models).
+    private let reload: Int
+    /// Opens the setup guide beside these rows. Nil asks the app to open it.
+    private let openSetup: (() -> Void)?
+
+    init(refreshes: Bool = true, reload: Int = 0, openSetup: (() -> Void)? = nil) {
+        self.refreshes = refreshes
+        self.reload = reload
+        self.openSetup = openSetup
+    }
 
     private var selectedMode: Binding<EngineMode> {
         Binding(
@@ -232,89 +243,106 @@ struct EngineSettingsView: View {
                                    onExternal: engine.mode == .externalOmlx)
     }
 
-    /// The menu item's words: greyed out, it says why.
+    /// The chip's words: dimmed, it says why.
     nonisolated static func externalChoiceTitle(offered: Bool) -> String {
         offered ? "My installed oMLX" : "My installed oMLX (not found)"
     }
 
+    private static let help = "Which engine runs Harbor's local models: its built-in engine, or the oMLX app "
+        + "installed on this Mac. A change applies after Harbor restarts its engine."
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
             if let engine = loader.engine {
-                HStack {
-                    Label("Running on \(engine.mode.title)",
-                          systemImage: engine.running ? "checkmark.circle.fill" : "circle.dashed")
-                        .font(.callout)
-                        .foregroundStyle(engine.running ? Color.primary : Color.secondary)
-                    Spacer()
-                    Menu("Change engine") {
-                        Button("Built-in engine") { selectedMode.wrappedValue = .bundled }
-                            .disabled(!engine.bundledAvailable)
-                        Button(Self.externalChoiceTitle(offered: externalOffered(engine))) {
-                            selectedMode.wrappedValue = .externalOmlx
-                        }
-                        .disabled(!externalOffered(engine))
-                        Divider()
-                        if engine.mode == .bundled {
-                            Button("Set up engine and models…") {
+                NotchSettingsRow("Engine", help: Self.help, detailLines: nil) {
+                    if loader.isSaving {
+                        Text("Updating · waiting for confirmation…")
+                    } else {
+                        NotchSettingsChrome.status(engine.running ? "Running on \(engine.mode.title)"
+                                                                  : "\(engine.mode.title) · not running",
+                                                   symbol: engine.running ? "checkmark.circle.fill" : "circle.dashed")
+                    }
+                } control: {
+                    if engine.mode == .bundled {
+                        NotchSettingsChrome.pill("Set up engine and models") {
+                            if let openSetup {
+                                openSetup()
+                            } else {
                                 NotificationCenter.default.post(name: .harborOpenSetupGuide, object: nil)
                             }
-                        } else if let url = engine.adminURL {
-                            Button("Open engine dashboard") { NSWorkspace.shared.open(url) }
                         }
+                    } else if let url = engine.adminURL {
+                        NotchSettingsChrome.pill("Open engine dashboard") { NSWorkspace.shared.open(url) }
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .disabled(loader.isSaving)
                 }
-
+                modeChoices(engine)
                 if !engine.bundledAvailable {
-                    Label(engine.unsupportedReason ?? "The built-in engine isn't available on this Mac.",
-                          systemImage: "info.circle")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    NotchSettingsChrome.note(engine.unsupportedReason ?? "The built-in engine isn't available on this Mac.")
                 }
-
                 if engine.restartRequired {
-                    Label("Restart Harbor to apply", systemImage: "arrow.clockwise")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    NotchSettingsChrome.note("Restart Harbor to apply", tone: .warn)
                 }
-
                 if engine.mode == .bundled, let line = QuickSettingsText.encoders(engine.encoders) {
-                    Label(line, systemImage: "waveform.and.magnifyingglass")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    NotchSettingsChrome.note(line)
                 }
-
                 if engine.mode == .bundled,
                    let other = QuickSettingsText.otherEngine(running: engine.externalEngineRunning,
                                                              loaded: engine.externalEngineLoaded,
                                                              modelBytes: engine.externalEngineModelBytes) {
-                    Label(other.text, systemImage: other.warns ? "exclamationmark.triangle.fill" : "info.circle")
-                        .font(.caption)
-                        .foregroundStyle(other.warns ? engineAttention : Color.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    NotchSettingsChrome.note(other.text, tone: other.warns ? .warn : .plain)
                 }
             } else if loader.isLoading {
-                ProgressView("Loading engine settings…")
-                    .controlSize(.small)
+                NotchSettingsRow("Engine", help: Self.help) {
+                    Text("Loading engine settings…")
+                } control: {
+                    NotchSettingsChrome.spinner
+                }
             } else {
-                Text("Harbor couldn't read the engine's settings. They'll appear here once its service answers.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                NotchSettingsRow("Engine", help: Self.help, detailLines: nil) {
+                    Text("Harbor couldn't read the engine's settings. They'll appear here once its service answers.")
+                } control: {
+                    NotchSettingsChrome.pill("Check") { Task { await loader.refresh() } }
+                        .disabled(!refreshes)
+                }
             }
 
             if let message = loader.statusMessage {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                NotchSettingsChrome.note(message, tone: .bad)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task { await loader.refresh() }
+        .task(id: reload) {
+            guard refreshes else { return }
+            await loader.refresh()
+        }
+    }
+
+    /// The two engines as chips, side by side where they fit.
+    private func modeChoices(_ engine: EngineSettingsResponse) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) { modeChips(engine) }
+            VStack(alignment: .leading, spacing: 6) { modeChips(engine) }
+        }
+        .disabled(loader.isSaving)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Change engine")
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 11)
+    }
+
+    /// A choice that can't run here is dimmed and says why.
+    @ViewBuilder private func modeChips(_ engine: EngineSettingsResponse) -> some View {
+        let chosen = selectedMode.wrappedValue
+        NotchSettingsChrome.choice("Built-in engine", chosen: chosen == .bundled) {
+            selectedMode.wrappedValue = .bundled
+        }
+        .disabled(!engine.bundledAvailable)
+        .opacity(engine.bundledAvailable ? 1 : 0.45)
+        NotchSettingsChrome.choice(Self.externalChoiceTitle(offered: externalOffered(engine)),
+                                   chosen: chosen == .externalOmlx) {
+            selectedMode.wrappedValue = .externalOmlx
+        }
+        .disabled(!externalOffered(engine))
+        .opacity(externalOffered(engine) ? 1 : 0.45)
     }
 }

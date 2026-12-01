@@ -249,9 +249,14 @@ def test_read_counts_every_mail_and_text_looked_at_including_the_bulk_left_out()
     mail = sources.mail_items(rows, mine={me}, now=now, tz=TZ, linked=set(), own=me, counts=counts)
     msgs = sources.text_items(texts, now=now, own=me, counts=counts)
     assert [i["who"] for i in mail] == ["Sam Lee"] and [i["who"] for i in msgs] == ["Mom"]
-    assert counts[me] == {"mail": 6, "texts": 2, "notes": 0, "filtered": 6}
-    assert cycle._looked_stats(counts[me]) == {"read": 8, "filtered": 6,
-                                               "read_breakdown": {"mail": 6, "texts": 2, "notes": 0}}
+    assert {k: counts[me][k] for k in ("mail", "texts", "notes", "filtered")} == \
+        {"mail": 6, "texts": 2, "notes": 0, "filtered": 6}
+    # What was left out stays listable: sender, subject or text, newest first.
+    listed = counts[me]["filtered_rows"]
+    assert len(listed) == 6 and [e["ts"] for e in listed] == sorted((e["ts"] for e in listed), reverse=True)
+    assert {e["source"] for e in listed} == {"mail", "texts"}
+    assert {k: v for k, v in cycle._looked_stats(counts[me]).items() if k != "filtered_rows"} == \
+        {"read": 8, "filtered": 6, "read_breakdown": {"mail": 6, "texts": 2, "notes": 0}}
     state = {"stats": {me: cycle._looked_stats(counts[me])}, "as_of": now}
     stats = cycle._stats(state, [], [], None)
     assert stats["read"] == 8 and stats["filtered"] == 6 and stats["read_breakdown"]["mail"] == 6

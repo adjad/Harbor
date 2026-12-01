@@ -16,9 +16,6 @@ final class HarborWindowController {
     private var closeObserver: NSObjectProtocol?
     /// Between the window's willClose and its next showing.
     private var closing = false
-    /// Called as the window closes (AppDelegate: Settings › Models › Setup stops
-    /// being a host of the setup guide).
-    var onClose: @MainActor () -> Void = {}
     let store: ChatStore
     let navigation = HarborWindowNavigation()
     private let launchers: ChatLaunchers
@@ -36,7 +33,7 @@ final class HarborWindowController {
 
     /// Open the window onto the chat list, or onto a new chat when there is none
     /// selected. A window already open comes forward as it is: the Dock or ⌘1
-    /// never moves someone off Settings, Today or a chat they were in.
+    /// never moves someone off Today, Memory or a chat they were in.
     func show() {
         guard !isOpen else { present(); return }
         showChats()
@@ -76,13 +73,6 @@ final class HarborWindowController {
         NotificationCenter.default.post(name: TodayWindow.didShowNotification, object: nil, userInfo: ["tab": tab])
     }
 
-    /// Open the window's Settings section, on the pane it was left on (or the one
-    /// AppDelegate just wrote to SettingsView.paneKey).
-    func showSettings() {
-        navigation.section = .settings
-        present()
-    }
-
     /// Open the window's Research section: saved research jobs.
     func showResearch() {
         // Already on Research: a job may have finished or been saved since.
@@ -111,10 +101,7 @@ final class HarborWindowController {
             closeObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.willCloseNotification, object: win, queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.closing = true
-                    self?.onClose()
-                }
+                MainActor.assumeIsolated { self?.closing = true }
             }
         }
         closing = false
@@ -135,10 +122,10 @@ final class HarborWindowController {
 }
 
 /// What the Harbor window's main column shows: chats, the full planner, the
-/// merged Memory, saved research, or Settings.
+/// merged Memory, or saved research. Settings are in the notch.
 @MainActor
 final class HarborWindowNavigation: ObservableObject {
-    enum Section: Equatable { case chats, today, memory, research, settings }
+    enum Section: Equatable { case chats, today, memory, research }
     /// The planner's tab when the Today section opens.
     var todayTab = 1
     @Published var section: Section = .chats
@@ -153,12 +140,4 @@ final class HarborWindowNavigation: ObservableObject {
     /// The app's one day plan, shared with the notch's Brief and Day tabs. Without one
     /// (the QA harness) the Today section is empty.
     var today: TodayModel?
-    /// The app's one settings loader, shared with the notch's quick settings, and
-    /// its one setup model, for Settings › Models › Setup. Without a loader the
-    /// Settings section is empty; without a setup model it has no Setup subpane.
-    var settings: SettingsLoader?
-    var setup: SetupGuideModel?
-    /// Settings › Models › Setup is standing in for the first-run window, which is
-    /// hidden until it is left (AppDelegate.openSetupGuide).
-    @Published var setupStandsInForWelcome = false
 }

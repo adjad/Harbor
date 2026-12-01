@@ -100,6 +100,12 @@ enum StudyCredentialStore {
             throw StudyCredentialError.storage
         }
         trusted.append(me)
+        // Trusting /usr/bin/security lets the backend read the key without a prompt, and
+        // it also lets any process running as this user read it by running that tool:
+        // the same boundary as the cloud keys and the Google sign-in, which the backend
+        // stores through that tool (SECURITY.md states it). Trusting Harbor alone would
+        // not hold: an ad-hoc build's identity is its code hash, so every update would
+        // lose access to the key it saved and bring up the Keychain question again.
         var reader: SecTrustedApplication?
         guard SecTrustedApplicationCreateFromPath("/usr/bin/security", &reader) == errSecSuccess,
               let reader else { throw StudyCredentialError.storage }

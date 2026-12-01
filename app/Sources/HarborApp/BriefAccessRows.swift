@@ -31,7 +31,8 @@ enum BriefAccessRows {
     struct Facts: Equatable {
         /// Mail & Notes Automation has no answer yet: not allowed, not refused.
         var automationUndecided = false
-        /// A connected Gmail account that synced recently (MailRecache.gmailCovers).
+        /// Google vouches for all of Mail's mail: a connected Gmail account synced recently
+        /// (MailRecache.gmailCovers) and Mail holds no account outside it (mailHoldsUncovered).
         var gmailCovers = false
         var mailInstalled = true
         var probe: AccessProbe.State = .unknown
@@ -195,23 +196,15 @@ final class BriefAccessRowsModel: ObservableObject {
         // Google only matters when it would hide a mail entry.
         let mailMatters = facts.automationUndecided || BriefAccessRows.unreadable(facts.probe, facts.outcomes).contains(.mail)
         if mailMatters {
-            facts.gmailCovers = MailRecache.gmailCovers(await Self.gmailAccounts(), now: now)
+            // An iCloud or Exchange account beside Gmail still needs Mail, however healthy Google is.
+            if let found = await MailReader.gmailAccounts() {
+                facts.gmailCovers = MailRecache.gmailCovers(found.google, now: now)
+                    && !MailRecache.mailHoldsUncovered(found.mail, google: found.google)
+            }
         }
         guard mine == generation else { return }
         let next = BriefAccessRows.decide(facts)
         if next != shown { shown = next }
-    }
-
-    private static func gmailAccounts() async -> [MailRecache.GmailAccount] {
-        var req = URLRequest(url: HarborClient.baseURL.appendingPathComponent("assistant/gmail/status"))
-        req.timeoutInterval = 5
-        guard let (data, response) = try? await URLSession.shared.data(for: req),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return [] }
-        let rows = json["accounts"] as? [[String: Any]] ?? []
-        return rows.compactMap(GoogleStatus.Account.parse).map {
-            MailRecache.GmailAccount(connected: $0.state == .connected, lastSync: $0.lastSync)
-        }
     }
 }
 

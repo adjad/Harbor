@@ -11,9 +11,18 @@ def manager() -> EngineManager:
     global _manager
     if _manager is None:
         layout = EngineLayout(engine_code_root(), engine_data_dir())
-        # Every model already on this Mac, not only Harbor's downloads (manager.USER_MODEL_DIRS).
-        _manager = EngineManager(layout, extra_model_dirs=user_model_dirs(own=layout.models_dir))
+        # Every model already on this Mac, not only Harbor's downloads (manager.USER_MODEL_DIRS),
+        # or the folders the person chose in Settings › Models › Advanced.
+        _manager = EngineManager(layout, extra_model_dirs=_extra_dirs(layout))
     return _manager
+
+
+def _extra_dirs(layout: EngineLayout) -> list:
+    try:
+        from service.advanced_settings import engine_folders
+        return engine_folders(own=layout.models_dir)
+    except Exception:  # noqa: BLE001 — an unreadable choice falls back to the usual folders
+        return user_model_dirs(own=layout.models_dir)
 
 
 def reap_orphan() -> bool:

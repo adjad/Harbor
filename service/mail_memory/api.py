@@ -8,7 +8,9 @@ IMPORTANT rules:
   the same thing on the same day first. It writes through `add_reminder`, the
   verified create path, so nothing new reaches the native writer.
 - The Brief gets only important suggestions due within `importance.SHOW_DAYS`;
-  in shadow mode it gets none, only counts.
+  in shadow mode it gets none, only counts. What the bar held back is counted
+  (`stats.held_recent`) and listed by GET /assistant/mail_memory/held, so it is
+  never out of reach; an overdue bill stays open, its reminder set for today.
 - Profile facts live in facts.db and are listed (and deleted) in Memory, not
   here; this router reports their counts, switches the fact pass, and forgets every fact
   learned from mail (`forget_facts`).
@@ -23,7 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
 from service.mail_memory import bridge, importance, profile_facts, runner
-from service.mail_memory.store import store
+from service.mail_memory.store import OVERDUE_REASONS, store
 
 router = APIRouter()
 HORIZON_DAYS = importance.SHOW_DAYS
@@ -79,12 +81,13 @@ def _today(tz: str) -> date:
     return datetime.now(ZoneInfo(tz)).date()
 
 
-def _view(row: dict) -> dict:
+def _view(row: dict, today: date | None = None) -> dict:
     who = row.get("sender_name") or row.get("sender") or ""
     return {"id": row["id"], "what": row["what"], "due": row["due"], "precision": row["precision"],
             "quote": row["evidence"], "from": "you" if row.get("box") == "sent" else who,
             "subject": row.get("subject") or "", "message_id": row.get("rfc_message_id") or "",
-            "actions": ["accept", "dismiss", "open"]}
+            "overdue": today is not None and row["due"] < today.isoformat(),
+            "held": not row.get("important"), "actions": ["accept", "dismiss", "open"]}
 
 
 @router.get("/assistant/mail_memory")
@@ -102,8 +105,22 @@ async def suggestions() -> dict:
         today = _today(tz)
         st.expire(today.isoformat())
         rows = st.suggestions(today.isoformat(), horizon=(today + timedelta(days=HORIZON_DAYS)).isoformat())
-        out["suggestions"] = [_view(r) for r in rows]
+        out["suggestions"] = [_view(r, today) for r in rows]
     return out
+
+
+@router.get("/assistant/mail_memory/held")
+async def held() -> dict:
+    """Suggestions the importance bar held back ("N possible deadlines not shown"),
+    listed when the user asks. Never the suspicious ones; nothing in shadow mode."""
+    if runner.mode() != "live":
+        return {"held": []}
+    tz = _zone()
+    today = _today(tz)
+    st = store()
+    st.expire(today.isoformat())
+    rows = st.held(today.isoformat(), horizon=(today + timedelta(days=HORIZON_DAYS)).isoformat())
+    return {"held": [_view(r, today) for r in rows]}
 
 
 async def _changed() -> None:
@@ -133,10 +150,13 @@ async def accept(body: Pick) -> dict:
     tz = _zone()
     if row is not None and row["state"] == "accepting":
         raise HTTPException(409, "That suggestion is already being added.")
-    if row is None or row["state"] != "new" or row["suspicious"] or not row["important"]:
+    if row is None or row["state"] != "new" or row["suspicious"]:
         raise HTTPException(404, "That suggestion is no longer open.")
-    if row["due"] < _today(tz).isoformat():
+    today = _today(tz).isoformat()
+    if row["due"] < today and not (row["important"] and row["why"] in OVERDUE_REASONS):
         raise HTTPException(409, "That date has passed; nothing was added.")
+    # An overdue bill is still to be paid: its reminder is for today.
+    when = max(row["due"], today)
     from service.assistant import outbox
     if not await outbox.app_connected():
         raise HTTPException(503, "Harbor's app isn't connected; nothing was added.")
@@ -148,7 +168,7 @@ async def accept(body: Pick) -> dict:
             await _changed()
             return {"ok": True, "id": body.id, "decision": "already_on_file"}
         from service.tools.assistant_tools import add_reminder
-        result = await add_reminder(row["what"], row["due"], all_day=True)
+        result = await add_reminder(row["what"], when, all_day=True)
     except BaseException:
         st.release(body.id)
         raise

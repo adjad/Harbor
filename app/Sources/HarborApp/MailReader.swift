@@ -99,13 +99,12 @@ final class MailReader {
     private let historyBatchSize = 500
 
     // Full RAW content (`content of m`) is the SLOW AppleScript call — it
-    // decodes the whole message body — so its scan is deliberately much
-    // shallower than the header one. Per account, not shared: a shared 50 left
-    // each of three accounts only 20 bodies, so a busy account pushed a quieter
-    // one's last week of text out of every search. Each account keeps its own 50.
-    private func rawLimit(accountCount n: Int) -> Int {
-        50
-    }
+    // decodes the whole message body — so its scan is deliberately shallower
+    // than the header one. Per account, not shared: a shared 50 left each of
+    // three accounts only 20 bodies, so a busy account pushed a quieter one's
+    // last week of text out of every search. Each account keeps its own window:
+    // the last 24 hours, at least 50 and at most 150 messages (MailRawWindow),
+    // read 50 per call so the cost of each call stays what one account's was.
 
     // MARK: - AppleScript fragments
 
@@ -401,22 +400,35 @@ final class MailReader {
     // email body routinely contains both, which would otherwise corrupt the
     // record boundaries the header format gets away with because subjects
     // don't.
-    private func rawScript(account: AccountTarget?, limit: Int) -> String {
+    //
+    // One BATCH of the account's body window (MailRawWindow): messages [start, start+count),
+    // stopping at the first one past the floor that is older than `cutoff`. The head record
+    // says whether the window goes on, the last index read and which indexes were unreadable.
+    private func rawScript(account: AccountTarget?, start: Int, count: Int, cutoff: Double) -> String {
         Self.fieldCleaners + """
         tell application "Mail"
         \(refDateSetup)
             set FS to ASCII character 1
             set RS to ASCII character 2
             set output to ""
-            set skippedCount to 0
+            set skippedList to ""
+            set cutoffSecs to \(HistoryMerge.appleScriptCutoff(cutoff))
+            set floorIdx to \(MailRawWindow.floor)
         \(inboxSource(account))
             set n to count of theMessages
-            set lim to \(limit)
-            if n < lim then set lim to n
-            repeat with i from 1 to lim
+            set startIdx to \(start)
+            set endIdx to startIdx + \(count) - 1
+            if endIdx > n then set endIdx to n
+            set lastIdx to startIdx - 1
+            set stoppedEarly to false
+            repeat with i from startIdx to endIdx
                 set m to item i of theMessages
                 try
                     set epochSecs to ((date received of m) - refDate) + 978307200
+                    if i > floorIdx and epochSecs < cutoffSecs then
+                        set stoppedEarly to true
+                        exit repeat
+                    end if
                     set readFlag to "U"
                     try
                         if (read status of m) then set readFlag to "R"
@@ -472,14 +484,16 @@ final class MailReader {
                     end repeat
                     set output to output & (item 1 of rowFields) & FS & (item 2 of rowFields) & FS & (item 3 of rowFields) & FS & (item 4 of rowFields) & FS & (item 5 of rowFields) & FS & (item 6 of rowFields) & FS & (item 7 of rowFields) & FS & (item 8 of rowFields) & FS & (item 9 of rowFields) & FS & (item 10 of rowFields) & RS
                 on error
-                    -- One unreadable message costs only itself. It is counted, and
-                    -- syncRaw reports the scan as not decode-complete, so nothing
-                    -- claims uniqueness among the rows that were read.
-                    set skippedCount to skippedCount + 1
+                    -- One unreadable message costs only itself. Its index is recorded, and
+                    -- syncRaw reports the account (and the scan) as not decode-complete,
+                    -- so nothing claims uniqueness among the rows that were read.
+                    set skippedList to skippedList & i & ","
                 end try
+                set lastIdx to i
             end repeat
-            if skippedCount > 0 then return "SKIP" & FS & skippedCount & RS & output
-            return output
+            set moreFlag to "0"
+            if (not stoppedEarly) and endIdx < n then set moreFlag to "1"
+            return "BATCH" & FS & moreFlag & FS & lastIdx & FS & skippedList & RS & output
         end tell
         """
     }
@@ -970,19 +984,33 @@ final class MailReader {
                                     weekday: (weekday + 5) % 7)
     }
 
-    /// Google's mail accounts, as the service reports them; empty when it doesn't answer.
+    /// Google's mail accounts, as the service reports them, and the accounts Mail holds (the
+    /// service's `mail_accounts` plus the names Harbor learned from Mail, each with the address
+    /// macOS signed it in with), so a Mail account beside Gmail is known to be uncovered.
     /// nil when the service didn't answer: that says nothing about Google, so it must not read
     /// as "no Google account" and open Mail (at every launch, before the service is up).
-    private static func gmailAccounts() async -> [MailRecache.GmailAccount]? {
+    static func gmailAccounts() async -> (google: [MailRecache.GmailAccount], mail: [MailRecache.MailAccount])? {
         var req = URLRequest(url: HarborClient.baseURL.appendingPathComponent("assistant/gmail/status"))
         req.timeoutInterval = 5
         guard let (data, response) = try? await URLSession.shared.data(for: req),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
         let rows = json["accounts"] as? [[String: Any]] ?? []
-        return rows.compactMap(GoogleStatus.Account.parse).map {
-            MailRecache.GmailAccount(connected: $0.state == .connected, lastSync: $0.lastSync)
+        let google: [MailRecache.GmailAccount] = rows.compactMap { row in
+            guard let account = GoogleStatus.Account.parse(row) else { return nil }
+            // The person's pick first; `inferred_native_id` only from a service that reports it.
+            let picked = row["mail_account_id"] as? String ?? ""
+            return MailRecache.GmailAccount(connected: account.state == .connected, lastSync: account.lastSync,
+                                            email: account.id,
+                                            mailAccountID: picked.isEmpty ? row["inferred_native_id"] as? String ?? "" : picked)
         }
+        var names: [String: String] = AccountLabelCache.stored()
+        for row in json["mail_accounts"] as? [[String: Any]] ?? [] {
+            if let id = row["id"] as? String, !id.isEmpty { names[id] = row["name"] as? String ?? names[id] ?? "" }
+        }
+        let addresses = MailAccountAddresses.read()
+        let mail = names.map { MailRecache.MailAccount(id: $0.key, name: $0.value, address: addresses[$0.key] ?? "") }
+        return (google, mail)
     }
 
     /// Step (c), or today's report. Runs off the scan that found Mail unreadable, or (with
@@ -992,19 +1020,21 @@ final class MailReader {
         Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
             let now = Date()
-            guard let accounts = await Self.gmailAccounts() else {
+            guard let found = await Self.gmailAccounts() else {
                 // The service isn't answering yet: decide on a later tick.
                 if let failure { self.reportClosedFailure(failure) }
                 return
             }
+            let accounts = found.google, mailAccounts = found.mail
             let covers = MailRecache.gmailCovers(accounts, now: now)
             let unchecked = MailRecache.gmailLeavesUnchecked(accounts, now: now)
+            let uncovered = MailRecache.mailHoldsUncovered(mailAccounts, google: accounts)
             let offHours = await Self.offHours(now: now)
             self.recacheLock.lock()
             let facts = MailRecache.Facts(
                 mailOpen: self.mailAppOpen(), indexRead: failure == nil,
                 automationAllowed: Self.automationAllowed("com.apple.mail"), gmailCovers: covers,
-                gmailUnchecked: unchecked,
+                gmailUnchecked: unchecked, mailUncovered: uncovered,
                 mailInstalled: NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.mail") != nil,
                 lastRead: self.lastMailRead,
                 lastLiveRead: self.lastLiveMailRead,
@@ -1019,6 +1049,7 @@ final class MailReader {
                 return
             }
             NSLog(unchecked ? "Harbor: opening Mail hidden because a Google sign-in can't be checked"
+                  : covers && uncovered ? "Harbor: opening Mail hidden for its accounts Google doesn't cover"
                   : "Harbor: opening Mail hidden so it fetches new mail (its index only moves while Mail runs)")
             await self.openMailAndRead(failure: failure)
             self.recacheLock.lock(); self.recacheRunning = false; self.recacheLock.unlock()
@@ -1274,7 +1305,9 @@ final class MailReader {
                         // last posted, so the next walk must not stitch onto it.
                         self.post(headers: headers, available: true, reason: "",
                                   readSource: live ? "mail_fetch" : "local_index", history: history,
-                                  historyGeneration: generation)
+                                  historyGeneration: generation,
+                                  folders: self.dbReader.readFolderHeaders(),
+                                  junk: self.dbReader.readJunkHeaders())
                         // The index holds only what Mail fetched before it closed: open it
                         // hidden for a live read once none is fresh (MailRecache).
                         if !live { self.considerOpeningMail(failure: nil) }
@@ -1360,9 +1393,19 @@ final class MailReader {
                     self.postDiagnostic(available: false, reason: failure.reason, kind: failure.kind)
                     return
                 }
+                // Unread mail a Mail rule filed in another folder, from Mail's index
+                // (Full Disk Access; nil without it), and unread Junk the service sifts
+                // for senders the person knows. Only the accounts Mail has enabled.
+                var folders: String?
+                var junk: String?
+                if case .accounts(let accounts) = enumeration {
+                    folders = self.dbReader.readFolderHeaders(accounts: Set(accounts.keys))
+                    junk = self.dbReader.readJunkHeaders(accounts: Set(accounts.keys))
+                }
                 // Ran fine — permission is OK even if the inbox scan was empty.
                 self.post(headers: self.mergeHeaderChunks(chunks),
-                          available: true, reason: "", readSource: "mail_app")
+                          available: true, reason: "", readSource: "mail_app", folders: folders,
+                          junk: junk)
                 identityMayRead = allSucceeded && enumeration != .unavailable
             }
         }
@@ -1496,46 +1539,76 @@ final class MailReader {
                 // address read after this independently fenced inventory observation.
                 identityMayRead = true
                 let targets = names.map { AccountTarget(id: $0, label: inventory[$0]!) }
-                let limit = self.rawLimit(accountCount: targets.count)
+                // One cutoff for every account of this scan (MailRawWindow.coversFor).
+                let cutoff = Date().timeIntervalSince1970 - MailRawWindow.coversFor
 
                 var chunks: [String] = []
                 var succeeded: [String] = []
                 var failed: [String] = []
                 var failures: [[String: Any]] = []
+                // Per account, so the service can use the accounts that completed.
+                var statuses: [[String: Any]] = []
                 var skippedMessages = 0
-                for target in targets {
-                    // Re-checked per account — same relaunch race as sync()'s loop.
+                var cutShort = false
+                accounts: for (position, target) in targets.enumerated() {
+                    // Re-checked per account — same relaunch race as sync()'s loop. The accounts
+                    // already read are still posted; the rest are reported as failed.
                     guard self.isMailRunning() else {
                         identityMayRead = false
-                        failed = names
-                        succeeded.removeAll()
-                        chunks.removeAll()
-                        failures = [["stage": "mail_closed_during_scan", "code": 0]]
+                        for rest in targets[position...] {
+                            failed.append(rest.id)
+                            statuses.append(MailRawWindow.accountStatus(id: rest.id, read: 0, skipped: [],
+                                                                        failed: true, cutShort: false))
+                        }
+                        failures.append(["stage": "mail_closed_during_scan", "code": 0])
                         break
                     }
-                    // Mail not running or Automation not granted — skip this
-                    // account rather than the whole sync.
-                    let (text, code) = self.run(self.rawScript(account: target, limit: limit), tag: "raw")
-                    guard let text else {
-                        failed.append(target.id)
-                        failures.append(["stage": "body_scan", "code": code])
-                        continue
+                    var kept: [String] = []
+                    var seen: Set<String> = []
+                    var skipped: Set<Int> = []
+                    var accountCutShort = false
+                    var window: (start: Int, count: Int)? = MailRawWindow.firstBatch
+                    var batches = 0
+                    while let next = window {
+                        let start = next.start, count = next.count
+                        // Between batches too: a Mail quit mid-window keeps what was read.
+                        if batches > 0 && !self.isMailRunning() {
+                            identityMayRead = false
+                            accountCutShort = true
+                            failures.append(["stage": "mail_closed_during_scan", "code": 0])
+                            break
+                        }
+                        // Mail not running or Automation not granted — skip this
+                        // account rather than the whole sync.
+                        let (text, code) = self.run(self.rawScript(account: target, start: start, count: count,
+                                                                   cutoff: cutoff), tag: "raw")
+                        guard let text else {
+                            failures.append(["stage": "body_scan", "code": code])
+                            if batches == 0 {
+                                failed.append(target.id)
+                                statuses.append(MailRawWindow.accountStatus(id: target.id, read: 0, skipped: [],
+                                                                            failed: true, cutShort: false))
+                                continue accounts
+                            }
+                            // A later batch failed: the earlier ones' records stand.
+                            accountCutShort = true
+                            break
+                        }
+                        batches += 1
+                        let batch = MailRawWindow.parse(text)
+                        skipped.formUnion(batch.skipped)
+                        MailRawWindow.append(batch.records, to: &kept, seen: &seen)
+                        window = MailRawWindow.next(after: batch, start: start)
                     }
-                    // The scan's first record, "SKIP<FS><n>", says how many messages it
-                    // could not read; the rest is the account's records.
-                    var records = text
-                    var skipped = 0
-                    if text.hasPrefix("SKIP\u{01}") {
-                        let head = text.prefix { $0 != "\u{02}" }
-                        skipped = max(1, Int(head.dropFirst(5)) ?? 1)
-                        records = String(text.dropFirst(head.count).drop { $0 == "\u{02}" })
-                    }
-                    if skipped > 0 {
-                        skippedMessages += skipped
+                    if !skipped.isEmpty {
+                        skippedMessages += skipped.count
                         failures.append(["stage": "body_record_skipped", "code": 0])
                     }
-                    chunks.append(records)
+                    if accountCutShort { cutShort = true }
+                    chunks.append(kept.isEmpty ? "" : kept.joined(separator: "\u{02}") + "\u{02}")
                     succeeded.append(target.id)
+                    statuses.append(MailRawWindow.accountStatus(id: target.id, read: kept.count, skipped: skipped,
+                                                                failed: false, cutShort: accountCutShort))
                 }
                 self.post(raw: self.mergeRawChunks(chunks), coverage: [
                     "version": 2,
@@ -1543,11 +1616,16 @@ final class MailReader {
                     "successful_account_ids": succeeded, "failed_account_ids": failed,
                     "accounts": succeeded.compactMap { inventory[$0] },
                     "failed_accounts": failed.compactMap { inventory[$0] },
-                    "complete": !names.isEmpty && failed.isEmpty && skippedMessages == 0,
+                    "complete": !names.isEmpty && failed.isEmpty && skippedMessages == 0 && !cutShort,
                     // Rows from an account with a skipped message stay readable, but the
                     // scan is not decode-complete, so no reference is resolved from it.
                     "decode_complete": skippedMessages == 0,
                     "failure_diagnostics": failures,
+                    // Added fields (an older service ignores them): each account's outcome, so
+                    // the accounts that completed can be used when another did not, and the
+                    // window every account was read to.
+                    "account_status": statuses,
+                    "body_window": ["since": cutoff, "min": MailRawWindow.floor, "max": MailRawWindow.cap] as [String: Any],
                 ])
             }
         }
@@ -1764,7 +1842,8 @@ final class MailReader {
 
     private func post(headers: String, available: Bool, reason: String,
                       readSource: String, history: String? = nil,
-                      historyGeneration: UInt64? = nil) {
+                      historyGeneration: UInt64? = nil, folders: String? = nil,
+                      junk: String? = nil) {
         // The launch header read has reached a terminal state, so the history
         // walk may start (see syncHistory).
         markHeadersCompleted()
@@ -1791,6 +1870,10 @@ final class MailReader {
         // An empty successful scan must clear older history, too. Bundle it
         // with the headers so a date lookup cannot see mismatched snapshots.
         if let history { payload["history"] = history }
+        // Unread mail outside the Inbox, kept apart from it by the service (an older one ignores it).
+        if let folders { payload["folder_headers"] = folders }
+        // Unread Junk, apart from everything else: the service keeps only known senders.
+        if let junk { payload["junk_headers"] = junk }
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         if history != nil {
             if !historyState.replace(generation: historyGeneration, enqueue: {

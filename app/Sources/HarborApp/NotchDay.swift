@@ -1277,7 +1277,9 @@ struct DayTimeline: Equatable {
     // MARK: Calm rules
 
     /// Titles that aren't a thing to do: empty, punctuation, or a placeholder
-    /// like "nothing" that a reminder or a parsed text sometimes holds.
+    /// like "nothing" that a reminder or a parsed text sometimes holds. Not a
+    /// rule for mail subjects or texts from someone: "Yes" or "?" is a real
+    /// reply (BriefNeed.isPlaceholder).
     static func isJunk(_ title: String) -> Bool {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
         // One Latin letter is a stray keystroke; one CJK character can be a word.

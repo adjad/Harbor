@@ -186,8 +186,10 @@ def test_cc_only_mail_from_a_person_is_not_list_mail():
     row = mail("<c1@example.org>", "Sam Placeholder", "sam@example.org", "Budget",
                "Can you two check the totals by Monday?", 3, to="ana@example.org, lee@example.org", cc=ME)
     assert not sources.bulk_mail(row)
-    # The user in neither To nor Cc, with Cc known: a list or a blind copy.
-    assert sources.bulk_mail({**row, "cc": "kim@example.org"})
+    # The user in neither To nor Cc, with Cc known: a list, a blind copy or a group
+    # alias. Alone that is only a hint; with a list footer it is list mail.
+    assert not sources.bulk_mail({**row, "cc": "kim@example.org"})
+    assert sources.bulk_mail({**row, "cc": "kim@example.org", "body": "Totals inside.\nUnsubscribe"})
     # A row from a reader that carries no Cc can't tell: never list mail on To alone.
     assert not sources.bulk_mail({k: v for k, v in row.items() if k != "cc"})
 
@@ -211,7 +213,10 @@ def test_unsubscribe_in_quoted_history_is_not_bulk():
             "> Big night Friday.\n> Unsubscribe | Manage preferences")
     row = mail("<c4@example.org>", "Sam Placeholder", "sam@example.org", "Re: Club night", body, 3, cc="")
     assert not sources.bulk_mail(row)
-    assert sources.bulk_mail({**row, "body": "Big night Friday.\nUnsubscribe | Manage preferences"})
+    # The footer in the message's own words is a sign; with a list's sender it is list mail.
+    assert sources.bulk_signals({**row, "body": "Big night Friday.\nUnsubscribe | Manage preferences"}) == {"footer"}
+    assert sources.bulk_mail({**row, "sender": "Club News", "sender_address": "news@example.org",
+                              "body": "Big night Friday.\nUnsubscribe | Manage preferences"})
 
 
 def test_raw_records_carry_cc_and_old_ones_still_parse():

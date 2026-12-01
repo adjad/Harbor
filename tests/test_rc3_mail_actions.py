@@ -29,12 +29,16 @@ def test_triage_lookup_names_the_inbox_mailbox_the_way_the_reader_does():
     assert "inbox of acct" not in lookup
     assert lookup.count("whose message id is") == 2
     assert 'if theMsg is missing value then error "\\(messageNotFound)"' in lookup
+    # Triage without an account: a Message-ID in two accounts changes neither.
+    assert "if theMsg is missing value then\n" not in lookup
+    assert lookup.index("set acctHits to acctHits + 1") < lookup.index('if acctHits > 1 then error "\\(messageAmbiguous)"')
 
 
 def test_mark_read_flag_and_archive_use_the_working_lookup():
     for name in ("markEmailRead", "archiveEmail", "flagEmail"):
         body = _function(SENDER, name)
-        assert "MailActionScript.findInboxMessage(messageID: messageId)" in body, name
+        # The account the service names pins the search; with none, every account is looked in.
+        assert "MailActionScript.findInboxMessage(messageID: messageId, account: account)" in body, name
         assert "unverifiedForwardLookup" not in body, name
 
 

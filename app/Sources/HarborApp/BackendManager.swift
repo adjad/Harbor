@@ -834,13 +834,23 @@ final class BackendManager {
     }
 
     private func pythonPath(in root: URL) -> URL? {
+        let bundled = Bundle.main.resourceURL?.appendingPathComponent("backend").standardizedFileURL
+        return Self.interpreter(in: root, packaged: bundled == root.standardizedFileURL)
+    }
+
+    /// The backend's own interpreter. Only a developer checkout falls back to the system
+    /// Python: the app's bundled backend without its interpreter is reported as missing
+    /// files (missingFilesReason) instead of starting on a Python without its packages.
+    nonisolated static func interpreter(in root: URL, packaged: Bool,
+                                        exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> URL? {
         let bundledPython = root.appendingPathComponent(".venv/bin/python")
-        if FileManager.default.fileExists(atPath: bundledPython.path) {
+        if exists(bundledPython.path) {
             return bundledPython
         }
+        guard !packaged else { return nil }
 
         let systemPython = URL(fileURLWithPath: "/usr/bin/python3")
-        if FileManager.default.fileExists(atPath: systemPython.path) {
+        if exists(systemPython.path) {
             return systemPython
         }
 

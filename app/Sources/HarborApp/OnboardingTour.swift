@@ -32,7 +32,6 @@ enum OnboardingTour {
     static let briefHeroTitle = "Study for STAT 101 midterm"
     static let briefHeroBody = "You're free 2\u{2013}3 PM after Lab. I can hold that hour."
     static let briefHeroButton = "Block 2\u{2013}3 PM?"
-    static let briefMeta = "NEW · MAIL"
     static let briefTitle = "Reply to Sam about Friday's dinner"
     static let briefBody = "Sam asked if 7 still works. I wrote a short yes for you to read first."
     static let briefButton = "Review reply"

@@ -90,7 +90,6 @@ final class SearchModel: ObservableObject {
         abs(a.start - b.start) < 4 || (a.start < b.end && b.start < a.end)
     }
 
-    var pageSourceLabel: String { page.source.label }
     var hasPage: Bool { !page.text.isEmpty }
 
     /// Called when the panel opens: grab the focused window's text BEFORE Harbor

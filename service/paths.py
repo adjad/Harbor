@@ -9,6 +9,10 @@ and ~/.omlx/model_settings.json (service/config/__init__.py), which is where
 the model roster and the user's starred favorites live — the backend would
 boot with no models.
 
+Credentials are the one thing it does not move: the provisioning lock and recovery
+marker stay under the real ~/.moe (service/config/quarantine.py), because the Keychain
+items they guard are the user's whichever folder the state is in.
+
 Resolved once at import, matching the import-time constants it feeds.
 """
 from __future__ import annotations

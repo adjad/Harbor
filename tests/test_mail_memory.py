@@ -410,7 +410,8 @@ def test_store_keys_by_rfc_message_id_and_keeps_category(tmp_path):
     assert st.message("<a@x>")["category"] == 2 and st.message("<a@x>")["tier"] == 4
     assert st.message("mail:12")["rowid"] == 2
     st.upsert_index([_row(1, rfc="<a@x>", category=3)], extract.tier, now=2)
-    assert st.message("<a@x>")["category"] == 3                # refreshed; state is not re-decided
+    # Refreshed, and tiered again: a category Mail recorded later decides (a sale is skipped).
+    assert st.message("<a@x>")["category"] == 3 and st.message("<a@x>")["state"] == "skipped"
 
 
 def test_store_file_is_private(tmp_path):
@@ -473,11 +474,12 @@ def test_importance_bar():
     # A plain deadline in Mail's Updates category (a school, a city office) is shown (app audit 2.2.2).
     assert _judge("Submit the housing form", "the housing form deadline is Nov 20", bulk=True, category=2) == (
         True, "deadline")
-    # Held: newsletter deadlines, sales, nothing concrete, anything suspicious.
+    # A plain deadline in a newsletter or a list is shown last, never hidden (the owner's rule).
     assert _judge("Register for the webinar", "registration deadline Nov 20", bulk=True, category=3) == (
-        False, "held:newsletter_deadline")
+        True, "low:bulk_deadline")
     assert _judge("Register for the webinar", "registration deadline Nov 20", bulk=True, category=-1) == (
-        False, "held:newsletter_deadline")
+        True, "low:bulk_deadline")
+    # Held: sales, nothing concrete, anything suspicious.
     assert _judge("Use the code", "offer ends Nov 20", bulk=True, category=2, subject="Fall sale: 30% off") == (
         False, "held:promotional")
     assert _judge("Read the update", "new features Nov 20", bulk=True, category=2) == (False, "held:no_signal")
@@ -555,7 +557,7 @@ def test_an_add_cut_off_by_a_restart_is_offered_again(tmp_path, monkeypatch):
     base = {"date_phrase": "Dec 10", "due": "2026-12-10", "precision": "day", "evidence": "due Dec 10",
             "important": True, "why": "money"}
     st.add_items("<m1@x>", [{**base, "what": what} for what in ("Pay tax", "Renew pass", "Call bank")]
-                 + [{**base, "what": "Old", "due": "2026-10-01"}], "v1")
+                 + [{**base, "what": "Old", "due": "2026-09-01"}], "v1")     # past the overdue window
     assert st.expire("2026-10-26") == 1
     ids = {s["what"]: s["id"] for s in st.suggestions("2026-10-26", horizon="2026-12-31", limit=10)}
     assert st.claim(ids["Renew pass"]) and st.decide(ids["Renew pass"], "accepted", "harbor_only",
@@ -806,7 +808,7 @@ async def test_tick_stands_down_without_spending_the_row(ticking, monkeypatch):
 @pytest.mark.parametrize("failure", [TimeoutError("slow"), ValueError("reply did not complete (length)")])
 async def test_a_failing_email_is_retired_not_retried_forever(ticking, monkeypatch, failure):
     st = ticking
-    st.set_meta("last_index", str(NOW))
+    st.set_meta("last_index", str(NOW + 86400))       # no index read inside this walk (hourly on power)
     st.upsert_index([_row(5, mid="<lease-1@quayside.example>", ts=2.0), _row(6, ts=1.0)], extract.tier, now=1)
 
     async def body(rowid):
@@ -880,7 +882,7 @@ async def test_an_email_whose_dates_cannot_be_resolved_is_retired(ticking, monke
     which escaped tick() and left the email pending forever. Now it fails like any
     other email: retried once, then retired, and the queue moves on."""
     st = ticking
-    st.set_meta("last_index", str(NOW))
+    st.set_meta("last_index", str(NOW + 86400))       # no index read inside this walk (hourly on power)
     st.upsert_index([_row(5, mid="<lease-1@quayside.example>", ts=2.0), _row(6, ts=1.0)], extract.tier, now=1)
 
     async def body(rowid):

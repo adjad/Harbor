@@ -666,7 +666,3 @@ class Store:
             rows = self._conn.execute("SELECT nudge_id, verdict, ts, kind, pattern_key FROM feedback "
                                       "WHERE ts >= ? ORDER BY ts, rowid", (ts,)).fetchall()
         return [dict(r) for r in rows]
-
-    def pattern_count(self) -> int:
-        with self._lock:
-            return int(self._conn.execute("SELECT COUNT(*) FROM patterns").fetchone()[0])

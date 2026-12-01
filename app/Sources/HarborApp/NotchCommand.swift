@@ -19,7 +19,7 @@ enum NotchCommand: String, CaseIterable, Equatable {
         case .memory: return "Open Memory"
         case .about: return "Tell Harbor about yourself"
         case .research: return "Research your next prompt"
-        case .settings: return "Quick settings"
+        case .settings: return "Settings"
         case .report: return "Report a problem with the last reply"
         case .window: return "Continue in the Harbor window"
         case .new: return "Start a new chat"

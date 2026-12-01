@@ -134,7 +134,39 @@ final class ChatConversation: ObservableObject, Identifiable {
     var latestAssistant: ChatMessage? { messages.last(where: { $0.role == .assistant }) }
     /// A card in this chat is waiting for a yes. Only a reply still running can
     /// be answered, so the sidebar marks the chat only while it is.
-    var hasPendingApproval: Bool { busy && messages.contains { $0.approval?.state == .pending } }
+    var hasPendingApproval: Bool { Self.pendingApproval(busy: busy, messages: messages) }
+
+    /// hasPendingApproval for given values: the sidebar row works it out from
+    /// what the chat publishes, before the chat has stored it.
+    nonisolated static func pendingApproval(busy: Bool, messages: [ChatMessage]) -> Bool {
+        busy && messages.contains { $0.approval?.state == .pending }
+    }
+}
+
+/// ChatGrouping.section's day boundaries, found once for a whole list: the
+/// same sections, without the calendar work for every chat.
+struct ChatSectionBounds {
+    private let today: Range<Date>?
+    private let yesterday: Range<Date>?
+    private let weekAgo: Date?
+
+    init(now: Date = Date(), calendar: Calendar = .current) {
+        func day(_ date: Date?) -> Range<Date>? {
+            guard let date, let interval = calendar.dateInterval(of: .day, for: date) else { return nil }
+            return interval.start..<interval.end
+        }
+        today = day(now)
+        yesterday = day(calendar.date(byAdding: .day, value: -1, to: now))
+        weekAgo = calendar.date(byAdding: .day, value: -7, to: now)
+    }
+
+    /// The section's place in ChatGrouping.order.
+    func index(for date: Date) -> Int {
+        if today?.contains(date) == true { return 0 }
+        if yesterday?.contains(date) == true { return 1 }
+        if let weekAgo, date > weekAgo { return 2 }
+        return 3
+    }
 }
 
 /// Whether a finished `forget` call removed something, read from the tool's own
@@ -199,15 +231,20 @@ final class ChatStore: ObservableObject {
     // MARK: - List
 
     /// Grouped for the sidebar, newest first, narrowed by the search field.
+    /// Worked out on every redraw of the sidebar (each search keystroke too), so
+    /// it is one pass over the chats, with the day boundaries found once.
     var sections: [(title: String, items: [ChatConversation])] {
         let query = search.trimmingCharacters(in: .whitespaces).lowercased()
-        let visible = conversations
-            .filter { !$0.isEmpty || !$0.sessionId.isEmpty || $0 === selected }
-            .filter { query.isEmpty || $0.title.lowercased().contains(query) || $0.preview.lowercased().contains(query) }
-            .sorted { $0.lastUsed > $1.lastUsed }
-        return ChatGrouping.order.compactMap { name in
-            let items = visible.filter { ChatGrouping.section(for: $0.lastUsed) == name }
-            return items.isEmpty ? nil : (name, items)
+        let bounds = ChatSectionBounds()
+        var buckets = Array(repeating: [ChatConversation](), count: ChatGrouping.order.count)
+        for chat in conversations {
+            guard !chat.isEmpty || !chat.sessionId.isEmpty || chat === selected else { continue }
+            guard query.isEmpty || chat.title.lowercased().contains(query)
+                    || chat.preview.lowercased().contains(query) else { continue }
+            buckets[bounds.index(for: chat.lastUsed)].append(chat)
+        }
+        return zip(ChatGrouping.order, buckets).compactMap { name, items in
+            items.isEmpty ? nil : (name, items.sorted { $0.lastUsed > $1.lastUsed })
         }
     }
 

@@ -615,16 +615,3 @@ extension HarborBrowserContracts {
     }
 }
 // END RECORDS
-
-protocol HarborBrowserService {
-    func negotiate(_ peer: HarborBrowserContracts.Handshake) async throws -> HarborBrowserContracts.NegotiatedCapabilities
-    func snapshot(taskID: String) async throws -> HarborBrowserContracts.BrowserSnapshot
-    func execute(_ action: HarborBrowserContracts.BrowserAction) async throws -> HarborBrowserContracts.ActionReceipt
-    func cancel(taskID: String) async throws -> HarborBrowserContracts.BrowserTask
-}
-protocol HarborDiscoveryService {
-    func extract(_ observation: HarborBrowserContracts.SourceObservation) async throws -> [HarborBrowserContracts.ActionableItem]
-    func reconcile(_ items: [HarborBrowserContracts.ActionableItem]) async throws -> [HarborBrowserContracts.ActionableItem]
-    func propose(itemID: String, revision: Int64) async throws -> HarborBrowserContracts.ActionProposal
-    func reconcileReceipt(_ receipt: HarborBrowserContracts.ActionReceipt) async throws -> HarborBrowserContracts.ActionableItem
-}

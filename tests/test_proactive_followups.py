@@ -53,7 +53,8 @@ def texts_on(monkeypatch):
     # Most tests build Mail.app-shaped items: run them as they will once the hand check passes.
     # The switch's own tests set it back off.
     monkeypatch.setattr(followups, "APPLE_MAIL_SENDER_TRUSTED", True)
-    followups._sent_cache.update(at=None, rows=[], fresh=False)
+    from service.proactive import sources
+    sources.forget_native_sent()
     from service.memory import identity
     monkeypatch.setattr(identity, "user_emails", lambda: [ME])      # the user's own address, synthetic
     monkeypatch.setattr(identity, "user_name", lambda: "Hollis Marlow")
@@ -1000,7 +1001,7 @@ def test_the_sent_read_is_throttled_and_bounded(monkeypatch):
         return [], False
     monkeypatch.setattr(bridge, "read_sent", slow)
     monkeypatch.setattr(followups, "SENT_TIMEOUT_S", 0.05)
-    followups._sent_cache.update(at=None)
+    sources.forget_native_sent()
     assert asyncio.run(followups.read_sent_fresh()) == ([], None, True)
 
 
@@ -1071,8 +1072,8 @@ def test_a_contact_or_the_user_posed_in_the_display_name_gets_no_reminder(sender
     # Through the real reader: the address is the last angle-addr, and the thread is odd.
     from service.proactive import sources
     items = sources.mail_items([_mail_row(sender)], mine={ME}, now=NOW, tz=TZ, linked=set(), own=ME)
-    # The quoted forms are dropped by the mail filter outright; the Gmail-shaped ones become items.
-    assert len(items) == (0 if sender.startswith('"') else 1)
+    # Every form is an item (a sender's looks alone never hide mail), shown by its real address.
+    assert len(items) == 1
     for item in items:
         assert item["ref"]["to"] == "x@evil.com" and item["odd_sender"] is True
         # Even with the real address in Contacts and in Sent mail, the posed name refuses it.

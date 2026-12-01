@@ -32,7 +32,8 @@ The app starts its own backend on port 8765, so stop `run.sh` before opening a b
 ```
 
 Swift compiles are heavy. Run one build or test gate at a time on your machine; `--jobs N` limits
-how many Simulation QA gates run at once (`--jobs 1` is sequential). [TESTING.md](TESTING.md) has the
+how many Simulation QA gates run at once (`--jobs 1` is sequential). To run one module or one Swift
+contract, see [Running the tests](TESTING.md#running-the-tests). [TESTING.md](TESTING.md) also has the
 manual test plan and seeded sample data. It seeds and clears only clearly tagged test items, but
 read it before pointing anything at your real Calendar or Reminders.
 

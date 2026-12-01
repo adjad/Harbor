@@ -60,16 +60,6 @@ class _DataHead:
 _heads = weakref.WeakValueDictionary()
 
 
-@mutating
-def invalidate_database_publications(identity):
-    head = _heads.get(identity)
-    if head is not None:
-        head.settings.withdraw()
-        head.snapshot = None
-        head.data.withdraw()
-        head.revision += 2
-
-
 @contextmanager
 def database_mutation(identity):
     with revocation():

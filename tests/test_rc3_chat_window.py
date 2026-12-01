@@ -45,10 +45,40 @@ def test_the_card_is_one_named_group_and_the_sidebar_marks_a_waiting_chat():
     card = _body(views, "struct ChatApprovalCard: View")
     assert ".accessibilityElement(children: .contain)" in card and '"Harbor needs your OK"' in card
     row = _body(views, "private struct ChatHistoryRow: View")
-    assert "if conversation.hasPendingApproval {" in row
-    assert '.accessibilityValue(conversation.hasPendingApproval ? "Waiting for your OK" : "")' in row
+    assert "if waiting {" in row
+    assert '.accessibilityValue(waiting ? "Waiting for your OK" : "")' in row
+    # The row follows only its title and that one flag, from the values the chat
+    # publishes, not every streamed token.
+    assert "@ObservedObject" not in row
+    assert "_waiting = State(initialValue: conversation.hasPendingApproval)" in row
+    assert "conversation.$busy.combineLatest(conversation.$messages)" in row
+    assert "ChatConversation.pendingApproval(busy: busy, messages: messages)" in row
+    assert ".onReceive(conversation.$title.removeDuplicates()) { title = $0 }" in row
     # Waiting means a reply that can still be answered, not a card left by an ended one.
-    assert "var hasPendingApproval: Bool { busy && " in _read("Chat/ChatStore.swift")
+    store = _read("Chat/ChatStore.swift")
+    assert "var hasPendingApproval: Bool { Self.pendingApproval(busy: busy, messages: messages) }" in store
+    assert "busy && messages.contains { $0.approval?.state == .pending }" in store
+
+
+def test_the_sidebar_footer_follows_the_open_chat():
+    """The model and speed line read the open chat's latest answer, but only the
+    store was observed, and the store does not pass a chat's changes on: the line
+    changed on the store's next publish, not when the answer finished."""
+    views = _read("Chat/ChatViews.swift")
+    footer = _body(views, "private struct ChatSidebarFooter: View")
+    assert "ChatFooterStatus(conversation: selected)" in footer
+    assert "latestAssistant" not in footer
+    status = _body(views, "private struct ChatFooterStatus: View")
+    assert "@ObservedObject var conversation: ChatConversation" in status
+    assert "conversation.latestAssistant?.meta" in status
+    # The sidebar's grouping runs once per redraw, in one pass.
+    sidebar = views[views.index("LazyVStack(alignment: .leading, spacing: 1, pinnedViews: [])"):]
+    assert sidebar.count("store.sections") == 1
+    sections = _body(_read("Chat/ChatStore.swift"), "var sections: [(title: String, items: [ChatConversation])]")
+    assert "ChatSectionBounds()" in sections and "ChatGrouping.section(" not in sections
+    assert sections.count(".filter") == 0
+    # A trace row's cut-off title and detail have the full text as a tooltip.
+    assert ".help(tool.title)" in views and ".help(tool.detail)" in views
 
 
 def test_details_says_this_mac_only_on_a_confirmed_local_launch():

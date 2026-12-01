@@ -48,7 +48,7 @@ TICK_S = 30.0
 # Server-side connectors that DON'T need macOS TCC (none yet; mail lands here).
 _connectors: list = []
 
-# Last-sync bookkeeping for sources fed by the app, surfaced in /assistant/status.
+# Last-sync bookkeeping for sources fed by the app, read through connectors_status().
 _sync_status: dict[str, dict] = {
     "calendar": {"available": False, "reason": "waiting for the app to sync", "count": 0},
     "reminders": {"available": False, "reason": "waiting for the app to sync", "count": 0},
@@ -190,8 +190,8 @@ async def run() -> None:
             try:
                 for note in due_reminders(assistant_store):
                     await hub.publish(note)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception:  # noqa: BLE001 — never break the loop
+                log.warning("reminder pass failed", exc_info=True)
             # Behavior learning (on by default; off via Settings or HARBOR_BEHAVIOR=0):
             # ingest/mine/nudge on its own internal cadence; never raises. A tick
             # can take seconds (mining, phrasing), so it runs as a background
@@ -843,6 +843,7 @@ async def _run_daily_brief(day: date, part: str, revision: str | None = None) ->
                     return
                 raise
             except Exception:  # noqa: BLE001 — counted as a failed attempt below
+                log.warning("daily summary run failed (%s %s)", day.isoformat(), part, exc_info=True)
                 delivered = False
         finally:
             if not run.done():

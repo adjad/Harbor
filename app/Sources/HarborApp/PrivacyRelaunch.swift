@@ -119,16 +119,16 @@ enum PrivacyRelaunch {
     // MARK: Back on the same page
 
     /// Set when Harbor has started its reopen helper (Quit & Reopen from System
-    /// Settings, or the permission page's Reopen button), with the Harbor window
-    /// that was up then, so the reopened Harbor shows it again.
+    /// Settings, or the permission page's Reopen button), with what was up then
+    /// (the notch's settings or the Harbor window), so the reopened Harbor shows it again.
     static let reopenAtKey = "harbor.relaunch.reopenAt"
     static let reopenWindowKey = "harbor.relaunch.window"
     /// A reopen comes back within seconds; an older mark is from a quit that
     /// never reopened (the helper gives up after 30 s) and is ignored.
     static let reopenFresh: TimeInterval = 120
 
-    /// The Harbor window surfaces a reopen brings back. The notch's permission page
-    /// has its own mark (NotchPermissionPage.noteResume).
+    /// What a reopen brings back: the notch's settings, or the Harbor window. The
+    /// notch's permission page has its own mark (NotchPermissionPage.noteResume).
     enum ReopenWindow: String, Equatable {
         case settings, window
     }
@@ -137,7 +137,7 @@ enum PrivacyRelaunch {
         defaults.set(now.timeIntervalSince1970, forKey: reopenAtKey)
     }
 
-    /// At quit: which Harbor window was up, kept only when a reopen is scheduled.
+    /// At quit: what was up (settings or the window), kept only when a reopen is scheduled.
     static func noteWindowForReopen(_ window: ReopenWindow?, _ defaults: UserDefaults = .standard,
                                     now: Date = Date()) {
         guard let at = defaults.object(forKey: reopenAtKey) as? Double,
@@ -146,7 +146,7 @@ enum PrivacyRelaunch {
         else { defaults.removeObject(forKey: reopenWindowKey) }
     }
 
-    /// At launch, once: the window to show again after a fresh reopen, or nil.
+    /// At launch, once: what to show again after a fresh reopen, or nil.
     static func takeReopenWindow(_ defaults: UserDefaults = .standard, now: Date = Date()) -> ReopenWindow? {
         defer {
             defaults.removeObject(forKey: reopenAtKey)

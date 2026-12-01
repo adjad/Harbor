@@ -748,7 +748,15 @@ final class BrowserBridgeControlServer: BrowserBridgeControlChannel, @unchecked 
     private let callTimeout: Double
     private var listener: BrowserBridgeUnixListener?
     private var connection: Int32 = -1
+    /// The descriptor a call is using right now. Only that call closes it: a replacement or
+    /// stop() shuts it down (waking the call's poll) and leaves the close to the call, so the
+    /// number is never closed, and so never reused, while the call still writes or reads it.
+    private var borrowed: Int32 = -1
+    /// Guards `connection` and `borrowed` only; never held across socket I/O, so
+    /// `isConnected` and a reconnect never wait on a slow peer.
     private let lock = NSLock()
+    /// One call on the wire at a time (request/reply framing is not interleaved).
+    private let calls = NSLock()
 
     init(directory: String, backendPID: @escaping () -> pid_t?, waitForBackend: Double = 3, callTimeout: Double = 5) {
         self.directory = directory
@@ -781,37 +789,54 @@ final class BrowserBridgeControlServer: BrowserBridgeControlChannel, @unchecked 
         lock.lock()
         let previous = connection
         connection = descriptor
+        let closePrevious = retire(previous)
         lock.unlock()
-        if previous >= 0 { Darwin.close(previous) }
+        if closePrevious { Darwin.close(previous) }
         onChange?()
     }
+    /// Takes `descriptor` out of service; the caller holds `lock` and it is no longer
+    /// `connection`. True when the caller must close it. A call still using it is woken
+    /// instead (shutdown under the lock, so the call cannot have closed it yet) and closes
+    /// it itself.
+    private func retire(_ descriptor: Int32) -> Bool {
+        guard descriptor >= 0 else { return false }
+        guard descriptor != borrowed else { _ = shutdown(descriptor, SHUT_RDWR); return false }
+        return true
+    }
     func call(_ message: [String: Any]) throws -> [String: Any] {
+        calls.lock()
+        defer { calls.unlock() }
         lock.lock()
         let descriptor = connection
-        let result: Result<[String: Any], Error>
-        if descriptor < 0 {
-            result = .failure(BrowserContractViolation(message: "Bridge control unavailable", code: "bridge_unauthorized"))
-        } else {
-            result = Result {
-                let body = try BrowserBridgeWire.json(message)
-                try BrowserBridgeWire.check(body.count <= BrowserBridgeControl.maxFrame)
-                var size = UInt32(body.count).bigEndian
-                var packet = withUnsafeBytes(of: &size) { Data($0) }
-                packet.append(body)
-                let limit = BrowserBridgeSocket.deadline(callTimeout)
-                try BrowserBridgeSocket.write(descriptor, packet, until: limit)
-                let header = try BrowserBridgeSocket.read(descriptor, count: 4, until: limit)
-                let count = header.reduce(0) { ($0 << 8) | Int($1) }
-                try BrowserBridgeWire.check(count > 0 && count <= BrowserBridgeWire.maxFrame)
-                return try BrowserBridgeWire.parse(try BrowserBridgeSocket.read(descriptor, count: count, until: limit))
-            }
-            if case .failure = result {
-                Darwin.close(descriptor)
-                connection = -1
-            }
-        }
+        borrowed = descriptor
         lock.unlock()
-        if case .failure = result, descriptor >= 0 { onChange?() }
+        guard descriptor >= 0 else {
+            throw BrowserContractViolation(message: "Bridge control unavailable", code: "bridge_unauthorized")
+        }
+        let result = Result<[String: Any], Error> {
+            let body = try BrowserBridgeWire.json(message)
+            try BrowserBridgeWire.check(body.count <= BrowserBridgeControl.maxFrame)
+            var size = UInt32(body.count).bigEndian
+            var packet = withUnsafeBytes(of: &size) { Data($0) }
+            packet.append(body)
+            let limit = BrowserBridgeSocket.deadline(callTimeout)
+            try BrowserBridgeSocket.write(descriptor, packet, until: limit)
+            let header = try BrowserBridgeSocket.read(descriptor, count: 4, until: limit)
+            let count = header.reduce(0) { ($0 << 8) | Int($1) }
+            try BrowserBridgeWire.check(count > 0 && count <= BrowserBridgeWire.maxFrame)
+            return try BrowserBridgeWire.parse(try BrowserBridgeSocket.read(descriptor, count: count, until: limit))
+        }
+        var failed = false
+        if case .failure = result { failed = true }
+        lock.lock()
+        borrowed = -1
+        // Replaced or stopped meanwhile: its owner left the close to this call. Still the
+        // live connection: any failure closes it, fail closed.
+        let current = connection == descriptor
+        if current && failed { connection = -1 }
+        lock.unlock()
+        if !current || failed { Darwin.close(descriptor) }
+        if current && failed { onChange?() }
         return try result.get()
     }
     func stop() {
@@ -820,8 +845,9 @@ final class BrowserBridgeControlServer: BrowserBridgeControlChannel, @unchecked 
         lock.lock()
         let descriptor = connection
         connection = -1
+        let closeIt = retire(descriptor)
         lock.unlock()
-        if descriptor >= 0 { Darwin.close(descriptor) }
+        if closeIt { Darwin.close(descriptor) }
         rmdir(directory)
     }
 }

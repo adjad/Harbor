@@ -11,7 +11,9 @@ Harbor button. The app then calls POST /assistant/reset_harbor, which:
 3. stops the service's background work (schedulers and their runs, syncs, MCP
    servers, the browser bridge, the behavior runtime);
 4. disconnects every Google account (gmail_source.disconnect: local tokens and
-   derived data go first, then each token is revoked with Google, best effort);
+   derived data go first, then each token is revoked with Google, best effort)
+   and deletes provider keys left under the pre-rename Keychain services
+   (keychain_legacy.remove), which the app's part never sees;
 5. deletes everything in Harbor's home except KEEP_ENTRIES (the model, the
    engine and the plumbing that lets the engine start), and trims config.yaml
    to the keys that pick the engine and the model (trimmed_config).
@@ -1066,6 +1068,59 @@ async def _disconnect_google(problems: list[dict]) -> int:
     return accounts
 
 
+def legacy_key_accounts(home: Path) -> dict[str, list[str]]:
+    """The provider-key accounts keychain_legacy.copy_forward could read from the
+    pre-rename Keychain services, by credential kind: every Study provider (and the
+    spare account the app saves beside it), and every keychain-backed endpoint in
+    config.yaml (read before it is trimmed)."""
+    from service.config.provider_credentials import keychain_account
+    from service.study.connector import PROVIDERS
+    study = sorted({account for provider in PROVIDERS for account in (provider, provider + ".pending")})
+    inference: set[str] = set()
+    doc = None
+    path = home / "config.yaml"
+    with contextlib.suppress(OSError, ValueError):
+        if stat.S_ISREG(path.lstat().st_mode):
+            import yaml
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, encoding="utf-8") as source:
+                doc = yaml.safe_load(source.read())
+    stack = [doc]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            ref, base_url = item.get("credential_ref"), item.get("base_url")
+            if isinstance(ref, str) and ref.startswith("keychain:") and isinstance(base_url, str):
+                inference.add(keychain_account(ref.partition(":")[2], base_url.rstrip("/")))
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return {"inference": sorted(inference), "study": study}
+
+
+def _remove_legacy_keys_now(home: Path) -> bool:
+    from service.config import keychain_legacy, provider_credentials
+    from service.study import connector
+    current = {"inference": provider_credentials.SERVICE, "study": connector.SERVICE}
+    ok = True
+    for kind, accounts in legacy_key_accounts(home).items():
+        for account in accounts:
+            ok = keychain_legacy.remove(kind, current[kind], account) and ok
+    return ok
+
+
+async def _remove_legacy_keys(home: Path, problems: list[dict]) -> None:
+    """The app deletes Harbor's provider keys; their copies under the names from
+    before the rename go here, or the next use would copy a deleted key back."""
+    try:
+        ok = await asyncio.wait_for(asyncio.to_thread(_remove_legacy_keys_now, home), 30)
+    except Exception:  # noqa: BLE001 — reported; the files below still go
+        ok = False
+    if not ok:
+        problems.append({"part": "keychain", "detail": "An API key saved before Harbor was renamed may still be "
+                                                       "in Keychain Access; delete it there if you want it gone."})
+
+
 def _reply(*, erased: bool, accounts: int, problems: list[dict], removed: int = 0, kept=(),
            detail: str = "") -> dict[str, Any]:
     # committed: MARKER is on disk, so this reset finishes even if this process can't.
@@ -1109,6 +1164,7 @@ async def reset_harbor(request: Request) -> dict[str, Any]:
     try:
         await _stop_background(request.app, problems)
         accounts = await _disconnect_google(problems)
+        await _remove_legacy_keys(home, problems)
         try:
             with _exclusive(home):
                 sweep = await asyncio.to_thread(erase_home, home, user_home)

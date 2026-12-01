@@ -1806,13 +1806,17 @@ struct FirstRunSetupView: View {
     }
 
     private var stepBar: some View {
-        HStack(spacing: 4) {
+        // Seven numbered chips and the progress label ("Download stopped") are
+        // about 663 pt in the bar's 610: with the label up, only the current
+        // step keeps its number (about 584 pt).
+        let progress = step != .brain ? compactProgress : nil
+        return HStack(spacing: 4) {
             ForEach(Step.allCases, id: \.self) { s in
                 let done = isDone(s)
                 Button { step = s } label: {
-                    Text(done ? "✓ \(s.title)" : "\(s.rawValue + 1)  \(s.title)")
+                    Text(done ? "✓ \(s.title)" : progress == nil || s == step ? "\(s.rawValue + 1)  \(s.title)" : s.title)
                         .font(.system(size: 11.5, weight: s == step ? .semibold : .regular))
-                        .foregroundStyle(s == step ? Theme.textPrimary : (done ? Color.green.opacity(0.8) : Theme.textMuted))
+                        .foregroundStyle(s == step ? Theme.textPrimary : (done ? OnboardingPalette.ok : Theme.textMuted))
                         .lineLimit(1)
                         .padding(.horizontal, 8).padding(.vertical, 5)
                         .background(Capsule().fill(s == step ? Theme.chipFill : .clear))
@@ -1825,7 +1829,7 @@ struct FirstRunSetupView: View {
                 .accessibilityAddTraits(s == step ? [.isSelected, .isHeader] : [])
             }
             Spacer(minLength: 4)
-            if step != .brain, let progress = compactProgress {
+            if let progress {
                 Text(progress).font(.system(size: 11)).foregroundStyle(Theme.textMuted).lineLimit(1)
             }
         }
@@ -2368,7 +2372,7 @@ struct FirstRunSetupView: View {
                             .buttonStyle(FirstRunButtonStyle(primary: true))
                     case .on:
                         Label(OnboardingCalendarSyncCard.onLabel, systemImage: "checkmark")
-                            .font(.system(size: 12)).foregroundStyle(Color.green.opacity(0.85))
+                            .font(.system(size: 12)).foregroundStyle(OnboardingPalette.ok)
                     case .off:
                         Text(OnboardingCalendarSyncCard.offLabel).font(.system(size: 11.5)).foregroundStyle(Theme.textMuted)
                         Button(OnboardingCalendarSyncCard.turnOnTitle) { answerCalendarSyncYes() }
@@ -2431,7 +2435,7 @@ struct FirstRunSetupView: View {
             HStack(spacing: 8) {
                 switch state {
                 case .allowed:
-                    Label(label, systemImage: "checkmark").font(.system(size: 12)).foregroundStyle(Color.green.opacity(0.85))
+                    Label(label, systemImage: "checkmark").font(.system(size: 12)).foregroundStyle(OnboardingPalette.ok)
                 case .checking:
                     ProgressView().controlSize(.small)
                 case .notOnThisMac:
@@ -2520,7 +2524,7 @@ struct FirstRunSetupView: View {
                     OnboardingCard(icon: "externaldrive.badge.checkmark", title: row.title, detail: row.detail) {
                         if fda == .allowed {
                             Label(OnboardingAccessPage.grantedLabel, systemImage: "checkmark.circle.fill")
-                                .font(.system(size: 12.5, weight: .medium)).foregroundStyle(Color.green.opacity(0.85))
+                                .font(.system(size: 12.5, weight: .medium)).foregroundStyle(OnboardingPalette.ok)
                         } else if fda == .notOnThisMac {
                             Text("Not needed").font(.system(size: 12)).foregroundStyle(Theme.textMuted)
                         } else {
@@ -2654,7 +2658,7 @@ struct FirstRunSetupView: View {
             if let tryIt = Self.shortcutTry(registered: askKeyRegistered, pressed: askKeyPressed) {
                 Label(tryIt, systemImage: askKeyPressed ? "checkmark.circle.fill" : "keyboard")
                     .font(.system(size: 12))
-                    .foregroundStyle(askKeyPressed ? Color.green.opacity(0.85) : Theme.textSecondary)
+                    .foregroundStyle(askKeyPressed ? OnboardingPalette.ok : Theme.textSecondary)
                     .padding(.leading, 4).padding(.bottom, 9)
                     .accessibilityElement(children: .combine)
             }

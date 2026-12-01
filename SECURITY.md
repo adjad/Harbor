@@ -34,6 +34,10 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   is never followed as instructions.
 - **Keys in the Keychain.** Cloud keys are stored in the macOS Keychain, never in config files or
   logs, and are sent only to the provider's own origin. The Study key is used for Study alone.
+  Harbor's service reads its keys and its Google sign-in through macOS's own `security` tool, so
+  the Keychain protects them from other accounts and while the Mac is locked, not from another
+  program already running as you: such a program can ask the same tool. Builds without a
+  Developer ID have no stable identity a Keychain item could be tied to instead.
 - **Google is read-only.** Sign-in asks for read-only scopes. Harbor cannot send, edit or delete
   anything in a Google account, and disconnecting erases what it read.
 - **Study never acts on school sites.** It reads pages, and never submits, posts, clicks or types a
@@ -42,4 +46,4 @@ oMLX or Google's services themselves, and the known limits listed in the README.
 
 ## Supported versions
 
-Only the latest commit on `main` and the most recent release, once there is one.
+Only the latest commit on `main` and the most recent published release.

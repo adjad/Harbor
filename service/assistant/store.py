@@ -61,6 +61,18 @@ def _passed_label(title: str, anchor: float, now: float) -> dict:
     return {"passed_date": passed.label} if passed else {}
 
 
+def _reported_calendars(diagnostics: dict) -> set[tuple[str, str]] | None:
+    """The calendars a partial native read covered, as (context, account) pairs, or None
+    for a full read. ``partial`` with no valid list covers nothing, so it deletes nothing."""
+    if diagnostics.get("partial") is not True:
+        return None
+    reported = diagnostics.get("reported_calendars")
+    if not isinstance(reported, list):
+        return set()
+    return {(str(c.get("context") or ""), str(c.get("account") or ""))
+            for c in reported if isinstance(c, dict)}
+
+
 def parse_undated_snapshot(raw, total) -> UndatedSnapshot | None:
     """Validate the optional ``undated`` list and its ``undated_total`` from a sync post.
 
@@ -115,7 +127,7 @@ _log = logging.getLogger(__name__)
 # Once a row leaves 'pending', the app has it or it stopped mattering, so a trigger removes
 # the words whichever code finished it. The row stays, so its dedupe key still stops a repeat.
 HELD_EVENT_KINDS = ("attention_added", "checkin", "codex_task_update", "daily_brief", "email_summary",
-                    "google_signin_expired", "node_result", "nudge", "reminder")
+                    "google_signin_expired", "node_result", "nudge", "reminder", "urgent_notice")
 _HELD_KINDS_SQL = ",".join(f"'{kind}'" for kind in HELD_EVENT_KINDS)
 _SCRUB_TRIGGER = "assistant_events_scrub_finished"
 _SCRUBBED_NUDGE = '{"type":"nudge","scrubbed":true}'
@@ -2402,11 +2414,14 @@ class AssistantStore:
                 # three back together, and the equal-timestamp retry is then valid again.
                 self._write_undated(undated, (diagnostics or {}).get("snapshot_started_at"), now)
             existing = self._db.execute(
-                "SELECT id, source_id, when_ts, status, updated_at, all_day, due_date FROM commitments WHERE source=?",
+                "SELECT id, source_id, when_ts, status, updated_at, all_day, due_date, context, account "
+                "FROM commitments WHERE source=?",
                 (source,)).fetchall()
             existing_by_key = {(r["source_id"], r["when_ts"]): r["id"] for r in existing}
             existing_status = {r["id"]: r["status"] for r in existing}
             existing_source_id = {r["id"]: r["source_id"] for r in existing}
+            existing_calendar = {r["id"]: (r["context"] or "", r["account"] or "") for r in existing}
+            reported_calendars = _reported_calendars(diagnostics or {})
             unresolved_native_ids: set[str] = set()
             if source == "reminders":
                 # Claim order is durable across restarts. Receipt arrival time
@@ -2540,6 +2555,11 @@ class AssistantStore:
                 # verified completion must remain in Harbor history after it
                 # disappears from that feed; absence alone is not deletion.
                 if source == "reminders" and existing_status.get(rid) == "done":
+                    continue
+                # A partial read (a fresh store that loaded only some calendars) says
+                # nothing about the calendars it did not read: their rows and alert
+                # history stay. A row missing from a calendar that did report is gone.
+                if reported_calendars is not None and existing_calendar.get(rid) not in reported_calendars:
                     continue
                 self._db.execute("DELETE FROM commitments WHERE id=?", (rid,))
                 self._db.execute("DELETE FROM notify_log WHERE commitment_id=?", (rid,))
@@ -3096,14 +3116,18 @@ class AssistantStore:
                 "VALUES (?,?,?)", [(i, stage, now) for i in ids])
 
     def already_notified(self, cid: str, stage: str) -> bool:
-        row = self._db.execute(
-            "SELECT 1 FROM notify_log WHERE commitment_id=? AND stage=?",
-            (cid, stage)).fetchone()
+        # Reads hold the lock too: on this shared connection a read taken while
+        # another thread's write transaction is open would see its uncommitted rows.
+        with self._lock:
+            row = self._db.execute(
+                "SELECT 1 FROM notify_log WHERE commitment_id=? AND stage=?",
+                (cid, stage)).fetchone()
         return row is not None
 
     # --- reads ------------------------------------------------------------
     def get(self, cid: str) -> dict | None:
-        row = self._db.execute("SELECT * FROM scheduled_commitments WHERE id=?", (cid,)).fetchone()
+        with self._lock:
+            row = self._db.execute("SELECT * FROM scheduled_commitments WHERE id=?", (cid,)).fetchone()
         return dict(row) if row else None
 
     def next_active(self, now: float | None = None) -> dict | None:
@@ -3111,19 +3135,21 @@ class AssistantStore:
         # LIMIT 1 would return an arbitrary member of a duplicate group (they
         # share when_ts, so SQLite's tie-break decides) — take a small window
         # and collapse it so the chip shows the same row the lists do.
-        rows = self._db.execute(
-            "SELECT * FROM scheduled_commitments WHERE status='active' AND when_ts >= ?"
-            + _seed_clause() +
-            " ORDER BY when_ts ASC LIMIT 50", (now - 300,)).fetchall()  # 5-min grace
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM scheduled_commitments WHERE status='active' AND when_ts >= ?"
+                + _seed_clause() +
+                " ORDER BY when_ts ASC LIMIT 50", (now - 300,)).fetchall()  # 5-min grace
         items = self._collapse([dict(r) for r in rows])
         return items[0] if items else None
 
     def upcoming(self, now: float | None = None, days: int = 7) -> list[dict]:
         now = now if now is not None else time.time()
-        rows = self._db.execute(
-            "SELECT * FROM scheduled_commitments WHERE status='active' AND when_ts >= ? AND when_ts <= ?"
-            + _seed_clause() +
-            " ORDER BY when_ts ASC", (now - 300, now + days * 86400)).fetchall()
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM scheduled_commitments WHERE status='active' AND when_ts >= ? AND when_ts <= ?"
+                + _seed_clause() +
+                " ORDER BY when_ts ASC", (now - 300, now + days * 86400)).fetchall()
         return self._collapse([dict(r) for r in rows])
 
     def calendar_events_overlapping(self, start_ts: float, end_ts: float) -> list[dict]:
@@ -3161,10 +3187,11 @@ class AssistantStore:
         minutes ago for next month is exactly the kind of NEW thing this is
         meant to surface, and its event date says nothing about that.
         """
-        rows = self._db.execute(
-            "SELECT * FROM scheduled_commitments WHERE status='active' AND created_at >= ?"
-            + _seed_clause() +
-            " ORDER BY created_at DESC LIMIT ?", (since_ts, limit)).fetchall()
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM scheduled_commitments WHERE status='active' AND created_at >= ?"
+                + _seed_clause() +
+                " ORDER BY created_at DESC LIMIT ?", (since_ts, limit)).fetchall()
         return self._hide_stale(self._collapse([dict(r) for r in rows]), None)
 
     def active_between(self, start_ts: float | None = None,
@@ -3189,9 +3216,10 @@ class AssistantStore:
         if end_ts is not None:
             where.append("when_ts < ?")
             params.append(float(end_ts))
-        rows = self._db.execute(
-            "SELECT * FROM scheduled_commitments WHERE " + " AND ".join(where)
-            + _seed_clause() + " ORDER BY when_ts ASC", params).fetchall()
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM scheduled_commitments WHERE " + " AND ".join(where)
+                + _seed_clause() + " ORDER BY when_ts ASC", params).fetchall()
         items = self._collapse([dict(r) for r in rows])
         # ``include_stale`` is only for an explicit, confirmed removal the user asked for
         # (clearing or cancelling reminders), or for read-only aging
@@ -3206,10 +3234,11 @@ class AssistantStore:
         (when_ts >= now), so past rows synced in here can never trigger a
         stale reminder no matter how far back `days` reaches."""
         now = now if now is not None else time.time()
-        rows = self._db.execute(
-            "SELECT * FROM scheduled_commitments WHERE status='active' AND when_ts < ? AND when_ts >= ?"
-            + _seed_clause() +
-            " ORDER BY when_ts DESC", (now - 300, now - days * 86400)).fetchall()
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM scheduled_commitments WHERE status='active' AND when_ts < ? AND when_ts >= ?"
+                + _seed_clause() +
+                " ORDER BY when_ts DESC", (now - 300, now - days * 86400)).fetchall()
         items = self._collapse([dict(r) for r in rows])
         return items if include_stale else self._hide_stale(items, now)
 
@@ -3250,10 +3279,11 @@ class AssistantStore:
         out here before due_reminders' own 60s grace window ever runs.
         """
         now = now if now is not None else time.time()
-        rows = self._db.execute(
-            "SELECT * FROM scheduled_commitments WHERE status='active' AND when_ts >= ? AND when_ts <= ?"
-            + _seed_clause() +
-            " ORDER BY when_ts ASC", (now - 300, now + horizon_days * 86400)).fetchall()
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM scheduled_commitments WHERE status='active' AND when_ts >= ? AND when_ts <= ?"
+                + _seed_clause() +
+                " ORDER BY when_ts ASC", (now - 300, now + horizon_days * 86400)).fetchall()
         return self._collapse([dict(r) for r in rows])
 
 

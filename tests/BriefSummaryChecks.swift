@@ -78,7 +78,7 @@ func briefSummaryChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: 
                  BriefNeed(title: "Thesis meeting", sender: "Prof. Lee", person: true, received: now - hour),
                  BriefNeed(title: "Tech Week starts today", sender: "NSU Events", received: now),
                  BriefNeed(title: "50% off everything", sender: "Shop", received: now),
-                 BriefNeed(title: "nothing", sender: "x")]
+                 BriefNeed(title: "nothing")]
     let mail = BriefDetail.mail(needing: inbox, ready: true)
     check(mail.lines.map(\.text) == ["Prof. Lee · Thesis meeting", "Jordan · Can you review my draft?",
                                      "NSU Events · Tech Week starts today", "1 newsletter or promo left out"] && mail.source == .mail,
@@ -110,9 +110,17 @@ func briefSummaryChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: 
           && BriefMail.isPrivate("Unverified security incident notice (details omitted)."),
           "a withheld subject behind Re: is counted, never listed")
     let wordless = [BriefNeed(title: "🎉🎉", sender: "Ann", person: true)]
-    check(!BriefDetail.mail(needing: wordless, ready: true, summary: ["Worth a look"]).lines.contains { $0.text.contains("Ann") }
-          && BriefMail.row(overview: "Quiet", needing: wordless) == "Nothing needs you · Quiet",
-          "a subject without words is neither listed nor counted")
+    check(BriefDetail.mail(needing: wordless, ready: true, summary: ["Worth a look"]).lines.contains { $0.text == "Ann · 🎉🎉" }
+          && BriefMail.row(overview: "Quiet", needing: wordless) == "Quiet · 1 needs you",
+          "a subject without words from someone is still listed and counted")
+    // A quick reply's subject is never a reason to hide it: only a sender-less placeholder is.
+    let quick = ["Yes", "?", "ok", "no", ""].enumerated().map {
+        BriefNeed(title: $0.element, sender: "Friend \($0.offset)", person: true, received: now - Double($0.offset))
+    }
+    check(BriefMail.shown(quick).map(\.line) == ["Friend 0 · Yes", "Friend 1 · ?", "Friend 2 · ok", "Friend 3 · no",
+                                                 "Friend 4 · (no subject)"]
+          && BriefMail.shown([BriefNeed(title: "nothing"), BriefNeed(title: "?")]).isEmpty,
+          "mail from someone titled Yes, ?, ok, no or nothing at all is listed: \(BriefMail.shown(quick).map(\.line))")
     check(BriefMail.row(overview: "Office hours", needing: [BriefNeed(title: "Office hours", sender: "John", person: true),
                                                            BriefNeed(title: "Canceled: Office hours", sender: "John", person: true)])
             == "Office hours · 1 needs you", "repeats count once, as the details list them")
@@ -161,7 +169,7 @@ func briefSummaryChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: 
                  BriefNeed(title: "Mom: call me", sender: "Mom", received: now - 3 * hour),
                  BriefNeed(title: "Sam: thanks!", sender: "Sam", received: now - 60, replied: true),
                  BriefNeed(title: "Ravi: see you there", received: now - 5 * hour),
-                 BriefNeed(title: "nothing", sender: "Bot")]
+                 BriefNeed(title: "nothing")]
     let waiting = BriefTexts.waiting(texts)
     check(waiting == [BriefTexts.Person(name: "Priya", count: 2, latest: now - 600),
                       BriefTexts.Person(name: "Mom", count: 1, latest: now - 3 * hour),
@@ -186,8 +194,15 @@ func briefSummaryChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: 
           && BriefTexts.row(overview: "Quiet", people: []) == "Quiet · nobody waiting",
           "TEXTS row: the gist and how many are waiting")
     let crowd = (1...8).map { BriefNeed(title: "P\($0): hi", sender: "P\($0)", received: now - Double($0) * 60) }
-    check(BriefDetail.texts(needing: crowd, ready: true, age: { _ in "" }).lines.last?.text == "+2 more",
-          "more than six waiting: the rest are counted, as the row counts them")
+    let crowded = BriefDetail.texts(needing: crowd, ready: true, age: { _ in "" })
+    check(crowded.lines.count == 8 && crowded.foldedCount == 2
+          && crowded.visible(showAll: false).map(\.text).last == "+2 more · Show all"
+          && crowded.visible(showAll: false).last?.toggle == true && crowded.visible(showAll: false).count == 7
+          && crowded.visible(showAll: true).filter { !$0.toggle }.count == 8
+          && crowded.visible(showAll: true).last?.text == BriefDetail.showFewer,
+          "more than six waiting: the rest wait under +N more · Show all, and open in place")
+    check(BriefTexts.waiting([BriefNeed(title: "ok", sender: "Priya", received: now - 60), BriefNeed(title: "?", sender: "Mom", received: now - 120)]).map(\.name)
+            == ["Priya", "Mom"], "a text that only says ok or ? still waits on you")
     // No composed summary today: the dropdowns say so first instead of silently dropping it.
     let unsummarizedMail = BriefDetail.mail(needing: inbox, ready: true, summary: nil)
     check(unsummarizedMail.lines.first?.text == BriefDetail.noSummaryYet && unsummarizedMail.lines.first?.muted == true
@@ -248,8 +263,11 @@ func briefTileChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: Dou
           "Today's list holds exactly its count, labelled: \(todayList.lines.map(\.leading))")
     let many = (0..<11).map { BriefTodo(id: "m\($0)", title: "Task \($0)") }
     let long = BriefTiles.todayDetail(many, now: now, dayStart: dayStart, clock: clock)
-    check(long.lines.count == BriefTiles.shown + 1 && long.lines.last?.text == "+3 more",
-          "a long Today list says how many more, adding up to its count")
+    check(long.lines.count == many.count && long.foldedCount == 3
+          && long.visible(showAll: false).count == BriefTiles.shown + 1
+          && long.visible(showAll: false).last?.text == "+3 more · Show all"
+          && long.visible(showAll: true).filter { !$0.toggle }.map(\.id) == long.lines.map(\.id),
+          "a long Today list says how many more, adding up to its count, and opens in place")
     check(BriefTiles.todayDetail([], now: now, dayStart: dayStart, clock: clock).lines.map(\.text) == ["Nothing to do today"],
           "a zero Today count opens on its empty state")
 

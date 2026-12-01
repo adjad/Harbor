@@ -1,11 +1,9 @@
 import Foundation
 
-// Live, observable sync/build progress — shown in Settings (see
-// SettingsView's "Sync Status" section). A standalone singleton rather than
-// living on OverlayModel: SettingsView is a separate SwiftUI root
-// (NSHostingView(rootView: SettingsView())) that doesn't currently receive
-// the shared OverlayModel, and this is simple enough not to need threading
-// it through.
+// Live, observable sync/build progress, shown in Settings › Advanced's
+// Background activity (NotchSettingsAdvanced). A standalone singleton rather
+// than living on OverlayModel: the scan that drives it runs outside any view,
+// and this is simple enough not to need threading through.
 //
 // Mutated by MailReader.syncHistory(), which updates `mailHistoryFraction`
 // directly as its batch loop progresses (Swift-local — no backend round trip

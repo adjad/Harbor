@@ -105,7 +105,7 @@ enum HarborReset {
         return ["-c", script, "harbor-relaunch", String(pid), app.path]
     }
 
-    /// Cloud and local-provider keys Harbor saved (SettingsView's CloudCredentialStore:
+    /// Cloud and local-provider keys Harbor saved (SettingsLoader.swift's CloudCredentialStore:
     /// "<name>:<sha256 of the base URL>"). The same Keychain service also holds the
     /// engine's own key (BackendCredentials: local-omlx, mini-inference, mini-node),
     /// which the model needs and a reset keeps.
@@ -443,17 +443,44 @@ enum HarborResetLaunch {
     }
 }
 
-/// Keychain items that are Harbor's own and go in a reset: cloud/provider keys only.
+/// Keychain items that are Harbor's own and go in a reset: cloud/provider keys only,
+/// in Settings (com.harbor.inference) and Study (com.harbor.study). Google sign-ins
+/// (com.harbor.google) are the service's part; the browser bridge's records go in
+/// HarborResetLaunch.run; the engine's own key stays.
 enum HarborResetKeychain {
     static let inferenceService = "com.harbor.inference"
+    /// The services Harbor's keys were saved under before it was renamed. The
+    /// service copies a key it finds there forward on its next use, so a reset
+    /// that left them would bring a deleted key back.
+    static let legacyInferenceService = "com.wisp.inference"
+    static let legacyStudyService = "com.wisp.study"
 
-    /// Deletes every provider key Harbor saved; returns how many went.
+    /// Deletes every provider key Harbor saved; returns how many inference keys went.
     static func removeProviderKeys() -> Int {
         #if HARBOR_SETTINGS_QA
         return 0
         #else
+        // Each Study provider's key and its spare account (StudyCredentialStore.remove).
+        for provider in StudyCredentialStore.providers.sorted() {
+            StudyCredentialStore.remove(provider: provider)
+            for account in [provider, SecretReplacement.spare(for: provider)] {
+                let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                           kSecAttrService as String: legacyStudyService,
+                                           kSecAttrAccount as String: account]
+                _ = SecItemDelete(item as CFDictionary)
+            }
+        }
+        _ = removeInferenceKeys(service: legacyInferenceService)
+        return removeInferenceKeys(service: inferenceService)
+        #endif
+    }
+
+    #if !HARBOR_SETTINGS_QA
+    /// Deletes the provider keys under one service, leaving the engine's own keys
+    /// (HarborReset.isProviderKeyAccount); returns how many went.
+    private static func removeInferenceKeys(service: String) -> Int {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: inferenceService,
+                                    kSecAttrService as String: service,
                                     kSecMatchLimit as String: kSecMatchLimitAll,
                                     kSecReturnAttributes as String: true]
         var result: CFTypeRef?
@@ -463,13 +490,13 @@ enum HarborResetKeychain {
         for account in rows.compactMap({ $0[kSecAttrAccount as String] as? String })
         where HarborReset.isProviderKeyAccount(account) {
             let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                       kSecAttrService as String: inferenceService,
+                                       kSecAttrService as String: service,
                                        kSecAttrAccount as String: account]
             if SecItemDelete(item as CFDictionary) == errSecSuccess { removed += 1 }
         }
         return removed
-        #endif
     }
+    #endif
 }
 
 /// The card /resetharbor opens in the notch.
