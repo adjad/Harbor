@@ -61,7 +61,7 @@ jobs:
         run: python3 -B -c 'import sys; sys.path.insert(0, "build-support"); import pipeline; pipeline.check_locks()'
       # Only dependency download caches; never cache credentials, generated app,
       # runtime installations, test state or Swift executables.
-      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .harbor-build/uv-cache
           key: harbor-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build-support/toolchain.json', 'build-support/*.lock') }}
@@ -150,7 +150,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       # The pinned oMLX release only; size and SHA-256 are rechecked on every use.
-      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .harbor-build/engine-cache/*.dmg
           key: harbor-engine-source-${{ hashFiles('build-support/engine-source.json') }}
@@ -200,7 +200,7 @@ jobs:
         run: python3 -B -c 'import sys; sys.path.insert(0, "build-support"); import pipeline; pipeline.check_locks()'
       # Only dependency download caches; never cache credentials, generated app,
       # runtime installations, test state or Swift executables.
-      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .harbor-build/uv-cache
           key: harbor-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build-support/toolchain.json', 'build-support/*.lock') }}
@@ -251,7 +251,7 @@ jobs:
           echo "sha=$CANDIDATE_SHA" >> "$GITHUB_OUTPUT"
       - name: Validate committed dependency locks before bootstrap
         run: python3 -B -c 'import sys; sys.path.insert(0, "build-support"); import pipeline; pipeline.check_locks()'
-      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .harbor-build/uv-cache
           key: harbor-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build-support/toolchain.json', 'build-support/*.lock') }}
@@ -295,7 +295,7 @@ jobs:
         run: python3 -B -c 'import sys; sys.path.insert(0, "build-support"); import pipeline; pipeline.check_locks()'
       # Only dependency download caches; never cache credentials, generated app,
       # runtime installations, test state or Swift executables.
-      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name != 'workflow_dispatch' || !inputs.publish
         with:
           path: .harbor-build/uv-cache
