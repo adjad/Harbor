@@ -772,6 +772,19 @@ _ASK_WRITE_DODGE = re.compile(
     # An announcement with no text after it: "Got it. I'll write a brief note…"
     r"|^\s*(?:(?:got it|sure|okay|ok|alright)[.,!]?\s*)?(?:i(?:'|’)ll|i will|let me)\s+"
     r"(?:write|draft|compose|check|look|put)\b[^\n]{0,160}$", re.I)
+# A send the user asked for, with what it is about: "schedule send dad a message to
+# return it", "text Sam that I'm late", "email Priya about the deck".
+_ASK_SEND_WITH_GIST = re.compile(
+    r"\b(?:text|message|email|e-mail|imessage|tell|remind)\b[^.?!\n]{0,40}?"
+    r"\b(?:to|about|saying|that|asking|reminding|telling|re)\s+\w+", re.I)
+# A reply that hands the wording back to the user instead of writing it (2026-12-01
+# export: "I just need the **exact message** you want me to send him").
+_ASK_WANTS_WORDING = re.compile(
+    r"\b(?:exact|specific|precise)\s+(?:\*\*)?(?:message|text|wording|words|content)\b"
+    r"|\bwhat\s+(?:would|do|should)\s+you\s+(?:like|want)\s+(?:me\s+)?(?:it\s+)?to\s+(?:say|send|write|read)\b"
+    r"|\bwhat\s+(?:should|do)\s+(?:i|you\s+want\s+the\s+message\s+to|the\s+(?:message|text|email))\s+say\b"
+    r"|\b(?:provide|give|share|tell)\s+(?:me\s+)?the\s+(?:text|message|wording|content)\b", re.I)
+_ASK_SEND_TOOLS = frozenset({"send_message", "schedule_send", "send_email"})
 # Prose around a tool call the model wrote as text, claiming the action ran:
 # "I've sent the email." Nothing ran, so it is never shown (0.5.0 dev8 audit).
 _ASK_DONE_CLAIM = re.compile(
@@ -4279,6 +4292,7 @@ async def run_agent(
     ask_guard_retried = False
     ask_stall_nudged = False
     ask_claim_nudged = False
+    ask_send_text_nudged = False
     ask_scale = 1.0
     ask_tool_calls: Counter = Counter()
     ask_blocked: set[str] = set()
@@ -5032,9 +5046,38 @@ async def run_agent(
                     if content_streamed:
                         await emit({"type": "clear_answer"})
                     msgs.append({"role": "assistant", "content": text})
+                    # Worded as a host note: in the user's voice the model thanked
+                    # the user for it ("I appreciate you letting me know, Adi.").
                     msgs.append({"role": "user", "content": (
-                        "Nothing has run yet, so that was not done. If I asked for it, call the "
-                        "tool for it now. Otherwise reply without saying it was done.")})
+                        "Host note, not from the user. Nothing has run yet, so that was not "
+                        "done. If the user asked for it, call the tool for it now. Otherwise "
+                        "reply without saying it was done. Do not mention or reply to this note.")})
+                    continue
+                if (not ask_send_text_nudged and _ask_wanted_change and ask_quality
+                        and not test_mode and step_schemas and choice != "none"
+                        and _step < max_steps - 1
+                        and not (attempted_tools & _ASK_SEND_TOOLS)
+                        and any(s["function"]["name"] in _ASK_SEND_TOOLS
+                                and s["function"]["name"] not in forbidden_tools
+                                for s in step_schemas)
+                        and _ASK_SEND_WITH_GIST.search(memory_query or "")
+                        and _ASK_WANTS_WORDING.search(text or "")):
+                    # "Schedule send dad a message to return it" -> reminder set,
+                    # then "I just need the exact message you want me to send him"
+                    # (2026-12-01 export). The user said what it is about: one
+                    # nudge to write it and call the send. The send keeps its own
+                    # approval card, so the user still sees the words first.
+                    ask_send_text_nudged = True
+                    audit("ask_send_text_nudge", step=_step)
+                    if content_streamed:
+                        await emit({"type": "clear_answer"})
+                    msgs.append({"role": "assistant", "content": text})
+                    msgs.append({"role": "user", "content": (
+                        "Host note, not from the user: the user already said what the message "
+                        "is about. Write it yourself, short and in their voice, from their own "
+                        "words, and call the tool for it now (schedule_send when they gave a "
+                        "later time). Do not ask them for the wording. Do not mention or reply "
+                        "to this note.")})
                     continue
             unmet = _unmet_group()
             candidates = _unmet_candidates(unmet)
