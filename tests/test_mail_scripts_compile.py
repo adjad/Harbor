@@ -5,10 +5,19 @@ person's Mac: the scan then reads nothing and says so quietly. This renders each
 the exact Swift builder text (invented values, including an account name with a quote and a
 backslash) and compiles it with `osacompile`. Compiling loads the dictionary only: nothing is
 sent to Mail or Messages, neither app is started, and no permission is needed.
+
+Running them is a separate, opt-in step, because it reads the real mailbox and macOS asks
+whether this terminal may control Mail:
+
+    HARBOR_RUN_MAIL_SCRIPTS=1 python -m pytest -q -s tests/test_mail_scripts_compile.py -k run_in_mail
+
+That runs only the scripts that read (never send, reply, move or flag), only while Mail is
+already open, and prints how many lines each returned, never what they say.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -169,3 +178,27 @@ def test_the_compile_check_catches_a_broken_script(scripts):
     assert not _compiles(broken, scratch)[0]
     misspelled = 'tell application "Mail"\n    set n to count of (messages of inbox whose red status is false)\nend tell\n'
     assert not _compiles(misspelled, scratch)[0]
+
+
+READ_ONLY = ["reader-accounts", "reader-identity", "reader-header-unified",
+             "reader-history-full-unified", "reader-bodyscan-unified"]
+
+
+def _mail_is_open() -> bool:
+    return subprocess.run(["/usr/bin/pgrep", "-x", "Mail"], capture_output=True).returncode == 0
+
+
+@pytest.mark.skipif(os.environ.get("HARBOR_RUN_MAIL_SCRIPTS") != "1",
+                    reason="opt-in (HARBOR_RUN_MAIL_SCRIPTS=1): runs the read-only scripts in Mail")
+@pytest.mark.parametrize("name", READ_ONLY)
+def test_read_only_scripts_run_in_mail(scripts, name):
+    if not _mail_is_open():
+        pytest.skip("Mail isn't open; this never starts it")
+    rendered, _ = scripts
+    assert not re.search(r"(?m)^\s*(send|delete|move|reply|forward|make new|set (read|flagged) status)\b",
+                         rendered[name]), "only scripts that read are run here"
+    done = subprocess.run(["/usr/bin/osascript", "-"], input=rendered[name],
+                          capture_output=True, text=True, timeout=600)
+    # An AppleScript failure names the command and the error number, never a message's text.
+    assert done.returncode == 0, done.stderr.strip()[-300:]
+    print(f"{name}: ran in Mail, {len(done.stdout.splitlines())} lines returned")
