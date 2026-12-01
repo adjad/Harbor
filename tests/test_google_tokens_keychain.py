@@ -412,9 +412,14 @@ def _join_sync_threads():
 def test_a_sign_in_saved_on_the_event_loop_moves_to_keychain_on_a_worker(keychain):
     import threading
     seen = []
+    # The worker may start moving the token as soon as _save_config returns.
+    # Hold its Keychain calls until the file has been read, so the "on disk
+    # first" check never races the move.
+    checked = threading.Event()
 
     def spying(self, argv, input=None, **kwargs):
         seen.append(threading.current_thread().name)
+        checked.wait(5)
         return FakeKeychain.__call__(self, argv, input=input, **kwargs)
     keychain.__class__ = type("SpyKeychain", (FakeKeychain,), {"__call__": spying})
 
@@ -422,7 +427,10 @@ def test_a_sign_in_saved_on_the_event_loop_moves_to_keychain_on_a_worker(keychai
         G._save_config({"client_id": "fixture-client", "client_secret": "fixture-secret",
                         "accounts": {ANN: {"refresh_token": TOKEN_A}}})
         return file_data()
-    on_disk = asyncio.run(sign_in())
+    try:
+        on_disk = asyncio.run(sign_in())
+    finally:
+        checked.set()
     assert on_disk["accounts"][ANN]["refresh_token"] == TOKEN_A            # on disk first
     _join_sync_threads()
     assert keychain.token(ANN) == TOKEN_A and "refresh_token" not in file_data()["accounts"][ANN]
