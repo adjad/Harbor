@@ -9,6 +9,7 @@ All notable changes to Harbor are documented here.
 - **Models has an Advanced page**: the folders the built-in engine finds models in (add, remove, show in Finder, or go back to the usual oMLX folders), sampling for replies on this Mac (temperature, top-p, top-k, or the model's own), and the GPU power limits on battery and in the background.
 
 ### Fixed
+- Settings keeps showing the model saved for each kind of work when the engine isn't running, instead of a fallback.
 - **Mail and texts that matter are no longer filtered out.** A text with a "Reply STOP" footer (bank, pharmacy, school, airline and delivery alerts) is kept when it says something important; plain questions, requests in group chats, and texts from unsaved numbers or Apple ID addresses reach the Brief; an unanswered text stays for a week instead of three days; a message Harbor can't read shows as a placeholder instead of vanishing.
 - Mail from a real person is no longer dropped on one weak sign (a company address, a role mailbox such as info@ or billing@, a name containing "news"); fraud alerts, travel changes, patient-portal messages, legal and housing notices always get through; mail with no subject is listed; the Brief's mail also covers Google accounts that aren't in Mail and mail older than Mail's newest 50.
 - Bills and deadlines in mail that Mail or Gmail files as Promotions or Forums are found; forwarded mail and overdue bills are kept; what Harbor held back or couldn't check is counted in the Brief ("N possible deadlines not shown") and can be opened.
@@ -23,6 +24,7 @@ All notable changes to Harbor are documented here.
 ### Security
 - Reading a file under a hidden folder or `~/Library` now asks first, like the same read in Terminal, and key files (`.npmrc`, `.git-credentials`, shell history, Harbor's own databases) always ask.
 - Attachments and documents are read in a sandbox with no network access. A model-written web page opens with scripts off. A phone that hasn't been used for 90 days must pair again.
+- Publishing a release now stops unless its GitHub environment names reviewers, so a release can't go out without an approval.
 
 ## [0.1.8] - 2026-11-20
 

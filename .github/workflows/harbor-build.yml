@@ -414,6 +414,19 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     steps:
+      # GitHub creates a missing environment with no protection and runs the job at
+      # once. This fails the job before any build or credential step unless the
+      # environment really names reviewers.
+      - name: Require reviewers on the release environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ENVIRONMENT: release
+        run: |
+          reviewers="$(gh api "repos/${GITHUB_REPOSITORY}/environments/${RELEASE_ENVIRONMENT}" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length')"
+          if ! [ "$reviewers" -ge 1 ] 2>/dev/null; then
+            echo "::error::The ${RELEASE_ENVIRONMENT} environment has no required reviewers. Add them in repository Settings > Environments, then run this again."
+            exit 1
+          fi
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -461,8 +474,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 60
     # A public release waits for the reviewers this environment names (repository
-    # Settings > Environments). GitHub creates a missing environment with no
-    # protection, so the gate holds only once reviewers are set there.
+    # Settings > Environments). The first step refuses to publish when it names none.
     environment: release-ad-hoc
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
@@ -470,6 +482,19 @@ jobs:
       contents: write
       actions: read
     steps:
+      # GitHub creates a missing environment with no protection and runs the job at
+      # once. This fails the job before any build or credential step unless the
+      # environment really names reviewers.
+      - name: Require reviewers on the release-ad-hoc environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ENVIRONMENT: release-ad-hoc
+        run: |
+          reviewers="$(gh api "repos/${GITHUB_REPOSITORY}/environments/${RELEASE_ENVIRONMENT}" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length')"
+          if ! [ "$reviewers" -ge 1 ] 2>/dev/null; then
+            echo "::error::The ${RELEASE_ENVIRONMENT} environment has no required reviewers. Add them in repository Settings > Environments, then run this again."
+            exit 1
+          fi
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.sha }}

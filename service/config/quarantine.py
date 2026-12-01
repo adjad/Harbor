@@ -37,6 +37,11 @@ class RecoveryGate:
 
     @property
     def directory(self):
+        # The real home, never HARBOR_HOME: the app and the provisioning helper take this
+        # same lock and read the same marker there, and the Keychain items it guards belong
+        # to the user, not to a data folder. A backend pointed at another HARBOR_HOME that
+        # looked elsewhere would use those credentials while missing a recovery in progress.
+        # An isolated run that must not touch ~/.moe at all moves HOME as well.
         return Path(self.home()) / ".moe"
 
     def invalidate(self):

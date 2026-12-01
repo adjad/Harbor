@@ -382,7 +382,12 @@ ADDITIONAL_FULL_TESTS = {
     # reader-sandbox module starts real sandboxed children on synthetic files and skips where
     # a sandbox cannot be nested.
     "tests/test_mail_outside_inbox_is_considered.py",
+    # Renders every Mail and Messages script from the Swift builders and compiles it with
+    # osacompile (dictionary only; nothing is sent to either app). Skips where that is unavailable.
+    "tests/test_mail_scripts_compile.py",
     "tests/test_urgent_notice.py",
+    # Found by the live run of the packaged service with no engine: /models and /health.
+    "tests/test_engine_down_routes.py",
     "tests/test_brief_lists_show_everything.py",
     "tests/test_important_mail_not_filtered.py",
     "tests/test_important_texts_not_filtered.py",

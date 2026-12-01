@@ -863,12 +863,16 @@ async def _ensure_bundled_engine() -> None:
 
 @app.get("/health")
 async def health() -> dict[str, Any]:
+    import httpx
     try:
         return await client.health()
     except ModelLoadError as exc:
         # An engine that can't be verified right now is "unavailable", not a
         # server bug: answer 503 with the plain message instead of a 500 trace.
         raise HTTPException(status_code=503, detail=str(exc)) from None
+    except httpx.TransportError:
+        # So is one that isn't running or doesn't answer (a refused or timed-out connection).
+        raise HTTPException(status_code=503, detail="The AI engine isn't reachable right now.") from None
 
 
 # Quitting must finish inside the app's wait for /shutdown_omlx (HarborClient.shutdownOMLX).
@@ -1051,7 +1055,16 @@ def _direct_generation_budget(target: Target) -> tuple[int, bool]:
 
 @app.get("/models")
 async def models() -> dict[str, Any]:
-    installed = await client.models()
+    import httpx
+    # The role map is Harbor's own configuration and Settings reads it back after every
+    # save: an engine that isn't running or can't be verified right now must not turn
+    # it into a 500 (the app then showed fallback models as if they were the saved ones).
+    # The installed list is empty then, `available` says why, and nothing is saved.
+    available = True
+    try:
+        installed = await client.models()
+    except (ModelLoadError, httpx.TransportError):
+        installed, available = [], False
     # A cloud provider's list (hundreds of ids) is not this Mac's roster: never saved.
     if installed and remote_only_profile() is None:  # nor a transient empty read
         try:
@@ -1064,7 +1077,7 @@ async def models() -> dict[str, Any]:
             roles[role] = role_target(role).model
         except EndpointConfigurationError:
             roles[role] = role_to_model(role)
-    return {"installed": installed, "roles": roles}
+    return {"installed": installed, "roles": roles, "available": available}
 
 
 @app.get("/inference/cloud")
