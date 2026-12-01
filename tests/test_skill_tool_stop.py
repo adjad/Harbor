@@ -132,7 +132,11 @@ def test_timeout_kills_the_tool_and_its_children(tmp_path, monkeypatch):
 
 def test_cleanup_never_kills_a_process_that_reused_a_recorded_pid(tmp_path):
     since = time.time()
-    later = subprocess.Popen(["/bin/bash", "-c", "read -t 20 < /dev/zero; true"])   # not ours
+    # Not ours. The same shell-only loop as _script: it needs no device file or other
+    # binary, so the sandbox can't make it end early. Waiting on /dev/zero did, now and
+    # then under Simulation QA: it exited 0 by itself before the kill reached it.
+    later = subprocess.Popen(
+        ["/bin/bash", "-c", f"end=$((SECONDS + {LOOP_S})); while [ $SECONDS -lt $end ]; do :; done"])
     try:
         (tmp_path / "child.pid").write_text(str(later.pid))
         old = since - 60                                # the number was written before it started
@@ -140,6 +144,7 @@ def test_cleanup_never_kills_a_process_that_reused_a_recorded_pid(tmp_path):
         _kill_leftovers(tmp_path, since)
         assert later.poll() is None
         os.utime(tmp_path / "child.pid", None)          # written after it started: ours, so it goes
+        assert later.poll() is None                     # still running, so only the kill can end it
         _kill_leftovers(tmp_path, since)
         assert later.wait(5) == -signal.SIGKILL
     finally:
