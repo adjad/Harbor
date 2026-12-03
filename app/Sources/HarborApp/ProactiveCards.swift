@@ -824,29 +824,11 @@ struct ProactiveBriefSection: View, Equatable {
     }
 
     private func readyTabButton(_ tab: BriefReady.Tab, title: String, count: Int, chosen: BriefReady.Tab) -> some View {
-        let on: Bool = tab == chosen
-        return Button {
+        ReadyTabButton(title: title, count: count, on: tab == chosen,
+                       help: tab == .emails ? "The emails Harbor flagged, one card each" : "What Harbor got ready") {
             withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) { actions.readyTab = tab.rawValue }
             model.onResize()
-        } label: {
-            HStack(spacing: 5) {
-                Text(title).font(.harbor(size: 12, weight: .semibold))
-                if count > 0 {
-                    Text(String(count)).font(.harbor(size: 10, weight: .bold)).monospacedDigit()
-                        .foregroundStyle(on ? Color.white : Color.black)
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(Capsule().fill(on ? Color.black : Color.white.opacity(0.85)))
-                }
-            }
-            .foregroundStyle(on ? Color.black : Theme.textSecondary)
-            .padding(.horizontal, 10).padding(.vertical, 4)
-            .background(Capsule().fill(on ? Color.white.opacity(0.92) : Color.white.opacity(0.06)))
-            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .help(tab == .emails ? "The emails Harbor flagged today, one card each" : "What Harbor got ready")
-        .accessibilityLabel(count > 0 ? "\(title), \(count)" : title)
-        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 
     /// The rows under the large card: what is due, Study's, then mail's. Every
@@ -1595,14 +1577,7 @@ struct ProactiveBriefSection: View, Equatable {
     }
 
     private func pageButton(_ symbol: String, help: String, spoken: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.harbor(size: 8.5, weight: .bold)).foregroundStyle(Theme.textMuted)
-                .frame(width: 18, height: Theme.iconButtonSize)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(StudyRowButtonStyle())
-        .help(help)
-        .accessibilityLabel(spoken)
+        PagerArrow(symbol: symbol, help: help, spoken: spoken, action: action)
     }
 
     /// Shows the page `step` away, wrapping at either end.
@@ -3251,5 +3226,64 @@ struct HorizontalSwipe: NSViewRepresentable {
         }
 
         deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+    }
+}
+
+/// One of READY FOR YOU's tabs: the whole capsule is the click, at least
+/// 30 pt tall, and it lightens under the pointer so the target shows.
+private struct ReadyTabButton: View {
+    let title: String
+    let count: Int
+    let on: Bool
+    let help: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(title).font(.harbor(size: 12.5, weight: .semibold))
+                if count > 0 {
+                    Text(String(count)).font(.harbor(size: 10, weight: .bold)).monospacedDigit()
+                        .foregroundStyle(on ? Color.white : Color.black)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Capsule().fill(on ? Color.black : Color.white.opacity(0.85)))
+                }
+            }
+            .foregroundStyle(on ? Color.black : (hovering ? Theme.textPrimary : Theme.textSecondary))
+            .padding(.horizontal, 14)
+            .frame(minHeight: 30)
+            .background(Capsule().fill(on ? Color.white.opacity(0.92) : Color.white.opacity(hovering ? 0.12 : 0.06)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(count > 0 ? "\(title), \(count)" : title)
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+/// The pager's ‹ or ›: a 32 × 28 pt target, round-cornered and lit under the
+/// pointer, so where a click turns the card is plain.
+private struct PagerArrow: View {
+    let symbol: String
+    let help: String
+    let spoken: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.harbor(size: 10.5, weight: .bold))
+                .foregroundStyle(hovering ? Theme.textPrimary : Theme.textSecondary)
+                .frame(width: 32, height: 28)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(hovering ? 0.10 : 0)))
+                .contentShape(RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(spoken)
     }
 }
