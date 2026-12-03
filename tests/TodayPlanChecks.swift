@@ -1121,7 +1121,9 @@ struct TodayPlanChecks {
         let picking = TodayModel(now: { now }, timeZoneProvider: { zone }, transport: down, planCache: cache)
         picking.selectDate(instant("2026-10-24T19:00:00Z"))
         check(picking.savedPlan == nil, "Another picked day shows no kept plan")
-        // A damaged file is no plan.
+        // A damaged file is no plan. Writes go on a background queue, so let the
+        // reads above finish keeping theirs first, or one lands on the damage.
+        cache.flush()
         try Data("{not json".utf8).write(to: cache.url)
         check(TodayModel(now: { now }, timeZoneProvider: { zone }, transport: down, planCache: cache).savedPlan == nil,
               "An unreadable kept plan is ignored")
