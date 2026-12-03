@@ -1,5 +1,11 @@
 """Publisher-authenticated mini artifacts; no built-in production signing identity.
 
+Schema 2 (current) signs with ML-DSA-65 (FIPS 204), a post-quantum signature,
+through CryptoKit on macOS 26 or later. Schema 1 (rsa-sha256) is verified only
+when the independently pinned trust file is itself schema 1, so a publisher that
+pins a schema 2 trust file can never be downgraded to RSA. See
+docs/post-quantum-crypto.md.
+
 The caller must obtain trust_sha256, key_id, source SHA and release sequence from
 its independently reviewed authorization, never from the artifact itself. Verify
 and consume BEFORE credential access. A failed attempt after consumption requires
@@ -56,9 +62,140 @@ def hex_value(value, length):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{%d}" % length, value) is not None
 
 
-def statement(*, key_id, source_commit, bundle_sha256, release_sequence, issued_at, expires_at):
-    result = {"schema_version": 1, "purpose": "harbor-mini-offline-runtime",
-              "algorithm": "rsa-sha256", "key_id": key_id,
+# The trust/statement schema decides the algorithm; an envelope never chooses it.
+ALGORITHMS = {1: "rsa-sha256", 2: "ml-dsa-65"}
+CURRENT_SCHEMA = 2
+ML_DSA_65_PUBLIC_KEY_BYTES = 1952
+ML_DSA_65_SIGNATURE_BYTES = 3309
+ML_DSA_65_SEED_BYTES = 32
+
+# Compiled on first use with /usr/bin/swiftc. Embedded rather than shipped as a
+# file because the receiver runs on the mini as concatenated Python source.
+# Private seeds arrive only through an inherited descriptor; the message is
+# stdin; nothing secret is ever in argv, the environment or output.
+PQ_HELPER_SWIFT = r"""
+import CryptoKit
+import Foundation
+
+@main
+struct HarborPQSignature {
+    static let context = Data("harbor-mini-offline-runtime-v2".utf8)
+
+    static func read(_ path: String, limit: Int) throws -> Data {
+        guard let handle = FileHandle(forReadingAtPath: path) else { throw CocoaError(.fileNoSuchFile) }
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: limit + 1) ?? Data()
+        guard data.count <= limit else { throw CocoaError(.fileReadTooLarge) }
+        return data
+    }
+
+    static func main() {
+        let arguments = CommandLine.arguments
+        do {
+            guard #available(macOS 26.0, *) else { exit(3) }
+            switch (arguments.count, arguments.count > 1 ? arguments[1] : "") {
+            case (3, "public-key"):
+                let seed = try read(arguments[2], limit: 32)
+                guard seed.count == 32 else { exit(2) }
+                let key = try MLDSA65.PrivateKey(seedRepresentation: seed, publicKey: nil)
+                FileHandle.standardOutput.write(key.publicKey.rawRepresentation)
+            case (3, "sign"):
+                let seed = try read(arguments[2], limit: 32)
+                guard seed.count == 32 else { exit(2) }
+                let key = try MLDSA65.PrivateKey(seedRepresentation: seed, publicKey: nil)
+                let message = FileHandle.standardInput.readDataToEndOfFile()
+                FileHandle.standardOutput.write(try key.signature(for: message, context: context))
+            case (4, "verify"):
+                let key = try MLDSA65.PublicKey(rawRepresentation: try read(arguments[2], limit: 1952))
+                let signature = try read(arguments[3], limit: 3309)
+                let message = FileHandle.standardInput.readDataToEndOfFile()
+                exit(key.isValidSignature(signature, for: message, context: context) ? 0 : 1)
+            default:
+                exit(2)
+            }
+        } catch {
+            exit(2)
+        }
+    }
+}
+"""
+_pq_helper = None
+
+
+def pq_helper():
+    """Path of a privately compiled ML-DSA-65 helper; refused where CryptoKit lacks it."""
+    global _pq_helper
+    if _pq_helper is None:
+        root = Path(tempfile.mkdtemp(prefix="harbor-pq-signature-"))
+        os.chmod(root, 0o700)
+        source, binary = root / "main.swift", root / "harbor-pq-signature"
+        source.write_text(PQ_HELPER_SWIFT, encoding="utf-8")
+        try:
+            result = subprocess.run(["/usr/bin/swiftc", "-O", "-parse-as-library",
+                                     "-module-cache-path", str(root / "cache"), str(source), "-o", str(binary)],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600,
+                                    env={"PATH": "/usr/bin:/bin", "HOME": str(root), "TMPDIR": str(root)})
+        except (OSError, subprocess.SubprocessError):
+            refused()
+        if result.returncode or not binary.is_file():
+            refused()
+        _pq_helper = (str(binary), hashlib.sha256(binary.read_bytes()).hexdigest())
+    path, sealed = _pq_helper
+    try:
+        if hashlib.sha256(Path(path).read_bytes()).hexdigest() != sealed:
+            refused()
+    except OSError:
+        refused()
+    return path
+
+
+def pq_available():
+    """True when this host can compile and run the ML-DSA-65 helper (macOS 26 SDK and OS)."""
+    try:
+        path = pq_helper()
+        result = subprocess.run([path, "verify", "/dev/null", "/dev/null"], input=b"",
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
+                                env={"PATH": "/usr/bin:/bin"})
+    except (SignatureRefused, OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode != 3
+
+
+def pq(argv, *, data=b"", pass_fds=()):
+    try:
+        result = subprocess.run([pq_helper(), *argv], input=data,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                pass_fds=pass_fds, timeout=30, env={"PATH": "/usr/bin:/bin"})
+    except (OSError, subprocess.SubprocessError):
+        refused()
+    if result.returncode:
+        refused()
+    return result.stdout
+
+
+def ml_dsa_public_key(private_key_fd):
+    """Public key text (base64 of the raw ML-DSA-65 key) for a seed descriptor."""
+    if type(private_key_fd) is not int or private_key_fd <= 2:
+        refused()
+    public = pq(["public-key", "/dev/fd/" + str(private_key_fd)], pass_fds=(private_key_fd,))
+    if len(public) != ML_DSA_65_PUBLIC_KEY_BYTES:
+        refused()
+    return base64.b64encode(public).decode("ascii")
+
+
+def trust_document(keys, *, schema_version=CURRENT_SCHEMA):
+    """Canonical trust bytes: {SHA256_OF_PUBLIC_TEXT: PUBLIC_TEXT}; PEM for 1, base64 ML-DSA-65 for 2."""
+    if schema_version not in ALGORITHMS:
+        refused()
+    return canonical({"schema_version": schema_version, "keys": dict(keys)})
+
+
+def statement(*, key_id, source_commit, bundle_sha256, release_sequence, issued_at, expires_at,
+              schema_version=CURRENT_SCHEMA):
+    if type(schema_version) is not int or schema_version not in ALGORITHMS:
+        refused()
+    result = {"schema_version": schema_version, "purpose": "harbor-mini-offline-runtime",
+              "algorithm": ALGORITHMS[schema_version], "key_id": key_id,
               "source_commit": source_commit, "bundle_sha256": bundle_sha256,
               "release_sequence": release_sequence, "issued_at": issued_at, "expires_at": expires_at}
     validate_statement(result)
@@ -68,8 +205,9 @@ def statement(*, key_id, source_commit, bundle_sha256, release_sequence, issued_
 def validate_statement(value):
     if not isinstance(value, dict) or set(value) != {"schema_version", "purpose", "algorithm", "key_id", "source_commit", "bundle_sha256", "release_sequence", "issued_at", "expires_at"}:
         refused()
-    if (type(value["schema_version"]) is not int or value["schema_version"] != 1
-            or value["purpose"] != "harbor-mini-offline-runtime" or value["algorithm"] != "rsa-sha256"
+    if (type(value["schema_version"]) is not int or value["schema_version"] not in ALGORITHMS
+            or value["purpose"] != "harbor-mini-offline-runtime"
+            or value["algorithm"] != ALGORITHMS[value["schema_version"]]
             or not hex_value(value["key_id"], 64) or not hex_value(value["source_commit"], 40)
             or not hex_value(value["bundle_sha256"], 64)
             or any(type(value[k]) is not int for k in ("release_sequence", "issued_at", "expires_at"))
@@ -106,8 +244,9 @@ def verify_artifact(raw, envelope_bytes, trust_bytes, *, trust_sha256, key_id,
                     source_commit, bundle_sha256, release_sequence, now):
     """Verify immutable bytes using independently pinned public trust and approval.
 
-    Trust format: {"schema_version":1,"keys":{SHA256_OF_PEM: PUBLIC_PEM}}.
-    Public keys are not secrets. The exact trust-file SHA must be independently
+    Trust format: {"schema_version":2,"keys":{SHA256_OF_TEXT: BASE64_ML_DSA_65_PUBLIC_KEY}}
+    (or schema 1 with RSA PUBLIC_PEM values). The trust schema fixes the algorithm and
+    the statement must carry the same schema. Public keys are not secrets. The exact trust-file SHA must be independently
     authorized; no default trust root or production identity is supplied here.
     """
     if (not isinstance(raw, bytes) or len(raw) > 256 * 1024 * 1024
@@ -118,7 +257,7 @@ def verify_artifact(raw, envelope_bytes, trust_bytes, *, trust_sha256, key_id,
         refused()
     trust, envelope = strict_json(trust_bytes), strict_json(envelope_bytes)
     if (not isinstance(trust, dict) or set(trust) != {"schema_version", "keys"}
-            or type(trust["schema_version"]) is not int or trust["schema_version"] != 1
+            or type(trust["schema_version"]) is not int or trust["schema_version"] not in ALGORITHMS
             or not isinstance(trust["keys"], dict) or not trust["keys"]
             or len(trust["keys"]) > 32
             or not isinstance(envelope, dict) or set(envelope) != {"statement", "signature"}):
@@ -133,7 +272,9 @@ def verify_artifact(raw, envelope_bytes, trust_bytes, *, trust_sha256, key_id,
             refused()
     value = envelope["statement"]
     validate_statement(value)
-    if (value["key_id"] != key_id or key_id not in trust["keys"]
+    schema = trust["schema_version"]
+    if (value["schema_version"] != schema
+            or value["key_id"] != key_id or key_id not in trust["keys"]
             or value["source_commit"] != source_commit or value["bundle_sha256"] != bundle_sha256
             or value["release_sequence"] != release_sequence
             or not value["issued_at"] <= now < value["expires_at"]):
@@ -142,16 +283,27 @@ def verify_artifact(raw, envelope_bytes, trust_bytes, *, trust_sha256, key_id,
         signature = base64.b64decode(envelope["signature"], validate=True)
     except (ValueError, TypeError):
         refused()
-    if not 256 <= len(signature) <= 1024:
+    if schema == 2:
+        try:
+            public_raw = base64.b64decode(trust["keys"][key_id], validate=True)
+        except (ValueError, TypeError):
+            refused()
+        if len(public_raw) != ML_DSA_65_PUBLIC_KEY_BYTES or len(signature) != ML_DSA_65_SIGNATURE_BYTES:
+            refused()
+    elif not 256 <= len(signature) <= 1024:
         refused()
     with tempfile.TemporaryDirectory(prefix="harbor-public-verification-") as temporary:
         root = Path(temporary)
-        public, detached = root / "publisher.pem", root / "signature.bin"
-        public.write_text(trust["keys"][key_id], encoding="ascii")
+        public, detached = root / "publisher.key", root / "signature.bin"
         detached.write_bytes(signature)
-        # Reject non-RSA keys rather than dispatching based on an envelope name.
-        openssl(["rsa", "-pubin", "-in", str(public), "-noout"])
-        openssl(["dgst", "-sha256", "-verify", str(public), "-signature", str(detached)], data=canonical(value))
+        if schema == 2:
+            public.write_bytes(public_raw)
+            pq(["verify", str(public), str(detached)], data=canonical(value))
+        else:
+            public.write_text(trust["keys"][key_id], encoding="ascii")
+            # Legacy schema 1 only: reject non-RSA keys rather than trusting an envelope name.
+            openssl(["rsa", "-pubin", "-in", str(public), "-noout"])
+            openssl(["dgst", "-sha256", "-verify", str(public), "-signature", str(detached)], data=canonical(value))
     return VerifiedArtifact(key_id, source_commit, bundle_sha256, release_sequence,
                             digest(canonical(value)), value["expires_at"])
 
@@ -159,16 +311,22 @@ def verify_artifact(raw, envelope_bytes, trust_bytes, *, trust_sha256, key_id,
 def sign_statement(value, *, private_key_fd):
     """Sign only through a caller-owned inherited fd. Never accept key argv/text.
 
-    The descriptor must refer to unencrypted RSA private material supplied by an
-    approved publisher. The signer neither stores it nor emits child diagnostics.
+    Schema 2: the descriptor holds the 32-byte ML-DSA-65 seed. Legacy schema 1:
+    unencrypted RSA private material. Supplied by an approved publisher; the signer
+    neither stores it nor emits child diagnostics.
     """
     validate_statement(value)
     if type(private_key_fd) is not int or private_key_fd <= 2:
         refused()
-    signature = openssl(["dgst", "-sha256", "-passin", "pass:", "-sign", "/dev/fd/" + str(private_key_fd)],
-                        data=canonical(value), pass_fds=(private_key_fd,))
-    if not 256 <= len(signature) <= 1024:
-        refused()
+    if value["schema_version"] == 2:
+        signature = pq(["sign", "/dev/fd/" + str(private_key_fd)], data=canonical(value), pass_fds=(private_key_fd,))
+        if len(signature) != ML_DSA_65_SIGNATURE_BYTES:
+            refused()
+    else:
+        signature = openssl(["dgst", "-sha256", "-passin", "pass:", "-sign", "/dev/fd/" + str(private_key_fd)],
+                            data=canonical(value), pass_fds=(private_key_fd,))
+        if not 256 <= len(signature) <= 1024:
+            refused()
     return canonical({"statement": value, "signature": base64.b64encode(signature).decode("ascii")})
 
 
