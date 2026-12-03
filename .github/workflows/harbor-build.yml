@@ -45,7 +45,7 @@ jobs:
     outputs:
       sha: ${{ steps.candidate.outputs.sha }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -72,7 +72,7 @@ jobs:
       - name: Upload isolated ACL qualification report
         continue-on-error: true
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: harbor-acl-qualification-${{ github.event.pull_request.head.sha || github.sha }}
           path: .harbor-build/run-acl-fixture/qualification.json
@@ -99,7 +99,7 @@ jobs:
         run: python3 build-support/mini_artifact.py --source-sha "$CANDIDATE_SHA" --output dist/mini
       - name: Upload verified mini artifact
         continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: harbor-mini-${{ github.event.pull_request.head.sha || github.sha }}
           path: dist/mini/*
@@ -107,7 +107,7 @@ jobs:
           retention-days: 3
       - name: Upload preview build
         continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: harbor-preview-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
@@ -120,7 +120,7 @@ jobs:
       - name: Upload preview diagnostics
         continue-on-error: true
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: harbor-preview-diagnostics-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
@@ -145,7 +145,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
@@ -167,7 +167,7 @@ jobs:
       - name: Upload engine GPU report
         continue-on-error: true
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: harbor-engine-gpu-${{ github.event.pull_request.head.sha || github.sha }}
           path: engine-gpu-report.json
@@ -184,7 +184,7 @@ jobs:
     outputs:
       sha: ${{ steps.candidate.outputs.sha }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -212,7 +212,7 @@ jobs:
       - name: Upload Simulation QA diagnostics
         continue-on-error: true
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: harbor-qa-diagnostics-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
@@ -237,7 +237,7 @@ jobs:
     outputs:
       sha: ${{ steps.candidate.outputs.sha }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -265,7 +265,7 @@ jobs:
       - name: Upload preview diagnostics
         continue-on-error: true
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: harbor-push-diagnostics-${{ github.sha }}
           path: |
@@ -286,7 +286,7 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -306,7 +306,7 @@ jobs:
         run: python3 build-support/isolated_acl_fixture.py --ephemeral-macos --expected-sha "$CANDIDATE_SHA" --output .harbor-build/run-acl-fixture
       - name: Upload isolated ACL qualification report
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: harbor-acl-qualification-${{ github.event.pull_request.head.sha || github.sha }}
           path: .harbor-build/run-acl-fixture/qualification.json
@@ -326,14 +326,14 @@ jobs:
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 build-support/mini_artifact.py --source-sha "$CANDIDATE_SHA" --output dist/mini
       - name: Upload verified mini artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: harbor-mini-${{ github.event.pull_request.head.sha || github.sha }}
           path: dist/mini/*
           if-no-files-found: error
           retention-days: 14
       - name: Upload verified candidate
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: harbor-candidate-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
@@ -346,7 +346,7 @@ jobs:
       - name: Upload diagnostics
         continue-on-error: true
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: harbor-diagnostics-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
@@ -427,7 +427,7 @@ jobs:
             echo "::error::The ${RELEASE_ENVIRONMENT} environment has no required reviewers. Add them in repository Settings > Environments, then run this again."
             exit 1
           fi
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -452,7 +452,7 @@ jobs:
           ./scripts/harbor-build release --output dist/candidate
       - name: Upload release receipts and diagnostics
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: harbor-release-receipts-${{ github.sha }}
           path: |
@@ -495,7 +495,7 @@ jobs:
             echo "::error::The ${RELEASE_ENVIRONMENT} environment has no required reviewers. Add them in repository Settings > Environments, then run this again."
             exit 1
           fi
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -513,7 +513,7 @@ jobs:
           ./scripts/harbor-build release-ad-hoc --output dist/candidate
       - name: Upload ad-hoc publication diagnostics
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: harbor-ad-hoc-release-diagnostics-${{ github.sha }}
           path: |
