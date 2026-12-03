@@ -474,6 +474,25 @@ struct ProactiveChecks {
               "never a plan held for another time zone")
         check(BriefHold.pick(current: nil as String?, held: (todayKey, "held"), key: todayKey, failed: true) == nil,
               "never after a failed read")
+        // Emails and texts leave Day's Still to fit and become pages of the Brief's large card.
+        let pageMail = ProactiveTodo(id: "m1", title: "Reply about the lab", source: "mail", who: "Dana Okafor",
+                                     quote: "can you send it by Friday?", dueTs: 100, dueLabel: "Fri")
+        let pageText = ProactiveTodo(id: "m2", title: "Pick a time", source: "messages", who: "Jo")
+        let pageCarded = ProactiveTodo(id: "m3", title: "Thanks for the extension", source: "mail", cardID: "card-1")
+        let pageReminder = ProactiveTodo(id: "r1", title: "Readings", source: "reminders")
+        let pageAgain = ProactiveTodo(id: "m4", title: "Reply about the lab!", source: "mail")
+        let pagesFound = BriefReady.messageTodos([pageMail, pageText, pageCarded, pageReminder, pageAgain], cardIDs: ["card-1"], isOpen: { _ in true })
+        check(pagesFound.map { $0.id } == ["m1", "m2"],
+              "only emails and texts become pages, once each, and none a card already shows")
+        check(BriefReady.messageTodos([pageMail], cardIDs: [], isOpen: { _ in false }).isEmpty, "a done or cleared one is no page")
+        check(BriefReady.todoTag(pageMail, now: 200) == "OVERDUE" && BriefReady.todoTag(pageMail, now: 50) == "DUE"
+                && BriefReady.todoTag(pageText, now: 50) == "TO DO", "a page's tag says whether it is due")
+        check(BriefReady.todoMeta(pageMail) == "MAIL · FRI" && BriefReady.todoFrom(pageMail) == "From Dana Okafor"
+                && BriefReady.todoFrom(pageCarded) == nil, "a page says where it came from, when and who sent it")
+        check(BriefReady.todoDid(pageMail, addedToDay: false) == "Harbor made a to-do from this email"
+                && BriefReady.todoDid(pageText, addedToDay: false) == "Harbor made a to-do from this text"
+                && BriefReady.todoDid(pageMail, addedToDay: true) == "Added to your Day", "a page says what Harbor already did")
+        check(BriefReady.todoPageID("m1") != "m1", "a to-do's page id never matches a card's")
         print("Proactive checks: \(count) passed")
     }
 }

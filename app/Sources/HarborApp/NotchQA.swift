@@ -175,6 +175,9 @@ enum NotchQADriver {
                                                                actions: state { $0.qaReset(expanded: ["t-sam"], replying: "t-sam") })) }),
             ("brief-draft", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                              actions: state { $0.qaReset(openDraft: "card-ed", hero: "card-ed") })) }),
+            // An email Harbor made a to-do of, as a page of the large card (Day's Still to fit hands it over).
+            ("brief-mailcard", .brief, { AnyView(NotchBriefView(model: model, today: today,
+                                                                actions: state { $0.qaReset(hero: BriefReady.todoPageID("todo-sam")) })) }),
             ("brief-working", .brief, { AnyView(NotchBriefView(model: model, today: working, actions: state())) }),
             ("brief-judge", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                              actions: state { $0.qaReset(account: judgeAccount) })) }),

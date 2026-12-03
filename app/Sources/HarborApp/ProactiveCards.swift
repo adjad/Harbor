@@ -630,7 +630,24 @@ struct ProactiveBriefSection: View, Equatable {
         var study: [StudyBriefCard]
         var found: [MailSuggestion]
         var due: [StudyDaySummary.Due] = []
-        var count: Int { asks.count + study.count + found.count + due.count }
+        /// Emails and texts that became to-dos: each a page of the large card, as Day's Still to fit hands them over.
+        var mail: [ProactiveTodo] = []
+        var count: Int { asks.count + study.count + found.count + due.count + mail.count }
+        /// The large card's pages, one at a time: what asks, then each email or text.
+        var pages: [ReadyPage] { asks.map(ReadyPage.card) + mail.map(ReadyPage.todo) }
+    }
+
+    /// One page of the large card.
+    private enum ReadyPage: Identifiable {
+        case card(ProactiveCard)
+        case todo(ProactiveTodo)
+
+        var id: String {
+            switch self {
+            case .card(let card): return card.id
+            case .todo(let todo): return BriefReady.todoPageID(todo.id)
+            }
+        }
     }
 
     /// One compact row under the large card.
@@ -652,9 +669,13 @@ struct ProactiveBriefSection: View, Equatable {
 
     private func ready(_ shown: ProactiveState) -> Ready {
         let cards: [ProactiveCard] = liveCards(shown)
-        return Ready(asks: cards.filter { !$0.harborDidThis }, did: cards.filter(\.harborDidThis),
+        let asks: [ProactiveCard] = cards.filter { !$0.harborDidThis }
+        let mail: [ProactiveTodo] = BriefReady.messageTodos(
+            shown.todos, cardIDs: Set(asks.map(\.id)),
+            isOpen: { !actions.isDone($0) && !itemActions.isHidden($0.actionRow) })
+        return Ready(asks: asks, did: cards.filter(\.harborDidThis),
                      study: studyCards.cards, found: foundItems,
-                     due: dueSoon.filter { BriefReady.dueTag(day: $0.day) != nil })
+                     due: dueSoon.filter { BriefReady.dueTag(day: $0.day) != nil }, mail: mail)
     }
 
     /// "Found in your mail" while the person has it showing ("live"): every
@@ -726,18 +747,26 @@ struct ProactiveBriefSection: View, Equatable {
     /// thing, then the acting-for-you box.
     private func readyPanel(_ held: Ready) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        let index: Int = held.asks.firstIndex { $0.id == actions.heroID } ?? 0
-        let rest: [ReadyItem] = readyItems(held, hero: held.asks.isEmpty ? nil : index)
+        let pages: [ReadyPage] = held.pages
+        let ids: [String] = pages.map(\.id)
+        let index: Int = ids.firstIndex { $0 == actions.heroID } ?? 0
+        let rest: [ReadyItem] = readyItems(held)
         return VStack(alignment: .leading, spacing: 8) {
             readyHeader(count: held.count)
             if proactive.isWorking || actions.analyzePending() { progressRow }
             if !actions.analyzeError.isEmpty {
                 Text(actions.analyzeError).font(.harbor(size: 11)).foregroundStyle(Theme.bad)
             }
-            if !held.asks.isEmpty {
-                cardView(held.asks[index], position: index, of: held.asks)
-                    .id(held.asks[index].id)
-                    .transition(.opacity)
+            if !pages.isEmpty {
+                Group {
+                    switch pages[index] {
+                    case .card(let card): cardView(card, position: index, of: ids)
+                    case .todo(let todo): todoCard(todo, position: index, of: ids)
+                    }
+                }
+                .id(ids[index])
+                .transition(.opacity)
+                .background(HorizontalSwipe { step in turnPage(by: step, of: ids) })
             }
             if !rest.isEmpty || studyCards.moreLine != nil { otherCards(rest) }
             if MailMemoryNotes.shows(mailMemory) {
@@ -752,13 +781,13 @@ struct ProactiveBriefSection: View, Equatable {
         .overlay(shape.stroke(Theme.warn.opacity(0.24), lineWidth: 1))
     }
 
-    /// The rows under the large card: the other cards, Study's, then mail's.
-    private func readyItems(_ held: Ready, hero: Int?) -> [ReadyItem] {
-        let cards: [ReadyItem] = held.asks.enumerated().filter { $0.offset != hero }.map { ReadyItem.card($0.element) }
+    /// The rows under the large card: what is due, Study's, then mail's. Every
+    /// card that asks is a page of the large card, not a row.
+    private func readyItems(_ held: Ready) -> [ReadyItem] {
         let study: [ReadyItem] = held.study.map { ReadyItem.study($0) }
         let found: [ReadyItem] = held.found.map { ReadyItem.found($0) }
         let due: [ReadyItem] = held.due.map { ReadyItem.due($0) }
-        return due + cards + study + found
+        return due + study + found
     }
 
     /// READY FOR YOU · n, what it read and when, the account menu and Analyze now.
@@ -1377,7 +1406,7 @@ struct ProactiveBriefSection: View, Equatable {
 
     // MARK: The large card
 
-    private func cardView(_ card: ProactiveCard, position: Int, of cards: [ProactiveCard]) -> some View {
+    private func cardView(_ card: ProactiveCard, position: Int, of cards: [String]) -> some View {
         let fire = actions.fires[card.id]
         let draftOpen = actions.openDrafts.contains(card.id)
         let action = card.action
@@ -1460,7 +1489,7 @@ struct ProactiveBriefSection: View, Equatable {
 
     /// The card's top line: what Harbor did (DRAFTED…), when and where from,
     /// then "1 of 3 ›" and Dismiss.
-    private func cardHead(_ card: ProactiveCard, position: Int, of cards: [ProactiveCard],
+    private func cardHead(_ card: ProactiveCard, position: Int, of cards: [String],
                           fire: ProactiveActions.Fire?) -> some View {
         let tag: String = BriefReady.cardTag(method: card.action?.method ?? "", hasDraft: !(card.action?.draft ?? "").isEmpty)
         return HStack(alignment: .center, spacing: 8) {
@@ -1484,25 +1513,127 @@ struct ProactiveBriefSection: View, Equatable {
         }
     }
 
-    /// "1 of 3 ›": the next card, large.
-    private func pager(position: Int, of cards: [ProactiveCard]) -> some View {
-        Button {
-            withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) {
-                actions.heroID = cards[(position + 1) % cards.count].id
-            }
-            model.onResize()
-        } label: {
-            HStack(spacing: 3) {
-                Text("\(position + 1) of \(cards.count)").monospacedDigit()
-                Image(systemName: "chevron.right").font(.harbor(size: 8.5, weight: .bold))
-            }
-            .font(.harbor(size: 11.5, weight: .medium)).foregroundStyle(Theme.textMuted)
-            .frame(minHeight: Theme.iconButtonSize)
-            .contentShape(Rectangle())
+    /// "‹ 1 of 3 ›": the previous and next page of the large card. A sideways
+    /// scroll on the card turns it too (HorizontalSwipe).
+    private func pager(position: Int, of pages: [String]) -> some View {
+        HStack(spacing: 0) {
+            pageButton("chevron.left", help: "Previous card", spoken: "Previous card") { turnPage(by: -1, of: pages) }
+            Text("\(position + 1) of \(pages.count)").monospacedDigit()
+                .font(.harbor(size: 11.5, weight: .medium)).foregroundStyle(Theme.textMuted)
+                .accessibilityLabel("Card \(position + 1) of \(pages.count)")
+            pageButton("chevron.right", help: "Next card", spoken: "Next card") { turnPage(by: 1, of: pages) }
+        }
+        .fixedSize()
+    }
+
+    private func pageButton(_ symbol: String, help: String, spoken: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.harbor(size: 8.5, weight: .bold)).foregroundStyle(Theme.textMuted)
+                .frame(width: 18, height: Theme.iconButtonSize)
+                .contentShape(Rectangle())
         }
         .buttonStyle(StudyRowButtonStyle())
-        .help("Next card")
-        .accessibilityLabel("Card \(position + 1) of \(cards.count); next")
+        .help(help)
+        .accessibilityLabel(spoken)
+    }
+
+    /// Shows the page `step` away, wrapping at either end.
+    private func turnPage(by step: Int, of pages: [String]) {
+        guard pages.count > 1 else { return }
+        let at: Int = pages.firstIndex { $0 == actions.heroID } ?? 0
+        withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) {
+            actions.heroID = pages[((at + step) % pages.count + pages.count) % pages.count]
+        }
+        model.onResize()
+    }
+
+    // MARK: An email or text as a page
+
+    /// An email or text Harbor made a to-do of, as a page of the large card:
+    /// where it came from and when, what it is, a short summary, what Harbor
+    /// already did, then what you can do (Add to Day, Done) and Clear.
+    private func todoCard(_ todo: ProactiveTodo, position: Int, of pages: [String]) -> some View {
+        let now: Double = today.now.timeIntervalSince1970
+        let busy: Bool = actions.todoBusy.contains(todo.id)
+        let added: Bool = actions.addedToDay.contains(todo.id)
+        let clearing: Bool = itemActions.busy[todo.actionRow.id] != nil
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                readyTag(BriefReady.todoTag(todo, now: now))
+                Text(BriefReady.todoMeta(todo))
+                    .font(.harbor(size: 10, weight: .medium, design: .monospaced)).tracking(0.6)
+                    .foregroundStyle(Theme.textMuted).lineLimit(1)
+                Spacer(minLength: 4)
+                if pages.count > 1 { pager(position: position, of: pages) }
+                if clearing {
+                    ProgressView().controlSize(.mini)
+                } else if todo.actionRow.fingerprint != nil {
+                    glyphButton("xmark", help: "Clear: take it off your to-dos", spoken: "Clear") {
+                        Task { await itemActions.perform(.clear, on: todo.actionRow); model.onResize() }
+                    }
+                }
+            }
+            Text(todo.title)
+                .font(.harbor(size: 15.5, weight: .semibold)).foregroundStyle(Theme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let from = BriefReady.todoFrom(todo) {
+                Text(from).font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted).lineLimit(1)
+                    .help(from)
+            }
+            if !todo.quote.isEmpty {
+                ClampedText(text: todo.quote, onToggle: { model.onResize() })
+            }
+            HStack(spacing: 5) {
+                Image(systemName: "checkmark").font(.harbor(size: 9.5, weight: .bold))
+                Text(BriefReady.todoDid(todo, addedToDay: added)).lineLimit(1)
+            }
+            .font(.harbor(size: 11.5)).foregroundStyle(Theme.textSecondary)
+            .accessibilityElement(children: .combine)
+            HStack(alignment: .center, spacing: 12) {
+                if busy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    if todo.canAddToDay && !added {
+                        todoPrimary("Add to Day") { Task { await actions.addToDay(todo, today: today); model.onResize() } }
+                            .disabled(today.busy)
+                            .help("Fit it into today's plan")
+                    }
+                    if todo.canAddToDay && !added {
+                        secondary("Done") { Task { await actions.toggleDone(todo, today: today); model.onResize() } }
+                            .help("Check it off")
+                            .accessibilityLabel("Check off \(todo.title)")
+                    } else {
+                        todoPrimary("Done") { Task { await actions.toggleDone(todo, today: today); model.onResize() } }
+                            .help("Check it off")
+                            .accessibilityLabel("Check off \(todo.title)")
+                    }
+                }
+                Spacer(minLength: 4)
+            }
+            .padding(.top, 3)
+            if let failure = itemActions.failures[todo.actionRow.id] {
+                Text(failure).font(.harbor(size: 11)).foregroundStyle(Theme.bad)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(EdgeInsets(top: 9, leading: 13, bottom: 10, trailing: 9))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.cardFill))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.cardStroke, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(BriefReady.todoMeta(todo) + ". " + todo.title)
+    }
+
+    /// The page's main button: the white pill the large card's own action uses.
+    private func todoPrimary(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.harbor(size: 12.5, weight: .semibold)).foregroundStyle(Color.black).lineLimit(1)
+                .padding(.horizontal, 13).padding(.vertical, 5)
+                .background(Capsule().fill(Color.white.opacity(0.92)))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
     }
 
     /// What a reply answers, in one muted line; the whole line is its tooltip.
@@ -1787,7 +1918,8 @@ struct ProactiveBriefSection: View, Equatable {
         // What the Needs you section above already shows isn't also a to-do.
         let inNeedsYou = needsYouShown
         let nameKeys = Set(inNeedsYou.map { DayTimeline.todoKey($0.text) })
-        let todos = shown.todos.filter { !itemActions.isHidden($0.actionRow) && !nameKeys.contains(DayTimeline.todoKey($0.title)) }
+        let todos = shown.todos.filter { !itemActions.isHidden($0.actionRow) && !nameKeys.contains(DayTimeline.todoKey($0.title))
+            && !DayTimeline.isMessageSource($0.source) }
             + dayTodos(besides: shown.todos).filter { !itemActions.isHidden($0.actionRow) }
         let bounds = today.dayInterval
         let tomorrow = schoolCalendar.date(byAdding: .day, value: 1, to: bounds.end) ?? bounds.end.addingTimeInterval(86_400)
@@ -2910,5 +3042,66 @@ struct BriefRowLine: Layout {
             sub.place(at: CGPoint(x: x, y: bounds.minY + top - baseline), anchor: .topLeading, proposal: size)
             if shown { x += width }
         }
+    }
+}
+
+
+/// Turns the Brief's large card with a sideways two-finger scroll: one turn
+/// per gesture, left for the next page and right for the one before, as
+/// pages scroll. It watches scroll events over its own frame and passes every
+/// event on, so the Brief still scrolls up and down.
+struct HorizontalSwipe: NSViewRepresentable {
+    let turn: (Int) -> Void
+
+    func makeNSView(context: Context) -> SwipeView {
+        let view = SwipeView()
+        view.turn = turn
+        return view
+    }
+
+    func updateNSView(_ view: SwipeView, context: Context) { view.turn = turn }
+
+    static func dismantleNSView(_ view: SwipeView, coordinator: ()) { view.stop() }
+
+    final class SwipeView: NSView {
+        var turn: ((Int) -> Void)?
+        private var monitor: Any?
+        private var travel: CGFloat = 0
+        private var turned = false
+
+        /// Never in the way of a click or hover: the card's own controls get them.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                self?.take(event)
+                return event
+            }
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        private func take(_ event: NSEvent) {
+            guard event.window === window, event.momentumPhase.isEmpty else { return }
+            let point = convert(event.locationInWindow, from: nil)
+            if event.phase == .began || event.phase == .mayBegin { travel = 0; turned = false }
+            guard bounds.contains(point) else { return }
+            let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
+            guard abs(dx) > abs(dy) * 1.5 else { return }
+            travel += dx
+            if !turned && abs(travel) > 40 {
+                turned = true
+                turn?(travel < 0 ? 1 : -1)
+            }
+            if event.phase == .ended || event.phase == .cancelled { travel = 0; turned = false }
+        }
+
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
     }
 }

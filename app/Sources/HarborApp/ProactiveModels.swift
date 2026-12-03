@@ -970,3 +970,46 @@ enum BriefBuilding {
         return "Showing what's here · " + joined(names) + (names.count == 1 ? " hasn't" : " haven't") + " come in yet"
     }
 }
+
+extension BriefReady {
+    // MARK: Emails and texts as pages of the large card
+
+    /// A to-do's page id, apart from any card's.
+    static func todoPageID(_ id: String) -> String { "todo:" + id }
+
+    /// The emails and texts Day's Still to fit used to list: the open to-dos
+    /// made from mail or texts, each once, none a card already shows.
+    static func messageTodos(_ todos: [ProactiveTodo], cardIDs: Set<String>,
+                             isOpen: (ProactiveTodo) -> Bool) -> [ProactiveTodo] {
+        var seen = Set<String>()
+        return todos.filter { todo in
+            guard DayTimeline.isMessageSource(todo.source), isOpen(todo),
+                  !(todo.cardID.map(cardIDs.contains) ?? false) else { return false }
+            return seen.insert(DayTimeline.todoKey(todo.title)).inserted
+        }
+    }
+
+    /// Its tag: OVERDUE, DUE when it has a date, else TO DO.
+    static func todoTag(_ todo: ProactiveTodo, now: Double) -> String {
+        guard let due = todo.dueTs else { return "TO DO" }
+        return due < now ? "OVERDUE" : "DUE"
+    }
+
+    /// "MAIL · TODAY": where it came from and its due line.
+    static func todoMeta(_ todo: ProactiveTodo) -> String {
+        [DayTimeline.sourceName(todo.source), todo.dueLabel].filter { !$0.isEmpty }.joined(separator: " · ").uppercased()
+    }
+
+    /// Who sent it, or nil.
+    static func todoFrom(_ todo: ProactiveTodo) -> String? {
+        let who = todo.shownWho.trimmingCharacters(in: .whitespaces)
+        return who.isEmpty ? nil : "From " + who
+    }
+
+    /// What Harbor already did with it.
+    static func todoDid(_ todo: ProactiveTodo, addedToDay: Bool) -> String {
+        if addedToDay { return "Added to your Day" }
+        let from = DayTimeline.sourceName(todo.source) == "Texts" ? "this text" : "this email"
+        return "Harbor made a to-do from " + from
+    }
+}
