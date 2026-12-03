@@ -1012,4 +1012,57 @@ extension BriefReady {
         let from = DayTimeline.sourceName(todo.source) == "Texts" ? "this text" : "this email"
         return "Harbor made a to-do from " + from
     }
+
+    // MARK: The Emails tab
+
+    /// READY FOR YOU's two tabs: what Harbor got ready, and the emails to read.
+    enum Tab: String { case ready, emails }
+
+    /// An email's page id, apart from any card's or to-do's.
+    static func emailPageID(_ id: String) -> String { "mail:" + id }
+
+    /// Mail, not texts.
+    static func isEmail(_ source: String) -> Bool {
+        let source = source.lowercased()
+        return source == "mail" || source == "email"
+    }
+
+    /// The emails Harbor flagged that are still open, in the Brief's order
+    /// (replies first): the Emails tab's pages. Texts stay in NEEDS ATTENTION.
+    static func emailThreads(_ threads: [ProactiveThread]) -> [ProactiveThread] {
+        threads.filter { isEmail($0.source) }
+    }
+
+    /// The tab showing, or nil for no tabs (no email is open). The Emails tab
+    /// stays while any email is open; it shows by itself when nothing else is ready.
+    static func tab(chosen: Tab?, readyItems: Int, emails: Int) -> Tab? {
+        guard emails > 0 else { return nil }
+        if readyItems == 0 { return .emails }
+        return chosen ?? .ready
+    }
+
+    /// REPLY when it needs an answer, else TO READ.
+    static func emailTag(_ thread: ProactiveThread) -> String { thread.needsReply ? "REPLY" : "TO READ" }
+
+    /// "MAIL · 9:14 AM".
+    static func emailMeta(_ thread: ProactiveThread, time: String) -> String {
+        ["Mail", time].filter { !$0.isEmpty }.joined(separator: " · ").uppercased()
+    }
+
+    /// Its heading: the subject, else the summary.
+    static func emailTitle(_ thread: ProactiveThread) -> String {
+        let title = thread.title.trimmingCharacters(in: .whitespaces)
+        return title.isEmpty ? (thread.summary.isEmpty ? BriefMail.noSubject : thread.summary) : title
+    }
+
+    /// The summary under the heading, unless the heading already is it.
+    static func emailSummary(_ thread: ProactiveThread) -> String? {
+        let summary = thread.summary.trimmingCharacters(in: .whitespaces)
+        return summary.isEmpty || summary == emailTitle(thread) ? nil : summary
+    }
+
+    /// What Harbor already did with it.
+    static func emailDid(_ thread: ProactiveThread) -> String {
+        thread.needsReply ? "Harbor flagged this as needing your reply" : "Harbor flagged this as worth reading"
+    }
 }

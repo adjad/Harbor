@@ -178,6 +178,9 @@ enum NotchQADriver {
             // An email Harbor made a to-do of, as a page of the large card (Day's Still to fit hands it over).
             ("brief-mailcard", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                                 actions: state { $0.qaReset(hero: BriefReady.todoPageID("todo-sam")) })) }),
+            // READY FOR YOU's Emails tab: one email Harbor flagged, as a page.
+            ("brief-emails", .brief, { AnyView(NotchBriefView(model: model, today: today,
+                                                              actions: state { $0.qaReset(readyTab: "emails") })) }),
             ("brief-working", .brief, { AnyView(NotchBriefView(model: model, today: working, actions: state())) }),
             ("brief-judge", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                              actions: state { $0.qaReset(account: judgeAccount) })) }),
@@ -302,7 +305,7 @@ enum NotchQADriver {
                     precondition(scroll != nil, "\(name): Brief must sit in a scroll view")
                     if let scroll, let document = scroll.documentView {
                         let overflow = document.frame.height - scroll.contentView.bounds.height
-                        precondition(overflow > 0, "\(name): the fixture must overflow the cap")
+                        precondition(overflow > 0, "\(name): the fixture must overflow the cap (content \(Int(document.frame.height)) pt, cap \(Int(scroll.contentView.bounds.height)) pt)")
                         if name.hasSuffix("-end") {
                             scroll.contentView.scroll(to: NSPoint(x: 0, y: document.isFlipped ? overflow : 0))
                             scroll.reflectScrolledClipView(scroll.contentView)
@@ -352,9 +355,16 @@ enum NotchQADriver {
                     // as a Reply tap does, and must scroll it fully into sight.
                     let reveal = suffix == "-reveal"
                     let actions = state {
-                        $0.qaReset(openDraft: "card-ed", expanded: ["t-sam"], replying: reveal ? nil : "t-sam",
-                                   hero: "card-ed")
+                        // Sam's email is a page of READY FOR YOU's Emails tab; its reply opens there.
+                        // The texts left in NEEDS ATTENTION open too, and what was skipped,
+                        // so the Brief still overflows the cap.
+                        $0.qaReset(openDraft: "card-ed", expanded: ["t-sam", "t-jo", "t-lee-park"],
+                                   replying: reveal ? nil : "t-sam",
+                                   hero: "card-ed", showAll: true, readyTab: "emails",
+                                   emailHero: BriefReady.emailPageID("t-sam"))
                         $0.showAllThreads = true
+                        $0.showAllReady = true
+                        $0.showSkipped = true
                     }
                     if reveal { panelReplies[name] = actions }
                     return AnyView(VStack(alignment: .leading, spacing: 0) {

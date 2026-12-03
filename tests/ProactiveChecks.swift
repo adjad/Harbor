@@ -493,6 +493,29 @@ struct ProactiveChecks {
                 && BriefReady.todoDid(pageText, addedToDay: false) == "Harbor made a to-do from this text"
                 && BriefReady.todoDid(pageMail, addedToDay: true) == "Added to your Day", "a page says what Harbor already did")
         check(BriefReady.todoPageID("m1") != "m1", "a to-do's page id never matches a card's")
+
+        // READY FOR YOU's Emails tab.
+        let tabMail = ProactiveThread(id: "e1", source: "mail", who: "Dana Okafor", title: "Lab report",
+                                      summary: "Asks for the lab report by Friday.", needsReply: true)
+        let tabRead = ProactiveThread(id: "e2", source: "email", who: "Club Team", title: "",
+                                      summary: "Meeting moved to 6.")
+        let tabText = ProactiveThread(id: "e3", source: "messages", who: "Jo", summary: "Call me back")
+        check(BriefReady.emailThreads([tabMail, tabText, tabRead]).map { $0.id } == ["e1", "e2"],
+              "the Emails tab holds emails, in order, and no texts")
+        check(BriefReady.tab(chosen: nil, readyItems: 3, emails: 0) == nil, "no Emails tab without an open email")
+        check(BriefReady.tab(chosen: nil, readyItems: 3, emails: 2) == .ready, "Ready shows first")
+        check(BriefReady.tab(chosen: .emails, readyItems: 3, emails: 2) == .emails, "the chosen tab stays")
+        check(BriefReady.tab(chosen: .ready, readyItems: 0, emails: 2) == .emails, "with nothing else ready, the emails show")
+        check(BriefReady.emailTag(tabMail) == "REPLY" && BriefReady.emailTag(tabRead) == "TO READ", "an email's tag")
+        check(BriefReady.emailMeta(tabMail, time: "9:14 AM") == "MAIL · 9:14 AM", "an email's meta line")
+        check(BriefReady.emailTitle(tabMail) == "Lab report" && BriefReady.emailSummary(tabMail) == "Asks for the lab report by Friday.",
+              "subject as heading, summary under it")
+        check(BriefReady.emailTitle(tabRead) == "Meeting moved to 6." && BriefReady.emailSummary(tabRead) == nil,
+              "no subject: the summary is the heading, once")
+        check(BriefReady.emailPageID("e1") != BriefReady.todoPageID("e1") && BriefReady.emailPageID("e1").hasPrefix(BriefReady.emailPageID("")),
+              "an email's page id is its own")
+        check(BriefReady.emailDid(tabMail).contains("reply") && BriefReady.emailDid(tabRead).contains("reading"),
+              "an email says what Harbor did")
         print("Proactive checks: \(count) passed")
     }
 }

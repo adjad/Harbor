@@ -69,7 +69,7 @@ def test_found_in_your_mail_is_not_cut_to_three():
     found = _body(CARDS, "private var foundItems: [MailSuggestion]")
     assert "prefix(" not in found and "mailMemory.suggestions" in found
     # Counted in READY FOR YOU's heading and folded under its Show all.
-    assert "var count: Int { asks.count + study.count + found.count + due.count + mail.count }" in CARDS
+    assert "var count: Int { asks.count + study.count + found.count + due.count + mail.count + emails.count }" in CARDS
 
 
 def test_cut_counts_and_skipped_rows_are_shown_when_sent():
