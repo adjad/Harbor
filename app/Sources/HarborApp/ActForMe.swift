@@ -30,6 +30,11 @@ struct ActForMe: Equatable {
     /// Harbor does only the first; the second waits for its own yes.
     let agreed: [String]
     let new: [String]
+    /// The same three lists in a few words each, for the Settings row; empty from an older
+    /// service, which then shows the full lines.
+    let doesShort: [String]
+    let agreedShort: [String]
+    let newShort: [String]
     /// Not empty when something Harbor agreed to do can't work right now (Contacts off or not synced).
     let note: String
     /// How many things Harbor did in the last day.
@@ -56,6 +61,13 @@ struct ActForMe: Equatable {
         scope = json["scope"] as? String ?? "Adding covers only messages that arrive after you say yes."
         agreed = (json["agreed"] as? [String] ?? []).filter { !$0.isEmpty }
         new = (json["new"] as? [String] ?? []).filter { !$0.isEmpty }
+        let short = { (key: String, full: [String]) -> [String] in
+            let lines = (json[key] as? [String] ?? []).filter { !$0.isEmpty }
+            return lines.count == full.count ? lines : full
+        }
+        doesShort = short("does_short", does)
+        agreedShort = short("agreed_short", agreed)
+        newShort = short("new_short", new)
         note = json["note"] as? String ?? ""
         today = max(0, json["today"] as? Int ?? 0)
         var kinds: [String: Kind] = [:]

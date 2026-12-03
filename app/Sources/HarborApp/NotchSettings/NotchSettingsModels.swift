@@ -104,6 +104,9 @@ struct NotchSettingsModels: View {
             }
         }
 
+        NotchSettingsChrome.groupTitle("Sampling")
+        NotchSettingsChrome.card { NotchSettingsSampling(refreshes: refreshes) }
+
         NotchSettingsChrome.card { geminiRow }
 
         NotchSettingsChrome.groupTitle("Connections")
@@ -126,8 +129,8 @@ struct NotchSettingsModels: View {
             }
             NotchSettingsChrome.hairline
             connectionRow("Advanced",
-                          help: "Where the built-in engine finds models, how varied its replies are, and how much GPU power Harbor's work may use.",
-                          status: "Model folders, sampling and GPU power limits",
+                          help: "Where the built-in engine finds models, and how much GPU power Harbor's work may use.",
+                          status: "Model folders and GPU power limits",
                           unknown: false) { page = .advanced }
         }
 
@@ -190,20 +193,24 @@ struct NotchSettingsModels: View {
             }
         } else {
             let chosen = settings.selectedModel(for: group.primary)
-            SetupFlowLayout(spacing: 6) {
-                ForEach(settings.modelChoices(for: group), id: \.self) { id in
-                    NotchSettingsChrome.choice(OverlayModel.abbrev(id), chosen: id == chosen) {
-                        guard id != chosen else { return }
-                        settings.setGroup(group, id)
-                    }
-                    .help(id)
-                    .accessibilityValue(id)
+            let choices = settings.modelChoices(for: group)
+            HStack(spacing: 8) {
+                NotchSettingsChrome.dropdown(group.title, chosen: chosen, options: choices,
+                                             title: { Self.modelName($0, among: choices) }) { id in
+                    settings.setGroup(group, id)
                 }
+                .help(chosen)
+                Spacer(minLength: 0)
             }
             .disabled(settings.saving)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(group.title)
         }
+    }
+
+    /// A model's short name, or its full id when another choice has the same short name.
+    static func modelName(_ id: String, among choices: [String]) -> String {
+        let short = OverlayModel.abbrev(id)
+        let clashes = choices.contains { $0 != id && OverlayModel.abbrev($0) == short }
+        return clashes ? id : short
     }
 
     private var checkPill: some View {

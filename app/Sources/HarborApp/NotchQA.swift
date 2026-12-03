@@ -565,12 +565,29 @@ enum NotchQADriver {
         })
     }
 
-    /// "Let Harbor act for me", on, with one thing added today.
+    /// "Let Harbor act for me", on, with one thing added today and three older ones (only
+    /// the three latest show).
     static func fixtureActing(now: Date) -> ActForMe? {
-        ActForMe(["enabled": true, "asked": true, "today": 1,
-                  "does": ["Adds an event or deadline you missed in a text from a saved contact to Calendar or Reminders."],
-                  "recent": [["title": "CS 101 lab moved to Tue 2 PM", "who": "Prof. Alvarez",
-                              "at": now.timeIntervalSince1970 - 3 * 3600]]])
+        // Typed one piece at a time: as one literal it took CI's compiler too long.
+        let t: Double = now.timeIntervalSince1970
+        let does: [String] = [
+            "Adds an event or deadline you missed in a text from a saved contact to Calendar or Reminders.",
+            "Holds a free hour on your Day plan for work due today or in the next three days."]
+        let short: [String] = ["Adds events and deadlines from your contacts' iMessages",
+                               "Holds time on your Day for work due soon"]
+        func done(_ title: String, _ who: String, hoursAgo: Double) -> [String: Any] {
+            ["title": title, "who": who, "at": t - hoursAgo * 3600]
+        }
+        let recent: [[String: Any]] = [
+            done("CS 101 lab moved to Tue 2 PM", "Prof. Alvarez", hoursAgo: 3),
+            done("Held 3–4 PM for Worksheet 3 for QNT 210", "", hoursAgo: 20),
+            done("Held 9–9:30 AM for Week 8 Reading for CS 101", "", hoursAgo: 40),
+            done("Invented older action that should not show", "", hoursAgo: 70)]
+        var json: [String: Any] = ["enabled": true, "asked": true, "today": 1]
+        json["does"] = does
+        json["does_short"] = short
+        json["recent"] = recent
+        return ActForMe(json)
     }
 
     /// A demo day: Hack Day and Hacktoberfest at midday, a QNT 210 worksheet to

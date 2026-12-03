@@ -57,6 +57,8 @@ def test_off_until_a_yes_and_the_yes_is_dated(setting):
     assert acting.state() == {"enabled": False, "enabled_at": None, "asked": False,
                               "does": acting.DOES, "never": acting.NEVER, "scope": acting.SCOPE,
                               "agreed": [], "new": [],
+                              "does_short": [acting.SHORT[k] for k in acting.ACTIONS],
+                              "agreed_short": [], "new_short": [],
                               "kinds": {"add": {"on": False, "ask": True}, "hold": {"on": False, "ask": True},
                                         "follow_up": {"on": False, "ask": True}}}
     assert "after you say yes" in acting.SCOPE and "already there" in acting.SCOPE
@@ -1064,3 +1066,10 @@ def test_recording_a_done_action_with_a_card_announces_it_once(tmp_path, monkeyp
         acting.announce("", "Held 4–5 PM for Lab report")
     asyncio.run(quiet())
     assert len(sent) == 1
+
+
+def test_every_action_has_a_short_line_and_no_more():
+    """The Settings row's short lines are the same actions as the full ones, in the same order."""
+    assert list(acting.SHORT) == list(acting.ACTIONS)
+    assert all(0 < len(line) <= 60 for line in acting.SHORT.values())
+

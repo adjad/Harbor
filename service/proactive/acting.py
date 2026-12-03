@@ -97,6 +97,15 @@ ACTIONS: dict[str, str] = {
                   "email over a day ago and hasn't heard back (for now, only in Google accounts you linked in Harbor)."),
 }
 DOES: list[str] = list(ACTIONS.values())
+# The same actions in a few words, for a row in Settings that lists them under the switch.
+# The full lines above stay what a yes is given to (the question, the row's help, setup).
+# Same keys as ACTIONS, so a short line can never name an action that isn't built.
+SHORT: dict[str, str] = {
+    "add": "Adds events and deadlines from your contacts' iMessages",
+    "add_more": "Also adds them from texts, group chats and verified emails",
+    "hold": "Holds time on your Day for work due soon",
+    "follow_up": "Reminds you to reply to emails still waiting on you",
+}
 # Which action each recorded kind of thing (KINDS) belongs to.
 # (An event or reminder from "add_more" is recorded as the same kinds: undoing one needs only "add".)
 ACTION_OF = {"calendar": "add", "reminder": "add", "hold": "hold", "follow_up": "follow_up", "draft": "draft"}
@@ -479,6 +488,10 @@ def state() -> dict[str, Any]:
             "does": list(DOES), "never": NEVER, "scope": SCOPE,
             "agreed": [ACTIONS[k] for k in ACTIONS if on and k not in waiting],
             "new": [ACTIONS[k] for k in waiting],
+            # The same three lists in a few words each (SHORT), for the Settings row.
+            "does_short": [SHORT[k] for k in ACTIONS],
+            "agreed_short": [SHORT[k] for k in ACTIONS if on and k not in waiting],
+            "new_short": [SHORT[k] for k in waiting],
             # Per kind, for the inline question after a tapped action: whether it is on, and
             # whether asking is allowed now ("Not now" holds it for a week).
             "kinds": {k: {"on": kind_on(k), "ask": should_ask(k)} for k in KIND_KEYS}}
