@@ -137,6 +137,7 @@ def test_cleanup_never_kills_a_process_that_reused_a_recorded_pid(tmp_path):
     # then under Simulation QA: it exited 0 by itself before the kill reached it.
     later = subprocess.Popen(
         ["/bin/bash", "-c", f"end=$((SECONDS + {LOOP_S})); while [ $SECONDS -lt $end ]; do :; done"])
+    began = time.monotonic()
     try:
         (tmp_path / "child.pid").write_text(str(later.pid))
         old = since - 60                                # the number was written before it started
@@ -146,7 +147,11 @@ def test_cleanup_never_kills_a_process_that_reused_a_recorded_pid(tmp_path):
         os.utime(tmp_path / "child.pid", None)          # written after it started: ours, so it goes
         assert later.poll() is None                     # still running, so only the kill can end it
         _kill_leftovers(tmp_path, since)
-        assert later.wait(5) == -signal.SIGKILL
+        later.wait(5)                                   # TimeoutExpired if the kill missed it
+        # It ended long before its own LOOP_S, so only the kill ended it. Its exit status
+        # can't say so: _kill_leftovers reaps it, and when that comes first Popen finds no
+        # child and reports 0, which Simulation QA hit now and then.
+        assert time.monotonic() - began < LOOP_S
     finally:
         if later.poll() is None:
             later.kill()
