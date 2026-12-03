@@ -154,12 +154,13 @@ struct NotchSettingsPrivacy: View {
     /// on a card, what can't work right now, and what Harbor did lately.
     @ViewBuilder private func actForMeDetails(_ state: ActForMe) -> some View {
         if state.enabled {
-            let doing = state.new.isEmpty ? state.does : state.agreed
+            // A few words per action here; the row's help has the full lines.
+            let doing = state.new.isEmpty ? state.doesShort : state.agreedShort
             if !doing.isEmpty {
-                NotchSettingsChrome.note("Harbor does: " + doing.joined(separator: " · "))
+                NotchSettingsChrome.note(doing.joined(separator: " · ") + ".")
             }
             if !state.new.isEmpty {
-                NotchSettingsChrome.note("Waiting for your yes: " + state.new.joined(separator: " · "), tone: .warn)
+                NotchSettingsChrome.note("Waiting for your yes: " + state.newShort.joined(separator: " · ") + ".", tone: .warn)
             }
         } else if let kinds = Self.kindsOn(state) {
             NotchSettingsChrome.note("On for \(kinds), from your yes on a card. Each one has an Undo.")
@@ -171,7 +172,7 @@ struct NotchSettingsPrivacy: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Lately").font(.harbor(.footnote, weight: .medium)).foregroundStyle(Theme.textMuted)
                     .accessibilityAddTraits(.isHeader)
-                ForEach(state.recent.prefix(6)) { done in
+                ForEach(state.recent.prefix(Self.latelyShown)) { done in
                     lately(done)
                 }
             }
@@ -179,6 +180,9 @@ struct NotchSettingsPrivacy: View {
             .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 10)
         }
     }
+
+    /// How many of the latest things Harbor did show under the switch.
+    static let latelyShown = 3
 
     private func lately(_ done: ActForMe.Done) -> some View {
         let unsure = !done.check.isEmpty

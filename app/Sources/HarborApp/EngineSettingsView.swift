@@ -210,6 +210,9 @@ private final class EngineSettingsLoader: ObservableObject {
 /// the service and is never shown as done before it answers.
 struct EngineSettingsView: View {
     @StateObject private var loader = EngineSettingsLoader()
+    /// Restart now is under way, and what went wrong with the last one.
+    @State private var restarting = false
+    @State private var restartProblem: String?
     /// Off only in the render fixtures, which never contact the service.
     private let refreshes: Bool
     /// A change re-reads the engine (Refresh models).
@@ -221,6 +224,22 @@ struct EngineSettingsView: View {
         self.refreshes = refreshes
         self.reload = reload
         self.openSetup = openSetup
+    }
+
+    /// Restarts the service, then reads the engine again until it runs the chosen one.
+    private func restartNow() {
+        guard !restarting else { return }
+        restarting = true
+        restartProblem = nil
+        Task {
+            let done = await HarborServiceRestart.now {
+                await loader.refresh()
+                return loader.engine.map { !$0.restartRequired } ?? false
+            }
+            restarting = false
+            if !done { restartProblem = HarborServiceRestart.stillWaiting }
+            NotificationCenter.default.post(name: .harborInferenceConfigurationChanged, object: nil)
+        }
     }
 
     private var selectedMode: Binding<EngineMode> {
@@ -279,8 +298,10 @@ struct EngineSettingsView: View {
                 if !engine.bundledAvailable {
                     NotchSettingsChrome.note(engine.unsupportedReason ?? "The built-in engine isn't available on this Mac.")
                 }
-                if engine.restartRequired {
-                    NotchSettingsChrome.note("Restart Harbor to apply", tone: .warn)
+                if engine.restartRequired || restarting {
+                    NotchSettingsChrome.restartNote("Restart Harbor to apply", restarting: restarting,
+                                                    problem: restartProblem, restart: restartNow)
+                        .disabled(!refreshes)
                 }
                 if engine.mode == .bundled, let line = QuickSettingsText.encoders(engine.encoders) {
                     NotchSettingsChrome.note(line)

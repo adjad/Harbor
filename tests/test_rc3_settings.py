@@ -38,10 +38,12 @@ def _body(text: str, signature: str) -> str:
 def test_role_menus_offer_chat_models_only():
     settings = _read("SettingsLoader.swift")
     models = _read("NotchSettings/NotchSettingsModels.swift")
-    # Every role's chips are built by RoleModelChoices, which leaves out the
+    # Every role's menu is built by RoleModelChoices, which leaves out the
     # embedder and the reranker; no list shows the raw roster any more.
-    # Two groups since 2026-11-21 (General use, Coding), both built on RoleModelChoices.
-    assert "ForEach(settings.modelChoices(for: group), id: \\.self)" in models
+    # Two groups since 2026-11-21 (General use, Coding), both built on RoleModelChoices;
+    # a dropdown each since 2026-12-02, in place of a chip per model.
+    assert "let choices = settings.modelChoices(for: group)" in models
+    assert "NotchSettingsChrome.dropdown(group.title, chosen: chosen, options: choices," in models
     assert "installed + roles.values" not in models
     groups = _body(_read("QuickSettingsText.swift"), "enum ModelUseGroups")
     assert "RoleModelChoices.choices(installed: installed, roles: roles, keeping: keeping)" in groups

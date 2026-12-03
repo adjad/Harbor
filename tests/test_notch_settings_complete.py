@@ -139,11 +139,51 @@ def test_models_advanced_is_a_page_of_the_models_section():
         assert "NSOpenPanel" not in text, name
     assert "NSOpenPanel" not in model
     # The Models section says what it holds.
-    assert "model folders, sampling and GPU power limits" in _read("QuickSettingsText.swift")
+    assert "model for each kind of work and its sampling" in _read("QuickSettingsText.swift")
+    assert "model folders and GPU power limits" in _read("QuickSettingsText.swift")
+
+
+def test_sampling_sits_on_the_models_page():
+    """Sampling is a card on the Models page, under the model for each kind of work, not
+    a page away in Advanced; it reads and saves through the same model and rules."""
+    models = _section_sources()["NotchSettingsModels.swift"]
+    overview = models[models.index("@ViewBuilder private var overview: some View"):]
+    assert overview.index('groupTitle("A model for each kind of work")') \
+        < overview.index('NotchSettingsChrome.card { NotchSettingsSampling(refreshes: refreshes) }') \
+        < overview.index('groupTitle("Connections")')
+    page = _section_sources()["NotchSettingsModelsAdvanced.swift"]
+    advanced = _body(page, "struct NotchSettingsModelsAdvanced: View")
+    sampling = _body(page, "struct NotchSettingsSampling: View")
+    assert "saveSampling" not in advanced and 'groupTitle("Sampling")' not in advanced
+    for call in ("advanced.saveSampling()", "advanced.resetSampling()", "AdvancedSettingsRules.temperature("):
+        assert call in sampling, call
+    task = sampling[sampling.index(".task {"):]
+    assert task.index("guard refreshes else { return }") < task.index("await advanced.refresh()")
+    assert '"Checking…" : "Not confirmed"' in sampling
+
+
+def test_a_change_that_needs_a_restart_offers_one_in_place():
+    """Each "Restart Harbor to …" note has Restart now beside it, which restarts the service
+    and reads again until the change is in force; none is a bare warning any more."""
+    kit = _section_sources()["NotchSettingsKit.swift"]
+    note = _body(kit, "@ViewBuilder static func restartNote(")
+    assert 'pill("Restart now", primary: true, action: restart)' in note
+    restart = _body(kit, "enum HarborServiceRestart")
+    assert "NotificationCenter.default.post(name: .harborRestartBackend, object: nil)" in restart
+    assert "if await applied() { return true }" in restart and "Date() < deadline" in restart
+    engine = _read("EngineSettingsView.swift")
+    page = _section_sources()["NotchSettingsModelsAdvanced.swift"]
+    for text, needle, check in ((engine, '"Restart Harbor to apply"', "!$0.restartRequired"),
+                                (page, '"Restart Harbor to use the new folders."', "!$0.restartRequired")):
+        assert f"NotchSettingsChrome.restartNote({needle}" in text
+        assert f'note({needle}' not in text
+        assert check in _body(text, "private func restartNow()")
 
 
 # Controls a non-activating panel can't show well, or that the notch replaced with
-# chips, in-row questions and its own stepper and switch.
+# chips, in-row questions and its own stepper and switch. A long list of choices is the
+# kit's one dropdown (a Menu, which the notch holds open while it tracks, as Ask's chat
+# switcher does), never a system Picker.
 BANNED = [".alert(", ".sheet(", "Picker(", "Menu(", "Stepper(", "Slider(", ".toggleStyle(.switch)",
           "NSAlert", ".confirmationDialog(", ".popover("]
 
@@ -160,6 +200,12 @@ def test_the_sections_use_no_alert_sheet_menu_or_system_control():
                 continue
             for banned in BANNED:
                 assert not re.search(r"(?<![\w])" + re.escape(banned), code), f"{name}: {banned}: {line.strip()}"
+    # The only menu is the kit's dropdown.
+    for name, text in files.items():
+        menus = len(re.findall(r"(?<![\w])Menu \{", text))
+        assert menus == (1 if name == "NotchSettingsKit.swift" else 0), name
+    kit = _section_sources()["NotchSettingsKit.swift"]
+    assert "Menu {" in _body(kit, "static func dropdown(")
     # Questions are asked in place, through the kit's one confirm row.
     kit = _section_sources()["NotchSettingsKit.swift"]
     assert "static func confirm(_ title: String, message: String, confirmTitle: String, destructive: Bool = false," in kit
@@ -207,3 +253,19 @@ def test_the_cloud_api_key_is_secure_and_never_printed():
     for line in loader.splitlines():
         if re.search(r"\b(print|NSLog|os_log|debugPrint|dump)\(", line):
             assert "cloudAPIKey" not in line and "requestedKey" not in line, line
+
+
+def test_act_for_me_says_its_actions_briefly_and_shows_three_recent():
+    """Under the switch: the service's short line for each action (the full lines stay in
+    the row's help and the yes), and only the three latest things Harbor did."""
+    privacy = _section_sources()["NotchSettingsPrivacy.swift"]
+    details = _body(privacy, "@ViewBuilder private func actForMeDetails(")
+    assert "state.doesShort : state.agreedShort" in details and "state.newShort.joined" in details
+    assert "state.does " not in details and "state.new.joined" not in details
+    assert "state.recent.prefix(Self.latelyShown)" in details
+    assert "static let latelyShown = 3" in privacy
+    model = _read("ActForMe.swift")
+    for key, full in (("does_short", "does"), ("agreed_short", "agreed"), ("new_short", "new")):
+        assert f'short("{key}", {full})' in model, key
+    # An older service without short lines, or a mismatched list, falls back to the full ones.
+    assert "return lines.count == full.count ? lines : full" in model

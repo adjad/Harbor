@@ -107,7 +107,7 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
         case .general: return "Open at login, Tabs, Text size, Setup and Memory"
         case .brief: return "Daily summary, Brief updates, your working and quiet hours, and Harbor's plan on your calendar"
         case .voice: return "Read answers aloud, Voice and Speaking rate"
-        case .models: return "The engine, the model for each kind of work, local apps, cloud keys, the setup guide, and model folders, sampling and GPU power limits"
+        case .models: return "The engine, the model for each kind of work and its sampling, local apps, cloud keys, the setup guide, and model folders and GPU power limits"
         case .power: return "Save power, Save memory, idle unloading and Model memory"
         case .google: return "Your Google accounts: connect, check and disconnect"
         case .privacy: return "Full access, acting for you, standing rules, what Harbor reads and learns, and Mac permissions"

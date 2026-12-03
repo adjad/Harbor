@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Models › Advanced: the folders the built-in engine lists models from, sampling for
-/// replies on this Mac, and the GPU power limits. Nothing shows as a value until the
+/// Models › Advanced: the folders the built-in engine lists models from and the GPU power
+/// limits. Sampling is on the Models page itself (NotchSettingsSampling). Nothing shows as a value until the
 /// service has confirmed it, and every control waits while a save is in flight.
 struct NotchSettingsModelsAdvanced: View {
     @ObservedObject var settings: SettingsLoader
@@ -16,6 +16,9 @@ struct NotchSettingsModelsAdvanced: View {
     /// The card whose button was last used: a refusal is shown there, beside what
     /// caused it, not at the top of a page that may be scrolled away.
     @State private var acted: AdvancedSettingsModel.Section?
+    /// Restart now is under way, and what went wrong with the last one.
+    @State private var restarting = false
+    @State private var restartProblem: String?
 
     /// `advanced` is the render fixtures' seeded model; the app always starts a fresh one.
     init(settings: SettingsLoader, refreshes: Bool, openOverview: (() -> Void)? = nil,
@@ -36,8 +39,6 @@ struct NotchSettingsModelsAdvanced: View {
                 Group {
                     NotchSettingsChrome.groupTitle("Model folders")
                     NotchSettingsChrome.card { folders(state) }
-                    NotchSettingsChrome.groupTitle("Sampling")
-                    NotchSettingsChrome.card { sampling(state) }
                     NotchSettingsChrome.groupTitle("GPU power limits")
                     NotchSettingsChrome.card { gpu(state) }
                 }
@@ -56,10 +57,10 @@ struct NotchSettingsModelsAdvanced: View {
 
     @ViewBuilder private var statusCard: some View {
         NotchSettingsRow("Advanced",
-                         help: "Model folders, sampling and GPU power limits for Harbor's engine on this Mac.",
+                         help: "Model folders and GPU power limits for Harbor's engine on this Mac.",
                          detailLines: nil) {
             if advanced.state != nil {
-                Text("Model folders, sampling and GPU power limits for Harbor's engine on this Mac.")
+                Text("Model folders and GPU power limits for Harbor's engine on this Mac.")
             } else {
                 NotchSettingsChrome.status(advanced.loading || (refreshes && !checked) ? "Checking…" : "Not confirmed",
                                            symbol: "questionmark.circle")
@@ -77,7 +78,7 @@ struct NotchSettingsModelsAdvanced: View {
                 }
                 .disabled(!refreshes)
                 .accessibilityLabel("Check Advanced settings")
-                .help("Ask Harbor for its model folders, sampling and GPU power limits")
+                .help("Ask Harbor for its model folders and GPU power limits")
             }
         }
         if advanced.busy {
@@ -105,6 +106,21 @@ struct NotchSettingsModelsAdvanced: View {
         }
     }
 
+    /// Restarts the service, then reads the folders again until the engine uses them.
+    private func restartNow() {
+        guard !restarting else { return }
+        restarting = true
+        restartProblem = nil
+        Task {
+            let done = await HarborServiceRestart.now {
+                await advanced.refresh()
+                return advanced.state.map { !$0.restartRequired } ?? false
+            }
+            restarting = false
+            if !done { restartProblem = HarborServiceRestart.stillWaiting }
+        }
+    }
+
     // MARK: Model folders
 
     @ViewBuilder private func folders(_ state: AdvancedSettingsState) -> some View {
@@ -121,8 +137,10 @@ struct NotchSettingsModelsAdvanced: View {
                 .help("Go back to the usual oMLX folders found on this Mac")
             }
         }
-        if state.restartRequired {
-            NotchSettingsChrome.note("Restart Harbor to use the new folders.", tone: .warn)
+        if state.restartRequired || restarting {
+            NotchSettingsChrome.restartNote("Restart Harbor to use the new folders.", restarting: restarting,
+                                            problem: restartProblem, restart: restartNow)
+                .disabled(!refreshes)
         }
         ForEach(Array(state.folders.enumerated()), id: \.element.id) { index, folder in
             NotchSettingsChrome.hairline
@@ -217,61 +235,6 @@ struct NotchSettingsModelsAdvanced: View {
         }
     }
 
-    // MARK: Sampling
-
-    @ViewBuilder private func sampling(_ state: AdvancedSettingsState) -> some View {
-        let t = AdvancedSettingsRules.temperature(advanced.temperatureText)
-        let p = AdvancedSettingsRules.topP(advanced.topPText)
-        let k = AdvancedSettingsRules.topK(advanced.topKText)
-        NotchSettingsRow("Sampling", help: "How varied replies on this Mac's engine are.", detailLines: nil) {
-            Text("Used for replies on this Mac's engine. Leave a box empty to use the model's own setting.")
-        }
-        NotchSettingsChrome.hairline
-        samplingRow("Temperature", hint: "0–2", text: $advanced.temperatureText,
-                    saved: state.temperature.map { AdvancedSettingsRules.text($0) }, problem: t.problemText)
-        NotchSettingsChrome.hairline
-        samplingRow("Top-p", hint: "0–1", text: $advanced.topPText,
-                    saved: state.topP.map { AdvancedSettingsRules.text($0) }, problem: p.problemText)
-        NotchSettingsChrome.hairline
-        samplingRow("Top-k", hint: "0–1000", text: $advanced.topKText,
-                    saved: state.topK.map(String.init), problem: k.problemText)
-        NotchSettingsChrome.hairline
-        SetupFlowLayout(spacing: 6) {
-            NotchSettingsChrome.pill("Save sampling", primary: true) {
-                acted = .sampling
-                advanced.saveSampling()
-            }
-            .disabled(t.problemText != nil || p.problemText != nil || k.problemText != nil)
-            NotchSettingsChrome.pill("Use model defaults") {
-                acted = .sampling
-                advanced.resetSampling()
-            }
-            .help("Clear all three and use each model's own settings")
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, NotchSettingsChrome.inset).padding(.vertical, 11)
-        problemNote(.sampling)
-    }
-
-    /// One sampling number: what the service saved, the box to type a new one, and
-    /// why a typed value can't be used, in the same words the save would give.
-    @ViewBuilder private func samplingRow(_ title: String, hint: String, text: Binding<String>,
-                                          saved: String?, problem: String?) -> some View {
-        NotchSettingsRow(title, help: "\(hint). Empty uses the model's own setting.") {
-            Text(saved.map { "Saved: \($0)" } ?? "The model's own setting")
-        } control: {
-            NotchSettingsChrome.field(hint, text: text, label: title, width: 90)
-                .onSubmit {
-                    guard problem == nil else { return }
-                    acted = .sampling
-                    advanced.saveSampling()
-                }
-        }
-        if let problem {
-            NotchSettingsChrome.note(problem, tone: .bad)
-        }
-    }
-
     // MARK: GPU power
 
     @ViewBuilder private func gpu(_ state: AdvancedSettingsState) -> some View {
@@ -317,4 +280,108 @@ struct NotchSettingsModelsAdvanced: View {
                 increase: current < Self.wattsMax ? { value.wrappedValue = current == 0 ? 2 : current + 1 } : nil)
         }
     }
+}
+
+/// Models › Sampling, on the Models page under the model for each kind of work: temperature,
+/// top-p and top-k for replies on this Mac's engine. Nothing shows as a value until the
+/// service has confirmed it (`/settings/advanced`), and a save waits for its answer.
+struct NotchSettingsSampling: View {
+    /// Off only in the render fixtures, which never contact the service.
+    let refreshes: Bool
+    @StateObject private var advanced: AdvancedSettingsModel
+    /// This card's first read has come back, answered or not.
+    @State private var checked = false
+
+    /// `advanced` is the render fixtures' seeded model; the app always starts a fresh one.
+    init(refreshes: Bool, advanced: AdvancedSettingsModel? = nil) {
+        self.refreshes = refreshes
+        _advanced = StateObject(wrappedValue: advanced ?? AdvancedSettingsModel())
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let state = advanced.state {
+                sampling(state).disabled(advanced.busy)
+            } else {
+                NotchSettingsRow("Sampling", help: "How varied replies on this Mac's engine are.", detailLines: nil) {
+                    NotchSettingsChrome.status(advanced.loading || (refreshes && !checked) ? "Checking…" : "Not confirmed",
+                                               symbol: "questionmark.circle")
+                } control: {
+                    if advanced.loading {
+                        NotchSettingsChrome.spinner
+                    } else {
+                        NotchSettingsChrome.pill("Check") {
+                            Task { await advanced.refresh(); checked = true }
+                        }
+                        .disabled(!refreshes)
+                        .accessibilityLabel("Check sampling")
+                    }
+                }
+                if let problem = advanced.problem {
+                    NotchSettingsChrome.note(problem, tone: .bad)
+                }
+            }
+        }
+        .task {
+            guard refreshes else { return }
+            await advanced.refresh()
+            checked = true
+        }
+    }
+
+    @ViewBuilder private func sampling(_ state: AdvancedSettingsState) -> some View {
+        let t = AdvancedSettingsRules.temperature(advanced.temperatureText)
+        let p = AdvancedSettingsRules.topP(advanced.topPText)
+        let k = AdvancedSettingsRules.topK(advanced.topKText)
+        NotchSettingsRow("Sampling", help: "How varied replies on this Mac's engine are.", detailLines: nil) {
+            Text("How varied replies on this Mac's engine are. Leave a box empty to use the model's own setting.")
+        } control: {
+            if advanced.busy { NotchSettingsChrome.spinner }
+        }
+        NotchSettingsChrome.hairline
+        samplingRow("Temperature", hint: "0–2", text: $advanced.temperatureText,
+                    saved: state.temperature.map { AdvancedSettingsRules.text($0) }, problem: t.problemText)
+        NotchSettingsChrome.hairline
+        samplingRow("Top-p", hint: "0–1", text: $advanced.topPText,
+                    saved: state.topP.map { AdvancedSettingsRules.text($0) }, problem: p.problemText)
+        NotchSettingsChrome.hairline
+        samplingRow("Top-k", hint: "0–1000", text: $advanced.topKText,
+                    saved: state.topK.map(String.init), problem: k.problemText)
+        NotchSettingsChrome.hairline
+        SetupFlowLayout(spacing: 6) {
+            NotchSettingsChrome.pill("Save sampling", primary: true) {
+                advanced.saveSampling()
+            }
+            .disabled(t.problemText != nil || p.problemText != nil || k.problemText != nil)
+            NotchSettingsChrome.pill("Use model defaults") {
+                advanced.resetSampling()
+            }
+            .help("Clear all three and use each model's own settings")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, NotchSettingsChrome.inset).padding(.vertical, 11)
+        if let problem = advanced.problem {
+            NotchSettingsChrome.note(problem, tone: .bad)
+                .accessibilityLabel("Problem: \(problem)")
+        }
+    }
+
+    /// One sampling number: what the service saved, the box to type a new one, and
+    /// why a typed value can't be used, in the same words the save would give.
+    @ViewBuilder private func samplingRow(_ title: String, hint: String, text: Binding<String>,
+                                          saved: String?, problem: String?) -> some View {
+        NotchSettingsRow(title, help: "\(hint). Empty uses the model's own setting.") {
+            Text(saved.map { "Saved: \($0)" } ?? "The model's own setting")
+        } control: {
+            NotchSettingsChrome.field(hint, text: text, label: title, width: 90)
+                .onSubmit {
+                    guard problem == nil else { return }
+                    advanced.saveSampling()
+                }
+        }
+        if let problem {
+            NotchSettingsChrome.note(problem, tone: .bad)
+        }
+    }
+
 }

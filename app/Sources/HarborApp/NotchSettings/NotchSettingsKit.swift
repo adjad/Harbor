@@ -297,6 +297,68 @@ enum NotchSettingsChrome {
             .accessibilityHidden(true)
     }
 
+    /// A popup menu of choices, drawn as a pill with the chosen one and a chevron; the
+    /// chosen item has a checkmark. For a long list, where a chip per choice would wrap
+    /// over many lines. `title` gives each item's words.
+    static func dropdown(_ label: String, chosen: String?, options: [String], title: @escaping (String) -> String,
+                         pick: @escaping (String) -> Void) -> some View {
+        Menu {
+            ForEach(options, id: \.self) { option in
+                Button {
+                    if option != chosen { pick(option) }
+                } label: {
+                    if option == chosen {
+                        Label(title(option), systemImage: "checkmark")
+                    } else {
+                        Text(title(option))
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(chosen.map(title) ?? "Choose…").lineLimit(1).truncationMode(.middle)
+                    .font(.harbor(.body, weight: .medium)).foregroundStyle(Theme.textPrimary)
+                Image(systemName: "chevron.up.chevron.down").font(.harbor(size: 9, weight: .semibold))
+                    .foregroundStyle(Theme.textSecondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .frame(minHeight: Theme.iconButtonSize)
+            .background(Capsule().fill(Theme.chipFill))
+            .overlay(Capsule().strokeBorder(Theme.chipStroke, lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(label)
+        .accessibilityValue(chosen.map(title) ?? "None chosen")
+    }
+
+    /// A change that only takes effect once Harbor's service starts again: the
+    /// warning, and Restart now beside it, which restarts the service in place.
+    @ViewBuilder static func restartNote(_ text: String, restarting: Bool, problem: String?,
+                                         restart: @escaping () -> Void) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Text(restarting ? "Restarting Harbor's service…" : text)
+                .font(.harbor(.footnote)).foregroundStyle(restarting ? Theme.textSecondary : Theme.warn)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if restarting {
+                spinner
+            } else {
+                pill("Restart now", primary: true, action: restart)
+                    .help("Restart Harbor's service now so this change applies. Takes a few seconds.")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, inset).padding(.bottom, 10)
+        if let problem, !restarting {
+            note(problem, tone: .bad)
+        }
+    }
+
     /// Work in flight with no fraction to show.
     static var spinner: some View {
         ProgressView().controlSize(.small).tint(Theme.textSecondary)
@@ -335,3 +397,24 @@ extension Notification.Name {
     /// so settings already on screen move to it: a deep link to "Models" or "Google".
     static let harborSettingsSectionChanged = Notification.Name("harborSettingsSectionChanged")
 }
+
+/// Restarts Harbor's service from a settings page (BackendManager.restart, as the
+/// Cloud page already does on its own) and waits, bounded, until `applied` says the
+/// change is in force. False when it still isn't after `timeout` seconds.
+@MainActor
+enum HarborServiceRestart {
+    static func now(timeout: TimeInterval = 90, applied: @escaping () async -> Bool) async -> Bool {
+        NotificationCenter.default.post(name: .harborRestartBackend, object: nil)
+        // Give the old service a moment to stop, so its last answer isn't taken as the new one's.
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await applied() { return true }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+        }
+        return false
+    }
+
+    static let stillWaiting = "Harbor's service hasn't finished restarting. Check again in a moment."
+}
+
