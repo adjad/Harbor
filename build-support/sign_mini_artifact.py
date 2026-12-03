@@ -1,6 +1,9 @@
 """Separately approval-gated publisher signing; no production identity is included.
 
-Supply an already-open private RSA key descriptor with --key-fd. Key bytes never
+Supply an already-open private key descriptor with --key-fd: by default the
+32-byte ML-DSA-65 seed (post-quantum, needs macOS 26 or later), and --public-key
+holds the base64 ML-DSA-65 public key. --legacy-rsa signs the old schema 1
+(rsa-sha256, PEM keys) for mini nodes that cannot run ML-DSA yet. Key bytes never
 appear in argv, environment, output, or temporary files. This command is not run
 by ordinary artifact builds. The approved publisher supplies a bounded metadata
 lifetime and monotonically increasing release sequence.
@@ -16,7 +19,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "infra/mac-mini"))
-from artifact_signature import canonical, sign_statement, statement, verify_artifact
+from artifact_signature import CURRENT_SCHEMA, sign_statement, statement, trust_document, verify_artifact
 
 
 def main(argv=None):
@@ -32,6 +35,7 @@ def main(argv=None):
     parser.add_argument("--expires-at", type=int, required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--approved", action="store_true")
+    parser.add_argument("--legacy-rsa", action="store_true")
     args = parser.parse_args(argv)
     try:
         if not args.approved or os.environ.get("HARBOR_MINI_SIGNING_APPROVED") != "true":
@@ -54,12 +58,15 @@ def main(argv=None):
             raise ValueError()
         value = statement(key_id=args.key_id, source_commit=args.source_sha,
                           bundle_sha256=bundle_sha256, release_sequence=args.sequence,
-                          issued_at=args.issued_at, expires_at=args.expires_at)
+                          issued_at=args.issued_at, expires_at=args.expires_at,
+                          schema_version=1 if args.legacy_rsa else CURRENT_SCHEMA)
         if git("rev-parse", "HEAD") != args.source_sha.encode() or git("status", "--porcelain", "--untracked-files=all"):
             raise ValueError()
         signed = sign_statement(value, private_key_fd=args.key_fd)
         public = Path(args.public_key).read_text(encoding="ascii")
-        trust = canonical({"schema_version": 1, "keys": {args.key_id: public}})
+        if value["schema_version"] == 2:
+            public = public.strip()  # base64 key text; a trailing newline is not part of it
+        trust = trust_document({args.key_id: public}, schema_version=value["schema_version"])
         verify_artifact(raw, signed, trust, trust_sha256=hashlib.sha256(trust).hexdigest(),
                         key_id=args.key_id, source_commit=args.source_sha,
                         bundle_sha256=bundle_sha256, release_sequence=args.sequence, now=int(time.time()))

@@ -1,4 +1,4 @@
-"""Synthetic RSA publisher signatures only; no live identity or credential access."""
+"""Synthetic ML-DSA-65 and legacy RSA publisher signatures only; no live identity or credential access."""
 import base64
 import hashlib
 import importlib.util
@@ -15,26 +15,55 @@ sys.path.insert(0, str(ROOT / "infra/mac-mini"))
 import artifact_signature as signatures
 
 
-@pytest.fixture(scope="module")
-def synthetic_key(tmp_path_factory):
-    root = tmp_path_factory.mktemp("synthetic-publisher")
+PQ_AVAILABLE = signatures.pq_available()
+# Set HARBOR_REQUIRE_PQ=1 to make a missing ML-DSA path fail instead of skip.
+if os.environ.get("HARBOR_REQUIRE_PQ") == "1" and not PQ_AVAILABLE:
+    raise RuntimeError("HARBOR_REQUIRE_PQ=1 but the ML-DSA-65 helper cannot be built or run here")
+ML_DSA = pytest.mark.skipif(not PQ_AVAILABLE,
+    reason="ML-DSA-65 needs CryptoKit from the macOS 26 SDK and OS; covered by the macos-26 CI job")
+
+
+def rsa_key(root):
     private = root / "synthetic.pem"
     subprocess.run(["/usr/bin/openssl", "genrsa", "-out", str(private), "2048"],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     private.chmod(0o600)
     public = subprocess.check_output(["/usr/bin/openssl", "rsa", "-in", str(private), "-pubout"], stderr=subprocess.DEVNULL)
-    yield private, public
+    return private, public
+
+
+def ml_dsa_key(root):
+    """A synthetic 32-byte ML-DSA-65 seed; its public key comes from the helper."""
+    private = root / "synthetic.seed"
+    private.write_bytes(os.urandom(signatures.ML_DSA_65_SEED_BYTES))
+    private.chmod(0o600)
+    with private.open("rb") as seed:
+        public = signatures.ml_dsa_public_key(seed.fileno()).encode("ascii")
+    return private, public
+
+
+@pytest.fixture(scope="module", params=[pytest.param(2, id="ml-dsa-65", marks=ML_DSA), pytest.param(1, id="legacy-rsa")])
+def synthetic_key(request, tmp_path_factory):
+    """(private key path, public key text bytes, schema): seed + base64 for 2, PEM pair for 1."""
+    root = tmp_path_factory.mktemp("synthetic-publisher")
+    private, public = (ml_dsa_key if request.param == 2 else rsa_key)(root)
+    yield private, public, request.param
     private.unlink()
+
+
+def trust_for(public, schema):
+    return signatures.trust_document({signatures.digest(public): public.decode()}, schema_version=schema)
 
 
 @pytest.fixture
 def candidate(synthetic_key):
-    private, public = synthetic_key
+    private, public, schema = synthetic_key
     raw = b"synthetic immutable offline archive"
     identity = signatures.digest(public)
-    trust = signatures.canonical({"schema_version": 1, "keys": {identity: public.decode()}})
+    trust = trust_for(public, schema)
     value = signatures.statement(key_id=identity, source_commit="a" * 40,
-        bundle_sha256=signatures.digest(raw), release_sequence=12, issued_at=1000, expires_at=2000)
+        bundle_sha256=signatures.digest(raw), release_sequence=12, issued_at=1000, expires_at=2000,
+        schema_version=schema)
     with private.open("rb") as key:
         envelope = signatures.sign_statement(value, private_key_fd=key.fileno())
     kwargs = dict(trust_sha256=signatures.digest(trust), key_id=identity,
@@ -88,7 +117,7 @@ def test_signature_and_unknown_publisher(candidate):
     data["signature"] = base64.b64encode(bytes(256)).decode()
     with pytest.raises(signatures.SignatureRefused):
         signatures.verify_artifact(raw, signatures.canonical(data), trust, **kwargs)
-    trust = signatures.canonical({"schema_version": 1, "keys": {}})
+    trust = signatures.canonical({"schema_version": json.loads(trust)["schema_version"], "keys": {}})
     kwargs["trust_sha256"] = signatures.digest(trust)
     with pytest.raises(signatures.SignatureRefused):
         signatures.verify_artifact(raw, envelope, trust, **kwargs)
@@ -139,9 +168,9 @@ def test_signing_subprocess_receives_no_private_material(monkeypatch, synthetic_
         calls.append((argv, kwargs))
         return original(argv, **kwargs)
     monkeypatch.setattr(signatures.subprocess, "run", observed)
-    private, public = synthetic_key
+    private, public, schema = synthetic_key
     value = signatures.statement(key_id=signatures.digest(public), source_commit="a" * 40,
-        bundle_sha256="b" * 64, release_sequence=1, issued_at=1, expires_at=2)
+        bundle_sha256="b" * 64, release_sequence=1, issued_at=1, expires_at=2, schema_version=schema)
     with private.open("rb") as key:
         signatures.sign_statement(value, private_key_fd=key.fileno())
     argv, options = calls[-1]
@@ -206,12 +235,13 @@ def signed_runtime(tmp_path, synthetic_key):
     import node_prep
     path, archive_digest = bundle(tmp_path, runtime=True)
     raw, manifest = node_prep.validate_bundle(path, archive_digest)
-    private, public = synthetic_key
+    private, public, schema = synthetic_key
     identity = signatures.digest(public)
-    trust = signatures.canonical({'schema_version': 1, 'keys': {identity: public.decode()}})
+    trust = trust_for(public, schema)
     now = int(time.time())
     value = signatures.statement(key_id=identity, source_commit=manifest['source_commit'],
-        bundle_sha256=archive_digest, release_sequence=42, issued_at=now - 10, expires_at=now + 3600)
+        bundle_sha256=archive_digest, release_sequence=42, issued_at=now - 10, expires_at=now + 3600,
+        schema_version=schema)
     with private.open('rb') as key:
         envelope = signatures.sign_statement(value, private_key_fd=key.fileno())
     authentication = {'envelope': envelope, 'trust': trust, 'trust_sha256': signatures.digest(trust),
@@ -235,7 +265,7 @@ def altered_authentication(authentication, fault, synthetic_key):
         else:
             field, value = ('source_commit', 'e' * 40) if fault == 'source' else ('release_sequence', 41)
             envelope['statement'][field] = value
-            private, _ = synthetic_key
+            private = synthetic_key[0]
             with private.open('rb') as key:
                 result['envelope'] = signatures.sign_statement(envelope['statement'], private_key_fd=key.fileno())
             return result
@@ -490,3 +520,133 @@ def test_artifact_health_uses_only_synthetic_capacity_and_leases(tmp_path, monke
     assert resources.LOCK_ROOT == sentinel
     assert observed and all(not path.exists() for path in observed)
     assert not sentinel.exists()
+
+
+@ML_DSA
+def test_ml_dsa_is_the_default_and_rsa_is_never_accepted_under_ml_dsa_trust(tmp_path):
+    """A pinned schema 2 trust file cannot be downgraded to an RSA envelope, nor the reverse."""
+    rsa_private, rsa_public = rsa_key(tmp_path)
+    pq_private, pq_public = ml_dsa_key(tmp_path)
+    raw = b"synthetic immutable offline archive"
+    pq_value = signatures.statement(key_id=signatures.digest(pq_public), source_commit="a" * 40,
+        bundle_sha256=signatures.digest(raw), release_sequence=5, issued_at=1000, expires_at=2000)
+    assert pq_value["schema_version"] == 2 and pq_value["algorithm"] == "ml-dsa-65"
+    with pq_private.open("rb") as key:
+        pq_envelope = signatures.sign_statement(pq_value, private_key_fd=key.fileno())
+    assert len(base64.b64decode(json.loads(pq_envelope)["signature"])) == signatures.ML_DSA_65_SIGNATURE_BYTES
+    rsa_value = dict(pq_value, schema_version=1, algorithm="rsa-sha256", key_id=signatures.digest(rsa_public))
+    with rsa_private.open("rb") as key:
+        rsa_envelope = signatures.sign_statement(rsa_value, private_key_fd=key.fileno())
+    # An RSA key smuggled into a schema 2 trust file, with an RSA envelope.
+    mixed = signatures.trust_document({signatures.digest(rsa_public): rsa_public.decode()}, schema_version=2)
+    with pytest.raises(signatures.SignatureRefused):
+        signatures.verify_artifact(raw, rsa_envelope, mixed, trust_sha256=signatures.digest(mixed),
+            key_id=signatures.digest(rsa_public), source_commit="a" * 40, bundle_sha256=signatures.digest(raw),
+            release_sequence=5, now=1100)
+    # An ML-DSA envelope relabelled as schema 1 against the ML-DSA trust file.
+    relabelled = json.loads(pq_envelope)
+    relabelled["statement"].update(schema_version=1, algorithm="rsa-sha256")
+    pq_trust = trust_for(pq_public, 2)
+    with pytest.raises(signatures.SignatureRefused):
+        signatures.verify_artifact(raw, signatures.canonical(relabelled), pq_trust, trust_sha256=signatures.digest(pq_trust),
+            key_id=signatures.digest(pq_public), source_commit="a" * 40, bundle_sha256=signatures.digest(raw),
+            release_sequence=5, now=1100)
+    # The RSA key in schema 2 trust with the RSA signature relabelled as schema 2.
+    as_two = json.loads(rsa_envelope)
+    as_two["statement"].update(schema_version=2, algorithm="ml-dsa-65")
+    with pytest.raises(signatures.SignatureRefused):
+        signatures.verify_artifact(raw, signatures.canonical(as_two), mixed, trust_sha256=signatures.digest(mixed),
+            key_id=signatures.digest(rsa_public), source_commit="a" * 40, bundle_sha256=signatures.digest(raw),
+            release_sequence=5, now=1100)
+    # The reverse: an ML-DSA key and envelope under a schema 1 trust file, either label.
+    old_trust = trust_for(pq_public, 1)
+    for envelope in (pq_envelope, signatures.canonical(relabelled)):
+        with pytest.raises(signatures.SignatureRefused):
+            signatures.verify_artifact(raw, envelope, old_trust, trust_sha256=signatures.digest(old_trust),
+                key_id=signatures.digest(pq_public), source_commit="a" * 40, bundle_sha256=signatures.digest(raw),
+                release_sequence=5, now=1100)
+    # A well-formed ML-DSA-65 signature from another seed reaches the helper and is refused.
+    (tmp_path / "other").mkdir()
+    other_private, _ = ml_dsa_key(tmp_path / "other")
+    with other_private.open("rb") as key:
+        forged = json.loads(signatures.sign_statement(pq_value, private_key_fd=key.fileno()))
+    with pytest.raises(signatures.SignatureRefused):
+        signatures.verify_artifact(raw, signatures.canonical({"statement": pq_value, "signature": forged["signature"]}),
+            pq_trust, trust_sha256=signatures.digest(pq_trust), key_id=signatures.digest(pq_public),
+            source_commit="a" * 40, bundle_sha256=signatures.digest(raw), release_sequence=5, now=1100)
+    # An ML-DSA signature over a different message never verifies.
+    tampered = json.loads(pq_envelope)
+    tampered["statement"]["release_sequence"] = 6
+    with pytest.raises(signatures.SignatureRefused):
+        signatures.verify_artifact(raw, signatures.canonical(tampered), pq_trust, trust_sha256=signatures.digest(pq_trust),
+            key_id=signatures.digest(pq_public), source_commit="a" * 40, bundle_sha256=signatures.digest(raw),
+            release_sequence=6, now=1100)
+
+
+@ML_DSA
+def test_publisher_rotation_from_rsa_to_ml_dsa_keeps_the_release_ledger(tmp_path):
+    """Old-to-new migration: a node that consumed RSA releases accepts the next ML-DSA release
+    with the same ledger file, and still refuses replays and lower sequences afterwards."""
+    tmp_path.chmod(0o700)
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    ledger = tmp_path / "releases.json"
+    raw = b"synthetic immutable offline archive"
+    rsa_private, rsa_public = rsa_key(keys)
+    pq_private, pq_public = ml_dsa_key(keys)
+
+    def release(private, public, schema, sequence):
+        trust = trust_for(public, schema)
+        value = signatures.statement(key_id=signatures.digest(public), source_commit="a" * 40,
+            bundle_sha256=signatures.digest(raw), release_sequence=sequence, issued_at=1000, expires_at=2000,
+            schema_version=schema)
+        with private.open("rb") as key:
+            envelope = signatures.sign_statement(value, private_key_fd=key.fileno())
+        return signatures.verify_artifact(raw, envelope, trust, trust_sha256=signatures.digest(trust),
+            key_id=signatures.digest(public), source_commit="a" * 40, bundle_sha256=signatures.digest(raw),
+            release_sequence=sequence, now=1100)
+
+    signatures.consume_release(release(rsa_private, rsa_public, 1, 7), ledger, now=1100)
+    before = json.loads(ledger.read_text())
+    assert set(before) == {"schema_version", "release_sequence", "statement_sha256"} and before["release_sequence"] == 7
+    pq_receipt = release(pq_private, pq_public, 2, 8)
+    signatures.consume_release(pq_receipt, ledger, now=1100)
+    after = json.loads(ledger.read_text())
+    assert after["release_sequence"] == 8 and after["statement_sha256"] == pq_receipt.statement_sha256
+    with pytest.raises(signatures.SignatureRefused):
+        signatures.consume_release(pq_receipt, ledger, now=1100)
+    with pytest.raises(signatures.SignatureRefused):
+        signatures.consume_release(release(rsa_private, rsa_public, 1, 7), ledger, now=1100)
+
+
+@ML_DSA
+def test_ml_dsa_signer_reads_the_seed_only_from_its_descriptor(monkeypatch, tmp_path):
+    private, public = ml_dsa_key(tmp_path)
+    original = signatures.subprocess.run
+    calls = []
+    def observed(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return original(argv, **kwargs)
+    monkeypatch.setattr(signatures.subprocess, "run", observed)
+    seed = private.read_bytes()
+    value = signatures.statement(key_id=signatures.digest(public), source_commit="a" * 40,
+        bundle_sha256="b" * 64, release_sequence=1, issued_at=1, expires_at=2)
+    with private.open("rb") as key:
+        signatures.sign_statement(value, private_key_fd=key.fileno())
+    argv, options = calls[-1]
+    assert argv[1:2] == ["sign"] and argv[-1].startswith("/dev/fd/")
+    assert all(seed.hex() not in str(part) for part in argv) and seed not in options["input"]
+    assert options["env"] == {"PATH": "/usr/bin:/bin"} and options["stderr"] == subprocess.DEVNULL
+
+
+def test_schema_fixes_the_algorithm():
+    for schema, algorithm in ((1, "rsa-sha256"), (2, "ml-dsa-65")):
+        value = signatures.statement(key_id="a" * 64, source_commit="a" * 40, bundle_sha256="b" * 64,
+            release_sequence=1, issued_at=1, expires_at=2, schema_version=schema)
+        assert value["algorithm"] == algorithm
+        with pytest.raises(signatures.SignatureRefused):
+            signatures.validate_statement(dict(value, algorithm=signatures.ALGORITHMS[3 - schema]))
+    assert signatures.CURRENT_SCHEMA == 2
+    with pytest.raises(signatures.SignatureRefused):
+        signatures.statement(key_id="a" * 64, source_commit="a" * 40, bundle_sha256="b" * 64,
+            release_sequence=1, issued_at=1, expires_at=2, schema_version=3)
