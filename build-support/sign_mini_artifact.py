@@ -64,6 +64,8 @@ def main(argv=None):
             raise ValueError()
         signed = sign_statement(value, private_key_fd=args.key_fd)
         public = Path(args.public_key).read_text(encoding="ascii")
+        if value["schema_version"] == 2:
+            public = public.strip()  # base64 key text; a trailing newline is not part of it
         trust = trust_document({args.key_id: public}, schema_version=value["schema_version"])
         verify_artifact(raw, signed, trust, trust_sha256=hashlib.sha256(trust).hexdigest(),
                         key_id=args.key_id, source_commit=args.source_sha,

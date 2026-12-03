@@ -122,22 +122,59 @@ struct HarborPQSignature {
 _pq_helper = None
 
 
+def _remove_tree(path):
+    import shutil
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def pq_developer_dir():
+    """Optional HARBOR_PQ_DEVELOPER_DIR: an Xcode 26 to build only this helper with,
+    so a Mac whose selected toolchain stays on the pinned Xcode can still verify ML-DSA."""
+    value = os.environ.get("HARBOR_PQ_DEVELOPER_DIR")
+    if value is None:
+        return None
+    path = Path(value)
+    if not path.is_absolute() or path.resolve() != path or not path.is_dir():
+        refused()
+    return str(path)
+
+
 def pq_helper():
-    """Path of a privately compiled ML-DSA-65 helper; refused where CryptoKit lacks it."""
+    """Path of a privately compiled ML-DSA-65 helper; refused where CryptoKit lacks it.
+
+    Built once per process. The compile directory (sources and a ~30 MB module
+    cache) is removed straight away; the binary's own directory at exit."""
     global _pq_helper
+    if _pq_helper is False:
+        refused()
     if _pq_helper is None:
-        root = Path(tempfile.mkdtemp(prefix="harbor-pq-signature-"))
-        os.chmod(root, 0o700)
-        source, binary = root / "main.swift", root / "harbor-pq-signature"
-        source.write_text(PQ_HELPER_SWIFT, encoding="utf-8")
+        import atexit
+        _pq_helper = False
+        environment = {"PATH": "/usr/bin:/bin"}
+        developer = pq_developer_dir()
+        if developer:
+            environment["DEVELOPER_DIR"] = developer
         try:
-            result = subprocess.run(["/usr/bin/swiftc", "-O", "-parse-as-library",
-                                     "-module-cache-path", str(root / "cache"), str(source), "-o", str(binary)],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600,
-                                    env={"PATH": "/usr/bin:/bin", "HOME": str(root), "TMPDIR": str(root)})
-        except (OSError, subprocess.SubprocessError):
+            home = Path(tempfile.mkdtemp(prefix="harbor-pq-signature-"))
+        except OSError:
             refused()
+        atexit.register(_remove_tree, str(home))
+        build = home / "build"
+        build.mkdir(mode=0o700)
+        source, binary = build / "main.swift", home / "harbor-pq-signature"
+        try:
+            source.write_text(PQ_HELPER_SWIFT, encoding="utf-8")
+            result = subprocess.run(["/usr/bin/swiftc", "-O", "-parse-as-library",
+                                     "-module-cache-path", str(build / "cache"), str(source), "-o", str(binary)],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600,
+                                    env=dict(environment, HOME=str(build), TMPDIR=str(build)))
+        except (OSError, subprocess.SubprocessError):
+            _remove_tree(str(home))
+            refused()
+        finally:
+            _remove_tree(str(build))
         if result.returncode or not binary.is_file():
+            _remove_tree(str(home))
             refused()
         _pq_helper = (str(binary), hashlib.sha256(binary.read_bytes()).hexdigest())
     path, sealed = _pq_helper

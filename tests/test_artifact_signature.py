@@ -551,7 +551,30 @@ def test_ml_dsa_is_the_default_and_rsa_is_never_accepted_under_ml_dsa_trust(tmp_
         signatures.verify_artifact(raw, signatures.canonical(relabelled), pq_trust, trust_sha256=signatures.digest(pq_trust),
             key_id=signatures.digest(pq_public), source_commit="a" * 40, bundle_sha256=signatures.digest(raw),
             release_sequence=5, now=1100)
-    # An ML-DSA signature over a different context or message never verifies.
+    # The RSA key in schema 2 trust with the RSA signature relabelled as schema 2.
+    as_two = json.loads(rsa_envelope)
+    as_two["statement"].update(schema_version=2, algorithm="ml-dsa-65")
+    with pytest.raises(signatures.SignatureRefused):
+        signatures.verify_artifact(raw, signatures.canonical(as_two), mixed, trust_sha256=signatures.digest(mixed),
+            key_id=signatures.digest(rsa_public), source_commit="a" * 40, bundle_sha256=signatures.digest(raw),
+            release_sequence=5, now=1100)
+    # The reverse: an ML-DSA key and envelope under a schema 1 trust file, either label.
+    old_trust = trust_for(pq_public, 1)
+    for envelope in (pq_envelope, signatures.canonical(relabelled)):
+        with pytest.raises(signatures.SignatureRefused):
+            signatures.verify_artifact(raw, envelope, old_trust, trust_sha256=signatures.digest(old_trust),
+                key_id=signatures.digest(pq_public), source_commit="a" * 40, bundle_sha256=signatures.digest(raw),
+                release_sequence=5, now=1100)
+    # A well-formed ML-DSA-65 signature from another seed reaches the helper and is refused.
+    (tmp_path / "other").mkdir()
+    other_private, _ = ml_dsa_key(tmp_path / "other")
+    with other_private.open("rb") as key:
+        forged = json.loads(signatures.sign_statement(pq_value, private_key_fd=key.fileno()))
+    with pytest.raises(signatures.SignatureRefused):
+        signatures.verify_artifact(raw, signatures.canonical({"statement": pq_value, "signature": forged["signature"]}),
+            pq_trust, trust_sha256=signatures.digest(pq_trust), key_id=signatures.digest(pq_public),
+            source_commit="a" * 40, bundle_sha256=signatures.digest(raw), release_sequence=5, now=1100)
+    # An ML-DSA signature over a different message never verifies.
     tampered = json.loads(pq_envelope)
     tampered["statement"]["release_sequence"] = 6
     with pytest.raises(signatures.SignatureRefused):

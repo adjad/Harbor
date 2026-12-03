@@ -52,7 +52,9 @@ primitive Harbor itself chose.
   `service/attachment_child.py`). The module therefore embeds a ~50-line Swift
   helper (`PQ_HELPER_SWIFT`) and compiles it once per process with
   `/usr/bin/swiftc` into a private 0700 temporary directory, re-hashing the binary
-  before every use. The source is embedded, not shipped as a file, because the
+  before every use. The compile directory is removed at once and the binary's at
+  exit. `HARBOR_PQ_DEVELOPER_DIR` may name an Xcode 26 used only for this helper,
+  so a Mac whose selected Xcode stays on the pinned toolchain can still verify. The source is embedded, not shipped as a file, because the
   receiver runs on the mini as concatenated Python source. The seed reaches the
   helper only as an inherited descriptor (`/dev/fd/N`); the statement goes in on
   stdin; nothing secret is in argv, the environment, output or a temporary file.
@@ -71,7 +73,10 @@ primitive Harbor itself chose.
   trust file; the node keeps its ledger, accepts it, and still refuses replays
   and lower sequences. There was no encrypted data to re-encrypt.
 - **Signing tool.** `build-support/sign_mini_artifact.py` signs schema 2 by
-  default (`--key-fd` is the ML-DSA seed, `--public-key` the base64 public key).
+  default (`--key-fd` is the ML-DSA seed, `--public-key` a file holding the base64
+  public key; the key id is the SHA-256 of that base64 text without a trailing
+  newline). The public key for a seed comes from
+  `artifact_signature.ml_dsa_public_key(fd)`.
   `--legacy-rsa` still signs schema 1 for nodes that cannot run ML-DSA yet.
 - **Tests.** `tests/test_artifact_signature.py` runs every case for both schemas
   (ML-DSA cases skip only where CryptoKit lacks ML-DSA; `HARBOR_REQUIRE_PQ=1`
@@ -84,10 +89,12 @@ primitive Harbor itself chose.
 
 ML-DSA in CryptoKit needs the macOS 26 SDK to compile and macOS 26 to run. The
 repository's pinned toolchain is Xcode 16.4 / Swift 6.1.2 (`build-support/toolchain.json`),
-the PR build jobs run on `macos-15`, `node_prep.py` qualifies the mini's helper
-compiler against that same Swift 6.1.2 pin, and the app's minimum is macOS 14. A
-mini node on that toolchain cannot build the ML-DSA helper (verification fails
-closed). Removing schema 1 now would leave such nodes unable to install anything.
+the PR build jobs run on `macos-15`, `node_prep.py` refuses to build the
+primary's Keychain helper unless the selected `/usr/bin/swiftc` is exactly that
+Swift 6.1.2, and the app's minimum is macOS 14. A primary or mini whose selected
+toolchain is that pin cannot build the ML-DSA helper unless
+`HARBOR_PQ_DEVELOPER_DIR` points at an installed Xcode 26 (otherwise verification
+fails closed). Removing schema 1 now would leave such nodes unable to install anything.
 Schema 1 is therefore kept for verification only under a schema 1 pin and for
 signing only with an explicit `--legacy-rsa`. **Remove schema 1 once the pinned
 toolchain moves to Xcode 26 and every mini node has a schema 2 trust pin.** There
@@ -103,6 +110,8 @@ on schema 1 today.
 | Email-reply send envelope | `service/assistant/email_reply_api.py` | HMAC-SHA256, per-process 32-byte key, 16-byte nonce |
 | Attachment save seal, Gmail behavior cache proof | `service/attachment_save.py`, `service/gmail_behavior_history.py` | HMAC-SHA256, per-process 32-byte keys |
 | Mini pagination cursors | `mini/store.py` | HMAC-SHA256, 32-byte key |
+| Managed live-QA backend proofs | `build-support/managed_live_qa/secure_backend.py`, `native_main.swift` | HMAC-SHA256 |
+| Salted opaque ids (not auth) | `service/attention/runner.py`, `service/proactive/accuracy_check.py` | HMAC-SHA256, 16- and 32-byte salts |
 | App-to-service, gateway, mini and Air bearer secrets | `service/local_http.py`, `service/gateway_link.py`, `mini/http.py`, `air/air_periodic.py`, `app/Sources/HarborApp/BackendCredentials.swift` | 256-bit CSPRNG secrets, constant-time compare |
 | Keychain items | `BrowserBridgeCredentials.swift`, `BackendCredentials.swift`, `SettingsLoader.swift`, `StudyCredentialStore.swift`, `ios/App/Keychain.swift`, `service/config/*` | Generic passwords holding random or provider secrets; no asymmetric keys |
 | Integrity pins | `build-support/*.lock`, `toolchain.json`, `engine.py`, `bootstrap_uv.py`, `SHA256SUMS`, corpus and skill-trust hashes | SHA-256 |
@@ -128,7 +137,7 @@ command name in shell-policy lists, never as a hash.
 | --- | --- | --- |
 | Developer ID code signing, notarization (`notarytool`, ES256 API-key JWT), Gatekeeper, `codesign --verify`, `SecStaticCodeCheckValidity` | Apple | Classical signatures in Apple's PKI. Ad-hoc signatures (the default public build) carry only SHA-256 code-directory hashes. |
 | TLS for cloud models, Google APIs, web fetches | Apple `URLSession`; Python `ssl` with `certifi` roots | Key exchange is whatever the OS stack and server negotiate. macOS 26 `URLSession` offers the hybrid X25519MLKEM768 group where servers support it; Python's linked OpenSSL decides for httpx. No pinning in Harbor. |
-| Phone-to-Mac transport | Tailscale (WireGuard: X25519, ChaCha20-Poly1305) | Harbor adds no TLS on top of the tailnet; WireGuard's X25519 handshake is classical. Harbor's own bearer token and HMAC on top are symmetric. |
+| Phone-to-Mac, primary-to-mini and Air links | Tailscale (WireGuard: X25519, ChaCha20-Poly1305; Tailscale SSH) | Harbor adds no TLS on top of the tailnet; WireGuard's X25519 handshake is classical, so recorded traffic is exposed to a future quantum attacker ("harvest now, decrypt later"). That includes the primary's export of the mini's `mini-inference` and `mini-node` credentials over Tailscale SSH (`infra/mac-mini/node_prep.py`). Harbor's own bearer tokens and HMACs on top are symmetric. |
 | Gmail OAuth, Gmail API, IMAP, Canvas, Google Drive | Google, mail providers, Instructure | Their TLS and token formats. |
 | GitHub Actions pins and git object ids, SPM revisions | GitHub, git | SHA-1 object ids; git's SHA-256 transition is upstream. |
 | oMLX engine signature (`TeamIdentifier` check) | oMLX vendor, Apple | Apple code signing. |
@@ -136,12 +145,17 @@ command name in shell-policy lists, never as a hash.
 ## Risks and follow-ups
 
 - **Toolchain.** ML-DSA needs Xcode 26 and macOS 26. Until the pinned toolchain
-  and CI images move, the macos-15 jobs test only the legacy RSA schema; the
-  separate macos-26 job covers ML-DSA. It is not yet part of the required
-  `Verified macOS artifact` check.
+  and CI images move, the macos-15 jobs test only the legacy RSA schema. The
+  separate macos-26 job runs `scripts/pq_signature_check.py` (sign, verify,
+  tamper, substitution, both downgrade directions, RSA-to-ML-DSA ledger
+  rotation); the full ML-DSA pytest cases, including the node_prep and receiver
+  integration, run only on a macOS 26 Mac (locally with `HARBOR_REQUIRE_PQ=1`).
+  The job is not yet part of the required `Verified macOS artifact` check.
 - **Helper compile.** Verification compiles a Swift helper on first use (a few
   seconds) and needs `/usr/bin/swiftc` with the macOS 26 SDK on the verifying Mac.
   Without it, ML-DSA verification is refused (fails closed).
-- **Phone transport.** If the tailnet is ever dropped, the phone link would need
-  its own post-quantum channel (for example X-Wing / ML-KEM-768 + X25519 from
-  CryptoKit) rather than plain HTTP.
+- **Tailnet links.** Credential export to the mini and the phone, mini and Air
+  links rely on WireGuard's classical key exchange. A Harbor-level post-quantum
+  channel (for example X-Wing / ML-KEM-768 + X25519 from CryptoKit) would be new
+  protocol work, and the app's macOS 14 minimum and the iOS side would need
+  matching OS versions; it is not done here.

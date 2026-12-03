@@ -69,6 +69,21 @@ def main():
         mixed = signatures.trust_document({rsa_id: rsa_public.decode()}, schema_version=2)
         checks["RSA envelope under ML-DSA trust refused"] = refused(lambda: signatures.verify_artifact(
             raw, rsa_envelope, mixed, **dict(args, trust_sha256=signatures.digest(mixed), key_id=rsa_id)))
+        # Rotation: a ledger that consumed an RSA release accepts the next ML-DSA one.
+        node = root / "node"
+        node.mkdir(mode=0o700)
+        ledger = node / "releases.json"
+        rsa_trust = signatures.trust_document({rsa_id: rsa_public.decode()}, schema_version=1)
+        rsa_old = dict(rsa_value, release_sequence=2)
+        with rsa.open("rb") as key:
+            old_envelope = signatures.sign_statement(rsa_old, private_key_fd=key.fileno())
+        signatures.consume_release(signatures.verify_artifact(raw, old_envelope, rsa_trust, **dict(
+            args, trust_sha256=signatures.digest(rsa_trust), key_id=rsa_id, release_sequence=2)), ledger, now=1100)
+        receipt = signatures.verify_artifact(raw, envelope, trust, **args)
+        signatures.consume_release(receipt, ledger, now=1100)
+        checks["RSA-to-ML-DSA rotation keeps the release ledger"] = (
+            json.loads(ledger.read_text())["release_sequence"] == 3
+            and refused(lambda: signatures.consume_release(receipt, ledger, now=1100)))
     for name, ok in checks.items():
         print(("ok    " if ok else "FAIL  ") + name)
     return 0 if all(checks.values()) else 1
