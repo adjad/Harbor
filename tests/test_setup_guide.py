@@ -1157,3 +1157,18 @@ def test_apply_refuses_a_download_that_failed_harbors_check(automatic_apply_stat
     else:
         assert asyncio.run(main.setup_apply({"model": TUNED})) == {"ok": True}
         assert config.role_to_model("fast") == TUNED
+
+
+def test_simulated_memory_only_ever_lowers_the_reading(monkeypatch):
+    from service.engine import manager
+    from service.setup import hardware as hw
+    real = 24 * 2**30
+    monkeypatch.delenv(hw.SIMULATE_MEMORY_ENV, raising=False)
+    assert hw.simulated_memory_bytes(real) == real
+    monkeypatch.setenv(hw.SIMULATE_MEMORY_ENV, "8")
+    assert hw.simulated_memory_bytes(real) == 8 * 2**30
+    assert hw.detect_hardware(lambda args: str(real) if args == ["hw.memsize"] else "Apple M5 Pro").ram_gb == 8
+    assert manager.harbor_memory(manager.physical_memory_bytes())["memory_guard_custom_ceiling_gb"] == 7.2
+    for raw in ("64", "0", "-1", "eight", ""):
+        monkeypatch.setenv(hw.SIMULATE_MEMORY_ENV, raw)
+        assert hw.simulated_memory_bytes(real) == real

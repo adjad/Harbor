@@ -191,10 +191,12 @@ _EARLIER_HARBOR_TIERS = frozenset({"aggressive"})
 
 
 def physical_memory_bytes() -> int:
+    from service.setup.hardware import simulated_memory_bytes
     try:
-        return int(os.sysconf("SC_PAGE_SIZE")) * int(os.sysconf("SC_PHYS_PAGES"))
+        real = int(os.sysconf("SC_PAGE_SIZE")) * int(os.sysconf("SC_PHYS_PAGES"))
     except (ValueError, OSError, AttributeError):
         return 0
+    return simulated_memory_bytes(real)
 
 
 def ceiling_gb(total_bytes: int) -> float:
