@@ -1896,3 +1896,142 @@ def test_a_newer_behavior_db_pauses_the_runtime_and_keeps_the_file(tmp_path, sto
         assert not list(home.glob("behavior.db.schema-*.bak"))
     finally:
         rt.close()
+
+
+# --------------------------------------------------------------------------
+# M1-M4 Macs: the phraser's and interpreter's time bounds (audit T5)
+# --------------------------------------------------------------------------
+
+def _perf(monkeypatch, name):
+    from service.inference import throughput
+    monkeypatch.setenv("HARBOR_PERF_CLASS", name)
+    throughput._reset_for_tests()
+    monkeypatch.setattr("service.inference.remote_policy.remote_only_profile", lambda: None)
+
+
+def test_phraser_bound_is_unchanged_on_an_m5_pro_for_a_nudge(monkeypatch):
+    from service.assistant.behavior_phraser import TIMEOUT_S, budget_s
+    from service.behavior.phraser import PHRASE_SYSTEM
+    _perf(monkeypatch, "m5_pro")
+    assert budget_s(TIMEOUT_S, prompt_chars=len(PHRASE_SYSTEM) + 1500, out_tokens=200) == TIMEOUT_S
+
+
+def test_phraser_bound_grows_on_a_base_m1_within_its_cap_and_reaches_the_client(monkeypatch):
+    from service.assistant import behavior_phraser as P
+    from service.inference import omlx_client
+    _perf(monkeypatch, "m1")
+    _target(monkeypatch)
+    monkeypatch.setattr("service.config.no_thinking_kwargs", lambda model: {})
+    made = []
+
+    class Recording(FakeClient):
+        def __init__(self, *, target=None, timeout=None):
+            super().__init__("You usually hit the gym around 6:30.")
+            made.append(timeout)
+    monkeypatch.setattr(omlx_client, "OMLXClient", Recording)
+    assert P.HarborPhraser().phrase("habit_conflict", {"habit": "gym", "time": "6:30"})
+    assert len(made) == 1 and P.TIMEOUT_S < made[0] <= P.MAX_TIMEOUT_S
+    big = P.budget_s(P.TIMEOUT_S, prompt_chars=40_000, out_tokens=1400)
+    assert big == P.MAX_TIMEOUT_S
+
+
+def test_phraser_bound_on_a_remote_profile_is_unchanged(monkeypatch):
+    from service.assistant.behavior_phraser import TIMEOUT_S, budget_s
+    from tests.fixtures.remote_inference import example_profile
+    _perf(monkeypatch, "m1")
+    monkeypatch.setattr("service.inference.remote_policy.remote_only_profile", lambda: example_profile())
+    assert budget_s(TIMEOUT_S, prompt_chars=40_000, out_tokens=1400) == TIMEOUT_S
+
+
+def test_phraser_gives_way_at_once_when_a_turn_starts(monkeypatch):
+    import threading
+    import time as _time
+    from service import idle
+    from service.assistant.behavior_phraser import HarborPhraser
+    _perf(monkeypatch, "m1")                    # a long bound: only the turn can end the call early
+    _target(monkeypatch)
+    monkeypatch.setattr("service.config.no_thinking_kwargs", lambda model: {})
+    cancelled = []
+
+    class Slow(FakeClient):
+        async def chat(self, model, messages, **kw):
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
+            return await super().chat(model, messages, **kw)
+    timer = threading.Timer(0.3, idle.begin_foreground)
+    started = _time.monotonic()
+    timer.start()
+    try:
+        assert HarborPhraser(client_factory=lambda t: Slow("hi")).phrase("x", {"a": "hi"}) is None
+    finally:
+        timer.join()
+        idle.end_foreground()
+    assert cancelled == [True] and _time.monotonic() - started < 3
+
+
+def _backoff_runtime(tmp_path, monkeypatch, outcomes):
+    from service.assistant.behavior_sources import Batch
+    from service.behavior.engine import BehaviorEngine
+    monkeypatch.setenv("HARBOR_BEHAVIOR", "1")
+
+    class Fake:
+        timed_out = False
+
+        def interpret(self, *a, **kw):
+            self.timed_out = outcomes.pop(0)
+            return dict(state="unknown", patterns=[], demands=[])
+    record = dict(id="source:arbitrary", source="messages", reference={"identity": "arbitrary"},
+                  ts=NOW, text="The calibration is due tomorrow.", direction="incoming")
+    rt = br.BehaviorRuntime(tmp_path, local_factory=lambda p: BehaviorEngine(p, tz="UTC", clock=lambda: NOW),
+                            behavior_sources_fn=lambda _: Batch([record], [], [], {}),
+                            behavior_interpreter=Fake(), role_key_fn=lambda: "fake", clock=lambda: NOW)
+    rt.call("configure_signals", {"email": True, "interpretation": True}, NOW)
+    return rt
+
+
+def test_interpretation_backs_off_after_model_timeouts(tmp_path, monkeypatch):
+    outcomes = [True, True, False, True]
+    rt = _backoff_runtime(tmp_path, monkeypatch, outcomes)
+    try:
+        rt._refresh_availability(NOW)
+        assert rt._interpret_retry_at == NOW + br.INTERPRET_BACKOFF_S
+        rt._refresh_availability(NOW + 1)
+        assert rt._interpret_retry_at == NOW + 1 + 2 * br.INTERPRET_BACKOFF_S     # doubles in a row
+        rt._refresh_availability(NOW + 2)                                          # a call that fits
+        assert rt._interpret_timeouts == 0
+        rt._refresh_availability(NOW + 3)
+        assert rt._interpret_retry_at == NOW + 3 + br.INTERPRET_BACKOFF_S          # starts over
+        assert outcomes == []
+        rt.call("configure_signals", {"email": True, "interpretation": True}, NOW)
+        assert rt._interpret_retry_at == 0.0                                       # new settings: try now
+    finally:
+        rt.close()
+
+
+def test_interpretation_backoff_caps_at_an_hour(tmp_path, monkeypatch):
+    rt = _backoff_runtime(tmp_path, monkeypatch, [True] * 8)
+    try:
+        for i in range(8):
+            rt._refresh_availability(NOW + i)
+        assert rt._interpret_retry_at == NOW + 7 + br.INTERPRET_BACKOFF_MAX_S
+    finally:
+        rt.close()
+
+
+def test_a_backed_off_interpretation_is_skipped_by_the_work_pass(tmp_path, store, monkeypatch):
+    rt = _real_engine_runtime(tmp_path / "home", monkeypatch)
+    calls = []
+    monkeypatch.setattr(rt, "_refresh_availability", lambda now: calls.append(now))
+    try:
+        rt._availability_attempt = 0.0
+        rt._interpret_retry_at = NOW + 60
+        rt.work(store, NOW)
+        assert calls == []
+        rt._interpret_retry_at = NOW - 1
+        rt.work(store, NOW)
+        assert calls == [NOW]
+    finally:
+        rt.close()

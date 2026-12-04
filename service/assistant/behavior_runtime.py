@@ -75,6 +75,11 @@ TICK_S = 30.0
 AUTO_ACTION_TRIAL_S = 3 * 86400
 _ENGAGED_KEY = "auto_actions_engaged"
 INGEST_EVERY_S = 300.0
+# After the interpreter's model call runs out of time (a slow Mac, a busy engine),
+# interpretation waits this long before trying again, doubling per timeout in a
+# row up to INTERPRET_BACKOFF_MAX_S, instead of paying for the same call every pass.
+INTERPRET_BACKOFF_S = 600.0
+INTERPRET_BACKOFF_MAX_S = 3600.0
 MINE_EVERY_S = 1800.0
 NUDGE_EVERY_S = 60.0
 FORCE_WAIT_S = 30.0        # /behavior/run waits this long for a running tick
@@ -357,6 +362,9 @@ class BehaviorRuntime:
         self._seed_status = None
         self._planning_store = None
         self._availability_attempt = 0.0
+        self._interpret_timeouts = 0
+        self._interpret_retry_at = 0.0
+        self._last_interpreter = None
         self._availability_cancel = threading.local()
         self._local_engine = None
         self._nudge_sources_fn = nudge_sources_fn
@@ -494,6 +502,7 @@ class BehaviorRuntime:
                 self._availability_cache = None
                 self._seed_status = None
                 self._availability_attempt = 0.0
+                self._interpret_retry_at = 0.0
                 return self.local_engine().configure_signals(*args, **kwargs)
         if method.startswith("history_") or method in {"observe_activity", "activity_lease"}:
             with self._in_flight(), self._work_lock:
@@ -701,6 +710,27 @@ class BehaviorRuntime:
         """Worker-only bounded interpretation. Never called by a planning GET."""
         self._availability_attempt = now
         cancellation = getattr(self._availability_cancel, "event", None) or threading.Event()
+        try:
+            self._refresh_availability_once(now, cancellation)
+        finally:
+            self._note_interpretation(now)
+
+    def _note_interpretation(self, now):
+        """Back off after the interpreter's model call ran out of time: the same call
+        on the same Mac would most likely run out again on the next pass."""
+        interpreter = getattr(self, "_last_interpreter", None)
+        self._last_interpreter = None
+        if interpreter is None:
+            return
+        if getattr(interpreter, "timed_out", False):
+            interpreter.timed_out = False
+            self._interpret_timeouts += 1
+            wait = min(INTERPRET_BACKOFF_MAX_S, INTERPRET_BACKOFF_S * 2 ** (self._interpret_timeouts - 1))
+            self._interpret_retry_at = now + wait
+        else:
+            self._interpret_timeouts = 0
+
+    def _refresh_availability_once(self, now, cancellation):
         engine = self.local_engine()
         if not hasattr(engine, "signal_settings"):
             return
@@ -747,7 +777,7 @@ class BehaviorRuntime:
             if type(baseline) is not Witness or not baseline.current():
                 self._availability_cache = None
                 return
-            interpreter = self._interpreter or Interpreter()
+            interpreter = self._last_interpreter = self._interpreter or Interpreter()
             result = None
             if batch.snapshots:
                 seed = Seed(seed_index)
@@ -1524,7 +1554,7 @@ class BehaviorRuntime:
                 self.errors["engine"] = f"{type(exc).__name__}: {exc}"[:200]
             explicit = bool(self._email_history.worker_jobs())
             fast_pending = explicit and any(self._history_backlog().values())
-            if self._history_driver.analysis_due(
+            if now >= self._interpret_retry_at and self._history_driver.analysis_due(
                     wanted=fast_pending or now-self._availability_attempt >= INGEST_EVERY_S,explicit=explicit):
                 self._refresh_availability(now)
             if self._card is None or self.clock() - self._card[0] >= CARD_TTL_S:
