@@ -127,6 +127,7 @@ class _Residency(engine.Residency):
 
 
 def _release_world(monkeypatch, loaded, *, bundled=True):
+    monkeypatch.setattr(engine, "physical_bytes", lambda: 24 * 1024**3)
     rec = RecordingEngine(loaded)
     c = _client(rec, monkeypatch)
     monkeypatch.setattr(engine, "bundled", lambda: bundled)
@@ -211,7 +212,14 @@ def test_config_rules():
 GB = 1024**3
 
 
-def _ensure_world(monkeypatch, loaded, free):
+def _ensure_world(monkeypatch, loaded, free, *, physical=24 * GB, sizes=None, encoders=(None, 0)):
+    """`sizes`: the engine's measured size of each loaded model; None means it can't say.
+    `encoders`: (Ask model, bytes its on-demand encoders hold beyond its measured size)."""
+    monkeypatch.setattr(engine, "physical_bytes", lambda: physical)
+
+    async def encoder_bytes():
+        return encoders
+    monkeypatch.setattr(engine, "ask_encoder_bytes", encoder_bytes)
     rec = RecordingEngine(loaded)
     c = _client(rec, monkeypatch)
     order = []
@@ -229,6 +237,12 @@ def _ensure_world(monkeypatch, loaded, free):
         order.append(("check", free)); return free
     monkeypatch.setattr(engine, "available_bytes", avail)
     monkeypatch.setattr(config, "EVICT_SETTLE_S", 1.0)
+
+    async def status():
+        if sizes is None:
+            raise RuntimeError("no residency API")
+        return {"models": [{"id": m, "loaded": True, "actual_size": sizes.get(m)} for m in rec.loaded]}
+    monkeypatch.setattr(c, "status", status, raising=False)
     return rec, _Residency(c), order
 
 
@@ -308,3 +322,110 @@ def test_ensure_waits_for_a_release_that_is_unloading(monkeypatch):
         return await release
     assert asyncio.run(go()) is True
     assert order == ["unload-start", "unload-end", "ensure-got-lock"]
+
+
+# --- The memory floor: 16 and 18 GB Macs never run Ideate (MIN_PHYSICAL_BYTES) ------------------
+
+@pytest.mark.parametrize("gib", [16, 18])
+def test_a_mac_below_the_floor_refuses_before_anything_unloads(monkeypatch, gib):
+    rec, res, order = _ensure_world(monkeypatch, [ASK, OTHER], free=12 * GB, physical=gib * GB,
+                                    sizes={ASK: 5 * GB, OTHER: 1 * GB})
+    with pytest.raises(engine.NoRoom) as err:
+        asyncio.run(res._ensure())
+    assert rec.calls == [] and rec.loaded == [ASK, OTHER]          # Ask's model stays loaded
+    assert not any(kind == "unload" for kind, _ in order)
+    text = str(err.value)
+    assert err.value.too_small and text == (f"Ideate needs a Mac with 24 GB of memory or more; "
+                                            f"this one has {gib} GB.")
+    assert "Quit" not in text
+
+
+def test_a_24gb_mac_is_not_too_small(monkeypatch):
+    rec, res, order = _ensure_world(monkeypatch, [ASK], free=20 * GB, physical=24 * GB, sizes={ASK: 5 * GB})
+    asyncio.run(res._ensure())
+    assert ("unload", ASK) in order and rec.loaded == [INK]
+
+
+def test_an_unreadable_memory_size_never_blocks(monkeypatch):
+    rec, res, order = _ensure_world(monkeypatch, [], free=20 * GB, physical=0)
+    asyncio.run(res._ensure())
+    assert rec.loaded == [INK]
+
+
+def test_ask_is_not_unloaded_when_unloading_could_not_make_room(monkeypatch):
+    """24 GB with a big app open: 6 GB free plus Ask's 5 GB can't reach about 18 GB."""
+    rec, res, order = _ensure_world(monkeypatch, [ASK], free=6 * GB, sizes={ASK: 5 * GB})
+    with pytest.raises(engine.NoRoom) as err:
+        asyncio.run(res._ensure())
+    assert rec.calls == [] and rec.loaded == [ASK]
+    assert not err.value.too_small and "Quit oMLX" in str(err.value)
+
+
+def test_an_unmeasured_model_leaves_it_to_the_check_after_the_unload(monkeypatch):
+    rec, res, order = _ensure_world(monkeypatch, [ASK], free=6 * GB, sizes={ASK: None})
+    with pytest.raises(engine.NoRoom):
+        asyncio.run(res._ensure())
+    assert order[0] == ("unload", ASK)       # unmeasured: no early refusal, the later check decides
+
+
+def test_room_after_the_unload_still_loads(monkeypatch):
+    rec, res, order = _ensure_world(monkeypatch, [ASK], free=12 * GB, sizes={ASK: 5 * GB})
+    with pytest.raises(engine.NoRoom):
+        asyncio.run(res._ensure())       # the stand-in's free memory doesn't grow after the unload
+    assert ("unload", ASK) in order      # 12 + 5 + slack reaches the need, so it tried
+
+
+def test_the_floor_and_its_words():
+    assert config.MIN_PHYSICAL_BYTES == 24 * GB
+    assert engine.too_small_reason(16 * GB) == "Ideate needs a Mac with 24 GB of memory or more; this one has 16 GB."
+    assert engine.too_small_reason(18 * GB).endswith("this one has 18 GB.")
+    assert engine.too_small_reason(24 * GB) == engine.too_small_reason(0) == ""
+    assert engine.too_small_reason(64 * GB) == ""
+    assert 0 <= engine.physical_bytes() < 4096 * GB
+
+
+def test_the_ask_models_encoders_count_toward_what_an_unload_frees(monkeypatch):
+    """/models/memory adds the encoders loaded since the engine measured Ask's model; so does the
+    early check. 9 GB free + 5 GB measured + 4 GB slack is just short of 18.1 GB on its own, but
+    3 GB of resident encoders make it reachable, so the run must still try the unload."""
+    rec, res, order = _ensure_world(monkeypatch, [ASK], free=9 * GB, sizes={ASK: 5 * GB})
+    with pytest.raises(engine.NoRoom):
+        asyncio.run(res._ensure())
+    assert rec.calls == [] and rec.loaded == [ASK]                     # without them: refused early
+
+    rec, res, order = _ensure_world(monkeypatch, [ASK], free=9 * GB, sizes={ASK: 5 * GB},
+                                    encoders=(ASK, 3 * GB))
+    with pytest.raises(engine.NoRoom):
+        asyncio.run(res._ensure())       # the stand-in's free memory doesn't grow after the unload
+    assert ("unload", ASK) in order
+
+
+def test_another_models_encoders_are_not_counted(monkeypatch):
+    rec, res, order = _ensure_world(monkeypatch, [ASK], free=9 * GB, sizes={ASK: 5 * GB},
+                                    encoders=(OTHER, 3 * GB))
+    with pytest.raises(engine.NoRoom):
+        asyncio.run(res._ensure())
+    assert rec.calls == [] and rec.loaded == [ASK]
+
+
+def test_the_early_check_leaves_generous_slack():
+    assert config.EVICT_SLACK_BYTES >= 4 * GB
+
+
+def test_ask_encoder_bytes_reads_the_encoders_status(monkeypatch):
+    from service import encoders
+
+    def run(towers, ask=ASK):
+        async def status():
+            if isinstance(towers, Exception):
+                raise towers
+            return towers
+        monkeypatch.setattr(encoders, "status", status)
+        monkeypatch.setattr(encoders, "ask_model", lambda: ask)
+        return asyncio.run(engine.ask_encoder_bytes())
+
+    assert run({"on_demand": True, "resident_bytes": 3 * GB}) == (ASK, 3 * GB)
+    assert run({"on_demand": False, "resident_bytes": 3 * GB}) == (None, 0)
+    assert run({"on_demand": True, "resident_bytes": 0}) == (None, 0)
+    assert run(None) == (None, 0)
+    assert run(RuntimeError("engine busy")) == (None, 0)

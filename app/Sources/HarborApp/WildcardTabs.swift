@@ -6,9 +6,11 @@ import Foundation
 //
 // Pure logic and a UserDefaults-backed store, Foundation only, so
 // tests/WildcardTabsChecks.swift compiles it with NotchTab.swift and
-// IdeateKind.swift and no app. Nothing here reads anything from the Mac or the
-// service; the persona is one local choice that drives only the tab strip and
-// the Ideate defaults.
+// IdeateKind.swift and no app. The one thing read from the Mac is its memory
+// size (ProcessInfo, a default argument the checks replace): Ideate is never
+// suggested or added on a Mac below 24 GB, where it can never run. Nothing is
+// read from the service; the persona is one local choice that drives only the
+// tab strip and the Ideate defaults.
 
 extension Notification.Name {
     /// Posted each time the wildcard tabs or the Ideate variant change, so the
@@ -96,8 +98,11 @@ enum QuaysidePersona: String, CaseIterable, Equatable {
     }
 
     /// The wildcard tabs suggested for this answer: at most two, from Meet,
-    /// Study and Ideate, in the order they sit in the strip.
-    var suggestedTabs: [NotchTab] {
+    /// Study and Ideate, in the order they sit in the strip. Never Ideate on a
+    /// Mac below 24 GB.
+    var suggestedTabs: [NotchTab] { suggestedTabs(physicalMemory: ProcessInfo.processInfo.physicalMemory) }
+
+    func suggestedTabs(physicalMemory: UInt64) -> [NotchTab] {
         let tabs: [NotchTab]
         switch self {
         case .studentHighSchool, .studentCollege: tabs = [.study]
@@ -108,11 +113,14 @@ enum QuaysidePersona: String, CaseIterable, Equatable {
         case .creator: tabs = [.ideate]
         case .home, .basics: tabs = []
         }
-        return WildcardTabs.validated(tabs)
+        return WildcardTabs.validated(tabs.filter { WildcardTabs.fits($0, physicalMemory: physicalMemory) })
     }
 
     /// The Ideate variant this answer starts with; nil when Ideate isn't suggested.
-    var ideateKind: IdeateKind? {
+    var ideateKind: IdeateKind? { ideateKind(physicalMemory: ProcessInfo.processInfo.physicalMemory) }
+
+    func ideateKind(physicalMemory: UInt64) -> IdeateKind? {
+        guard WildcardTabs.fits(.ideate, physicalMemory: physicalMemory) else { return nil }
         switch self {
         case .builderUI: return .ui
         case .builderDebug: return .debug
@@ -133,6 +141,19 @@ enum WildcardTabs {
     static let candidates: [NotchTab] = [.study, .meet, .ideate]
     /// What a Mac that never chose has had all along (Meet, then Study).
     static let defaultTabs: [NotchTab] = [.meet, .study]
+
+    /// The smallest Mac Ideate runs on: the same floor as IdeateGPULimit.minimumPhysicalBytes
+    /// and MIN_PHYSICAL_BYTES in service/ideate/config.py (this file compiles without them).
+    static let ideateMinimumPhysicalBytes: UInt64 = 24 * 1_073_741_824
+
+    /// Said when Ideate is pressed on a Mac below the floor.
+    static let ideateTooSmallNote = "Ideate needs a Mac with 24 GB of memory or more"
+
+    /// Whether this tab can run on a Mac with this much memory. Only Ideate has a floor; an
+    /// unreadable size (0) never hides it.
+    static func fits(_ tab: NotchTab, physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Bool {
+        tab != .ideate || physicalMemory == 0 || physicalMemory >= ideateMinimumPhysicalBytes
+    }
 
     /// Ids saved in UserDefaults; never the enum's raw numbers.
     static func id(_ tab: NotchTab) -> String? {
@@ -158,16 +179,21 @@ enum WildcardTabs {
 
     /// What Change does with one tab: a chosen tab leaves, a free tab joins at
     /// the end while there is room, and a third is refused (untick one first).
-    static func toggled(_ tab: NotchTab, in current: [NotchTab]) -> [NotchTab] {
+    /// A tab that doesn't fit this Mac (Ideate below 24 GB) never joins; one already chosen can
+    /// still leave.
+    static func toggled(_ tab: NotchTab, in current: [NotchTab],
+                        physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> [NotchTab] {
         let now = validated(current)
         guard candidates.contains(tab) else { return now }
         if now.contains(tab) { return now.filter { $0 != tab } }
-        return canAdd(tab, to: now) ? now + [tab] : now
+        return canAdd(tab, to: now, physicalMemory: physicalMemory) ? now + [tab] : now
     }
 
-    static func canAdd(_ tab: NotchTab, to current: [NotchTab]) -> Bool {
+    static func canAdd(_ tab: NotchTab, to current: [NotchTab],
+                       physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Bool {
         let now = validated(current)
         return candidates.contains(tab) && !now.contains(tab) && now.count < maxCount
+            && fits(tab, physicalMemory: physicalMemory)
     }
 
     /// The saved wildcard tabs; Meet and Study when nothing was ever saved, so an
@@ -247,8 +273,10 @@ enum WildcardTabs {
         "\(validated(current).count) of \(maxCount)"
     }
 
-    /// Shown (and as a tooltip) when a third tab is pressed.
-    static func blockedNote(for tab: NotchTab) -> String { "Remove one to add \(tab.title)" }
+    /// Shown (and as a tooltip) when a third tab is pressed, or Ideate on a Mac below 24 GB.
+    static func blockedNote(for tab: NotchTab, physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> String {
+        fits(tab, physicalMemory: physicalMemory) ? "Remove one to add \(tab.title)" : ideateTooSmallNote
+    }
 
     /// What a chip says to VoiceOver: "on" or "off".
     static func chipValue(_ tab: NotchTab, in current: [NotchTab]) -> String {
@@ -256,10 +284,12 @@ enum WildcardTabs {
     }
 
     /// What pressing a chip does, for VoiceOver's hint.
-    static func chipHint(_ tab: NotchTab, in current: [NotchTab]) -> String {
+    static func chipHint(_ tab: NotchTab, in current: [NotchTab],
+                         physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> String {
         let now = validated(current)
         if now.contains(tab) { return "Removes \(tab.title) from the tab strip" }
-        return canAdd(tab, to: now) ? "Adds \(tab.title) to the tab strip" : blockedNote(for: tab)
+        return canAdd(tab, to: now, physicalMemory: physicalMemory) ? "Adds \(tab.title) to the tab strip"
+            : blockedNote(for: tab, physicalMemory: physicalMemory)
     }
 
     /// The result of pressing one chip: the new list, and the note to show when
@@ -269,11 +299,14 @@ enum WildcardTabs {
         let blockedNote: String?
     }
 
-    static func press(_ tab: NotchTab, in current: [NotchTab]) -> Press {
+    static func press(_ tab: NotchTab, in current: [NotchTab],
+                      physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Press {
         let now = validated(current)
         guard candidates.contains(tab) else { return Press(tabs: now, blockedNote: nil) }
-        if !now.contains(tab) && !canAdd(tab, to: now) { return Press(tabs: now, blockedNote: blockedNote(for: tab)) }
-        return Press(tabs: toggled(tab, in: now), blockedNote: nil)
+        if !now.contains(tab) && !canAdd(tab, to: now, physicalMemory: physicalMemory) {
+            return Press(tabs: now, blockedNote: blockedNote(for: tab, physicalMemory: physicalMemory))
+        }
+        return Press(tabs: toggled(tab, in: now, physicalMemory: physicalMemory), blockedNote: nil)
     }
 
     static func ideateIsOn(defaults: UserDefaults = .standard) -> Bool {
@@ -302,9 +335,10 @@ enum QuaysidePersonaStore {
 
     /// Saves the persona and applies what it suggests: the wildcard tabs, and
     /// the Ideate variant when it has one.
-    static func choose(_ persona: QuaysidePersona, defaults: UserDefaults = .standard) {
+    static func choose(_ persona: QuaysidePersona, defaults: UserDefaults = .standard,
+                       physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) {
         defaults.set(persona.rawValue, forKey: personaKey)
-        if let kind = persona.ideateKind { defaults.set(kind.rawValue, forKey: ideateKindKey) }
-        WildcardTabs.set(persona.suggestedTabs, defaults: defaults)
+        if let kind = persona.ideateKind(physicalMemory: physicalMemory) { defaults.set(kind.rawValue, forKey: ideateKindKey) }
+        WildcardTabs.set(persona.suggestedTabs(physicalMemory: physicalMemory), defaults: defaults)
     }
 }

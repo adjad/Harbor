@@ -81,3 +81,30 @@ def test_nothing_makes_it_permanent_or_handles_the_password():
         text = path.read_text()
         for bad in ("sysctl.conf", "LaunchDaemons", "launchctl", "SecKeychain", "password ="):
             assert bad not in text, (path.name, bad)
+
+
+def test_the_memory_floor_is_one_number_everywhere():
+    """16 and 18 GB Macs: the service, the GPU row and the tab picker all use the 24 GB floor."""
+    from service.ideate import config
+    assert config.MIN_PHYSICAL_BYTES == 24 * 1024**3
+    limit = (APP / "IdeateGPULimit.swift").read_text()
+    tabs = (APP / "WildcardTabs.swift").read_text()
+    assert "static let minimumPhysicalBytes: UInt64 = 24 * 1_073_741_824" in limit
+    assert "static let ideateMinimumPhysicalBytes: UInt64 = 24 * 1_073_741_824" in tabs
+    # The row's command is never offered below the floor.
+    assert "var isLow: Bool { physicalBytes > 0 && !ramTooSmall &&" in limit
+
+
+def test_a_mac_below_the_floor_sees_only_the_reason():
+    model = (APP / "IdeateModel.swift").read_text()
+    view = (APP / "NotchIdeateView.swift").read_text()
+    shows = _between(model, "var showsGPULimit: Bool {", "\n    }\n")
+    assert "availabilityKnown && availability.available && !ramTooSmall" in shows and "gpuLimit.isLow" in shows
+    assert 'ramTooSmall = json["ram_too_small"] as? Bool ?? false' in model
+    assert "!ramTooSmall" in _between(model, "var canStart: Bool {", "\n    }\n")
+    mode = _between(view, "private var mode: Mode {", "\n    }\n")
+    assert mode.index("if ideate.ramTooSmall { return .tooSmall }") < mode.index("return .unavailable")
+    small = _between(view, "private var tooSmall: some View {", "private var unavailable: some View")
+    assert "ideate.ramTooSmallReason" in small
+    for offer in ("pill(", "Button", "linkModel", "gpuRow", "modelNote", "download"):
+        assert offer not in small, offer

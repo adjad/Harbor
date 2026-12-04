@@ -34,6 +34,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, "_home", lambda: home)
     monkeypatch.setattr(engine, "models_dir", lambda: models)
     state = {"bundled": True}
+    # Ideate's memory floor reads this Mac; a CI runner has less than 24 GB, so pin a Mac it runs on.
+    monkeypatch.setattr(engine, "physical_bytes", lambda: 24 * 1024**3)
     monkeypatch.setattr(engine, "bundled", lambda: state["bundled"])
     script = tmp_path / "fake_pi.py"
     script.write_text(FAKE_PI)

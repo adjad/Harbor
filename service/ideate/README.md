@@ -107,6 +107,21 @@ A memory or prefill rejection triggers the one fresh restart, and if that fails 
 ends `failed` with "The model ran out of memory room for this step. Try a smaller step, or
 raise oMLX's memory limit." Any other model error ends it `failed` with one line.
 
+## Which Macs (memory floor)
+
+Inkling 2 Mini needs about 18 GB of free memory (15.1 GB resident plus a 3 GB margin), so Ideate
+needs a Mac with 24 GB of memory or more (`config.MIN_PHYSICAL_BYTES`). On a 16 or 18 GB Mac
+`/ideate/status` answers `available: false`, `ram_too_small: true` and "Ideate needs a Mac with
+24 GB of memory or more; this one has N GB.", a start is refused the same way (`Manager.preflight`),
+and the engine never unloads Ask's model for a load that cannot fit. Before unloading anything the
+engine also checks that free memory plus what Harbor's own loaded models hold (the engine's measured
+sizes plus the Ask model's on-demand encoders, as /models/memory counts them, with 4 GB of
+`EVICT_SLACK_BYTES` for caches the sizes leave out) could reach the need; it refuses early only when
+even that falls short. The app mirrors the floor: no GPU-limit row, no onboarding suggestion and no
+Extra tabs add below 24 GB (`IdeateGPULimit.minimumPhysicalBytes`,
+`WildcardTabs.ideateMinimumPhysicalBytes`). The GPU command stays 90% of memory, in step with the
+engine's memory ceiling (22118 MB on 24 GB).
+
 ## Model residency (D5)
 
 Harbor keeps Ask's chat model warm (`main.py`'s keep-warm set). `memory_saver.py` parks it when

@@ -21,6 +21,9 @@ struct IdeateAvailability: Equatable {
     var canLink = false
     /// Linked already; the engine lists it the next time it starts.
     var linkPendingRestart = false
+    /// This Mac has less memory than Ideate ever needs (below 24 GB): `reason` says so, and
+    /// nothing else (a download, a link, the GPU limit) would help.
+    var ramTooSmall = false
 
     init() {}
 
@@ -33,6 +36,7 @@ struct IdeateAvailability: Equatable {
         projectsRoot = json["projects_root"] as? String ?? ""
         canLink = json["can_link"] as? Bool ?? false
         linkPendingRestart = json["link_pending_restart"] as? Bool ?? false
+        ramTooSmall = json["ram_too_small"] as? Bool ?? false
     }
 }
 
@@ -81,7 +85,7 @@ struct IdeateFile: Identifiable, Equatable {
 
 /// A canned state for the notch QA renderer.
 enum IdeateQAState: CaseIterable {
-    case empty, running, approval, done, failed, unavailable, modelSwap, needsLink, gpuLow, gpuCommand
+    case empty, running, approval, done, failed, unavailable, modelSwap, needsLink, gpuLow, gpuCommand, ramTooSmall
 }
 
 @MainActor
@@ -157,8 +161,26 @@ final class IdeateModel: ObservableObject {
         Task { await refresh() }
     }
 
-    /// The GPU row shows: the limit is low, not skipped, and no run is going.
-    var showsGPULimit: Bool { gpuLimit.isLow && !gpuSkipped && !status.isActive }
+    /// The GPU row shows: Ideate can run on this Mac, the limit is low, not skipped, and no run
+    /// is going. A 16 or 18 GB Mac is never offered the command (IdeateGPULimit.isLow).
+    var showsGPULimit: Bool {
+        availabilityKnown && availability.available && !ramTooSmall
+            && gpuLimit.isLow && !gpuSkipped && !status.isActive
+    }
+
+    /// This Mac has too little memory for Ideate at all (below 24 GB), by the service's word or
+    /// by its own memory size. The tab says so instead of offering a download, a link or the GPU row.
+    var ramTooSmall: Bool {
+        availability.ramTooSmall || gpuLimit.ramTooSmall
+            || (networking && IdeateGPULimit.ramTooSmall(ProcessInfo.processInfo.physicalMemory))
+    }
+
+    /// The words for a Mac below the floor: the service's when it said so, else the same sentence.
+    var ramTooSmallReason: String {
+        if availability.ramTooSmall && !availability.reason.isEmpty { return availability.reason }
+        let bytes = gpuLimit.physicalBytes > 0 ? gpuLimit.physicalBytes : ProcessInfo.processInfo.physicalMemory
+        return IdeateGPULimit.tooSmallReason(bytes)
+    }
 
     /// Reads the limit again (no password needed). Called on appear, before a run, and every
     /// few seconds while the command is open, so the row goes once Terminal has raised it.
@@ -212,7 +234,7 @@ final class IdeateModel: ObservableObject {
     /// A service that already said Ideate can't run here (model missing, no sandbox) is not
     /// asked again from Ask: the prompt stays in Ask instead of being sent to a refusal.
     var canStart: Bool {
-        networking && !status.isActive && !(availabilityKnown && !availability.available)
+        networking && !status.isActive && !ramTooSmall && !(availabilityKnown && !availability.available)
     }
 
     /// `onRefused` hears the service's reason when it refuses the start (busy, model missing,
@@ -528,6 +550,12 @@ final class IdeateModel: ObservableObject {
         case .unavailable:
             availability.available = false
             availability.reason = "Inkling 2 Mini isn't downloaded yet. Open Settings and download it, then come back."
+        case .ramTooSmall:
+            // A 16 GB Mac at macOS's default limit: the reason, never the GPU row or a download.
+            availability.available = false
+            availability.ramTooSmall = true
+            availability.reason = IdeateGPULimit.tooSmallReason(16 * 1_073_741_824)
+            model.gpuLimit = IdeateGPULimit(physicalBytes: 16 * 1_073_741_824, currentMB: 0)
         case .running:
             make(.running, working + [IdeateEvent(seq: 6, kind: .thinking)])
         case .approval:

@@ -97,7 +97,7 @@ class Run:
 class Manager:
     def __init__(self, store_: store.Store | None = None, adapter: harness.HarnessAdapter | None = None,
                  residency=None, *, sandbox_usable=None, engine_target=None, api_key=None,
-                 popen=subprocess.Popen, contain=None, profile_builder=None):
+                 popen=subprocess.Popen, contain=None, profile_builder=None, physical_bytes=None):
         self.store = store_ or store.Store()
         self.adapter = adapter or harness.default_adapter()
         self.residency = residency or engine_mod.Residency()
@@ -107,13 +107,19 @@ class Manager:
         self._popen = popen
         self._contain = contain or sandbox.contain
         self._profile = profile_builder or sandbox.build_profile
+        # Looked up at call time, so a test can set engine.physical_bytes for the whole module.
+        self._physical_bytes = physical_bytes or (lambda: engine_mod.physical_bytes())
         self._lock = threading.RLock()
         self.active: Run | None = None
 
     # ------------------------------------------------------------------ availability ----
     def preflight(self) -> tuple[harness.HarnessInstall | None, harness.EngineTarget | None, str]:
-        """(install, engine, reason). reason is "" when a run could start (model aside)."""
+        """(install, engine, reason). reason is "" when a run could start (model aside).
+        A Mac below Ideate's memory floor is refused first: nothing else would make it fit."""
         install, why = self.adapter.discover()
+        small = self.too_small()
+        if small:
+            return install, None, small
         if install is None:
             return None, None, why
         if not self._sandbox_usable():
@@ -124,6 +130,14 @@ class Manager:
         except engine_mod.EngineUnavailable as exc:
             return install, None, str(exc)
         return install, target, ""
+
+    def too_small(self) -> str:
+        """Plain words when this Mac has too little memory for Ideate at all, else ""."""
+        try:
+            total = int(self._physical_bytes())
+        except (TypeError, ValueError, OSError):
+            total = 0
+        return engine_mod.too_small_reason(total)
 
     def busy_with(self) -> str | None:
         with self._lock:

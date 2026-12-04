@@ -4,6 +4,9 @@ Harbor keeps one chat model warm for Ask (main.py's keep-warm set; service/memor
 parks it when Harbor is idle; service/idle_unloader.py drops other idle models). Ideate fits
 into that instead of fighting it:
 
+- A Mac below 24 GB (config.MIN_PHYSICAL_BYTES) never runs Ideate, and before anything is
+  unloaded, free memory plus what Harbor's own models hold must be able to reach Inkling's
+  need: a load that cannot fit never costs Ask its model.
 - Right before Inkling loads, free memory is checked (vm_stat). Another app's model, such as
   one loaded in the user's own oMLX.app, is invisible to Harbor's engine. Below Inkling's
   15.1 GB plus a 3 GB margin, the run stops with plain words instead of loading. Loading into
@@ -54,14 +57,38 @@ class EngineUnavailable(RuntimeError):
 
 
 class NoRoom(RuntimeError):
-    """Not enough free memory to load Inkling now; the text is plain words for the tab."""
+    """Not enough free memory to load Inkling now; the text is plain words for the tab.
 
-    def __init__(self, free: int, need: int):
+    When the Mac itself is below Ideate's floor (`total` physical bytes), quitting apps cannot
+    help, so the text says the Mac is too small instead."""
+
+    def __init__(self, free: int, need: int, total: int = 0):
         gb = 1024**3
-        super().__init__(f"There isn't enough free memory for {config.MODEL_LABEL} right now: it needs about "
-                         f"{need / gb:.0f} GB and {free / gb:.0f} GB is free. Quit oMLX or other big apps, "
-                         "then try again.")
-        self.free, self.need = free, need
+        small = too_small_reason(total)
+        super().__init__(small or (
+            f"There isn't enough free memory for {config.MODEL_LABEL} right now: it needs about "
+            f"{need / gb:.0f} GB and {max(free, 0) / gb:.0f} GB is free. Quit oMLX or other big apps, "
+            "then try again."))
+        self.free, self.need, self.total = free, need, total
+        self.too_small = bool(small)
+
+
+def physical_bytes() -> int:
+    """This Mac's memory (hw.memsize); 0 when it can't be read."""
+    try:
+        return int(os.sysconf("SC_PAGE_SIZE")) * int(os.sysconf("SC_PHYS_PAGES"))
+    except (ValueError, OSError, AttributeError):
+        return 0
+
+
+def too_small_reason(total: int) -> str:
+    """Plain words when a Mac with `total` bytes of memory is below Ideate's floor, else "".
+    An unreadable size (0) never blocks."""
+    if not 0 < total < config.MIN_PHYSICAL_BYTES:
+        return ""
+    floor = round(config.MIN_PHYSICAL_BYTES / 1024**3)
+    return (f"Ideate needs a Mac with {floor} GB of memory or more; "
+            f"this one has {round(total / 1024**3)} GB.")
 
 
 def available_bytes() -> int:
@@ -122,6 +149,22 @@ def api_key() -> str:
         return ""
 
 
+async def ask_encoder_bytes() -> tuple[str | None, int]:
+    """The Ask model and the bytes its on-demand encoders hold beyond the engine's load-time
+    measurement, as service/main.py's /models/memory adds them; (None, 0) when unknown."""
+    try:
+        from service import encoders
+        towers = await asyncio.wait_for(encoders.status(), 5)
+        if not towers or not towers.get("on_demand"):
+            return None, 0
+        extra = towers.get("resident_bytes")
+        if type(extra) is not int or extra <= 0:
+            return None, 0
+        return encoders.ask_model(), extra
+    except Exception:  # noqa: BLE001 - unknown: the early check just counts the measured sizes
+        return None, 0
+
+
 class Residency:
     """The default engine hooks. Tests pass a stand-in with the same methods."""
 
@@ -171,7 +214,11 @@ class Residency:
         loaded = set(await client.loaded_models())
         if config.MODEL_ID in loaded and loaded == {config.MODEL_ID}:
             return
-        if not memory_saver.omlx_app(client):
+        own_app = memory_saver.omlx_app(client)
+        if config.MODEL_ID not in loaded:
+            # Before anything is unloaded: a load that cannot fit must never cost Ask its model.
+            await self._refuse_early(client, loaded, own_app)
+        if not own_app:
             for other in loaded - {config.MODEL_ID}:
                 await client.unload(other)
             loop = asyncio.get_running_loop()
@@ -185,6 +232,54 @@ class Residency:
                          free // 2**20, need // 2**20)
                 raise NoRoom(free, need)
         await client.ensure_only(config.MODEL_ID, exclusive=True, settle_timeout=config.LOAD_TIMEOUT_S)
+
+    async def _refuse_early(self, client, loaded: set[str], own_app: bool) -> None:
+        """Raise NoRoom before unloading anything when Inkling cannot fit: the Mac is below
+        Ideate's floor, or free memory plus what Harbor's own loaded models hold (the engine's
+        measured sizes plus the Ask model's encoders; only these would be unloaded) plus
+        EVICT_SLACK_BYTES for caches the sizes leave out is still short of the need. A size the
+        engine didn't measure, or memory that can't be read, never refuses here: the check after
+        the unload still applies."""
+        need = room_needed()
+        total = await asyncio.to_thread(physical_bytes)
+        if too_small_reason(total):
+            log.info("ideate: not loading %s: this Mac has %d MB", config.MODEL_ID, total // 2**20)
+            raise NoRoom(-1, need, total)
+        others = loaded - {config.MODEL_ID}
+        if not others or own_app:
+            return          # nothing would be unloaded: the check right before the load is enough
+        sizes = await self._resident_sizes(client)
+        if any(sizes.get(m) is None for m in others):
+            return
+        reclaim = sum(sizes[m] for m in others)
+        # The engine measured each model once, right after it loaded; the Ask model's on-demand
+        # encoders loaded since then are freed by the unload too (the same sum /models/memory shows).
+        ask, encoder_bytes = await ask_encoder_bytes()
+        if ask in others:
+            reclaim += encoder_bytes
+        free = await asyncio.to_thread(available_bytes)
+        if free < 0:
+            return
+        if free + reclaim + config.EVICT_SLACK_BYTES < need:
+            log.info("ideate: not unloading for %s: %d MB free, %d MB held by Harbor, %d MB needed",
+                     config.MODEL_ID, free // 2**20, reclaim // 2**20, need // 2**20)
+            raise NoRoom(free + reclaim, need)
+
+    @staticmethod
+    async def _resident_sizes(client) -> dict[str, int]:
+        """The engine's measured size of each loaded model (`actual_size`); {} when it can't say."""
+        try:
+            rows = (await asyncio.wait_for(client.status(), 5))["models"]
+        except Exception:  # noqa: BLE001 - no residency API, engine busy: no early refusal
+            return {}
+        out: dict[str, int] = {}
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict) or not row.get("loaded"):
+                continue
+            size = row.get("actual_size")
+            if isinstance(row.get("id"), str) and isinstance(size, int) and not isinstance(size, bool) and size > 0:
+                out[row["id"]] = size
+        return out
 
     def _on_loop(self, coro, timeout: float):
         if self._loop is None or self._loop.is_closed():
