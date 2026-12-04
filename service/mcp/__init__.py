@@ -357,7 +357,7 @@ class MCPManager:
 
     def _register(self, server: MCPServer) -> None:
         for spec in server.tools:
-            if _blocked(server.name, spec.get("name")):
+            if _blocked(server.name, spec.get("name"), spec):
                 continue                # Harbor's own guarded path owns it
             prefix = _local_name(f"mcp_{server.name}_")
             full = _local_name(f"mcp_{server.name}_{spec['name']}")
@@ -465,13 +465,15 @@ _COMPLETION_TOKEN = object()
 _MCP_ERROR_PREFIX = "(the MCP tool reported an error)"
 
 
-def _blocked(server_name: str, remote_name) -> bool:
-    """A Workspace tool Harbor never exposes: changing Google Tasks goes only
-    through Harbor's own reminder tools (service/google_workspace.BLOCKED_TOOLS)."""
+def _blocked(server_name: str, remote_name, spec: dict | None = None) -> bool:
+    """A Workspace tool Harbor never exposes: in the Tasks area only the known read
+    tools run (google_workspace.task_tool_refused, fail closed); changing Google Tasks
+    goes only through Harbor's own reminder tools. Checked at registration (with the
+    server's tool metadata) and again at every call (by name)."""
     if server_name != _WORKSPACE_SERVER:
         return False
     from service import google_workspace
-    return str(remote_name or "") in google_workspace.BLOCKED_TOOLS
+    return google_workspace.task_tool_refused(remote_name, spec)
 
 
 def _make_caller(server: MCPServer, remote_name: str, schema: dict | None = None, local: str = ""):
