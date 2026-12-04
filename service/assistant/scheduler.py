@@ -21,7 +21,7 @@ import time
 from datetime import date, datetime
 
 from service.publication_authority import Authority, LIVE_CLOCK, Witness, mutating, revocation
-from service import idle
+from service import idle, text_me
 from service.assistant.store import assistant_store
 from service.assistant.reminders import due_reminders
 from service.assistant.hub import hub
@@ -177,6 +177,7 @@ async def _age_out_only(behavior_runtime) -> None:
 
 
 async def run() -> None:
+    text_me.recover()                    # a text left mid-send by a crash is never sent again
     try:
         while True:
             # server-side connectors (none today)
@@ -190,6 +191,7 @@ async def run() -> None:
             try:
                 for note in due_reminders(assistant_store):
                     await hub.publish(note)
+                    text_me.offer_reminder(note)     # Settings ▸ Brief ▸ Text me; never raises
             except Exception:  # noqa: BLE001 — never break the loop
                 log.warning("reminder pass failed", exc_info=True)
             # Behavior learning (on by default; off via Settings or HARBOR_BEHAVIOR=0):
@@ -221,6 +223,10 @@ async def run() -> None:
             try:
                 _start_scheduled_sends()         # background, single-flight: a hung send app
             except Exception:  # noqa: BLE001  # never holds up the rest of this tick
+                pass
+            try:
+                text_me.start_flush()            # background, single-flight, like the sends above
+            except Exception:  # noqa: BLE001  # a text is a courtesy; never holds up the tick
                 pass
             # Codex task monitoring is a read-only local poll. It establishes a
             # baseline on first use, then publishes only terminal transitions or a

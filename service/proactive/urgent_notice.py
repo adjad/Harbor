@@ -24,6 +24,8 @@ Rules:
 - The words are a sentence built by code from the alert's class and its sender, never the
   message's own words, a code or a link.
 - Mail suggestions set to Off or Record only turns these off too.
+- A published notice is also offered to text_me (Settings ▸ Brief ▸ Text me), which texts it to
+  the person's phone only when they turned that on.
 - Never raises: a notification is a courtesy, the Brief is the record.
 """
 from __future__ import annotations
@@ -209,6 +211,16 @@ def _publish(event: dict, dedupe_key: str) -> None:
     hub.publish_sync(event, dedupe_key=dedupe_key)
 
 
+def _text(key: str, words: str, now: float) -> None:
+    """Also to the person's phone, when they chose Text me ▸ Urgent mail and texts (text_me.py).
+    The same code-built sentence; never raises."""
+    try:
+        from service import text_me
+        text_me.offer_urgent(key, words, now)
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+
+
 def step(survivors: list[dict], *, now: float, previous_as_of, store, quiet=None, switched_on=None,
          publish=None, path: Path | None = None) -> list[str]:
     """After a completed cycle: announce what qualifies and is new, within the limits. Returns
@@ -274,6 +286,7 @@ def step(survivors: list[dict], *, now: float, previous_as_of, store, quiet=None
         sent[key] = now
         held.pop(key, None)
         published.append(words)
+        _text(key, words, now)
     newest = sorted(found, key=lambda k: -found[k][1])[:_SEEN_MAX]
     _save(path, {"as_of": now, "seen": newest, "sent": sent, "settled": settled, "held": held})
     return published
