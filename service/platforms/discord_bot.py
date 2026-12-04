@@ -253,3 +253,51 @@ async def on_message(adapter: "DiscordAdapter", d: dict) -> None:
             log.info("discord: couldn't post the bot's answer")
     finally:
         adapter._flood.done(asker)
+
+
+# -- later replies (service.delegate.drain) ----------------------------------------
+
+DRAIN_INTERVAL_S = 60.0
+
+
+async def deliver_drained(adapter: "DiscordAdapter") -> int:
+    """Post each reply the delegate released since the last call privately: a
+    DM from the bot to that asker, never a server channel. One that can't be
+    delivered (the person blocks DMs from server members, left, ...) is
+    dropped silently. Returns how many were posted. Only while connected."""
+    rest = adapter._rest
+    if rest is None or not adapter.status().connected:
+        return 0
+    from service import delegate
+    items = await delegate.drain("discord")
+    posted = 0
+    for item in items or []:
+        if getattr(item, "platform", "discord") != "discord":
+            continue
+        asker = str(getattr(item, "asker_id", "") or "")
+        text = _clip(getattr(item, "text", "") or "")
+        if not asker or not text or asker == adapter._bot_id:
+            continue
+        try:
+            dm = await rest.request("POST", "/users/@me/channels", json={"recipient_id": asker})
+            dm_id = str((dm or {}).get("id") or "")
+            if not dm_id or (dm or {}).get("type") not in (1, None):
+                continue
+            await rest.request("POST", f"/channels/{dm_id}/messages",
+                               json={"content": text, "allowed_mentions": NO_PINGS})
+            posted += 1
+        except DiscordError:
+            log.info("discord: a later reply couldn't be delivered; dropped")
+    return posted
+
+
+async def drain_loop(adapter: "DiscordAdapter", interval: float = DRAIN_INTERVAL_S) -> None:
+    """About once a minute while the listener runs (stop_listener cancels it)."""
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await deliver_drained(adapter)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - one bad pass never ends the loop
+            log.info("discord: delivering later replies failed")

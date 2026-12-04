@@ -839,3 +839,74 @@ async def test_disconnect_drops_the_token_and_stops(adapter):
     assert adapter._token == "" and adapter._rest is None and not adapter.status().connected
     assert adapter.fake_gateway.conns[-1].closed_with == 1000
     assert discord_mod.ADAPTER is not adapter
+
+
+# --- later replies drained from the delegate --------------------------------------
+
+@pytest.fixture
+def drained(monkeypatch):
+    from service import delegate
+    queue, calls = [], []
+
+    async def drain(platform):
+        calls.append(platform)
+        items, queue[:] = list(queue), []
+        return items
+    monkeypatch.setattr(delegate, "drain", drain)
+    return queue, calls
+
+
+def delivery(asker: str = ASKER, text: str = "Robin is free at 3 now."):
+    from service.delegate.engine import Delivery
+    return Delivery("discord", G1, GENERAL, asker, "", text, "fu-1")
+
+
+async def test_a_drained_reply_becomes_a_dm_to_that_asker(adapter, fake, drained):
+    queue, calls = drained
+    await connected(adapter)
+    queue.append(delivery())
+    assert await discord_bot.deliver_drained(adapter) == 1
+    assert calls == ["discord"]
+    opened = [b for m, p, b in fake.requests if p == "/users/@me/channels"]
+    assert opened == [{"recipient_id": ASKER}]
+    (path, body), = fake.posts()
+    assert path == "/channels/800000000000000001/messages"       # the DM, not a server channel
+    assert body == {"content": "Robin is free at 3 now.", "allowed_mentions": {"parse": []}}
+
+
+async def test_an_undeliverable_reply_is_dropped_silently(adapter, fake, drained):
+    queue, _ = drained
+    await connected(adapter)
+    fake.queue("POST", "/channels/800000000000000001/messages", httpx.Response(
+        403, json={"message": "Cannot send messages to this user", "code": 50007}))
+    queue.extend([delivery(), delivery(text="second")])
+    assert await discord_bot.deliver_drained(adapter) == 1          # the first dropped, no retry
+    assert [b["content"] for _, b in fake.posts()] == ["Robin is free at 3 now.", "second"]
+    assert queue == []
+    assert not [p for _, p in fake.posts() if p == f"/channels/{GENERAL}/messages"]
+
+
+async def test_nothing_is_drained_while_disconnected(adapter, fake, drained):
+    queue, calls = drained
+    queue.append(delivery())
+    assert await discord_bot.deliver_drained(adapter) == 0           # never connected
+    await connected(adapter)
+    await adapter.disconnect()
+    assert await discord_bot.deliver_drained(adapter) == 0
+    assert calls == [] and queue and fake.posts() == []
+
+
+async def test_the_listener_drains_about_once_a_minute_and_stops_with_it(fake, drained):
+    queue, calls = drained
+    made = DiscordAdapter(transport=fake.transport(), ws_connect=FakeGateway().connect,
+                          pause=no_wait, jitter=lambda: 0.0, drain_interval=0.02)
+    registry._adapters["discord"] = made
+    assert made.drain_interval == 0.02 and DiscordAdapter().drain_interval == 60.0
+    await connected(made)
+    queue.append(delivery())
+    await made.start_listener(store.add)
+    await wait_for(lambda: any(p == "/users/@me/channels" for m, p, _ in fake.requests))
+    await made.stop_listener()
+    seen = len(calls)
+    await asyncio.sleep(0.06)
+    assert len(calls) == seen                                       # stopped with the listener

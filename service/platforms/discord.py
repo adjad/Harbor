@@ -107,13 +107,14 @@ class DiscordAdapter(PlatformAdapter):
 
     def __init__(self, *, transport=None, ws_connect: Callable | None = None,
                  sleep: Callable | None = None, pause: Callable | None = None,
-                 jitter: Callable[[], float] | None = None):
+                 jitter: Callable[[], float] | None = None, drain_interval: float = 60.0):
         # Test seams: an httpx transport, a websocket factory, and waits.
         self._transport = transport
         self._ws_connect = ws_connect
         self._sleep = sleep
         self._pause = pause
         self._jitter = jitter
+        self.drain_interval = drain_interval
         self._reset()
 
     def _reset(self) -> None:
@@ -262,6 +263,8 @@ class DiscordAdapter(PlatformAdapter):
                                        on_dispatch=self._on_dispatch, on_state=self._on_state,
                                        **kwargs)
         self._gateway_task = asyncio.create_task(self._gateway.run())
+        from service.platforms import discord_bot
+        self._spawn(discord_bot.drain_loop(self, self.drain_interval))
 
     async def stop_listener(self) -> None:
         gateway, task = self._gateway, self._gateway_task

@@ -529,6 +529,12 @@ no Discord library.
     DM.
   - The bot ignores itself and other bots. A small per-asker flood guard (5
     questions a minute, one at a time) sits in front of the delegate.
+  - **Later replies**: while the listener runs, the bot calls
+    `delegate.drain("discord")` about once a minute. It sends each item as a
+    DM to that asker only (`POST /users/@me/channels`, then the message),
+    never in a server channel. An item that can't be delivered (for example,
+    the person blocks DMs) is dropped silently. Nothing is drained while the
+    bot is disconnected.
 - **Privacy**: The token is held in memory only while connected. It is never
   logged, returned or chained into an error. Message text is never logged.
 
