@@ -303,7 +303,7 @@ def _item(source, identity, title, reason, *, quote="", due=None, priority=2, re
                 reason=clean(reason, 500), quote=clean(quote, 500),
                 due_ts=due if finite(due) else None, priority=priority,
                 reference=str(reference or identity), suggested_minutes=25,
-                needs_review=source in {"email", "messages", "notes"})
+                needs_review=source in {"email", "messages", "notes", "chats"})
 
 
 def _behavior_demand(demand, timezone, now, checked_at):
@@ -469,7 +469,8 @@ def review_title(title, sender=""):
 
 # Review blocks are for reading what people sent. Several at once share one
 # block: back-to-back 15-minute blocks are too short to read and stack up.
-_GROUPED_SOURCES = {"email": ("email", "emails"), "messages": ("message", "messages"), "notes": ("note", "notes")}
+_GROUPED_SOURCES = {"email": ("email", "emails"), "messages": ("message", "messages"), "notes": ("note", "notes"),
+                    "chats": ("message", "messages")}
 
 
 def _member_title(item):
@@ -514,7 +515,7 @@ def _group_reviews(suggestions, by_id):
 
 # A kept group block saved before tasks recorded what they cover, or one typed by hand.
 _REVIEW_BLOCK_TITLE = re.compile(r"\s*review\s+\d+\s+(emails?|messages?|notes?|items?)\b", re.I)
-_REVIEW_BLOCK_SOURCES = {"email": {"email"}, "message": {"messages"}, "note": {"notes"},
+_REVIEW_BLOCK_SOURCES = {"email": {"email"}, "message": {"messages", "chats"}, "note": {"notes"},
                          "item": set(_GROUPED_SOURCES)}
 
 
@@ -545,6 +546,51 @@ def _junk(title):
     text = str(title or "").strip().strip(".,;:!?\"'()[]-–—…").strip().casefold()
     return (not any(c.isalpha() for c in text) or (len(text) < 2 and text.isascii())
             or text in _JUNK_TITLES)
+
+
+# Picked WhatsApp/Slack/Discord chats (service/assistant/chat_attention.py).
+_CHAT_SOURCES = ("chats",)
+
+
+def _chat_fields(item, record):
+    """The app, the chat and the link that opens it, on a chat item."""
+    from service.assistant.chat_attention import safe_url
+    for field in ("app", "chat"):
+        if isinstance(record.get(field), str) and clean(record[field], 60):
+            item[field] = clean(record[field], 60)
+    url = safe_url(record.get("url"))
+    if url:
+        item["url"] = url
+
+
+def _chat_need(chats, item):
+    """needs_you: one entry per app and person, named by their newest message."""
+    sender, app = clean(item.get("sender"), 80), clean(item.get("app"), 20) or "chat"
+    if not sender:
+        return
+    entry = chats.setdefault((app, sender), dict(id=item["id"], kind="chat", count=0, due_ts=None,
+                                                 all_day=False, received_ts=item.get("received_ts"),
+                                                 vip=False, app=app, url=item.get("url") or ""))
+    entry["count"] += 1
+    entry["vip"] = entry["vip"] or bool(item.get("profile_people"))
+    if finite(item.get("received_ts")) and (not finite(entry["received_ts"])
+                                             or item["received_ts"] > entry["received_ts"]):
+        entry.update(received_ts=item["received_ts"], id=item["id"], url=item.get("url") or "")
+
+
+def _chat_needs(chats, newest):
+    """"a Slack message from Jo in #design", newest first, each with its link."""
+    out = []
+    for (app, sender), entry in sorted(chats.items(), key=lambda kv: newest(kv[1])):
+        count = entry.pop("count")
+        entry.pop("app")
+        if not entry["url"]:
+            entry.pop("url")
+        stamp = entry["received_ts"] if finite(entry.get("received_ts")) else None
+        text = (f"{count} {app} messages from {sender}" if count > 1
+                else f"a{'n' if app[:1] in 'AEIOU' else ''} {app} message from {sender}")
+        out.append(dict(entry, text=text, fingerprint=needs_you_fingerprint(f"{app} messages from {sender}", stamp)))
+    return out
 
 
 def needs_you_fingerprint(text, due_ts):
@@ -581,7 +627,7 @@ def needs_you(attention, *, now, day_end, dismissed=None):
     carries ``can_complete`` for the row's Mark done.
     Returns ``dict(items=[...], more=N)``: at most NEEDS_YOU_SHOWN items, and
     how many more were selected."""
-    overdue, due, plan, mail, texts, alerts = [], [], [], [], {}, {}
+    overdue, due, plan, mail, texts, alerts, chats = [], [], [], [], {}, {}, {}
     seen = set()
     for item in attention:
         source, title = item.get("source"), clean(item.get("title"))
@@ -643,6 +689,8 @@ def needs_you(attention, *, now, day_end, dismissed=None):
                                                      or item["received_ts"] > entry["received_ts"]):
                 entry["received_ts"] = item["received_ts"]
                 entry["id"] = item["id"]
+        elif source == "chats" and item.get("replied") is not True:
+            _chat_need(chats, item)
     newest = lambda e: -(e["received_ts"] if finite(e.get("received_ts")) else float("-inf"))
     people = []
     for sender, entry in sorted(texts.items(), key=lambda kv: newest(kv[1])):
@@ -656,6 +704,7 @@ def needs_you(attention, *, now, day_end, dismissed=None):
                            # words and no time. Honoured so an upgrade does not bring cleared rows
                            # back; a new text changes the count, so it stops matching.
                            legacy_fp=needs_you_fingerprint(text, None)))
+    people += _chat_needs(chats, newest)
     overdue.sort(key=lambda e: e["due_ts"])
     due.sort(key=lambda e: e["due_ts"])
     mail = [e for e in sorted(mail, key=newest) if not e.pop("planned") & seen]
@@ -706,7 +755,8 @@ def assess(day, timezone, state, evidence, *, now, behavior=None, ignored_window
                   "reason": "Calendar receipt is missing, stale or partial; refresh before planning flexible work"}}}
     base = build_plan(day, timezone, state["tasks"], state["commitments"],
                       state["preferences"], state["sources"], now=now)
-    for source in SOURCES:
+    # A connected chat app (chat_attention) only while it is: never an empty row.
+    for source in (*SOURCES, *(s for s in _CHAT_SOURCES if s in evidence)):
         info = evidence.get(source, {})
         records = info.get("records") or []
         coverage.append(dict(source=source, ready=info.get("ready") is True,
@@ -771,6 +821,8 @@ def assess(day, timezone, state, evidence, *, now, behavior=None, ignored_window
                         value = clean(value, 120)
                     if value not in (None, "") and (not isinstance(value, float) or finite(value)):
                         item[field] = value
+                if source in _CHAT_SOURCES:
+                    _chat_fields(item, record)
                 if source == "email" and item.get("replied") is True:
                     # Answered from Gmail, Mail or a phone: no longer something that
                     # needs the user, for any reader (the Brief's MAIL tile and count,
@@ -1182,6 +1234,14 @@ def collect_evidence(store, state, day, timezone, *, now):
             result["messages"]["blocked"] = blocked
     except Exception:
         result["messages"] = dict(ready=False, records=[], detail="Messages could not be assessed.")
+    try:
+        # Picked WhatsApp/Slack/Discord chats, only while one is connected and read.
+        from service.assistant.chat_attention import day_evidence
+        chats = day_evidence(now)
+        if chats is not None:
+            result["chats"] = chats
+    except Exception:
+        pass
     try:
         from service.tools.notes_tools import raw_notes_snapshot
         from service.tools.imessage_tools import redact_summary_codes

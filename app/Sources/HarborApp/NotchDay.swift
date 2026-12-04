@@ -75,6 +75,8 @@ struct NeedsYouInput: Equatable {
     var fingerprint: String? = nil
     /// A dated reminder the service can complete (daily_workspace.needs_you).
     var canComplete = false
+    /// A WhatsApp, Slack or Discord link that opens the chat (kind "chat").
+    var url: String? = nil
 }
 
 /// What a Needs you row offers behind its ×. Clear only hides the row from
@@ -108,6 +110,8 @@ struct NeedsYouRow: Equatable, Identifiable {
     /// Where its answers go: <route>/<id>/clear|done. The Brief's Needs you
     /// rows by default; the proactive Brief's to-dos and threads have their own.
     var route = NeedsYouRow.needsYouRoute
+    /// A chat app's link that opens the chat this row is about, as the service sent it.
+    var openURL: String? = nil
 
     static let needsYouRoute = "assistant/needs_you"
     static let todoRoute = "assistant/proactive/todos"
@@ -129,6 +133,17 @@ struct NeedsYouRow: Equatable, Identifiable {
 
     /// What a Clear hides: this id while it still says the same thing.
     var dismissalKey: String { id + "#" + (fingerprint ?? "") }
+
+    /// The chat link to open, only when it is a chat app's own: a Slack or Discord
+    /// https link, or a whatsapp:// link. Anything else opens nothing.
+    var chatLink: URL? {
+        guard let raw = openURL, raw.count <= 600, let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased() else { return nil }
+        if scheme == "whatsapp" { return url }
+        guard scheme == "https", let host = url.host?.lowercased() else { return nil }
+        let hosts = ["slack.com", "discord.com", "discordapp.com"]
+        return hosts.contains { host == $0 || host.hasSuffix("." + $0) } ? url : nil
+    }
 }
 
 /// The items selected by the service plus its count of additional items.
@@ -1562,11 +1577,13 @@ struct DayTimeline: Equatable {
             case "plan": label = "PLAN"
             case "mail": label = "MAIL"
             case "text": label = "TEXT"
+            case "chat": label = "CHAT"
             default: label = nil
             }
             return NeedsYouRow(id: item.id ?? "needs-you-\(index)", label: label,
                                text: item.text, overdue: item.kind == "overdue" || item.kind == "alert",
-                               fingerprint: item.fingerprint, canComplete: item.canComplete)
+                               fingerprint: item.fingerprint, canComplete: item.canComplete,
+                               openURL: item.url)
         }
         return NeedsYouList(rows: rows, more: max(0, more))
     }

@@ -873,6 +873,28 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
     single-workspace app is one, so it keeps Tier 3 (about 50 a minute).
   - The 429 handling covers the case where it doesn't.
 
+## Brief, Day and Needs you
+
+`service/assistant/chat_attention.py` reads the picked chats for the surfaces that
+show texts unasked. A chat app counts only while it is connected, has picked
+chats and was read in this launch; it is never a daily source, so the Brief
+never waits for it.
+
+- A DM is listed when a text would be: an importance reason or a direct
+  question, never noise such as sign-in codes or promotions.
+- A group or channel message is listed only when it @mentions the owner by name
+  (not `@here`, `@channel` or `@everyone`) or replies in a Slack thread the owner
+  started or wrote in.
+- It is gone once the owner writes in that chat afterwards, or after a week.
+- Bodies go through `filter_summary_message_rows`, so redaction matches texts.
+- The Brief labels each one with its app and chat ("Slack · #design"). Needs you
+  shows "a Slack message from Jo" with a button that opens the chat. Only a
+  Slack or Discord https link or a `whatsapp://` link is ever offered.
+- `get_recent_activity`, `collect_task_evidence` and `search_coverage` include
+  connected chat apps.
+- Act for me (auto-add, holds, follow-ups) never reads them:
+  `proactive.sources.collect` does not include them.
+
 ## Tests
 
 Every test module that touches `MOE_DIR / "platforms"` calls the shared guard
