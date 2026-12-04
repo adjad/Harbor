@@ -136,7 +136,7 @@ def test_a_failed_push_is_retried_instead_of_counted(engine):
     asyncio.run(downloads._push_profiles([_task(GEMMA.id, "completed")], now=lambda: 131.0))
     assert GEMMA.id in downloads._profiles_pushed and downloads._push_failed_at == {}
     sent = engine.puts[0]
-    assert sent["max_context_window"] == 16384 and sent["enable_thinking"] is True
+    assert sent["max_context_window"] == 32000 and sent["enable_thinking"] is True
     # Pushed once: later polls leave the engine alone.
     asyncio.run(downloads._push_profiles([_task(GEMMA.id, "completed")], now=lambda: 500.0))
     assert len(engine.puts) == 1
@@ -159,7 +159,7 @@ def test_the_backend_pushes_when_the_download_finishes_with_no_window_open(engin
     asyncio.run(asyncio.wait_for(downloads._watch_loop(), 5))
     assert len(engine.puts) == 1 and GEMMA.id in downloads._profiles_pushed
     assert engine.inventory_calls == 3        # stopped once nothing was owed
-    assert _entries(engine.settings)[GEMMA.id]["max_context_window"] == 16384
+    assert _entries(engine.settings)[GEMMA.id]["max_context_window"] == 32000
 
 
 def test_the_watch_retries_a_failed_push_until_the_engine_takes_it(engine, monkeypatch):
@@ -212,7 +212,7 @@ def test_an_install_that_got_turboquant_has_it_removed_once(tmp_path):
     assert profiles.seed(settings, record, [GEMMA]) == [GEMMA.id]
     entry = _entries(settings)[GEMMA.id]
     assert not any(key.startswith("turboquant_") for key in entry)
-    assert entry["is_favorite"] is True and entry["max_context_window"] == 16384
+    assert entry["is_favorite"] is True and entry["max_context_window"] == 32000
     # The record now holds the current profile: nothing is written again.
     assert profiles.seed(settings, record, [GEMMA]) == []
 
