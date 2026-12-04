@@ -1057,6 +1057,18 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_brief_accuracy_check.py",
     # A Stop after a confirmed send leaves the turn saying it was sent: faked agent and bridge.
     "tests/test_stop_after_verified_send.py",
+    # Linux minimum build: host flags and the llama-server engine path against an
+    # in-process fake server; the shell's event parsing, lock, launcher (tiny fake
+    # engine and service scripts) and package layout over fake archives; the Linux
+    # locks against the macOS ones; the Linux skip list and runner reporting.
+    "tests/test_hostplatform.py",
+    "tests/test_llama_server_engine.py",
+    "tests/test_linux_shell_client.py",
+    "tests/test_linux_shell_lock.py",
+    "tests/test_linux_shell_launcher.py",
+    "tests/test_linux_packaging.py",
+    "tests/test_linux_locks.py",
+    "tests/test_linux_skips.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",

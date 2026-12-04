@@ -1,7 +1,7 @@
 """Run the complete isolated Python regression gate.
 
 Usage: .venv/bin/python scripts/test_replay_failure_fixes.py [--jobs N]
-       [--only-outside-simulation-qa]
+       [--only-outside-simulation-qa] [--log-dir DIR]
 No live prompt replay or external send is part of this runner.
 
 Every module runs in its own process with its own disposable HOME/HARBOR_HOME.
@@ -9,6 +9,10 @@ Every module runs in its own process with its own disposable HOME/HARBOR_HOME.
 is the historical sequential, streaming run. ``--only-outside-simulation-qa``
 runs modules not covered by Simulation QA's full profile, plus the engine
 socket checks whose live branches are skipped inside its OS sandbox.
+``--log-dir DIR`` also writes each module's whole output to its own file there.
+
+Off macOS, the modules in tests/linux_skips.py are skipped with their reason
+(legacy scripts here; pytest modules by the root conftest.py).
 """
 from pathlib import Path
 import argparse
@@ -22,6 +26,12 @@ import tempfile
 import threading
 
 ROOT = Path(__file__).resolve().parents[1]
+
+try:
+    from tests.linux_skips import linux_skip_reason
+except ModuleNotFoundError:  # Direct execution puts scripts/ first on sys.path.
+    sys.path.insert(0, str(ROOT))
+    from tests.linux_skips import linux_skip_reason
 
 # The routing-contract repair removed every inherited baseline. Any module
 # failure is now a release regression; exemptions must be introduced only with
@@ -117,6 +127,10 @@ def _command(path: Path) -> list[str]:
     """Use direct execution for legacy check-counter and unittest scripts."""
     relative = str(path.relative_to(ROOT))
     if relative in LEGACY_SCRIPT_TESTS:
+        if sys.platform != "darwin":
+            # Off macOS a legacy script still runs as the Mac it was written
+            # for; pytest modules get the same pin from the root conftest.py.
+            return [sys.executable, "tests/reference_platform.py", relative]
         return [sys.executable, relative]
     return [sys.executable, "-m", "pytest", "-q", "-rs", relative]
 
@@ -244,13 +258,41 @@ _OUTPUT_LOCK = threading.Lock()
 RUN_ALONE_TESTS = frozenset({"tests/test_runtime_peer.py"})
 
 
-def _run_module(path: Path, command: list[str], *, capture: bool) -> tuple[bool, bool]:
-    """Run one isolated module; return (passed, baseline_mismatch).
+_FAILURE_LINE = re.compile(r"^(?:E\s|FAIL\s|ERROR\b|FAILED\b|AssertionError\b|\w*(?:Error|Exception)\b)")
+
+
+def _first_failure(output: str) -> str:
+    """The first line that says what failed, for the end-of-run table."""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    for line in lines:
+        if _FAILURE_LINE.match(line):
+            return line[:200]
+    return lines[-1][:200] if lines else "(no output)"
+
+
+def _log_name(relative: str) -> str:
+    return relative.replace("/", "__") + ".log"
+
+
+def _run_module(path: Path, command: list[str], *, capture: bool,
+                log_dir: Path | None = None) -> tuple[bool, bool, str]:
+    """Run one isolated module; return (passed, baseline_mismatch, output).
 
     With ``capture`` (parallel runs) the module's whole output is printed as
     one block when it finishes, so concurrent modules never interleave.
+    ``output`` is empty when the module streamed straight to the terminal.
     """
     relative = str(path.relative_to(ROOT))
+    reason = linux_skip_reason(relative) if relative in LEGACY_SCRIPT_TESTS else None
+    if reason is not None:
+        # Pytest modules on the list are skipped by the root conftest.py instead.
+        line = f"SKIPPED (not macOS): {relative}: {reason}\n"
+        with _OUTPUT_LOCK:
+            print(line, end="", flush=True)
+        if log_dir is not None:
+            (log_dir / _log_name(relative)).write_text(line, encoding="utf-8")
+        return True, False, line
+    capture = capture or log_dir is not None
     header = "Running: " + " ".join(command)
     out, err = [], []
     if not capture:
@@ -306,7 +348,10 @@ def _run_module(path: Path, command: list[str], *, capture: bool) -> tuple[bool,
         with _OUTPUT_LOCK:
             print("".join(out), end="", flush=True)
             print("".join(err), end="", file=sys.stderr, flush=True)
-    return passed, mismatch
+    output = "".join(out) + "".join(err)
+    if log_dir is not None:
+        (log_dir / _log_name(relative)).write_text(output, encoding="utf-8")
+    return passed, mismatch, output
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -319,7 +364,13 @@ def main(argv: list[str] | None = None) -> int:
         "--only-outside-simulation-qa", action="store_true",
         help="Run uncovered modules and supplemental unrestricted engine socket checks.",
     )
+    parser.add_argument(
+        "--log-dir", type=Path, default=None, metavar="DIR",
+        help="Write each module's whole output to its own file in DIR.",
+    )
     args = parser.parse_args(argv)
+    if args.log_dir is not None:
+        args.log_dir.mkdir(parents=True, exist_ok=True)
     jobs = max(1, os.cpu_count() or 1) if args.jobs is None else args.jobs
     if jobs < 1:
         parser.error("--jobs must be at least 1")
@@ -336,25 +387,30 @@ def main(argv: list[str] | None = None) -> int:
     failed: set[str] = set()
     baseline_mismatches: set[str] = set()
     if jobs == 1:
-        outcomes = [_run_module(path, command, capture=False)
+        outcomes = [_run_module(path, command, capture=False, log_dir=args.log_dir)
                     for path, command in zip(tests, commands)]
     else:
         print(f"Regression gate: {len(commands)} modules, {jobs} parallel jobs", flush=True)
         with ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="regression") as pool:
-            futures = {path: pool.submit(_run_module, path, command, capture=True)
+            futures = {path: pool.submit(_run_module, path, command, capture=True,
+                                         log_dir=args.log_dir)
                        for path, command in zip(tests, commands)
                        if str(path.relative_to(ROOT)) not in RUN_ALONE_TESTS}
             by_path = {path: future.result() for path, future in futures.items()}
         for path, command in zip(tests, commands):              # pool is idle now
             if path not in by_path:
-                by_path[path] = _run_module(path, command, capture=True)
+                by_path[path] = _run_module(path, command, capture=True,
+                                            log_dir=args.log_dir)
         outcomes = [by_path[path] for path in tests]
-    for path, (passed, mismatch) in zip(tests, outcomes):
+    first_failures: dict[str, str] = {}
+    for path, (passed, mismatch, output) in zip(tests, outcomes):
         relative = str(path.relative_to(ROOT))
         if mismatch:
             baseline_mismatches.add(relative)
         if not passed:
             failed.add(relative)
+            first_failures[relative] = (
+                _first_failure(output) if output else "(output above)")
     regressions, resolved = _classify_failures(failed, baseline_mismatches)
     print(
         f"Regression gate: {len(commands) - len(failed)}/{len(commands)} "
@@ -370,6 +426,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"REGRESSION: {path}", flush=True)
     for path in resolved:
         print(f"BASELINE RESOLVED; remove suppression: {path}", flush=True)
+    if first_failures:
+        print("Failed modules, first failing line:", flush=True)
+        for path in sorted(first_failures):
+            print(f"  {path}: {first_failures[path]}", flush=True)
+    skipped = sorted(str(path.relative_to(ROOT)) for path in tests
+                     if linux_skip_reason(str(path.relative_to(ROOT))) is not None)
+    if skipped:
+        print(f"Skipped off macOS (tests/linux_skips.py): {len(skipped)} modules", flush=True)
     return 1 if regressions or resolved else 0
 
 
