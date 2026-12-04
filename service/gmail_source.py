@@ -8,7 +8,7 @@ MailReader fills (`_headers`, `_history`, `_raw_emails`) through
 `email_tools.cache_external_emails`, so every downstream tool is unchanged.
 
 Which OAuth client signs in (`resolve_client`): the user's own Desktop-type
-client, saved from Settings ▸ Google (or the Workspace setup), comes first.
+client, saved from Settings ▸ Privacy (or the Workspace setup), comes first.
 Otherwise the release build's built-in client is used: a Testing-mode app the
 project owner controls, which only Google accounts on its tester list can use.
 The build writes it from HARBOR_GOOGLE_OAUTH_CLIENT into the bundle as
@@ -108,7 +108,7 @@ UNVERIFIED_NOTICE = "Google will warn that Harbor isn't verified yet. Choose Con
 # the user can't see, so only its sign-ins mention it.
 CANCELLED_OR_NOT_TESTER = "Sign-in was cancelled, or this Google account isn't on Harbor's tester list yet."
 CANCELLED = "Sign-in was cancelled."
-SIGNIN_EXPIRED = "Google sign-in expired. Reconnect in Settings ▸ Google."
+SIGNIN_EXPIRED = "Google sign-in expired. Reconnect in Settings ▸ Privacy."
 
 HEADERS_LIMIT = 200          # per account, same depth as MailReader
 RAW_LIMIT = 50
@@ -941,7 +941,7 @@ async def _refresh_access_token(http: httpx.AsyncClient, email: str, cfg: dict) 
     if cached.get("token") and time.time() < cached.get("expires", 0) - 60:
         return cached["token"]  # Another part refreshed it while this one waited.
     if (connected_accounts().get(email) or {}).get("auth_expired"):
-        raise GmailError("Google sign-in expired; reconnect this account in Settings ▸ Google")
+        raise GmailError("Google sign-in expired; reconnect this account in Settings ▸ Privacy")
     response = await http.post(TOKEN_URL, data={
         "client_id": cfg.get("client_id", ""), "client_secret": cfg.get("client_secret", ""),
         "refresh_token": cfg.get("refresh_token", ""), "grant_type": "refresh_token"})
@@ -954,10 +954,10 @@ async def _refresh_access_token(http: httpx.AsyncClient, email: str, cfg: dict) 
         if body.get("error") == "invalid_grant":
             # Testing-mode tokens for restricted scopes end after 7 days.
             _mark_expired(email, cfg)
-            raise GmailError("Google sign-in expired; reconnect this account in Settings ▸ Google")
+            raise GmailError("Google sign-in expired; reconnect this account in Settings ▸ Privacy")
         raise GmailError("Google token refresh failed")
     if body.get("scope") and SCOPE not in str(body["scope"]).split():
-        raise GmailError("Gmail read access is missing; reconnect this account in Settings ▸ Google")
+        raise GmailError("Gmail read access is missing; reconnect this account in Settings ▸ Privacy")
     if not _still_connected():
         raise GmailError("Gmail connection changed during refresh")
     _access[email] = {"token": body["access_token"], "expires": time.time() + float(body.get("expires_in", 3600))}
@@ -1005,7 +1005,7 @@ def _announce_expired(email: str, stamp: int) -> None:
         from service.assistant.store import signin_expired_key
         hub.publish_sync({"type": "google_signin_expired", "account": email,
                           "expired_at": stamp, "title": "Google sign-in expired",
-                          "body": "Reconnect in Settings ▸ Google."},
+                          "body": "Reconnect in Settings ▸ Privacy."},
                          dedupe_key=signin_expired_key(email, stamp))
     except Exception as exc:  # noqa: BLE001 — Settings still shows Reconnect
         print(f"[gmail] expired sign-in notice failed: {type(exc).__name__}", flush=True)
@@ -2086,7 +2086,7 @@ async def _finish(client_id, client_secret, code, verifier, redirect, *,
         body = response.json()
         if response.status_code != 200 or not body.get("refresh_token"):
             why = body.get("error_description") or body.get("error") or response.status_code
-            hint = (" — paste your OAuth client secret in Settings ▸ Google and try again"
+            hint = (" — paste your OAuth client secret in Settings ▸ Privacy and try again"
                     if "secret" in str(why).lower() or body.get("error") == "invalid_request"
                     and not client_secret else "")
             raise GmailError(f"token exchange failed: {why}{hint}")
