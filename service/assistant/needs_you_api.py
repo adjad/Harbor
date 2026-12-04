@@ -15,7 +15,8 @@ the user's explicit click.
 
 A Google task (service/google_tasks_source.py) on the same rows takes the same two
 answers through Google: Mark done and Cancel each read the task back first and act only
-while it still has the title and date the row showed.
+while it still has the title and date the row showed (a read just before the change,
+which narrows but cannot close the window: Google Tasks has no conditional write).
 
 Cancel (the Day tab's reminder rows, 2026-11-18) deletes one dated reminder through
 the same verified removal Ask's cancel uses (assistant_tools._retire): the app deletes

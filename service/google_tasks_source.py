@@ -14,7 +14,12 @@ What it does:
   Google Tasks tool family: a task is a to-do like a reminder, found by its title.
 - Every change first reads the task back from Google and refuses when its title or due
   date is no longer what Harbor showed (the same "only what the user saw" rule the
-  native Reminders writer follows), then reads the result back.
+  native Reminders writer follows), then reads the result back. The Tasks API offers
+  no conditional write (no documented If-Match), so this read narrows the window in
+  which someone else's change could be overwritten; it does not close it.
+- A write waits at most WRITE_LOCK_WAIT_S for the account's lock (a background read may
+  hold it) and must send its change within WRITE_SEND_BY_S of starting; otherwise it
+  fails with nothing changed, so a write that reported failure never lands later.
 
 Scopes: writing needs TASKS_SCOPE, which sign-ins before this module never asked for.
 The Workspace consent's `tasks.readonly` (google_workspace.WORKSPACE_SCOPES) is enough
@@ -38,6 +43,7 @@ masking (service/safety/cloud_mask.py) treats like every other tool result.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import json
 import re
@@ -64,6 +70,12 @@ SOURCE = "google_tasks"
 # stale-reminder rule, stale_reminders.ASK_AFTER_S); Ask still lists it.
 STALE_OVERDUE_S = 7 * 86400
 RECONNECT = "Reconnect to add Google Tasks"
+# A write's bounds (the Day's Cancel gives up after 30 s; a write must have failed
+# plainly, or sent its change, well before then).
+WRITE_LOCK_WAIT_S = 10.0
+WRITE_SEND_BY_S = 15.0
+_write_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "google_tasks_write_deadline", default=None)
 
 CACHE_PATH = MOE_DIR / "google_tasks" / "tasks.json"
 SETTINGS_PATH = MOE_DIR / "google_tasks" / "settings.json"
@@ -87,6 +99,10 @@ class TasksError(G.GmailError):
 
 class TasksScopeLost(TasksError):
     """Google says this token may not use Tasks (any more)."""
+
+
+class TasksBusy(TasksError):
+    """A write could not start (or send) in time; nothing was sent to Google."""
 
 
 # --- files ----------------------------------------------------------------------
@@ -467,6 +483,9 @@ async def _call(http: httpx.AsyncClient, account: str, method: str, path: str, *
     for attempt in range(3):
         if not G.still_connected():
             raise TasksError("Google connection changed")
+        deadline = _write_deadline.get()
+        if method != "GET" and deadline is not None and time.monotonic() > deadline:
+            raise TasksBusy("Google Tasks was too slow to answer; nothing was changed")
         token = await G.access_token(http)
         response = await http.request(method, f"{API}/{path}", params=params, json=body,
                                       headers={"Authorization": f"Bearer {token}"})
@@ -708,12 +727,26 @@ def _current_generation(account: str, generation: int) -> bool:
 
 
 async def _with_account(account: str, work, transport=None):
-    """Run one write's calls under the account's lock. Returns (result, generation)."""
-    async with _account_lock(account):
+    """Run one write's calls under the account's lock. Returns (result, generation).
+
+    Waits at most WRITE_LOCK_WAIT_S for the lock, and no change is sent after
+    WRITE_SEND_BY_S from the start (_call checks the deadline before each non-GET),
+    so a write that fails here has sent nothing and cannot land afterwards."""
+    started = time.monotonic()
+    lock = _account_lock(account)
+    try:
+        await asyncio.wait_for(lock.acquire(), WRITE_LOCK_WAIT_S)
+    except asyncio.TimeoutError:
+        raise TasksBusy("Google Tasks is busy reading this account; nothing was changed") from None
+    token = _write_deadline.set(started + WRITE_SEND_BY_S)
+    try:
         generation = _generation.get(account, 0)
         with G.bound_account(account):
             async with httpx.AsyncClient(timeout=10, transport=transport or _transport) as http:
                 return await work(http), generation
+    finally:
+        _write_deadline.reset(token)
+        lock.release()
 
 
 def _cache_put(account: str, entry: dict | None, *, remove: tuple[str, str] | None = None,
@@ -747,6 +780,8 @@ def _write_refusal(account: str) -> str | None:
 
 
 def _failure(exc: Exception, what: str) -> str:
+    if isinstance(exc, TasksBusy):
+        return f"(error: {exc}. Try again in a moment.)"
     if isinstance(exc, TasksScopeLost):
         return f"(error: {RECONNECT} in Settings ▸ Google; {what})"
     if isinstance(exc, httpx.HTTPError):
