@@ -1,6 +1,6 @@
 import Foundation
 
-/// What the notch's Settings ▸ Google and onboarding know about Google, read from
+/// What the notch's Settings ▸ Privacy and onboarding know about Google, read from
 /// GET /assistant/gmail/status. Pure (Foundation only) so the contract checks
 /// in tests/GoogleConnectChecks.swift compile it alone.
 ///
@@ -126,7 +126,7 @@ enum GoogleConsentCopy {
 ///
 /// Only for a new user: no Google account connected and an OAuth client to
 /// connect with. Accounts, Reconnect and Disconnect & erase are in the notch's
-/// Settings ▸ Google (NotchSettingsGoogle). A sign-in started from the row keeps
+/// Settings ▸ Privacy (NotchSettingsGoogle). A sign-in started from the row keeps
 /// it visible until that sign-in ends, so its progress line isn't cut off the
 /// moment the account is saved.
 enum NotchGoogleVisibility {
