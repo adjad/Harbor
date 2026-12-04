@@ -488,7 +488,7 @@ final class OverlayModel: ObservableObject {
     private var handledOutboundActions = HandledActionIDs()
     static let outboundActionTypes: Set<String> = [
         "send_email", "send_message", "prepare_email_reply", "reply_to_email", "draft_email",
-        "mark_email_read", "archive_email", "forward_email", "flag_email",
+        "mark_email_read", "archive_email", "forward_email", "flag_email", "send_whatsapp",
     ]
 
     /// Whether a scheduled brief event replaces the Brief tab's brief: not when
@@ -2922,6 +2922,9 @@ final class OverlayModel: ObservableObject {
             OutboundSender.sendMessage(
                 actionId: ev.str("action_id"),
                 to: ev.str("to"), text: ev.str("text"))
+        case "send_whatsapp":
+            // send_chat with app "whatsapp", approved on its card (WhatsAppSender).
+            WhatsAppSender.send(actionId: ev.str("action_id"), to: ev.str("to"), text: ev.str("text"))
         case "scheduled_send_result":
             // A send the user approved earlier just fired on its own. They
             // weren't necessarily watching, so this is a notification rather

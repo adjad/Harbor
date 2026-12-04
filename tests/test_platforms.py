@@ -469,3 +469,58 @@ def test_delegate_answers_not_enabled_and_reads_nothing():
         "discord", "G1", "C1", "U2", "Jo", "free friday?")))
     assert public.visibility == "channel"
     assert asyncio.run(delegate.handle("not a request")) is None
+
+
+# --- the app side (source checks; Swift is compiled by the native contracts) -----
+
+APP_SOURCES = __import__("pathlib").Path(__file__).resolve().parents[1] / "app" / "Sources" / "HarborApp"
+
+
+def _swift(name: str) -> str:
+    return (APP_SOURCES / name).read_text()
+
+
+def test_app_keeps_tokens_in_the_keychain_and_off_the_local_api():
+    keychain = _swift("PlatformCredentialStore.swift")
+    assert f'static let service = "{credentials.SERVICE}"' in keychain
+    for account in credentials.ACCOUNTS:
+        assert f'"{account}"' in keychain
+    assert "kSecAttrSynchronizable as String] = false" in keychain
+    model = _swift("PlatformsModel.swift")
+    # Every body the model posts is one of these; none carries a token.
+    bodies = [line for line in model.splitlines() if "body:" in line and "request(" in line]
+    assert bodies and all("token" not in line.lower() for line in bodies), bodies
+    assert "PlatformCredentialStore.save(token" in model
+    assert "NSLog" not in model and "print(" not in model
+    view = _swift("NotchSettings/NotchSettingsApps.swift")
+    assert "secure: true" in view and "NSLog" not in view
+
+
+def test_disconnect_and_erase_is_asked_in_place_and_removes_keychain_items_first():
+    view = _swift("NotchSettings/NotchSettingsApps.swift")
+    assert "NotchSettingsChrome.confirm(" in view and "destructive: true" in view
+    model = _swift("PlatformsModel.swift")
+    body = model[model.index("func disconnectAndErase"):]
+    assert body.index("PlatformCredentialStore.remove") < body.index('"platforms/\\(id)/disconnect"')
+
+
+def test_whatsapp_hooks_are_wired_and_the_stub_sender_never_sends():
+    overlay = _swift("OverlayModel.swift")
+    assert '"send_whatsapp"' in overlay[overlay.index("static let outboundActionTypes"):][:400]
+    assert 'case "send_whatsapp":' in overlay and "WhatsAppSender.send(" in overlay
+    delegate = _swift("AppDelegate.swift")
+    readers = delegate[delegate.index("private func startNativeSourceReaders"):][:1500]
+    assert "whatsAppReader = WhatsAppReader()" in readers and "whatsAppReader?.start()" in readers
+    assert 'if sources.contains("whatsapp") { self.whatsAppReader?.sync() }' in delegate
+    sender = _swift("WhatsAppSender.swift")
+    assert '"ok": ok' in sender and "ok: false" in sender and "ok: true" not in sender
+    from service.assistant import outbox
+    assert "send_whatsapp" in __import__("inspect").getsource(outbox)
+
+
+def test_apps_section_is_in_the_switcher_with_a_slot_for_the_delegate_card():
+    text = _swift("QuickSettingsText.swift")
+    assert "case .apps: return \"Apps\"" in text
+    view = _swift("NotchSettings/NotchSettingsApps.swift")
+    assert "NotchAppsDelegateSlot(apps: apps, refreshes: refreshes)" in view
+    assert "struct NotchAppsDelegateSlot: View" in _swift("NotchSettings/NotchAppsDelegateSlot.swift")
