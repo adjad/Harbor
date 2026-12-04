@@ -919,6 +919,7 @@ ADDITIONAL_FULL_TESTS = {
     # test's HARBOR_HOME, fake adapters, a stubbed Keychain reader and an in-process
     # TestClient; no Keychain, network, WhatsApp, Slack or Discord.
     "tests/test_platforms.py",
+    "tests/test_platform_slack.py",   # faked Slack Web API and Socket Mode; no network or Keychain
     "tests/test_study_generate.py",
     "tests/test_study_canvas_parse.py",
     "tests/test_study_plan.py",

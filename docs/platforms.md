@@ -163,3 +163,116 @@ post nothing.
 - `handle()` never raises.
 - An adapter that cannot honour `"private"` posts nothing.
 - Today it always answers "Harbor isn't answering questions here yet."
+
+## Slack
+
+`service/platforms/slack.py` (with `slack_api.py` for the Web API calls and
+`slack_events.py` for message shapes and the flood guard). Everything runs on
+the Mac: HTTPS to `slack.com/api` and, with an app-level token, one outbound
+Socket Mode websocket. There is no inbound port, relay or Slack SDK.
+
+### Owner setup
+
+1. Go to api.slack.com/apps, choose **Create New App › From scratch**, and pick
+   your workspace. Keep the app in your own workspace. Don't distribute it.
+2. Under **OAuth & Permissions › User Token Scopes**, add:
+   `channels:read`, `groups:read`, `im:read`, `mpim:read`,
+   `channels:history`, `groups:history`, `im:history`, `mpim:history`,
+   `users:read` and `chat:write`.
+3. Click **Install to Workspace**, then paste the **User OAuth Token**
+   (`xoxp-`) in Harbor › Settings › Apps › Slack. That's enough to read by
+   polling and to send as you.
+4. For live messages, open **Socket Mode**, turn it on, and create an
+   app-level token with `connections:write` (`xapp-`). Paste it as the
+   app-level token.
+5. Under **Event Subscriptions**, turn events on (Socket Mode needs no request
+   URL). Under **Subscribe to events on behalf of users**, add
+   `message.channels`, `message.groups`, `message.im` and `message.mpim`.
+6. Optional: let people ask Harbor.
+   - Under **Bot Token Scopes**, add `app_mentions:read`, `chat:write` and
+     `im:history`.
+   - Under **Subscribe to bot events**, add `app_mention` and `message.im`.
+   - Under **App Home**, turn on the Messages tab and allow people to send
+     messages to the app.
+   - Reinstall the app, paste the **Bot User OAuth Token** (`xoxb-`), and
+     invite the bot to the channels where people may @mention it.
+7. Reinstall the app every time you change scopes or events. If a scope is
+   missing, Settings › Apps names it.
+
+### Behaviour
+
+- **Connect** checks each token with `auth.test`.
+  - The account label is the workspace and your user name.
+  - Missing scopes are read from Slack's `x-oauth-scopes` header, or from a
+    later `missing_scope` error, and named in the status.
+  - A bad, revoked or expired token gets a plain sentence. The token itself is
+    never shown.
+  - The bot token must belong to the same workspace, or it is ignored.
+- **Chats** come from `users.conversations`, one type at a time and paginated:
+  public and private channels, group DMs and DMs.
+  - DMs are labelled with the person's name from `users.info`.
+  - Archived chats and deleted users are left out.
+  - If a type's scope is missing, that type is skipped and the scope is named.
+    Any other failure keeps the old list, because a partial list would
+    deselect chats.
+- **Reading** never fetches a chat that isn't picked. Every history call and
+  every store write checks `selection.is_selected` first.
+  - With an app token, events arrive over Socket Mode. Each envelope is
+    acknowledged before any work is done.
+  - Each `hello`, on the first connect and after every reconnect, is followed
+    by a backfill of the picked chats. It covers 2 days or the time since the
+    last read, up to 100 messages a chat, plus the new replies in up to 5
+    threads.
+  - A `disconnect` from Slack reconnects at once. Other drops reconnect with
+    jittered exponential backoff, up to 5 minutes.
+  - After 3 failed connects, or if the app token is refused, Harbor polls
+    instead and tries Socket Mode again every 15 minutes.
+  - Polling reads the picked chats every 2 minutes, or every 10 minutes on
+    battery or while you're away. Those are only known while Save power is on.
+  - Thread replies count as messages in their channel. Edits replace the
+    stored text. Deletes remove the message.
+  - Bot messages and system subtypes (joins, topics, pins and so on) are
+    skipped.
+  - Redelivered events are dropped by `event_id`.
+- **Rate limits**
+  - A 429 or `ratelimited` answer is waited out using `Retry-After`, up to 60
+    seconds for a read.
+  - Longer waits block that method until the window passes.
+  - Sends are never retried.
+- **Sending** uses `chat.postMessage` with the user token, so the message is
+  yours.
+  - `resolve_target` returns a picked chat only. A person is matched by name or
+    handle among picked DMs.
+  - A single word such as "Sam" also matches first names. Two matches are
+    refused.
+  - `send` refuses any id that isn't picked.
+  - The result is `sent`, with Slack's permalink, only when Slack returns the
+    message `ts`.
+  - It is `not_sent` with `dispatch_started=False` only when nothing left the
+    Mac: offline, not picked, a known missing `chat:write`, or a rate-limit
+    window still open.
+  - A timeout after the request left is `unknown`.
+  - A refusal from Slack, such as `not_in_channel`, is `not_sent` with
+    `dispatch_started=True`. `send_chat` reports that as unknown.
+- **The bot**
+  - An `app_mention`, or a `message.im` in a DM with the bot (checked with the
+    bot token's `conversations.info`), becomes a `DelegateRequest`. The bot's
+    mention is stripped from the text.
+  - `private_possible` is true when the bot token has `chat:write`.
+  - `thread_id` is the thread, or the mention's own `ts` in a channel.
+  - A `"private"` reply goes to the asker only, by `chat.postEphemeral` in a
+    channel or into the DM itself. A `"channel"` reply is posted in the thread.
+  - If a private reply isn't possible or the ephemeral post fails, nothing is
+    posted. `None` posts nothing.
+  - The bot's own messages and other bots' messages are ignored.
+  - A flood guard runs before the delegate: 4 questions per asker and 20 in
+    total per minute, with at most 2 answered at a time. Anything past it is
+    dropped without a reply.
+  - Bot conversations are stored only if that chat is picked.
+- **Rate limits for history** (checked 2026-12):
+  - Slack's May 2025 limit of 1 request a minute and 15 messages applies to
+    `conversations.history` and `conversations.replies` in commercially
+    distributed apps outside the Marketplace.
+  - Slack says internal, customer-built apps aren't affected. The owner's own
+    single-workspace app is one, so it keeps Tier 3 (about 50 a minute).
+  - The 429 handling covers the case where it doesn't.
