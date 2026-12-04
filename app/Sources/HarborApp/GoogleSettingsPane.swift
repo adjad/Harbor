@@ -191,7 +191,7 @@ final class GoogleAccountModel: ObservableObject {
         }
     }
 
-    /// Settings ▸ Google ▸ Google Tasks: one account's switch, or one list on or off.
+    /// Settings ▸ Privacy ▸ Google Tasks: one account's switch, or one list on or off.
     func setTasks(_ account: String, enabled: Bool? = nil, list: String? = nil, on: Bool? = nil) {
         Task {
             var body: [String: Any] = ["account": account]

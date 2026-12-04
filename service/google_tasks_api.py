@@ -1,4 +1,4 @@
-"""Settings ▸ Google's Google Tasks controls: one account's switch and its list choice.
+"""Settings ▸ Privacy's Google Tasks controls: one account's switch and its list choice.
 
 The status itself rides on GET /assistant/gmail/status (each account row's tasks_*
 fields, google_tasks_source.account_status). Changes are the app's own JSON requests
