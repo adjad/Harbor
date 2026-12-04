@@ -415,10 +415,28 @@ def test_endpoint_says_busy_only_for_a_busy_engine():
         return fake
     for error, busy in ((TimeoutError("model busy"), True), (EngineBusy("model busy"), True),
                         (LocalTooSlow("ran past its budget"), False), (TimeoutError(), False)):
-        with patch.object(V, "transcribe", raising(error)):
+        with patch.object(V, "transcribe", raising(error)), \
+                patch("service.inference.remote_policy.remote_only_profile", return_value=None):
             with pytest.raises(HTTPException) as caught:
                 run(main.voice_transcribe({"audio": "x"}))
         assert caught.value.status_code == 503
         assert (caught.value.detail == BUSY_MESSAGE) is busy
         if not busy:
             assert "this Mac" in caught.value.detail and "busy" not in caught.value.detail
+
+
+def test_endpoint_does_not_blame_this_mac_for_a_late_cloud_model():
+    """In cloud-everything mode the cloud model hears the clip: running late is its time, not this Mac's."""
+    from fastapi import HTTPException
+    from service import main
+    from service.inference.throughput import BUSY_MESSAGE
+
+    async def late(_):
+        raise TimeoutError()
+    with patch.object(V, "transcribe", late), \
+            patch("service.inference.remote_policy.remote_only_profile", return_value=object()):
+        with pytest.raises(HTTPException) as caught:
+            run(main.voice_transcribe({"audio": "x"}))
+    assert caught.value.status_code == 503
+    assert caught.value.detail != BUSY_MESSAGE and "cloud model" in caught.value.detail
+    assert "this Mac" not in caught.value.detail

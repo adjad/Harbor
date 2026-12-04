@@ -1998,18 +1998,24 @@ async def voice_transcribe(body: dict[str, Any]) -> dict[str, Any]:
 
 _VOICE_TOO_SLOW = ("That recording took longer than this Mac could hear in time. "
                    "Try a shorter one, or type your question.")
+_VOICE_CLOUD_TOO_SLOW = ("The cloud model took too long to hear that recording. "
+                         "Try again, or type your question.")
 
 
 def _voice_timeout_detail(error: BaseException) -> str:
     """Busy (try again) only when the engine was held by other work; otherwise the
-    transcription itself ran out of time on this Mac, and a retry would too.
-    service/voice.py raises TimeoutError("model busy") for its wait on a busy engine."""
+    transcription itself ran out of time, on this Mac or, in cloud-everything mode
+    (where voice.py hears through the remote-only profile's model), on the cloud
+    model. service/voice.py raises TimeoutError("model busy") for its wait on a busy engine."""
     from service.inference.throughput import BUSY_MESSAGE, EngineBusy, LocalTooSlow
-    if isinstance(error, LocalTooSlow):
-        return _VOICE_TOO_SLOW
-    if isinstance(error, EngineBusy) or str(error) == "model busy":
+    if isinstance(error, EngineBusy) or (not isinstance(error, LocalTooSlow) and str(error) == "model busy"):
         return BUSY_MESSAGE
-    return _VOICE_TOO_SLOW
+    try:
+        from service.inference.remote_policy import remote_only_profile
+        cloud = remote_only_profile() is not None
+    except Exception:  # noqa: BLE001 - an unreadable profile: voice ran on this Mac
+        cloud = False
+    return _VOICE_CLOUD_TOO_SLOW if cloud else _VOICE_TOO_SLOW
 
 
 @app.post("/unload_all")

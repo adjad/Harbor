@@ -25,7 +25,9 @@ def run(coro):
 @pytest.fixture(autouse=True)
 def _tuned_mac(monkeypatch):
     """The pass counts below are the M5 Pro's, where they were tuned. Slower Macs plan
-    fewer passes from their speed: tests/test_m1m4_timeouts.py covers those."""
+    fewer passes from their speed: the tests at the end of this file (from
+    test_a_base_m1_plans_fewer_parts_spread_over_the_whole_file) and tests/test_documents.py
+    cover those."""
     from service.inference import throughput
     monkeypatch.setenv("HARBOR_PERF_CLASS", "m5_pro")
     throughput._reset_for_tests()

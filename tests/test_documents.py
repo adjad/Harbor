@@ -1275,3 +1275,36 @@ def test_local_chat_tells_busy_from_too_slow():
             await asyncio.sleep(5)
     with pytest.raises(TP.LocalTooSlow):
         run(D.local_chat(Hung(), MODEL, [{"role": "user", "content": "u"}], 10, time.monotonic() + 0.6))
+
+
+def test_local_chat_says_busy_when_the_wait_left_the_call_too_little_time():
+    """Other work held the model for most of the time; the call that followed ran out.
+    That is contention (try again), not a document too big for this Mac."""
+    freed = time.monotonic() + 0.9
+
+    class Hung(StubClient):
+        async def chat(self, model, messages, **kwargs):
+            await asyncio.sleep(5)
+    with patch.object(idle, "in_flight", lambda key: 1 if time.monotonic() < freed else 0), \
+            pytest.raises(TP.EngineBusy):
+        run(D.local_chat(Hung(), MODEL, [{"role": "user", "content": "u"}], 10, time.monotonic() + 1.0))
+
+
+def test_a_cloud_model_that_runs_late_does_not_blame_this_mac(monkeypatch):
+    class HungCloud(StubClient):
+        managed = False
+
+        async def chat(self, model, messages, **kwargs):
+            await asyncio.sleep(5)
+    with pytest.raises(D.vision.CloudTimeout):
+        run(D.local_chat(HungCloud(), MODEL, [{"role": "user", "content": "u"}], 10, time.monotonic() + 0.6))
+    said = []
+
+    async def emit(event):
+        said.append(event["text"])
+
+    async def late(prompt, document):
+        raise D.vision.CloudTimeout("the cloud model ran past its budget")
+    monkeypatch.setattr(D, "answer_request", late)
+    run(D.run_turn("?", document={}, emit=emit, approver=None))
+    assert said == [D.vision.CLOUD_TOO_SLOW_MESSAGE] and "this Mac" not in said[0]

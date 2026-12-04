@@ -563,18 +563,20 @@ async def local_chat(client, model: str, messages: list[dict], max_tokens: int, 
     """One no-tools, thinking-off call on the local model; the reply text, think blocks removed.
 
     Waits behind a busy engine until `deadline` (a time.monotonic() value): EngineBusy if
-    it never frees up, LocalTooSlow if the call itself runs past it (both TimeoutErrors).
+    it never frees up or the wait left the call too little time, LocalTooSlow if the call's
+    own work runs past it, CloudTimeout if the cloud model does (all TimeoutErrors).
     Holds the foreground gate
     and the chat power tier for the call, and never records the messages' text for debugging.
     """
     idle.begin_foreground()
     try:
         from service import debug_capture
-        await vision.wait_for_engine(client, model, deadline)
+        waited = await vision.wait_for_engine(client, model, deadline)
         from service.inference.power_tier import CHAT, power_tier
         with power_tier(CHAT):
             response = await vision.timed_call(
-                client.chat(model, messages, **vision.chat_options(client, max_tokens)), deadline)
+                client.chat(model, messages, **vision.chat_options(client, max_tokens)), deadline,
+                waited_s=waited, cloud=vision.is_cloud(client))
         debug_capture.record("model_call", model=model, request=_redacted(messages), response=response)
     finally:
         idle.end_foreground()

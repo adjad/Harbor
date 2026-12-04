@@ -895,3 +895,43 @@ def test_too_slow_and_busy_get_different_words(slow_vision, monkeypatch):
     assert said[-1] == TP.BUSY_MESSAGE and not steady.calls
     run(V.run_turn("what is this", image=url(), video=None, emit=emit, approver=None))
     assert said[-1] == TP.BUSY_MESSAGE and not steady.calls
+
+
+def test_a_call_cut_short_by_a_busy_engine_is_busy_not_too_slow(slow_vision, monkeypatch):
+    """Another generation held the model for 90% of the picture's time; the short call
+    left over ran out. That is contention, so the person is told to try again."""
+    scaled_budgets(monkeypatch, "m1")
+    said = []
+
+    async def emit(event):
+        said.append(event["text"])
+    crawling = SlowEngine(M1, reply=lambda messages: "TEXT:\n(none)", slow_after=0, stall=30.0)
+    monkeypatch.setattr(V, "_resolve", lambda need="image": (crawling, MODEL))
+    budget = V.call_budget(V._TIMEOUT_S, images=1, out_tokens=V.READ_MAX_TOKENS)
+    freed = time.monotonic() + 0.9 * budget
+    monkeypatch.setattr(idle, "in_flight", lambda key: 1 if time.monotonic() < freed else 0)
+    assert run(V.read_turn("add this", image=url(), label=None, emit=emit)) is None
+    assert crawling.calls and said[-1] == TP.BUSY_MESSAGE
+
+
+def test_ran_out_tells_busy_too_slow_and_cloud_apart():
+    assert isinstance(V.ran_out(waited_s=42.0, left_s=3.0, cloud=False), TP.EngineBusy)
+    assert isinstance(V.ran_out(waited_s=2.0, left_s=43.0, cloud=False), TP.LocalTooSlow)
+    assert isinstance(V.ran_out(waited_s=0.0, left_s=45.0, cloud=True), V.CloudTimeout)
+    assert V.timeout_message(V.CloudTimeout()) == V.CLOUD_TOO_SLOW_MESSAGE
+    assert "this Mac" not in V.CLOUD_TOO_SLOW_MESSAGE
+
+
+def test_a_cloud_model_that_runs_late_does_not_blame_this_mac(slow_vision, monkeypatch):
+    class HungCloud:
+        managed = False
+
+        def activity_key(self, model):
+            return "cloud"
+
+        async def chat(self, model, messages, **kwargs):
+            await asyncio.sleep(5)
+    monkeypatch.setattr(V, "_check_cloud_images", lambda images: None)
+    with pytest.raises(V.CloudTimeout):
+        run(V.read_images("?", [url()], what="a screen", client=HungCloud(), model=MODEL,
+                          deadline=time.monotonic() + 0.6))

@@ -329,7 +329,7 @@ def _notes_reply(messages):
 @pytest.fixture
 def slow_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "home"))
-    for name in ("_NOTES_TIMEOUT_S", "_CHUNK_CALL_S", "_FINAL_CALL_S", "_NOTES_MAX_S", "_MIN_LEFT_S"):
+    for name in ("_NOTES_TIMEOUT_S", "_CALL_S", "_NOTES_MAX_S", "_MIN_LEFT_S"):
         monkeypatch.setattr(M, name, getattr(M, name) * SCALE)
     yield
     idle._foreground_turns = 0
@@ -374,7 +374,26 @@ def test_the_m5_pro_keeps_its_two_minutes():
         assert M.local_notes_budget(SIXTY_MINUTES) == M._NOTES_TIMEOUT_S == 120.0
         assert M.local_notes_budget("Hi.") == 120.0
         # Each part's own time is the fixed one there; the estimate is far inside it.
-        assert M._call_budget(M._CHUNK_CHARS, 400, M._CHUNK_CALL_S) == M._CHUNK_CALL_S
+        assert M._call_budget(M._CHUNK_CHARS, 400, M._CALL_S) == M._CALL_S == M._NOTES_TIMEOUT_S
+    throughput._reset_for_tests()
+
+
+def test_on_the_m5_pro_every_call_has_the_rest_of_the_shared_two_minutes(monkeypatch):
+    """No call's own time cuts it short of the write-up's deadline there, as before:
+    a part that waits for a busy engine still has the whole two minutes."""
+    from service.inference import throughput
+    monkeypatch.setenv("HARBOR_PERF_CLASS", "m5_pro")
+    throughput._reset_for_tests()
+    given = []
+
+    async def ask(client, model, system, material, max_tokens, deadline):
+        given.append(deadline)
+        return json.dumps(NOTES) if "JSON" in system else "- notes"
+    monkeypatch.setattr(M, "_ask", ask)
+    deadline = M.time.monotonic() + M.local_notes_budget(SIXTY_MINUTES)
+    run(M.write_notes(SIXTY_MINUTES, client=SimpleNamespace(managed=True), model=MODEL, deadline=deadline))
+    assert len(given) == len(M._chunks(SIXTY_MINUTES)) + 1
+    assert given and all(d == deadline for d in given)
     throughput._reset_for_tests()
 
 
@@ -429,3 +448,39 @@ def test_the_app_waits_at_least_as_long_as_the_longest_write_up():
     found = re.search(r"static let finishTimeout: TimeInterval = ([\d_]+)", swift)
     assert found and '"meetings/\\(id)/finish", timeout: Self.finishTimeout' in swift
     assert float(found.group(1).replace("_", "")) >= M._NOTES_MAX_S + 30
+
+
+def test_a_call_cut_short_by_a_busy_engine_is_busy_not_too_slow(slow_home, monkeypatch):
+    """Other work held the model for most of the time: the short call left over ran out,
+    but the cause was contention, so the person is told to try again, not to ask for less."""
+    scaled_budgets(monkeypatch, "m1")
+    meeting_id = _stopped("We agreed to ship on Thursday.")
+    crawling = SlowEngine(M1, reply=_notes_reply, slow_after=0, stall=20.0)
+    budget = M.local_notes_budget("We agreed to ship on Thursday.")
+    freed = M.time.monotonic() + 0.9 * budget
+    monkeypatch.setattr(idle, "in_flight", lambda key: 1 if M.time.monotonic() < freed else 0)
+    busy = _finish_with(crawling, monkeypatch, meeting_id)
+    assert crawling.calls and busy["status"] == "stopped" and busy["error"] == M._BUSY
+
+
+def test_a_cloud_timeout_does_not_blame_this_mac(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "home"))
+    meeting_id = _stopped("We agreed to ship on Thursday.")
+
+    class HungCloud:
+        managed = False
+
+        def activity_key(self, model):
+            return "cloud"
+
+        async def chat(self, model, messages, **kwargs):
+            await asyncio.sleep(5)
+    monkeypatch.setattr(M, "_CLOUD_NOTES_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(M, "_cloud_notes", lambda client: True)
+    monkeypatch.setattr(M, "_MIN_LEFT_S", 0.05)
+    try:
+        done = _finish_with(HungCloud(), monkeypatch, meeting_id)
+    finally:
+        idle._foreground_turns = 0
+    assert done["status"] == "stopped" and done["error"] == M._CLOUD_TOO_SLOW
+    assert "This Mac" not in done["error"]
