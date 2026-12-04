@@ -730,6 +730,12 @@ def _engine_running(home: Path) -> bool:
     the cache is kept rather than deleted under it."""
     from service.engine.manager import recorded_engine
     engine = Path(home) / "engine"
+    from service.paths import MOE_DIR
+    if Path(home) == MOE_DIR:
+        # With the encrypted vault on, the engine lives outside ~/.moe (service/vault.py).
+        # A light import: it resolves no engine mode.
+        from service.vault import engine_dir
+        engine = engine_dir(engine)
     # No interpreter path: finding it means resolving the engine mode, which must not
     # happen before the restart pass. A bare pid named like the engine counts as it.
     record = recorded_engine(engine / "engine.pid", engine / "base", None, command_of=_command_of)

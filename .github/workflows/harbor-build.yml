@@ -181,7 +181,7 @@ jobs:
   # ML-DSA path is missing.
   # See docs/post-quantum-crypto.md.
   pq-signatures:
-    name: Post-quantum publisher signatures (macOS 26)
+    name: Post-quantum signatures and encrypted vault (macOS 26)
     if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: macos-26
     timeout-minutes: 20
@@ -195,6 +195,10 @@ jobs:
           sw_vers
           /usr/bin/swiftc --version
           /usr/bin/python3 -I -B scripts/pq_signature_check.py
+      # Real AES-256 hdiutil images in a scratch folder, synthetic files, a stand-in key
+      # store: never the Keychain. Simulation QA's sandbox can't attach disk images.
+      - name: Check the encrypted vault against real disk images
+        run: ./scripts/test_vault_contract.sh
 
   simulation-qa:
     name: Simulation QA (PR)

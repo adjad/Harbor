@@ -23,7 +23,7 @@ what is already safe, and what Harbor cannot change. Last full inventory:
 | --- | --- | --- | --- |
 | Mac mini offline-runtime publisher signature (`infra/mac-mini/artifact_signature.py`) | RSA (PKCS#1 v1.5) with SHA-256 through `/usr/bin/openssl` | **ML-DSA-65** (FIPS 204) through CryptoKit, schema 2, the default. RSA schema 1 is verified only under a pinned schema 1 trust file | migrated |
 | Key agreement | none in Harbor's code | none | n/a (nothing to migrate) |
-| Encryption at rest | none in Harbor's code | none | n/a (nothing to migrate) |
+| Encryption at rest | none in Harbor's code | **Encrypted vault** (opt-in): `~/.moe` on an AES-256 encrypted APFS image, random 256-bit key in the Keychain ([vault.md](vault.md)) | quantum-safe enough (symmetric only, no public-key step) |
 | AES-128 | none | none | n/a |
 | SHA-1 or MD5 used for security | none | none | n/a |
 | HMACs, hashes, tokens | HMAC-SHA256 with 256-bit keys, SHA-256, CSPRNG tokens | unchanged | quantum-safe enough |
