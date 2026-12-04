@@ -321,6 +321,12 @@ enum HarborResetChecks {
               && card.contains("static let legacyInferenceService = \"com.wisp.inference\"")
               && card.contains("static let legacyStudyService = \"com.wisp.study\""),
               "reset deletes the keys saved under the pre-rename services, which would otherwise be copied forward")
+        check(keys.contains("for account in PlatformCredentialStore.accounts.sorted() {\n"
+                            + "            PlatformCredentialStore.remove(account: account)")
+              && keys.range(of: "PlatformCredentialStore.remove")!.lowerBound > keys.range(of: "#else")!.lowerBound
+              && keys.range(of: "PlatformCredentialStore.remove")!.lowerBound
+                 < keys.range(of: "return removeInferenceKeys(service: inferenceService)")!.lowerBound,
+              "reset deletes the chat apps' tokens (com.harbor.platforms) before any early return")
         let study = source("app/Sources/HarborApp/StudyCredentialStore.swift")
         check(study.contains("_ = SecItemDelete(query(provider: SecretReplacement.spare(for: provider)) as CFDictionary)"),
               "removing a Study key also drops its spare account")
