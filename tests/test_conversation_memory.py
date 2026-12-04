@@ -1576,6 +1576,7 @@ def test_questions_are_not_carried_forward(summary_world):
 
 @pytest.mark.parametrize('said, carried', [
     ("What's 15% of 84 then?", False),
+    ('What is 3.5 times 12?', False),
     ('Is the gate code still 5521#?', False),
     ('My locker code is 3-9-1-4, can you remember it?', True),
     ("Can't make the 14:30 with Dana, move it.", True),
@@ -1590,13 +1591,19 @@ def test_only_pure_questions_are_left_out_of_carry_forward(said, carried):
     assert bool(merged['Key details']) is carried
 
 
-def test_a_failed_forget_check_folds_nothing(summary_world, monkeypatch):
+def test_a_failed_forget_check_folds_nothing_then_advances_without_notes(summary_world, monkeypatch):
     context, sessions, sid, fill, fold = summary_world
+    sessions.set_summary(sid, 'Key details:\n- Kept note', 0)
     fill(context.KEEP_MESSAGES + context._FOLD_BATCH)
     monkeypatch.setattr(context, '_visible', lambda sid, turns: None)
     model = SummaryModel(('Done or decided:\n- Never asked.', 'stop'))
+    for attempt in range(1, context._MAX_FOLD_FAILURES):
+        sess = fold(model)
+        assert sess['summarized_idx'] == 0 and context._fold_failures[sid] == attempt
     sess = fold(model)
-    assert model.prompts == [] and sess['summarized_idx'] == 0
+    assert model.prompts == []
+    assert sess['summarized_idx'] == context._FOLD_BATCH
+    assert sess['summary'] == 'Key details:\n- Kept note'
 
 
 def test_forgotten_turns_never_reach_the_summarizer(summary_world, monkeypatch):

@@ -697,7 +697,7 @@ def _key_tokens(text: str) -> list[str]:
 # "?". "My code is 3-9-1-4, can you remember it?" opens with a statement, and
 # "Will Ortiz is my landlord" or "Can't make the 14:30" do not end with "?".
 _QUESTION = re.compile(r"^(?:what|what's|whats|who|who's|when|where|which|how|why|is|are|can|"
-                       r"could|do|does|did|will|would|should)(?![\w'’])[^.!?]*\?$", re.I)
+                       r"could|do|does|did|will|would|should)(?![\w'’])(?:[^.!?]|\.(?=\d))*\?$", re.I)
 
 
 def _carry_forward(merged: dict[str, list[str]], fold_lines: list[str]) -> None:
@@ -841,9 +841,14 @@ async def maybe_summarize(client: OMLXClient, sid: str, model: str, prepare=None
         if due <= 0:
             return
         # Only turns the user has not had Harbor forget reach the summarizer
-        # or are kept word for word. Unknown (the check failed): no fold now.
+        # or are kept word for word. Unknown (the check failed) counts as a
+        # fold failure: no model call, and at _MAX_FOLD_FAILURES the turns are
+        # folded with no notes, so a broken check cannot stall the summary.
         visible = _visible(sid, pending[:due])
         if visible is None:
+            count = _fold_failures[sid] = _fold_failures.get(sid, 0) + 1
+            if count >= _MAX_FOLD_FAILURES:
+                store.set_summary(sid, sess["summary"] or "", summarized_idx + min(due, _FOLD_BATCH))
             return
         shown = {t["idx"] for t in visible}
         lines, folded = _fold_input(pending[:due], shown)
