@@ -1016,6 +1016,22 @@ struct DayTimeline: Equatable {
         String(title.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
     }
 
+    /// An email or a text: what the Brief shows as a card, not Day as a row.
+    static func isMessageSource(_ source: String) -> Bool {
+        ["mail", "email", "messages", "text", "texts"].contains(source.lowercased())
+    }
+
+    /// The planner's grouped "Review 8 emails · …" (or messages) task: reading
+    /// mail, which the Brief's cards now hold.
+    static func isMessageReview(_ title: String) -> Bool {
+        title.range(of: #"^\s*review\s+\d+\s+(emails?|messages?)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// Day's line for the emails and texts the Brief holds as cards.
+    static func messagesWaitingLine(_ count: Int) -> String {
+        count == 1 ? "1 email or text waits in the Brief" : "\(count) emails and texts wait in the Brief"
+    }
+
     /// The SF Symbol for a to-do's or summary's source.
     static func sourceSymbol(_ source: String) -> String {
         switch source.lowercased() {
@@ -1045,9 +1061,14 @@ struct DayTimeline: Equatable {
     /// to-dos with no time today (undated, dated today without a time, or past
     /// due from an earlier day), each once. Calendar events, done to-dos and
     /// to-dos for a later day are left out; so is anything already on the day.
+    /// With `leavingMessages`, emails and texts are left out: they wait in the
+    /// Brief as cards (BriefReady.messageTodos), and Day says how many.
     static func stillToFit(todos: [DayTodoInput], unscheduled: [(id: String, title: String, reason: String)],
                            blocks: [DayBlockInput], needs: [DayNeedInput] = [], now: Double, dayStart: Double,
-                           dayEnd: Double, isToday: Bool, dayClock: (Double) -> String) -> [DayFitRow] {
+                           dayEnd: Double, isToday: Bool, leavingMessages: Bool = false,
+                           dayClock: (Double) -> String) -> [DayFitRow] {
+        let todos = leavingMessages ? todos.filter { !isMessageSource($0.source) } : todos
+        let unscheduled = leavingMessages ? unscheduled.filter { !isMessageReview($0.title) } : unscheduled
         var rows: [DayFitRow] = []
         // A reminder the lane already draws, as Needs you or Overdue, isn't still to fit.
         var seen = Set(blocks.map { todoKey($0.title) }
