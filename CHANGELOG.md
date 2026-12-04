@@ -6,10 +6,13 @@ All notable changes to Harbor are documented here.
 
 ### Added
 - **Text me** (Settings ▸ Brief): Harbor can text your own phone through Messages on this Mac, so a reminder reaches you away from the Mac. Choose what gets a text: your reminders when they're due, exams and assignments three hours before, meetings and events shortly before they start, and urgent mail and texts. Off until you turn it on and save your number or iMessage address; texts go only there, at most once per item and twelve a day, never late, and never while Harbor is View-only. "Send a test text" checks that your phone gets them.
+- **Skins**: Settings › General › Look colours what is selected or switched on, the orb and raised cards. Classic is Harbor as it was; Daybreak, Tide and Dusk are new. The panel stays black and warnings keep their red and amber.
+- **Decal**: optional faint water drifting across the whole panel, behind every tab and settings page, in the skin's colours. It moves slowly and stays still when your Mac reduces motion. Off until you switch it on.
 
 ### Changed
 - The notch waits 5 seconds instead of 2 before closing on its own after the pointer or focus leaves it.
 - **Settings** all live in the notch now: the gear, ⌘, and the menu bar's Settings… open them there, one section at a time: General, Brief, Voice, Models, Power, Google, Privacy and Advanced. Models holds the engine, cloud keys, local apps and the setup guide. Questions such as Disconnect & erase are asked in the row itself. The Harbor window no longer has a Settings section; its Settings row opens the notch's.
+- **Long chats remember what was said early on.** Each request now brings along the few earlier exchanges of the same chat that match it, quoted exactly, so "what was my locker code?" a hundred exchanges later still finds it. The running summary of a long chat is kept as notes by section (about you, key details, done or decided, open threads); each update adds only what is new, so earlier notes are never rewritten away, and a number or name you gave that the notes missed is kept word for word. A chat with long replies is summarized before its older turns fall out of view.
 - **Models has an Advanced page**: the folders the built-in engine finds models in (add, remove, show in Finder, or go back to the usual oMLX folders), sampling for replies on this Mac (temperature, top-p, top-k, or the model's own), and the GPU power limits on battery and in the background.
 
 ### Fixed

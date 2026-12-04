@@ -2247,7 +2247,9 @@ def _tool_turn_messages(sid: str, user_msg: dict[str, Any], *, max_tokens: int,
     """Build tool-turn context without stale history for strict private reads."""
     if test_mode or verified_results_only:
         return [user_msg]
-    return build_messages(sid, max_tokens=max_tokens) + [user_msg]
+    # The request itself is the query for exact excerpts of this chat's older
+    # turns (memory/context.recall_excerpts).
+    return build_messages(sid, max_tokens=max_tokens, query=user_msg.get("content")) + [user_msg]
 
 
 def _plain_chat_skill_blocks(prompt: str, active_skill: str, *, role: str,
