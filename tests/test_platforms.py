@@ -412,9 +412,90 @@ def test_the_card_shows_app_recipient_and_text(monkeypatch):
     from service.tools.action_tools import confirm_preview, outbound_content_problem
     connect_fake(monkeypatch)
     selection.set_selected("slack", ["C100"])
-    preview = confirm_preview("send_chat", {"app": "slack", "to": "general", "text": "On my way"})
+    args, problem = prepare({"app": "slack", "to": "general", "text": "On my way"})
+    assert problem is None
+    preview = confirm_preview("send_chat", args)
     assert preview == "App: Slack\nTo: #general\n\nOn my way"
     assert outbound_content_problem("send_chat", {"text": "Hi [Your Name]"})
+
+
+# --- the approved chat is the one that gets the message ---------------------------
+
+def prepare(args):
+    import service.tools  # noqa: F401
+    from service.tools.action_tools import prepare_send_recipient
+    from service.tools.registry import REGISTRY
+    return prepare_send_recipient(REGISTRY["send_chat"], args)
+
+
+def approved_send(args):
+    """The send as the agent loop runs it after the person taps Send on the card."""
+    from service.tools.action_tools import human_reviewed_content
+    from service.tools.registry import REGISTRY, run_tool
+    registry.sync_tool_availability()
+
+    async def go():
+        with human_reviewed_content():
+            return await run_tool(REGISTRY["send_chat"], args)
+    return asyncio.run(go())
+
+
+def test_the_card_binds_the_chat_and_drops_a_forged_binding(monkeypatch):
+    from service.tools.registry import REGISTRY, is_host_bound
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100", "C200"])
+    args, problem = prepare({"app": "slack", "to": "#general", "text": "hi", "resolved_to": "C200"})
+    assert problem is None and args["resolved_to"] == "C100" and is_host_bound(args["resolved_to"])
+    assert "resolved_to" not in REGISTRY["send_chat"].parameters["properties"]
+
+
+def test_a_name_matching_no_picked_chat_never_becomes_a_card(monkeypatch):
+    from service.tools.registry import REGISTRY, not_sent_receipt
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    args, problem = prepare({"app": "slack", "to": "#random", "text": "hi"})
+    assert problem and not_sent_receipt(REGISTRY["send_chat"], problem)
+    assert "resolved_to" not in args
+
+
+def test_the_approved_send_goes_to_the_bound_chat_without_matching_again(monkeypatch):
+    fake = connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100", "C200"])
+    args, _ = prepare({"app": "slack", "to": "#general", "text": "Build is green."})
+
+    def moved(to):  # after the card, the name would now match another chat
+        return ("C200", "#random")
+    monkeypatch.setattr(fake, "resolve_target", moved)
+    result = approved_send(args)
+    assert fake.sent == [("C100", "Build is green.")]
+    assert result == "Sent to #general on Slack."
+
+
+def test_a_bound_chat_that_is_gone_or_unpicked_is_a_proven_not_sent(monkeypatch):
+    from service.tools.registry import REGISTRY, classify_tool_outcome, not_sent_receipt
+    fake = connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100", "C200"])
+    args, _ = prepare({"app": "slack", "to": "#general", "text": "hello"})
+    selection.set_selected("slack", ["C200"])  # unpicked between card and tap
+    result = approved_send(args)
+    assert fake.sent == [] and not_sent_receipt(REGISTRY["send_chat"], result)
+    assert classify_tool_outcome("send_chat", result).status == "failed"
+    selection.set_selected("slack", ["C100", "C200"])
+    args, _ = prepare({"app": "slack", "to": "#general", "text": "hello"})
+    selection.set_discovered("slack", [Channel("C200", "#random")])  # the chat is gone
+    assert not_sent_receipt(REGISTRY["send_chat"], approved_send(args)) and fake.sent == []
+
+
+def test_a_forged_or_missing_binding_never_picks_a_chat_after_a_card(monkeypatch):
+    from service.tools.registry import REGISTRY, not_sent_receipt
+    fake = connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100", "C200"])
+    # A plain string from a model or stored step is refused at dispatch...
+    forged = approved_send({"app": "slack", "to": "#general", "text": "hi", "resolved_to": "C200"})
+    assert fake.sent == [] and "unexpected argument" in str(forged)
+    # ...and a reviewed send that carries no binding sends nothing.
+    unbound = approved_send({"app": "slack", "to": "#general", "text": "hi"})
+    assert fake.sent == [] and not_sent_receipt(REGISTRY["send_chat"], unbound)
 
 
 def test_view_chats_reads_selected_chats_with_secrets_masked(monkeypatch):

@@ -657,6 +657,8 @@ def _arg_hint(tool: Tool) -> str:
 # dispatch for a plain value, so no model or caller can ever supply one.
 HOST_BOUND_ARGS: dict[str, frozenset[str]] = {
     "send_message": frozenset({"resolved_to"}),
+    # The one chat id a send_chat card was settled on (prepare_send_recipient).
+    "send_chat": frozenset({"resolved_to"}),
 }
 
 
