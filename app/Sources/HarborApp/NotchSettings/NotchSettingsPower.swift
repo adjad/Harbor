@@ -1,17 +1,24 @@
 import SwiftUI
 
-/// Power and memory: how hard Harbor works while you're away, and which models
-/// stay loaded.
+/// Which half of a section a view draws: what the section leads with, or what
+/// waits under Advanced.
+enum NotchSettingsPart { case main, more }
+
+/// Power and memory: how hard Harbor works while you're away (Models leads with
+/// it), and which models stay loaded (under Advanced).
 struct NotchSettingsPower: View {
     @ObservedObject var model: OverlayModel
     @ObservedObject var settings: SettingsLoader
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool
+    let part: NotchSettingsPart
 
-    init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
+    init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset,
+         part: NotchSettingsPart) {
         self.model = model
         self.settings = settings
         self.refreshes = refreshes
+        self.part = part
     }
 
     /// The idle timer's range and step, as the service accepts them.
@@ -20,27 +27,32 @@ struct NotchSettingsPower: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            NotchSettingsChrome.card {
-                saveWhenAwayRow
-                NotchSettingsChrome.hairline
-                saveMemoryRow
-            }
-            NotchSettingsChrome.card {
-                idleUnloadRow
-                NotchSettingsChrome.hairline
-                memoryRow
+            switch part {
+            case .main:
+                NotchSettingsChrome.card {
+                    saveWhenAwayRow
+                    NotchSettingsChrome.hairline
+                    saveMemoryRow
+                }
+            case .more:
+                NotchSettingsChrome.card {
+                    idleUnloadRow
+                    NotchSettingsChrome.hairline
+                    memoryRow
+                }
             }
         }
         .task {
-            guard refreshes else { return }
+            // Only Model memory reads what is loaded.
+            guard refreshes, part == .more else { return }
             await model.refreshModelMemory()
         }
         // A reply or a brief may have loaded a model while this is open.
         .onChange(of: model.conversationSettled) { _, settled in
-            if settled, refreshes { Task { await model.refreshModelMemory() } }
+            if settled, refreshes, part == .more { Task { await model.refreshModelMemory() } }
         }
         .onChange(of: model.briefComposing) { _, composing in
-            if !composing, refreshes { Task { await model.refreshModelMemory() } }
+            if !composing, refreshes, part == .more { Task { await model.refreshModelMemory() } }
         }
     }
 

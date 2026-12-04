@@ -1,4 +1,4 @@
-"""Read-only Google Calendar source for Google accounts linked in Settings ▸ Google.
+"""Read-only Google Calendar source for Google accounts linked in Settings ▸ Privacy.
 
 A judge (or the user) who signs in with "Connect Google" grants
 `calendar.readonly` next to `gmail.readonly` (gmail_source.CONSENT_SCOPES).
