@@ -1,6 +1,6 @@
 # Harbor's encrypted vault
 
-Settings › Privacy › This Mac › **Encrypted vault** keeps everything Harbor stores
+Settings › Advanced › Privacy and data › **Encrypted vault** keeps everything Harbor stores
 about the person encrypted on disk whenever Harbor is not running: chats, memory and
 learned facts, mail and text caches, Study, Day plans, logs and backups, which is
 everything under `~/.moe` except the engine's models.
