@@ -153,9 +153,20 @@ def is_bundled() -> bool:
     return MODE == BUNDLED
 
 
+_ENGINE_DATA_DIR: Path | None = None
+
+
 def engine_data_dir() -> Path:
-    """Private engine state; follows HARBOR_HOME so the sandbox gets its own engine."""
-    return MOE_DIR / "engine"
+    """Private engine state; follows HARBOR_HOME so the sandbox gets its own engine.
+
+    With the encrypted vault on (service/vault.py) the engine lives outside it, in
+    ~/Library/Application Support/Harbor/engine: its models are not personal data
+    and are far too large to copy into the vault. Read once per process."""
+    global _ENGINE_DATA_DIR
+    if _ENGINE_DATA_DIR is None:
+        from service.vault import engine_dir
+        _ENGINE_DATA_DIR = engine_dir(MOE_DIR / "engine")
+    return _ENGINE_DATA_DIR
 
 
 def engine_code_root() -> Path:

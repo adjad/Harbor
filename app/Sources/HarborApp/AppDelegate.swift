@@ -295,6 +295,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             terminateWithoutShutdown()
             return
         }
+        // The encrypted vault (HarborVault) before anything reads ~/.moe: it moves the
+        // data in when Settings asked for it, then unlocks. Nothing has started yet, so
+        // Quit on its alert stops nothing.
+        #if !HARBOR_NOTCH_QA
+        guard HarborVaultLaunch.prepare() else {
+            terminateWithoutShutdown()
+            return
+        }
+        #endif
         // One-time fresh start for this release (FreshStart): settings back to a first run,
         // everything moved to a backup first. Before the service starts and before any setting
         // is read; it never throws and records that it ran before touching anything.
@@ -2684,6 +2693,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Signals the backend if the stop steps did not get to it. After a clean
         // stop the backend is already detached, so this does nothing.
         backend.stop()
+        // Locks the encrypted vault now that nothing of Harbor's writes to it (never
+        // forced: still in use, it stays open until logout).
+        #if !HARBOR_NOTCH_QA
+        HarborVaultLaunch.lock()
+        #endif
         exitNow()
     }
 

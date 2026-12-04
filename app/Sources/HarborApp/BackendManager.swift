@@ -485,8 +485,14 @@ final class BackendManager {
     nonisolated static let resetUnfinishedReason = "Harbor couldn't finish its reset. Retry; if it keeps failing, "
         + "delete ~/.moe/.reset-pending (Harbor then starts with what wasn't deleted)."
 
+    /// service/vault.LOCKED_EXIT: the encrypted vault is on but not unlocked.
+    nonisolated static let vaultLockedStatus: Int32 = 76
+    nonisolated static let vaultLockedReason = "Harbor's encrypted vault is locked, so its service didn't start. "
+        + "Quit and reopen Harbor to unlock it."
+
     nonisolated static func startFailureReason(status: Int32, logTail: String?) -> String {
         if status == resetUnfinishedStatus { return resetUnfinishedReason }
+        if status == vaultLockedStatus { return vaultLockedReason }
         var reason = "Harbor's service stopped while starting (exit status \(status))."
         if let logTail, !logTail.isEmpty { reason += " Last log line: " + logTail }
         return reason

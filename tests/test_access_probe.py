@@ -77,9 +77,15 @@ def test_reopen_prompt_is_a_button_the_person_presses_after_a_failed_probe():
 
 def test_only_two_places_start_the_relaunch_helper_for_a_privacy_switch():
     """Macs' own Quit & Reopen (relaunchIfSystemSettingsAsked, vetoed by the probe) and the
-    person's Reopen button. Reset and Move to Applications are the person's own too."""
+    person's Reopen button. Reset, Move to Applications and turning on the encrypted vault
+    are the person's own too."""
     users = sorted(n for n, t in _sources().items() if "HarborReset.relaunchShell" in t)
-    assert users == ["AccessProbeMonitor.swift", "AppDelegate.swift"], users
+    assert users == ["AccessProbeMonitor.swift", "AppDelegate.swift", "NotchSettingsVault.swift"], users
+    # The vault's relaunch follows only its own confirm, never a privacy switch.
+    vault = _sources()["NotchSettingsVault.swift"]
+    assert "HarborReset.relaunchShell" in _body(vault, "private func turnOn(")
+    assert re.search(r'confirmTitle: "Restart and Encrypt",\s*confirm: \{ confirmingOn = false; turnOn\(\) \}', vault)
+    assert vault.count("turnOn()") == 2   # that call and the definition
     app = _src("AppDelegate.swift")
     relaunch = _body(app, "private func relaunchIfSystemSettingsAsked(")
     assert "accessProbePasses: access.works" in relaunch and "AccessProbe.probe().state" in relaunch

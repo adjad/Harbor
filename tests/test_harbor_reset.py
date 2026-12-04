@@ -738,9 +738,12 @@ def test_the_restart_pass_runs_first_in_main_and_only_for_the_launched_backend()
     the app's launch nonce."""
     source = (Path(__file__).resolve().parents[1] / "service" / "main.py").read_text()
     body = source.split('"""', 2)[2]
-    first = [line for line in body.splitlines() if line.strip() and not line.lstrip().startswith("#")][:5]
+    first = [line for line in body.splitlines() if line.strip() and not line.lstrip().startswith("#")][:7]
+    # The encrypted vault's check (service/vault.py) comes first: a locked vault opens no store either.
     assert first == ["from __future__ import annotations",
                      "import os as _reset_os",
+                     "from service.vault import require_unlocked_or_exit as _require_vault",
+                     "_require_vault()",
                      'if _reset_os.environ.get("HARBOR_LAUNCH_NONCE"):',
                      "    from service.harbor_reset import resume_or_exit as _resume_or_exit",
                      "    _resume_or_exit()"]

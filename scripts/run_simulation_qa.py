@@ -705,6 +705,8 @@ ADDITIONAL_FULL_TESTS = {
     # Pure captured-text extraction; synthetic spans, no model or source access.
     "tests/test_discovery_extraction.py",
     "tests/test_artifact_signature.py",
+    # The encrypted vault's service side: synthetic homes and state files only.
+    "tests/test_vault_service.py",
     "tests/test_arrival_completion.py",
     "tests/test_credential_recovery_completion.py",
     "tests/test_local_auth_completion.py",
