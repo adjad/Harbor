@@ -678,6 +678,7 @@ from service.assistant.stale_reminders_api import router as stale_reminders_rout
 app.include_router(stale_reminders_router)
 from service.assistant.needs_you_api import router as needs_you_router
 app.include_router(needs_you_router)
+from service.google_tasks_api import router as google_tasks_router; app.include_router(google_tasks_router)  # noqa: E702,E402
 from service.mail_memory.api import router as mail_memory_router
 app.include_router(mail_memory_router)
 from service.power_api import router as power_router
