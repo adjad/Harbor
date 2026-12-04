@@ -54,7 +54,7 @@ class FakeSlack:
         self.history: dict[str, list[dict]] = {}
         self.replies: dict[tuple[str, str], list[dict]] = {}
         self.user_scopes = ALL_USER_SCOPES
-        self.bot_scopes = "app_mentions:read,chat:write,im:history"
+        self.bot_scopes = "app_mentions:read,chat:write,im:history,im:write"
         self.sessions_opened = 0
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -134,6 +134,13 @@ class FakeSlack:
         if kind == "bot" and params["channel"].startswith("D0BOT"):
             return {"ok": True, "channel": {"id": params["channel"], "is_im": True, "user": "U0ALEX"}}
         return {"ok": False, "error": "channel_not_found"}
+
+    def r_conversations_open(self, params, kind, request):
+        if kind != "bot":
+            return {"ok": False, "error": "not_allowed_token_type"}
+        if params["users"] == "U0GONE":
+            return {"ok": False, "error": "user_disabled"}
+        return {"ok": True, "channel": {"id": "D0BOT" + params["users"][2:]}}
 
     def r_chat_postMessage(self, params, kind, request):
         return {"ok": True, "channel": params["channel"], "ts": "1900000000.000100",
@@ -886,3 +893,92 @@ def test_registry_lists_the_real_slack_adapter():
     assert isinstance(adapter, SlackAdapter)
     fields = {f["account"] for f in adapter.describe()["setup"]["fields"]}
     assert fields == {"slack-user", "slack-bot", "slack-app"}
+
+
+# -- later answers (service.delegate.drain) ----------------------------------------------
+
+def delivery(asker="U0ALEX", text="Robin is free now.", workspace=TEAM, channel="C0GEN"):
+    from service.delegate.engine import Delivery
+    return Delivery(platform="slack", workspace_id=workspace, channel_id=channel, asker_id=asker,
+                    thread_id=ts(400), text=text, follow_up="fu-1")
+
+
+def run_drain(tokens, batches, *, bot=True, bot_scopes=None, wait_for=None, start=True):
+    tokens["slack-app"] = APP_TOKEN
+    if bot:
+        tokens["slack-bot"] = BOT_TOKEN
+    fake = FakeSlack()
+    if bot_scopes is not None:
+        fake.bot_scopes = bot_scopes
+    adapter, _ = make(fake, sessions=[FakeWS([{"type": "hello"}], hold=True)])
+    drained: list[str] = []
+
+    async def drain(platform):
+        drained.append(platform)
+        return batches.pop(0) if batches else []
+    adapter.delegate_drain = drain
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN"])
+        if start:
+            await adapter.start_listener(store.add)
+            await until(lambda: drained and (wait_for is None or wait_for(fake)))
+            await asyncio.sleep(0.05)
+            await adapter.stop_listener()
+        count = len(drained)
+        await asyncio.sleep(0.05)
+        assert len(drained) == count            # nothing drained once stopped
+        return adapter.status()
+    status = asyncio.run(run())
+    return fake, drained, status
+
+
+def test_a_drained_answer_becomes_a_dm_to_that_asker_only(tokens):
+    fake, drained, _ = run_drain(tokens, [[delivery()]],
+                                 wait_for=lambda f: f.called("chat.postMessage"))
+    assert drained[0] == "slack"
+    opened = [c for c in fake.calls if c[0] == "conversations.open"]
+    assert opened == [("conversations.open", "bot", {"users": "U0ALEX"})]
+    posts = [c for c in fake.calls if c[0] == "chat.postMessage"]
+    assert posts == [("chat.postMessage", "bot", {"channel": "D0BOTALEX", "text": "Robin is free now."})]
+    assert not fake.called("chat.postEphemeral")
+
+
+def test_an_undeliverable_answer_is_dropped_never_posted_in_a_channel(tokens):
+    items = [delivery(asker="U0GONE"),                         # Slack won't open the DM
+             delivery(workspace="T0OTHER"),                    # another workspace
+             delivery(asker=BOT_USER), delivery(text="  ")]    # the bot itself; nothing to say
+    fake, _, _ = run_drain(tokens, [items], wait_for=lambda f: f.called("conversations.open"))
+    assert [p["users"] for p in fake.called("conversations.open")] == ["U0GONE"]
+    assert not fake.called("chat.postMessage") and not fake.called("chat.postEphemeral")
+
+    fake, _, status = run_drain(tokens, [[delivery()]], bot_scopes="app_mentions:read,chat:write,im:history")
+    assert "im:write" in status.detail
+    assert not fake.called("conversations.open") and not fake.called("chat.postMessage")
+
+
+def test_nothing_is_drained_while_disconnected_or_without_the_bot(tokens):
+    fake, drained, _ = run_drain(tokens, [[delivery()]], start=False)
+    assert drained == []
+    # Without a bot token the listener runs but never drains.
+    tokens["slack-app"] = APP_TOKEN
+    tokens.pop("slack-bot", None)
+    fake = FakeSlack()
+    adapter, _ = make(fake, sessions=[FakeWS([{"type": "hello"}], hold=True)])
+    calls = []
+
+    async def drain(platform):
+        calls.append(platform)
+        return [delivery()]
+    adapter.delegate_drain = drain
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN"])
+        await adapter.start_listener(store.add)
+        await until(lambda: adapter.status().detail.startswith("Reading"))
+        await asyncio.sleep(0.05)
+        await adapter.stop_listener()
+        await adapter.disconnect()
+        assert await adapter._deliver_pending() == 0        # disconnected: no drain
+    asyncio.run(run())
+    assert calls == [] and not fake.called("chat.postMessage")

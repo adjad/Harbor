@@ -436,8 +436,9 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
    URL). Under **Subscribe to events on behalf of users**, add
    `message.channels`, `message.groups`, `message.im` and `message.mpim`.
 6. Optional: let people ask Harbor.
-   - Under **Bot Token Scopes**, add `app_mentions:read`, `chat:write` and
-     `im:history`.
+   - Under **Bot Token Scopes**, add `app_mentions:read`, `chat:write`,
+     `im:history` and `im:write`. `im:write` lets the bot open a DM for an
+     answer that comes later.
    - Under **Subscribe to bot events**, add `app_mention` and `message.im`.
    - Under **App Home**, turn on the Messages tab and allow people to send
      messages to the app.
@@ -522,6 +523,19 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
     total per minute, with at most 2 answered at a time. Anything past it is
     dropped without a reply.
   - Bot conversations are stored only if that chat is picked.
+  - `handle()` returns `None` while the delegate is off, and then nothing is
+    posted.
+  - **Later answers.** While the listener runs with a bot token,
+    `service.delegate.drain("slack")` is called about once a minute.
+    - Each `Delivery` is sent as a DM from the bot to `asker_id`: it opens the
+      DM with `conversations.open`, which needs `im:write`, then posts with
+      `chat.postMessage`.
+    - It is never posted in the channel where the question was asked.
+    - An item is dropped silently if it is for another workspace, for the bot
+      or the owner, or empty. It is also dropped when the DM can't be opened
+      or posted, or when `im:write` or `chat:write` is missing. Settings ›
+      Apps names the missing scope.
+    - Nothing is drained while Slack is disconnected or has no bot.
 - **Rate limits for history** (checked 2026-12):
   - Slack's May 2025 limit of 1 request a minute and 15 messages applies to
     `conversations.history` and `conversations.replies` in commercially

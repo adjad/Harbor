@@ -50,7 +50,7 @@ USER_SCOPES = {
     "users:read": "show people's names", "chat:write": "send as you",
 }
 BOT_SCOPES = {"app_mentions:read": "hear @mentions", "chat:write": "answer",
-              "im:history": "read DMs to the bot"}
+              "im:history": "read DMs to the bot", "im:write": "send later answers by DM"}
 _CONVERSATION_TYPES = (("public_channel", "channels:read"), ("private_channel", "groups:read"),
                        ("mpim", "mpim:read"), ("im", "im:read"))
 _HISTORY_SCOPE = {"channel": "channels:history", "group": "mpim:history", "dm": "im:history"}
@@ -67,6 +67,7 @@ SOCKET_RETRY_S = 15 * 60.0   # while polling, try Socket Mode again this often
 MAX_BACKOFF_S = 300.0
 MAX_SEND_CHARS = 12000
 DELEGATE_TIMEOUT_S = 90.0
+DRAIN_S = 60.0               # later delegate answers (service.delegate.drain) are posted this often
 MAX_QUESTION_CHARS = 4000
 # connect() makes at most two auth.test calls and nothing else (no channel or
 # name lookups), so it fits registry.start_all's 30 s budget.
@@ -148,6 +149,7 @@ class SlackAdapter(PlatformAdapter):
     sleep = None
     clock = None
     delegate_handle = None
+    delegate_drain = None
 
     # -- runtime state (lazy, so a subclass need not call __init__) ---------
     @property
@@ -518,6 +520,8 @@ class SlackAdapter(PlatformAdapter):
     async def _run(self) -> None:
         rt = self._rt
         self._spawn(self._drain())
+        if rt.conn is not None and rt.conn.bot_token:
+            self._spawn(self._deliver_loop())
         backoff = 1.0
         failures = 0
         socket_after = 0.0
@@ -757,6 +761,59 @@ class SlackAdapter(PlatformAdapter):
                     **({"thread_ts": thread_ts or ts} if not in_dm or thread_ts else {})})
         except SlackError:
             return   # never fall back to a more public reply
+
+    # -- later answers (service.delegate.drain) -----------------------------------
+    async def _deliver_loop(self) -> None:
+        """While the bot is connected, post the delegate's later answers about
+        once a minute. Ends with the listener (stop_listener, disconnect)."""
+        while True:
+            try:
+                await self._deliver_pending()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - a bad item never stops later ones
+                pass
+            await self._sleep(DRAIN_S)
+
+    async def _deliver_pending(self) -> int:
+        from service import delegate
+        rt = self._rt
+        conn = rt.conn
+        if conn is None or not conn.bot_token or rt.task is None:
+            return 0
+        items = await (self.delegate_drain or delegate.drain)(PLATFORM)
+        sent = 0
+        for item in items or []:
+            if rt.conn is not conn:
+                break   # disconnected mid-way: the rest are dropped, never posted later elsewhere
+            sent += await self._deliver_privately(item, conn)
+        return sent
+
+    async def _deliver_privately(self, item, conn: _Conn) -> bool:
+        """One Delivery as a DM from the bot to its asker, or nothing at all.
+        Never posted in the channel it was asked in."""
+        rt = self._rt
+        asker = str(getattr(item, "asker_id", "") or "")
+        text = str(getattr(item, "text", "") or "")
+        if (getattr(item, "platform", "") != PLATFORM or not asker or not text.strip()
+                or str(getattr(item, "workspace_id", "") or "") not in ("", conn.team_id)
+                or asker in (conn.bot_user_id, conn.user_id)):
+            return False
+        if "im:write" in rt.bot_missing or "chat:write" in rt.bot_missing:
+            return False
+        try:
+            opened = await self._call("conversations.open", conn.bot_token, {"users": asker},
+                                      retries=1)
+            dm = str((opened.data.get("channel") or {}).get("id") or "")
+            if not dm.startswith("D"):
+                return False   # not a 1:1 DM: dropped
+            await self._call("chat.postMessage", conn.bot_token, retries=0,
+                             json_body={"channel": dm, "text": text})
+        except SlackError as err:
+            if err.code == "missing_scope":
+                rt.bot_missing.add(err.needed if err.needed in BOT_SCOPES else "im:write")
+            return False
+        return True
 
     # -- sending as the owner ---------------------------------------------------
     def resolve_target(self, to: str) -> tuple[str, str] | str:
