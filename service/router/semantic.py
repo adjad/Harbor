@@ -232,6 +232,10 @@ def gated_tool_allowed(name: str, text: str, *, context_open: bool = False) -> b
     """
     if context_open:
         return True
+    if name == "send_chat":
+        # A chat app's send only when the app is named ("text Sam ..." is Messages).
+        from service.platforms.base import names_chat_app
+        return outbound_intent(text) and names_chat_app(text)
     if name in _OUTBOUND_TOOLS:
         return outbound_intent(text)
     if name in _BULK_DELETE_TOOLS:

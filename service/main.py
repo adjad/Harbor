@@ -3832,7 +3832,8 @@ async def agent(body: dict[str, Any]):
                     # three times (~28s) before writing: a pure writing request
                     # gets no reads (a [Name] placeholder covers what it lacks),
                     # and one with no destination gets no write/draft/send.
-                    ask_forbidden = ask_forbidden_tools(prompt, REGISTRY)
+                    ask_forbidden = ask_forbidden_tools(
+                        prompt, REGISTRY, context=f"{previous_prompt or ''}\n{last_assistant or ''}")
                     from service.model_only import (chat_reminder, chat_reminder_hint, email_reply_hint,
                                                     email_reply_sender)
                     if that_title := chat_reminder(prompt, previous_prompt, last_assistant or ""):

@@ -1210,7 +1210,7 @@ def other_channel_sends(prompt: str) -> frozenset[str]:
     # real Mac): after "email"/"text", "a note saying …" is the message.
     notes = frozenset() if _IN_NOTES.search(text) else NOTE_WRITERS
     if _EMAIL_SOMEONE.search(text) and not _TEXT_WORD.search(text):
-        return frozenset({"send_message", "draft_message", "send_chat"}) | notes
+        return frozenset({"send_message", "draft_message"}) | notes
     if _TEXT_SOMEONE.search(text) and not _EMAIL_WORD.search(text):
         return frozenset({"send_email", "draft_email"}) | notes
     return frozenset()
@@ -1221,10 +1221,20 @@ SELF_SEND_HINT = ("SEND TO THE USER: the user named themselves as the recipient.
                   "use any words of the message as the recipient. Text after a colon is the message itself.")
 
 
-def ask_forbidden_tools(prompt: str, registry: dict) -> frozenset[str]:
+def chat_app_send_barred(prompt: str, context: str = "") -> bool:
+    """send_chat (WhatsApp, Slack, Discord) is offered only when the request
+    names the app, or the conversation it continues (`context`: the previous
+    prompt and answer) is about that app. "Text Sam I'm late" with Slack
+    connected is a text (send_message), never a chat app."""
+    from service.platforms.base import names_chat_app
+    return not names_chat_app(prompt) and not names_chat_app(context)
+
+
+def ask_forbidden_tools(prompt: str, registry: dict, context: str = "") -> frozenset[str]:
     """Tools a model-only Ask turn may not offer for this request: every read
-    (except contact lookups) for a pure writing request, and every write, draft
-    and send for a writing request with no destination."""
+    (except contact lookups) for a pure writing request, every write, draft
+    and send for a writing request with no destination, and send_chat unless
+    the request or its `context` names a chat app (chat_app_send_barred)."""
     forbidden: set[str] = set()
     if pure_writing(prompt):
         forbidden |= {n for n, t in registry.items() if n not in WRITING_ALLOWED_READS
@@ -1233,6 +1243,11 @@ def ask_forbidden_tools(prompt: str, registry: dict) -> frozenset[str]:
     if compose_only(prompt):
         forbidden |= {n for n, t in registry.items() if t.category in COMPOSE_ONLY_FORBIDDEN_CATEGORIES}
     forbidden |= other_channel_sends(prompt) & set(registry)
+    # Only while it is offered at all (a chat app connected); a hidden tool needs no bar.
+    chat_send = registry.get("send_chat") if hasattr(registry, "get") else None
+    if (chat_send is not None and not getattr(chat_send, "unavailable_reason", "")
+            and chat_app_send_barred(prompt, context)):
+        forbidden.add("send_chat")
     if single_reminder_delete(prompt):
         # One named reminder: cancel_event deletes it; the past-due clearer cannot see it.
         forbidden |= {n for n in BULK_REMINDER_CLEARERS if n in registry}
