@@ -69,7 +69,9 @@ def clean_state(monkeypatch):
     credentials.forget()
     registry.adapters()
     original = dict(registry._adapters)
+    registry._reconnect_problems.clear()
     yield
+    registry._reconnect_problems.clear()
     registry._adapters.clear()
     registry._adapters.update(original)
     store._reset_for_tests()
@@ -753,3 +755,60 @@ def test_settings_asks_for_a_native_read_after_turning_on_or_picking_chats():
     assert "await readNow(id, untilChats: false)" in confirmed
     reader = _swift("WhatsAppReader.swift")
     assert "if force { forceAgain = true }" in reader and "if again { run(force: true) }" in reader
+
+
+
+# --- reconnecting at service start --------------------------------------------------
+
+class SleepingSlack(SlackAdapter):
+    """Disconnected until connect(); records connects and listener starts."""
+
+    def __init__(self, outcome="ok"):
+        self.connected, self.outcome, self.connects, self.listening = False, outcome, 0, 0
+
+    def status(self):
+        return AdapterStatus(connected=self.connected, state="connected" if self.connected else "not_connected")
+
+    async def connect(self):
+        self.connects += 1
+        if self.outcome == "raise":
+            raise RuntimeError("synthetic " + FAKE_SLACK_USER)
+        if self.outcome == "hang":
+            await asyncio.sleep(60)
+        self.connected = self.outcome == "ok"
+        return self.status()
+
+    async def start_listener(self, sink):
+        self.listening += 1
+
+
+def test_service_start_reconnects_a_saved_token_once_and_starts_its_listener(monkeypatch):
+    saved = {"slack-user"}
+    monkeypatch.setattr(credentials, "has_token", lambda account: account in saved)
+    from service.platforms.discord import DiscordAdapter
+    slack, discord = SleepingSlack(), SleepingSlack()
+    discord.id, discord.label, discord.setup = "discord", "Discord", DiscordAdapter.setup
+    registry._adapters["slack"], registry._adapters["discord"] = slack, discord
+    asyncio.run(registry.start_all())
+    assert (slack.connects, slack.listening) == (1, 1) and registry.status("slack").connected
+    assert (discord.connects, discord.listening) == (0, 0)          # no saved token: left alone
+    from service.tools.registry import REGISTRY
+    assert not REGISTRY["send_chat"].unavailable_reason              # tools offered again
+
+
+@pytest.mark.parametrize("outcome", ["raise", "hang", "refused"])
+def test_a_failed_reconnect_is_status_not_a_crash_or_a_retry(monkeypatch, outcome):
+    monkeypatch.setattr(credentials, "has_token", lambda account: account == "slack-user")
+    monkeypatch.setattr(registry, "RECONNECT_TIMEOUT_S", 0.05)
+    slack = SleepingSlack(outcome)
+    registry._adapters["slack"] = slack
+    asyncio.run(registry.start_all())
+    state = registry.status("slack")
+    assert slack.connects == 1 and slack.listening == 0 and not state.connected
+    if outcome != "refused":
+        assert state.state == "error" and "Settings › Apps" in state.detail
+        assert FAKE_SLACK_USER not in state.detail
+    # Settings' own connect clears it.
+    slack.outcome = "ok"
+    client().post("/platforms/slack/connect", json={})
+    assert registry._reconnect_problems == {}

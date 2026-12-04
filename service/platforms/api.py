@@ -98,6 +98,7 @@ async def list_platforms() -> dict[str, Any]:
 @router.post("/platforms/{platform}/connect", dependencies=[Depends(_native_only)])
 async def connect(platform: str) -> dict[str, Any]:
     adapter = _adapter(platform)
+    registry.clear_reconnect_problem(platform)
     for account in credentials.accounts_for(platform):
         credentials.forget(account)
     try:
@@ -116,6 +117,7 @@ async def disconnect(platform: str) -> dict[str, Any]:
     """Disconnect & erase: stop listening, forget the connection, erase every
     stored message and the selection, and delete the Keychain items."""
     adapter = _adapter(platform)
+    registry.clear_reconnect_problem(platform)
     await registry.stop_listener(platform)
     try:
         await adapter.disconnect()

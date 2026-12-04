@@ -35,6 +35,13 @@ def get(platform: str) -> PlatformAdapter | None:
     return adapters().get(str(platform or "").strip().lower())
 
 
+# Why reconnecting at service start didn't work, by platform (reconnect_saved).
+# Shown as the platform's status while it stays disconnected; cleared by the next
+# connect or disconnect from Settings.
+_reconnect_problems: dict[str, str] = {}
+RECONNECT_TIMEOUT_S = 30.0
+
+
 def status(platform: str) -> AdapterStatus:
     adapter = get(platform)
     if adapter is None:
@@ -43,7 +50,51 @@ def status(platform: str) -> AdapterStatus:
         result = adapter.status()
     except Exception:  # noqa: BLE001 - a broken adapter reads as not connected
         return AdapterStatus(state="error", detail=f"{adapter.label} couldn't report its status.")
-    return result if isinstance(result, AdapterStatus) else AdapterStatus()
+    if not isinstance(result, AdapterStatus):
+        result = AdapterStatus()
+    problem = _reconnect_problems.get(adapter.id)
+    if problem and not result.connected and result.state != "error":
+        return AdapterStatus(state="error", detail=problem, account_label=result.account_label)
+    return result
+
+
+def clear_reconnect_problem(platform: str) -> None:
+    _reconnect_problems.pop(str(platform or "").strip().lower(), None)
+
+
+def _saved_required_token(adapter: PlatformAdapter) -> bool:
+    """Whether the Keychain holds a required token for this platform (blocking:
+    runs /usr/bin/security without reading the secret)."""
+    from service.platforms import credentials
+    required = [f.account for f in adapter.setup.fields if not f.optional] or credentials.accounts_for(adapter.id)
+    return any(credentials.has_token(account) for account in required)
+
+
+async def reconnect_saved(platform: str) -> bool:
+    """At service start: connect a token platform whose token is saved, once.
+    Never raises and never retries; a failure is kept as the platform's status."""
+    adapter = get(platform)
+    if adapter is None or adapter.capabilities.native_reader or status(platform).connected:
+        return False
+    try:
+        if not await asyncio.to_thread(_saved_required_token, adapter):
+            return False
+        result = await asyncio.wait_for(adapter.connect(), RECONNECT_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        _reconnect_problems[adapter.id] = (f"{adapter.label} didn't answer when Harbor started. "
+                                           "Open Settings › Apps to connect again.")
+        return False
+    except Exception:  # noqa: BLE001 - never echo an adapter's error text (it may hold a token)
+        _reconnect_problems[adapter.id] = (f"Harbor couldn't reconnect {adapter.label} when it started. "
+                                           "Open Settings › Apps to connect again.")
+        return False
+    if isinstance(result, AdapterStatus) and result.connected:
+        clear_reconnect_problem(adapter.id)
+        return True
+    if not (isinstance(result, AdapterStatus) and result.detail):
+        _reconnect_problems[adapter.id] = (f"Harbor couldn't reconnect {adapter.label} when it started. "
+                                           "Open Settings › Apps to connect again.")
+    return False
 
 
 def connected_ids() -> list[str]:
@@ -107,7 +158,11 @@ async def stop_listener(platform: str) -> None:
 
 
 async def start_all() -> None:
-    """At service start: set tool availability, start listeners of connected platforms."""
+    """At service start (a background task in main.py's lifespan): reconnect token
+    platforms whose token is saved, once each, then set tool availability and
+    start the listeners of the connected ones."""
+    sync_tool_availability()
+    await asyncio.gather(*(reconnect_saved(pid) for pid in adapters()), return_exceptions=True)
     sync_tool_availability()
     await asyncio.gather(*(start_listener(pid) for pid in adapters()), return_exceptions=True)
 
