@@ -122,6 +122,9 @@ no_thinking_capable:
   # (measured on r4 2026-11-05: digests failed, topics returned no JSON).
   - "Gemma-Wisp"
   - "gemma-4-E4B-it-r5-step-01800-oQ4e-mtp"   # its pre-release folder name, same weights
+  # Gemma 4 E2B (8 GB Macs): byte-identical chat template to E4B's (sha256 0a2c8073…),
+  # so the variable is honored the same way. Not yet re-measured on E2B itself.
+  - "gemma-4-E2B-it-oQ4e-mtp"
   - "Agents-A1-4B-oQe6"
   - "Ling-3.0-tiny-oQ6e"
   # oQ4e verified 2026-08-18 the way this comment requires: the enable_thinking
@@ -141,6 +144,9 @@ thinking_required_after_tool:
   - "gemma-4-E4B-it-oQ4e-mtp"
   - "Gemma-Wisp"
   - "gemma-4-E4B-it-r5-step-01800-oQ4e-mtp"   # its pre-release folder name, same weights
+  # Gemma 4 E2B shares E4B's template; thinking ON after a tool result is the safe side
+  # (with it off E4B wrote nothing at all). Not yet re-measured on E2B itself.
+  - "gemma-4-E2B-it-oQ4e-mtp"
 
 # Models whose think block Harbor states EXPLICITLY on every request, both
 # `enable_thinking: true` and `false`, instead of omitting the kwarg to mean

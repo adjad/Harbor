@@ -27,6 +27,7 @@ G = GEMMA
 TUNED = "Gemma-Wisp"   # Harbor's tuned Gemma, the only Gemma setup offers since 0.5.0
 PRE = "gemma-4-E4B-it-r5-step-01800-oQ4e-mtp"   # its pre-release folder name
 MELLUM = "Mellum2.1-12B-A2.5B-Thinking-Wisp-R1-merged-oQ4e"
+E2B = "gemma-4-E2B-it-oQ4e-mtp"   # Gemma 4 E2B, Harbor's model for 8 GB Macs
 EMBED = "Qwen3-Embedding-0.6B-4bit-DWQ"
 
 
@@ -182,18 +183,26 @@ def test_gemma_fresh_defaults_preserve_existing_user_overrides(tmp_path, monkeyp
     finally:
         config.models_config.cache_clear()
 
-@pytest.mark.parametrize("ram", [64, 24, 16, 12, 8, 0])
-def test_first_choice_is_gemma_on_every_mac(ram):
-    # The catalog's first choice; whether it is offered depends on `fits`.
-    assert catalog.recommend(ram, [])["first_choice"] == TUNED
-    assert catalog.recommend(ram, [Q4])["first_choice"] == TUNED
-    assert catalog.ranked_for(ram)[0].id == TUNED
+@pytest.mark.parametrize("ram,first", [(64, TUNED), (24, TUNED), (16, TUNED), (12, E2B), (8, E2B), (0, TUNED)])
+def test_first_choice_is_gemma_on_every_mac(ram, first):
+    # The catalog's first choice; whether it is offered depends on `fits`. Gemma Harbor
+    # on 16 GB and up (and while memory can't be read), Gemma 4 E2B below 16 GB.
+    assert catalog.recommend(ram, [])["first_choice"] == first
+    assert catalog.recommend(ram, [Q4])["first_choice"] == first
+    assert catalog.ranked_for(ram)[0].id == first
     assert GEMMA not in [m.id for m in catalog.ranked_for(ram)] and GEMMA not in [m.id for m in catalog.ranked_for(ram, [Q4])]
 
 
-@pytest.mark.parametrize("ram,second", [(64, Q6), (24, Q6), (16, Q5), (12, Q4)])
+@pytest.mark.parametrize("ram,second", [(64, Q6), (24, Q6), (16, Q5), (12, TUNED)])
 def test_ling_keeps_its_memory_order_behind_gemma(ram, second):
     assert catalog.ranked_for(ram, [Q4])[1].id == second
+
+
+@pytest.mark.parametrize("ram", [64, 24, 16])
+def test_e2b_is_listed_last_on_bigger_macs(ram):
+    # A lighter choice a person may pick, never the recommendation there.
+    assert catalog.ranked_for(ram, [Q4])[-1].id == E2B
+    assert catalog.fit(catalog.by_id(E2B), ram) == "good"
 
 
 def test_unpublished_ling_build_is_never_offered_on_a_fresh_mac():
@@ -226,16 +235,22 @@ def test_heavy_model_on_16gb_is_flagged_but_kept():
 
 # --- memory tiers: offer only what the engine would load --------------------
 
-def test_8gb_mac_is_offered_no_download_and_told_why():
+def test_8gb_mac_is_offered_gemma_e2b():
     rec = catalog.recommend(8, [])
-    assert rec["get"] is None and rec["fits"] is False and rec["use"] is None
-    assert "at least 16 GB" in rec["warning"] and "8 GB" in rec["warning"]
-    assert "Ollama" in rec["warning"]
-    # Gemma (5.88 GiB with overhead) and Ling's 4-bit build both fail the
-    # admission math on 8 GB; neither is "recommended" there.
+    assert rec["get"] == E2B and rec["fits"] is True and rec["use"] is None and rec["warning"] is None
+    e2b = catalog.by_id(E2B)
+    assert e2b.repo == "Jundot/gemma-4-E2B-it-oQ4e-mtp" and e2b.pinned_files and not e2b.tested
+    assert catalog.fit(e2b, 8) == "recommended"
+    # Gemma Harbor (5.88 GiB with overhead), Ling and Mellum all fail on 8 GB: only E2B fits.
     for model in catalog.PRIMARY_MODELS:
-        assert not catalog.fits_memory(model, 8)
-        assert catalog.fit(model, 8) == "heavy"
+        assert catalog.fits_memory(model, 8) == (model.id == E2B)
+        assert catalog.fit(model, 8) == ("recommended" if model.id == E2B else "heavy")
+
+
+def test_below_8gb_nothing_is_offered_and_told_why():
+    rec = catalog.recommend(4, [])
+    assert rec["get"] is None and rec["fits"] is False and rec["use"] is None
+    assert "at least 8 GB" in rec["warning"] and "4 GB" in rec["warning"] and "Ollama" in rec["warning"]
 
 
 def test_16gb_mac_is_offered_gemma():
@@ -252,20 +267,33 @@ def test_unreadable_memory_offers_nothing_and_says_so_plainly():
     assert "smallest build" not in rec["warning"]
 
 
-def test_12gb_mac_is_below_the_floor():
+def test_12gb_mac_gets_e2b_first():
     rec = catalog.recommend(12, [])
-    assert rec["get"] is None and rec["fits"] is False
-    assert "at least 16 GB" in rec["warning"]
+    assert rec["get"] == E2B and rec["fits"] is True and rec["warning"] is None
 
 
-def test_small_mac_with_a_model_already_keeps_it_with_an_honest_warning():
+def test_small_mac_with_ling_already_keeps_it_and_is_offered_e2b():
+    # Ling's 4-bit build clears the 8 GB ceiling by about 2 MB: kept if it is there,
+    # but the model that fits with room is offered beside it.
     rec = catalog.recommend(8, [Q4])
-    assert rec["use"] == Q4 and rec["get"] is None
-    assert "8 GB" in rec["warning"] and "Ollama" not in rec["warning"]
+    assert rec["use"] == Q4 and rec["get"] == E2B and rec["warning"] is None
+    assert catalog.recommend(8, [E2B]) == {**catalog.recommend(8, [E2B]), "use": E2B, "get": None}
     assert catalog.recommend(24, [])["warning"] is None
 
 
-@pytest.mark.parametrize("ram", [8, 0])
+def test_16gb_mac_with_only_e2b_is_offered_gemma_harbor():
+    rec = catalog.recommend(16, [E2B])
+    assert rec["use"] == E2B and rec["get"] == TUNED
+
+
+def test_e2b_load_math_fits_8gb_with_room():
+    e2b = catalog.by_id(E2B)
+    needed = e2b.size_gb * 1e9 / 2**30 * catalog.LOAD_OVERHEAD + catalog.LOAD_WORKING_GIB
+    assert round(needed, 2) == 4.31 and needed < 8 - catalog.SYSTEM_RESERVE_GIB - 0.5
+    assert sum(size for _, _, size in e2b.pinned_files) / 1e9 == pytest.approx(e2b.size_gb, abs=0.05)
+
+
+@pytest.mark.parametrize("ram", [4, 0])
 def test_status_on_a_mac_nothing_fits_offers_another_route(ram):
     s = _status(ram=ram, installed=[], roles=_roles(GEMMA))
     assert s["models"]["fits"] is False and s["models"]["download"] is None
