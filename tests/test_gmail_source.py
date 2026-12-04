@@ -281,7 +281,7 @@ class GmailSource(unittest.TestCase):
     def expire_sign_in(self, part="headers"):
         self.accounts[ME]["auth_expired"] = int(time.time())
         E.configure_external_accounts(self.accounts)
-        E.external_email_error(ME, part, "Google sign-in expired; reconnect this account in Settings ▸ Google")
+        E.external_email_error(ME, part, "Google sign-in expired; reconnect this account in Settings ▸ Privacy")
 
     def composed_subjects(self, part="headers"):
         if part == "raw":
@@ -293,7 +293,7 @@ class GmailSource(unittest.TestCase):
         for error in ("Google could not be reached; try again when online",
                       "Google refresh timed out; showing the last available cache",
                       "Google token refresh failed", "messages: HTTP 500",
-                      "Gmail read access is missing; reconnect this account in Settings ▸ Google"):
+                      "Gmail read access is missing; reconnect this account in Settings ▸ Privacy"):
             for part, source in itertools.product(("headers", "history", "raw"), ("local_index", "mail_app")):
                 with self.subTest(error=error, part=part, source=source):
                     if part == "raw":
@@ -1039,7 +1039,7 @@ print('fresh process retained original native fallback')
             get.assert_not_awaited()
         self.assertIn("New local-index arrival", output)
         self.assertIn("server freshness is unverified", output)
-        self.assertNotIn("Settings ▸ Google", output)
+        self.assertNotIn("Settings ▸ Privacy", output)
 
     def test_no_gmail_failed_native_refresh_displays_retained_headers_with_original_age(self):
         self.accounts.clear()
@@ -1054,7 +1054,7 @@ print('fresh process retained original native fallback')
         self.assertIn("Local Mail index could not be refreshed", output)
         self.assertIn("last local read", output)
         self.assertIn("unverified", output)
-        self.assertNotIn("Settings ▸ Google", output)
+        self.assertNotIn("Settings ▸ Privacy", output)
         self.assertEqual(E._native_headers_at, original_age)
         self.assertEqual(E.email_sync_state(), "unavailable")
 
@@ -1103,7 +1103,7 @@ print('fresh process retained original native fallback')
         self.assertIn("Retained Exchange message", output)
         self.assertIn("Exchange local refresh failed", output)
         self.assertNotIn("Private Google message", output)
-        self.assertNotIn("Settings ▸ Google", output)
+        self.assertNotIn("Settings ▸ Privacy", output)
 
     def test_failed_google_refresh_keeps_provider_cache_over_a_new_native_read(self):
         self.accounts[ME]["mail_account_id"] = "native-A"
@@ -3635,7 +3635,7 @@ class BuiltInGoogleClient(unittest.TestCase):
         self.assertEqual(row["state"], "expired")
         self.assertTrue(row["expired"])
         self.assertFalse(row["fresh"])
-        self.assertEqual(row["last_error"], "Google sign-in expired. Reconnect in Settings ▸ Google.")
+        self.assertEqual(row["last_error"], "Google sign-in expired. Reconnect in Settings ▸ Privacy.")
         other = next(r for r in G.status()["accounts"] if r["email"] == JUDGE)
         self.assertFalse(other["expired"])
         self.assertNotEqual(other["state"], "expired")
@@ -3689,7 +3689,7 @@ class BuiltInGoogleClient(unittest.TestCase):
         self.assertNotIn(ME, kwargs["dedupe_key"], "the key outlives the notice's words")
         self.assertEqual(kwargs["dedupe_key"], signin_expired_key(ME, 1700000000))
         self.assertEqual(event["title"] + ". " + event["body"],
-                         "Google sign-in expired. Reconnect in Settings ▸ Google.")
+                         "Google sign-in expired. Reconnect in Settings ▸ Privacy.")
 
 
 

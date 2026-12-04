@@ -1,8 +1,10 @@
 import ServiceManagement
 import SwiftUI
 
-/// General settings: opening at login, the extra tabs and Ideate's kind, Text
-/// size, setup again, and the way to Memory and Research in the Harbor window.
+/// General settings, the ones most people change: opening at login, Text size,
+/// the skin and its decal (Look), reading answers aloud (Voice), and the extra tabs and Ideate's kind. Setup
+/// again and the way to Memory and Research are under Advanced
+/// (NotchSettingsSetupLinks).
 struct NotchSettingsGeneral: View {
     @ObservedObject var model: OverlayModel
     @ObservedObject var settings: SettingsLoader
@@ -22,10 +24,14 @@ struct NotchSettingsGeneral: View {
     @State private var tabsBlockedNote: String?
     @State private var ideateKind = QuaysidePersonaStore.ideateKind()
 
+    /// Passed on to the Voice card.
+    private let preset: NotchSettingsPreset
+
     init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
         _model = ObservedObject(wrappedValue: model)
         _settings = ObservedObject(wrappedValue: settings)
         self.refreshes = refreshes
+        self.preset = preset
         _tabsBlockedNote = State(initialValue: preset.tabsBlockedNote)
     }
 
@@ -42,6 +48,8 @@ struct NotchSettingsGeneral: View {
                 NotchSettingsChrome.hairline
                 decalRow
             }
+            NotchSettingsChrome.groupTitle("Voice")
+            NotchSettingsVoice(model: model, settings: settings, refreshes: refreshes, preset: preset)
             NotchSettingsChrome.groupTitle("Tabs")
             NotchSettingsChrome.card {
                 tabsRow
@@ -49,12 +57,6 @@ struct NotchSettingsGeneral: View {
                     NotchSettingsChrome.hairline
                     ideateKindRow
                 }
-            }
-            NotchSettingsChrome.groupTitle("More")
-            NotchSettingsChrome.card {
-                setupRow
-                NotchSettingsChrome.hairline
-                memoryRow
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -170,6 +172,18 @@ struct NotchSettingsGeneral: View {
                         .accessibilityLabel(choice.label)
                 }
             }
+        }
+    }
+}
+
+/// Setup again and the way to Memory and Research in the Harbor window: once
+/// General's "More", now a group under Advanced.
+struct NotchSettingsSetupLinks: View {
+    var body: some View {
+        NotchSettingsChrome.card {
+            setupRow
+            NotchSettingsChrome.hairline
+            memoryRow
         }
     }
 

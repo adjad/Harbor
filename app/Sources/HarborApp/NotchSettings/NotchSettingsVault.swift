@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Settings › Privacy › This Mac: Harbor's encrypted vault (HarborVault, docs/vault.md).
+/// Settings › Advanced › Privacy and data: Harbor's encrypted vault (HarborVault, docs/vault.md).
 /// Turning it on asks once, then Harbor restarts and moves its data in before the
 /// service starts. Once on, the recovery key can be shown (after a confirm) to write down.
 struct NotchSettingsVault: View {
