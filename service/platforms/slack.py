@@ -28,6 +28,7 @@ import asyncio
 import json
 import random
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 from service.platforms import credentials, selection
@@ -36,8 +37,10 @@ from service.platforms.base import (AdapterStatus, Capabilities, Channel, Creden
 from service.platforms.slack_api import (AUTH_ERRORS, DispatchUnknown, NotDispatched,
                                          RateLimited, SlackError, SlackHTTP)
 from service.platforms.slack_events import (DELETE, EDIT, FloodGuard, SeenSet, channel_kind,
-                                            event_kind, is_noise, message_id, mpim_label,
-                                            permalink, plain_text, strip_mention, ts_float)
+                                            chat_label, clean_name, event_kind, is_noise,
+                                            label_name, message_id, mpim_label,
+                                            neutralise_broadcasts, permalink, plain_text,
+                                            strip_mention, ts_float)
 
 PLATFORM = "slack"
 
@@ -67,6 +70,19 @@ SOCKET_RETRY_S = 15 * 60.0   # while polling, try Socket Mode again this often
 MAX_BACKOFF_S = 300.0
 MAX_SEND_CHARS = 12000
 DELEGATE_TIMEOUT_S = 90.0
+# A Socket Mode connection must stay up this long before a drop counts as
+# normal (backoff reset, refresh reconnects at once); shorter is a failure.
+STABLE_SOCKET_S = 120.0
+# History reads (conversations.history + .replies) allowed per hour, all channels.
+HISTORY_CALLS_PER_HOUR = 1200
+# Slack ok:false codes to chat.postMessage that prove nothing was posted. Every
+# other code (fatal_error, internal_error, request_timeout,
+# service_unavailable...) may have posted: the outcome is unknown.
+NOT_POSTED_CODES = frozenset({
+    "channel_not_found", "not_in_channel", "is_archived", "msg_too_long", "no_text",
+    "missing_scope", "invalid_auth", "not_authed", "account_inactive", "token_revoked",
+    "token_expired", "ratelimited",
+})
 DRAIN_S = 60.0               # later delegate answers (service.delegate.drain) are posted this often
 MAX_QUESTION_CHARS = 4000
 # connect() makes at most two auth.test calls and nothing else (no channel or
@@ -81,6 +97,11 @@ def _quiet() -> bool:
         return power_tier.on_battery() or power_tier.away()
     except Exception:  # noqa: BLE001 - unknown: behave as present on AC
         return False
+
+
+@dataclass
+class _BudgetSpent(Exception):
+    """This hour's history reads are used up; the next cycle continues."""
 
 
 @dataclass
@@ -122,6 +143,13 @@ class _Runtime:
     queue: asyncio.Queue | None = None
     side_tasks: set = field(default_factory=set)
     app_token_bad: bool = False
+    greeted_at: float = 0.0             # when the current socket said hello
+    last_uptime: float = 0.0            # how long the last socket stayed up after hello
+    read_lock: asyncio.Lock | None = None
+    backfill_task: asyncio.Task | None = None
+    backfill_again: bool = False
+    history_calls: deque = field(default_factory=deque)
+    truncated: int = 0                  # chats left out of the picker past MAX_CHANNELS
 
 
 class SlackAdapter(PlatformAdapter):
@@ -278,6 +306,9 @@ class SlackAdapter(PlatformAdapter):
         if rt.app_token_bad:
             parts.append("Slack didn't accept the app-level token, so Harbor checks every few "
                          "minutes instead.")
+        if rt.truncated:
+            parts.append(f"Slack lists more chats than the picker holds; {rt.truncated} aren't "
+                         "shown. Every chat you picked is kept.")
         if rt.missing:
             parts.append("Add these user scopes to your Slack app and reinstall it: "
                          + ", ".join(sorted(rt.missing)) + ".")
@@ -310,9 +341,10 @@ class SlackAdapter(PlatformAdapter):
         profile = user.get("profile") or {}
         names = [str(profile.get("real_name") or user.get("real_name") or ""),
                  str(profile.get("display_name") or ""), str(user.get("name") or "")]
-        best = next((n for n in names if n.strip()), user_id)
+        names = [clean_name(n, person=True) for n in names]
+        best = next((n for n in names if n), user_id)
         rt.names[user_id] = best
-        rt.aliases[user_id] = {n.strip().casefold() for n in names if n.strip()}
+        rt.aliases[user_id] = {n.casefold() for n in names if n}
         return best
 
     def _cached_name(self, user_id: str) -> str:
@@ -348,10 +380,45 @@ class SlackAdapter(PlatformAdapter):
                 rt.missing.add(scope)
         if not any_ok:
             raise SlackError("missing_scope", needed=",".join(s for _k, s in _CONVERSATION_TYPES))
+        found = await self._keep_picked(found, conn)
+        picked = selection.selected(PLATFORM)
+        chosen = [c for c in found if c.id in picked]
+        others = [c for c in found if c.id not in picked]
+        room = max(0, selection.MAX_CHANNELS - len(chosen))
+        rt.truncated = max(0, len(others) - room)
         order = {"channel": 0, "group": 1, "dm": 2}
-        found.sort(key=lambda c: (order.get(c.kind, 3), c.label.casefold()))
-        rt.kinds = {c.id: c.kind for c in found}
-        return found[:selection.MAX_CHANNELS]
+        kept = chosen + others[:room]
+        kept.sort(key=lambda c: (order.get(c.kind, 3), c.label.casefold()))
+        rt.kinds = {c.id: c.kind for c in kept}
+        return kept
+
+    async def _keep_picked(self, found: list[Channel], conn: _Conn) -> list[Channel]:
+        """Every picked chat the listing missed is looked up on its own, so a
+        long or partial listing never deselects (and erases) it. Only Slack's
+        own word that it is gone (not found, archived, no longer a member)
+        lets it go; on any other failure the last known entry is kept."""
+        have = {c.id for c in found}
+        previous = {c.id: c for c in selection.discovered(PLATFORM)}
+        for cid in sorted(selection.selected(PLATFORM) - have):
+            try:
+                info = await self._call("conversations.info", conn.user_token, {"channel": cid},
+                                        retries=1)
+            except (NotDispatched, DispatchUnknown, RateLimited):
+                if cid in previous:
+                    found.append(previous[cid])
+                continue
+            except SlackError as err:
+                if err.code not in {"channel_not_found", "not_in_channel", "is_archived"} \
+                        and cid in previous:
+                    found.append(previous[cid])
+                continue
+            convo = info.data.get("channel") or {}
+            if not convo.get("is_im") and not convo.get("is_mpim") and convo.get("is_member") is False:
+                continue
+            channel = await self._channel(convo, conn)
+            if channel is not None:
+                found.append(channel)
+        return found
 
     async def _channel(self, convo: dict, conn: _Conn) -> Channel | None:
         rt = self._rt
@@ -363,16 +430,20 @@ class SlackAdapter(PlatformAdapter):
             other = str(convo.get("user") or "")
             rt.dm_users[cid] = other
             if other == conn.user_id:
-                label = "You (notes to self)"
+                name = "You, notes to self"
             elif len(rt.dm_users) <= MAX_DM_NAME_LOOKUPS or other in rt.names:
-                label = await self._user_name(other)
+                name = await self._user_name(other)
             else:
-                label = other
+                name = other
+            label = chat_label("dm", clean_name(name, person=True) or other, conn.team_name)
         elif kind == "group":
-            label = mpim_label(str(convo.get("name") or ""))
+            label = chat_label("group", clean_name(mpim_label(str(convo.get("name") or ""))),
+                               conn.team_name)
         else:
-            label = "#" + str(convo.get("name") or cid)
-        return Channel(cid, label[:200], kind, conn.team_id, conn.team_name)
+            label = chat_label("channel", clean_name(convo.get("name") or cid, person=True) or cid,
+                               conn.team_name, private=bool(convo.get("is_private")
+                                                            or convo.get("is_group")))
+        return Channel(cid, label[:200], kind, conn.team_id, clean_name(conn.team_name))
 
     def _kind(self, channel_id: str, channel_type: str = "") -> str:
         kind = self._rt.kinds.get(channel_id)
@@ -432,6 +503,7 @@ class SlackAdapter(PlatformAdapter):
         if conn is None or not selection.is_selected(PLATFORM, channel_id):
             return 0
         oldest = rt.last_ts.get(channel_id) or (time.time() - initial_days * 86400)
+        self._spend_history()
         page = await self._call("conversations.history", conn.user_token,
                                 {"channel": channel_id, "oldest": f"{oldest:.6f}",
                                  "limit": BACKFILL_LIMIT, "inclusive": "false"}, retries=1)
@@ -447,6 +519,7 @@ class SlackAdapter(PlatformAdapter):
         for thread_ts in threads[-MAX_THREADS_PER_CHANNEL:]:
             if not selection.is_selected(PLATFORM, channel_id):
                 break
+            self._spend_history()
             replies = await self._call("conversations.replies", conn.user_token,
                                        {"channel": channel_id, "ts": thread_ts,
                                         "oldest": f"{oldest:.6f}", "limit": BACKFILL_LIMIT},
@@ -457,8 +530,43 @@ class SlackAdapter(PlatformAdapter):
         rt.last_ts[channel_id] = newest
         return kept
 
+    def _spend_history(self) -> None:
+        rt = self._rt
+        now = self._now()
+        while rt.history_calls and rt.history_calls[0] < now - 3600:
+            rt.history_calls.popleft()
+        if len(rt.history_calls) >= HISTORY_CALLS_PER_HOUR:
+            raise _BudgetSpent()
+        rt.history_calls.append(now)
+
+    def _request_backfill(self) -> None:
+        """One backfill at a time: a hello during a running one asks for one
+        more pass after it, never a second concurrent one."""
+        rt = self._rt
+        if rt.backfill_task is not None and not rt.backfill_task.done():
+            rt.backfill_again = True
+            return
+
+        async def passes():
+            while True:
+                rt.backfill_again = False
+                await self._read_picked(rt.sink)
+                if not rt.backfill_again or rt.conn is None:
+                    return
+        rt.backfill_task = asyncio.create_task(passes())
+        rt.side_tasks.add(rt.backfill_task)
+        rt.backfill_task.add_done_callback(rt.side_tasks.discard)
+
     async def _read_picked(self, sink) -> bool:
-        """Read every picked channel once. True when all could be read."""
+        """Read every picked channel once (never two reads at once). True when
+        all could be read."""
+        rt = self._rt
+        if rt.read_lock is None:
+            rt.read_lock = asyncio.Lock()
+        async with rt.read_lock:
+            return await self._read_picked_locked(sink)
+
+    async def _read_picked_locked(self, sink) -> bool:
         from service.platforms import store
         rt = self._rt
         ok = True
@@ -469,6 +577,8 @@ class SlackAdapter(PlatformAdapter):
                 continue
             try:
                 await self._read_channel(channel_id, sink)
+            except _BudgetSpent:
+                return False   # quietly: the next cycle continues where this stopped
             except RateLimited as err:
                 await self._sleep(min(err.retry_after, MAX_BACKOFF_S))
                 ok = False
@@ -528,17 +638,19 @@ class SlackAdapter(PlatformAdapter):
         while rt.conn is not None:
             conn = rt.conn
             if conn.app_token and not rt.app_token_bad and self._now() >= socket_after:
+                rt.greeted_at = rt.last_uptime = 0.0
                 reason = await self._socket_once()
-                if reason == "refresh":
-                    backoff, failures = 1.0, 0
-                    continue
+                if rt.greeted_at:
+                    rt.last_uptime = self._now() - rt.greeted_at
                 if reason == "disabled" or reason == "bad_token":
                     socket_after = self._now() + SOCKET_RETRY_S
                     continue
-                if reason == "closed":   # ran fine, then dropped: reconnect soon
-                    failures, backoff = 0, 1.0
+                if reason in ("refresh", "closed") and rt.last_uptime >= STABLE_SOCKET_S:
+                    backoff, failures = 1.0, 0      # it ran a good while: a normal drop
+                    if reason == "refresh":
+                        continue                     # Slack asked: reconnect at once
                 else:
-                    failures += 1
+                    failures += 1                    # refused, or dropped soon after hello
                 if failures >= SOCKET_FAILURES_BEFORE_POLLING:
                     failures = 0
                     socket_after = self._now() + SOCKET_RETRY_S
@@ -583,8 +695,9 @@ class SlackAdapter(PlatformAdapter):
                     kind = frame.get("type")
                     if kind == "hello":
                         greeted = True
+                        rt.greeted_at = self._now()
                         rt.mode = "socket"
-                        self._spawn(self._read_picked(rt.sink))   # fill the gap since the last
+                        self._request_backfill()   # fill the gap since the last
                         continue
                     if kind == "disconnect":
                         return "disabled" if frame.get("reason") == "link_disabled" else "refresh"
@@ -748,17 +861,16 @@ class SlackAdapter(PlatformAdapter):
                 if not bot_can_write:
                     return   # private isn't possible: post nothing
                 if in_dm:
-                    await self._call("chat.postMessage", conn.bot_token, retries=0, json_body={
-                        "channel": channel_id, "text": text,
-                        **({"thread_ts": thread_ts} if thread_ts else {})})
+                    await self._call("chat.postMessage", conn.bot_token, retries=0,
+                                     json_body=_outbound(channel_id, text, thread_ts=thread_ts))
                 else:
-                    await self._call("chat.postEphemeral", conn.bot_token, retries=0, json_body={
-                        "channel": channel_id, "user": asker, "text": text,
-                        **({"thread_ts": thread_ts} if thread_ts else {})})
+                    await self._call("chat.postEphemeral", conn.bot_token, retries=0,
+                                     json_body={**_outbound(channel_id, text, thread_ts=thread_ts),
+                                                "user": asker})
             else:
-                await self._call("chat.postMessage", conn.bot_token, retries=0, json_body={
-                    "channel": channel_id, "text": text,
-                    **({"thread_ts": thread_ts or ts} if not in_dm or thread_ts else {})})
+                await self._call("chat.postMessage", conn.bot_token, retries=0,
+                                 json_body=_outbound(channel_id, text, thread_ts=(
+                                     thread_ts or ts if not in_dm or thread_ts else "")))
         except SlackError:
             return   # never fall back to a more public reply
 
@@ -808,7 +920,7 @@ class SlackAdapter(PlatformAdapter):
             if not dm.startswith("D"):
                 return False   # not a 1:1 DM: dropped
             await self._call("chat.postMessage", conn.bot_token, retries=0,
-                             json_body={"channel": dm, "text": text})
+                             json_body=_outbound(dm, text))
         except SlackError as err:
             if err.code == "missing_scope":
                 rt.bot_missing.add(err.needed if err.needed in BOT_SCOPES else "im:write")
@@ -832,7 +944,7 @@ class SlackAdapter(PlatformAdapter):
         aliases = rt.aliases if rt else {}
 
         def label_key(channel: Channel) -> str:
-            return channel.label.casefold().lstrip("#@").strip()
+            return label_name(channel.label)
 
         def names(channel: Channel) -> set:
             found = {label_key(channel), channel.id.casefold()}
@@ -881,7 +993,7 @@ class SlackAdapter(PlatformAdapter):
                               dispatch_started=False, display=channel.label)
         try:
             posted = await self._call("chat.postMessage", conn.user_token, retries=0,
-                                      json_body={"channel": channel.id, "text": text})
+                                      json_body=_outbound(channel.id, text))
         except NotDispatched:
             return SendResult("not_sent", "Slack couldn't be reached.", dispatch_started=False,
                               display=channel.label)
@@ -895,12 +1007,17 @@ class SlackAdapter(PlatformAdapter):
             # A timeout, a dropped connection, a 5xx or an unreadable answer.
             return SendResult("unknown", "Slack didn't confirm the message.", display=channel.label)
         except SlackError as err:
-            # Slack's authenticated ok:false to this exact request: nothing was posted.
             if err.code == "missing_scope":
                 rt.missing.add("chat:write")
-            reason = _SEND_ERRORS.get(err.code, "Slack refused the message.")
-            return SendResult("not_sent", f"{reason} ({err.code})", display=channel.label,
-                              refused_by_platform=True, extra={"slack_error": err.code})
+            if err.code in NOT_POSTED_CODES or err.code.startswith("restricted_action"):
+                # Slack's own answer to this exact request that it posted nothing.
+                reason = _SEND_ERRORS.get(err.code, "Slack refused the message.")
+                return SendResult("not_sent", f"{reason} ({err.code})", display=channel.label,
+                                  refused_by_platform=True, extra={"slack_error": err.code})
+            # fatal_error, internal_error, request_timeout, service_unavailable or a
+            # code not known to prove anything: it may have been posted.
+            return SendResult("unknown", f"Slack answered {err.code}; it may have posted it.",
+                              display=channel.label, extra={"slack_error": err.code})
         ts = str(posted.data.get("ts") or "")
         if not ts:
             return SendResult("unknown", "Slack didn't confirm the message.", display=channel.label)
@@ -916,6 +1033,16 @@ class SlackAdapter(PlatformAdapter):
             link = permalink(conn.url, channel.id, ts)
         return SendResult("sent", dispatch_started=True, action_id=message_id(channel.id, ts),
                           permalink=link, display=channel.label)
+
+
+def _outbound(channel: str, text: str, *, thread_ts: str = "") -> dict:
+    """A chat.post* body: broadcast pings escaped, Slack's own parsing off, so
+    text copied from someone else's message can't notify a whole channel."""
+    body = {"channel": channel, "text": neutralise_broadcasts(text), "parse": "none",
+            "link_names": False}
+    if thread_ts:
+        body["thread_ts"] = thread_ts
+    return body
 
 
 _SEND_ERRORS = {

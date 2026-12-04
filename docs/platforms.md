@@ -755,11 +755,24 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
   - The bot token must belong to the same workspace, or it is ignored.
 - **Chats** come from `users.conversations`, one type at a time and paginated:
   public and private channels, group DMs and DMs.
-  - DMs are labelled with the person's name from `users.info`.
+  - Every label carries the kind and the workspace: `#general (Example Team)`,
+    `#plans (private, Example Team)`, `Group: ana, ben (Example Team)` and
+    `Sam Rivera (DM, Example Team)`.
+  - Names come from `users.info`. Control, bidi and other invisible characters
+    are removed, whitespace is collapsed and names are cut to 80 characters.
+  - A person's name never starts with `#` or `@`, so a DM can't pass for a
+    channel. A request that matches both a channel and such a person is
+    refused as ambiguous.
   - Archived chats and deleted users are left out.
   - If a type's scope is missing, that type is skipped and the scope is named.
     Any other failure keeps the old list, because a partial list would
     deselect chats.
+  - A picked chat that the listing left out is looked up on its own with
+    `conversations.info`. It is let go only when Slack says it is gone: not
+    found, archived, or you're no longer a member. On any other failure the
+    last known entry is kept.
+  - Past `selection.MAX_CHANNELS` (2,000), every picked chat is still kept and
+    the rest are cut. The status says how many aren't shown.
 - **Reading** never fetches a chat that isn't picked. Every history call and
   every store write checks `selection.is_selected` first.
   - With an app token, events arrive over Socket Mode. Each envelope is
@@ -768,8 +781,16 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
     by a backfill of the picked chats. It covers 2 days or the time since the
     last read, up to 100 messages a chat, plus the new replies in up to 5
     threads.
-  - A `disconnect` from Slack reconnects at once. Other drops reconnect with
-    jittered exponential backoff, up to 5 minutes.
+  - Only one read of the picked chats runs at a time. A `hello` during a
+    backfill asks for one more pass afterwards, not a second one alongside.
+  - History reads (`conversations.history` and `conversations.replies`) are
+    capped at 1,200 an hour across all chats. Past that, reading waits for the
+    next cycle.
+  - A connection counts as good once it has stayed up for 2 minutes after
+    `hello`. Only then does a `disconnect` from Slack reconnect at once and a
+    drop reset the backoff.
+  - A connection that is refused, or drops sooner, counts as a failure.
+    Failures reconnect with jittered exponential backoff, up to 5 minutes.
   - After 3 failed connects, or if the app token is refused, Harbor polls
     instead and tries Socket Mode again every 15 minutes.
   - Polling reads the picked chats every 2 minutes, or every 10 minutes on
@@ -798,10 +819,24 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
     window still open.
   - A timeout, a dropped connection, a 5xx, or an answer that isn't Slack's
     own readable JSON is `unknown`.
-  - Slack's own `ok: false` to this send (`not_in_channel`, `is_archived`,
-    `missing_scope` and so on), or a 429 to it, is `not_sent` with
-    `refused_by_platform=True` and the error code in the reason. Sends are
-    never retried, so no earlier attempt can be unknown.
+  - Only Slack error codes that prove nothing was posted count as a refusal:
+    - `channel_not_found`, `not_in_channel`, `is_archived`, `msg_too_long`,
+      `no_text`;
+    - `restricted_action` and its `restricted_action_*` variants;
+    - `missing_scope`;
+    - the token errors: `invalid_auth`, `not_authed`, `account_inactive`,
+      `token_revoked`, `token_expired`;
+    - `ratelimited`, or a 429 to this send.
+  - A refusal is `not_sent` with `refused_by_platform=True` and the code in the
+    reason. Sends are never retried, so no earlier attempt can be unknown.
+  - Every other `ok: false` is `unknown`, because Slack says it may have
+    posted. That includes `fatal_error`, `internal_error`, `request_timeout`,
+    `service_unavailable` and codes Harbor doesn't know.
+  - Outbound text can't ping a whole channel or group. Everything Harbor
+    posts, both your sends and the bot's replies, has `<!here>`, `<!channel>`,
+    `<!everyone>` and `<!subteam^…>` escaped. It is sent with `parse: "none"`
+    and `link_names: false`, so those post as plain text. Mentions of one
+    person (`<@U…>`) are left as typed.
 - **The bot**
   - An `app_mention`, or a `message.im` in a DM with the bot (checked with the
     bot token's `conversations.info`), becomes a `DelegateRequest`. The bot's
