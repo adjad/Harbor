@@ -208,7 +208,7 @@ def test_try_again_is_not_offered_for_a_question_that_had_an_attachment():
     view = swift("OverlayView.swift")
     assert 'if model.offersTryAgain(turn) {' in view
     button = view.index('Button("Try again") { model.tryAgain(turn) }')
-    assert view.rindex("if model.offersTryAgain(turn) {", 0, button) > view.rindex("MarkdownView(text: turn.text)", 0, button)
+    assert view.rindex("if model.offersTryAgain(turn) {", 0, button) > view.rindex("RollingMarkdown(text: turn.text", 0, button)
     again = region(model, "func tryAgain(_ turn: Turn) {", "\n    }\n")
     assert again.index("guard offersTryAgain(turn) else { return }") < again.index("input = question")
 
