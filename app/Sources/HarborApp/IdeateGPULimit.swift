@@ -9,8 +9,8 @@ import Darwin
 /// big model has little room to read a prompt, so the tab offers the command.
 ///
 /// A Mac below `minimumPhysicalBytes` (16 and 18 GB) can never run Ideate (service/ideate/config.py
-/// MIN_PHYSICAL_BYTES), so it is never offered the command, and the command always leaves macOS
-/// at least `macOSReserveBytes`.
+/// MIN_PHYSICAL_BYTES), so it is never offered the command. On every Mac that is offered it, 90%
+/// leaves macOS at least 2.4 GB, and the number matches the engine's ceiling exactly.
 ///
 /// Harbor never runs it by itself: the tab shows the whole command, and its Run in Terminal button
 /// first swaps the row's buttons for a confirmation (Cancel is the default); only the second
@@ -24,8 +24,6 @@ struct IdeateGPULimit: Equatable {
     /// The smallest Mac Ideate runs on (MIN_PHYSICAL_BYTES in service/ideate/config.py; the same
     /// floor as WildcardTabs.ideateMinimumPhysicalBytes). Inkling needs about 18 GB free.
     static let minimumPhysicalBytes: UInt64 = 24 * 1_073_741_824
-    /// What the command always leaves for macOS, Harbor and the person's apps.
-    static let macOSReserveBytes: UInt64 = 6 * 1_073_741_824
 
     /// Physical memory in bytes (`hw.memsize`).
     var physicalBytes: UInt64
@@ -39,13 +37,8 @@ struct IdeateGPULimit: Equatable {
         physicalBytes > 0 && physicalBytes < minimumPhysicalBytes
     }
 
-    /// 90% of memory in MB, rounded down, but never leaving macOS less than `macOSReserveBytes`
-    /// (18432 on a 24 GB Mac, 26624 on 32 GB, 58982 on 64 GB).
-    var neededMB: Int {
-        let share = physicalBytes / 100 * Self.sharePercent
-        let reserved = physicalBytes > Self.macOSReserveBytes ? physicalBytes - Self.macOSReserveBytes : 0
-        return Int(min(share, reserved) / 1_048_576)
-    }
+    /// 90% of memory in MB, rounded down (22118 on a 24 GB Mac), in step with the engine's ceiling.
+    var neededMB: Int { Int(physicalBytes / 100 * Self.sharePercent / 1_048_576) }
 
     /// The limit is known and below what the engine's ceiling needs, on a Mac that can run
     /// Ideate. An unreadable limit or memory size, or a Mac below the floor, shows nothing.
