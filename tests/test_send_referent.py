@@ -8,6 +8,8 @@ from __future__ import annotations
 import os
 import tempfile
 
+import pytest
+
 os.environ.setdefault("HARBOR_HOME", tempfile.mkdtemp(prefix="harbor-referent-"))
 
 from service.memory import send_referent as sr  # noqa: E402
@@ -70,7 +72,7 @@ def test_the_chain_is_short_lived():
 def test_bindings_cover_every_send_and_draft_tool():
     b = sr.bindings("hello there")
     assert b["send_message"] == {"text": "hello there"} and b["send_email"] == {"body": "hello there"}
-    assert set(b) == {"send_message", "draft_message", "send_email", "draft_email"}
+    assert set(b) == {"send_message", "draft_message", "send_email", "draft_email", "schedule_send"}
 
 
 def test_store_pairs_turns_oldest_first(tmp_path, monkeypatch):
@@ -83,6 +85,44 @@ def test_store_pairs_turns_oldest_first(tmp_path, monkeypatch):
         store.add_turn(sid, role, text)
     assert store.recent_exchanges(sid) == [("what's tomorrow", PLAN), ("send this to robn", ASK_WHO)]
     assert sr.referent(store.recent_exchanges(sid), "just Robin").startswith("It sounds like")
+
+
+# ---- Independent review of #33 (BLOCK), each case fixed ----------------------
+GROUP_Q = "Trishy or the family group?"
+
+
+@pytest.mark.parametrize("reply, prompt", [
+    ("Sent to Robin. Anything else?", "no thanks"),
+    (GROUP_Q, "never mind"),
+    (GROUP_Q, "actually what's the weather"),
+    ("Okay, I didn't send it. Want to change anything?", "no"),
+    (GROUP_Q, "just tell her hi"),
+])
+def test_a_decline_a_new_subject_or_a_dictated_line_ends_the_chain(reply, prompt):
+    assert sr.referent([("what's tomorrow", PLAN), ("send this to Robin", reply)], prompt) is None
+
+
+@pytest.mark.parametrize("prompt", [
+    "send this to mom with a note about dinner", "text that to mom, she'll love it",
+    "email this to sam with subject Plans"])
+def test_a_pointer_that_adds_to_the_message_is_left_to_the_model(prompt):
+    assert sr.referent([("what's tomorrow", PLAN)], prompt) is None
+
+
+def test_harbors_own_question_is_never_sent_on():
+    question = "Which week do you mean, this one or the next one, since both have exams coming up?"
+    assert sr.referent([("plan my week", question)], "send this to mom") is None
+
+
+def test_recipient_answers_still_continue_the_chain():
+    for reply, prompt in ((GROUP_Q, "Trishy"), ("Text or email?", "text"),
+                          ("Do you mean Robin Lee or Robin Park?", "Robin Park")):
+        assert "Problem set 4" in sr.referent([("what's tomorrow", PLAN), ("send this to robn", reply)], prompt)
+    assert "Problem set 4" in sr.referent([("what's tomorrow", PLAN)], "send this to Robin, please")
+
+
+def test_a_scheduled_send_is_bound_too():
+    assert sr.bindings("x")["schedule_send"] == {"body": "x", "text": "x"}
 
 
 # ---- End to end: real /agent turns, real send tool, scripted model ----------

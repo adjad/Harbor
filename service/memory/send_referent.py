@@ -17,10 +17,14 @@ Rules:
 - Deterministic: built from the stored turns only, never by a model.
 - Only Harbor's own answer: "this" is never bound to an answer that was itself
   offering a draft ("Want me to send it?"); the model handles that draft.
-- Only a pointer, never a new body: a request that says what to write ("send
-  this to mom: running late", quotes, more than a dozen words) is left alone.
+- Only a pointer, never a new body: a request that says what to write or adds
+  to it ("send this to mom: running late", "... with a note", "..., she'll love
+  it", quotes, more than a dozen words) is left alone.
 - Short-lived: a clarification chain of at most MAX_CHAIN turns, and each
-  link is a short answer to Harbor's own question.
+  link is a short reply naming a recipient to Harbor's own question about who
+  or how to send. "no", "never mind", "what's the weather", "tell her hi" and
+  any reply after Harbor reported the send end it.
+- Never a question: an answer that ends by asking something is not sent on.
 """
 from __future__ import annotations
 
@@ -32,8 +36,9 @@ _MAX_REFERENT = 6000      # a longer one is left to the model
 _MAX_POINTER_WORDS = 12
 _MAX_SHORT_ANSWER_WORDS = 6
 
-SEND_TOOLS = {"send_message": "text", "draft_message": "text",
-              "send_email": "body", "draft_email": "body"}
+SEND_TOOLS = {"send_message": ("text",), "draft_message": ("text",),
+              "send_email": ("body",), "draft_email": ("body",),
+              "schedule_send": ("body", "text")}
 
 _VERB = r"(?:send|text|forward|fwd|share|message|msg|email|e-mail|mail|pass|shoot|drop|imessage)"
 _THING = (r"(?:this|that|these|those|the\s+above|all\s+(?:of\s+)?(?:this|that)|"
@@ -48,7 +53,22 @@ _POINTER_THEN_DEST = re.compile(
 # "text Trishy this", "send mom the above": verb, one or two name words, pointer, end.
 _DEST_THEN_POINTER = re.compile(
     rf"\b{_VERB}\s+(?!me\b)[\w'’.-]+(?:\s+[\w'’.-]+)?\s+{_THING}\s*[.!?]*\s*$", re.I)
-_OWN_BODY = re.compile(r"[:\"“”]|\b(?:saying|that\s+says|and\s+(?:say|tell|add|ask|write))\b", re.I)
+# The user says what to write, or adds to it: the model writes that message.
+_OWN_BODY = re.compile(
+    r"[:\"“”]|,\s*(?!please\b)\w|\b(?:saying|that\s+says|and\s+(?:say|tell|add|ask|write|mention|let))\b|"
+    r"\bwith\s+(?:a|an|the|my|this|some)?\s*(?:note|message|subject|comment|line|caption|title|intro)\b", re.I)
+# A short reply that is not a recipient: it declines, moves on, or dictates.
+_NOT_A_RECIPIENT = re.compile(
+    r"\b(?:no|nope|nah|cancel|stop|don['’]?t|do\s+not|never\s*mind|nvm|forget|actually|instead|"
+    r"thanks|thank\s+you|wait|hold|later|what|how|why|when|where|tell|say|ask|write|mention|let)\b", re.I)
+# Harbor's question about who (or how) to send to: "Trishy or the family group?",
+# "Do you mean ...?", "Text or email?", "What's her number?".
+_RECIPIENT_QUESTION = re.compile(
+    r"\b(?:who|whom|which|mean|meant|text\s+or\s+(?:an?\s+)?e-?mail|e-?mail\s+or\s+(?:a\s+)?text|"
+    r"messages\s+or\s+(?:e-?mail|mail)|number|address|contact|matche[sd]|more\s+than\s+one|several|"
+    r"a\s+couple\s+of|group|or)\b", re.I)
+# Harbor already reported the send's outcome: the chain is over.
+_SEND_OUTCOME = re.compile(r"\b(?:sent|didn['’]?t\s+send|did\s+not\s+send|not\s+sent|scheduled|cancel(?:l)?ed)\b", re.I)
 
 # Harbor's answer that offers a draft of its own ("Want me to send it?").
 _DRAFT_OFFER = re.compile(
@@ -70,12 +90,20 @@ def points_at_answer(prompt: str) -> bool:
 
 
 def _short_answer(prompt: str) -> bool:
+    """A reply that can only be naming who (or how) to send to."""
     text = (prompt or "").strip()
-    return bool(text) and "?" not in text and len(text.split()) <= _MAX_SHORT_ANSWER_WORDS
+    return (bool(text) and "?" not in text and len(text.split()) <= _MAX_SHORT_ANSWER_WORDS
+            and not _OWN_BODY.search(text) and not _NOT_A_RECIPIENT.search(text))
 
 
-def _asks(reply: str) -> bool:
-    return "?" in (reply or "")[-300:]
+def _asks_recipient(reply: str) -> bool:
+    """Harbor's reply ends by asking who or how to send to, with nothing sent yet."""
+    reply = reply or ""
+    end = reply.rfind("?")
+    if end < 0 or end < len(reply) - 300 or _SEND_OUTCOME.search(reply):
+        return False
+    start = max(reply.rfind(".", 0, end), reply.rfind("!", 0, end), reply.rfind("\n", 0, end)) + 1
+    return bool(_RECIPIENT_QUESTION.search(reply[start:end]))
 
 
 def for_text(answer: str) -> str:
@@ -108,10 +136,10 @@ def referent(exchanges: list[tuple[str, str]], prompt: str) -> str | None:
     for i, (user, _) in enumerate(exchanges):
         prev = chain[-1] if chain else False
         reply_before = exchanges[i - 1][1] if i else ""
-        chain.append(points_at_answer(user) or (prev and _short_answer(user) and _asks(reply_before)))
+        chain.append(points_at_answer(user) or (prev and _short_answer(user) and _asks_recipient(reply_before)))
     last_reply = exchanges[-1][1] if exchanges else ""
     now = points_at_answer(prompt) or (bool(chain) and chain[-1]
-                                        and _short_answer(prompt) and _asks(last_reply))
+                                        and _short_answer(prompt) and _asks_recipient(last_reply))
     if not now:
         return None
     start = len(exchanges)
@@ -123,12 +151,14 @@ def referent(exchanges: list[tuple[str, str]], prompt: str) -> str | None:
     if _DRAFT_OFFER.search(answer[-400:]):
         return None
     text = for_text(answer)
+    if text.endswith("?"):
+        return None  # Harbor's own question is not something to send on
     return text if _MIN_REFERENT <= len(text) <= _MAX_REFERENT else None
 
 
 def bindings(text: str) -> dict[str, dict]:
     """run_agent tool_argument_bindings that make every send carry `text`."""
-    return {tool: {field: text} for tool, field in SEND_TOOLS.items()}
+    return {tool: {field: text for field in fields} for tool, fields in SEND_TOOLS.items()}
 
 
 def system_message() -> dict:
