@@ -1276,3 +1276,58 @@ def test_ne_sync_facts_are_numbers_from_a_narrow_cached_accessor(world, monkeypa
         assert _REAL_SYNC_FACTS()["last_sync"] == 1000.0
     assert calls == [1]
     assert "connectors_status" not in Path(freebusy.__file__).read_text()
+
+
+# --- delta review of 3a8c27e ---------------------------------------------------------------------
+
+def _book_at_once(askers, text="book 30 minutes thursday at 2pm"):
+    async def run():
+        return await asyncio.gather(*(delegate.handle(delegate.DelegateRequest(
+            platform="slack", workspace_id="T1", channel_id="C1", asker_id=a, asker_name="A", text=text,
+            private_possible=True)) for a in askers))
+    return asyncio.run(run())
+
+
+def test_requests_check_and_save_in_one_locked_block(world, monkeypatch):
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    approve()
+    approve(asker="U200")
+    real_load = store.load_state
+
+    def slow_load():
+        import time
+        time.sleep(0.02)                        # widen the window between check and save
+        return real_load()
+    monkeypatch.setattr(store, "load_state", slow_load)
+    # One asker, three at once: one request, the others see the slot taken.
+    replies = _book_at_once(["U100", "U100", "U100"])
+    assert sum(r.text.startswith("I've asked Sam") for r in replies) == 1
+    data = real_load()
+    assert len(data["requests"]) == 1 and data["counters"]["meetings_by"][store.person_key("slack", "T1", "U100")] == 1
+    # Two askers at once for another slot: one request.
+    replies = _book_at_once(["U100", "U200"], "book 30 minutes thursday at 3pm")
+    assert sum(r.text.startswith("I've asked Sam") for r in replies) == 1
+    starts = [r["start_ts"] for r in real_load()["requests"].values()]
+    assert len(starts) == len(set(starts)) == 2
+
+
+def test_a_stale_hold_is_neither_busy_nor_counted(world):
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    key = approve()
+    with store.edit() as state:
+        for n in range(engine.MEETINGS_OUTSTANDING_PER_PERSON):
+            state["holds"][f"h{n}"] = {"key": key, "start_ts": at(10, 14), "minutes": 30,
+                                       "created_at": world.now}
+    world.now += 3600                           # the crash was an hour ago; nothing pruned since
+    assert len(store._path("state.json").read_text()) and store.load_state()["holds"]
+    assert say("book 30 minutes thursday at 2pm").startswith("I've asked Sam")
+
+
+@pytest.mark.parametrize("text", ["book a call tomorrow friday at 3pm", "book a call at 3pm at 4pm",
+                                  "book a call friday at noon at 3pm", "book 30 minutes on dec 15 tomorrow"])
+def test_two_days_or_two_times_never_book(world, text):
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    approve(auto_accept=True)
+    assert say(text) == HOW
+    assert world.created == [] and store.load_state()["requests"] == {}
+    assert parse.acting("move my meeting to thursday at 12:15pm") == K.MOVE_MEETING
