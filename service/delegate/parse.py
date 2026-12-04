@@ -221,13 +221,38 @@ _NOTE = re.compile(
     r"(?:a |this |my )?(?:note|message|msg)(?: (?:for|to) [\w.'-]{1,40})?(?: (?:saying|that))?"
     r" ?[:,\-–]? ?(?P<body>.*)$", re.I | re.S)
 _NOTE_SHORT = re.compile(r"^note(?: (?:for|to) [\w.'-]{1,40})? ?[:,\-–] ?(?P<body>.*)$", re.I | re.S)
-_CANCEL = re.compile(r"\b(?:cancel|call off|scrap|delete)\b", re.I)
-_MOVE = re.compile(r"\b(?:move|reschedule|re-schedule|push|shift|change the time of|change my)\b", re.I)
-_BOOKING = re.compile(r"\b(?:meeting|call|chat|booking|slot|sync|it|our time|my time)\b", re.I)
-_REQUEST = re.compile(
-    r"\b(?:schedule|book|set up|setup|arrange|organi[sz]e|put|grab|get|find|request|block)\b.{0,40}"
-    r"\b(?:meeting|call|chat|time|slot|sync|catch.?up|1:1|one on one|\d{1,3} ?(?:min|mins|minutes|h|hr|hour|hours)"
-    r"|an hour|half an hour)\b|\bcan (?:we|i) meet\b|\bmeet with\b|\bset a meeting\b", re.I)
+# Changing the calendar needs a clear request: a clause that starts with the verb (after
+# "please", "can you", "I'd like to", "let's" and the like), with what to book right after it,
+# and no negation anywhere in the message. A question about time ("when can I get some time",
+# "is it possible to grab a call") is never one; anything unsure is not one.
+_LEAD = (r"^(?:(?:please|pls|ok|okay|hey|hi|so|and|also|then)\b[ ,]*)*"
+         r"(?:(?:can|could|would|will) (?:you|we|i) (?:please )?|i'?d like (?:you )?to |"
+         r"i would like (?:you )?to |i want (?:you )?to |let'?s |go ahead and )?(?:please )?")
+_BOOK = re.compile(_LEAD + r"(?:book|schedule|set up|arrange|put in|pencil in|block(?: out)?)\b(?P<rest>.*)$", re.I)
+_BOOK_OBJECT = re.compile(r"^.{0,40}?\b(?:meeting|call|chat|time|slot|sync|catch ?-?up|1:1|one on one|"
+                          r"\d{1,3} ?(?:min|mins|minutes|h|hr|hrs|hour|hours)|an hour|half an hour)\b", re.I)
+_CANCEL = re.compile(_LEAD + r"(?:cancel|call off|scrap)\b(?P<rest>.*)$", re.I)
+_MOVE = re.compile(_LEAD + r"(?:move|reschedule|re-schedule|push|shift)\b(?P<rest>.*)$", re.I)
+_BOOKING = re.compile(r"^.{0,30}?\b(?:meeting|call|chat|booking|slot|sync|it|our time|my time)\b", re.I)
+_NEGATION = re.compile(r"\b(?:don'?t|do not|doesn'?t|does not|never|no need|not|won'?t|wouldn'?t|"
+                       r"shouldn'?t|without|no meeting|no call|nevermind|never mind)\b", re.I)
+
+
+def _clauses(text: str) -> list[str]:
+    return [c.strip() for c in re.split(r"[.!?;\n]+|, (?=(?:and |but |or )?(?:is|are|when|what|can|could))",
+                                        text) if c.strip()]
+
+
+def _clear_request(pattern, obj, text: str) -> bool:
+    if _NEGATION.search(text):
+        return False
+    for clause in _clauses(text):
+        match = pattern.match(clause)
+        if match and obj.match(match.group("rest").strip() + " "):
+            return True
+    return False
+
+
 _NOTIFY = re.compile(r"\b(?:let me know|tell me|ping me|notify me|message me|dm me|alert me|nudge me)\b"
                      r".{0,40}\b(?:free|available|done|out of|finishes|finished|frees up)\b", re.I)
 _HOURS_Q = re.compile(r"\b(?:working hours|work hours|office hours|time ?zone|tz|what hours|"
@@ -240,7 +265,7 @@ _AROUND = re.compile(r"\b(?:around|online|at work|in the office|in today|working
                      r"\b(?:is|are) \w+ (?:in|off|out|away|working)(?: today)?\W*$", re.I)
 _EARLIEST = re.compile(r"\b(?:earliest|soonest|first (?:free|available|opening)|"
                        r"next (?:free|available|opening|open slot|slot|gap|window)|"
-                       r"when can (?:i|we) (?:talk|chat|meet|catch|grab|reach|speak|call)|"
+                       r"when can (?:i|we) (?:talk|chat|meet|catch|grab|reach|speak|call|get|have|find)|"
                        r"when(?:'s| is) (?:a )?good time)\b", re.I)
 _WINDOWS = re.compile(r"\b(?:when|what times?|which times?|any time|anytime|times?)\b.{0,40}"
                       r"\b(?:free|available|open|clear)\b|\bfree (?:time|slots?|windows?|gaps?)\b|"
@@ -280,11 +305,11 @@ def classify(text: str, today: date) -> Parsed | None:
     day, week = find_day(clean, today)
     clock = find_clock(clean)
     minutes = find_minutes(clean)
-    if _CANCEL.search(clean) and _BOOKING.search(clean):
+    if _clear_request(_CANCEL, _BOOKING, clean):
         return Parsed(K.CANCEL_MEETING, day=day)
-    if _MOVE.search(clean) and _BOOKING.search(clean):
+    if _clear_request(_MOVE, _BOOKING, clean):
         return Parsed(K.MOVE_MEETING, day=day, minute=clock)
-    if _REQUEST.search(clean):
+    if _clear_request(_BOOK, _BOOK_OBJECT, clean):
         return Parsed(K.REQUEST_MEETING, day=day, minute=clock, minutes=clamp_minutes(minutes))
     if _NOTIFY.search(clean):
         return Parsed(K.NOTIFY_FREE)

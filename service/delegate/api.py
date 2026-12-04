@@ -8,12 +8,17 @@
   POST /delegate/requests/{id}        {"decision": "approve"|"decline"}
   POST /delegate/notes/clear          {"id": "..."} or {} for all
   POST /delegate/log/clear            {}
+  POST /delegate/state/reset          {}  (only when the saved state is damaged: it is moved
+                                      aside, never deleted, and a new empty one starts)
 
 IMPORTANT rules (as service/advanced_settings_api.py):
 - Every write is the app's own JSON request: no Origin header, Content-Type
   application/json. A page in a browser can't change who may ask or approve a meeting.
 - Names and notes come from other people: they are returned as data for the card to
-  show as plain text, never as anything to act on.
+  show as plain text, never as anything to act on. Every row also carries the stable id
+  and the workspace or server, so the card never relies on a display name alone.
+- A damaged state.json is never written over: GET reports `state_problem`, the writes that
+  need it refuse, and the bot answers nobody until the owner chooses Start over.
 """
 from __future__ import annotations
 
@@ -58,25 +63,41 @@ def _app(platform: str) -> str:
     return engine.APP_LABEL.get(platform, platform)
 
 
+def _where(platform: str, scope: str) -> str:
+    return engine.scope_label(str(platform or ""), str(scope or ""))
+
+
+DAMAGED = "Harbor's list of people and waiting questions is damaged."
+
+
 def state() -> dict[str, Any]:
     cfg = store.settings()
-    data = store.load_state()
+    problem = ""
+    try:
+        data = store.load_state()
+    except store.StateDamaged:
+        data, problem = store._empty_state(), DAMAGED
     today = datetime.now().date().isoformat()
     people = [{"key": key, "platform": p.get("platform", ""), "app": _app(p.get("platform", "")),
-               "workspace_id": p.get("workspace_id", ""), "asker_id": p.get("asker_id", ""),
+               "workspace_id": p.get("workspace_id", ""),
+               "where": _where(p.get("platform", ""), p.get("workspace_id", "")),
+               "asker_id": p.get("asker_id", ""),
                "name": p.get("name", ""), "status": p.get("status", ""),
                "auto_accept": bool(p.get("auto_accept"))}
               for key, p in sorted(data["people"].items(), key=lambda kv: str(kv[1].get("name", "")).lower())
               if isinstance(p, dict)]
     asks = [{"id": a["id"], "app": _app(a.get("platform", "")), "name": a.get("name", ""),
+             "where": _where(a.get("platform", ""), a.get("workspace_id", "")),
              "asker_id": a.get("asker_id", ""), "kind": _KIND_WORDS.get(a.get("kind", ""), "Question"),
              "when": _when(a.get("asked_at"))}
             for a in sorted(data["asks"].values(), key=lambda a: a.get("asked_at", 0)) if isinstance(a, dict)]
     requests = [{"id": r["id"], "app": _app(r.get("platform", "")), "name": r.get("name", ""),
+                 "where": _where(r.get("platform", ""), r.get("workspace_id", "")),
                  "asker_id": r.get("asker_id", ""), "move": r.get("kind") == "move",
                  "when": _when(r.get("start_ts")), "minutes": int(r.get("minutes") or 0)}
                 for r in sorted(data["requests"].values(), key=lambda r: r.get("start_ts", 0)) if isinstance(r, dict)]
     notes = [{"id": n.get("id", ""), "app": _app(n.get("platform", "")), "name": n.get("name", ""),
+              "asker_id": n.get("asker_id", ""), "where": _where(n.get("platform", ""), n.get("workspace_id", "")),
               "text": n.get("text", ""), "when": _when(n.get("ts"))}
              for n in reversed(data["notes"]) if isinstance(n, dict)]
     log = [{"when": _when(r.get("ts")), "app": _app(str(r.get("platform", ""))),
@@ -96,6 +117,7 @@ def state() -> dict[str, Any]:
                    "acts": k in (K.REQUEST_MEETING, K.CANCEL_MEETING)} for k in K.TOGGLES],
         "sharing": store.SHARING, "sharing_text": SHARING_TEXT,
         "people": people, "asks": asks, "requests": requests, "notes": notes, "log": log,
+        "state_problem": problem,
     }
 
 
@@ -113,6 +135,12 @@ def _apply_settings(body: dict[str, Any]) -> dict[str, Any]:
     if "owner_name" in change and not change["owner_name"] and current["enabled"] and change.get("enabled") is not False:
         raise ValueError("Turn this off before removing your name.")
     store.save_settings(change, today=datetime.now().date().isoformat())
+    # Whatever was waiting for a feature, app or type that is now off goes with it.
+    try:
+        with store.edit() as data:
+            engine.purge_disabled(data, store.settings(), store.clock())
+    except store.StateDamaged:
+        pass                                  # nothing is handed out from a damaged state anyway
     from service.delegate import limits
     limits.forget_cache()
     return state()
@@ -140,8 +168,8 @@ def _apply_people(body: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("That person isn't on the list any more.")
             if action == "remove":
                 data["people"].pop(key)
-                # Their pending "tell me when free" goes with them.
-                data["watches"].pop(key, None)
+                # Everything waiting for or from them goes with them.
+                store.purge_person(data, key)
             else:
                 on = body.get("on")
                 if type(on) is not bool or person.get("status") != "approved":
@@ -158,8 +186,11 @@ def _apply_people(body: dict[str, Any]) -> dict[str, Any]:
                                "name": store.clean_name(body.get("name")),
                                "status": "approved" if action == "add" else "blocked",
                                "auto_accept": False, "added_at": time.time()}
-        for ask_id in [i for i, a in data["asks"].items() if isinstance(a, dict) and a.get("key") == key]:
-            data["asks"].pop(ask_id)
+        if action == "block":
+            store.purge_person(data, key)
+        else:
+            for ask_id in [i for i, a in data["asks"].items() if isinstance(a, dict) and a.get("key") == key]:
+                data["asks"].pop(ask_id)
     return state()
 
 
@@ -169,6 +200,8 @@ async def set_people(body: dict[str, Any]) -> dict[str, Any]:
         return await asyncio.to_thread(_apply_people, body)
     except ValueError as error:
         raise HTTPException(400, str(error)) from None
+    except store.StateDamaged:
+        raise HTTPException(409, DAMAGED + " Choose Start over first.") from None
 
 
 @router.post("/delegate/asks/{ask_id}", dependencies=[Depends(_native_only)])
@@ -205,6 +238,8 @@ async def clear_notes(body: dict[str, Any]) -> dict[str, Any]:
         return await asyncio.to_thread(_clear_notes, body)
     except ValueError as error:
         raise HTTPException(400, str(error)) from None
+    except store.StateDamaged:
+        raise HTTPException(409, DAMAGED + " Choose Start over first.") from None
 
 
 @router.post("/delegate/log/clear", dependencies=[Depends(_native_only)])
@@ -213,3 +248,16 @@ async def clear_log(body: dict[str, Any]) -> dict[str, Any]:
         store.clear_log()
         return state()
     return await asyncio.to_thread(run)
+
+
+@router.post("/delegate/state/reset", dependencies=[Depends(_native_only)])
+async def reset_state(body: dict[str, Any]) -> dict[str, Any]:
+    """Start over after damage: the damaged file is kept aside (state.damaged-<time>.json)."""
+    def run() -> dict[str, Any]:
+        if not store.set_aside_damaged():
+            raise ValueError("Nothing to start over: the saved state is fine.")
+        return state()
+    try:
+        return await asyncio.to_thread(run)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from None

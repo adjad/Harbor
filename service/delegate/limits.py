@@ -3,9 +3,11 @@ lets a few more questions through, never more data).
 
 - Answers: ANSWERS_PER_ASKER per ASKER_WINDOW_S for each asker, GLOBAL_ANSWERS per hour
   for everyone together.
-- Asks to the owner (approval prompts): one per asker per day, GLOBAL_ASKS per hour and
-  GLOBAL_ASKS_DAY per day, so strangers can't fill the owner's notch.
-- Unknown askers past those limits get nothing at all, and cost one dictionary lookup.
+- People the owner hasn't allowed have a budget of their own (STRANGER_PER_ASKER per
+  ASKER_WINDOW_S each, GLOBAL_STRANGERS per hour together) and never use the approved
+  askers' one, so a crowd of strangers can't slow anyone down. Past it they get nothing.
+- Asks to the owner (approval prompts): GLOBAL_ASKS per hour here; the per-asker and
+  per-day caps are kept in the delegate's state file (engine), so a restart keeps them.
 - The same question (same asker, type and slots) inside CACHE_S gets the same reply
   without reading the calendar again.
 """
@@ -18,16 +20,17 @@ from collections import deque
 ANSWERS_PER_ASKER = 8
 ASKER_WINDOW_S = 10 * 60
 GLOBAL_ANSWERS = 120
-ASKS_PER_ASKER_DAY = 1
+STRANGER_PER_ASKER = 3
+GLOBAL_STRANGERS = 60
 GLOBAL_ASKS = 5
-GLOBAL_ASKS_DAY = 20
 CACHE_S = 120.0
 _CACHE_MAX = 500
 
 _lock = threading.Lock()
 _answers: dict[str, deque] = {}
 _global_answers: deque = deque()
-_asks: dict[str, deque] = {}
+_strangers: dict[str, deque] = {}
+_global_strangers: deque = deque()
 _global_asks: deque = deque()
 _warned: dict[str, float] = {}
 _cache: dict[tuple, tuple[float, object]] = {}
@@ -37,7 +40,8 @@ def reset() -> None:
     with _lock:
         _answers.clear()
         _global_answers.clear()
-        _asks.clear()
+        _strangers.clear()
+        _global_strangers.clear()
         _global_asks.clear()
         _warned.clear()
         _cache.clear()
@@ -76,16 +80,30 @@ def warn_once(key: str, now: float | None = None) -> bool:
         return True
 
 
-def allow_ask(key: str, now: float | None = None) -> bool:
+def allow_stranger(key: str, now: float | None = None) -> bool:
+    """The budget for people not allowed yet; separate from allow_answer's."""
     now = time.time() if now is None else now
     with _lock:
-        mine = _asks.setdefault(key, deque())
-        _trim(mine, now, 86400)
-        _trim(_global_asks, now, 86400)
-        last_hour = sum(1 for t in _global_asks if now - t < 3600)
-        if len(mine) >= ASKS_PER_ASKER_DAY or last_hour >= GLOBAL_ASKS or len(_global_asks) >= GLOBAL_ASKS_DAY:
+        mine = _strangers.setdefault(key, deque())
+        _trim(mine, now, ASKER_WINDOW_S)
+        _trim(_global_strangers, now, 3600)
+        if len(mine) >= STRANGER_PER_ASKER or len(_global_strangers) >= GLOBAL_STRANGERS:
             return False
         mine.append(now)
+        _global_strangers.append(now)
+        if len(_strangers) > 5000:
+            for stale in [k for k, q in _strangers.items() if not q][:2500]:
+                _strangers.pop(stale, None)
+        return True
+
+
+def allow_ask_hour(now: float | None = None) -> bool:
+    """At most GLOBAL_ASKS approval prompts an hour, for everyone together."""
+    now = time.time() if now is None else now
+    with _lock:
+        _trim(_global_asks, now, 3600)
+        if len(_global_asks) >= GLOBAL_ASKS:
+            return False
         _global_asks.append(now)
         return True
 

@@ -20,12 +20,12 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 
-def event_title(asker_name: str, platform: str) -> str:
-    """The title on the owner's own calendar. Built from the asker's display name (shown
-    to the owner only, never posted back) and the app."""
-    safe = "".join(ch for ch in asker_name if ch.isalnum() or ch in " .'-")[:40].strip() or "someone"
+def event_title(platform: str, asker_id: str) -> str:
+    """The title on the owner's calendar: fixed words, the app and the asker's stable id
+    (letters and digits only, bounded). Never the display name, never anything they typed."""
     app = {"slack": "Slack", "discord": "Discord"}.get(platform, "chat")
-    return f"Meeting with {safe} (via {app})"
+    safe = "".join(ch for ch in str(asker_id or "") if ch.isascii() and ch.isalnum())[:32] or "unknown"
+    return f"Meeting via {app} (user {safe})"
 
 
 async def create_event(*, key: str, title: str, start_ts: float, minutes: int, zone: str,
