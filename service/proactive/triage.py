@@ -20,12 +20,12 @@ from __future__ import annotations
 
 import re
 
-from service.proactive import guard
+from service.proactive import announce, guard
 
 TOKENS = (160, 1400)
 # Bump whenever RULES or validate() change what a stored result means: older
 # checkpoints are then read again instead of served.
-VERSION = "10"
+VERSION = "11"
 
 RULES = (
     "You read ONE email thread or text conversation for the user's daily brief. "
@@ -40,6 +40,9 @@ RULES = (
     "\"let's talk tomorrow\" is an ask. Empty string if nothing.\n"
     "- junk: default false. true ONLY for promos, newsletters, job alerts, launches, campaigns, receipts with "
     "nothing to do, one-time codes, and announcements or workshops sent to many people.\n"
+    "- An announcement, reminder, newsletter, class or event notice written to a class, a club, a list or "
+    "\"everyone\" is junk or fyi with asks_of_me empty, even from a real person. asks_of_me is set only when "
+    "the email asks the user in particular: their name, \"you\" with a request or question, or a deadline for them.\n"
     "- fyi: true when nothing is asked but the user should know: news about family, a change of plan, an outage, "
     "closure, cancellation or reschedule, a decision or result they were waiting for. That is never junk.\n"
     "- In an email, \"From X\" lines were written BY X. Only lines \"From You (the user)\" are the user's.\n"
@@ -211,6 +214,12 @@ def validate(reply: str | None, item: dict, *, allowed: set[str] | None = None) 
         # A person telling the user about a cancellation, an outage or a result is not junk.
         result["junk"] = False
         if not _DEADLINE.search(text):
+            result["fyi"] = True
+    if (item["source"] == "mail" and item.get("person", True) and not result["sensitive"]
+            and announce.announcement(item)):
+        # Mail to a crowd that asks the user nothing: something to read, never to answer.
+        result["asks_of_me"] = ""
+        if not result["junk"]:
             result["fyi"] = True
     return result
 

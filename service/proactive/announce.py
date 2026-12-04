@@ -1,0 +1,135 @@
+"""Announcements: mail written to many people that asks nothing of the user.
+
+A professor's "Announcement: class is canceled", a club's "Reminder: meeting
+Thursday", a Canvas or Ed notification, a department newsletter from a person's
+address. Such mail can be something to read, but it is never waiting for an
+answer and never gets a drafted reply. The exception is mail that asks the user
+personally for something: their name, a direct question to "you", or a task with
+a deadline ("submit your form by Friday"). That is a to-do, not a reply.
+
+Pure rules, no model. Two parts:
+  is_broadcast_mail(item): the mail went to a crowd (see the signs below);
+  asks_me(item): the newest incoming words ask the user, not everyone.
+announcement(item) is the first and not the second. One-to-one mail, which has
+none of the signs, is never touched: a person asking a question stays a reply.
+"""
+from __future__ import annotations
+
+import re
+
+_FROM_HEADER = re.compile(r"^From (?P<who>.+?) · [^\n]*:\n", re.M)
+_ADDRESS = re.compile(r"[\w.+'-]+@[\w-]+(?:\.[\w-]+)+")
+
+# Subject: a label an announcement carries.
+_SUBJECT = re.compile(
+    r"^\s*(?:(?:re|fwd?):\s*)*(?:\[[^\]]{1,30}\]\s*)?(?:announcements?|reminders?|notices?|newsletter|"
+    r"important notice|class (?:is )?(?:cancel+ed|moved|canceled)|"
+    r"no class|office hours (?:moved|cancel+ed|changed|update)|schedule change)\b"
+    r"|\b(?:newsletter|weekly (?:update|digest|roundup)|class cancel+ed|no class|office hours (?:moved|cancel+ed|"
+    r"changed)|you(?:'|’)re invited|save the date|new announcement|announcement)\b", re.I)
+
+# Body: addressed to a crowd, or a notification about an announcement.
+_CROWD_SALUTATION = re.compile(
+    r"^\W*(?:(?:hi|hello|hey|dear|good (?:morning|afternoon|evening)|greetings)[,\s]+)?(?:to )?"
+    r"(?:all|everyone|everybody|folks|friends|team|class|students|members|colleagues|classmates|campers|"
+    r"residents|participants|attendees|undergrads|undergraduates|grad students|parents|families|"
+    r"(?:cs|math|bio|chem|physics|econ|stat)\w*\s*\d*\s+(?:students|class))\b", re.I | re.M)
+_BODY_ANNOUNCE = re.compile(
+    r"\b(?:posted a new announcement|new announcement|this is a reminder|just a reminder|quick reminder|"
+    r"friendly reminder|reminder that|i(?:'|’)?m writing to (?:let you know|announce|remind)|"
+    r"we (?:are|re) (?:pleased|excited|happy|thrilled) to (?:announce|invite)|please join us|all are welcome|"
+    r"everyone is (?:welcome|invited)|open to all|you(?:'|’)re (?:all )?invited|class (?:is|will be) "
+    r"(?:cancel+ed|moved|held)|no class|office hours (?:are |have been |will be )?(?:moved|cancel+ed|changed)|"
+    r"announcements?|newsletter|this week(?:'|’)s (?:update|news)|for your information)\b", re.I)
+
+# What asks the user personally.
+_DIRECT_QUESTION = re.compile(
+    r"[^.?!\n]*\b(?:can|could|would|will|did|do|are|have|should|may) you\b[^?\n]*\?|"
+    r"[^.?!\n]*\byou\b[^?\n]*\?|[^.?!\n]*\byour\b[^?\n]*\?", re.I)
+_TASK_WITH_DEADLINE = re.compile(
+    r"\b(?:please\s+)?(?:submit|send|turn in|hand in|upload|return|complete|fill (?:out|in)|sign|register|rsvp|"
+    r"reply|respond|confirm|bring|email me|let me know|get back to me)\b[^.\n]{0,80}\b(?:by|before|no later than|until)\b"
+    r"|\b(?:you|your)\b[^.\n]{0,60}\b(?:must|need to|have to|are required to|should)\b[^.\n]{0,60}"
+    r"\b(?:by|before|no later than)\b"
+    r"|\b(?:i|we) need (?:you|your)\b|\bplease (?:reply|respond|confirm|let me know|get back to me)\b"
+    r"|\b(?:can|could|would|will) you (?:please )?\w+", re.I)
+_SALUTATION_NAME = re.compile(r"^\W*(?:hi|hello|hey|dear)\b[,\s]+(?P<name>[A-Za-z][\w'-]+)", re.I)
+
+
+def _newest_incoming(item: dict) -> str:
+    """The words of the newest message not written by the user."""
+    text = str(item.get("text") or "")
+    parts = _FROM_HEADER.split(text)
+    # split with a named group yields [head, who, body, who, body, ...]
+    if len(parts) < 3:
+        return text.partition("\n")[2] if text.startswith("Subject:") else text
+    pairs = list(zip(parts[1::2], parts[2::2]))
+    for who, body in reversed(pairs):
+        if not who.startswith("You (the user)"):
+            return body
+    return pairs[-1][1]
+
+
+def _subject(item: dict) -> str:
+    return str(item.get("title") or "")
+
+
+def recipient_count(item: dict) -> int | None:
+    header = str(item.get("to_header") or "")
+    if not header.strip():
+        return None
+    if re.search(r"undisclosed[- ]recipients|\bbcc\b", header, re.I):
+        return 99
+    return len(set(a.casefold() for a in _ADDRESS.findall(header)))
+
+
+def is_broadcast_mail(item: dict) -> bool:
+    """Signs the mail went to a crowd: undisclosed or many recipients, an
+    announcement label on the subject, a "Dear students" salutation, a
+    notification's own wording."""
+    if item.get("source") != "mail" or item.get("digest") or item.get("critical"):
+        return False
+    count = recipient_count(item)
+    if count is not None and (count >= 99 or count >= 5):
+        return True
+    body = _newest_incoming(item)
+    if _SUBJECT.search(_subject(item)):
+        return True
+    opening = body.strip()[:200]
+    if _CROWD_SALUTATION.search(opening):
+        return True
+    return bool(_BODY_ANNOUNCE.search(body[:1500]))
+
+
+def names_me(item: dict, names: list[str] | None = None) -> bool:
+    """The newest incoming words name the user (a crowd's salutation never does)."""
+    body = _newest_incoming(item)
+    if names is None:
+        from service.proactive import triage
+        names = triage.user_names()
+    return any(re.search(rf"(?<![\w]){re.escape(n)}\b", body, re.I) for n in names if n and " " not in n)
+
+
+def to_crowd_unnamed(item: dict, names: list[str] | None = None) -> bool:
+    """Mail to a crowd that does not name the user: never waiting on their reply,
+    even when it asks everyone something ("questions? let me know")."""
+    return is_broadcast_mail(item) and not names_me(item, names)
+
+
+def asks_me(item: dict, names: list[str] | None = None) -> bool:
+    """The newest incoming words ask the user personally: by name (past the
+    salutation of a crowd), a direct question, or a task with a deadline."""
+    body = _newest_incoming(item)
+    if names is None:
+        from service.proactive import triage
+        names = triage.user_names()
+    if names_me(item, names):
+        return True
+    if _DIRECT_QUESTION.search(body):
+        return True
+    return bool(_TASK_WITH_DEADLINE.search(body))
+
+
+def announcement(item: dict, names: list[str] | None = None) -> bool:
+    """Mail to a crowd that asks nothing of the user: never a reply."""
+    return is_broadcast_mail(item) and not asks_me(item, names)
