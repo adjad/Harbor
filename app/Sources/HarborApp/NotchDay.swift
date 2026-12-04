@@ -134,16 +134,24 @@ struct NeedsYouRow: Equatable, Identifiable {
     /// What a Clear hides: this id while it still says the same thing.
     var dismissalKey: String { id + "#" + (fingerprint ?? "") }
 
-    /// The chat link to open, only when it is a chat app's own: a Slack or Discord
-    /// https link, or a whatsapp:// link. Anything else opens nothing.
-    var chatLink: URL? {
-        guard let raw = openURL, raw.count <= 600, let url = URL(string: raw),
-              let scheme = url.scheme?.lowercased() else { return nil }
-        if scheme == "whatsapp" { return url }
-        guard scheme == "https", let host = url.host?.lowercased() else { return nil }
-        let hosts = ["slack.com", "discord.com", "discordapp.com"]
-        return hosts.contains { host == $0 || host.hasSuffix("." + $0) } ? url : nil
+    /// The chat link to open, only when it is exactly the shape the service sends:
+    /// a Slack message permalink, a Discord message link, or a whatsapp:// link.
+    /// The same pattern as service/assistant/chat_attention._SAFE_URL, character for
+    /// character (tests/test_platforms.py keeps the two in step). Anything else
+    /// opens nothing.
+    static let chatLinkPattern = #"^(?:https://(?:[a-z0-9-]+\.)*slack\.com/archives/[A-Za-z0-9]+/p\d+(?:\?[\w=&.%-]*)?|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/channels/\d+/\d+/\d+|whatsapp://[\w/?=&%.+@-]+)$"#
+    private static let chatLinkRegex = try? NSRegularExpression(pattern: chatLinkPattern)
+
+    static func safeChatLink(_ value: String?) -> URL? {
+        guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
+              raw.unicodeScalars.count <= 600, let regex = chatLinkRegex else { return nil }
+        let whole = NSRange(raw.startIndex..., in: raw)
+        guard let match = regex.firstMatch(in: raw, options: [.anchored], range: whole),
+              match.range == whole else { return nil }
+        return URL(string: raw)
     }
+
+    var chatLink: URL? { NeedsYouRow.safeChatLink(openURL) }
 }
 
 /// The items selected by the service plus its count of additional items.
