@@ -4,6 +4,9 @@ All notable changes to Harbor are documented here.
 
 ## [Unreleased]
 
+### Added
+- **Text me** (Settings ▸ Brief): Harbor can text your own phone through Messages on this Mac, so a reminder reaches you away from the Mac. Choose what gets a text: your reminders when they're due, exams and assignments three hours before, meetings and events shortly before they start, and urgent mail and texts. Off until you turn it on and save your number or iMessage address; texts go only there, at most once per item and twelve a day, never late, and never while Harbor is View-only. "Send a test text" checks that your phone gets them.
+
 ### Changed
 - **Ideate is now for creative work**: brainstorming, refining an idea, sketching out its rough shape and first drafts, in four modes (Brainstorm, Refine, Sketch, Write) with follow-ups that carry an idea from one to the next. It runs on Harbor's own model, the one Ask uses, so it no longer needs Inkling 2 Mini, extra memory or the GPU memory command, and it never runs commands or writes files. In Ask, "brainstorm …", "give me ideas for …" or "sketch out …" opens it; coding requests stay in Ask. The app no longer bundles Node or the coding agent. Projects from the old Ideate stay in their folder and are no longer listed. It works on every Mac Harbor does, 16 GB included, since it needs no model of its own.
 

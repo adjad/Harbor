@@ -375,6 +375,7 @@ ADDITIONAL_FULL_TESTS = {
     # osacompile (dictionary only; nothing is sent to either app). Skips where that is unavailable.
     "tests/test_mail_scripts_compile.py",
     "tests/test_urgent_notice.py",
+    "tests/test_text_me.py",
     # Each Gmail and Calendar request in the code against Google's published description of it.
     "tests/test_google_requests_match_api.py",
     # Found by the live run of the packaged service with no engine: /models and /health.
