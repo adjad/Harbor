@@ -1,0 +1,148 @@
+"""Resumable download of a pinned file, checked by size and SHA-256.
+
+Only URLs the lock names are fetched. A file is moved into place only after its
+size and digest match; a mismatch deletes the partial download and fails.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Callable, Iterable
+
+from .lock import Asset
+
+CHUNK = 1 << 20
+READ_TIMEOUT = 60
+
+
+class FetchError(RuntimeError):
+    pass
+
+
+class _HttpsOnlyRedirects(urllib.request.HTTPRedirectHandler):
+    # Release and model hosts redirect to their CDNs; never to plain HTTP.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://"):
+            raise FetchError(f"refusing a redirect to a non-HTTPS address: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _default_urlopen(request, timeout):
+    return urllib.request.build_opener(_HttpsOnlyRedirects).open(request, timeout=timeout)
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        for block in iter(lambda: source.read(CHUNK), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _stamp_path(dest: Path) -> Path:
+    return dest.with_name(dest.name + ".verified")
+
+
+def _stamp(dest: Path) -> dict:
+    info = dest.stat()
+    return {"size": info.st_size, "mtime_ns": info.st_mtime_ns, "ino": info.st_ino}
+
+
+def verified(dest: Path, asset: Asset, *, full: bool = False) -> bool:
+    """True when `dest` is the pinned file. Hashing 3 GB takes a while, so after one
+    full check a stamp (size, mtime, inode and digest) stands in for it until the
+    file changes; `full` always hashes."""
+    try:
+        if dest.is_symlink() or not dest.is_file() or dest.stat().st_size != asset.size:
+            return False
+        stamp = {**_stamp(dest), "sha256": asset.sha256}
+        if not full:
+            try:
+                if json.loads(_stamp_path(dest).read_text()) == stamp:
+                    return True
+            except (OSError, ValueError):
+                pass
+        if sha256_file(dest) != asset.sha256:
+            return False
+        _stamp_path(dest).write_text(json.dumps(stamp))
+        return True
+    except OSError:
+        return False
+
+
+def fetch(asset: Asset, dest: Path, *, allowed: Iterable[str],
+          urlopen: Callable | None = None,
+          progress: Callable[[int, int], None] | None = None) -> Path:
+    if asset.url not in frozenset(allowed):
+        raise FetchError(f"refusing a download that engine.lock.json does not name: {asset.url}")
+    dest = Path(dest)
+    if verified(dest, asset):
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    partial = dest.with_name(dest.name + ".partial")
+    have = partial.stat().st_size if partial.exists() else 0
+    if have > asset.size:
+        partial.unlink()
+        have = 0
+    if have < asset.size:
+        _download(asset, partial, have, urlopen or _default_urlopen, progress)
+    size = partial.stat().st_size
+    if size != asset.size:
+        # Short: the connection ended early; the next run resumes from here.
+        raise FetchError(f"{asset.name}: expected {asset.size} bytes, got {size} (run it again to resume)")
+    digest = sha256_file(partial)
+    if digest != asset.sha256:
+        partial.unlink(missing_ok=True)
+        raise FetchError(f"{asset.name}: SHA-256 mismatch (expected {asset.sha256}, got {digest})")
+    os.replace(partial, dest)
+    _stamp_path(dest).write_text(json.dumps({**_stamp(dest), "sha256": asset.sha256}))
+    return dest
+
+
+def _download(asset: Asset, partial: Path, have: int, urlopen: Callable,
+              progress: Callable[[int, int], None] | None) -> None:
+    headers = {"User-Agent": "harbor-linux"}
+    if have:
+        headers["Range"] = f"bytes={have}-"
+    request = urllib.request.Request(asset.url, headers=headers)
+    try:
+        response = urlopen(request, READ_TIMEOUT)
+    except urllib.error.HTTPError as error:
+        if error.code == 416 and have:
+            # The server says nothing is left past `have`: let the size check decide.
+            return
+        raise FetchError(f"{asset.name}: HTTP {error.code}") from None
+    except (urllib.error.URLError, OSError) as error:
+        raise FetchError(f"{asset.name}: {error}") from None
+    with response:
+        status = getattr(response, "status", 200)
+        mode = "ab"
+        if status == 206:
+            match = re.match(r"bytes (\d+)-", response.headers.get("Content-Range", ""))
+            if not match or int(match.group(1)) != have:
+                raise FetchError(f"{asset.name}: the server resumed at the wrong offset")
+        elif status == 200:
+            mode, have = "wb", 0          # no resume support: start over
+        else:
+            raise FetchError(f"{asset.name}: HTTP {status}")
+        with open(partial, mode) as sink:
+            while True:
+                try:
+                    block = response.read(CHUNK)
+                except OSError as error:
+                    raise FetchError(f"{asset.name}: {error} (run it again to resume)") from None
+                if not block:
+                    break
+                have += len(block)
+                if have > asset.size:
+                    sink.close()
+                    partial.unlink(missing_ok=True)
+                    raise FetchError(f"{asset.name}: more data than the pinned {asset.size} bytes")
+                sink.write(block)
+                if progress:
+                    progress(have, asset.size)

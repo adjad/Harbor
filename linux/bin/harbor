@@ -1,0 +1,17 @@
+#!/bin/sh
+# Harbor for Linux. Finds the install from this script's own location (through any
+# symlink, such as ~/.local/bin/harbor), so the tree can live anywhere, spaces included.
+set -eu
+self=$(readlink -f -- "$0")
+root=$(dirname -- "$(dirname -- "$self")")
+shell_dir="$root/lib/harbor/shell"
+if [ ! -d "$shell_dir/harbor_shell" ]; then
+    echo "harbor: cannot find $shell_dir/harbor_shell" >&2
+    exit 4
+fi
+# The system Python runs the shell (it has PyGObject for the window); only the shell's
+# own directory is on its path. The service runs on the bundled Python.
+PYTHONPATH="$shell_dir"
+export PYTHONPATH
+unset PYTHONHOME PYTHONSTARTUP
+exec /usr/bin/env python3 -s -m harbor_shell "$@"

@@ -1,0 +1,98 @@
+# Harbor for Linux (minimum build)
+
+This is a first, small Linux build of Harbor. It runs Harbor's own service with a
+local model on the CPU and lets you ask questions in a terminal or in a small window.
+It is meant for trying Harbor on Linux, not yet as a full replacement for the Mac app.
+
+Tested target: Ubuntu 24.04 on x86-64, no GPU. An arm64 (aarch64) package is built
+too, but it is not yet a required target.
+
+## What is in the package
+
+- `bin/harbor`: the command.
+- `lib/harbor/backend/`: Harbor's Python service, unchanged from the Mac build.
+- `lib/harbor/python/`: its own CPython 3.13 (python-build-standalone), so your system
+  Python is not touched.
+- `lib/harbor/site-packages/`: the service's Python packages, installed from a lock
+  file with pinned hashes.
+- `lib/harbor/engine/`: llama.cpp's `llama-server`, the release build pinned in
+  `share/harbor/engine.lock.json`.
+
+The model is **not** in the package. `harbor setup` downloads Google's Gemma 4 E2B
+(QAT Q4_0 GGUF, about 3.3 GB) from Hugging Face and checks its size and SHA-256.
+
+## Install
+
+```sh
+tar -xf harbor-linux-<version>-x86_64.tar.xz
+cd harbor-linux-<version>-x86_64
+./install.sh          # adds ~/.local/bin/harbor and a menu entry
+harbor setup          # downloads the model
+harbor                # opens the window, or a terminal chat without a display
+```
+
+The folder can live anywhere, including a path with spaces. If you move it, run
+`./install.sh` again. `./install.sh --uninstall` removes the command and the menu
+entry; your data in `~/.moe` stays.
+
+System packages:
+
+- The engine needs `libgomp1`, `libssl3` and the C++ runtime (`libstdc++6`), which a
+  normal Ubuntu desktop has. `harbor doctor` lists anything missing.
+- The window needs GTK 4 and PyGObject for the system Python:
+  `sudo apt install python3-gi gir1.2-gtk-4.0`. Without them, `harbor` falls back to the
+  terminal chat.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `harbor` | The window if a display and GTK 4 are available, else `harbor chat`. |
+| `harbor ask "question"` | Starts Harbor, asks once, prints the answer and stops. |
+| `harbor chat` | A chat in the terminal. An empty line or Ctrl-D quits. |
+| `harbor window` | The window. |
+| `harbor setup` | Downloads and checks the model. |
+| `harbor doctor` | Shows what is installed and what is missing. |
+| `harbor version` | Prints the version. |
+
+`ask` and `chat` exit with 0 for an answer, 1 for an empty answer, 2 when the service
+reported an error, 3 when the answer was cut off, and 4 when the engine or the service
+could not start (the last lines of its log are printed).
+
+## Where things are kept
+
+- Data: `~/.moe`, or the folder named by `HARBOR_HOME`. Logs are in its `logs/` folder.
+- The model: `<data>/engine/models/`, or the folder named by `HARBOR_MODEL_DIR`.
+- Per-launch keys: `$XDG_RUNTIME_DIR/harbor` (or `<data>/run`), mode 0700, removed on exit.
+
+## How it starts
+
+`harbor` starts `llama-server` on a free port on 127.0.0.1 with a fresh random key in a
+private file, waits until the engine reports healthy, then starts the service and hands
+it the engine's address and key file. The service gets its own per-launch key on a
+private pipe, the same way the Mac app does it, and every request from the window or
+the terminal carries that key. Closing Harbor stops the service and then the engine.
+
+With the real `~/.moe` the service listens on 127.0.0.1:8765, like the Mac app. With any
+other `HARBOR_HOME` it takes a free port instead.
+
+## Not there yet
+
+- Mail, Calendar, Contacts, Reminders, Messages, Notes and every other part that uses
+  macOS apps or system services. Tools that need macOS are not offered to the model.
+- The notch, Brief, Day, settings, onboarding, voice, images and documents.
+- Approving actions: a request that needs confirmation is not approved.
+- Shell commands, document conversion and skills that need the macOS sandbox are
+  refused instead of running unguarded.
+- GPU (Vulkan or CUDA) engines, other models, automatic updates and a .deb or Flatpak.
+- Running two Harbors for one user at the same time.
+
+## From a source checkout
+
+```sh
+HARBOR_ENGINE_DIR=/path/to/unpacked/llama-b12977 PYTHONPATH=linux python3 -m harbor_shell doctor
+```
+
+The service then runs on the Python you use (it needs the packages from
+`build-support/requirements-linux-runtime.lock`). The package is built with
+`python3 linux/packaging/build_tarball.py --arch x86_64 --commit <sha> --out dist/`.
