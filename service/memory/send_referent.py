@@ -61,15 +61,20 @@ _OWN_BODY = re.compile(
 _NOT_A_RECIPIENT = re.compile(
     r"\b(?:no|nope|nah|cancel|stop|don['’]?t|do\s+not|never\s*mind|nvm|forget|actually|instead|"
     r"thanks|thank\s+you|wait|hold|later|what|how|why|when|where|tell|say|ask|write|mention|let)\b", re.I)
-# Harbor's question about who (or how) to send to: "Trishy or the family group?",
-# "Do you mean ...?", "Text or email?", "What's her number?".
-_RECIPIENT_QUESTION = re.compile(
-    r"\b(?:who|whom|which|mean|meant|text\s+or\s+(?:an?\s+)?e-?mail|e-?mail\s+or\s+(?:a\s+)?text|"
-    r"messages\s+or\s+(?:e-?mail|mail)|number|address|contact|matche[sd]|more\s+than\s+one|several|"
-    r"a\s+couple\s+of|group\s+(?:chat|text|of))\b", re.I)
-# "Trishy or the family group?": an either/or counts only when a name is in it.
-# "Full plan or just the meetings?" asks about the content, not the person.
-_NAME_TOKEN = re.compile(r"\b(?!I\b)[A-Z][\w'’.-]*")
+# A reply that names a recipient: "just Trishy", "Robin Park", "the family
+# group", "text", an address or a number. Its words must be ones Harbor's own
+# question offered, and every one a name (capitalised there), a group word or a
+# number, so "just the meetings", "keep it short", "only the AM items" and
+# "Monday" are answers about the message, not a person.
+_LEAD = re.compile(r"^(?:(?:just|only|to|the|my|our|send\s+(?:it\s+)?to)\s+)+", re.I)
+_CHANNEL = r"(?:text|texts|message|messages|imessage|sms|email|e-mail|mail)"
+_GROUP_WORDS = {"group", "family", "chat", "of", "the"}
+_NOT_NAMES = {
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    "january", "february", "march", "april", "may", "june", "july", "august", "september",
+    "october", "november", "december", "am", "pm", "today", "tomorrow", "tonight",
+    "morning", "afternoon", "evening", "full", "short", "all", "both", "none", "everything"}
+_ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\+?[\d(][\d ()./-]{6,}\d")
 # Harbor already reported the send's outcome: the chain is over.
 _SEND_OUTCOME = re.compile(r"\b(?:sent|didn['’]?t\s+send|did\s+not\s+send|not\s+sent|scheduled|cancel(?:l)?ed)\b", re.I)
 
@@ -99,22 +104,31 @@ def _short_answer(prompt: str) -> bool:
             and not _OWN_BODY.search(text) and not _NOT_A_RECIPIENT.search(text))
 
 
-def _asks_recipient(reply: str) -> bool:
-    """Harbor's reply ends by asking who or how to send to, with nothing sent yet."""
+def _asks(reply: str) -> bool:
+    """Harbor's reply ends by asking something, with no send outcome reported."""
     reply = reply or ""
     end = reply.rfind("?")
-    if end < 0 or end < len(reply) - 300 or _SEND_OUTCOME.search(reply):
+    return end >= len(reply) - 300 and end >= 0 and not _SEND_OUTCOME.search(reply)
+
+
+def _names_recipient(prompt: str, question: str) -> bool:
+    """The short reply is one of the recipients Harbor's question offered."""
+    text = (prompt or "").strip().rstrip(".!")
+    if not _short_answer(text) or not _asks(question):
         return False
-    start = max(reply.rfind(".", 0, end), reply.rfind("!", 0, end), reply.rfind("\n", 0, end)) + 1
-    question = re.sub(r"[*_`]", "", reply[start:end]).strip()
-    if _RECIPIENT_QUESTION.search(question):
+    if _ADDRESS.fullmatch(text):
         return True
-    if not re.search(r"\bor\b", question, re.I):
+    core = _LEAD.sub("", text).strip()
+    asked = re.sub(r"[*_`]", "", question)
+    if re.fullmatch(_CHANNEL, core, re.I):
+        return bool(re.search(rf"\b{_CHANNEL}\b", asked, re.I))
+    found = re.search(rf"(?<![\w]){re.escape(core)}(?![\w])", asked, re.I) if core else None
+    if not found:
         return False
-    # The first word is capitalised anyway: it is a name only when it is a whole
-    # option by itself ("Trishy or the family group?").
-    rest = question.split(None, 1)[1] if " " in question else ""
-    return bool(_NAME_TOKEN.search(rest) or re.match(r"[A-Z][\w'’.-]*\s+or\b", question))
+    words = re.findall(r"[\w'’.-]+", found.group())
+    return (not any(w.lower() in _NOT_NAMES for w in words)
+            and all(w[0].isupper() or w[0].isdigit() or w.lower() in _GROUP_WORDS for w in words)
+            and any(w[0].isupper() or w.lower() == "group" for w in words))
 
 
 def for_text(answer: str) -> str:
@@ -147,10 +161,10 @@ def referent(exchanges: list[tuple[str, str]], prompt: str) -> str | None:
     for i, (user, _) in enumerate(exchanges):
         prev = chain[-1] if chain else False
         reply_before = exchanges[i - 1][1] if i else ""
-        chain.append(points_at_answer(user) or (prev and _short_answer(user) and _asks_recipient(reply_before)))
+        chain.append(points_at_answer(user) or (prev and _names_recipient(user, reply_before)))
     last_reply = exchanges[-1][1] if exchanges else ""
     now = points_at_answer(prompt) or (bool(chain) and chain[-1]
-                                        and _short_answer(prompt) and _asks_recipient(last_reply))
+                                        and _names_recipient(prompt, last_reply))
     if not now:
         return None
     start = len(exchanges)

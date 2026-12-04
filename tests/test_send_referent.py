@@ -131,6 +131,32 @@ def test_an_either_or_about_the_content_is_not_a_recipient_question(question, an
     assert sr.referent([("what's tomorrow", PLAN), ("send this to Robin", question)], answer) is None
 
 
+@pytest.mark.parametrize("question, answer", [
+    ("Should I send the Friday plan or just Monday?", "just Monday"),
+    ("Monday or Tuesday?", "Monday"),
+    ("Should I add the Zoom link or leave it?", "leave it"),
+    ("Include the PM review or only the AM items?", "only the AM items"),
+    ("Should I keep the **Dinner** item or drop it?", "drop it"),
+    ("Should I mention Dr. Patel or keep it vague?", "keep it vague"),
+    ("Do you mean the whole day or just the morning?", "just the morning"),
+    ("Which parts should I include?", "the morning"),
+    ("Which version, full or short?", "short"),
+])
+def test_an_answer_about_the_message_is_never_a_recipient(question, answer):
+    assert sr.referent([("what's tomorrow", PLAN), ("send this to Robin", question)], answer) is None
+
+
+@pytest.mark.parametrize("question, answer", [
+    ("Trishy or the family group?", "the family group"),
+    ("Mom or Dad?", "mom"),
+    ("Did you mean Trish Kim or Trish Lee?", "trish lee"),
+    ("What's her number?", "+1 555 010 0123"),
+    ("Messages or email?", "email"),
+])
+def test_naming_one_of_the_offered_recipients_continues(question, answer):
+    assert "Problem set 4" in sr.referent([("what's tomorrow", PLAN), ("send this to robn", question)], answer)
+
+
 def test_a_scheduled_send_is_bound_too():
     assert sr.bindings("x")["schedule_send"] == {"body": "x", "text": "x"}
 
