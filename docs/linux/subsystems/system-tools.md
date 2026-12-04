@@ -44,8 +44,9 @@ a fixed argv with `PATH=/usr/bin:/bin`, or wraps `/bin/sh -c` in `sandbox-exec`
 allows everything by default and denies writes and mounts under Harbor's own folders and the app
 bundle, and denies connections to Harbor's port 8765 and the engine ports. It is a write and
 loopback guard, not a jail: reads and the internet stay open. Skill tools (`skills/sandbox.py`) and
-document readers (`documents.py`, `_self_test()`) use stricter profiles. When `sandbox-exec` is
-missing, all three run unsandboxed and log once. Only Ideate refuses.
+document readers (`documents.py`, `_self_test()`) use stricter profiles; the readers' read-deny list
+is in `safety/read_denials.py`. When `sandbox-exec` is missing, all three run unsandboxed and log
+once. No macOS component refuses over a missing sandbox.
 
 ## Decisions
 
@@ -262,7 +263,7 @@ self-test fails, so the child runs without a sandbox and a line is logged. The e
 fallback (`_THREAD_SAFE_KINDS`: plain text and HTML only) is not used when the sandbox is missing. On Linux `_contained()` raises instead of returning
 the bare argv, and with neither form of `harbor-jail` working the readers are refused with the reason
 and the package or setting that would fix it. This is DESIGN section 8 ("a missing sandbox is a
-refusal"). Ideate keeps its hard refusal.
+refusal"). Ideate has no sandbox, so it needs no refusal.
 
 Converter map, each probed at run time and each run only inside the jail:
 
@@ -771,6 +772,7 @@ All paths are under `service/` unless noted. These are wrong or unsafe on Linux 
 | `skills/sandbox.py` `_probe()`, `refusal()` | `_probe()` returns `'missing'`, `refusal()` returns `''`, so skill tools run with the user's full rights | Linux probe via `harbor-jail`; `refusal()` non-empty when no backend passes |
 | `safety/shell_sandbox.py` `usable()`, `contain()`, `build_profile()`, `explain()` | `usable()` is False, `contain()` returns `(argv, False)`: no write guard, no port deny | `harbor-jail` backend behind the same four functions |
 | `documents.py` `_self_test()`, `_contained()` | No `sandbox-exec`, readers run unsandboxed for the whole process | Linux self-test with canaries; readers refused on failure |
+| `safety/read_denials.py` | The readers' read-deny list, written as Seatbelt rules over `~/Library` folders | Not used on Linux: `harbor-jail` binds an allow-list, so no deny list is needed |
 | `harbor_reset.py` `caller_is_parent_app` (line 467), `inference/local_peer.py` | Returns False, so `POST /mode` raise, `POST /permissions` allow and reset return 403 forever | `SO_PEERCRED` plus launch-frame identity plus app key |
 | `attachment_save.py` `_set_quarantine` (line 460), `save()` (line 543) | Every save aborts with `_NO_MARK` | Result enum; abort only where a mark is required |
 | `config/policy.yaml` | `full_access: true` as a fresh-install default | Linux file with "normal" mode; full access after the probe |

@@ -2,9 +2,9 @@
 
 This page covers the browser extension and its link to the service, browser history search, the
 Study tab, Ideate, the process sandbox that skills and document readers run in, research, the
-Codex task monitor, and the companion nodes. Outcome: browser history, Study, research and the
-sandbox ship on Linux; Study reads school pages through a browser extension instead of macOS
-Accessibility; Ideate and the headless node wait.
+Codex task monitor, and the companion nodes. Outcome: browser history, Study, Ideate, research and
+the sandbox ship on Linux; Study reads school pages through a browser extension instead of macOS
+Accessibility; the headless node waits.
 
 Cross-cutting decisions (surface, platform layer, secrets, packaging, test layers) are in
 [../DESIGN.md](../DESIGN.md). This page does not repeat them.
@@ -32,15 +32,18 @@ Cross-cutting decisions (surface, platform layer, secrets, packaging, test layer
   through `service/gmail_source.py`. The Study model key (OpenRouter or Gemini) is a Keychain item
   written by the app and read by the service through `/usr/bin/security`
   (`service/study/connector.py`). Contracts: `docs/STUDY_TAB.md`.
-- **Ideate.** `service/ideate/` starts the Pi coding agent on a pinned Node under a deny-default
-  `sandbox-exec` profile, against an MLX model served by oMLX. A gate (`gate.py`) judges each tool
-  call. Ideate refuses to run unconfined (`runner.py` checks `sandbox.usable()` before a run).
-  Its GPU memory advisory (`IdeateGPULimit.swift`) offers a `sudo sysctl iogpu.wired_limit_mb=...`
-  command that opens in Terminal.
+- **Ideate.** `service/ideate/` is a creative chat (brainstorm, refine, sketch, write). It runs on
+  the General model that Ask uses, through `_ideate_stream` in `service/main.py`, so it never
+  loads a second model. It runs no commands, has no sandbox and no gate, and writes only its own
+  record under `<data folder>/ideate/ideas/`. The tab is `NotchIdeateView.swift`, with
+  `IdeateModel.swift`, `IdeateKind.swift` and the Ask-prompt hand-off in `IdeateRouting.swift`.
 - **Skills and document readers.** `service/skills/sandbox.py` wraps skill tools in `sandbox-exec`.
   When `sandbox-exec` is missing the state is `missing`, `refusal()` returns an empty string and
   the tool runs unconfined. `service/documents.py` (`_contained()`) and
-  `service/safety/shell_sandbox.py` behave the same way. Only Ideate fails closed.
+  `service/safety/shell_sandbox.py` behave the same way. Nothing refuses over a missing sandbox on
+  macOS now (Ideate used to, until it became chat-only); skills refuse only when the sandbox is
+  broken or nested. The document reader's read-deny list now lives in
+  `service/safety/read_denials.py`.
 - **Others.** Research (`service/research/`) and the Codex monitor (`service/codex_monitor.py`) are
   plain Python. `sandbox/` is a developer QA harness (backend on port 8775, its own server and
   proxy on 8766), not shipped. The mini node lives in `mini/` and binds `127.0.0.1:8766`; its
@@ -72,8 +75,7 @@ Cross-cutting decisions (surface, platform layer, secrets, packaging, test layer
 | Resource limits for sandboxed jobs | None | Transient `systemd --user` scope | works with a limit |
 | Bundled prose skills | Seven prose skills | Ship, trimmed to tools that exist | works with a limit |
 | `mac-controls` skill | `osascript` | Replaced by built-in tools (system-tools page) | dropped |
-| Ideate | Pi on Node, oMLX model | Returns with a GGUF model and a Linux harness lock | later |
-| Ideate GPU memory advisory | `sysctl iogpu.wired_limit_mb` in Terminal | None | dropped |
+| Ideate | Creative chat on the General model Ask uses | Same code, on the Linux engine or the cloud model; hidden only when no General model is set | works |
 | Codex task monitor | Reads `~/.codex` sqlite | Unchanged | works |
 | Headless companion node | Mini node, launchd, key through a stdin pipe | `systemd --user` unit; needs a change to how the key is delivered | later |
 | Companion QA sandbox | `sandbox/run.sh` | `xdg-open` and `ss` in place of `open` and `lsof`; not shipped | works |
@@ -315,8 +317,7 @@ DESIGN.md section 8 describes. Item attributes keep the Keychain scheme: `servic
 ### Process sandbox
 
 One backend behind the names the code already calls: `shell_sandbox.usable()`/`contain()`,
-`skills.sandbox.available()`/`refusal()`/`wrap_argv()`, `documents._contained()` and
-`ideate.sandbox.contain()`. It is `harbor-jail` from DESIGN.md section 8, driven from
+`skills.sandbox.available()`/`refusal()`/`wrap_argv()` and `documents._contained()`. It is `harbor-jail` from DESIGN.md section 8, driven from
 `service/platform/linux/sandbox.py`. It has two forms. Form A is bubblewrap, used where
 unprivileged user namespaces work. Form B is used where bubblewrap cannot start: Landlock for files
 plus a seccomp filter that refuses creating or connecting AF_UNIX sockets and any other socket
@@ -379,9 +380,8 @@ systemd-run --user --scope --collect -p MemoryMax=... -p MemorySwapMax=0 -p Task
 
 Limits cover memory, tasks and CPU; I/O is not limited by default. `systemd-run --scope` blocks until the command exits (the systemd-run man page says execution is
 synchronous), so run it in a thread or subprocess. Killing the job is
-`systemctl --user kill --signal=SIGKILL <scope>`, which replaces the `ps -o lstart` sweep in
-`service/ideate/procs.py`. Free-memory checks read `/proc/meminfo` `MemAvailable` in place of
-`vm_stat`. Probe `cgroup.controllers` under `user@$UID.service` once: memory and pids are
+`systemctl --user kill --signal=SIGKILL <scope>`. Any caller that needs free memory reads
+`/proc/meminfo` `MemAvailable`. Probe `cgroup.controllers` under `user@$UID.service` once: memory and pids are
 delegated by default; upstream's `user@.service` delegates `pids memory cpu` today, while some
 distro builds (Fedora's stock unit, per a guide) delegate only `pids memory`. io is not delegated by
 default. Where cpu or io is missing, a drop-in for `user@.service` with
@@ -420,37 +420,14 @@ to the folder from `xdg-user-dir DOWNLOAD` (parse `~/.config/user-dirs.dirs`; fa
 `org.freedesktop.FileManager1.ShowItems` (arguments: an array of URIs and a startup id), else
 `xdg-open` on the folder.
 
-### Ideate (later)
+### Ideate
 
-Nothing ships in v1. When it returns, the port is:
-
-- Harness: Pi (`@earendil-works/pi-coding-agent`, MIT, Node 22.19 or newer) stays. Pi has no
-  permission system of its own, so `gate.py` and the sandbox are the only controls. Pi RPC is
-  strict LF-delimited JSON lines; do not read it with a line reader that also splits on other
-  separators.
-- Build: `build-support/ideate_harness.py` gets `--target linux-x64|linux-arm64` that inverts
-  `_OTHER_PLATFORMS` (keep that arch's glibc prebuilds; prune darwin, win32, other architectures
-  and musl), uses official Node 24.x tarballs per architecture with their checksums, checks ELF
-  instead of Mach-O, skips `codesign`, and writes one lock file per target. Install tree
-  `/usr/lib/harbor/ideate`, root-owned, read-only. Pi's license texts ship.
-- Discovery: `PiAdapter.discover()` in `service/ideate/harness.py` calls `app_bundle()` (defined
-  in `service/safety/shell_sandbox.py`), which only finds a path with a `.app` parent; add
-  `/usr/lib/harbor/ideate/{node,pi}` and `$HARBOR_HOME`. The Node lookup list in the same file
-  names `/opt/homebrew/bin/node` and `~/.local/share/pi-node`. Child `PATH` becomes `/usr/bin:/bin`.
-- Engine access: a host-side proxy on a per-run 0600 Unix socket bound into the sandbox. A standard
-  library shim inside the sandbox listens on `127.0.0.1:PORT` in the empty network namespace and
-  forwards bytes to that socket. The proxy adds the `Authorization` header, so the engine key
-  never enters the sandbox.
-- Gate: `_BARRED` in `gate.py` already bars `launchctl`, `security`, `screencapture`, `open`,
-  `osascript`, `shortcuts`, `crontab` and `defaults write`, and treats `sudo`, `env`, `exec` and
-  similar as prefixes to look through, not as barred words. Add `systemctl`, `loginctl`,
-  `xdg-open`, `gio`, `gsettings`, `dconf`, `secret-tool`, `busctl`, `dbus-send`, `notify-send`,
-  `at`, `sudo`, `pkexec`, `doas`, `mount` and `setcap`. `sudo` must become barred as well as a
-  prefix.
-- Lean profile (1400-token prompt, 8192 window) becomes data from the engine's capabilities.
-- Folder and preview: `org.freedesktop.FileManager1.ShowItems` or `xdg-open`; the preview is a
-  `file://` open in the default browser.
-- Disabled in Flatpak and Snap editions.
+Ideate is a creative chat on the General model. It has no harness, sandbox, gate or model of its
+own, so its port is the engine's: it answers with whatever serves the General role (`llama-server`,
+a local provider or a cloud model), and it ships in v1 wherever Ask works. The routes in
+`service/ideate/api.py` and the runner are unchanged Python. Its history budget is fixed
+(`config.HISTORY_CHARS`) and thinking is off. The tab and the Ask-prompt hand-off (`IdeateRoute`)
+are Swift UI and are rebuilt in the GTK shell with the other tabs.
 
 ### Headless node (later)
 
@@ -522,7 +499,7 @@ manual checks.
 - Debian has allowed unprivileged user namespaces by default since Debian 11 (Debian's bubblewrap
   README and kernel list). Fedora, Arch and openSUSE are not checked here (see Not yet proven).
 - Ubuntu 22.04, Debian 12, RHEL 9: service, CLI and cloud mode only in v1, no card.
-- Flatpak edition (after v1; reduced, never the primary format): no bubblewrap inside the sandbox, so skill tools, PDF readers and Ideate are
+- Flatpak edition (after v1; reduced, never the primary format): no bubblewrap inside the sandbox, so skill tools and PDF readers are
   hidden or run under `flatpak-spawn --sandbox` with no per-port network filter. Browser history
   needs `--filesystem` overrides on the browser folders. Snap: refuse.
 
@@ -538,15 +515,10 @@ manual checks.
 - **AT-SPI Study reader.** Chromium and Firefox build their web accessibility tree only after they
   detect assistive technology or are started with a flag, and Snap and Flatpak add friction. The
   user gets the extension capture and the paste-text form.
-- **Ideate GPU memory advisory.** It was a `sysctl` for Apple unified memory run through a
-  Terminal script. Linux has no counterpart and no portable terminal launcher. If the local engine
-  needs a hint, the Ideate tab will show a text note naming the engine's own flags.
 - **Keystroke screen lock and `mac-controls`.** A Wayland client has no general way to send
   keystrokes to the compositor; the RemoteDesktop portal can, but only with a permission prompt.
   Harbor does not use it for this. The user gets `loginctl lock-session` through built-in tools
   where the desktop answers it.
-- **APFS `clonefile` model linking.** Linux model stores are shared caches. A copy is made only
-  where one is meant, with `cp --reflink=auto`.
 - **Native messaging in v1.** It cannot reach the default Ubuntu browsers.
 - **Harbor as Flatpak or Snap in v1.** It needs home-folder access and nested bubblewrap. Flatpak comes after v1 as a reduced edition; Snap is not shipped.
 - **GPU limits for sandboxed jobs.** Not possible per process on Linux.
@@ -565,17 +537,13 @@ manual checks.
 | `service/study/canvas_parse.py` | Tuned on Accessibility line order | Fixture tests from `innerText`; adjust only where they fail |
 | `service/study/fetch.py` | User-Agent says Macintosh | Neutral Harbor user-agent string (cosmetic) |
 | `service/documents.py` `_contained()`, `service/attachment_child.py` | Runs hostile PDFs and Office files unconfined when no sandbox; `textutil` and `sips` are macOS only | Fail closed through `harbor-jail`; use `python-docx`, `pypdf` or `libreoffice --headless` |
+| `service/safety/read_denials.py` | The reader's read-deny list: `~/Library` folders written as Seatbelt rules | Not used on Linux; `harbor-jail` binds an allow-list (input, interpreter, one scratch directory), so no deny list is needed |
 | `service/safety/shell_sandbox.py` | `usable()` logs once and runs without the write guard | Return false and refuse on Linux; one Linux implementation behind `usable()`, `protected_roots()`, `harbor_ports()`, `engine_ports()` |
 | `service/skills/sandbox.py` | `missing` gives an empty `refusal()`; tools run unconfined | Non-empty refusal for `missing`, `userns-blocked`, `broken` on Linux; tools hidden with the reason |
 | `service/skills/scopes.py`, `service/skills/trust.py` | Refused roots are macOS paths; `.DS_Store` skipped | Linux roots listed above; no change needed for trust beyond the list |
 | `service/skills/bundled/mac-controls/` | `osascript`; Apple Events closed set | Not shipped on Linux; built-in tools replace it |
-| `service/ideate/harness.py`, `service/safety/shell_sandbox.py` `app_bundle()` | `app_bundle()` needs a `.app` parent; PATH and lookup list name Homebrew | Linux install prefix and PATH (only when Ideate returns) |
-| `service/ideate/gate.py` | `_BARRED` names only macOS tools (`crontab` is already in it) | Linux list above |
+| `service/safety/shell_sandbox.py` `app_bundle()` | `app_bundle()` needs a `.app` parent; `protected_roots()` uses it, and it returns None when unpackaged | Linux install prefix (or None) |
 | `service/credential_pipe.py` | `consume()` accepts a key only from a stdin FIFO matching `HARBOR_CREDENTIAL_PIPE` and rejects one in the environment | Launcher that feeds the FIFO, or a credentials-directory branch (only for the headless node) |
-| `service/ideate/procs.py` | Parses `ps -o lstart` text | `/proc/<pid>/stat` field 22, or the cgroup scope kill |
-| `service/ideate/engine.py` `link_model()` | `clonefile`; refuses to copy 13 GB elsewhere | Not used on Linux |
-| `service/ideate/sandbox.py` | Seatbelt profile only | Calls the shared Linux backend |
-| `build-support/ideate_harness.py`, `ideate-harness.lock.json` | Lock hashes a tree pruned of Linux prebuilds; Node thinned with `lipo` | Per-target lock and pruning (when Ideate returns) |
 | `service/research/orchestrator.py` | `OMLXClient` only | Goes through the engine adapter |
 | `app/Sources/HarborApp/HarborClient.swift` `exportResearch`, `ResearchModel.swift` | Research export and reveal are Swift (`.downloadsDirectory`, `NSWorkspace`) | Linux shell implements both; the service route is unchanged |
 | `service/study/api.py`, `docs/STUDY_TAB.md` (Find materials) | The course walk is Swift, Accessibility and AppleScript | Not built on Linux in v1; the rest of Find materials is unchanged |
@@ -603,8 +571,8 @@ Layer numbers are the ones in DESIGN.md section 12.
 | Per-desktop states in the table above | Capability manifest lists each row's state; `harbor doctor` prints keyring, sandbox, delegation, browsers found | 5, 7 |
 | Manual checks | Pairing on each browser; keyring on COSMIC and bare Sway; lock on each compositor | 7 |
 
-The existing `tests/test_ideate_*.py` files stay classified as skip (Darwin-only, Ideate later) in
-the layer 2 manifest, each with a reason.
+`tests/test_ideate_bridge.py` is the only Ideate Python test. It does not depend on Darwin, so it
+runs in the Linux layer 2 manifest; it is checked once for macOS-only assumptions.
 
 ## Not yet proven
 
@@ -645,9 +613,8 @@ Needs a real machine:
   permissions alone, in both browsers.
 - Profile and manifest folders for Brave, Edge, Chromium Flatpaks, the Firefox snap under the XDG
   layout, and Vivaldi and Opera.
-- Whether Pi 1.6.0 and its prebuilds exist for linux-x64 and linux-arm64 glibc, and that the lock
-  differs per target (needs `npm pack` on both).
-- Which engine and model give acceptable Ideate quality, and the new prompt budget and window.
+- Whether the General model Linux picks for Ask gives acceptable Ideate replies at Ideate's fixed
+  history budget (`config.HISTORY_CHARS`).
 - Whether the pairing-derived credential held by the extension is acceptable under the bridge's
   key-custody rule, and whether extension-only `private=false` is acceptable. Needs the bridge
   threat-model owner.
@@ -689,7 +656,6 @@ Evidence was memory only, not checked against a source:
 - Fedora, Arch and openSUSE allow unprivileged user namespaces by default (Debian is confirmed,
   since Debian 11).
 - No per-process VRAM limit exists in cgroups or rlimits.
-- Official Node linux-x64 and linux-arm64 glibc tarballs exist.
 - Behaviour and package names of `wpctl`, `playerctl` and `xdg-dbus-proxy`. (`loginctl
   lock-session` was checked: it locks the session "if the session supports it".)
 - Optional host permission flows for `scripting` in Chromium (Firefox's runtime request needs a
@@ -737,9 +703,6 @@ Confirmed from fetched pages:
 - systemd cgroup delegation: https://systemd.io/CGROUP_DELEGATION/
 - systemd credentials: https://systemd.io/CREDENTIALS/
 - Tailscale serve: https://tailscale.com/kb/1242/tailscale-serve
-- Pi coding agent: https://github.com/earendil-works/pi
-- Pi RPC protocol: https://unpkg.com/@earendil-works/pi-coding-agent@0.83.0/docs/rpc.md
-- Node.js release lines: https://nodejs.org/en/about/previous-releases
 - Firefox native messaging arguments and size limits:
   https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Native_messaging
 - Manifest `background` key (Firefox has no `service_worker`; both keys work from Chrome 121 and
@@ -748,12 +711,10 @@ Confirmed from fetched pages:
 - bubblewrap manual: https://raw.githubusercontent.com/containers/bubblewrap/main/bwrap.xml
 - systemd `user@.service` unit:
   https://raw.githubusercontent.com/systemd/systemd/main/units/user%40.service.in
-- Pi README (MIT, Node 22.19 or newer, no permission system): https://github.com/earendil-works/pi
 - Ubuntu on the AppArmor user-namespace restriction (opt-in in 23.10):
   https://ubuntu.com/blog/ubuntu-23-10-restricted-unprivileged-user-namespaces
 - Chromium `CHROME_CONFIG_HOME` and profile folders:
   https://chromium.googlesource.com/chromium/src/+/main/docs/user_data_dir.md
 - File Manager D-Bus interface: https://www.freedesktop.org/specifications/file-manager-interface/
 - In the repository: `docs/STUDY_TAB.md` (`/study/import` body shape and limits),
-  `service/memory_saver_api.py` (`native_only`), `build-support/ideate_harness.py`
-  (`_OTHER_PLATFORMS`), `service/skills/sandbox.py` (probe states), `mini/README.md`.
+  `service/memory_saver_api.py` (`native_only`), `service/skills/sandbox.py` (probe states), `mini/README.md`.

@@ -10,9 +10,10 @@ platform layer, test layers) are in [../DESIGN.md](../DESIGN.md) and are not rep
 ## Today on macOS
 
 There is no operating-system scheduler. One asyncio loop in the service ticks every 30 seconds
-(`service/assistant/scheduler.py`, `run()`, `TICK_S`) and starts single-flight jobs: reminders,
-the daily Brief, scheduled sends, the attention runner, mail gists, the proactive cycle
-(`service/proactive/cycle.py`), mail memory, the attachment index and check-ins. Sleep and wake are
+(`service/assistant/scheduler.py`, `run()`, `TICK_S`) and starts single-flight jobs: reminders
+(each due reminder is also offered to Text me, which can send it as a text to the person's own
+phone), the daily Brief, scheduled sends, the Text me flush, the attention runner, mail gists, the
+proactive cycle (`service/proactive/cycle.py`), mail memory, the attachment index and check-ins. Sleep and wake are
 never observed by Python. They are inferred when the wall clock jumps ahead of `time.monotonic()`,
 which stops during sleep (`proactive/brief_warmup.py`, `proactive/followups.py`,
 `tools/timers_alarms.py`).
@@ -72,7 +73,6 @@ acknowledged and replays on every stream rotation.
 | Mail resync after wake or network return | `NWPathMonitor`, wake notification | Wake event; NetworkMonitor portal or NetworkManager | works with a limit |
 | Edge sensor and fullscreen | `CGWindowListCopyWindowInfo` | Owned by [surface-ui](surface-ui.md); this file only supplies the active-window state it shares | works with a limit |
 | Orb animation on low power | `isLowPowerModeEnabled` | Tray icon stops animating on power-saver, screen off or reduced motion | works |
-| Ideate free-memory read and GPU limit prompt | `vm_stat`, `sudo sysctl iogpu.wired_limit_mb` | Free-memory read moves to `/proc/meminfo` when Ideate is ported; prompt removed | dropped |
 | Wake the machine for an alarm or Brief | not done | Not possible without privileges | dropped |
 | Provisional authorization and "Get alerts" chip | `requestAuthorization` | No such state; capability readout and a test button | dropped |
 
@@ -267,8 +267,8 @@ oomd monitor (item 10).
 
 `detect_hardware()` replaces the `sysctl` calls in `service/setup/hardware.py`.
 
-- RAM total: `MemTotal` in `/proc/meminfo`. RAM available: `MemAvailable` (also replaces
-  `vm_stat` in `ideate/engine.available_bytes` when Ideate returns).
+- RAM total: `MemTotal` in `/proc/meminfo`. RAM available: `MemAvailable` (no service
+  code reads `vm_stat` any more).
 - CPU model: `model name` in `/proc/cpuinfo` on x86-64; `Model` or the device-tree model on
   aarch64; `lscpu` as fallback. Architecture is normalised (`aarch64` becomes `arm64`) in
   `service/platform/info.py`.
@@ -456,7 +456,7 @@ due while it is not running still becomes `scheduled_send_missed`.
 
 The machine is never woken. An alarm will not ring in suspend (same as macOS), so the alarm
 confirmation says when the machine may be asleep. Missed schedules catch up on resume through the
-existing pending-slot logic (`scheduler.py` around lines 515-545).
+existing pending-slot logic (`scheduler.py` around lines 537-570, with `_pending_slot` at line 630).
 
 Time zone: `attention/detectors.local_timezone` gains `timedatectl show -p Timezone --value` and
 `/etc/timezone` as candidates. Without them, a regular-file `/etc/localtime` (some containers,
@@ -555,7 +555,6 @@ power-supply and DRM reads work. Snap interface names are not verified at all.
 |---|---|---|
 | Save power: GPU power caps (15 W battery, 10 W background), other-app GPU-busy watch, oMLX cap lift | These use an Apple-silicon firmware cap through oMLX. No Linux engine takes a per-request cap, vendor caps need root, and the numbers were measured on Apple unified memory. | `capping_engine()` returns false, `/power` reports `applies=false`, and the Save power row is hidden. CPU-side gating stays (`idle.foreground_busy`, stand-down under 30% battery, away runs need AC or over 50%). A laptop on battery running a local model is not throttled on the GPU. |
 | Thermal-state gate | It does not exist on macOS either, and Linux has no single thermal-state API. | Optionally a plain temperature in Ask `system_status` from `/sys/class/thermal` or hwmon, never presented as throttle state. |
-| Ideate GPU wired-limit prompt | A macOS kernel setting, no general Linux equivalent (an AMD APU analogue exists and is too narrow). | Nothing is shown. When Ideate returns, it reads free RAM and VRAM headroom. |
 | Waking the machine for an alarm, Brief or scheduled send | Needs privileges (`WakeSystem=` is for the system manager, `rtcwake` needs root); macOS does not do it either. | Catch-up on resume; the alarm confirmation says a sleeping machine will not ring. |
 | Provisional authorization and the "Get alerts" chip | No authorization state exists in the freedesktop spec or the portal. | Capability readout and a test notification button. |
 | Static notification categories and `userInfo` | Not in the spec. | Per-notification action lists and a persisted id map; portal targets in sandboxes. |
@@ -578,13 +577,12 @@ table so this file is complete on its own.
 | `tools/timers_alarms.py` (`_notify` at line 103, called from `_fire` at lines 299 to 304; `_pause_media` at line 363) | Calls `osascript`. The missing binary is caught (`except Exception: pass`), so nothing raises and nothing rings: a timer fails silently. The sleep timer's media pause fails the same way. | Publish a durable hub event `timer_fired` with `expires_at`; the shell posts it. MPRIS `Pause` replaces `_pause_media`. |
 | `assistant/store.py` (`event_attempt`, line 1807) | Counts attempts with no cap, so an undeliverable event replays forever and holds reminders pending. | Cap at 5, then mark undeliverable and surface it in the card. |
 | `assistant/store.py` (`native_alarm_covers`, line 1814) | Suppresses Harbor's own alert when an Apple Reminders alarm exists. | Return false on Linux unless a Linux reminders integration is explicitly on. |
-| `has_subscribers` gates: `assistant/scheduler.py` (324, 727, 808), `proactive/cycle.py` (1551, 1569), `proactive/autoadd.py` (844), `attachment_index.py` (330), `mail_memory/runner.py` (894), `assistant/mail_gists.py` (1021), `assistant/sync_status.py` (269), `assistant/day_plan_email.py` (362, 395), `mail_attachments.py` (2716), `assistant/outbox.py` (127, `app_connected`) | A tray shell that is not connected stops the Brief, mail gists, attachment index and check-ins. | Classify each: keep the gate only where it protects delivery of a notification; remove it elsewhere (also in DESIGN section 10 for outbox, bridge and cycle). |
-| `setup/hardware.py`, `setup/guide.py` (`host_macos_major` at 93-98 returns `None` off macOS; the `x86_64` test at about 162), `config/__init__.py` (`_intel_mac`, 1190-1192), `config/provider_credentials.py` (`_reuse_enabled`, 41-42) | `sysctl` fails, RAM reads 0; `platform.machine() == "x86_64"` means Intel Mac, so every Linux PC is told it needs Apple silicon. | `platform/info.py`, `detect_hardware()` above (also in DESIGN section 10). Chip default `Apple silicon` goes. |
+| `has_subscribers` gates: `assistant/scheduler.py` (336, 739, 820), `proactive/cycle.py` (1554, 1572), `proactive/autoadd.py` (844), `attachment_index.py` (330), `mail_memory/runner.py` (894), `assistant/mail_gists.py` (1021), `assistant/sync_status.py` (269), `assistant/day_plan_email.py` (362, 395), `mail_attachments.py` (2742), `assistant/outbox.py` (127, `app_connected`), and `text_me.py` (357 and 401, through `outbox.app_connected`; the Text me flush sends nothing while no app is subscribed) | A tray shell that is not connected stops the Brief, mail gists, attachment index and check-ins. | Classify each: keep the gate only where it protects delivery of a notification; remove it elsewhere (also in DESIGN section 10 for outbox, bridge and cycle). |
+| `setup/hardware.py`, `setup/guide.py` (`host_macos_major` at 93-98 returns `None` off macOS; the `x86_64` tests at 169 and 178, the first also reading the Rosetta flag), `config/__init__.py` (`_intel_mac`, 1190-1192), `config/provider_credentials.py` (`_reuse_enabled`, 41-42) | `sysctl` fails, RAM reads 0; `platform.machine() == "x86_64"` means Intel Mac, so every Linux PC is told it needs Apple silicon. | `platform/info.py`, `detect_hardware()` above (also in DESIGN section 10). Chip default `Apple silicon` goes. |
 | `engine/manager.py` (`MEMORY_CEILING_SHARE`, around line 186) | 90% of RAM as an engine ceiling. | Profile-aware figure from `hardware()`; inference-engine sets the numbers. |
 | `tools/system_control.py` (`battery_status`), `tools/system_extras.py` (183, 455-495) | `ioreg`, `pmset -a`, `sw_vers`, `memory_pressure`, `df /System/Volumes/Data`. | UPower and sysfs; `ActiveProfile` setter; `/etc/os-release`, `statvfs`, `/proc/uptime`. |
 | `attention/detectors.py` (`local_timezone`, 62-112) | No zone unless `/etc/localtime` resolves as on macOS; quiet hours then misfire. | Add `timedatectl` and `/etc/timezone`; watch `timedate1` (also in DESIGN section 10). |
 | `behavior/activity.py`, `behavior/availability.py` | Accept `''` for the app id, but `availability.has_active_app_support` then lacks `app:` descriptors. | No change to the schema; add a test that GNOME-style empty ids degrade cleanly. |
-| `ideate/engine.py` (`available_bytes`, 67-85) | Parses `vm_stat`. | `/proc/meminfo` and free VRAM, when Ideate is ported. |
 | Tool descriptions and setup copy | Mention Full Disk Access, System Settings, "on this Mac". | Wording layer keyed by platform (DESIGN section 10); re-benchmark changed descriptions. |
 | Swift `Notifications.swift`, `ActivityReader.swift`, `StageMode.swift`, `TodayView.swift` (`DayRefreshPace`) | Apple frameworks. | Not ported; their pure logic (`ActivityIntervals.take`, `DayRefreshPace.interval`, `NudgeResponse.from`, `StageMode` timing) is ported to Python with shared vectors. |
 

@@ -22,9 +22,10 @@ Two read paths meet in one Python cache.
   service's `mail_memory_read` hub events from the index and the `.emlx` files. Results go to
   `POST /assistant/sync/emails` as control-character-separated records.
 - **Gmail path, pure Python.** `service/gmail_source.py` uses a Desktop OAuth client, a
-  `127.0.0.1:<random port>` redirect, PKCE and read-only scopes, then fills the same three
-  caches through `cache_external_emails` in `service/tools/email_tools.py`. Gmail alone feeds
-  Brief, summaries, search and attachments, with no Mail app.
+  `127.0.0.1:<random port>` redirect, PKCE and Gmail and Calendar read scopes plus one write scope
+  (Google Tasks), then fills the same three caches through `cache_external_emails` in
+  `service/tools/email_tools.py`. Gmail alone feeds Brief, summaries, search and attachments, with
+  no Mail app.
 - **Sending and mailbox changes go one way.** Tools call `outbox.request()`
   (`service/assistant/outbox.py`), which publishes a hub event on the `/assistant/events`
   stream. `OverlayModel.swift` hands it to `OutboundSender.swift`, which runs AppleScript
@@ -48,7 +49,7 @@ State is one of: works, works with a limit, hidden when unavailable, later, drop
 |---|---|---|---|
 | Read Gmail (headers, history, bodies, sent, folders, spam) | Gmail API, plus Apple Mail | Same `gmail_source.py` code, sync started whatever the inference profile | works |
 | Connect Google | Loopback OAuth, `NSWorkspace.open` | Same flow; browser opened by OpenURI portal, then `xdg-open`, then `gio open`, then show-URL | works with a limit (headless needs a paste step, NP 1) |
-| Google consent choice | Read-only scopes | Three scope sets offered at connect time: read only; plus send; plus calendar, tasks and contacts writes | works with a limit (restricted scope, 7-day tokens in testing mode) |
+| Google consent choice | Read scopes for Gmail and Calendar, plus the Tasks write scope | Three scope sets offered at connect time: read only; plus send; plus calendar, tasks and contacts writes | works with a limit (restricted scope, 7-day tokens in testing mode) |
 | Microsoft accounts (Outlook.com, Microsoft 365) | Through Apple Mail | New Graph provider, Harbor's own OAuth | works with a limit (work tenants may block an unverified app, NP 8) |
 | IMAP and SMTP accounts (Fastmail, iCloud, Yahoo, Proton Bridge, self-hosted) | Through Apple Mail | New stdlib provider, app password or XOAUTH2 | works with a limit (polling only, app passwords needed) |
 | Read Apple Mail's own storage (AppleScript, index, recache, history merge) | `MailReader`, `MailDBReader`, `MailRecache`, `MailHistoryMerge` | Not ported | dropped |
@@ -107,7 +108,10 @@ check reads that, so every provider needs the same `sent_rows()` shape; `fetch_r
 
 Every provider writes through `cache_external_emails()` and reuses `header_line()` and
 `raw_record()` from `gmail_source.py`, so `email_tools._compose_source()` merges rows as it does
-today. `/assistant/sync/emails` stays only as an ingress for a later Maildir reader.
+today. `/assistant/sync/emails` stays only as an ingress for a later Maildir reader. Each provider
+fills the message's To header: the proactive announcement rule (`service/proactive/announce.py`)
+reads it through `to_header` to tell crowd mail that asks nothing from mail to the person, and
+skips that signal when it is empty.
 
 Two traps in that path. `cache_external_emails()` returns at once for an account that is not in
 `email_tools._external_accounts`, and only `gmail_source.run()` fills that dict today, from
@@ -141,7 +145,7 @@ check, `access_type=offline`, `prompt=consent`, listener on `127.0.0.1` port 0, 
 `http://127.0.0.1:<port>`. The build writes `service/google_oauth_client.json` from
 `HARBOR_GOOGLE_OAUTH_CLIENT` into the Linux payload as it does for the Mac bundle.
 
-`CONSENT_SCOPES` (currently a tuple at `service/gmail_source.py:95`) becomes a function of the
+`CONSENT_SCOPES` (currently a tuple at `service/gmail_source.py:98`) becomes a function of the
 choice made at connect time, because adding a scope later is a full new consent that replaces the
 refresh token:
 
@@ -565,7 +569,7 @@ detail for those, and the rest:
 |---|---|---|
 | `service/main.py` (525 to 560) | `gmail_source.run()` starts only for a local-engine profile or cloud parity. A Linux cloud-mode build gets no Gmail sync, silently. | Start the provider sync loop unconditionally on Linux. |
 | `service/config/google_tokens.py`, `service/gmail_source.py` (255 to 640) | `/usr/bin/security` missing, so refresh tokens stay in `~/.moe/gmail.json` (and in the Workspace helper's `~/.moe/mcp.json` and `~/.moe/google_workspace/credentials`); the client secret is in `gmail.json` on every platform; `token_storage` says `file` and the UI does not warn. | Secret Service, then passphrase file, never plain. Move all three copies. Surface storage state in Settings. |
-| `service/gmail_source.py` (`CONSENT_SCOPES`, line 95) | Fixed read-only scopes; no send path anywhere. | Scope set chosen at connect time; per-account granted scopes stored and checked. |
+| `service/gmail_source.py` (`CONSENT_SCOPES`, line 98) | Fixed Gmail and Calendar read scopes, plus the Tasks write scope added in `_consent_scopes()`; no mail send path anywhere. | Scope set chosen at connect time; per-account granted scopes stored and checked. |
 | `service/assistant/outbox.py` | Returns `not_attempted` when no hub subscriber exists; `_automation_refusal` names System Settings and Automation. | Route mail event types to `MailExecutor` before `app_connected()`; new refusal strings. |
 | `service/tools/action_tools.py` | `send_email` has no `account` argument; Mail picked the default account. `_own_address_guard` knows only some identities. | Add `account`; guard checks all identities and user-entered aliases. |
 | `service/assistant/email_reply_api.py` | `send_identity()` allows only Mail-bound accounts; Gmail-only returns `can_send: false`. | Return any account whose capabilities include `send`; drop `mail_account_id` semantics. |

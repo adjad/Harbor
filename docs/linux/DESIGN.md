@@ -1,6 +1,7 @@
 # Harbor for Linux: design
 
-Status: proposed design, not built. Written against `main` at `afe1e35` (Harbor 0.1.8).
+Status: proposed design, not built. Written against `main` at `afe1e35` (Harbor 0.1.8) and
+re-checked against `1b8499a` (Harbor 0.1.10).
 Nothing here has run on a Linux machine yet; section 12 says how each claim gets proven and
 section 14 lists what is still unproven or undecided.
 
@@ -9,8 +10,8 @@ per-feature detail (every tool, endpoint and Swift file, with the Linux mechanis
 
 ## 1. What this build is
 
-Harbor on Linux is the same assistant: Ask, Brief, Day, Meet and Study in one card, the same
-Python service, the same safety rules, local-first. Three things change.
+Harbor on Linux is the same assistant: Ask, Brief, Day, Meet, Study and Ideate in one card, the
+same Python service, the same safety rules, local-first. Three things change.
 
 - **The surface.** Linux uses Harbor's notchless design only (`SurfaceLayout.Style.menuBar`).
   Nothing is drawn at rest. A status icon is the anchor and carries status. Pushing the pointer
@@ -51,29 +52,28 @@ The Flatpak that would cover all three comes after v1. No local engine is promis
 
 ### Not in v1
 
-Ideate (its model and harness are MLX-bound), the Air node, the mini node as a managed feature,
-the Safari extension, the local reranker, drafts in the person's own writing style, iMessage in
-any form, Signal, Microsoft To Do, Study's "Find materials" course walk, the headless mode, and
-the Flatpak. Sections 3, 6 and 9 say what replaces each or why it waits.
+The Air node, the mini node as a managed feature, the Safari extension, the local reranker, drafts
+in the person's own writing style, iMessage in any form, Signal, Microsoft To Do, Study's "Find
+materials" course walk, the animated water decal, the headless mode, and the Flatpak. Sections 3, 6 and 9 say what replaces each or why it waits.
 
 ## 2. What carries over
 
-Measured on `afe1e35`:
+Measured on `1b8499a`:
 
-- **Python service: almost all of it.** 419 files, about 201,000 lines. About 50 files depend on
+- **Python service: almost all of it.** 421 files, about 203,000 lines. About 50 files depend on
   something only macOS has: commands (`osascript`, `pmset`, `security`, `sandbox-exec`, `sysctl`,
   `ioreg`, `lsof`, `say`, `mdfind`), `libproc`, `~/Library` paths, or macOS-only `fcntl` and xattr
   calls. The agent loop, tools registry, memory, proactive Brief and Day logic, research, search,
-  safety policy and the service's 283 HTTP routes (plus 10 in the phone gateway) are plain Python.
-- **Swift app: the design, not the code.** About 97,000 lines. About 79,000 (82%) are in files
-  that import SwiftUI, AppKit or another Apple framework. About 17,500 lines are in Foundation-only
+  safety policy and the service's 285 HTTP routes (plus 10 in the phone gateway) are plain Python.
+- **Swift app: the design, not the code.** About 98,000 lines. About 80,500 (82%) are in files
+  that import SwiftUI, AppKit or another Apple framework. About 17,700 lines are in Foundation-only
   files. These are ported to Python and pinned to the Swift originals by test vectors exported
   from the existing Swift checks (section 12), each in the milestone that first needs it. M1: the
   service client (`HarborClient.swift`). M2: the surface types (`PanelKeyPolicy`,
   `OverlayTransition`, the reveal motion), plus `HoverIntent` and `SurfaceLayout`, which sit in
   `DisplayGeometry.swift`, an AppKit file, and are extracted first; about 600 lines. M4: the Brief
   and Day client logic (`NotchDay.swift`, `BriefSummary.swift`, `ProactiveModels.swift`,
-  `KnowYouFlow.swift`, about 5,700 lines), with vectors from `NotchDayChecks`,
+  `KnowYouFlow.swift`, about 5,900 lines), with vectors from `NotchDayChecks`,
   `BriefSummaryChecks`, `ProactiveChecks`, `TodayPlanChecks` and `KnowYouChecks`. M6: Study
   (`Study.swift`, `StudyChecks`).
 - **The HTTP contract between UI and service.** The Swift app is already a client of
@@ -85,9 +85,10 @@ Measured on `afe1e35`:
 The Swift app is more than a view, and this is the main cost of the port. On macOS it is the only
 process that may read Mail, Messages, Calendar, Reminders, Contacts and Notes, and the service
 asks it to act through the hub event stream (`/assistant/events`, claim and ack). Service paths in
-about nine files refuse or stall when no app is subscribed: the outbox returns
-`Harbor app is not connected`, mail memory's bridge raises, the proactive cycle will not tick. On
-Linux those capabilities move into the service itself.
+about eleven files refuse or stall when no app is subscribed: the outbox returns
+`Harbor app is not connected`, mail memory's bridge raises, the proactive cycle will not tick, and
+Text me holds every queued text until it expires. On Linux those capabilities move into the
+service itself.
 
 ## 3. Architecture
 
@@ -243,7 +244,7 @@ From `DisplayGeometry.swift`, `OverlayPanel.swift` and `AppDelegate.swift`:
   840 or that width, whichever is smaller. It reaches down to 12 points above the screen's bottom
   edge (a bottom Dock is not subtracted); Settings and Permissions stop at 60% of the screen
   height, Study at 50%.
-- It takes the keyboard on open and gives it back on close. It closes 2 seconds after the pointer
+- It takes the keyboard on open and gives it back on close. It closes 5 seconds after the pointer
   leaves or focus moves away, unless something holds it open.
 - Edge push opens the last tab if Harbor closed within ten minutes; icon and hotkey open Ask.
 
@@ -419,12 +420,16 @@ then a plain file format. Harbor does not read another desktop app's private sto
 Notes on the rows. **Messages:** Harbor needs the KDE Connect daemon itself (`kdeconnectd`), which
 runs on any desktop. GSConnect does not offer the same D-Bus interface and is not supported; a
 GNOME user installs KDE Connect instead (the two cannot run at once). Message tools are hidden
-until a phone is paired. Signal would use `signal-cli`, installed by the person and run as a
+until a phone is paired. **Text me** (Harbor texts the person's own phone for chosen reminders and
+deadlines) sends through the same channel to the person's own number, with the same consent tier
+as any outbound SMS, once a phone is paired and the person turns it on; with no paired phone the
+setting is shown as unavailable with the reason. Signal would use `signal-cli`, installed by the person and run as a
 separate process, never bundled (GPL-3.0); it needs Java. **"Open a draft"** opens a compose window
 in the default mail app; it cannot thread a reply and saves no draft, so threaded replies go
 through the provider. **Calendar and tasks:** EDS covers the calendars its sources list, including
 Google and Nextcloud accounts from GNOME Online Accounts (Microsoft 365 there needs evolution-ews).
-Google Tasks keeps the date only; time of day and repeats stay in Harbor, which rings. Nextcloud is
+Google Tasks keeps the date only; time of day and repeats stay in Harbor, which rings. Its reader
+and writer already exist as plain Python (`google_tasks_source.py`) and carry over. Nextcloud is
 the named CalDAV task server. **Notes:** the service writes the Trash in pure Python; Joplin needs
 its Web Clipper service on and a token the person pastes. **Contacts:** new contacts go to Google
 when the third consent set below is granted, else to Harbor's vCard store. **Browser history**
@@ -436,7 +441,9 @@ Mail is where a Linux user will feel the difference most. Today a Gmail account 
 read-only and sending goes through Apple Mail; on Linux sending needs a send scope. Google offers
 desktop apps no incremental authorization, so adding a scope is a full new consent that replaces
 the refresh token, as Harbor already does for Workspace scopes. The connect screen offers sets on
-top of today's read scopes: read only; plus send; plus calendar, tasks and contacts writes. A
+top of today's scopes (Gmail and Calendar read, Google Tasks write): read only; plus send; plus
+calendar and contacts writes. Accounts connected before Tasks was added must reconnect to write
+tasks. A
 feature whose scope is missing offers to reconnect. `gmail.readonly` is restricted and
 `gmail.send` sensitive. The built-in client is in Google's testing mode (seven-day refresh tokens,
 at most 100 test users), a limit the Mac shares but with Apple Mail to fall back on. IMAP with an
@@ -486,8 +493,6 @@ rung; a missed card shows instead.
 
 ### Dropped, with reasons
 
-- **Ideate.** Its model is an MLX 3-bit quant served by oMLX and its harness tree was pruned to
-  macOS binaries. It returns when there is a GGUF model and a Linux harness lock.
 - **Drafts in the person's own writing style.** The personal style adapter trains and drafts with
   `mlx_lm`, which is Apple-only. The `/personal_style` routes report "not available on this
   computer" and drafts use the normal model.
@@ -499,12 +504,18 @@ rung; a missed card shows instead.
   answer questions Linux does not ask.
 - **Local reranker.** Tool retrieval stays lexical, which is today's default.
 - **Later, hidden in v1:** Study's "Find materials" course walk (Swift, Accessibility and
-  AppleScript; Canvas pages come through the extension or the paste-text form), Signal, and
-  Microsoft To Do.
+  AppleScript; Canvas pages come through the extension or the paste-text form), Signal,
+  Microsoft To Do, and the animated water decal behind the skins.
 
-Other fates: Settings keeps its eight sections, with "Google" becoming "Accounts" (Google,
-Microsoft, IMAP and SMTP, CalDAV and CardDAV, the notes folder, the phone link and browser
-pairing), and "General" gaining the hotkey row and, on GNOME, the extension row.
+Other fates: Settings keeps its five sections (General, Brief, Models, Privacy, Advanced). The
+"Google accounts" card in Privacy becomes "Accounts" (Google, Microsoft, IMAP and SMTP, CalDAV and
+CardDAV, the notes folder, the phone link and browser pairing), and "General" gains the hotkey row
+and, on GNOME, the extension row. Ideate ships in v1: it is a creative chat on the General model
+Ask uses, with no harness, sandbox or model of its own, so it works wherever Ask works, on the
+local engine or the cloud model. The four skins are rebuilt as GTK CSS colour sets. The Brief's
+email cards and Emails board, rolling answers, the Ask scroll position and the Harbor window
+fitted to the display are rebuilt in the GTK shell over the same service data, and wording that
+names the notch always uses the non-notch form.
 
 ## 7. The engine
 
@@ -578,6 +589,18 @@ produce garbage instead of an error. So setup runs a self-test:
 3. The fastest correct device wins. On two-GPU laptops the discrete one is chosen and shown.
 4. The real model is loaded once to confirm it fits.
 5. The result is stored with the driver and Mesa versions and re-measured when they change.
+
+The measured speed also sets time budgets. On the Mac, `service/inference/throughput.py` sizes
+every local call's deadline from a speed class keyed on the chip name and learns from finished
+calls. Linux has no chip name to key on, so the starting class comes from the self-test's tokens
+per second on the chosen device, and learning continues from the usage fields `llama-server`
+returns (detail in the engine file).
+
+Other macOS engine matters, and where they stand: the oMLX 0.8.5 pin and its patch overlay do not
+apply; the kernel guard in that overlay (a GPU kernel that fails is remembered and refused) has
+its Linux counterpart in the self-test, which keeps a device that fails off; Rosetta detection
+does not apply; the Save memory batch-window rule (below 24 GB, a WARN does not close a model-load
+window before 6 minutes) applies unchanged, fed by the pressure-stall reader.
 
 ### Models
 
@@ -756,7 +779,8 @@ milestone that owns them.
 
 | Where | What happens on Linux today | Fix | When |
 |---|---|---|---|
-| `setup/guide.py`, `config/__init__.py`, `config/provider_credentials.py` | `platform.machine() == "x86_64"` means "Intel Mac": every x86-64 Linux PC gets Intel-Mac behaviour (including five-minute credential reuse); aarch64 Linux is told to install oMLX | `platform/info.py` with explicit facts | M0 |
+| `setup/guide.py`, `config/__init__.py`, `config/provider_credentials.py` | `platform.machine() == "x86_64"` means "Intel Mac": every x86-64 Linux PC gets Intel-Mac behaviour (including five-minute credential reuse); aarch64 Linux is told to install oMLX. The Rosetta test reads `sysctl`, fails and falls through to the same branch | `platform/info.py` with explicit facts | M0 |
+| `inference/throughput.py` | The chip name comes from `sysctl`, which fails, so every machine gets the cautious `unknown` speed class: budgets stay safe but far too long on a fast GPU | Speed class from the stored self-test result for the chosen device | M5 |
 | `setup/hardware.py` | `sysctl` fails: RAM reads 0, the chip "Apple silicon"; setup says it could not read memory, rates every model "good", and re-runs `sysctl` on every status request | Linux detector (`/proc/meminfo`, sysfs, engine device list) | M0 |
 | `config/provider_credentials.py`, `config/keychain_legacy.py` | Cloud keys are read only through `/usr/bin/security`, so every cloud request fails; no service route can save a key | Secret Service backend and a save route | M0 |
 | `config/google_tokens.py`, `gmail_source.py` | Refresh tokens stay in `~/.moe/gmail.json` (0600); the client secret is there on macOS too | Secret Service; no plain-file fallback | M0 |
@@ -771,7 +795,7 @@ milestone that owns them.
 | `local_http.py` (`browser_request_problem`) | Refuses a request with no loopback `Host` | Shell sends `Host: 127.0.0.1:8765`; guard unchanged | M1 |
 | `engine/mode.py`, `engine/manager.py`, `engine/runtime.py` | Any bundled engine is "unsupported" (`minimum_macos` against an empty string); the manager runs one oMLX process on TCP | Platform-keyed compatibility (M0); multi-process manager (M5) | M0, M5 |
 | `main.py` | Gmail sync starts only with the local-engine profile or cloud-parity mode | One provider sync loop, always on | M4 |
-| Every `hub.has_subscribers` use (outbox, mail memory, proactive cycle and more) | Refuse or stall when no app is subscribed | In-service executors and providers; the gate stays only for notifications | M4 |
+| Every `hub.has_subscribers` use (outbox, mail memory, proactive cycle and more), and `text_me.py`, whose flush waits for `outbox.app_connected` | Refuse or stall when no app is subscribed | In-service executors and providers; the gate stays only for notifications | M4 |
 | `assistant/hub.py` delivery receipts | A failed delivery returns false so the service retries; on Linux neither the daemon nor the portal confirms a notification was shown | Treat an accepted call as delivered; retry D-Bus errors twice, then put it in the card | M4 |
 | `google_calendar_source.py` | Never writes Day's calendar receipt, so Day shows Calendar as not current; scope is read-only | Write the receipt after each refresh; add the write path | M4 |
 | `attachment_save.py` | The folder check uses `F_GETPATH`, which Linux lacks, so every save stops before writing; the quarantine mark would fail next | Verify the folder through `/proc/self/fd`; record origin in `user.xdg.origin.url` | M4 |
@@ -850,9 +874,9 @@ which shared-service fixes land where.
 | **M1 The card, everywhere** | `harbor-shell` on the floor rung: plain window, tray, hotkey, `harbor ctl`, Ask tab. Unix-socket transport, version 2 frame, new parent check. `harbor-jail` form A and its probe. | Opens and answers under sway, weston and KWin headless and Xvfb; a skill runs under form A where bubblewrap works and is refused where no form passes; security review of the transport |
 | **M2 Notchless** | Layer-shell backend (with Harbor's own library where needed), edge sensor, focus policy, reveal animation; X11 backend; surface logic ports. | Geometry and hover vectors match Swift; edge push works under sway and Xvfb in CI and on KDE by hand |
 | **M3 GNOME** | The extension: placement, edge, panel button, keybinding. | One code base works on GNOME 46 and the newest release, or the releases it misses are named and get the floor; stock GNOME still passes M1's test |
-| **M4 Your data** | Providers: Gmail read and send, Graph, IMAP and SMTP, Google Calendar write, CalDAV, Google Tasks, Markdown notes, contacts. In-service executors. Brief and Day tabs with their client logic ports. Notifications with actions. Attachment reading through `harbor-jail`. `harbor-wl-helper`. | Brief and Day logic matches the Swift vectors and renders from a fixture account; a send and a calendar write complete against test servers with confirmation. Graph may slip without blocking Gmail and IMAP. |
+| **M4 Your data** | Providers: Gmail read and send, Graph, IMAP and SMTP, Google Calendar write, CalDAV, Google Tasks (the existing reader and writer), Markdown notes, contacts. In-service executors. Brief, Day and Ideate tabs, with the Brief and Day client logic ports. Notifications with actions. Attachment reading through `harbor-jail`. `harbor-wl-helper`. | Brief and Day logic matches the Swift vectors and renders from a fixture account; a send and a calendar write complete against test servers with confirmation. Graph may slip without blocking Gmail and IMAP. |
 | **M5 Local engine** | First, record the merged checkpoint (or rerun the merge). Then llama-server packs, process manager, engine socket trust, device self-test, model download, GGUF of the tuned model, embeddings, vision. | Engine smoke, qualification and tool bench pass for each quant on one NVIDIA, one AMD, one Intel and one CPU-only machine, within the agreed margin of a recorded Mac baseline, and the tuned quant is compared with the base model |
-| **M6 The rest of the desktop** | System tools per desktop, `harbor-jail` form B, voice in and out, OCR, Look, Meet, Search, browser extension, history and Study, KDE Connect texts, vault, the GNOME extension's window list. | Every tool is in one of the four states on every desktop, enforced by the capability manifest; form B keeps a sandboxed command off the session bus, the keyring socket and Harbor's sockets on an Ubuntu archive install |
+| **M6 The rest of the desktop** | System tools per desktop, `harbor-jail` form B, voice in and out, OCR, Look, Meet, Search, browser extension, history and Study, KDE Connect texts and Text me, vault, the GNOME extension's window list. | Every tool is in one of the four states on every desktop, enforced by the capability manifest; form B keeps a sandboxed command off the session bus, the keyring socket and Harbor's sockets on an Ubuntu archive install |
 | **M7 Release** | Packages, signed repositories, AppArmor profile, install script, release-page layout, `harbor doctor`, docs. | Distro matrix green; a clean install on each family answers a first cloud Ask in under ten minutes |
 
 M0 to M3 need no model work and no account work beyond a cloud key. M4 and M5 are independent of
@@ -894,7 +918,8 @@ remain unproven until someone runs them:
   tuned model as GGUF: tool calls, thinking on and off, vision, Brief safety, and the comparison
   with the base model.
 - **Apps.** KDE Connect's SMS D-Bus methods across versions (Ubuntu 24.04 ships 23.08); KDE
-  Connect and EDS packages on Leap 16. Speech-to-text latency on CPU; which sherpa-onnx version to
+  Connect and EDS packages on Leap 16. Whether a text the phone sends to its own number reaches
+  the person (Text me). Speech-to-text latency on CPU; which sherpa-onnx version to
   pin (before 2.0 Kokoro needs GPL espeak-ng data; 2.x has reported number-reading errors);
   Moonshine sizes. The Screenshot portal's active-window option. Tools in section 6 not yet run
   against upstream: `wpctl`, MPRIS, BlueZ, NetworkManager, speech-dispatcher, `plocate`, `grim`
@@ -916,6 +941,9 @@ client and Microsoft publisher verification for Graph.
   files against the code and primary sources. About 600 held. About 400 were corrected or moved to
   "not yet proven". The corrections are applied in this page and the subsystem files.
 - A correction rate that high means errors certainly remain.
+- After 18 pull requests landed (Harbor 0.1.8 to 0.1.10, `1b8499a`), readers compared the twelve
+  files with the new code and reviewers checked each finding. 79 statements were out of date and
+  were corrected, and answers were added for the features that landed in that time.
 - None of it has run on Linux. M0 is where that starts.
 
 ## Subsystem detail

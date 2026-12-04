@@ -14,8 +14,14 @@ The Swift app is a thin native shell around the loopback Python service. `AppDel
 
 - **One panel.** `OverlayPanel.swift` is a borderless, non-activating `NSPanel` hosting SwiftUI
   (`OverlayView.swift`, `OverlayModel.swift`). Its tabs are Ask, Brief, Day, up to two of Meet, Study
-  and Ideate, plus a Research mode of Ask. Settings has eight sections inside the panel
-  (`QuickSettingsView.swift`); there is no Settings window.
+  and Ideate, plus a Research mode of Ask. Settings has five sections inside the panel (General,
+  Brief, Models, Privacy, Advanced; Voice, Power and Google were merged into them, and Advanced is
+  six groups that start closed) (`QuickSettingsView.swift`, `QuickSettingsText.swift`); there is no
+  Settings window.
+- **Skins.** `Theme.swift` computes the accent, selected fill, raised card and orb colours from a
+  chosen skin (Classic, Daybreak, Tide, Dusk) and an optional animated water decal across the panel
+  (`SkinDecal.swift`), chosen in Settings > General > Look. The decal is off by default and stops
+  under Reduce Motion. The surface stays black under every skin.
 - **Three styles, one used on Linux.** `DisplayGeometry.swift` picks `.notch`, `.menuBar` or
   `.floating` per display. Only a built-in display with no camera housing gets `.menuBar`; every
   external monitor gets the drawn `.floating` capsule. Only one display hosts Harbor: the built-in
@@ -34,7 +40,7 @@ The Swift app is a thin native shell around the loopback Python service. `AppDel
   spring samples. Content fades in after 0.07 seconds.
 - **Focus.** `PanelKeyPolicy.swift` makes Harbor frontmost on an asked-for open and hands the keyboard
   back to the previous app on close. `OverlayTransition.swift` serialises bar, chat, search and hidden.
-  The card closes 2 seconds after the pointer leaves or focus moves, unless a hold applies (pin, typed
+  The card closes 5 seconds after the pointer leaves or focus moves, unless a hold applies (pin, typed
   input, voice, an answer in flight and others).
 - **The status item** is the only visible anchor. It carries working (a 1 second pulse), ready, due
   count, not-set-up and a download ring (`MenuBarStatus` in `DisplayGeometry.swift`).
@@ -67,7 +73,7 @@ missing on a particular desktop (edge push on stock GNOME, the status icon with 
 | Edge push | Global mouse monitor, 240 by 4 point strip, 0.2 s dwell | Per-output input-only strip, 240 by 2 px, `top` layer (layer-shell); XInput2 raw motion (X11); extension barrier (GNOME). None on stock GNOME | works with a limit |
 | Reveal animation | `CALayer` mask on spring samples | Fixed-size transparent surface; rounded clip and input region animated on the same samples | works with a limit |
 | Keyboard focus | Make key, remember previous app, hand back | Layer-shell keyboard mode driven by `PanelKeyPolicy`; `_NET_ACTIVE_WINDOW` on X11; extension activates on GNOME | works with a limit |
-| Auto-collapse and holds | 2 s after pointer or focus leaves, holds | Same state machine, new event sources (GTK pointer and focus signals) | works |
+| Auto-collapse and holds | 5 s after pointer or focus leaves, holds | Same state machine, new event sources (GTK pointer and focus signals) | works |
 | Full-screen handling | Dead code for `.menuBar`; panel uses a high level | Sensor on `top`, card on `overlay`. The protocol only says full-screen windows are "typically" on `top`, with order inside a layer undefined, so the sensor may stay live over full-screen video on some compositors (see Not yet proven 4) | works with a limit |
 | Multi-monitor | One host display | Sensor on every output; card opens on the output that triggered it | works |
 | Global hotkeys (Ask, Ask by voice, Look, Search) | Four fixed Carbon keys | GlobalShortcuts portal, then `XGrabKey`, then extension key (GNOME before 48), then compositor binding running `harbor ctl` | works with a limit |
@@ -78,7 +84,13 @@ missing on a particular desktop (edge push on stock GNOME, the status icon with 
 | Status icon menu | `NSMenu` with Edit and Window menus | `dbusmenu` with the Harbor items; Edit and Window menus not carried | works |
 | GNOME extension | Not applicable | Optional; placement, edge sensor, panel button with count, key for GNOME before 48 | works with a limit |
 | Tabs, pages, in-card keys | Ask, Brief, Day, wildcards; Command+1 to 5 | Same model; Ctrl replaces Command | works |
-| Settings in the card (8 sections) | SwiftUI rows over service endpoints | Same sections and endpoints; rows tied to Mac features replaced | works with a limit |
+| Settings in the card (5 sections: General, Brief, Models, Privacy, Advanced) | SwiftUI rows over service endpoints | Same sections and endpoints, Advanced as six closed groups, and the map from old saved section names; rows tied to Mac features replaced | works with a limit |
+| Skins (Classic, Daybreak, Tide, Dusk) | Colours computed in `Theme.swift` from the chosen skin | Four GTK CSS colour sets; the provider is reloaded when the skin changes | works |
+| Water decal across the panel | Animated SwiftUI view, off by default | Not in v1; the Decal row is hidden | later |
+| Brief email cards and the Emails board (Act now, This week, Whenever); Day's "emails and texts wait in the Brief" line | SwiftUI views over service data | GTK views over the same data; Send goes through the Linux mail provider and is hidden where none is connected | works |
+| Rolling answers and Ask scroll position | `RollingMarkdown` reveals a checked reply over at most 2 s, off under Reduce Motion; Ask scrolls to the start of the newest reply (to the question when it is 280 characters or fewer) | Same rules on a `GLib` timeout over the laid-out text; follows the portal `reduced-motion` value | works |
+| Harbor window fitted to the display | `HarborWindow.swift` fits the window to the visible area and pulls a saved frame back on screen | Same rule from the monitor's work area | works |
+| Panel wording | `SurfaceLayout.placeName` says "the notch" only on a notch display, else "Harbor's panel" | Always the non-notch form | works |
 | Onboarding and Harbor window | Titled windows, Dock reopen | `Adw.ApplicationWindow` toplevels (needs libadwaita 1.4 for `Adw.NavigationSplitView`), D-Bus activation; permission step replaced by detection | works |
 | Smart Search panel | Second `NSPanel` | Second layer-shell surface, exclusive with the card; reading tiers are in the voice and screen file | works with a limit |
 | Report a problem | Inline card, `NSSavePanel` | Inline card, `Gtk.FileDialog`, folder reveal over D-Bus | works |
@@ -88,7 +100,7 @@ missing on a particular desktop (edge push on stock GNOME, the status icon with 
 | Run in Terminal | Opens Terminal on a 0700 script | `xdg-terminal-exec`, then `x-terminal-emulator`; "Copy command" where neither exists | works with a limit |
 | Voice, Look, Meet, Study entry points | Buttons and hotkeys | Same buttons and hotkeys; capture and reading live in other subsystem files | works with a limit |
 | Notch and floating styles | `.notch`, `.floating`, debug override | Not ported; one style | dropped |
-| Ideate tab | Wildcard tab | Not in v1 (see DESIGN section 6) | dropped |
+| Ideate tab | Wildcard tab: creative chat with four modes (brainstorm, refine, sketch, write) | Ported with the other tabs; same `/ideate` routes; shown when the service reports it can answer | works |
 | Hybrid-notch full-screen probe | `FullScreenProbe`, `CGWindowList` | Not ported | dropped |
 | Card blur and vibrancy | `NSVisualEffectView` | Solid surface | dropped |
 | Move to Applications, translocation, Quit and Reopen | `MoveToApplications.swift` and others | Not ported | dropped |
@@ -309,7 +321,7 @@ event sources:
 - pointer leave: `Gtk.EventControllerMotion` `leave` on the card;
 - focus lost: `notify::is-active` on the window (on layer-shell this follows keyboard enter and
   leave; on X11 and the GNOME toplevel it follows the window manager's active window);
-- either starts a 2 second `GLib.timeout_add`.
+- either starts a 5 second `GLib.timeout_add` (the Mac's `autoCollapseDelay`).
 
 Holds are booleans summed in the model, as `OverlayModel.holdsOpenBesidesAnswer` does: pin, typed
 input, a message draft, voice, setup card, report card, a Day or Study field or job, know-you, a file
@@ -531,8 +543,10 @@ it. Writing the protocol by hand is the choice, and it is the larger piece of wo
   `harbor ctl` all arrive as activation and go through the one `route.open(HarborRoute)` switch that
   mirrors `HarborRouter`.
 - **Harbor window and onboarding.** `Adw.ApplicationWindow` with `Adw.NavigationSplitView` and
-  `Adw.ViewStack`, following the portal colour scheme through `Adw.StyleManager`. Sizes 1120 by 740,
-  minimum 820 by 560; GTK 4 has no geometry autosave, so the shell stores them. Closing the window
+  `Adw.ViewStack`, following the portal colour scheme through `Adw.StyleManager`. Sizes 1120 by 740
+  where that fits in the monitor's work area less 20 px on each side, otherwise the work area less
+  that margin; minimum 820 by 560, or the opening size if smaller. GTK 4 has no geometry autosave,
+  so the shell stores the frame, and a stored frame is moved back inside the monitor it opens on. Closing the window
   hides it and the application stays resident. On tiling compositors these windows tile, as normal
   windows do. The 7-step onboarding keeps `FirstRunSetup`, `OnboardingStep`, `HarborReopen` and
   `modelGateHolds` unchanged. "Setup unfinished: edge and hover do nothing, a click brings the setup
@@ -579,7 +593,9 @@ launcher, and COSMIC's daemon is unchecked; every action is also in the card. A 
 ### Theme, icons, settings store, accessibility
 
 - **Tokens.** `Theme.swift` colours, text roles and motion constants are exported as JSON by macOS CI
-  and applied with a `Gtk.CssProvider`. The card stays dark. Text size scales through the Pango font
+  and applied with a `Gtk.CssProvider`. The colours that depend on the skin (accent, selected fill,
+  raised card, orb core, decal inks) are exported once per skin (Classic, Daybreak, Tide, Dusk), and
+  the provider is reloaded when the skin changes. The card stays black under every skin. Text size scales through the Pango font
   scale on the card's provider.
 - **Portal Settings.** Read `org.freedesktop.portal.Settings` `ReadOne` and watch `SettingChanged`
   for `org.freedesktop.appearance`: `color-scheme` (0 none, 1 dark, 2 light), `contrast` (0 or 1),
@@ -587,7 +603,7 @@ launcher, and COSMIC's daemon is unchecked; every action is also in the card. A 
   set. Older portals lack `contrast` and `reduced-motion`; fall back to GTK settings, then dark.
 - **Fonts.** The system UI font, with Inter bundled as the fallback.
 - **Icons.** About 60 SF Symbols map to Adwaita symbolic names plus custom SVGs in a `GResource`, with
-  one lookup table. The Daybreak orb is drawn from the vector mark.
+  one lookup table. The Daybreak orb is drawn from the vector mark, coloured from the skin's orb core.
 - **Accessibility.** GTK 4 widgets expose AT-SPI roles. Set labels with
   `Gtk.Accessible.update_property`, using the existing `MenuBarStatus` strings.
 - **Settings store.** The Mac keeps about 54 `harbor.*` keys in `UserDefaults` (for example
@@ -595,12 +611,19 @@ launcher, and COSMIC's daemon is unchecked; every action is also in the card. A 
   names, written atomically, read by the shell only. Service-side settings stay behind their endpoints
   (`/mode`, `/power`, `/config`, `/models` and the rest).
 - **Settings rows that change.** Open at login (XDG autostart); Privacy "Mac permissions" becomes "What
-  Harbor can reach" (DESIGN section 6); Vault (security file); voices (voice file); Models and Power
-  (service side, different engine).
+  Harbor can reach" (DESIGN section 6); Vault in Advanced > Privacy and data (security file); voices
+  (voice file); Models and the Advanced > Models and memory group (service side, different engine).
+  Brief > Text me goes through the phone link (see [messages-contacts-phone.md](messages-contacts-phone.md))
+  and is shown as unavailable, with the reason, when no phone is paired. General > Look (Skin,
+  Decal) is ported as CSS colour sets; the Decal row is hidden in v1.
 - **In-card keys.** `Gtk.ShortcutController`: Ctrl+1 to 5 tabs, Ctrl+N new chat, Ctrl+O Harbor window,
   Ctrl+P pin, Ctrl+comma Settings, Escape closes. They apply only while Harbor has focus.
 - **Markdown.** Rendered to GTK widgets and Pango markup by a port of `MarkdownView.swift`, no web
-  view (DESIGN section 5).
+  view (DESIGN section 5). The rolling reveal (`RollingMarkdown`) is ported too: the full text is
+  laid out hidden so the card height settles once, and a `GLib` timeout reveals it, off when the
+  portal `reduced-motion` value is 1. Ask scrolls to the start of the newest reply, as on the Mac.
+- **Wording.** Strings built from `SurfaceLayout.placeName` (About you, onboarding, Save memory help)
+  always use the non-notch form, "Harbor's panel", and are part of the shared vectors.
 
 ### Report a problem, dialogs, opening things
 
@@ -682,9 +705,8 @@ edition comes after v1 and is a reduced one (DESIGN section 1).
 | Move to Applications, translocation, Quit and Reopen, Apple Event quit | No Linux counterpart | `Gio.Application`, `app.quit` |
 | Card blur and vibrancy | The card is solid black; blur is compositor-specific | Solid surface |
 | Automatic "leave the password manager out" in Look | Wayland gives no foreign window titles | The person picks in the portal dialog, then confirms a preview |
-| `IdeateGPULimit` and Apple power controls | Apple silicon only | Engine settings on the Linux engine (DESIGN section 7) |
+| Apple GPU power limits (Models settings) | Apple silicon only | Engine settings on the Linux engine (DESIGN section 7) |
 | Command-based shortcuts (Command+Shift+F, Command+1 to 5) | No Command key | Ctrl in the card; portal keys outside it |
-| Ideate tab | Model and harness are MLX-bound (DESIGN section 6) | Returns with a GGUF model and a Linux harness |
 | Hover or edge push on stock GNOME | Mutter gives a client no pointer position and no layer surface | Icon (with the AppIndicator extension), hotkey, launcher, `harbor ctl`; the extension adds the edge |
 
 ## Changes to existing code

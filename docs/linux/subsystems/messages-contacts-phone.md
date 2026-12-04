@@ -30,6 +30,15 @@ and uses the data but never touches Apple's stores.
   (`OutboundSender.swift`) runs AppleScript against Messages, chooses iMessage or SMS from the last
   working service in `chat.db`, then reads the row back to report delivered, sent, failed or
   uncertain. The result returns through `POST /assistant/action_result`.
+- **Text me.** `service/text_me.py` texts the person's own phone for chosen reminders, exam and
+  assignment deadlines, meetings and the few urgent mail notices. It sends through the same
+  `outbox.request("send_message")` bridge, so on macOS that is Messages through the Swift app, to a
+  phone number or iMessage address the person saved in Settings > Brief > Text me. The final gate
+  re-reads the settings and refuses any other recipient, View-only mode, a policy DENY and an app
+  that is not connected. At most one text per item and 12 in any 24 hours; a result that is not
+  clearly sent or clearly not attempted is recorded as unknown and never sent again. Its routes
+  (`service/text_me_api.py`) refuse a request with an `Origin` header and any body that is not
+  `application/json`, so only the app's own request can change its settings.
 - **Contact writes.** `service/tools/contacts_tools.py` calls `osascript` against Contacts.app
   directly from the Python service. This is the one Mac dependency that is not in the Swift app.
 - **Consumers.** About 45 modules read the cached feed through the public functions of
@@ -65,6 +74,7 @@ and uses the data but never touches Apple's stores.
 | Caught for You | Same logic, EventKit effects | Same logic; effects go to the calendar and reminder providers | works with a limit |
 | Permission setup (FDA, Contacts, Automation) | TCC screens | "Phone link and sources" page | works |
 | Text tools with no paired phone | n/a | Hidden with a reason | hidden with a reason |
+| Text me (own-phone texts for reminders and deadlines) | Messages through the Swift app, to a number or iMessage address | KDE Connect SMS to the person's own number, when a phone is paired and the person turned it on; phone numbers only. With no paired phone the setting is shown as unavailable with the reason | works with a limit |
 | Phone gateway | Python, by hand | Same code, `systemd --user` unit, Python QR. Needs Tailscale and the loopback `127.0.0.1:8765` listener, which is off by default and turned on by pairing a phone (or a developer setting) | works with a limit |
 | iPhone app against a Linux host | n/a | Same app and gateway routes; the hello field `mac_name` and the pair link keep their names | works with a limit |
 | Android client of the gateway | None | None in this repository | dropped |
@@ -218,8 +228,32 @@ Outcomes:
 The rule that outbound messages are not replayed is unchanged, so a flaky send shows as `uncertain`
 and the user decides.
 
-The approval card, the Brief draft Send button and scheduled sends (`service/assistant/scheduler.py`)
-all use the same request and need no change beyond wording.
+The approval card, the Brief draft Send button, scheduled sends (`service/assistant/scheduler.py`)
+and Text me all use the same request and need no change beyond wording.
+
+### Text me
+
+Text me is an outbound SMS like any other: `text_me.py` calls `outbox.request("send_message")`,
+which on Linux reaches the KDE Connect executor above, and it keeps the same consent tier (its own
+switch in Settings stands for the confirmation, and View-only mode or a policy DENY still refuses).
+The service code is unchanged apart from four points:
+
+- The handle is a phone number only. `normalize_handle()` rejects an email address on Linux, since
+  iMessage does not exist there, and `suggested_handle()` (which looks for an Apple ID address)
+  returns nothing.
+- The final gate's `outbox.app_connected` check is answered by the executor's readiness (paired,
+  reachable, SMS plugin loaded), not by a connected app, so a closed card does not hold every text
+  until it expires.
+- The setting is shown only as available when a phone is paired. Without one, Settings > Brief >
+  Text me says it needs the phone link and why, and nothing is queued. The help text says "through
+  your paired Android phone", not "through Messages on this Mac".
+- The routes keep their rule that only the app's own request may change the settings: the shell
+  sends no `Origin` header over the Unix socket, and the browser-extension listener must keep
+  refusing them (a page or extension carries an `Origin` and gets 403).
+
+The claim-once queue, the daily cap of 12 and the rule that an unknown result is never sent again
+are plain Python and unchanged. A step 3 failure is recorded as not attempted, and the desktop
+notification stays the main alert.
 
 GSConnect is not supported: Messages need the KDE Connect daemon (`kdeconnectd`). See
 "Alternatives considered" below.
@@ -529,6 +563,7 @@ These are the places where current behaviour is wrong or unsafe on Linux.
 | `service/tools/imessage_tools.py:68` `_norm_handle`, and the Swift twin | Ten bare digits become `+1` | Normalise with `phonenumbers` and a region setting. Wrong region silently breaks name matching. |
 | `service/tools/imessage_tools.py` comment near the feed limits | Describes old limits (2000 records, 4 MB, a separate Intel reader) | Correct to 10000 records, 16 MB, 365 days. |
 | `service/main.py` `assistant_sync_messages` | Only entry point for the feed | Keep it for tests and the Mac. Linux sources call `cache_messages` and `apply_contacts_sync` directly. |
+| `service/text_me.py` (`normalize_handle`, `suggested_handle`, `_app_connected`) | Accepts an iMessage address; suggests an Apple ID address; the flush sends nothing while no app is subscribed | Phone numbers only on Linux; no suggestion; readiness from the KDE Connect executor (as in "Text me") |
 | `service/assistant/outbox.py:32,35,190,199` | Only `automation_denied` (checked with `"status" not in result`) proves "not sent"; no subscriber returns "Harbor app is not connected" | Add refusal `phone_unavailable` beside it, or have the executor return `not_attempted` itself. Linux sends go to the in-service executor behind `request()`, so the not-connected path is not reached for texts. |
 | `service/tools/action_tools.py` `send_message` | Wording names Automation, Text Message Forwarding, "Send as Text Message" | Channel-aware strings. The tuned model saw the Mac wording, so changed descriptions are re-benchmarked (DESIGN.md section 10). |
 | `service/proactive/sources.py:1413` `_SERVICES`, and the tuple at `service/tools/imessage_tools.py:618` | `iMessage`, `SMS`, `RCS` only, in two places | Add `Signal` in both when that source ships. Record the trust decision for every new value in `acting.py` and `autoadd.py` (`_action_of` returns `add` only for `iMessage`; Signal stays `add_more` until the consent is reworded). |
@@ -571,6 +606,8 @@ Open questions:
   on it), whether a newer release reports send failures to the desktop (bug 509132 was fixed by
   merge requests in an unnamed release), and whether `conversations` shares the `.../sms` object
   path with `sms`.
+- Whether an SMS the phone sends to its own number arrives and alerts the person (Text me depends
+  on it), on the phones and carriers tried.
 - The plugin id string (`kdeconnect_sms`) and whether Android's vCard export is version 2.1 or 3.0
   and uses quoted-printable text.
 - GSConnect is not supported (Messages need `kdeconnectd`). The research found GSConnect can send but

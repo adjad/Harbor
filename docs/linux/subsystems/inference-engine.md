@@ -16,10 +16,12 @@ Harbor does no inference in its own process. `service/inference/omlx_client.py` 
 sends OpenAI-style HTTP to an engine. Which engine is decided once at import by
 `service/engine/mode.py`:
 
-- **Bundled oMLX 0.8.4**, started as a child by `service/engine/manager.py` on `127.0.0.1:8791`.
+- **Bundled oMLX 0.8.5**, started as a child by `service/engine/manager.py` on `127.0.0.1:8791`.
   It is built from the signed oMLX disk image by `build-support/engine.py`, pruned, hash-locked
   (`engine-source.json`, `engine.lock.json`, `engine-prune.json`), patched by
-  `build-support/engine_guard_overlay.py`, and re-signed.
+  `build-support/engine_guard_overlay.py`, and re-signed. The overlay includes a kernel guard
+  (`build-support/engine_guard/kernel_guard.py`): a Metal pipeline the GPU cannot build or load is
+  remembered and fails at once, which is what keeps M1 to M4 Macs off kernels they cannot run.
 - **The user's own oMLX app** on `:8000`, started through `omlx-cli` (`service/main.py`,
   `service/inference/local_peer.py`).
 - **Another loopback OpenAI-compatible app** (Ollama, LM Studio, llama.cpp), called
@@ -72,6 +74,9 @@ processes, sockets, memory, power or credentials is Darwin-specific.
 | Vision input | oMLX VLM engine, safetensors check | `--mmproj` projector; capability read from the engine | works with a limit |
 | Audio input to the Ask model | Gemma audio tower in oMLX | Not used. Speech goes through the speech-to-text backend in the voice subsystem. | dropped |
 | Save memory, idle unloader | `sysctl` pressure level, oMLX guard | `/proc/pressure/memory`, Harbor-side admission check, terminate to unload | works with a limit |
+| Time budgets for local calls | `service/inference/throughput.py`: a speed class from the chip name, refined from finished calls | Starting speed from the onboarding self-test on the chosen device; learning from `llama-server` usage fields | works with a limit |
+| Kernel guard for unsupported GPU kernels | Patched oMLX remembers a Metal kernel that fails and refuses it at once | The device self-test plays this role: a device that fails it is not used | dropped |
+| Rosetta detection | `sysctl.proc_translated`: the Intel build on Apple silicon gets its own setup message | Not applicable | dropped |
 | Save power (GPU caps) | `pmset`, `ioreg`, `gpu_power_limit_w` | Inert. Optional battery hint to lower context or threads. | dropped |
 | Prompt-cache housekeeping | `service/omlx_cache.py` | Removed | dropped |
 | User's own oMLX app | `omlx-cli`, LaunchAgent | Not applicable | dropped |
@@ -82,7 +87,7 @@ processes, sockets, memory, power or credentials is Darwin-specific.
 | Privacy classifier for Super Model | Core ML (`laya-coreml`) | ONNX Runtime CPU port; cloud path stays off until calibrated | hidden when unavailable |
 | Setup guide and engine mode | `external-omlx`, macOS version gates | `bundled`, `external`, `remote-only`; glibc and backend checks | works |
 | Single-process router mode | none | Not used in v1: one `llama-server` process per loaded model | later |
-| Ideate engine hold | 15 GB MLX model | Hidden | dropped |
+| Ideate | Creative chat on the General model Ask already has loaded; no second model | Same code on whatever serves the General role (`llama-server`, `local_provider` or a cloud model) | works |
 
 ## How
 
@@ -372,12 +377,40 @@ is built with. The pack is CUDA 12.8 (Maxwell and newer; Kepler has none). NVIDI
 12.8 is the choice: it keeps the 570 floor and covers Maxwell and newer, where 13.5 would raise
 the floor to R620.
 
+### Time budgets and speed learning
+
+Since 0.1.9 every local call's deadline is sized by `service/inference/throughput.py`. Today it keys
+on the chip name: it runs `/usr/sbin/sysctl -n machdep.cpu.brand_string` and maps "Apple M2 Pro"
+and the like to a class with fixed prompt-read and output speeds (tuned with `Gemma-Wisp` on oMLX).
+An unknown name gets the cautious `unknown` class (280 prompt tokens and 22 output tokens a second),
+and `HARBOR_PERF_CLASS` forces a class. After each finished call on the managed engine,
+`omlx_client._observe_local_call` reads `usage.prompt_tokens`, `usage.completion_tokens` and
+`usage.prompt_tokens_details.cached_tokens` and moves a slowdown factor, bounded to 0.6 to 3.0.
+`local_timeout()` never returns less than the caller's fixed budget.
+
+On Linux `sysctl` is missing, so every machine would get the `unknown` class: safe, but on a fast
+GPU the budgets stay several times too long, because the learned factor cannot go below 0.6. Linux
+needs a key that is not a chip name: the self-test result for the chosen device. The onboarding
+self-test (DESIGN section 7) already measures prompt and output tokens per second with the pinned
+test model; the class is built from those figures, scaled to the real model by its size, and stored
+with the self-test result (so it is re-measured when the driver or Mesa version changes).
+Learning then continues from the usage fields `llama-server` returns, through the same
+`observe()`, once the managed `llamacpp` endpoint counts as the managed engine.
+`HARBOR_PERF_CLASS` keeps working. If `llama-server` does not report `cached_tokens` while its
+prompt cache is on, a call without the field is not observed, so a cache hit cannot shorten later
+budgets. Cloud calls need nothing: `local_timeout()` already defers to
+`remote_policy.cloud_call_timeout`.
+
 ### Memory pressure, admission and unloading
 
 - `memory_saver.pressure_level()` reads `/proc/pressure/memory` (`some avg10`, `full avg10`) and
   maps it to NORMAL, WARN and CRITICAL. If pressure stall information is disabled, it falls back to
   the `MemAvailable` fraction. Unknown still means "never park", as today. Thresholds start
-  conservative and are tuned on real machines.
+  conservative and are tuned on real machines against the batch-window rule in `memory_saver.py`:
+  below 24 GB of RAM (read through `os.sysconf`, which works on Linux) a WARN level does not close
+  a model-load window until it has run `BATCH_MIN_S` (6 minutes), CRITICAL closes it at once, and
+  two windows in a row closed early double the wait. On a cgroup-limited host `sysconf` reads the
+  host's RAM, so the budget figure from hardware detection is used there instead.
 - `EngineManager.admit()` compares the required bytes with the budget above before spawning and
   refuses with the 507-style message. There is no equivalent of oMLX's process memory enforcer, so
   a runaway KV cache can still reach the kernel's out-of-memory killer. Fixed `-c`, `--fit` and the
@@ -499,8 +532,9 @@ It needs no engine, no identity check, no download and no GPU.
 - First run chooses it automatically when hardware says "tight" (no local floor met) and offers it
   as an alternative at every tier. It is also the recovery path when the local engine fails
   qualification.
-- Embeddings and rerank stay off (keyword Smart Search), the Super Model cloud path is off, Ideate
-  is off.
+- Embeddings and rerank stay off (keyword Smart Search) and the Super Model cloud path is off.
+  Ideate stays on: it is a chat on the General role, so in cloud-only mode it runs on the cloud
+  model.
 - The provider model list in `service/inference/remote_policy.py` (named Gemini and OpenRouter
   models with 1,000,000-token windows; `providers.py` holds only the wire profiles and origins)
   and the profile format in `docs/REMOTE_INFERENCE.md` are time-sensitive and is re-checked at release.
@@ -543,11 +577,13 @@ exists.
 
 A local role is enabled only after one acceptance run per pinned engine build and per quant:
 a ported `scripts/engine_smoke.py`, `service/inference/qualify.py` and the model bench. The bench
-(98 scenarios) is not in the tree at `afe1e35`: `scripts/modelbench` does not exist there, and the
+(98 scenarios) is not in the tree at `afe1e35` or `1b8499a`: `scripts/modelbench` does not exist there, and the
 nearest harness in `scripts/` is `scripts/toolbench` with `run_toolbench.py`. The bench has to be
 merged before M5, or the qualification falls back to the toolbench alone. The checklist:
 
-1. Chat, streaming, `usage.prompt_tokens` and a measured 16384-token window.
+1. Chat, streaming, `usage.prompt_tokens`, `usage.completion_tokens` and
+   `usage.prompt_tokens_details.cached_tokens` as plain integers (the speed learning reads them),
+   and a measured 16384-token window.
 2. Structured tool call, tool-result follow-up, streamed fragmented call, `finish_reason:
    tool_calls`, no tool run from a partial stream.
 3. Thinking after a tool message: on oMLX, `enable_thinking: false` right after a `role: tool`
@@ -630,13 +666,13 @@ Packaging notes that affect the engine:
 | Audio input to the Ask model | Not established on llama.cpp for this model, and the design uses a dedicated speech-to-text model | Voice goes through the speech-to-text backend; text reaches the model |
 | GPU power caps and the lift route | Apple firmware feature; no unprivileged equivalent on consumer GPUs | Inert; optional smaller context on battery |
 | oMLX cache housekeeping (`omlx_cache.py`) | Specific to oMLX's SSD cache layout | llama.cpp's cache is in memory; nothing to clean |
-| Harbor-patched oMLX routes and headers | They patch oMLX files that do not exist here | HTTP 503 or 507 with the message; encoder routes return 404; Harbor-side admission check |
+| Harbor-patched oMLX routes and headers, including the kernel guard | They patch oMLX files that do not exist here | HTTP 503 or 507 with the message; encoder routes return 404; Harbor-side admission check; the device self-test stands in for the kernel guard |
 | oMLX admin downloader and settings API | Lives in oMLX's admin UI | Harbor's own downloader; profile values become launch flags |
 | Code-signing and `libproc` attestation | Darwin APIs | Unix socket, `SO_PEERCRED`, `/proc` checks, hashed install tree |
 | macOS version gates | `platform.mac_ver()` is empty on Linux | glibc and backend checks |
 | ROCm, SYCL, OpenVINO packs | Vulkan covers AMD and Intel; each needs a vendor runtime and a narrow hardware list | Vulkan |
 | Local reranker | Not on the default path; some GGUF conversions of the reranker return near-zero scores | Lexical tool retrieval |
-| Ideate | MLX-only 15 GB model, `vm_stat` checks | Hidden on Linux, and on any cloud-only or under-16-GB profile |
+| Rosetta detection (`setup/hardware.py` `translated()`) | Only an Intel Mac build on Apple silicon can be translated | Nothing; Linux hardware detection does not call it |
 | Ollama, vLLM, LM Studio, LocalAI, KoboldCpp as the bundled engine | Cannot be pinned and checked by Harbor; some are heavy or not open source | Ollama, LM Studio and others still work as user-run `local_provider` |
 
 ## Changes to existing code
@@ -647,7 +683,7 @@ here is the detail.
 | File | What happens on Linux today | Fix |
 |---|---|---|
 | `service/setup/hardware.py` (section 10) | Runs `/usr/sbin/sysctl`; failure is swallowed; RAM reads 0; every model "doesn't fit"; setup looks broken | Linux branch as in How; a failed probe leads to cloud-first, not an error |
-| `service/setup/guide.py:168`, `service/config/__init__.py:1194`, `service/config/provider_credentials.py:43` (section 10) | `platform.machine() == "x86_64"` means "Intel Mac": says "This Mac can't run Harbor's built-in engine", turns on the cloud-profile upgrade and key-reuse cache | Test `sys.platform == "darwin"` first, or use `service/platform/info.py` |
+| `service/setup/guide.py:169` and `:178`, `service/config/__init__.py:1194`, `service/config/provider_credentials.py:43` (section 10) | `platform.machine() == "x86_64"` means "Intel Mac": says "This Mac can't run Harbor's built-in engine", turns on the cloud-profile upgrade and key-reuse cache. The Rosetta branch at `:169` also tests `x86_64` and calls `hardware.translated()`, which reads `sysctl`, fails and returns False, so Linux falls through to the Intel-Mac branch | Test `sys.platform == "darwin"` first, or use `service/platform/info.py` |
 | `service/setup/guide.py` | `OMLX_MIN_MACOS`, `unsupported_macos`, "this Mac" text, oMLX admin URLs | New actions `no_gpu_backend` and `glibc_too_old`; platform wording layer; same JSON schema |
 | `service/engine/mode.py` (section 10) | `_compatibility` compares `minimum_macos` with an empty string; any Linux bundle is "unsupported"; mode falls back to `external-omlx`, which means nothing on Linux | Values `bundled`, `external`, `remote-only`. `engine_present()` checks `<engine>/bin/llama-server` and `ENGINE.json` schema 2. `unsupported_reason()` checks `os.confstr("CS_GNU_LIBC_VERSION")` and backends. |
 | `service/engine/api.py` (`persist_default`) | Writes `external-omlx` into `~/.moe/config.yaml` on first launch | Skip on Linux |
@@ -667,7 +703,8 @@ here is the detail.
 | `service/inference/super_model.py`, `requirements-runtime.txt`, `build-support/requirements-runtime.lock` | `laya-coreml` may not install; if it does not import, Super Model cloud routing never fires | Platform marker, ONNX port, separate Linux lock |
 | `service/setup/engines.py` | macOS hints, ports `11434`, `1234`, `8080`, `8767` | Add 9931; Linux hints; manual port entry |
 | `service/paths.py`, `service/vault.py` (`engine_dir`), `service/engine/mode.py` (`engine_data_dir`) | Engine state is `~/.moe/engine`, and with the vault on it moves outside the vault (`vault.engine_dir`) because models are large and are not personal data | Keep that rule. With the gocryptfs vault on, models, the engine log and the models-folder setting live under `$XDG_DATA_HOME/harbor/engine`, not in the mount: turning the vault on would otherwise copy 5 to 8 GB of model files into it, and llama.cpp memory-maps the model file, which has not been tried through FUSE. The security page puts engine files in `$XDG_DATA_HOME/harbor` too. With the vault off, `~/.moe/engine/models` stays. Engine sockets, pid file and key file go to `$XDG_RUNTIME_DIR/harbor`; the log to `$XDG_STATE_HOME/harbor`. A models-folder setting can point to another disk. The setting is an explicit path, not a symlink. |
-| `service/ideate/*`, `service/inference/engine_hold.py` | Target the MLX model and `vm_stat` | Gate off with `sys.platform` and a capability flag |
+| `service/inference/engine_hold.py` | Left over from the old Ideate engine; nothing sets a hold, so the `check()` calls in `omlx_client.py` never refuse | No Linux work; may be deleted in a shared cleanup. `service/ideate/*` needs no Linux change: it runs on the General role |
+| `service/inference/throughput.py` | `_brand()` runs `/usr/sbin/sysctl`, fails, and every machine gets the cautious `unknown` class | Class from the stored self-test result for the chosen device, as in How |
 | `service/main.py` | `ensure_omlx`, `_ensure_bundled_engine` and the quit path assume oMLX | Platform dispatch to the Linux launcher; stop all engine processes on quit |
 | User-facing strings in setup and engine errors | "Finder", "this Mac", "oMLX menu-bar app" | Wording layer keyed by platform |
 

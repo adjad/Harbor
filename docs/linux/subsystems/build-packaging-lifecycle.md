@@ -12,7 +12,7 @@ layer, milestones) are in [../DESIGN.md](../DESIGN.md) and are not repeated here
 
 - **One build command.** `scripts/harbor-build` runs `build-support/pipeline.py`. Commands: `doctor`,
   `lock`, `bootstrap`, `test`, `swift`, `preview`, `all`, `verify`, `release`, `release-ad-hoc`,
-  `qa-assemble`. `doctor` fails unless the host is Darwin and arm64 (`pipeline.py:144`).
+  `qa-assemble`. `doctor` fails unless the host is Darwin and arm64 (`pipeline.py:143`).
 - **Stage order for `all`.** Lock check, doctor, bootstrap (pinned `uv` and python-build-standalone
   from `build-support/toolchain.json`, fetched with `/usr/bin/curl`, SHA-256 checked), Simulation QA
   (one process per Python module under `sandbox-exec`, plus about 90 Swift programs), `swift build`,
@@ -310,7 +310,7 @@ Code changes this needs:
 
 - `BoundReleaseAssets` and `publication_asset_set` move from "one arm64 ZIP" to a per-platform schema:
   macOS arm64 required, macOS Intel optional, Linux tarball required for each enabled architecture.
-- The arm64 literals in `build-support/release.py` (lines 124 and 680) and `pipeline.py:1058` are
+- The arm64 literals in `build-support/release.py` (lines 123 and 676) and `pipeline.py:1042` are
   generalised, or Linux candidates fail `verify_artifacts`.
 - `verify_artifacts` accepts a Linux candidate with `engine: null` and no engine smoke evidence.
 - A `linux` input on `workflow_dispatch` keeps the Linux assets off a release until the distro matrix
@@ -751,10 +751,10 @@ manager run in a systemd-enabled container (`podman --systemd=always`) or a VM.
 
 | Where | Today on Linux | Fix |
 |---|---|---|
-| `build-support/pipeline.py:144` (`doctor`) | Fails on anything but Darwin and arm64 | Not edited; `linux_pipeline.py` has its own doctor |
+| `build-support/pipeline.py:143` (`doctor`) | Fails on anything but Darwin and arm64 | Not edited; `linux_pipeline.py` has its own doctor |
 | `build-support/bootstrap_uv.py`, `uv_tool.py` | Fixed `aarch64-apple-darwin` names, `/usr/bin/curl`, Mach-O check | Per-platform config; `urllib`; ELF check |
 | `build-support/locks.json`, `toolchain.json` | Any Linux edit invalidates every macOS build | Separate `locks.linux.json`, `toolchain.linux.json` |
-| `build-support/release.py:124,680`, `pipeline.py:1058`, `BoundReleaseAssets`, `verify_artifacts` | Assume one arm64 ZIP | Per-platform asset schema; accept `engine: null` |
+| `build-support/release.py:123,676`, `pipeline.py:1042`, `BoundReleaseAssets`, `verify_artifacts` | Assume one arm64 ZIP | Per-platform asset schema; accept `engine: null` |
 | `build-support/pipeline.py` `guarded()`, `simulation_profile()`, `build-support/simulation.py`, `scripts/run_simulation_qa.py` | Hard-coded `/usr/bin/git`, `/usr/bin/swiftc`, `/bin/bash`, `sandbox-exec` | Linux twin using `bwrap`; paths from `shutil.which` |
 | `conftest.py` | Sets `HARBOR_HOME` only; credential lock files resolve under the real `~/.moe` | Also set `HOME` to the temporary directory |
 | `service/parent_watch.py:30,64` | `decide()` watches only `Harbor` or `HarborApp`, and its only "gone" test is `parent <= 1`; the later `watch()` loop already ends on any ppid change | Frame comparison in `decide()`, `PR_SET_PDEATHSIG` |

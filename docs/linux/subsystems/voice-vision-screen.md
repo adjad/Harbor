@@ -129,7 +129,7 @@ removed.
 - New file `service/voice_stt.py`: `transcribe(pcm16_16k_mono: bytes) -> str`. On Linux,
   `voice._resolve` and `voice._require_audio` stop reading oMLX status rows. They pick, in order:
   the local sherpa-onnx worker; the existing cloud `input_audio` path when the cloud-everything
-  profile is on; otherwise `VoiceUnavailable("Download the speech model in Settings > Voice")`.
+  profile is on; otherwise `VoiceUnavailable("Download the speech model in Settings > General > Voice")`.
 - The contract is unchanged: WAV 16 kHz mono 16-bit, at most 30.5 s, returns text or `''`, raises
   `VoiceUnavailable` (409), `TimeoutError` (503), `ValueError` (400). The `/voice/transcribe` route
   also turns any other exception into a 502 ("couldn't make out that recording"), so a recogniser
@@ -211,7 +211,9 @@ removed.
 - `service/meetings.py` and `service/meetings_api.py` are unchanged. The Linux client is the same
   recorder as voice, producing 16 kHz mono windows and POSTing base64 WAV to
   `POST /meetings/{id}/windows` with `seq`. Keep a 0.5 s overlap or a silence cut so a word is not
-  split. The 3 hour cap, 120 s stale close and one-meeting-at-a-time rules are server side.
+  split. The 3 hour cap, 120 s stale close and one-meeting-at-a-time rules are server side, as is
+  the rule that each part's notes are saved in the meeting file (`partial_notes`) so a write-up
+  that timed out continues on "Write again".
 - **Call audio**: resolve the default sink (`pactl get-default-sink`, or parse `wpctl status`) and run
   `pw-record --raw --target <sink-node-name> -P '{"stream.capture.sink": true}' --rate 16000 --channels 1 --format s16 -`.
   The `pw-cat` manual documents `--target` (a node name or object serial) and `-P` (stream
@@ -616,14 +618,15 @@ and need checking on that distro.
 
 ## Changes to existing code
 
-These behave wrongly or unsafely on Linux today. Line numbers are as of `afe1e35`.
+These behave wrongly or unsafely on Linux today. Line numbers are as of `afe1e35`, except the
+`vision.py` and `mail_attachments.py` ones, which were re-checked at `1b8499a`.
 
 | Where | What happens on Linux today | Fix |
 |---|---|---|
 | `service/voice.py` (`_resolve` ~189, `_require_audio` ~215, `_ask_model` ~271) | Gate on oMLX status rows. Any other engine fails closed, so voice, Meet, audio attachments and video soundtracks all stop together. | Pick the STT backend behind these three functions (How, Speech to text). Contract unchanged. |
-| `service/voice.py` strings ("Voice works only with a model on this Mac", cache comments) and `service/meetings_api.py` `audio_destination`, `service/mail_attachments.py:2367` ("recognised on this Mac") | Wrong wording for Linux, shown to the user. | Wording layer keyed by platform (DESIGN section 10). |
+| `service/voice.py` strings ("Voice works only with a model on this Mac", cache comments) and `service/meetings_api.py` `audio_destination`, `service/mail_attachments.py:2369` ("recognised on this Mac") | Wrong wording for Linux, shown to the user. | Wording layer keyed by platform (DESIGN section 10). |
 | `service/voice.py` `clean_transcript`, `_NO_SPEECH` | Tuned to a chat model's replies. | Keep; add Whisper silence phrases. |
-| `service/vision.py:643` | Calls the private `voice._transcribe`. | Keep working through the same backend; add a test that covers the video path. |
+| `service/vision.py:713` | Calls the private `voice._transcribe`. | Keep working through the same backend; add a test that covers the video path. |
 | `service/encoders.py`, `service/main.py` `/encoders/prewarm` | Answers `not_bundled` (HTTP 200) when there is no bundled engine, so nothing breaks. | Leave as is; add `/voice/warm`. |
 | `service/tools/speech_tools.py:39-58` | Runs `/usr/bin/say`; a missing binary raises `FileNotFoundError` out of the tool. | Shared `service.speech` backend; catch `OSError`; `shutil.which` guards. |
 | `service/documents.py` (`CHILD_SANDBOX` ~183, `_contained` ~328, `child_footprint` ~145, `_self_test`) | No `sandbox-exec`, so readers run unsandboxed after one log warning; `child_footprint` returns `None`, so the 1.5 GB cap is never enforced. Nothing fails, so the loss is silent. | `harbor-jail`; `/proc` footprint; fail closed; startup self-test. |

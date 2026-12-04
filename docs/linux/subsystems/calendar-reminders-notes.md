@@ -39,8 +39,13 @@ permission to the app process. The service never touches EventKit.
   (`calendar.readonly`, plus or minus 7 days, every 300 seconds, rows prefixed `gcal:`, always
   `calendar_writable=false`). Harbor-only reminders (`assistant_store.add_manual`) work with no
   native store and still get lead-time alerts (`service/assistant/reminders.py`).
-- **Google Tasks is mostly absent.** `service/google_workspace.py` requests `tasks.readonly` for the
-  third-party `workspace-mcp` tools. Nothing reads Tasks into Day or Brief, and nothing writes them.
+- **Google Tasks is read and written by `service/google_tasks_source.py`.** It reads each
+  switched-on account's task lists every 300 seconds into `~/.moe/google_tasks/tasks.json`, shows
+  them in Brief, Day, `get_upcoming` and `search_reminders`, and writes through the reminder tools
+  (`add_reminder` with `task_list`, `update_reminder`, `complete_reminder`, `cancel_event`) and the
+  Day's Mark done and Cancel. It uses the full `tasks` scope, the date only (no time of day), and
+  re-reads a task before every change. It needs no Apple code, so it is pure Python that Linux
+  reuses. `workspace-mcp` keeps four Tasks read tools; its Tasks writers are blocked.
 
 The HTTP and event contracts are already neutral. The Apple-specific part is the executor and the
 readers behind them.
@@ -66,7 +71,7 @@ about it is shown to the user.
 | Open event in the calendar app | `ical://` link | Google link opens in the browser; every other source opens an in-card detail view | works with a limit |
 | Day plan written to a calendar | EventKit, opt-in | Same planner in Python; Google, CalDAV, EDS writers | works |
 | Reminders read | EventKit | CalDAV VTODO, Google Tasks, EDS task lists, `.ics` VTODO, Harbor-only store | works with a limit |
-| Reminders create, update, complete, delete | EventKit, verified, ledger | Same ledger and contract; CalDAV and EDS write, Google Tasks writes dates only | works with a limit |
+| Reminders create, update, complete, delete | EventKit, verified, ledger | Same ledger and contract for CalDAV and EDS. Google Tasks keeps its existing in-service contract (`google_tasks_source.py`: re-read before every change, read-back after, bounded writes), dates only | works with a limit |
 | Harbor-only reminders and lead-time alerts | App shows them | Service engine unchanged; the shell shows the notification | works |
 | Alert from an OS alarm (EKAlarm) | macOS rings it | Harbor always rings its own; a VALARM is written only for other devices | works with a limit |
 | Stale reminder Keep/Delete | Uses creation date | Same rules; Google Tasks has no creation date, so never "stale" | works with a limit |
@@ -82,7 +87,7 @@ about it is shown to the user.
 | Day tab, free-time and planning tools | Native syncs feed them | Unchanged Python; only the "fix it" buttons change | works |
 | Source access and "connect" prompts | TCC, System Settings links | New `reason_kind` values and one "Connect your calendar, tasks and notes" card | works |
 | Todoist | n/a | Not planned for v1 | later |
-| `workspace-mcp` as the Tasks path | Read-only tools | Replaced by a Harbor Google Tasks provider; the MCP stays optional for Drive and Docs | dropped |
+| `workspace-mcp` as the Tasks path | Four read tools only; writers blocked | Already replaced by `google_tasks_source.py` on macOS; Linux reuses it. The MCP stays optional for Drive and Docs | dropped |
 | Series-wide and "this and following" recurring edits | Not offered (every write uses `.thisEvent`) | Refused with a clear message | dropped |
 | Calendar and tasks in the Flatpak edition (after v1, reduced, never the primary format; no Snap) | n/a | Network providers and folders work; the EDS helper does not | works with a limit |
 
@@ -139,12 +144,14 @@ Keep `service/google_calendar_source.py` as the base.
 - **Scopes.** Writing needs `https://www.googleapis.com/auth/calendar.events`; Tasks needs
   `https://www.googleapis.com/auth/tasks`. Keep `calendar.readonly` as well: `calendarList.list`
   (which gives `accessRole` and the calendar names) does not accept `calendar.events`. The current
-  consent already asks for `calendar.readonly` and `tasks.readonly` (the latter through
-  `google_workspace.WORKSPACE_SCOPES`, `gmail_source._consent_scopes`). Google does not support
+  consent already asks for `calendar.readonly`, `tasks.readonly` (through
+  `google_workspace.WORKSPACE_SCOPES`) and the write scope `tasks`
+  (`google_tasks_source.TASKS_SCOPE`, added in `gmail_source._consent_scopes`). Google does not support
   incremental authorization for installed apps, so the consent asks for everything the user picked
   in one go, and adding a scope later is a full new consent that replaces the refresh token. The
   scope sets are offered at connect: read only; plus send; plus calendar, tasks and contacts writes.
-  The third set includes the Tasks scope. Existing read-only connections have to re-consent.
+  The Tasks scope is already in every consent on macOS; keep it in the Linux sets as it is.
+  Connections made before it was added still read tasks and show "Reconnect to add Google Tasks".
 - **Flow.** The loopback listener on `127.0.0.1` with PKCE S256 already in
   `service/gmail_source.py` stays. The browser opens through the OpenURI portal when sandboxed,
   otherwise `xdg-open` (the service has no PyGObject, so the shell makes the portal call on the
@@ -350,12 +357,14 @@ active at a time, so one reminder is never written twice.
   `If-Match`.
 - **Google Tasks limit.** The API keeps only the date of `due`, has no creation time, and assigns
   its own id. "Remind me at 9" creates the task with a date and keeps the time in Harbor's own
-  store, which fires the alert. The Harbor reminder id goes in `notes` (`Harbor: <id>`) so a crash
-  can be recovered. The task resource carries an `etag`, but Google's Tasks reference does not
-  document `If-Match` on updates, so a guarded update is not assumed (see "Not yet proven"); until
-  it is proven, re-read the task just before writing and treat a changed `updated` as "changed
-  since I read it". The list call returns 20 tasks a page by default (100 at most), so page through
-  it. Only the Harbor-only store knows the time of day.
+  store, which fires the alert. The writer is `google_tasks_source.py`, unchanged: it does not go
+  through the ledger, and `notes` holds only the person's own notes text. The task resource carries
+  an `etag`, but Google's Tasks reference does not document `If-Match` on updates, so a guarded
+  update is not assumed (see "Not yet proven"). The existing writer re-reads the task just before
+  writing and refuses when its title or date changed, bounds each write (10 seconds to take the
+  account's lock, the change sent within 15 seconds), and reads the result back. The list call
+  returns 20 tasks a page by default (100 at most), so page through it. Only the Harbor-only store
+  knows the time of day.
 - **EDS.** `create_object_sync` and `modify_object_sync` on the task client.
 - **Ledger.** `~/.moe/reminder-action-ledger.json`, 4096 entries, durable write (temporary file,
   `fsync`, rename, set aside a damaged file). The rules come from
@@ -557,9 +566,9 @@ user taps the card's "Show what I have" button:
 - **An OS-level reminder alarm (EKAlarm).** Linux has no universal alarm daemon. Harbor rings its
   own alerts and can write a `VALARM` for other devices.
 - **EDS in Flatpak and Snap.** See "By distro". Network providers cover the same accounts.
-- **`workspace-mcp` as the Tasks path.** It is read-only, only the model can call it, nothing in
-  Day or Brief sees it, and it downloads from PyPI at first use. A Harbor Google Tasks provider
-  replaces it; the MCP server stays optional for Drive and Docs, with a Linux `uv` binary found on
+- **`workspace-mcp` as the Tasks path.** It keeps four read tools, only the model can call it, and it
+  downloads from PyPI at first use. Harbor's own `google_tasks_source.py` already replaces it for
+  Day, Brief and the reminder tools; the MCP server stays optional for Drive and Docs, with a Linux `uv` binary found on
   `PATH` or in `~/.local/bin` (`find_uvx()` already looks there).
 - **iCloud reminders.** `python-caldav` documents that iCloud offers no tasks over CalDAV. iCloud
   calendars work as events only; reminders stay Harbor-only or go to another task provider.
@@ -570,7 +579,7 @@ user taps the card's "Show what I have" button:
 |---|---|---|
 | `service/main.py` (`/assistant/sync/calendar`, `/assistant/sync/notes`, reminders branch) | The only caller of `scheduler.record_sync`; logic lives inside the route | Extract `ingest_calendar_snapshot` and `ingest_notes`; the routes and `ProviderHub` both call them |
 | `service/google_calendar_source.py` | Never calls `record_sync`, so Day and Brief call Calendar "not current" on a Google-only install; rows are read-only; reads plus or minus 7 days every 300 s; no history | Route rows through the ingest function with `coverage_start` and `coverage_end`; make it a read/write provider; poll every 120 s; add `history_page` |
-| `service/gmail_source.py` (`CALENDAR_SCOPE`, `CONSENT_SCOPES`) | `CONSENT_SCOPES` is `gmail.readonly` plus `calendar.readonly`; `_consent_scopes()` adds the read-only Workspace scopes, which include `tasks.readonly` and `contacts.readonly` | Tiered consent: add `calendar.events` and `tasks` (see "Google Calendar") |
+| `service/gmail_source.py` (`CALENDAR_SCOPE`, `CONSENT_SCOPES`) | `CONSENT_SCOPES` is `gmail.readonly` plus `calendar.readonly`; `_consent_scopes()` adds the read-only Workspace scopes (`tasks.readonly`, `contacts.readonly` and others) and the `tasks` write scope | Tiered consent: add `calendar.events` and Gmail send; `tasks` is already there (see "Google Calendar") |
 | `service/config/google_tokens.py` | `/usr/bin/security` missing, refresh token and client secret go to `~/.moe/gmail.json` in plain text | Secret Service backend, encrypted-file fallback with a passphrase; no plain-file fallback (DESIGN.md section 10) |
 | `service/google_workspace.py` | `BUNDLED_UVX` points inside a macOS bundle; `workspace-mcp` credentials are written under `~/.moe/google_workspace/credentials` | Linux `uv` lookup; keep the MCP optional; keep its credentials out of the plain-file path |
 | `service/assistant/outbox.py` | `request()` returns "Harbor app is not connected; Calendar was not changed" when no event subscriber exists | `OutboxExecutor` counts as a subscriber; the gate then applies only to notifications |
@@ -578,7 +587,7 @@ user taps the card's "Show what I have" button:
 | `service/assistant/today.py` (`ACCESS_KINDS`), `service/tools/access_needed.py`, `service/assistant/sync_status.py` | Only Apple vocabulary; an unknown kind shows a generic sentence and no fix prompt; a source that never reports reads `app_not_reporting` after 125 s with "Quit and reopen Harbor" | Add the Linux `reason_kind` values and their sentences; post a first "not connected" report at startup |
 | `service/tools/notes_write.py` | `_osa` runs `osascript` unguarded; `FileNotFoundError` escapes `create_note` | Provider calls; register the tools only when a notes provider is set |
 | `service/tools/timers_alarms.py` (`_notify`, `_pause_media`) | Both call `osascript`; the exceptions are swallowed, so timers fail silently | SSE `timer` event and MPRIS, as above |
-| `service/tools/assistant_tools.py` | `add_calendar_event` and `add_reminder` text says "macOS Calendar", "Apple Reminders", "this Mac" and "Apple status unverified"; line 1571 says "can't be changed from this Mac" | Wording generated from the active provider names; the tuned model was trained on the Mac wording, so re-run the routing and corpus tests (`tests/test_outbound_shell_gate.py`) |
+| `service/tools/assistant_tools.py` | `add_calendar_event` and `add_reminder` text says "macOS Calendar", "Apple Reminders", "this Mac" and "Apple status unverified"; line 1712 says "can't be changed from this Mac" | Wording generated from the active provider names; the tuned model was trained on the Mac wording, so re-run the routing and corpus tests (`tests/test_outbound_shell_gate.py`) |
 | `service/meetings.py` | Service half is portable; audio goes to an Apple-only model path | Unchanged here; the capture and transcription adapter belong to the voice subsystem |
 | `service/calendar_planning.py`, `calendar_time_intent.py`, `tasks/reminder_batch.py` | Import only the standard library and other `service/tasks` and `utterance_shape` modules (read, not run). None of the three uses `strftime` with `%-I` or `%-d`; those are in `assistant/brief.py`, `assistant/store.py`, `assistant/checkin.py`, `assistant/day_agenda.py` and `vision.py`, which work on glibc and are not part of this subsystem's port | Ship unchanged |
 | Behavior learning consumers | The Mac store holds 365 days of past events; the Linux routine window is minus 7 to plus 30 | Check that no Day, Brief or behavior consumer reads the store for past rows beyond 7 days; history stays on the paged `behavior/history` path |
