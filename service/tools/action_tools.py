@@ -2158,6 +2158,13 @@ async def send_chat(app: str, to: str, text: str, resolved_to: str = "") -> str:
     if res.status == "not_sent" and res.dispatch_started is False:
         return _not_sent(f"(the {adapter.label} message was NOT sent: "
                          f"{res.error or 'unknown error'})")
+    if (res.status == "not_sent" and res.refused_by_platform is True
+            and not adapter.capabilities.native_reader):
+        # The platform's own API refused this exact request: its answer is the
+        # proof that nothing was posted (base.SendResult.refused_by_platform).
+        from service.safety.redaction import scrub
+        why = scrub(str(res.error or ""))[0][:200].strip() or "it gave no reason"
+        return _not_sent(f"(the {adapter.label} message was NOT sent: {adapter.label} refused it: {why})")
     if res.status in {"sent", "delivered"}:
         _note_verified_send(f"the {adapter.label} message to {display}")
         return (f"Sent to {display} on {adapter.label}."

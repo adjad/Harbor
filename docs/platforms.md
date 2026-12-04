@@ -50,18 +50,56 @@ class PlatformAdapter:
 
 - `Channel(id, label, kind, group_id="", group_label="")`. `kind` is one of `dm`,
   `group` or `channel`. `group_*` is a Slack workspace or a Discord server.
-- `SendResult(status, error="", dispatch_started=True, action_id="", permalink="", display="", extra={})`.
+- `SendResult(status, error="", dispatch_started=True, action_id="", permalink="", display="", extra={}, refused_by_platform=False)`.
   `status` is one of `sent`, `delivered`, `handed_over`, `not_sent` or `unknown`.
-  - `not_sent` with `dispatch_started=False` is the only result that reads as
-    "nothing was sent".
-  - Every other result that isn't sent, delivered or handed over is reported as
-    unknown, never as a failure.
+  See "Send results" below for what each one proves.
+- `note_diagnostics(diagnostics: dict)` is optional. Only native readers use it.
+  After each `POST /platforms/{id}/sync`, the API passes the app's diagnostics
+  to an adapter that defines it. Only string keys with flat values (bool,
+  number, short string or null) get through. Treat them as status only, never
+  as a credential or an instruction.
 - The default `resolve_target` matches a selected channel by its id or label.
   The default `send` refuses and sends nothing.
 - `connect()` reads its tokens with `credentials.read_token_async(account)`.
   Never log a token, put it in an exception message, or return it.
 - A native reader (`capabilities.native_reader`, which is WhatsApp) has no listener.
   The app posts what it reads to `POST /platforms/whatsapp/sync`.
+- At service start, `registry.start_all()` (run as a background task) reconnects
+  each token platform that has a required token saved. It calls `connect()`
+  once, waits at most 30 seconds, and starts the listener if that worked. A
+  failure becomes the platform's status ("Open Settings › Apps to connect
+  again") and is never retried. Settings' own Connect or Disconnect clears it.
+
+### Send results
+
+| Result | Means | `send_chat` says |
+| --- | --- | --- |
+| `sent` / `delivered` | The platform confirmed the message | Sent |
+| `handed_over` | Placed in the app; it may still be waiting there | Handed over |
+| `not_sent`, `dispatch_started=False` | Nothing left Harbor: the adapter's own checks, or the outbox's proof | Not sent |
+| `not_sent`, `refused_by_platform=True` | The platform's API refused this request | Not sent, with the platform's reason |
+| anything else | Not proven either way | Outcome unknown; check before retrying |
+
+`refused_by_platform` is for adapters that call the platform's API themselves
+(Slack, Discord). An authenticated error response to the request for this
+send proves nothing was posted. Examples:
+
+- Slack `ok: false` with an error code (`missing_scope`, `channel_not_found`,
+  `not_in_channel`, `restricted_action`).
+- A Discord 4xx (403 Missing Permissions, 404 Unknown Channel).
+- A final 429 that the adapter does not retry.
+
+Never set it for:
+
+- a timeout, a dropped connection, a 5xx, or a response that can't be read;
+- a send where an earlier attempt's outcome is unknown, because a later refusal
+  says nothing about that attempt;
+- a native reader. `send_chat` ignores the flag for those, so WhatsApp's app
+  results keep following `outbox.py`.
+
+The error text is scrubbed of anything that looks like a credential and cut to
+200 characters before it is shown. Put the platform's error code in `extra`
+(for example `extra["slack_error"]`).
 
 ## Store, selection and credentials
 
@@ -74,6 +112,7 @@ replace(platform, records, *, read_at=None) -> int      # a full read; selected 
 mark_ready(platform) -> None
 mark_unavailable(platform, reason, kind="") -> None     # kind in REASON_KINDS
 drop_channels(platform, channel_ids) -> int
+remove(platform, message_ids) -> int                    # messages deleted on the platform; saved at once
 erase(platform) -> None
 messages(platform, channel_id=None) -> list[ChatMessage]
 count(platform) -> int
@@ -274,3 +313,29 @@ post nothing.
 - `handle()` never raises.
 - An adapter that cannot honour `"private"` posts nothing.
 - Today it always answers "Harbor isn't answering questions here yet."
+
+## Tests
+
+Every test module that touches `MOE_DIR / "platforms"` calls the shared guard
+first, before importing anything from `service`:
+
+```python
+from tests.platform_test_home import require_isolated_harbor_home
+require_isolated_harbor_home()
+```
+
+The guard refuses to run, before anything is created or deleted, unless all of
+the following hold:
+
+- `HARBOR_HOME` is set and not blank;
+- it is inside the system's temporary folders;
+- it is not the account's real `~/.moe`, a folder inside it, or a folder that
+  contains it. The account's home comes from the password database, so a
+  changed `$HOME` doesn't hide it;
+- `service.paths` resolved `MOE_DIR` to that same folder.
+
+The repository's `conftest.py` already sets a temporary `HARBOR_HOME` for a
+normal pytest run. The guard covers the ways around it: `--noconftest`, another
+rootdir, a script, or a runner that builds the environment by hand. The adapter
+and delegate test modules use the same two lines.
+

@@ -481,6 +481,34 @@ def test_send_chat_not_sent_and_unknown_outcomes(monkeypatch):
     assert classify_tool_outcome("send_chat", handed).status == "succeeded"
 
 
+def test_a_platform_refusal_is_proof_only_from_an_api_adapter_and_only_when_flagged(monkeypatch):
+    from service.tools.registry import (_OutboundUnknownResult, REGISTRY, classify_tool_outcome,
+                                        not_sent_receipt)
+    refused = SendResult("not_sent", "missing_scope " + FAKE_SLACK_USER, refused_by_platform=True,
+                         extra={"slack_error": "missing_scope"})
+    connect_fake(monkeypatch, refused)
+    selection.set_selected("slack", ["C100"])
+    result = run_send(app="slack", to="#general", text="hello")
+    assert not_sent_receipt(REGISTRY["send_chat"], result)
+    assert classify_tool_outcome("send_chat", result).status == "failed"
+    assert "Slack refused it: missing_scope" in result and FAKE_SLACK_USER not in result
+    # Without the flag, or not "not_sent", it stays unknown.
+    for outcome in (SendResult("not_sent", "timeout"),
+                    SendResult("unknown", "x", refused_by_platform=True),
+                    SendResult("handed_over", refused_by_platform=True)):
+        connect_fake(monkeypatch, outcome)
+        selection.set_selected("slack", ["C100"])
+        unclear = run_send(app="slack", to="#general", text="hello")
+        assert not not_sent_receipt(REGISTRY["send_chat"], unclear)
+        assert classify_tool_outcome("send_chat", unclear).status in {"unknown", "succeeded"}
+    # A native reader's result never uses it: the app reports through outbox.py.
+    fake = connect_fake(monkeypatch, refused)
+    fake.capabilities = type(fake.capabilities)(can_read=True, can_send=True, native_reader=True)
+    selection.set_selected("slack", ["C100"])
+    native = run_send(app="slack", to="#general", text="hello")
+    assert type(native) is _OutboundUnknownResult
+
+
 def test_send_chat_when_nothing_is_connected_sends_nothing():
     from service.tools.registry import REGISTRY, not_sent_receipt
     result = run_send(app="discord", to="#general", text="hello")
