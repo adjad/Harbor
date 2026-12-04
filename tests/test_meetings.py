@@ -309,3 +309,178 @@ def test_two_presses_at_once_add_one_reminder(client, monkeypatch):
     run(twice())
     assert added == ["Send the slides"] and not M._reminding
     assert M._load(meeting["id"])["notes"]["action_items"][0]["reminder"] == "2099-01-05"
+
+
+# --- time budgets on slower Macs (M1-M4) --------------------------------------------
+# A stand-in engine takes as long as the Mac would, on a clock scaled by tests/slow_engine.SCALE.
+
+from pathlib import Path
+
+from tests.slow_engine import M1, SCALE, SlowEngine, scaled_budgets
+
+SIXTY_MINUTES = "".join(f"Sam said point {i} moves to Thursday and Maya agreed to send slide {i}. "
+                        for i in range(720))      # about 54k characters: an hour of speech
+
+
+def _notes_reply(messages):
+    return json.dumps(NOTES) if "JSON" in messages[0]["content"] else "- They moved the launch to Thursday."
+
+
+@pytest.fixture
+def slow_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "home"))
+    for name in ("_NOTES_TIMEOUT_S", "_CALL_S", "_NOTES_MAX_S", "_MIN_LEFT_S"):
+        monkeypatch.setattr(M, name, getattr(M, name) * SCALE)
+    yield
+    idle._foreground_turns = 0
+    from service.inference import throughput
+    throughput._reset_for_tests()
+
+
+def _stopped(text: str) -> str:
+    meeting = {"id": M.secrets.token_hex(6), "title": "", "status": "stopped", "started_at": M.time.time(),
+               "touched_at": M.time.time(), "ended_at": M.time.time(), "notes": None, "error": "",
+               "heard_s": 3600.0, "missed_s": 0.0,
+               "segments": [{"seq": 0, "seconds": 3600.0, "text": text, "heard": True}]}
+    M._save(meeting)
+    return meeting["id"]
+
+
+def _finish_with(engine, monkeypatch, meeting_id):
+    monkeypatch.setattr(V, "_resolve", lambda: (engine, MODEL))
+    return run(M.finish(meeting_id))
+
+
+def test_an_hour_long_meeting_gets_notes_on_a_base_m1(slow_home, monkeypatch):
+    scaled_budgets(monkeypatch, "m1")
+    engine = SlowEngine(M1, reply=_notes_reply)
+    meeting_id = _stopped(SIXTY_MINUTES)
+    done = _finish_with(engine, monkeypatch, meeting_id)
+    assert done["status"] == "done" and done["error"] == "" and done["notes"]["summary"]
+    parts = len(M._chunks(SIXTY_MINUTES))
+    assert parts >= 9 and len(engine.calls) == parts + 1
+    # The old single 120 s budget could not hold this on a base M1; the new one does.
+    assert sum(engine.simulated) > 120.0
+    assert M.local_notes_budget(SIXTY_MINUTES) / SCALE > sum(engine.simulated)
+    assert "partial_notes" not in M._load(meeting_id)          # dropped once the notes are written
+
+
+def test_the_m5_pro_keeps_its_two_minutes():
+    import os
+    from unittest.mock import patch as env_patch
+    from service.inference import throughput
+    with env_patch.dict(os.environ, {"HARBOR_PERF_CLASS": "m5_pro"}):
+        throughput._reset_for_tests()
+        assert M.local_notes_budget(SIXTY_MINUTES) == M._NOTES_TIMEOUT_S == 120.0
+        assert M.local_notes_budget("Hi.") == 120.0
+        # Each part's own time is the fixed one there; the estimate is far inside it.
+        assert M._call_budget(M._CHUNK_CHARS, 400, M._CALL_S) == M._CALL_S == M._NOTES_TIMEOUT_S
+    throughput._reset_for_tests()
+
+
+def test_on_the_m5_pro_every_call_has_the_rest_of_the_shared_two_minutes(monkeypatch):
+    """No call's own time cuts it short of the write-up's deadline there, as before:
+    a part that waits for a busy engine still has the whole two minutes."""
+    from service.inference import throughput
+    monkeypatch.setenv("HARBOR_PERF_CLASS", "m5_pro")
+    throughput._reset_for_tests()
+    given = []
+
+    async def ask(client, model, system, material, max_tokens, deadline):
+        given.append(deadline)
+        return json.dumps(NOTES) if "JSON" in system else "- notes"
+    monkeypatch.setattr(M, "_ask", ask)
+    deadline = M.time.monotonic() + M.local_notes_budget(SIXTY_MINUTES)
+    run(M.write_notes(SIXTY_MINUTES, client=SimpleNamespace(managed=True), model=MODEL, deadline=deadline))
+    assert len(given) == len(M._chunks(SIXTY_MINUTES)) + 1
+    assert given and all(d == deadline for d in given)
+    throughput._reset_for_tests()
+
+
+def test_a_write_up_that_runs_out_of_time_keeps_its_parts_and_resumes(slow_home, monkeypatch):
+    scaled_budgets(monkeypatch, "m1")
+    meeting_id = _stopped(SIXTY_MINUTES)
+    parts = len(M._chunks(SIXTY_MINUTES))
+    stalled = SlowEngine(M1, reply=_notes_reply, slow_after=3, stall=10.0)
+    first = _finish_with(stalled, monkeypatch, meeting_id)
+    assert first["status"] == "stopped" and first["notes"] is None
+    assert "continues from where it stopped" in first["error"] and "busy" not in first["error"]
+    assert "partial_notes" not in first                       # never shown to the app
+    kept = M._load(meeting_id)["partial_notes"]
+    assert len(kept) == 3 and all(v.startswith("- They moved") for v in kept.values())
+
+    steady = SlowEngine(M1, reply=_notes_reply)
+    second = _finish_with(steady, monkeypatch, meeting_id)
+    assert second["status"] == "done" and second["notes"]["summary"]
+    assert len(steady.calls) == parts - 3 + 1                  # only the parts not yet noted, then the notes
+    final = steady.calls[-1]["messages"][1]["content"]
+    assert final.count("- They moved the launch") == parts     # every part's notes reach the write-up
+    assert "partial_notes" not in M._load(meeting_id)
+
+
+def test_a_changed_part_is_noted_again():
+    pieces = M._chunks(SIXTY_MINUTES)
+    assert M._piece_key(pieces[0]) == M._piece_key(str(pieces[0]))
+    assert M._piece_key(pieces[0]) != M._piece_key(pieces[0] + " Also lunch.")
+
+
+def test_busy_is_said_only_when_the_engine_was_busy(slow_home, monkeypatch):
+    scaled_budgets(monkeypatch, "m1")
+    meeting_id = _stopped("We agreed to ship on Thursday.")
+    engine = SlowEngine(M1, reply=_notes_reply)
+    monkeypatch.setattr(idle, "in_flight", lambda key: 1)        # something else holds the model
+    busy = _finish_with(engine, monkeypatch, meeting_id)
+    assert busy["error"] == M._BUSY and not engine.calls
+
+
+def test_too_slow_is_not_reported_as_busy(slow_home, monkeypatch):
+    scaled_budgets(monkeypatch, "m1")
+    meeting_id = _stopped("We agreed to ship on Thursday.")
+    crawling = SlowEngine(M1, reply=_notes_reply, slow_after=0, stall=20.0)
+    slow = _finish_with(crawling, monkeypatch, meeting_id)
+    assert slow["status"] == "stopped" and "busy" not in slow["error"] and "try again in a moment" not in slow["error"]
+    assert slow["error"].startswith("This Mac couldn't finish the notes in time") and "read in full" in slow["error"]
+
+
+def test_the_app_waits_at_least_as_long_as_the_longest_write_up():
+    import re
+    swift = (Path(__file__).resolve().parents[1] / "app/Sources/HarborApp/MeetingNotes.swift").read_text()
+    found = re.search(r"static let finishTimeout: TimeInterval = ([\d_]+)", swift)
+    assert found and '"meetings/\\(id)/finish", timeout: Self.finishTimeout' in swift
+    assert float(found.group(1).replace("_", "")) >= M._NOTES_MAX_S + 30
+
+
+def test_a_call_cut_short_by_a_busy_engine_is_busy_not_too_slow(slow_home, monkeypatch):
+    """Other work held the model for most of the time: the short call left over ran out,
+    but the cause was contention, so the person is told to try again, not to ask for less."""
+    scaled_budgets(monkeypatch, "m1")
+    meeting_id = _stopped("We agreed to ship on Thursday.")
+    crawling = SlowEngine(M1, reply=_notes_reply, slow_after=0, stall=20.0)
+    budget = M.local_notes_budget("We agreed to ship on Thursday.")
+    freed = M.time.monotonic() + 0.9 * budget
+    monkeypatch.setattr(idle, "in_flight", lambda key: 1 if M.time.monotonic() < freed else 0)
+    busy = _finish_with(crawling, monkeypatch, meeting_id)
+    assert crawling.calls and busy["status"] == "stopped" and busy["error"] == M._BUSY
+
+
+def test_a_cloud_timeout_does_not_blame_this_mac(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "home"))
+    meeting_id = _stopped("We agreed to ship on Thursday.")
+
+    class HungCloud:
+        managed = False
+
+        def activity_key(self, model):
+            return "cloud"
+
+        async def chat(self, model, messages, **kwargs):
+            await asyncio.sleep(5)
+    monkeypatch.setattr(M, "_CLOUD_NOTES_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(M, "_cloud_notes", lambda client: True)
+    monkeypatch.setattr(M, "_MIN_LEFT_S", 0.05)
+    try:
+        done = _finish_with(HungCloud(), monkeypatch, meeting_id)
+    finally:
+        idle._foreground_turns = 0
+    assert done["status"] == "stopped" and done["error"] == M._CLOUD_TOO_SLOW
+    assert "This Mac" not in done["error"]
