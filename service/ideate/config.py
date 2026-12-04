@@ -85,6 +85,23 @@ RELEASE_AFTER_S = 90.0
 # a 12.5 GB model while Inkling loaded froze a 24 GB Mac until the watchdog restarted it.
 MODEL_RESIDENT_BYTES = int(15.1 * 1024**3)
 MEMORY_MARGIN_BYTES = 3 * 1024**3
+# The smallest Mac Ideate runs on. Inkling plus the margin is about 18.1 GB of *free* memory, which a
+# 16 or 18 GB Mac never has, and macOS, Harbor and the user's apps need about 6 GB besides: 24 GB Macs
+# (the one Ideate was built on) work with big apps closed. Below this the tab says the Mac is too small,
+# a start is refused, and Ask's model is never unloaded for a load that cannot fit. The app mirrors it
+# (IdeateGPULimit.minimumPhysicalBytes, WildcardTabs.ideateMinimumPhysicalBytes).
+MIN_PHYSICAL_BYTES = 24 * 1024**3
+# Before Ideate unloads Harbor's other models it checks that free memory plus what they hold (the
+# engine's measured sizes, plus the Ask model's on-demand encoders) could reach Inkling's need.
+# Unloading frees more than that (the warm model's KV and prefix caches, buffers), so this early check
+# refuses only when even this generous allowance falls short; the real check after the unload still
+# applies.
+EVICT_SLACK_BYTES = 4 * 1024**3
+# The estimate-based refusal before unloading (free + Harbor's measured models + slack
+# still short) is off until it has been measured on a 24 GB Mac with Ask warm: the
+# warm model's caches may exceed the slack and refuse runs that used to start there.
+# Below the memory floor Ideate is refused before any unload regardless.
+EARLY_REFUSAL_BY_ESTIMATE = False
 # How long Ideate waits for the models it unloaded to leave memory before checking.
 EVICT_SETTLE_S = 30.0
 # A run that starts while an Ask turn is answering waits this long for it before taking the engine.

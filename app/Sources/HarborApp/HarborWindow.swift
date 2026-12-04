@@ -83,7 +83,11 @@ final class HarborWindowController {
 
     private func present() {
         if window == nil {
-            let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 740),
+            // 1120 x 740 where it fits; on a 13-inch display at a scaled mode or a
+            // small monitor, the room under the menu bar and above the Dock.
+            let room = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+            let size = Self.fitted(Self.preferredSize, in: room)
+            let win = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                                styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
                                backing: .buffered, defer: false)
             win.title = "Harbor"
@@ -93,10 +97,17 @@ final class HarborWindowController {
             win.contentView = NSHostingView(rootView: ChatRootView(store: store, launchers: launchers,
                                                                    navigation: navigation))
             win.center()
-            win.minSize = NSSize(width: 820, height: 560)
+            win.minSize = NSSize(width: min(Self.minimumSize.width, size.width),
+                                 height: min(Self.minimumSize.height, size.height))
             win.isReleasedWhenClosed = false
             Self.carryOverSavedFrame()
             win.setFrameAutosaveName(Self.autosaveName)
+            // A frame saved on a bigger display (an external monitor, or a mode with
+            // more space) comes back inside the screen it opens on.
+            if let visible = (win.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
+                let kept = Self.constrained(win.frame, to: visible)
+                if kept != win.frame { win.setFrame(kept, display: false) }
+            }
             window = win
             closeObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.willCloseNotification, object: win, queue: .main
@@ -108,6 +119,31 @@ final class HarborWindowController {
         NSApp.activate(ignoringOtherApps: true)
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    static let preferredSize = NSSize(width: 1120, height: 740)
+    static let minimumSize = NSSize(width: 820, height: 560)
+    /// Room left around a window sized to the screen.
+    static let screenMargin: CGFloat = 20
+
+    /// `size`, no bigger than `room` less a margin on every side. No room known
+    /// (no screen): `size` as it is.
+    static func fitted(_ size: NSSize, in room: NSRect?) -> NSSize {
+        guard let room, room.width > 0, room.height > 0 else { return size }
+        return NSSize(width: min(size.width, max(room.width - 2 * screenMargin, 1)).rounded(.down),
+                      height: min(size.height, max(room.height - 2 * screenMargin, 1)).rounded(.down))
+    }
+
+    /// `frame` moved, and shrunk only if it must be, to lie inside `visible`.
+    /// A frame already inside is returned unchanged.
+    static func constrained(_ frame: NSRect, to visible: NSRect) -> NSRect {
+        guard visible.width > 0, visible.height > 0 else { return frame }
+        var kept = frame
+        kept.size.width = min(frame.width, visible.width)
+        kept.size.height = min(frame.height, visible.height)
+        kept.origin.x = min(max(frame.minX, visible.minX), visible.maxX - kept.width)
+        kept.origin.y = min(max(frame.minY, visible.minY), visible.maxY - kept.height)
+        return kept
     }
 
     /// Keep the window where the person last left it across the rename: copy the

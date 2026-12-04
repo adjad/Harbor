@@ -22,6 +22,19 @@ def run(coro):
     return asyncio.run(coro)
 
 
+@pytest.fixture(autouse=True)
+def _tuned_mac(monkeypatch):
+    """The pass counts below are the M5 Pro's, where they were tuned. Slower Macs plan
+    fewer passes from their speed: the tests at the end of this file (from
+    test_a_base_m1_plans_fewer_parts_spread_over_the_whole_file) and tests/test_documents.py
+    cover those."""
+    from service.inference import throughput
+    monkeypatch.setenv("HARBOR_PERF_CLASS", "m5_pro")
+    throughput._reset_for_tests()
+    yield
+    throughput._reset_for_tests()
+
+
 def filler(chars: int, seed: str = "The committee reviewed the routine maintenance schedule for the building.") -> str:
     out, size, i = [], 0, 0
     while size < chars:
@@ -972,3 +985,54 @@ def test_a_marker_hidden_behind_blanks_is_not_taken_for_a_real_one_in_search():
             + "\n [Page 3]\nthe quarterly yield was nine percent\n")
     found = L.retrieve("[Pages: 3]\n" + body, "quarterly yield", 5000)
     assert found is not None and "quarterly yield" in found.text
+
+
+# ------------------------------------------------------- passes on slower Macs (M1-M4)
+
+def _class(monkeypatch, name):
+    from service.inference import throughput
+    monkeypatch.setenv("HARBOR_PERF_CLASS", name)
+    throughput._reset_for_tests()
+
+
+def test_a_base_m1_plans_fewer_parts_spread_over_the_whole_file(monkeypatch):
+    _class(monkeypatch, "m1")
+    chat = FakeChat()
+    text = filler(1_000_000)
+    budget = L.PassBudget(deadline=time.monotonic() + 120)
+    first_pass = L.pass_seconds(L.PASS_CHARS)
+    assert 30 < first_pass < 60                       # about 40 s a part on a base M1, with margin
+    result = run(L.read_in_parts(text, "big.txt", None, 8000, chat, budget))
+    assert len(chat.calls) == int(120 // first_pass) < L.MAX_PASSES
+    assert "spread evenly through the file" in result.note       # not just the first few parts of six
+    assert f"Part {len(chat.calls)} of {len(chat.calls)}" in chat.calls[-1][0][1]["content"]
+
+
+def test_a_part_starts_only_if_it_fits_before_the_deadline(monkeypatch):
+    _class(monkeypatch, "m1")
+    chat = FakeChat()
+    budget = L.PassBudget(deadline=time.monotonic() + 20)
+    assert budget.available()                                    # time is left, but not a part's worth
+    assert run(L.read_in_parts(filler(100_000), "a.txt", None, 8000, chat, budget)) is None
+    assert not chat.calls and budget.left == L.MAX_PASSES
+    _class(monkeypatch, "m5_pro")                               # the M5 Pro reads a part in about 9 s
+    assert run(L.read_in_parts(filler(100_000), "a.txt", None, 8000, chat, budget)) is not None
+    assert 1 <= len(chat.calls) <= 2
+
+
+def test_later_parts_are_planned_from_the_measured_part():
+    budget = L.PassBudget(deadline=time.monotonic() + 125, pass_s=50.0)
+    assert L.pass_seconds(L.PASS_CHARS, budget) == 50.0 * L.PASS_FIT_MARGIN
+    assert budget.fits(L.pass_seconds(L.PASS_CHARS, budget)) == 2
+    assert L.PassBudget(left=1).fits(1.0) == 1 and L.PassBudget(left=0).fits(1.0) == 0
+
+
+def test_the_measured_time_of_each_part_is_kept(monkeypatch):
+    chat = FakeChat()
+    budget = L.PassBudget()
+
+    async def slow_chat(messages, max_tokens):
+        await asyncio.sleep(0.05)
+        return await chat(messages, max_tokens)
+    run(L.read_in_parts(filler(30_000), "a.txt", None, 8000, slow_chat, budget))
+    assert budget.pass_s is not None and 0.04 < budget.pass_s < 1.0

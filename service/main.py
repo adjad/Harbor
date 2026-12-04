@@ -1990,10 +1990,32 @@ async def voice_transcribe(body: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(error)) from None
     except ValueError as error:
         raise HTTPException(status_code=400, detail=f"Harbor couldn't read that recording ({error}).") from None
-    except (TimeoutError, asyncio.TimeoutError):
-        raise HTTPException(status_code=503, detail="Harbor is busy finishing something else. Try again in a moment.") from None
+    except (TimeoutError, asyncio.TimeoutError) as error:
+        raise HTTPException(status_code=503, detail=_voice_timeout_detail(error)) from None
     except Exception:  # noqa: BLE001 — an engine failure is a failed transcript, never a crash
         raise HTTPException(status_code=502, detail="Harbor couldn't make out that recording. Try again, or type your question.") from None
+
+
+_VOICE_TOO_SLOW = ("That recording took longer than this Mac could hear in time. "
+                   "Try a shorter one, or type your question.")
+_VOICE_CLOUD_TOO_SLOW = ("The cloud model took too long to hear that recording. "
+                         "Try again, or type your question.")
+
+
+def _voice_timeout_detail(error: BaseException) -> str:
+    """Busy (try again) only when the engine was held by other work; otherwise the
+    transcription itself ran out of time, on this Mac or, in cloud-everything mode
+    (where voice.py hears through the remote-only profile's model), on the cloud
+    model. service/voice.py raises TimeoutError("model busy") for its wait on a busy engine."""
+    from service.inference.throughput import BUSY_MESSAGE, EngineBusy, LocalTooSlow
+    if isinstance(error, EngineBusy) or (not isinstance(error, LocalTooSlow) and str(error) == "model busy"):
+        return BUSY_MESSAGE
+    try:
+        from service.inference.remote_policy import remote_only_profile
+        cloud = remote_only_profile() is not None
+    except Exception:  # noqa: BLE001 - an unreadable profile: voice ran on this Mac
+        cloud = False
+    return _VOICE_CLOUD_TOO_SLOW if cloud else _VOICE_TOO_SLOW
 
 
 @app.post("/unload_all")

@@ -163,6 +163,8 @@ def world(tmp_path, monkeypatch):
     script = tmp_path / "fake_pi.py"
     script.write_text(FAKE_PI)
     monkeypatch.setattr(config, "APPROVAL_TIMEOUT_S", 30.0)
+    # Ideate's memory floor reads this Mac; a CI runner has less than 24 GB, so pin a Mac it runs on.
+    monkeypatch.setattr(engine, "physical_bytes", lambda: 24 * 1024**3)
     residency = FakeResidency()
     manager = runner.Manager(
         store.Store(tmp_path / "projects"), FakeAdapter(script), residency,
@@ -420,6 +422,32 @@ def test_status_and_unavailable_reasons(world, monkeypatch, tmp_path):
     monkeypatch.setattr(engine, "models_dir", lambda: tmp_path / "no-models")
     body = client.get("/ideate/status").json()
     assert body["reason"] == "Inkling 2 Mini isn't on this Mac." and body["can_link"] is False
+
+
+@pytest.mark.parametrize("gib", [16, 18])
+def test_a_mac_below_24gb_is_told_it_is_too_small(world, monkeypatch, gib):
+    """Status says so before anything else (even with the model listed), and a start or a
+    follow-up is refused without touching the engine."""
+    manager, client, residency = world
+    monkeypatch.setattr(engine, "physical_bytes", lambda: gib * 1024**3)
+    reason = f"Ideate needs a Mac with 24 GB of memory or more; this one has {gib} GB."
+    body = client.get("/ideate/status").json()
+    assert body["available"] is False and body["ram_too_small"] is True and body["reason"] == reason
+    assert body["harness"] == "pi"            # the rest of the status is still filled in
+    refused = client.post("/ideate/projects", json={"prompt": "x", "kind": "general"})
+    assert refused.status_code == 409 and refused.json()["detail"] == reason
+    with pytest.raises(runner.Unavailable, match="24 GB"):
+        manager.start_new("x", "general")
+    assert residency.ensured == residency.begun == 0 and client.get("/ideate/projects").json()["projects"] == []
+
+
+def test_a_24gb_mac_is_available(world, monkeypatch):
+    _, client, _ = world
+    monkeypatch.setattr(engine, "physical_bytes", lambda: 24 * 1024**3)
+    body = client.get("/ideate/status").json()
+    assert body["available"] is True and body["ram_too_small"] is False and body["reason"] == ""
+    monkeypatch.setattr(engine, "physical_bytes", lambda: 0)          # unreadable: never blocks
+    assert client.get("/ideate/status").json()["available"] is True
 
 
 def test_routes_refuse_web_pages_bad_ids_and_kinds(world):

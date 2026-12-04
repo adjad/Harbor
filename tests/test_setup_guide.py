@@ -299,6 +299,7 @@ def test_fresh_mac_needs_oMLX_first():
 
 def test_intel_mac_is_told_the_engine_needs_apple_silicon(monkeypatch):
     monkeypatch.setattr(guide.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(guide.hardware_mod, "translated", lambda: False)
     for host in (26, 15):            # never blamed on macOS, old or new
         monkeypatch.setattr(guide, "host_macos_major", lambda host=host: host)
         check = _check(_status(installed=(), running=False, is_installed=False), "engine")
@@ -309,6 +310,41 @@ def test_intel_mac_is_told_the_engine_needs_apple_silicon(monkeypatch):
     monkeypatch.setattr(guide.platform, "machine", lambda: "arm64")
     check = _check(_status(installed=(), running=False, is_installed=False), "engine")
     assert "Apple silicon" not in check["detail"] and "macOS 15" in check["detail"]
+
+
+def test_intel_build_on_apple_silicon_is_told_to_get_the_apple_silicon_version(monkeypatch):
+    """Under Rosetta the process reports x86_64, but the Mac can run the engine."""
+    monkeypatch.setattr(guide.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(guide.hardware_mod, "translated", lambda: True)
+    for host in (26, 15):
+        monkeypatch.setattr(guide, "host_macos_major", lambda host=host: host)
+        check = _check(_status(installed=(), running=False, is_installed=False), "engine")
+        # The Intel action, so the setup views show Other options and the remote-only hint.
+        assert check["state"] == "todo" and check["action"] == "unsupported_macos" and "url" not in check
+        assert check["title"] == "This is the Intel version of Harbor"
+        assert "Download the Apple silicon version" in check["detail"]
+        assert "cloud model" in check["detail"] and "OpenRouter" in check["detail"]
+        assert "needs a Mac with Apple silicon" not in check["detail"]
+    # A native Apple silicon process never sees it, translated or not (the key is Rosetta's own).
+    monkeypatch.setattr(guide.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(guide, "host_macos_major", lambda: 26)
+    check = _check(_status(installed=(), running=False, is_installed=False), "engine")
+    assert check["title"] != "This is the Intel version of Harbor" and check["action"] != "unsupported_macos"
+
+
+def test_translated_reads_rosetta_and_a_missing_key_is_native(monkeypatch):
+    from service.setup import hardware
+    assert hardware.detect_translated(lambda a: "1") is True
+    assert hardware.detect_translated(lambda a: "0") is False
+    assert hardware.detect_translated(lambda a: "") is False          # no such key: an Intel Mac
+
+    def broken(args):
+        raise OSError("no sysctl")
+    assert hardware.detect_translated(broken) is False
+    calls = []
+    monkeypatch.setattr(hardware, "_translated", None)
+    monkeypatch.setattr(hardware, "detect_translated", lambda: calls.append(1) or True)
+    assert hardware.translated() is True and hardware.translated() is True and calls == [1]
 
 
 def test_old_macos_is_not_sent_to_download_omlx(monkeypatch):
@@ -855,13 +891,14 @@ def _chat_pipeline(raw):
     class IncompleteStreamError(RuntimeError):
         pass
 
-    ns = {"Any": Any, "json": json, "httpx": httpx, "IncompleteStreamError": IncompleteStreamError,
+    ns = {"Any": Any, "json": json, "httpx": httpx, "time": time, "IncompleteStreamError": IncompleteStreamError,
           "engine_epoch": SimpleNamespace(begin=lambda: events.append("epoch"), end=lambda: None),
           "idle": SimpleNamespace(begin=lambda *a: None, end=lambda *a: None)}
     path = root / "service/inference/omlx_client.py"
     _functions(path, {"_ensure_choices", "_demote_unclosed_think", "_power_fields",
                          "_lift_gpu_power", "_power_call_started", "_power_call_ended",
-                         "_sampling_fields", "_default_temperature"}, ns)
+                         "_sampling_fields", "_default_temperature",
+                         "_epoch_call", "_observe_local_call", "_image_count"}, ns)
     _functions(path, {"_chat", "_completion_data", "_check_response"}, ns, methods=True)
 
     class Managed:

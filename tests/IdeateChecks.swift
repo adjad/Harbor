@@ -114,17 +114,30 @@ struct IdeateChecks {
         // shows, and that the command reaches Terminal only as a bash block (the confirming card).
         let gib: UInt64 = 1_073_741_824
         let g24 = IdeateGPULimit(physicalBytes: 24 * gib, currentMB: 0)
+        // 90% of memory, in step with the engine's ceiling (MEMORY_CEILING_SHARE); a 24 GB Mac keeps 22118.
         check(g24.neededMB == 22118 && g24.command == "sudo sysctl iogpu.wired_limit_mb=22118",
               "24 GB: 90% is 22118 MB")
-        check(IdeateGPULimit(physicalBytes: 16 * gib, currentMB: 0).neededMB == 14745, "16 GB: 14745 MB")
+        check(IdeateGPULimit(physicalBytes: 32 * gib, currentMB: 0).neededMB == 29491, "32 GB: 29491 MB")
         check(IdeateGPULimit(physicalBytes: 36 * gib, currentMB: 0).neededMB == 33177, "36 GB: 33177 MB")
         check(IdeateGPULimit(physicalBytes: 64 * gib, currentMB: 0).neededMB == 58982, "64 GB: 58982 MB")
+        check(IdeateGPULimit(physicalBytes: 128 * gib, currentMB: 0).neededMB == 117964, "128 GB: 117964 MB")
         check(g24.isLow, "macOS's default (0) is low")
         check(IdeateGPULimit(physicalBytes: 24 * gib, currentMB: 18000).isLow, "below 90% is low")
         check(!IdeateGPULimit(physicalBytes: 24 * gib, currentMB: 22118).isLow, "exactly 90% hides the row")
         check(!IdeateGPULimit(physicalBytes: 24 * gib, currentMB: 22528).isLow, "above 90% hides the row")
         check(!IdeateGPULimit(physicalBytes: 24 * gib, currentMB: -1).isLow, "an unreadable limit shows nothing")
         check(!IdeateGPULimit(physicalBytes: 0, currentMB: 0).isLow, "an unreadable memory size shows nothing")
+        // 16 and 18 GB Macs can never run Ideate: never offered the command, and told why.
+        check(IdeateGPULimit.minimumPhysicalBytes == 24 * gib, "Ideate's floor is 24 GB")
+        for gb: UInt64 in [8, 16, 18] {
+            let small = IdeateGPULimit(physicalBytes: gb * gib, currentMB: 0)
+            check(small.ramTooSmall && !small.isLow, "\(gb) GB: too small, and no GPU row at macOS's default")
+            check(!IdeateGPULimit(physicalBytes: gb * gib, currentMB: 4000).isLow, "\(gb) GB: no GPU row at any limit")
+            check(IdeateGPULimit.tooSmallReason(gb * gib)
+                  == "Ideate needs a Mac with 24 GB of memory or more; this one has \(gb) GB.", "\(gb) GB: the reason")
+        }
+        check(!g24.ramTooSmall && !IdeateGPULimit(physicalBytes: 0, currentMB: 0).ramTooSmall
+              && !IdeateGPULimit.ramTooSmall(64 * gib), "24 GB and up, or an unreadable size, is not too small")
         check(g24.codeBlock == "```bash\nsudo sysctl iogpu.wired_limit_mb=22118\n```",
               "the command is a bash block, so it runs only through the Run in Terminal card")
         check(!g24.command.contains(";") && !g24.command.contains("&&") && !g24.command.contains("sysctl.conf")

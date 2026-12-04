@@ -27,6 +27,10 @@ os.environ.update({
     "HARBOR_HOME": str(_ISOLATED_ROOT / "harbor"),
     "HARBORAIR_HOME": str(_ISOLATED_ROOT / "air"),
     "HARBOR_TEST_PYTHON": sys.executable,
+    # Time budgets scale with the chip (service/inference/throughput.py). Tests run
+    # as the M5 Pro the fixed budgets were tuned on, whatever Mac or CI runner they
+    # are on; tests for slower Macs force their own class with monkeypatch.
+    "HARBOR_PERF_CLASS": "m5_pro",
     "PYTHONDONTWRITEBYTECODE": "1",
 })
 
