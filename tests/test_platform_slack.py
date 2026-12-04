@@ -25,10 +25,12 @@ from service.platforms.slack import SlackAdapter
 from service.platforms.slack_api import SlackHTTP
 from service.platforms.slack_events import FloodGuard, plain_text, strip_mention
 
-# Invented token shapes; none is real.
-USER_TOKEN = "xoxp-1000000001-2000000002-3000000003-" + "c" * 32
-BOT_TOKEN = "xoxb-1000000001-4000000004-" + "d" * 24
-APP_TOKEN = "xapp-1-A0TEST0001-5000000005-" + "e" * 64
+# Invented tokens, assembled at run time so no token-shaped literal sits in the
+# source (secret scanners); the adapter only checks the xoxp-/xoxb-/xapp- prefix.
+_FAKE = "FAKE0TEST0ONLY"
+USER_TOKEN = "-".join(["xox" + "p", _FAKE, "user", "0" * 8])
+BOT_TOKEN = "-".join(["xox" + "b", _FAKE, "bot", "0" * 8])
+APP_TOKEN = "-".join(["xa" + "pp", _FAKE, "app", "0" * 8])
 KIND = {USER_TOKEN: "user", BOT_TOKEN: "bot", APP_TOKEN: "app"}
 
 TEAM, OWNER, BOT_USER = "T0TEST", "U0OWNER", "U0BOT"
@@ -39,6 +41,14 @@ SECRET_TEXT = "the cake recipe is in the blue folder"
 
 PEOPLE = {"U0SAM1": ("Sam Rivera", "sam"), "U0SAM2": ("Sam Okafor", "sammy"),
           "U0ALEX": ("Alex Kim", "alex"), OWNER: ("Robin Test", "robin")}
+
+
+GENERAL, ALEX = "#general (Example Team)", "Alex Kim (DM, Example Team)"
+
+
+def out(**body) -> dict:
+    """A chat.post* body as the adapter sends it: Slack's parsing off."""
+    return {**body, "parse": "none", "link_names": False}
 
 
 def ts(offset: float) -> str:
@@ -342,10 +352,12 @@ def test_list_channels_paginates_groups_and_names_people(tokens):
     found = asyncio.run(run())
     by_id = {c.id: c for c in found}
     assert set(by_id) == {"C0GEN", "C0RND", "G0SEC", "G0MP", "D0SAM1", "D0SAM2", "D0ALEX"}
-    assert by_id["C0RND"].label == "#random"                    # from the second page
-    assert by_id["G0SEC"].label == "#launch-plans" and by_id["G0SEC"].kind == "channel"
-    assert by_id["G0MP"].label == "robin, sam, alex" and by_id["G0MP"].kind == "group"
-    assert by_id["D0SAM1"].label == "Sam Rivera" and by_id["D0SAM1"].kind == "dm"
+    assert by_id["C0RND"].label == "#random (Example Team)"     # from the second page
+    assert by_id["G0SEC"].label == "#launch-plans (private, Example Team)"
+    assert by_id["G0SEC"].kind == "channel"
+    assert by_id["G0MP"].label == "Group: robin, sam, alex (Example Team)"
+    assert by_id["G0MP"].kind == "group"
+    assert by_id["D0SAM1"].label == "Sam Rivera (DM, Example Team)" and by_id["D0SAM1"].kind == "dm"
     assert all(c.group_id == TEAM and c.group_label == "Example Team" for c in found)
     assert [c.kind for c in found] == sorted((c.kind for c in found),
                                              key={"channel": 0, "group": 1, "dm": 2}.get)
@@ -414,7 +426,7 @@ def test_polling_fetches_and_stores_picked_channels_only(tokens):
     mine = next(m for m in store.messages("slack") if m.text == "ok")
     assert mine.direction == "out" and mine.sender_name == "You"
     theirs = next(m for m in store.messages("slack") if m.text != "ok")
-    assert theirs.sender_name == "Sam Rivera" and theirs.channel_label == "#general"
+    assert theirs.sender_name == "Sam Rivera" and theirs.channel_label == GENERAL
     assert theirs.url.startswith("https://example-team.slack.com/archives/C0GEN/p")
     assert "checking" in status.detail.lower()
 
@@ -603,9 +615,9 @@ def test_send_posts_as_the_owner_and_reports_the_permalink(tokens):
     result = asyncio.run(run())
     assert result.status == "sent" and result.dispatch_started
     assert result.permalink.startswith("https://example-team.slack.com/archives/C0GEN/")
-    assert result.display == "#general"
+    assert result.display == GENERAL
     method, kind, params = [c for c in fake.calls if c[0] == "chat.postMessage"][0]
-    assert kind == "user" and params == {"channel": "C0GEN", "text": "Build is green."}
+    assert kind == "user" and params == out(channel="C0GEN", text="Build is green.")
 
 
 def test_send_timeout_after_dispatch_is_unknown(tokens):
@@ -722,7 +734,7 @@ def test_send_only_to_picked_chats(tokens):
     unpicked, unpicked_dm, dm, by_name = asyncio.run(run())
     for refused in (unpicked, unpicked_dm, by_name):        # send() takes an id, never a name
         assert refused.status == "not_sent" and refused.dispatch_started is False
-    assert dm.status == "sent" and dm.display == "Alex Kim"
+    assert dm.status == "sent" and dm.display == ALEX
     assert [p["channel"] for p in fake.called("chat.postMessage")] == ["D0ALEX"]
 
 
@@ -730,10 +742,10 @@ def test_resolve_target_returns_picked_chats_only_and_never_guesses(tokens):
     fake = FakeSlack()
     adapter, _ = make(fake)
     asyncio.run(connected(adapter, picked=("C0GEN", "D0SAM1", "D0SAM2")))
-    assert adapter.resolve_target("#general") == ("C0GEN", "#general")
-    assert adapter.resolve_target("general") == ("C0GEN", "#general")
-    assert adapter.resolve_target("Sam Rivera") == ("D0SAM1", "Sam Rivera")
-    assert adapter.resolve_target("sammy") == ("D0SAM2", "Sam Okafor")      # their handle
+    assert adapter.resolve_target("#general") == ("C0GEN", GENERAL)
+    assert adapter.resolve_target("general") == ("C0GEN", GENERAL)
+    assert adapter.resolve_target("Sam Rivera") == ("D0SAM1", "Sam Rivera (DM, Example Team)")
+    assert adapter.resolve_target("sammy") == ("D0SAM2", "Sam Okafor (DM, Example Team)")  # handle
     ambiguous = adapter.resolve_target("Sam")
     assert isinstance(ambiguous, str) and "More than one" in ambiguous
     for unpicked in ("#random", "Alex Kim", "alex"):                         # known, not picked
@@ -742,7 +754,7 @@ def test_resolve_target_returns_picked_chats_only_and_never_guesses(tokens):
     assert isinstance(adapter.resolve_target("Jordan"), str)
     assert adapter.resolve_target("  ") == "Who should it go to?"
     selection.set_selected("slack", ["C0GEN", "D0ALEX"])
-    assert adapter.resolve_target("alex") == ("D0ALEX", "Alex Kim")         # one picked Alex
+    assert adapter.resolve_target("alex") == ("D0ALEX", ALEX)               # one picked Alex
 
 
 # -- the bot ---------------------------------------------------------------------------------
@@ -788,8 +800,8 @@ def test_mention_goes_to_the_delegate_and_a_private_reply_is_ephemeral(tokens):
     assert request.private_possible is True and request.thread_id == ts(500)
     (posted,) = [c for c in fake.calls if c[0] == "chat.postEphemeral"]
     assert posted[1] == "bot"
-    assert posted[2] == {"channel": "C0GEN", "user": "U0ALEX", "text": "Robin is busy Thursday.",
-                         "thread_ts": ts(500)}
+    assert posted[2] == out(channel="C0GEN", user="U0ALEX", text="Robin is busy Thursday.",
+                            thread_ts=ts(500))
     assert not fake.called("chat.postMessage")
 
 
@@ -798,8 +810,7 @@ def test_channel_reply_is_posted_in_thread_and_none_posts_nothing(tokens):
                       delegate.DelegateReply("Hello!", "channel"),
                       wait_for=lambda f, a: f.called("chat.postMessage"))
     (posted,) = [c for c in fake.calls if c[0] == "chat.postMessage"]
-    assert posted[1] == "bot" and posted[2] == {"channel": "C0GEN", "text": "Hello!",
-                                                "thread_ts": ts(99)}
+    assert posted[1] == "bot" and posted[2] == out(channel="C0GEN", text="Hello!", thread_ts=ts(99))
     fake, asked = run_bot(tokens, [mention(1, f"<@{BOT_USER}> hi")], None,
                           wait_for=lambda f, a: a)
     assert asked and not fake.called("chat.postMessage") and not fake.called("chat.postEphemeral")
@@ -847,7 +858,7 @@ def test_bot_dm_is_answered_in_the_dm_and_owner_dms_are_not_questions(tokens):
     assert [r.text for r in asked] == ["are you around?"]
     assert asked[0].private_possible and asked[0].thread_id == ""
     (posted,) = [c for c in fake.calls if c[0] == "chat.postMessage"]
-    assert posted[1] == "bot" and posted[2] == {"channel": "D0BOTALEX", "text": "Yes."}
+    assert posted[1] == "bot" and posted[2] == out(channel="D0BOTALEX", text="Yes.")
     # The DM with the bot is not the owner's chat history (not picked): nothing stored.
     assert not any(m.channel_id == "D0BOTALEX" for m in store.messages("slack"))
 
@@ -940,7 +951,7 @@ def test_a_drained_answer_becomes_a_dm_to_that_asker_only(tokens):
     opened = [c for c in fake.calls if c[0] == "conversations.open"]
     assert opened == [("conversations.open", "bot", {"users": "U0ALEX"})]
     posts = [c for c in fake.calls if c[0] == "chat.postMessage"]
-    assert posts == [("chat.postMessage", "bot", {"channel": "D0BOTALEX", "text": "Robin is free now."})]
+    assert posts == [("chat.postMessage", "bot", out(channel="D0BOTALEX", text="Robin is free now."))]
     assert not fake.called("chat.postEphemeral")
 
 
@@ -982,3 +993,172 @@ def test_nothing_is_drained_while_disconnected_or_without_the_bot(tokens):
         assert await adapter._deliver_pending() == 0        # disconnected: no drain
     asyncio.run(run())
     assert calls == [] and not fake.called("chat.postMessage")
+
+
+# -- review repairs -----------------------------------------------------------------------
+
+@pytest.mark.parametrize("code", ["fatal_error", "internal_error", "request_timeout",
+                                  "service_unavailable", "something_new"])
+def test_slack_errors_that_may_have_posted_are_unknown(tokens, code):
+    fake = FakeSlack()
+    fake.routes["chat.postMessage"] = {"ok": False, "error": code}
+    adapter, _ = make(fake)
+
+    async def run():
+        await connected(adapter)
+        return await adapter.send("C0GEN", "hello")
+    result = asyncio.run(run())
+    assert result.status == "unknown" and result.refused_by_platform is False
+    assert result.dispatch_started
+
+
+@pytest.mark.parametrize("code", ["channel_not_found", "is_archived", "msg_too_long", "no_text",
+                                  "restricted_action", "restricted_action_read_only_channel",
+                                  "invalid_auth", "token_revoked"])
+def test_slack_errors_that_prove_nothing_was_posted_are_refusals(tokens, code):
+    fake = FakeSlack()
+    fake.routes["chat.postMessage"] = {"ok": False, "error": code}
+    adapter, _ = make(fake)
+
+    async def run():
+        await connected(adapter)
+        return await adapter.send("C0GEN", "hello")
+    result = asyncio.run(run())
+    assert result.status == "not_sent" and result.refused_by_platform is True
+    assert code in result.error
+
+
+def test_a_socket_that_drops_after_hello_backs_off_and_never_backfills_twice_at_once(tokens, monkeypatch):
+    from service.platforms import slack as slack_module
+    monkeypatch.setattr(slack_module, "SOCKET_FAILURES_BEFORE_POLLING", 50)
+    monkeypatch.setattr(slack_module, "HISTORY_CALLS_PER_HOUR", 5)
+    sessions_frames = [[{"type": "hello"}] for _ in range(8)]
+    fake, adapter, sessions, slept = socket_setup(tokens, sessions_frames, hold_last=True)
+    fake.history = {"C0GEN": [msg("C0GEN", 60, "hi")], "C0RND": [msg("C0RND", 60, "yo")]}
+    active = [0]
+    peak = [0]
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN", "C0RND"])
+        reads = adapter._read_picked_locked
+
+        async def slow_read(sink):
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+            try:
+                await asyncio.sleep(0.03)
+                return await reads(sink)
+            finally:
+                active[0] -= 1
+        adapter._read_picked_locked = slow_read
+        await adapter.start_listener(store.add)
+        await until(lambda: fake.sessions_opened == 8)
+        await asyncio.sleep(0.3)
+        await adapter.stop_listener()
+    asyncio.run(run())
+    backoffs = [x for x in slept if 0.5 < x < 400]
+    assert len(backoffs) >= 6
+    assert all(b > a for a, b in zip(backoffs[:5], backoffs[1:6]))      # never reset to 1 s
+    assert peak[0] == 1                                                # one read at a time
+    assert len(fake.called("conversations.history")) <= 5              # the hourly budget
+
+
+def test_a_connection_that_stayed_up_reconnects_at_once_on_refresh(tokens, monkeypatch):
+    from service.platforms import slack as slack_module
+    monkeypatch.setattr(slack_module, "STABLE_SOCKET_S", 0.0)
+    first = [{"type": "hello"}, {"type": "disconnect", "reason": "refresh_requested"}]
+    fake, adapter, sessions, slept = socket_setup(tokens, [first, [{"type": "hello"}]])
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN"])
+        await adapter.start_listener(store.add)
+        await until(lambda: fake.sessions_opened == 2)
+        await adapter.stop_listener()
+    asyncio.run(run())
+    assert not [x for x in slept if 0.5 < x < 400]
+
+
+def test_broadcast_pings_are_sent_as_plain_text(tokens):
+    fake = FakeSlack()
+    adapter, _ = make(fake)
+
+    async def run():
+        await connected(adapter)
+        return await adapter.send("C0GEN", "<!channel> ship it <!here|here> <!subteam^S0ENG|@eng> "
+                                           "<!everyone> cc <@U0SAM1> @here")
+    assert asyncio.run(run()).status == "sent"
+    (body,) = fake.called("chat.postMessage")
+    assert body["parse"] == "none" and body["link_names"] is False
+    text = body["text"]
+    for ping in ("<!channel>", "<!here|here>", "<!subteam^S0ENG|@eng>", "<!everyone>"):
+        assert ping not in text and ping.replace("<", "&lt;").replace(">", "&gt;") in text
+    assert "<@U0SAM1>" in text and text.endswith("@here")
+
+
+def test_a_delegate_reply_cannot_ping_the_channel(tokens):
+    fake, _ = run_bot(tokens, [mention(1, f"<@{BOT_USER}> hi")],
+                      delegate.DelegateReply("<!channel> look", "channel"),
+                      wait_for=lambda f, a: f.called("chat.postMessage"))
+    (posted,) = fake.called("chat.postMessage")
+    assert posted["text"] == "&lt;!channel&gt; look"
+
+
+def test_a_picked_chat_missing_from_the_listing_is_kept(tokens, monkeypatch):
+    fake = FakeSlack()
+    adapter, _ = make(fake)
+    asyncio.run(connected(adapter, picked=("C0GEN", "D0ALEX", "G0SEC")))
+    base = fake.r_users_conversations
+
+    def short(params, kind, request):            # the listing now leaves out C0GEN and D0ALEX
+        page = base(params, kind, request)
+        page["channels"] = [c for c in page["channels"] if c["id"] not in {"C0GEN", "D0ALEX", "G0SEC"}]
+        return page
+    fake.routes["users.conversations"] = short
+
+    def info(params, kind, request):
+        if params["channel"] == "C0GEN":
+            return {"ok": True, "channel": {"id": "C0GEN", "name": "general", "is_member": True}}
+        if params["channel"] == "G0SEC":
+            return {"ok": False, "error": "channel_not_found"}     # really gone
+        return httpx.ConnectError("offline", request=request)     # unknown: keep what we had
+    fake.routes["conversations.info"] = info
+
+    async def run():
+        await adapter.connect()
+        found = await adapter.list_channels()
+        selection.set_discovered("slack", found)
+        return found
+    found = asyncio.run(run())
+    ids = {c.id for c in found}
+    assert {"C0GEN", "D0ALEX"} <= ids and "G0SEC" not in ids
+    assert selection.selected("slack") == frozenset({"C0GEN", "D0ALEX"})
+
+
+def test_truncation_keeps_every_picked_chat_and_says_so(tokens, monkeypatch):
+    fake = FakeSlack()
+    adapter, _ = make(fake)
+    asyncio.run(connected(adapter, picked=("D0SAM2",)))     # a DM, which sorts last
+    monkeypatch.setattr(selection, "MAX_CHANNELS", 3)
+
+    async def run():
+        await adapter.connect()
+        found = await adapter.list_channels()
+        return found, adapter.status()
+    found, status = asyncio.run(run())
+    assert len(found) == 3 and "D0SAM2" in {c.id for c in found}
+    assert "aren't shown" in status.detail and "4 aren't" in status.detail
+
+
+def test_a_person_named_like_a_channel_never_looks_like_one(tokens):
+    PEOPLE["U0ALEX"] = ("#general\u202e", "#general")
+    try:
+        fake = FakeSlack()
+        adapter, _ = make(fake)
+        asyncio.run(connected(adapter, picked=("C0GEN", "D0ALEX")))
+        label = {c.id: c.label for c in selection.discovered("slack")}["D0ALEX"]
+        assert label == "general (DM, Example Team)"
+        assert all(not c.label.startswith("#") for c in selection.discovered("slack") if c.kind == "dm")
+        refused = adapter.resolve_target("#general")
+        assert isinstance(refused, str) and "More than one" in refused
+    finally:
+        PEOPLE["U0ALEX"] = ("Alex Kim", "alex")

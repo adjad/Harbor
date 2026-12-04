@@ -6,6 +6,7 @@ from __future__ import annotations
 import html
 import re
 import time
+import unicodedata
 from collections import OrderedDict, deque
 
 # Message subtypes that are someone's own words. Everything else (joins,
@@ -155,3 +156,51 @@ class SeenSet:
         while len(self._ids) > self.size:
             self._ids.popitem(last=False)
         return True
+
+
+# -- outbound text ----------------------------------------------------------------
+
+# Slack's broadcast and group pings: <!here>, <!channel>, <!everyone>, <!subteam^S…>
+# (with or without a |label). Sent as typed they notify a whole channel or group.
+_BROADCAST_OUT = re.compile(r"<!(?:here|channel|everyone|subteam\^[^>|]*)(?:\|[^>]*)?>", re.I)
+
+
+def neutralise_broadcasts(text: str) -> str:
+    """Escape broadcast pings so they post as plain text and notify no one.
+    Sent with parse "none" and link_names off, a plain "@here" stays plain too."""
+    return _BROADCAST_OUT.sub(lambda m: m.group(0).replace("<", "&lt;").replace(">", "&gt;"),
+                              str(text or ""))
+
+
+# -- names and labels -------------------------------------------------------------
+
+def clean_name(value, *, person: bool = False, limit: int = 80) -> str:
+    """A display name safe to show: no control, format (bidi) or private-use
+    characters, whitespace collapsed, clipped. A person's name never starts
+    with # or @, so a DM can't pass for a channel."""
+    text = "".join(ch for ch in str(value or "") if not unicodedata.category(ch).startswith("C"))
+    text = " ".join(text.split())
+    if person:
+        text = text.lstrip("#@＃＠ ").strip()
+    return text[:limit].strip()
+
+
+def chat_label(kind: str, name: str, workspace: str, *, private: bool = False) -> str:
+    """The picker's and the card's label: name, kind and workspace."""
+    where = clean_name(workspace, limit=60) or "Slack"
+    if kind == "dm":
+        return f"{name} (DM, {where})"
+    if kind == "group":
+        return f"Group: {name} ({where})"
+    return f"#{name} ({'private, ' if private else ''}{where})"
+
+
+_LABEL_TAIL = re.compile(r"\s*\([^()]*\)$")
+
+
+def label_name(label: str) -> str:
+    """The bare name in a chat_label: "#general (Example Team)" -> "general"."""
+    core = _LABEL_TAIL.sub("", str(label or "")).strip()
+    if core.casefold().startswith("group: "):
+        core = core[7:]
+    return core.casefold().lstrip("#@").strip()
