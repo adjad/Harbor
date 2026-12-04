@@ -21,29 +21,29 @@ struct NotchDayView: View {
     // Plans caught in texts and the stale-reminder questions come from shared
     // models (DayCards) that outlive a tab switch and load in the background
     // with the plan, so the Day tab's first frame already holds every card.
-    @ObservedObject private var attention = DayCards.attention
+    @NotchPageObserved private var attention = DayCards.attention
     @State private var minutes = 45
     @State private var addingTask = false
     @FocusState private var taskFieldFocused: Bool
     @State private var ignoredCaught = IgnoredCaught.load()
     // Evening check-in and weekly goal pulse (CheckInView.swift): one tap per
     // task at the end of the day, so tomorrow's plan starts honest.
-    @ObservedObject private var checkIn = CheckInModel.shared
+    @NotchPageObserved private var checkIn = CheckInModel.shared
     /// The Calendar block whose Move sub-panel is open from the timeline's ⋯ menu.
     @State private var movingEvent: CheckInEvent?
     /// The old-reminder questions show three until the person asks for all.
     @State private var showAllStale = false
     // Old undated reminders to keep or delete (StaleReminders.swift).
-    @ObservedObject private var staleReminders = DayCards.staleReminders
+    @NotchPageObserved private var staleReminders = DayCards.staleReminders
     // The offer to move an event outside working hours (UserHoursView.swift).
-    @ObservedObject private var hoursOffer = DayCards.hoursOffer
+    @NotchPageObserved private var hoursOffer = DayCards.hoursOffer
     // To-dos the proactive engine found (ProactiveCards.swift): check-offs and
     // Add to Day are shared with the Brief.
-    @ObservedObject private var proactive = ProactiveActions.shared
+    @NotchPageObserved private var proactive = ProactiveActions.shared
     // Mark done for a reminder Needs you can complete: the Brief's own model.
-    @ObservedObject private var needActions: NeedsYouActionsModel = NotchBriefView.needsYouActions
+    @NotchPageObserved private var needActions: NeedsYouActionsModel = NotchBriefView.needsYouActions
     // "Add to calendar" on study blocks: where each add stands this session.
-    @ObservedObject private var studyAdds = StudyBlockAdds.shared
+    @NotchPageObserved private var studyAdds = StudyBlockAdds.shared
 
     /// The agenda's time column. It grows with the Text size setting so
     /// "12:30 PM" keeps its room.

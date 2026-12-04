@@ -268,16 +268,18 @@ final class ChatStore: ObservableObject {
     private var retrying = false
 
     func refresh() async {
-        loadingList = true
-        defer { loadingList = false }
+        // Every write below is guarded: an equal one still redraws the window's
+        // sidebar and the open chat, and this runs after every finished turn.
+        if !loadingList { loadingList = true }
+        defer { if loadingList { loadingList = false } }
         async let access = backend.fullAccess()
         async let cloud: Void = refreshCloudUse()
         guard let rows = await backend.listChats() else {
-            reachable = false
+            if reachable { reachable = false }
             await cloud
             return
         }
-        reachable = true
+        if !reachable { reachable = true }
         applyFullAccess(await access)
         await cloud
         var byId = Dictionary(conversations.compactMap { c in c.sessionId.isEmpty ? nil : (c.sessionId, c) },
@@ -286,7 +288,9 @@ final class ChatStore: ObservableObject {
             if let existing = byId[row.id] {
                 // A reply streaming right now owns its own title and preview.
                 if !existing.busy {
-                    existing.title = row.title; existing.preview = row.preview; existing.lastUsed = row.lastUsed
+                    if existing.title != row.title { existing.title = row.title }
+                    if existing.preview != row.preview { existing.preview = row.preview }
+                    if existing.lastUsed != row.lastUsed { existing.lastUsed = row.lastUsed }
                 }
             } else {
                 let fresh = ChatConversation(sessionId: row.id, title: row.title, preview: row.preview,
@@ -298,9 +302,10 @@ final class ChatStore: ObservableObject {
         // Chats the service no longer lists (deleted elsewhere) go away unless
         // they hold something the user is looking at or typing into.
         let listed = Set(rows.map(\.id))
-        conversations.removeAll { c in
+        let gone: (ChatConversation) -> Bool = { [selected] c in
             !c.sessionId.isEmpty && !listed.contains(c.sessionId) && !c.busy && c.loaded && c !== selected && c.messages.isEmpty
         }
+        if conversations.contains(where: gone) { conversations.removeAll(where: gone) }
     }
 
     // MARK: - Selection
