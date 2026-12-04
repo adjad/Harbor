@@ -25,6 +25,13 @@ Start with the root [README](../README.md) for what Harbor is and how to run it.
 - [REMOTE_INFERENCE.md](REMOTE_INFERENCE.md) — remote-only inference: every
   role on one user-configured server (`HARBOR_REMOTE_ONLY=1`), read/write.
 
+## Other platforms
+
+- [linux/DESIGN.md](linux/DESIGN.md) — proposed design for a Linux build
+  (notchless surface on every desktop, what replaces each Apple app, the
+  llama.cpp engine on NVIDIA, AMD and Intel GPUs, packaging). Not built; the
+  per-subsystem detail is under [linux/subsystems/](linux/subsystems/).
+
 ## Tools and routing
 
 - [LING_TOOL_CALLING_RELIABILITY.md](LING_TOOL_CALLING_RELIABILITY.md) — how
