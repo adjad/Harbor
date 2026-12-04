@@ -2810,7 +2810,7 @@ print('external venv readable; private home and writes denied')
         verify = self.workflow_job(workflow, "verify")
         self.assertEqual(workflow.count("name: Verified macOS artifact\n"), 1)
         self.assertIn("    name: Verified macOS artifact\n", verify)
-        self.assertIn("    needs: [preview, simulation-qa, push-build, full]\n", verify)
+        self.assertIn("    needs: [preview, simulation-qa, push-build, full, engine-gpu]\n", verify)
         self.assertIn("    if: ${{ !cancelled() }}\n", verify)
         self.assertIn("    permissions: {}\n", verify)
         self.assertNotIn("actions/checkout", verify)
@@ -2822,7 +2822,15 @@ print('external venv readable; private home and writes denied')
                        "QA_RESULT: ${{ needs.simulation-qa.result }}", "FULL_RESULT: ${{ needs.full.result }}"):
             self.assertIn(needle, verify)
         self.assertIn('"$PUSH_RESULT@$PUSH_SHA" != "success@$CANDIDATE_SHA"', verify)
-        self.assertEqual(verify.count("exit 1"), 3)   # pull request, push to a branch, tag or dispatch
+        # Engine overlay or pin changes also need the GPU check on the exact head; an
+        # unknown scope counts as required.
+        for needle in ("ENGINE_GPU_RESULT: ${{ needs.engine-gpu.result }}",
+                       "ENGINE_GPU_REQUIRED: ${{ needs.engine-gpu.outputs.required }}",
+                       '[ "$ENGINE_GPU_REQUIRED" != "false" ]',
+                       '"$ENGINE_GPU_RESULT@$ENGINE_GPU_SHA" != "success@$CANDIDATE_SHA"'):
+            self.assertIn(needle, verify)
+        # pull request (gates, engine GPU), push to a branch, tag or dispatch
+        self.assertEqual(verify.count("exit 1"), 4)
 
     def test_pull_request_regressions_run_only_modules_outside_simulation_qa(self):
         workflow = (ROOT / ".github/workflows/regression-gate.yml").read_text()

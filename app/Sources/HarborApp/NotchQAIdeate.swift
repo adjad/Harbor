@@ -32,6 +32,7 @@ enum NotchQAIdeate {
         pages.append(("ideate-general-needs-link", .general, .needsLink))
         pages.append(("ideate-general-gpu-low", .general, .gpuLow))
         pages.append(("ideate-general-gpu-command", .general, .gpuCommand))
+        pages.append(("ideate-general-ram-too-small", .general, .ramTooSmall))
         return pages
     }()
 

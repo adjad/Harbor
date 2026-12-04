@@ -564,6 +564,17 @@ def _image_count(messages) -> int:
     return count
 
 
+def _epoch_call(epoch, name: str, default):
+    """engine_epoch.<name>() for the speed estimate, or `default` when that module
+    (or a stand-in for it) has no such function or it fails: learning speed is
+    optional and must never fail a request."""
+    try:
+        fn = getattr(epoch, name, None)
+        return fn() if callable(fn) else default
+    except Exception:  # noqa: BLE001 - optional bookkeeping
+        return default
+
+
 def _observe_local_call(messages, data, elapsed: float) -> None:
     """Tell service/inference/throughput.py how long a finished local call took for
     the tokens it used, so later budgets follow this Mac's real speed. The caller
@@ -1344,9 +1355,9 @@ class OMLXClient:
         # engine activity for every readiness proof (see engine_epoch).
         # Its wall time teaches the speed estimate only when nothing else used the
         # engine from start to end (no other generation, load or unload).
-        alone = self.managed and engine_epoch.quiet()
+        alone = self.managed and _epoch_call(engine_epoch, "quiet", False)
         engine_epoch.begin()
-        epoch_at_start = engine_epoch.current()
+        epoch_at_start = _epoch_call(engine_epoch, "current", None)
         started = time.monotonic()
         idle.begin(self.activity_key(model))
         power_call = _power_call_started(self, payload)
@@ -1399,7 +1410,8 @@ class OMLXClient:
                         raise IncompleteStreamError("Tool generation did not finish successfully")
                     if self.managed:
                         _demote_unclosed_think(choice["message"], choice.get("finish_reason"))
-            if alone and engine_epoch.current() == epoch_at_start:
+            if (alone and epoch_at_start is not None
+                    and _epoch_call(engine_epoch, "current", None) == epoch_at_start):
                 _observe_local_call(messages, data, time.monotonic() - started)
             return data
         finally:

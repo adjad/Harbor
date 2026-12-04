@@ -752,6 +752,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_engine_kernel_guard.py",
     # Background GPU power tier: settings in tmp_path, idle state and clients stubbed.
     "tests/test_power_tier.py",
+    # Chip-aware time budgets: forced speed classes, stubbed policy; one read-only
+    # sysctl of the chip name when no class is forced. No engine, model or port.
+    "tests/test_throughput.py",
     # Save memory: a fake client and clock, settings in tmp_path; one read-only
     # sysctl of macOS memory pressure (unknown when denied), no engine or model.
     "tests/test_memory_saver.py",
