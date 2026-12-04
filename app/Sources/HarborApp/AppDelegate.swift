@@ -148,7 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var browserHistoryReader: BrowserHistoryReader?
     private var activityReader: ActivityReader?
     private var nativeSourceReadersStarted = false
-    private static let autoCollapseDelay: TimeInterval = 2
+    private static let autoCollapseDelay: TimeInterval = 5
     /// The content's fade at the start of a close. The shape is already
     /// moving (the close has no hold), slowly at first, so its edge crosses
     /// the fading content for these first frames; the content's layers are
@@ -1746,7 +1746,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     // Auto-collapse triggers (mouse leaves the panel, or focus moves to another
-    // app) don't collapse immediately — they give a 3-second grace period so a
+    // app) don't collapse immediately — they give a 5-second grace period so a
     // quick glance away or an accidental drift-off doesn't tuck it away. Coming
     // back (re-hover or re-focus) cancels it.
     private func scheduleCollapse() {
@@ -1779,7 +1779,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// The answer a close was held for is done. The person left while it was being
-    /// written, so 3 seconds is too short to read it, and the panel shouldn't stay over
+    /// written, so the usual grace period is too short to read it, and the panel shouldn't stay over
     /// their work for good either.
     private func answerSettled() {
         guard collapseHeldForAnswer else { return }
