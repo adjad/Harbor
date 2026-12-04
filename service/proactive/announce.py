@@ -22,8 +22,8 @@ _ADDRESS = re.compile(r"[\w.+'-]+@[\w-]+(?:\.[\w-]+)+")
 
 # Subject: a label an announcement carries.
 _SUBJECT = re.compile(
-    r"^\s*(?:(?:re|fwd?):\s*)*(?:\[[^\]]{1,30}\]\s*)?(?:announcements?|reminders?|fyi|notices?|news(?:letter)?|"
-    r"update|updates|heads[- ]up|important notice|class (?:is )?(?:cancel+ed|moved|canceled)|"
+    r"^\s*(?:(?:re|fwd?):\s*)*(?:\[[^\]]{1,30}\]\s*)?(?:announcements?|reminders?|notices?|newsletter|"
+    r"important notice|class (?:is )?(?:cancel+ed|moved|canceled)|"
     r"no class|office hours (?:moved|cancel+ed|changed|update)|schedule change)\b"
     r"|\b(?:newsletter|weekly (?:update|digest|roundup)|class cancel+ed|no class|office hours (?:moved|cancel+ed|"
     r"changed)|you(?:'|’)re invited|save the date|new announcement|announcement)\b", re.I)
@@ -40,7 +40,7 @@ _BODY_ANNOUNCE = re.compile(
     r"we (?:are|re) (?:pleased|excited|happy|thrilled) to (?:announce|invite)|please join us|all are welcome|"
     r"everyone is (?:welcome|invited)|open to all|you(?:'|’)re (?:all )?invited|class (?:is|will be) "
     r"(?:cancel+ed|moved|held)|no class|office hours (?:are |have been |will be )?(?:moved|cancel+ed|changed)|"
-    r"announce(?:s|d|ment)?|newsletter|this week(?:'|’)s (?:update|news)|for your information)\b", re.I)
+    r"announcements?|newsletter|this week(?:'|’)s (?:update|news)|for your information)\b", re.I)
 
 # What asks the user personally.
 _DIRECT_QUESTION = re.compile(
@@ -101,6 +101,21 @@ def is_broadcast_mail(item: dict) -> bool:
     return bool(_BODY_ANNOUNCE.search(body[:1500]))
 
 
+def names_me(item: dict, names: list[str] | None = None) -> bool:
+    """The newest incoming words name the user (a crowd's salutation never does)."""
+    body = _newest_incoming(item)
+    if names is None:
+        from service.proactive import triage
+        names = triage.user_names()
+    return any(re.search(rf"(?<![\w]){re.escape(n)}\b", body, re.I) for n in names if n and " " not in n)
+
+
+def to_crowd_unnamed(item: dict, names: list[str] | None = None) -> bool:
+    """Mail to a crowd that does not name the user: never waiting on their reply,
+    even when it asks everyone something ("questions? let me know")."""
+    return is_broadcast_mail(item) and not names_me(item, names)
+
+
 def asks_me(item: dict, names: list[str] | None = None) -> bool:
     """The newest incoming words ask the user personally: by name (past the
     salutation of a crowd), a direct question, or a task with a deadline."""
@@ -108,10 +123,8 @@ def asks_me(item: dict, names: list[str] | None = None) -> bool:
     if names is None:
         from service.proactive import triage
         names = triage.user_names()
-    for name in (n for n in names if n and " " not in n):
-        # A crowd's salutation never names the user; their name anywhere else does.
-        if re.search(rf"(?<![\w]){re.escape(name)}\b", body, re.I):
-            return True
+    if names_me(item, names):
+        return True
     if _DIRECT_QUESTION.search(body):
         return True
     return bool(_TASK_WITH_DEADLINE.search(body))

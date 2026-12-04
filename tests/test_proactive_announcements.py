@@ -134,3 +134,29 @@ def test_announcement_that_asks_the_user_is_a_todo_not_a_reply():
     assert announce.is_broadcast_mail(item) and announce.asks_me(item)
     made = finalize(item, {"asks_of_me": "Confirm your section by Friday", "summary": "x"})
     assert made is not None and made["kind"] == "task"
+
+
+def test_plain_update_subject_one_to_one_stays_a_reply():
+    item = items_for(row("Dana Ostrow", "dana@example.org", "Update on the deck",
+                         "I trimmed the intro. Can you send me the final chart by tonight?"))[0]
+    result = {"asks_of_me": "Send the final chart", "summary": "x"}
+    assert not announce.is_broadcast_mail(item)
+    assert cycle.needs_reply(item, result, NOW)
+    made = finalize(item, result)
+    assert made is not None and made["kind"] == "reply"
+
+
+def test_announcement_asking_everyone_a_question_is_not_needs_reply():
+    item = items_for(row("Prof Larkin", "larkin@uni.example", "Announcement: lab moved",
+                         "Hello everyone,\nLab moves to Room 9 this week. Do you have any questions? Let me know."))[0]
+    assert announce.is_broadcast_mail(item) and announce.asks_me(item)
+    assert not cycle.needs_reply(item, {"asks_of_me": "Let them know any questions", "summary": "x"}, NOW)
+    made = finalize(item, {"asks_of_me": "Let them know any questions", "summary": "x"})
+    assert made is None or made["kind"] != "reply"
+
+
+def test_group_thread_naming_the_user_still_needs_reply():
+    item = items_for(row("Dana Ostrow", "dana@example.org", "Launch plan",
+                         "Rowan, can you take the QA checklist?",
+                         to="a@x.example, b@x.example, c@x.example, d@x.example, e@x.example, " + ME))[0]
+    assert cycle.needs_reply(item, {"asks_of_me": "Take the QA checklist", "summary": "x"}, NOW)
