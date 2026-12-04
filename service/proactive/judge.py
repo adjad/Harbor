@@ -22,7 +22,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from service.proactive import guard
+from service.proactive import announce, guard
 from service.proactive.stable import ask_key
 
 # The first number is the no-thinking budget: 8 items plus a two-sentence summary
@@ -374,6 +374,10 @@ def _finalize_item(raw: dict, primary: dict, extra: list[dict], *, item: dict, r
         kind = "task"                             # nobody to answer: an organization's notice
     if kind == "reply" and item.get("replied") and item["source"] in ("mail", "messages"):
         return None                               # they already answered
+    if kind in ("reply", "meet", "call") and item["source"] == "mail" and announce.announcement(item):
+        return None                               # an announcement to a crowd: nothing to answer or draft
+    if kind in ("reply", "meet", "call") and item["source"] == "mail" and announce.is_broadcast_mail(item):
+        kind = "task"                             # it asks the user for something, but to everyone: a to-do
     names = _user_names()
     title = guard.clean_title(raw.get("title"))
     if not _good_title(title, source_text, allowed, names) or (
