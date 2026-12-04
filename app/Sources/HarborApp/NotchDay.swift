@@ -3059,6 +3059,12 @@ enum StudyLinkRule {
 enum DayReminderCancel {
     static let question = "Delete from Reminders?"
 
+    /// The question for one row: a Google task (its reason starts "Google Tasks.",
+    /// daily_workspace.assess) is deleted from Google Tasks, not Reminders.
+    static func question(reason: String) -> String {
+        reason.hasPrefix("Google Tasks.") ? "Delete from Google Tasks?" : question
+    }
+
     /// A dated Reminders reminder, named by the id the service's Needs you route takes.
     static func isCancellable(id: String, source: String, due: Double?) -> Bool {
         source == "reminders" && id.hasPrefix("reminders:") && (due?.isFinite ?? false)

@@ -92,6 +92,22 @@ struct GoogleConnectChecks {
         let note = GoogleErase.note(account: "a@gmail.com", response: ["ok": true, "removed": ["a@gmail.com"],
             "erased": ["a@gmail.com": ["mail": "erased", "calendar": "erased 3", "mail_overviews": "erased", "proactive": "erased"]]])
         check(note.hasPrefix("Disconnected a@gmail.com and erased its mail"), "erase note names what was erased")
+        let tasksNote = GoogleErase.note(account: "a@gmail.com", response: ["ok": true, "removed": ["a@gmail.com"],
+            "erased": ["a@gmail.com": ["mail": "erased", "google_tasks": "erased 2"]]])
+        check(tasksNote.contains("Google Tasks copy"), "erase note names the Google Tasks copy")
+
+        // Google Tasks: its own line per account, never the account's state.
+        check(connected.tasks == nil, "a service without Google Tasks shows no Tasks line")
+        let tasksOn = status(#"{"accounts":[{"email":"a@gmail.com","state":"connected","tasks":"on","tasks_enabled":true,"tasks_message":"3 open tasks","tasks_lists":[{"id":"l1","title":"Errands","on":true},{"id":"l2","title":"Work","on":false}]}]}"#).accounts[0]
+        check(tasksOn.statusLine == "Connected" && tasksOn.tasks?.state == .on, "Tasks parse beside a connected row")
+        check(tasksOn.tasks?.lists.map(\.on) == [true, false] && tasksOn.tasks?.showsLists == true, "list choice parsed")
+        check(tasksOn.tasks?.needsReconnect == false, "an account with Tasks on needs no reconnect")
+        let tasksScope = status(#"{"accounts":[{"email":"a@gmail.com","state":"connected","tasks":"needs_reconnect","tasks_enabled":true,"tasks_message":"Reconnect to add Google Tasks."}]}"#).accounts[0]
+        check(tasksScope.tasks?.needsReconnect == true && tasksScope.tasks?.message == "Reconnect to add Google Tasks.",
+              "a missing Tasks scope asks for a reconnect, said plainly")
+        check(tasksScope.reconnectTitle == nil, "the Tasks reconnect never changes the account's own state")
+        let tasksOff = status(#"{"accounts":[{"email":"a@gmail.com","state":"connected","tasks":"off","tasks_enabled":false,"tasks_lists":[{"id":"l1","title":"A"},{"id":"l2","title":"B"}]}]}"#).accounts[0]
+        check(tasksOff.tasks?.enabled == false && tasksOff.tasks?.showsLists == false, "lists hide while Tasks is off")
 
         print("Google connect checks passed")
     }
