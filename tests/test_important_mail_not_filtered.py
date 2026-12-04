@@ -182,7 +182,7 @@ def test_one_bad_metadata_fetch_does_not_fail_the_sync(monkeypatch):
 
 def test_a_sign_in_error_still_fails_the_sync(monkeypatch):
     with pytest.raises(G.GmailError):
-        _run_meta(monkeypatch, {"b"}, G.GmailError("Google sign-in expired; reconnect this account in Settings ▸ Google"))
+        _run_meta(monkeypatch, {"b"}, G.GmailError("Google sign-in expired; reconnect this account in Settings ▸ Privacy"))
     with pytest.raises(G.GmailError):
         _run_meta(monkeypatch, {"b"}, G.GmailError("messages/b: unauthorized"))
 
