@@ -2,8 +2,8 @@ import ServiceManagement
 import SwiftUI
 
 /// General settings, the ones most people change: opening at login, Text size,
-/// the skin and its decal (Look), reading answers aloud (Voice), and the extra tabs and Ideate's kind. Setup
-/// again and the way to Memory and Research are under Advanced
+/// the skin and its decal (Look), reading answers aloud (Voice), and the extra
+/// tabs and Ideate's kind. Setup again and the way to Memory and Research are under Advanced
 /// (NotchSettingsSetupLinks).
 struct NotchSettingsGeneral: View {
     @ObservedObject var model: OverlayModel
@@ -174,18 +174,6 @@ struct NotchSettingsGeneral: View {
             }
         }
     }
-}
-
-/// Setup again and the way to Memory and Research in the Harbor window: once
-/// General's "More", now a group under Advanced.
-struct NotchSettingsSetupLinks: View {
-    var body: some View {
-        NotchSettingsChrome.card {
-            setupRow
-            NotchSettingsChrome.hairline
-            memoryRow
-        }
-    }
 
     /// The skin: four chips. Changing it rebuilds the panel once, as Text size does.
     private var skinRow: some View {
@@ -209,6 +197,18 @@ struct NotchSettingsSetupLinks: View {
             Text("Faint, slow water behind everything in the panel.")
         } control: {
             Toggle("Decal", isOn: $showsDecal).toggleStyle(NotchSwitch())
+        }
+    }
+}
+
+/// Setup again and the way to Memory and Research in the Harbor window: once
+/// General's "More", now a group under Advanced.
+struct NotchSettingsSetupLinks: View {
+    var body: some View {
+        NotchSettingsChrome.card {
+            setupRow
+            NotchSettingsChrome.hairline
+            memoryRow
         }
     }
 
