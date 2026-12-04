@@ -27,6 +27,7 @@ from service.user_hours import ALL_DAYS, WEEKDAYS, Hours  # noqa: E402
 _REAL_ROWS = freebusy._interval_rows
 _REAL_DAY_BLOCKS = freebusy._day_block_rows
 STRANGER = "I can only answer people my owner has allowed."
+NATIVE = {"Content-Type": "application/json"}
 ZONE = "America/New_York"
 CANARY = "CANARY"
 # Wednesday, 9 December 2026, 10:00 in New York (EST).
@@ -681,7 +682,7 @@ def test_api_is_native_only_and_checks_its_input(world):
     app = FastAPI()
     app.include_router(router)
     client = TestClient(app)
-    state = client.get("/delegate").json()
+    state = client.get("/delegate", headers=NATIVE).json()
     assert state["enabled"] is False and state["sharing"] == "free_busy"
     assert {k["id"] for k in state["kinds"]} == set(K.TOGGLES)
     assert client.post("/delegate/settings", json={"enabled": True},
@@ -704,9 +705,9 @@ def test_api_is_native_only_and_checks_its_input(world):
     gone = client.post("/delegate/people", json={"action": "remove", "key": person["key"]}).json()
     assert gone["people"] == []
     assert say("is Sam free now?") == STRANGER
-    (waiting,) = client.get("/delegate").json()["asks"]
+    (waiting,) = client.get("/delegate", headers=NATIVE).json()["asks"]
     assert client.post(f"/delegate/asks/{waiting['id']}", json={"decision": "never"}).status_code == 200
-    assert client.get("/delegate").json()["people"][0]["status"] == "blocked"
+    assert client.get("/delegate", headers=NATIVE).json()["people"][0]["status"] == "blocked"
     assert client.post("/delegate/asks/nope", json={"decision": "once"}).status_code == 409
     assert client.post("/delegate/log/clear", json={}).json()["log"] == []
 
@@ -939,7 +940,7 @@ def test_n4_damaged_state_fails_closed(world):
     assert client.post("/delegate/people", json={"action": "add", "platform": "slack", "workspace_id": "T1",
                                                  "asker_id": "U5"}).status_code == 409
     assert path.read_bytes() == before                     # nothing written over it
-    shown = client.get("/delegate").json()
+    shown = client.get("/delegate", headers=NATIVE).json()
     assert shown["state_problem"] and shown["people"] == []
     assert client.post("/delegate/state/reset", json={}).json()["state_problem"] == ""
     (aside,) = store.folder().glob("state.damaged-*.json")
@@ -1050,3 +1051,41 @@ def test_n10_stale_or_uncovered_calendar_is_unreadable(world):
     limits.reset()
     assert say("is Sam free now?").startswith("Sam is free")
     assert say("when is Sam free on dec 15?") == "I can't check Sam's calendar right now. Try again later."
+
+
+def test_every_delegate_route_is_native_only_reads_included(world):
+    from service.delegate import api
+    app = FastAPI()
+    app.include_router(api.router)
+    client = TestClient(app)
+    for route in api.router.routes:
+        assert any(d.call is api._native_only for d in route.dependant.dependencies), route.path
+    turn_on()
+    approve()
+    say("leave a note: a private note")
+    assert client.get("/delegate").status_code == 415                     # a plain browser GET
+    for browser in ({"Origin": "https://example.invalid"}, {"Sec-Fetch-Site": "same-origin"},
+                    {"Sec-Fetch-Mode": "cors"}):
+        response = client.get("/delegate", headers={**NATIVE, **browser})
+        assert response.status_code == 403 and "private note" not in response.text
+    # The read changes nothing on disk.
+    before = {f.name: f.read_bytes() for f in store.folder().iterdir()}
+    assert client.get("/delegate", headers=NATIVE).json()["notes"][0]["text"] == "a private note"
+    assert {f.name: f.read_bytes() for f in store.folder().iterdir()} == before
+    model = (Path(__file__).resolve().parents[1] / "app" / "Sources" / "HarborApp" / "DelegateModel.swift").read_text()
+    call = model[model.index("private func call("):model.index("func refresh()")]
+    assert call.index('forHTTPHeaderField: "Content-Type")') < call.index("if let body")
+
+
+def test_workspace_names_go_through_the_shared_cleaner(world, monkeypatch):
+    from service.platforms import selection
+    from service.platforms.base import Channel
+
+    class Row:
+        group_id = "T1"
+        group_label = "Invented\u202e Team\n\u200bSecond line"
+    monkeypatch.setattr(selection, "discovered", lambda platform: [Row()])
+    label = engine.scope_label("slack", "T1")
+    assert label == "workspace “Invented Team Second line” (T1)"
+    assert engine.scope_label("discord", store.DM_SCOPE) == "direct messages"
+    assert Channel is not None

@@ -551,6 +551,11 @@ by code. No model writes reply text.
 
 ### HTTP API (native-only, as `/settings/advanced`)
 
+Every route, `GET /delegate` included, needs the app's own request: no `Origin` header, no
+browser `Sec-Fetch-*` headers and `Content-Type: application/json`, so a web page can neither
+read the names, notes and log nor change anything. `GET /delegate` only reads. Workspace and
+server names shown to the owner go through `service.platforms.names.clean_name`.
+
 | Call | Does |
 | --- | --- |
 | `GET /delegate` | Settings, people, waiting questions and requests, notes, Recent questions |

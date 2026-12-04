@@ -218,8 +218,9 @@ final class DelegateModel: ObservableObject {
         var req = URLRequest(url: HarborClient.baseURL.appendingPathComponent(path))
         req.httpMethod = method
         req.timeoutInterval = 30
+        // Every delegate route, the GET included, is native-only: JSON content type, no browser headers.
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let body {
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         }
         guard let (data, response) = try? await URLSession.shared.data(for: req),

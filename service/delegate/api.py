@@ -11,9 +11,11 @@
   POST /delegate/state/reset          {}  (only when the saved state is damaged: it is moved
                                       aside, never deleted, and a new empty one starts)
 
-IMPORTANT rules (as service/advanced_settings_api.py):
-- Every write is the app's own JSON request: no Origin header, Content-Type
-  application/json. A page in a browser can't change who may ask or approve a meeting.
+IMPORTANT rules (as service/advanced_settings_api.py and service/platforms/api.py):
+- Every route, reads included, is the app's own JSON request: no Origin header, no
+  browser fetch-metadata (Sec-Fetch-*) headers, Content-Type application/json. GET /delegate
+  returns names, notes and the log, so a page in a browser can neither read it nor change
+  who may ask or approve a meeting. The GET changes nothing (it only reads the files).
 - Names and notes come from other people: they are returned as data for the card to
   show as plain text, never as anything to act on. Every row also carries the stable id
   and the workspace or server, so the card never relies on a display name alone.
@@ -45,7 +47,7 @@ _KIND_WORDS = {**K.LABELS, K.MOVE_MEETING: "Move a meeting", K.CANCEL_MEETING: "
 
 
 def _native_only(request: Request) -> None:
-    if "origin" in request.headers:
+    if "origin" in request.headers or any(h.startswith("sec-fetch-") for h in request.headers.keys()):
         raise HTTPException(403, "Change this from Harbor's notch.")
     media = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
     if media != "application/json":
@@ -121,7 +123,7 @@ def state() -> dict[str, Any]:
     }
 
 
-@router.get("/delegate")
+@router.get("/delegate", dependencies=[Depends(_native_only)])
 async def get_delegate() -> dict[str, Any]:
     return await asyncio.to_thread(state)
 

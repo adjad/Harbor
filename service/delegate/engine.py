@@ -391,7 +391,8 @@ def scope_label(platform: str, scope: str) -> str:
                       if c.group_id == scope and c.group_label), "")
     except Exception:  # noqa: BLE001 - the id alone is enough
         label = ""
-    label = shown_name(label, 40)
+    from service.platforms.names import clean_name
+    label = clean_name(label, 40)
     return f"{noun} “{label}” ({scope})" if label else f"{noun} {scope}"
 
 
