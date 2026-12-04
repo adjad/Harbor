@@ -38,10 +38,13 @@ REQUEST_MEETING = "request_meeting"
 CANCEL_MEETING = "cancel_meeting"
 MOVE_MEETING = "move_meeting"
 HELP = "help"
+# Mentions booking, cancelling or moving but isn't exactly the request form (a question, a
+# hedge, a second clause): the fixed "how to ask" reply, and nothing is done.
+MEETING_HOW = "meeting_how"
 
 # Every type the classifier may return. Anything else is OTHER (the fixed line).
 ALL = (FREE_NOW, STATUS_NOW, FREE_WINDOWS, EARLIEST, WORKING_HOURS, BUSYNESS, AROUND_TODAY,
-       NOTIFY_FREE, LEAVE_NOTE, REQUEST_MEETING, CANCEL_MEETING, MOVE_MEETING, HELP)
+       NOTIFY_FREE, LEAVE_NOTE, REQUEST_MEETING, CANCEL_MEETING, MOVE_MEETING, HELP, MEETING_HOW)
 OTHER = "other"
 
 # The switches in Settings, and their defaults: the answers that only say free or busy are
@@ -52,7 +55,7 @@ TOGGLES = {
     WORKING_HOURS: True, BUSYNESS: True, AROUND_TODAY: True, NOTIFY_FREE: True,
     LEAVE_NOTE: True, REQUEST_MEETING: False, CANCEL_MEETING: False,
 }
-TOGGLE_OF = {MOVE_MEETING: CANCEL_MEETING}
+TOGGLE_OF = {MOVE_MEETING: CANCEL_MEETING, MEETING_HOW: REQUEST_MEETING}
 
 # What the model fallback may return. Never a type that stores text or changes the
 # calendar: those are understood only from the fixed patterns.
@@ -152,6 +155,14 @@ T = {
     "cancel_failed": "I couldn't cancel it. {name} has been told.",
     "move_asked": "I've asked {name} to move your meeting to {day} at {time} ({zone}). I'll let you know.",
     "move_done": "Moved: your meeting with {name} is now {day} at {time} ({zone}).",
+    "meeting_how": "To book, say: book 30 minutes Thursday at 2pm. To cancel or move a meeting you "
+                   "booked, say: cancel my meeting, or: move my meeting to Friday at 2pm.",
+    "cancel_confirm": "To cancel your meeting with {name} {day} at {time}, reply “yes cancel” within 5 minutes.",
+    "move_confirm": "To move your meeting with {name} to {day} at {time} ({zone}), reply “yes move” within 5 minutes.",
+    # a time asked about directly ("is 2pm Friday ok")
+    "at_free": "{name} is free {day} at {time} ({zone}).",
+    "at_busy": "{name} is busy {day} at {time} ({zone}).",
+    "at_outside": "{name} doesn't work {day} at {time} ({zone}).",
     "move_need_time": "Say the new day or time, for example “move my meeting to Friday at 2 PM”.",
     # Someone the owner hasn't allowed: this one sentence, the same whatever they asked, whatever
     # is switched on and whether or not the owner was asked, then nothing until they're allowed.

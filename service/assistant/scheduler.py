@@ -141,6 +141,26 @@ def connectors_status() -> dict[str, dict]:
     return deepcopy(_sync_status)  # A status caller cannot mutate the authority cache.
 
 
+def _plain_number(value) -> float | None:
+    return float(value) if type(value) in (int, float) and math.isfinite(value) else None
+
+
+def calendar_sync_facts() -> dict:
+    """The last Calendar read as numbers and flags only (for the delegate's free/busy check):
+    whether it is available, when it finished, which span it covered and whether it was
+    complete. Reads five fields in place; copies nothing else (no titles, no reasons)."""
+    raw = _sync_status.get("calendar")
+    if type(raw) is not dict:
+        return {"available": False, "last_sync": None, "coverage_start": None, "coverage_end": None,
+                "complete": False}
+    diagnostics = raw.get("diagnostics") if type(raw.get("diagnostics")) is dict else {}
+    return {"available": raw.get("available") is True and raw.get("syncing") is not True,
+            "last_sync": _plain_number(raw.get("last_sync")),
+            "coverage_start": _plain_number(diagnostics.get("coverage_start")),
+            "coverage_end": _plain_number(diagnostics.get("coverage_end")),
+            "complete": diagnostics.get("complete", True) is True and diagnostics.get("partial", False) is False}
+
+
 _behavior_task: asyncio.Task | None = None
 
 

@@ -458,9 +458,23 @@ Someone not allowed yet gets exactly one sentence, privately, the first time:
 
 It is the same whatever they asked, whatever is switched on, in quiet hours or not, and whether
 or not the owner was asked; it names nobody. Then silence until the owner allows them. If their
-question was a recognised one, the owner gets a notification and a row in Settings › Apps with
-Once, Always and Never (one per person a day and 20 a day in all, kept in `state.json` so a
-restart doesn't refill them; 5 an hour in all). Always answers the waiting question through
+question was a recognised one, the owner gets a row in Settings › Apps with Once, Always and
+Never (one per person a day, 10 a day per workspace or server and 30 a day in all, kept in
+`state.json` so a restart doesn't refill them) and a notification (5 an hour; past that, one
+summary notification an hour).
+
+Only first contacts use the shared budget: someone already told, or already waiting for the
+owner, gets silence without touching it. First contacts are limited to 20 an hour per workspace
+or server and 60 an hour in all, so throwaway accounts in one server can't silence another.
+A newcomer past those limits isn't told yet (they are on a later first contact) but their
+question is still recorded for the owner under the daily caps above.
+
+**People blocked in advance** get exactly the same first contact: the one sentence if they were
+never told, then silence, and never a row for the owner. We chose this over silence so that
+blocking someone can't be detected by comparing them with a throwaway account (on Discord, `/ask`
+would otherwise show a deleted placeholder for one and an edited one for the other). What an
+outsider can learn is only whether the bot is on for that app: off (or a damaged record, or a
+spent first-contact budget) is silence for everyone. Always answers the waiting question through
 `drain()` if it is still current. Once is used up by the first question handled after it, of any
 type (the waiting one, if it was still current). Never blocks them: nothing is answered or
 delivered to them again, and whatever was waiting for them is dropped. The owner can also add,
@@ -479,8 +493,10 @@ off drops what was waiting for it.
 | Around today | on | "Yes, Sam is working today." · "Sam isn't working today." · "Sam is away today." |
 | Tell me when free | on | "I'll tell you when Sam is free today." then, through `drain()`, "Sam is free now." One per asker, gone at the end of the working day. |
 | Leave a note | on | "I'll pass your note to Sam." Kept as their words (500 characters at most, 3 a day), shown to the owner as data, never acted on. |
+| Free at a time | on (with free times) | "Is 2pm Friday ok for Sam?" · "Sam free for lunch?" → "Sam is free on Friday, Dec 11 at 2:00 PM (EST)." · "Sam is busy today at 12:00 PM (EST)." · "Sam doesn't work today at 7:00 PM (EST)." "Does Sam have 30 minutes today?", "Can we meet tomorrow?", "What does Sam's Thursday look like?" get that day's free times; "Got a minute?" is free now. |
 | Ask for a meeting | **off** | "I've asked Sam about 30 minutes tomorrow at 12:00 PM (EST). I'll let you know." then "Sam accepted: …" or "Sam can't make …". Without a time: "Sam is free tomorrow at 12:00 PM (EST). To ask for it, say “book 30 minutes tomorrow at 12:00 PM”." or "Say a day and a time, for example “book 30 minutes on Friday at 2 PM”." Past the caps: "You can't ask Sam for more meetings right now." |
-| Cancel or move a meeting they booked | **off** | "I've cancelled your meeting with Sam tomorrow at 12:15 PM." · "I've asked Sam to move your meeting to …" |
+| Cancel or move a meeting they booked | **off** | First "To cancel your meeting with Sam tomorrow at 12:15 PM, reply “yes cancel” within 5 minutes." then, only on exactly "yes cancel" from the same asker within 5 minutes, "I've cancelled your meeting with Sam tomorrow at 12:15 PM." Moving: "I've asked Sam to move your meeting to …" (owner approves), or, for someone who books without asking, "To move your meeting with Sam to Friday, Dec 11 at 4:00 PM (EST), reply “yes move” within 5 minutes." then "Moved: …". Any other next message drops the offer. |
+| Booking mentioned, not in the form | with meetings | "To book, say: book 30 minutes Thursday at 2pm. To cancel or move a meeting you booked, say: cancel my meeting, or: move my meeting to Friday at 2pm." Nothing is done. |
 | Help | always | "I can help with … I only share free or busy times, never what's on Sam's calendar." |
 | Anything else | | "I can only help with …" |
 
@@ -497,7 +513,9 @@ by code. No model writes reply text.
   of the calendar doesn't know whether one is marked busy); the owner uses "Away today". The
   calendar is "I can't check", never "free", when Harbor hasn't read it, when the last complete
   read is more than 10 minutes old, or when the time asked about is outside the days that read
-  covered. Day blocks Harbor wrote to the calendar are busy: they are read from their record
+  covered. Those facts come from `scheduler.calendar_sync_facts()`, which reads five numbers and
+  flags in place (available, last read, coverage start and end, complete) and copies nothing else;
+  the delegate caches them for 5 seconds. Day blocks Harbor wrote to the calendar are busy: they are read from their record
   (`harbor_events`), keeping only the start and end while parsing. Day plans that were not added
   to the calendar are not seen and don't count as busy. The delegate's own bookings and waiting
   meeting requests count as busy too.
@@ -514,18 +532,32 @@ by code. No model writes reply text.
   after 3 seconds or as soon as an Ask turn starts. The prompt is a fixed
   instruction plus the text; the answer must match the JSON schema in `parse.from_model` (read-only
   types only) or it is dropped. Unknown askers never reach the model.
-- **Booking rules.** A meeting is requested only by a clear request: a booking verb ("book",
-  "schedule", "set up", "arrange", "put in", "pencil in", "block") at the start of a clause, alone
-  or after "please", "can you/we", "could we", "I'd like to", "let's" and the like, followed within
-  a few words by a meeting word (meeting, call, chat, time, slot, sync, catch up, 1:1, a duration).
-  Questions about availability stay availability questions; a clause with a negation ("don't",
-  "never", "not", "no need", "never mind") never books; "should I book…", "Sam said to book…"
-  and anything else unsure is not a booking. Cancel and move follow the same rule. A request also
-  needs a time: with a day but no time the bot proposes a free time back; with neither it asks
-  for a day and a time. Nothing is booked at "now". Auto-accept uses exactly the same bar.
-  Per person: at most 2 meetings waiting or booked ahead and 2 new a day; in all: at most 10
-  waiting and 10 new a day (counted in `state.json`). One lock covers the free-time check and the
-  saved request or booking, so two people can't get the same slot.
+- **Booking rules (strict by construction).** A message books, cancels or moves only when all
+  of these hold, in `parse.acting()`:
+  1. there is no question mark anywhere, and it is one clause: no sentence break (`.` `!` `;` `:`,
+     a new line), no comma, "and", "but", "then" or "also" after the opening word;
+  2. no retraction, hedge or negation word anywhere: jk, kidding, nah, nope, forget it, never mind,
+     keep it, wait, actually, maybe, perhaps, or, unless, if, whether, not sure, lol, should,
+     might, don't, not, no, never, without and the like;
+  3. it is exactly an opening ("please", "ok", "can you", "could we", "I'd like to", "let's"…),
+     the verb (book, schedule, set up, arrange, put in, pencil in, block; cancel, call off; move,
+     reschedule, push, shift), what to book ("30 minutes", "a call", "an hour", "a quick sync") or
+     "my/our/the meeting", and then only day words, time words, "for <duration>", "with <one or
+     two words>", "please"/"thanks" (and "to" for a move). Anything left over ("is over", "for my
+     book club", "about the plan") means it is not a request.
+  The day and the time come from that same clause. A message that mentions booking, cancelling
+  or moving but fails any test gets the fixed "To book, say: …" reply and nothing happens.
+  A request also needs a time: with a day but no time the bot proposes a free time back; with
+  neither it asks for a day and a time. Nothing is booked at "now". Auto-accept uses exactly the
+  same bar; without auto-accept a clear request goes to the owner. Cancel and move never act from
+  one message: the bot says what it would cancel or move (its time only) and acts only on the
+  same asker's exact "yes cancel" / "yes move" within 5 minutes (also for auto-accept people);
+  any other message drops the offer, and switching the type off or blocking the person drops it.
+  Per person: at most 2 meetings waiting, held or booked ahead and 2 new a day; in all: at most
+  10 waiting and 10 new a day (counted in `state.json`). One lock covers the free-time check and
+  the saved request or slot hold; the native calendar call (up to 45 s) runs after the lock is
+  released, with the slot held (busy for everyone else) until it succeeds or fails, so the
+  owner's Approve never waits behind an automatic booking.
 - **Changes.** A meeting is created through Harbor's verified calendar path
   (`attention_calendar.create_calendar`) only after Approve in Settings › Apps, or for a person the
   owner let book without asking, inside the owner's free working hours. The event title is fixed
@@ -535,8 +567,8 @@ by code. No model writes reply text.
   checks the event's id, title and start before changing it. The owner is told of each.
 - **Limits.** Per asker, 8 answers per 10 minutes, then one "Please try again in a few minutes."
   and silence; 120 answers an hour in all. People not allowed yet have their own budget (3 per
-  10 minutes each, 60 an hour in all) and never use the allowed people's. New people asking the
-  owner: one per person a day, 5 an hour and 20 a day in all; past that, nothing is posted. The same question within two minutes
+  10 minutes each; first contacts 20 an hour per workspace or server and 60 in all) and never
+  use the allowed people's. New people asking the owner: see "Who may ask". The same question within two minutes
   is answered from the same computation.
 - **Record.** `~/.moe/delegate/` (0600, inside the vault): `settings.json`, `state.json` (people,
   waiting questions and requests, bookings, notes, "tell me when free", later replies) and

@@ -63,7 +63,10 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   needs a clear request with a time, goes on the calendar only after the owner approves it (or has
   let that one person book without asking), is capped per person and per day, and its title holds
   the user id, never their display name or words; a person can cancel or move only what they
-  booked through the bot. A damaged record makes the bot answer nobody until the owner starts over. Every question and what was shared is listed in Settings › Apps.
+  booked through the bot: a cancel only after their exact "yes cancel", a move only after the
+  owner's approval (or, for someone allowed to book without asking, their exact "yes move").
+  A request is one clause with no question mark and no hedge or negation word; anything else
+  that mentions booking gets the fixed "To book, say: …" reply and does nothing. A damaged record makes the bot answer nobody until the owner starts over. Every question and what was shared is listed in Settings › Apps.
 - **Reset.** `/resetharbor` deletes Harbor's stored data and revokes its permissions.
 
 ## Supported versions

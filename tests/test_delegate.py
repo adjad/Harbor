@@ -26,6 +26,7 @@ from service.user_hours import ALL_DAYS, WEEKDAYS, Hours  # noqa: E402
 
 _REAL_ROWS = freebusy._interval_rows
 _REAL_DAY_BLOCKS = freebusy._day_block_rows
+_REAL_SYNC_FACTS = freebusy._sync_facts
 STRANGER = "I can only answer people my owner has allowed."
 NATIVE = {"Content-Type": "application/json"}
 ZONE = "America/New_York"
@@ -215,9 +216,10 @@ def test_strangers_cannot_flood_the_owner(world):
     turn_on()
     for n in range(limits.GLOBAL_ASKS):
         assert say("is Sam free now?", asker=f"U{n}") == STRANGER
-    assert say("is Sam free now?", asker="U77") == STRANGER     # told, but the owner isn't asked
-    assert len(world.notices) == limits.GLOBAL_ASKS
-    assert len(store.load_state()["asks"]) == limits.GLOBAL_ASKS
+    assert say("is Sam free now?", asker="U77") == STRANGER     # told; the owner gets one summary
+    assert len(world.notices) == limits.GLOBAL_ASKS + 1
+    assert world.notices[-1][1].startswith("Several new people asked")
+    assert len(store.load_state()["asks"]) == limits.GLOBAL_ASKS + 1
 
 
 def test_always_answers_the_waiting_question_after_approval(world):
@@ -517,10 +519,10 @@ def test_meeting_request_waits_for_the_owner(world):
     turn_on(kinds={K.REQUEST_MEETING: True})
     approve()
     # A day without a time is answered with a proposal, never booked or sent to the owner.
-    assert say("can we schedule 30 minutes with Sam on thursday?") == (
+    assert say("schedule 30 minutes with Sam on thursday") == (
         "Sam is free tomorrow at 12:00 PM (EST). To ask for it, say “book 30 minutes tomorrow at 12:00 PM”.")
     assert store.load_state()["requests"] == {}
-    reply = ask("can we schedule 30 minutes with Sam on thursday at 12pm?")
+    reply = ask("can we schedule 30 minutes with Sam on thursday at 12pm")
     assert reply.text == "I've asked Sam about 30 minutes tomorrow at 12:00 PM (EST). I'll let you know."
     assert reply.follow_up.startswith("meet:")
     assert world.created == []
@@ -579,7 +581,10 @@ def test_cancel_and_move_only_what_this_asker_booked(world):
     asyncio.run(engine.decide_request(move.follow_up.split(":", 1)[1], "approve"))
     (moved_booking, new_start) = world.moved[0]
     assert new_start == at(10, 12, 15) and moved_booking["source_id"] == "native-1"
-    assert say("cancel my meeting") == "I've cancelled your meeting with Sam tomorrow at 12:15 PM."
+    assert say("cancel my meeting") == (
+        "To cancel your meeting with Sam tomorrow at 12:15 PM, reply “yes cancel” within 5 minutes.")
+    assert world.cancelled == []
+    assert say("yes cancel") == "I've cancelled your meeting with Sam tomorrow at 12:15 PM."
     (cancelled,) = world.cancelled
     assert cancelled["source_id"] == "native-1" and cancelled["title"] == "Meeting via Slack (user U100)"
     assert store.load_state()["bookings"] == {}
@@ -771,7 +776,9 @@ def test_b1_block_remove_and_switching_off_purge_what_waits(world):
     assert data["watches"] == {} and data["requests"] == {} and data["outbox"] == []
     assert data["people"][key]["status"] == "blocked"
     world.now = at(9, 11, 35)
-    assert asyncio.run(delegate.drain("slack")) == [] and ask("is Sam free now?") is None
+    assert asyncio.run(delegate.drain("slack")) == []
+    # Blocked looks like anyone not allowed: the one sentence (they were never told), then nothing.
+    assert say("is Sam free now?") == STRANGER and ask("is Sam free now?") is None
     # Turning a type off cancels its watches.
     approve(asker="U200")
     world.now = at(9, 10, 45)
@@ -804,7 +811,7 @@ def test_b2a_only_a_clear_request_with_a_time_books(world, text):
 def test_b2a_no_time_is_never_booked_at_now(world):
     turn_on(kinds={K.REQUEST_MEETING: True})
     approve(auto_accept=True)
-    assert say("could we book a meeting?") == (
+    assert say("could we book a meeting") == (
         "Say a day and a time, for example “book 30 minutes on Friday at 2 PM”.")
     assert say("book 30 minutes with Sam tomorrow").startswith("Sam is free tomorrow at 12:00 PM")
     assert world.created == [] and store.load_state()["requests"] == {}
@@ -1089,3 +1096,183 @@ def test_workspace_names_go_through_the_shared_cleaner(world, monkeypatch):
     assert label == "workspace “Invented Team Second line” (T1)"
     assert engine.scope_label("discord", store.DM_SCOPE) == "direct messages"
     assert Channel is not None
+
+
+# --- second re-review: acting requests, the stranger pools, blocked, holds, sync facts ----------
+
+HOW = ("To book, say: book 30 minutes Thursday at 2pm. To cancel or move a meeting you booked, say: "
+       "cancel my meeting, or: move my meeting to Friday at 2pm.")
+NOT_ACTING = [
+    "Can I schedule a call at 3pm or is Sam busy then?", "Book a call tomorrow at 3pm? lol jk",
+    "book a call tomorrow at 3pm. nah forget it", "Book a call. Is Friday at 3pm good?",
+    "Is Friday at 3pm good? Book a call.", "Book time is over at 3pm tomorrow",
+    "ok so book time tomorrow 3pm for my book club?", "can you cancel my meeting? jk, keep it",
+    "cancel it? nope keep it", "book a call tomorrow at 3pm and cancel my meeting",
+    "maybe book a call tomorrow at 3pm", "book a call tomorrow at 3pm, actually wait",
+    "book a call tomorrow at 3pm if Sam is around", "move my meeting to friday at 4pm unless it's busy",
+]
+
+
+@pytest.mark.parametrize("text", NOT_ACTING)
+def test_na_questions_hedges_and_second_clauses_never_act(world, text):
+    turn_on(kinds={K.REQUEST_MEETING: True, K.CANCEL_MEETING: True})
+    approve(auto_accept=True)
+    assert say("book 30 minutes with Sam tomorrow at 12pm").startswith("Done:")
+    world.created.clear()
+    assert say(text) == HOW
+    assert world.created == [] and world.cancelled == [] and world.moved == []
+    data = store.load_state()
+    assert data["requests"] == {} and data["confirms"] == {} and len(data["bookings"]) == 1
+
+
+def test_na_the_request_form_by_construction():
+    today = date(2026, 12, 9)
+    for text, kind in [("book 30 minutes with Sam tomorrow at 3pm", K.REQUEST_MEETING),
+                       ("please set up a call friday at 2pm", K.REQUEST_MEETING),
+                       ("can you book a quick call tomorrow at 10:30", K.REQUEST_MEETING),
+                       ("cancel my meeting", K.CANCEL_MEETING),
+                       ("move my meeting to thursday at 12:15pm", K.MOVE_MEETING)]:
+        assert parse.acting(text) == kind, text
+    for text in ("book time tomorrow 3pm for my book club", "book a call with Sam about the plan friday at 2pm",
+                 "Book a call. Friday at 3pm", "schedule a call friday at 3pm then lunch", "cancel it",
+                 "book a call friday at 3pm?"):
+        assert parse.acting(text) is None, text
+    # The day and time come from the one clause, or there is no request at all.
+    assert parse.classify("book a call. friday at 3pm", today).kind == K.MEETING_HOW
+
+
+def test_na_cancel_and_move_wait_for_the_exact_confirm_word(world):
+    turn_on(kinds={K.REQUEST_MEETING: True, K.CANCEL_MEETING: True})
+    approve(auto_accept=True)
+    approve(asker="U200")
+    assert say("book 30 minutes with Sam tomorrow at 12pm").startswith("Done:")
+    offer = "To cancel your meeting with Sam tomorrow at 12:00 PM, reply “yes cancel” within 5 minutes."
+    assert say("cancel my meeting") == offer
+    assert world.cancelled == []
+    assert say("is Sam free now?").startswith("Sam")              # anything else drops the offer
+    say("yes cancel")
+    assert world.cancelled == []
+    assert say("cancel my meeting") == offer
+    say("yes cancel", asker="U200")                               # another person's yes: nothing
+    world.now += 6 * 60                                           # too late
+    say("yes cancel")
+    assert world.cancelled == []
+    assert say("cancel my meeting") == offer
+    assert say("Yes cancel.") == "I've cancelled your meeting with Sam tomorrow at 12:00 PM."
+    assert len(world.cancelled) == 1 and store.load_state()["bookings"] == {}
+    # Moving, for someone who books without asking, waits for "yes move".
+    limits.reset()
+    assert say("book 30 minutes with Sam tomorrow at 12pm").startswith("Done:")
+    assert say("move my meeting to friday at 4pm") == (
+        "To move your meeting with Sam to Friday, Dec 11 at 4:00 PM (EST), reply “yes move” within 5 minutes.")
+    assert world.moved == []
+    assert say("yes move").startswith("Moved:") and world.moved[0][1] == at(11, 16)
+
+
+HONEST = {
+    "Does Sam have 30 minutes today?": "Sam is free today: 10:00 AM to 10:30 AM, 11:30 AM to 1:00 PM and 2:00 PM to 5:00 PM (EST).",
+    "Can we meet tomorrow?": "Sam is free tomorrow: 12:00 PM to 5:00 PM (EST).",
+    "Got a minute?": "Sam is free right now, until 10:30 AM.",
+    "Can I grab Sam for 15 min this afternoon?": "Sam is free today: 10:00 AM to 10:30 AM, 11:30 AM to 1:00 PM and 2:00 PM to 5:00 PM (EST).",
+    "What does Sam's Thursday look like?": "Sam is free tomorrow: 12:00 PM to 5:00 PM (EST).",
+    "Is 2pm Friday ok for Sam?": "Sam is busy on Friday, Dec 11 at 2:00 PM (EST).",
+    "Sam free for lunch?": "Sam is free today at 12:00 PM (EST).",
+}
+
+
+def test_honest_questions_get_free_busy_answers(world):
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    approve()
+    for text, expected in HONEST.items():
+        limits.reset()
+        assert say(text) == expected, text
+    world.rows.append(event(at(9, 12), at(9, 12, 45), n=8))
+    limits.reset()
+    limits.forget_cache()
+    assert say("Sam free for lunch?") == "Sam is busy today at 12:00 PM (EST)."
+    assert world.created == [] and store.load_state()["requests"] == {}
+
+
+def test_nb_first_contacts_only_and_per_workspace_pools(world, monkeypatch):
+    turn_on()
+    monkeypatch.setattr(limits, "FIRST_CONTACTS_PER_SCOPE", 2)
+    assert say("is Sam free now?", asker="A1", workspace="T9") == STRANGER
+    for _ in range(2):                                            # already told: costs no pool
+        assert ask("is Sam free now?", asker="A1", workspace="T9") is None
+    assert say("is Sam free now?", asker="A2", workspace="T9") == STRANGER
+    # T9's pool is used up: a newcomer there isn't told yet, but the owner still sees them.
+    assert ask("is Sam free now?", asker="A3", workspace="T9") is None
+    quiet = [a for a in store.load_state()["asks"].values() if a["asker_id"] == "A3"]
+    assert len(quiet) == 1 and quiet[0]["quiet"] is True
+    assert world.notices[-1][1].startswith("Several new people asked")
+    # Another workspace is untouched by T9's noise.
+    assert say("is Sam free now?", asker="B1", workspace="T1") == STRANGER
+
+
+def test_nc_blocked_in_advance_looks_like_anyone_not_allowed(world):
+    turn_on()
+    approve(asker="U500", status="blocked")
+    stranger, blocked = ask("is Sam free now?", asker="U501"), ask("is Sam free now?", asker="U500")
+    assert stranger.text == blocked.text == STRANGER and stranger.visibility == blocked.visibility
+    assert ask("is Sam free now?", asker="U500") is None and ask("is Sam free now?", asker="U501") is None
+    assert [a["asker_id"] for a in store.load_state()["asks"].values()] == ["U501"]   # no row for blocked
+    store.save_settings({"platforms": {"slack": {"enabled": False}}}, today="2026-12-09")
+    assert ask("is Sam free now?", asker="U502") is None and ask("hi", asker="U503") is None
+
+
+def test_nd_the_calendar_call_runs_outside_the_lock(world, monkeypatch):
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    approve(auto_accept=True)
+    approve(asker="U200")
+    approve(asker="U300")
+    request_id = ask("book 30 minutes tomorrow at 2pm", asker="U200").follow_up.split(":", 1)[1]
+    original = actions.create_event
+
+    async def scenario():
+        gate = asyncio.Event()
+
+        async def create_event(**kwargs):
+            if kwargs["key"].endswith("|U100"):
+                await gate.wait()                                   # the slow native call
+                return {"ok": False, "status": "failed"}
+            return await original(**kwargs)
+        monkeypatch.setattr(actions, "create_event", create_event)
+        slow = asyncio.ensure_future(delegate.handle(delegate.DelegateRequest(
+            platform="slack", workspace_id="T1", channel_id="C1", asker_id="U100", asker_name="A",
+            text="book 30 minutes tomorrow at 4pm", private_possible=True)))
+        await asyncio.sleep(0.05)
+        # The owner's Approve finishes while the automatic booking is still waiting.
+        assert (await asyncio.wait_for(engine.decide_request(request_id, "approve"), 1))["ok"]
+        # The held slot is busy for everyone else meanwhile.
+        other = await delegate.handle(delegate.DelegateRequest(
+            platform="slack", workspace_id="T1", channel_id="C1", asker_id="U300", asker_name="B",
+            text="book 30 minutes tomorrow at 4pm", private_possible=True))
+        assert other.text == "Sam isn't free tomorrow at 4:00 PM. Try another time."
+        gate.set()
+        return await slow
+    failed = asyncio.run(scenario())
+    assert failed.text.startswith("I couldn't add that")
+    assert store.load_state()["holds"] == {}                        # released on failure
+    assert say("book 30 minutes tomorrow at 4pm", asker="U300").startswith("I've asked Sam")
+
+
+def test_ne_sync_facts_are_numbers_from_a_narrow_cached_accessor(world, monkeypatch):
+    from service.assistant import scheduler
+    monkeypatch.setattr(scheduler, "_sync_status", {"calendar": {
+        "available": True, "syncing": False, "last_sync": 1000.0, "reason": f"{CANARY} reason",
+        "diagnostics": {"coverage_start": 10.0, "coverage_end": 20.0, "complete": True,
+                        "titles": [f"{CANARY} title"]}}})
+    facts = scheduler.calendar_sync_facts()
+    assert facts == {"available": True, "last_sync": 1000.0, "coverage_start": 10.0, "coverage_end": 20.0,
+                     "complete": True}
+
+    def no_copy():
+        raise AssertionError("the delegate must not copy the whole status")
+    monkeypatch.setattr(scheduler, "connectors_status", no_copy)
+    calls = []
+    monkeypatch.setattr(scheduler, "calendar_sync_facts", lambda: calls.append(1) or facts)
+    monkeypatch.setattr(freebusy, "_facts_cache", None)
+    for _ in range(30):
+        assert _REAL_SYNC_FACTS()["last_sync"] == 1000.0
+    assert calls == [1]
+    assert "connectors_status" not in Path(freebusy.__file__).read_text()

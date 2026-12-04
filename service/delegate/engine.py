@@ -20,13 +20,17 @@ Flow of one question (handle):
 The calendar is reached only through freebusy.busy_intervals (via avail.py), which yields
 start/end numbers; the delegate's own bookings and pending requests count as busy too.
 Calendar changes go through actions.py, only after the owner's yes (or the owner's
-auto-accept for that one person), under one lock from the free-time check to the booking.
+auto-accept for that one person). Requests that act are recognised only in the strict form of
+parse.acting(); cancel and move also wait for the asker's exact confirm word (_confirm). One
+lock covers the free-time check and the saved request or slot hold; the native calendar call
+runs after it is released, with the slot held until it succeeds or fails.
 Later replies wait in state.json and drain() checks again, when it hands each one out,
 that the feature, the app, the question type and the person are all still allowed.
 """
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -44,7 +48,8 @@ MEETINGS_PENDING_TOTAL = 10
 MEETINGS_TOTAL_DAY = 10
 # New people asking the owner, persisted per day; and per hour, in memory.
 ASKS_PER_PERSON_DAY = 1
-ASKS_TOTAL_DAY = 20
+ASKS_TOTAL_DAY = 30
+ASKS_SCOPE_DAY = 10
 _NOW_KINDS = (K.FREE_NOW, K.STATUS_NOW, K.NOTIFY_FREE)
 
 
@@ -129,6 +134,9 @@ def _held(state: dict | None, *, skip_request: str = "", skip_booking: str = "")
     for i, r in state["requests"].items():
         if isinstance(r, dict) and i != skip_request:
             out.append((float(r["start_ts"]), float(r["start_ts"]) + int(r["minutes"]) * 60))
+    for h in state.get("holds", {}).values():
+        if isinstance(h, dict):
+            out.append((float(h["start_ts"]), float(h["start_ts"]) + int(h["minutes"]) * 60))
     return out
 
 
@@ -282,8 +290,22 @@ def answer(parsed: parse.Parsed, ctx: Ctx) -> str:
             return _horizon_line(ctx)
         if day == ctx.today and ctx.away_today:
             return _say(ctx, "status_away")
-        if avail.working_span(day, ctx.hours, zone) is None:
+        span = avail.working_span(day, ctx.hours, zone)
+        if span is None:
             return _say(ctx, "not_working_day", day=day_phrase(day, ctx.today))
+        if parsed.minute is not None:
+            # A time asked about directly ("is 2pm Friday ok", "free for lunch"): free or busy then.
+            at = avail._at(day, parsed.minute, zone)
+            if at > now:
+                words = dict(day=day_phrase(day, ctx.today), time=clock(at, zone), zone=zone_abbr(at, zone))
+                if not span[0] <= at < span[1]:
+                    return _say(ctx, "at_outside", **words)
+                try:
+                    found = avail.first_slot([day], parsed.minutes or avail.MIN_FREE_MIN, now=now, hours=ctx.hours,
+                                             zone=zone, busy_fn=ctx.busy_fn, at_minute=parsed.minute)
+                except LookupError:
+                    return _say(ctx, "unknown_calendar")
+                return _say(ctx, "at_free" if found and found[1] == "ok" else "at_busy", **words)
         windows = avail.free_windows(day, now=now, hours=ctx.hours, zone=zone, busy_fn=ctx.busy_fn)
         if windows is None:
             return _say(ctx, "unknown_calendar")
@@ -426,12 +448,10 @@ async def handle(request) -> object | None:
     except store.StateDamaged:
         return None                      # fail closed: the card shows the problem
     status = _status(state, key, ctx.now)
-    if status == "blocked":
-        if limits.warn_once("blocked:" + key, ctx.now):
-            await asyncio.to_thread(_log, request, scope, "", "ignored", reason="blocked")
-        return None
-    if status in (None, "once_used"):
-        return await _stranger(request, key, scope, ctx)
+    if status in (None, "once_used", "blocked"):
+        # Blocked (in advance, or Never) looks exactly like anyone not allowed yet: the one
+        # sentence if they were never told, then silence. Only no row reaches the owner.
+        return await _stranger(request, key, scope, ctx, state, blocked=status == "blocked")
 
     def reply(text: str, kind: str, follow_up: str = ""):
         public = in_channel and kind in K.AVAILABILITY
@@ -447,6 +467,12 @@ async def handle(request) -> object | None:
                                     "too many questions")
             return reply(text, K.HELP)
         return None
+    if key in state["confirms"]:
+        done = await _confirm(request, key, scope, ctx)
+        if done is not None:
+            text, outcome, done_kind = done
+            await asyncio.to_thread(_log, request, scope, done_kind, outcome, text)
+            return reply(text, done_kind)
     if status == "once":
         # Used up by this question, whatever it is (an answer, a note, a meeting, a cancel).
         try:
@@ -463,6 +489,10 @@ async def handle(request) -> object | None:
         text = _say(ctx, "other", kinds=kinds_phrase(cfg, ctx.name))
         await asyncio.to_thread(_log, request, scope, kind, "refused", text, "not something Harbor answers")
         return reply(text, K.HELP)
+    if kind == K.MEETING_HOW and (cfg["kinds"].get(K.REQUEST_MEETING) or cfg["kinds"].get(K.CANCEL_MEETING)):
+        text = _say(ctx, "meeting_how")
+        await asyncio.to_thread(_log, request, scope, kind, "refused", text, "not the request form")
+        return reply(text, kind)
     if kind != K.HELP and not cfg["kinds"].get(K.toggle_for(kind)):
         text = _say(ctx, "kind_off", kinds=kinds_phrase(cfg, ctx.name))
         await asyncio.to_thread(_log, request, scope, kind, "refused", text, "turned off")
@@ -493,51 +523,74 @@ def _use_once(key: str) -> None:
             person["used"] = True
 
 
-async def _stranger(request, key: str, scope: str, ctx: Ctx):
-    """Someone the owner hasn't allowed. They get kinds.T["stranger"] once (no name, no list,
-    identical whatever they asked, whatever is on, quiet hours or not, asked or not) and then
-    nothing. A recognised question also asks the owner, within the persisted daily limits and
-    the hourly one. No calendar read, no model call, and a budget of its own (limits)."""
+async def _stranger(request, key: str, scope: str, ctx: Ctx, state: dict, *, blocked: bool = False):
+    """Someone the owner hasn't allowed (or has blocked). They get kinds.T["stranger"] once
+    (no name, no list, identical whatever they asked, whatever is on, quiet hours or not,
+    asked or not, blocked or not) and then nothing.
+
+    - Someone already told, or already waiting for the owner, gets silence at once: no pool,
+      no write, a throttled log line.
+    - A first contact uses the pools (limits.allow_first_contact: per workspace or server,
+      and for everyone). Inside them they are told. Past them they aren't told yet (they will
+      be on a later first contact), but a recognised question is still recorded for the owner
+      (quietly, under the same persisted daily caps) so nobody is lost without a trace.
+    - A recognised question from someone not blocked puts a row in the owner's card, within
+      the persisted daily caps (per person, per workspace or server, in all); the owner is
+      notified per row at most GLOBAL_ASKS an hour, past that once an hour in summary.
+    No calendar read, no model call, and a budget of its own (limits)."""
     from service.delegate import DelegateReply
     if not limits.allow_stranger(key, ctx.now):
         return None
-    parsed = parse.classify(request.text, ctx.today)
+    waiting = any(isinstance(a, dict) and a.get("key") == key for a in state["asks"].values())
+    if key in state["told"] or (waiting and not request.private_possible):
+        if limits.warn_once("quiet:" + key, ctx.now):
+            await asyncio.to_thread(_log, request, scope, "", "ignored", "", "blocked" if blocked else "not allowed yet")
+        return None
+    pool = limits.allow_first_contact(scope, ctx.now)
+    parsed = None if blocked else parse.classify(request.text, ctx.today)
     recognised = parsed is not None and parsed.kind not in (K.OTHER, K.HELP)
     today = ctx.today.isoformat()
 
     def apply() -> tuple[str, bool]:
-        with store.edit() as state:
+        with store.edit() as fresh:
             asked = ""
-            waiting = any(isinstance(a, dict) and a.get("key") == key for a in state["asks"].values())
-            if recognised and not waiting:
-                counters = store.day_counters(state, today)
+            if recognised and not any(isinstance(a, dict) and a.get("key") == key for a in fresh["asks"].values()):
+                counters = store.day_counters(fresh, today)
+                by_scope = counters.setdefault("asks_scope", {})
+                if not isinstance(by_scope, dict):
+                    by_scope = counters["asks_scope"] = {}
                 if (counters["asks_by"].get(key, 0) < ASKS_PER_PERSON_DAY and counters["asks"] < ASKS_TOTAL_DAY
-                        and limits.allow_ask_hour(ctx.now)):
+                        and by_scope.get(scope, 0) < ASKS_SCOPE_DAY):
                     asked = store.new_id()
                     counters["asks"] += 1
                     counters["asks_by"][key] = counters["asks_by"].get(key, 0) + 1
-                    state["asks"][asked] = {
+                    by_scope[scope] = by_scope.get(scope, 0) + 1
+                    fresh["asks"][asked] = {
                         "id": asked, "key": key, "platform": request.platform, "workspace_id": scope,
                         "raw_workspace_id": store.clean_name(request.workspace_id, 80),
                         "asker_id": request.asker_id, "name": store.clean_name(request.asker_name),
                         "channel_id": store.clean_name(request.channel_id, 80),
                         "thread_id": store.clean_name(request.thread_id, 80),
-                        "kind": parsed.kind, "slots": parsed.slots(), "asked_at": ctx.now}
-            tell = request.private_possible and key not in state["told"]
+                        "kind": parsed.kind, "slots": parsed.slots(), "asked_at": ctx.now, "quiet": not pool}
+            tell = pool and request.private_possible and key not in fresh["told"]
             if tell:
-                state["told"][key] = ctx.now
+                fresh["told"][key] = ctx.now
             return asked, tell
     try:
         asked, tell = await asyncio.to_thread(apply)
     except store.StateDamaged:
         return None
-    if asked:
+    if asked and pool and limits.allow_ask_hour(ctx.now):
         actions.notify_owner("ask:" + asked, f"Someone new asked Harbor's bot: "
                              f"{who_line(request.platform, scope, request.asker_id, request.asker_name)}. "
                              "Allow or ignore them in Settings › Apps.")
+    elif asked:
+        actions.notify_owner(f"asks:{int(ctx.now // 3600)}", "Several new people asked Harbor's bot this "
+                             "hour. They're listed in Settings › Apps.")
     text = K.fill("stranger") if tell else ""
-    await asyncio.to_thread(_log, request, scope, parsed.kind if parsed else K.OTHER,
-                            "asked_owner" if asked else "ignored", text, "not allowed yet")
+    outcome = "asked_owner" if asked else "ignored"
+    reason = "blocked" if blocked else ("not allowed yet" if pool else "too many new people")
+    await asyncio.to_thread(_log, request, scope, parsed.kind if parsed else "", outcome, text, reason)
     return DelegateReply(text, "private") if tell else None
 
 
@@ -613,6 +666,7 @@ def _meeting_cap(state: dict, key: str, ctx: Ctx) -> bool:
                       and r.get("kind") == "meeting")
     outstanding += sum(1 for b in state["bookings"].values() if isinstance(b, dict) and b.get("key") == key
                        and float(b.get("start_ts") or 0) > ctx.now)
+    outstanding += sum(1 for h in state["holds"].values() if isinstance(h, dict) and h.get("key") == key)
     return (outstanding >= MEETINGS_OUTSTANDING_PER_PERSON
             or counters["meetings_by"].get(key, 0) >= MEETINGS_PER_PERSON_DAY
             or len(state["requests"]) >= MEETINGS_PENDING_TOTAL
@@ -728,15 +782,21 @@ async def _act(request, key: str, scope: str, person: dict, parsed: parse.Parsed
             values = dict(minutes=minutes_phrase(minutes), day=day_phrase(when.date(), ctx.today),
                           time=clock(start, ctx.zone), zone=zone_abbr(start, ctx.zone))
             if auto:
-                ok = await _book(key, request.platform, request.asker_id, start, minutes, ctx,
-                                 _still_ok_for("", key), count=True)
-                if ok:
-                    actions.notify_owner(f"booked:{key}:{int(start)}", f"Booked without asking you: "
-                                         f"{values['minutes']} {values['day']} at {values['time']} for {who}.")
-                    return _say(ctx, "meeting_booked", **values), "answered", ""
-                actions.notify_owner(f"bookfail:{key}:{int(start)}", f"Harbor couldn't add a meeting "
-                                     f"{values['day']} at {values['time']} to your calendar for {who}.")
-                return _say(ctx, "meeting_failed"), "failed", ""
+                hold_id = store.new_id()
+                await asyncio.to_thread(_reserve, hold_id, key, start, minutes, ctx, True)
+        if auto:
+            # The lock is released: the slot is held while the calendar call runs (up to 45 s),
+            # so the owner's Approve never waits behind it.
+            ok = await _book(key, request.platform, request.asker_id, start, minutes, ctx,
+                             _still_ok_for("", key), hold_id=hold_id)
+            if ok:
+                actions.notify_owner(f"booked:{key}:{int(start)}", f"Booked without asking you: "
+                                     f"{values['minutes']} {values['day']} at {values['time']} for {who}.")
+                return _say(ctx, "meeting_booked", **values), "answered", ""
+            actions.notify_owner(f"bookfail:{key}:{int(start)}", f"Harbor couldn't add a meeting "
+                                 f"{values['day']} at {values['time']} to your calendar for {who}.")
+            return _say(ctx, "meeting_failed"), "failed", ""
+        async with _book_lock():
             request_id = store.new_id()
             record = _record(request, key, scope, id=request_id, kind="meeting", start_ts=start,
                              minutes=minutes, created_at=ctx.now)
@@ -761,18 +821,11 @@ async def _act(request, key: str, scope: str, person: dict, parsed: parse.Parsed
         old = datetime.fromtimestamp(booking["start_ts"], ctx.zone)
         old_words = dict(day=day_phrase(old.date(), ctx.today), time=clock(booking["start_ts"], ctx.zone))
         if kind == K.CANCEL_MEETING:
-            result = await actions.cancel_event(booking)
-            if result.get("ok") is True:
-                def drop() -> None:
-                    with store.edit() as s:
-                        s["bookings"].pop(booking["id"], None)
-                await asyncio.to_thread(drop)
-                actions.notify_owner("cancel:" + booking["id"], f"Cancelled: the meeting {old_words['day']} at "
-                                     f"{old_words['time']} that {who} booked.")
-                return _say(ctx, "cancel_done", **old_words), "answered", ""
-            actions.notify_owner("cancelfail:" + booking["id"], f"Harbor couldn't cancel the meeting "
-                                 f"{old_words['day']} at {old_words['time']} for {who}.")
-            return _say(ctx, "cancel_failed"), "failed", ""
+            # Never from one message: say what would be cancelled (its time only) and wait for
+            # the same asker's exact "yes cancel" (_confirm).
+            await asyncio.to_thread(_ask_confirm, key, {"action": "cancel", "booking_id": booking["id"],
+                                                        "start_ts": float(booking["start_ts"])}, ctx)
+            return _say(ctx, "cancel_confirm", **old_words), "asked_confirm", ""
         if parsed.day is None and parsed.minute is None:
             return _say(ctx, "move_need_time"), "refused", ""
         target = parse.Parsed(K.REQUEST_MEETING, day=parsed.day or old.date(),
@@ -790,14 +843,14 @@ async def _act(request, key: str, scope: str, person: dict, parsed: parse.Parsed
             if problem:
                 return _slot_problem(problem, ctx, minutes, start), "refused", ""
             when = datetime.fromtimestamp(start, ctx.zone)
-            values = dict(day=day_phrase(when.date(), ctx.today), time=clock(start, ctx.zone),
+            values = dict(day=day_name(when.date(), ctx.today), time=clock(start, ctx.zone),
                           zone=zone_abbr(start, ctx.zone))
             if auto:
-                if await _move(booking, start):
-                    actions.notify_owner(f"moved:{booking['id']}:{int(start)}", f"Moved without asking you: "
-                                         f"the meeting {who} booked is now {values['day']} at {values['time']}.")
-                    return _say(ctx, "move_done", **values), "answered", ""
-                return _say(ctx, "cancel_failed"), "failed", ""
+                # Never from one message, even for someone who may book without asking.
+                await asyncio.to_thread(_ask_confirm, key, {"action": "move", "booking_id": booking["id"],
+                                                            "start_ts": float(booking["start_ts"]),
+                                                            "new_start": float(start)}, ctx)
+                return _say(ctx, "move_confirm", **values), "asked_confirm", ""
             request_id = store.new_id()
             record = _record(request, key, scope, id=request_id, kind="move", booking_id=booking["id"],
                              start_ts=start, minutes=minutes, created_at=ctx.now)
@@ -812,16 +865,32 @@ async def _act(request, key: str, scope: str, person: dict, parsed: parse.Parsed
     return _say(ctx, "other", kinds=kinds_phrase(ctx.cfg, ctx.name)), "refused", ""
 
 
+def _reserve(hold_id: str, key: str, start: float, minutes: int, ctx: Ctx, count: bool) -> None:
+    """Hold a slot (busy for everyone else) while its calendar call runs outside the lock."""
+    with store.edit() as s:
+        s["holds"][hold_id] = {"key": key, "start_ts": float(start), "minutes": int(minutes), "created_at": ctx.now}
+        if count:
+            _count_meeting(s, key, ctx)
+
+
+def _release(hold_id: str) -> None:
+    if hold_id:
+        with store.edit() as s:
+            s["holds"].pop(hold_id, None)
+
+
 async def _book(key: str, platform: str, asker_id: str, start: float, minutes: int, ctx: Ctx, still_ok,
-                *, count: bool = False) -> bool:
+                *, hold_id: str = "") -> bool:
+    """The calendar call (never under the lock). The hold is released either way."""
     title = actions.event_title(platform, asker_id)
     try:
         result = await actions.create_event(key=key, title=title, start_ts=start, minutes=minutes,
                                             zone=ctx.zone_id, still_ok=still_ok)
     except Exception:  # noqa: BLE001
-        return False
+        result = None
     source_id = result.get("source_id") if isinstance(result, dict) else None
     if not (isinstance(result, dict) and result.get("ok") is True and isinstance(source_id, str) and source_id):
+        await asyncio.to_thread(_release, hold_id)
         return False
 
     def save() -> None:
@@ -829,18 +898,18 @@ async def _book(key: str, platform: str, asker_id: str, start: float, minutes: i
             s["bookings"][store.new_id()] = {"key": key, "source_id": source_id, "title": title,
                                             "start_ts": float(start), "minutes": int(minutes),
                                             "created_at": ctx.now}
-            if count:
-                _count_meeting(s, key, ctx)
+            s["holds"].pop(hold_id, None)
     await asyncio.to_thread(save)
     return True
 
 
-async def _move(booking: dict, start: float) -> bool:
+async def _move(booking: dict, start: float, *, hold_id: str = "") -> bool:
     try:
         result = await actions.move_event(booking, start)
     except Exception:  # noqa: BLE001
-        return False
+        result = None
     if not (isinstance(result, dict) and result.get("ok") is True):
+        await asyncio.to_thread(_release, hold_id)
         return False
 
     def save() -> None:
@@ -848,8 +917,83 @@ async def _move(booking: dict, start: float) -> bool:
             row = s["bookings"].get(booking["id"])
             if isinstance(row, dict):
                 row["start_ts"] = float(start)
+            s["holds"].pop(hold_id, None)
     await asyncio.to_thread(save)
     return True
+
+
+# --- cancel and move wait for the asker's exact confirm word -----------------------------------
+
+CONFIRM_WORDS = {"cancel": "yes cancel", "move": "yes move"}
+
+
+def _ask_confirm(key: str, pending: dict, ctx: Ctx) -> None:
+    with store.edit() as s:
+        s["confirms"][key] = dict(pending, until=ctx.now + store.CONFIRM_TTL_S)
+
+
+async def _confirm(request, key: str, scope: str, ctx: Ctx):
+    """The asker's next message after a cancel or move was offered. Exactly the confirm word,
+    in time: (reply, outcome, kind) after acting. Anything else: None, the offer is dropped,
+    and the message is read as usual."""
+    def take():
+        with store.edit() as s:
+            return s["confirms"].pop(key, None)
+    try:
+        pending = await asyncio.to_thread(take)
+    except store.StateDamaged:
+        return None
+    if not isinstance(pending, dict) or float(pending.get("until") or 0) <= ctx.now:
+        return None
+    action = pending.get("action")
+    said = re.sub(r"[\s.!]+$", "", parse.normalize(request.text)).lower()
+    if action not in CONFIRM_WORDS or said != CONFIRM_WORDS[action]:
+        return None
+    kind = K.CANCEL_MEETING if action == "cancel" else K.MOVE_MEETING
+    if not ctx.cfg["kinds"].get(K.CANCEL_MEETING):
+        return None
+    state = await asyncio.to_thread(store.load_state)
+    row = state["bookings"].get(pending.get("booking_id"))
+    if not isinstance(row, dict) or row.get("key") != key or float(row["start_ts"]) != float(pending["start_ts"]):
+        return _say(ctx, "cancel_none"), "refused", kind
+    booking = dict(row, id=pending["booking_id"])
+    who = who_line(request.platform, scope, request.asker_id, request.asker_name)
+    old = datetime.fromtimestamp(booking["start_ts"], ctx.zone)
+    old_words = dict(day=day_phrase(old.date(), ctx.today), time=clock(booking["start_ts"], ctx.zone))
+    if action == "cancel":
+        result = await actions.cancel_event(booking)
+        if isinstance(result, dict) and result.get("ok") is True:
+            def drop() -> None:
+                with store.edit() as s:
+                    s["bookings"].pop(booking["id"], None)
+            await asyncio.to_thread(drop)
+            actions.notify_owner("cancel:" + booking["id"], f"Cancelled: the meeting {old_words['day']} at "
+                                 f"{old_words['time']} that {who} booked.")
+            return _say(ctx, "cancel_done", **old_words), "answered", kind
+        actions.notify_owner("cancelfail:" + booking["id"], f"Harbor couldn't cancel the meeting "
+                             f"{old_words['day']} at {old_words['time']} for {who}.")
+        return _say(ctx, "cancel_failed"), "failed", kind
+    person = state["people"].get(key) or {}
+    if person.get("status") != "approved" or not person.get("auto_accept"):
+        return None
+    start, minutes = float(pending["new_start"]), int(booking["minutes"])
+    when = datetime.fromtimestamp(start, ctx.zone)
+    async with _book_lock():
+        fresh = await asyncio.to_thread(store.load_state)
+        busy = _without(busy_reader(ctx.now, fresh, skip_booking=booking["id"]), booking["start_ts"],
+                        booking["start_ts"] + minutes * 60)
+        check = parse.Parsed(K.REQUEST_MEETING, day=when.date(), minute=when.hour * 60 + when.minute)
+        _start, problem = await asyncio.to_thread(_slot, check, ctx, minutes, busy)
+        if problem:
+            return _slot_problem(problem, ctx, minutes, start), "refused", kind
+        hold_id = store.new_id()
+        await asyncio.to_thread(_reserve, hold_id, key, start, minutes, ctx, False)
+    values = dict(day=day_phrase(when.date(), ctx.today), time=clock(start, ctx.zone), zone=zone_abbr(start, ctx.zone))
+    if await _move(booking, start, hold_id=hold_id):
+        actions.notify_owner(f"moved:{booking['id']}:{int(start)}", f"Moved without asking you: "
+                             f"the meeting {who} booked is now {values['day']} at {values['time']}.")
+        return _say(ctx, "move_done", **values), "answered", kind
+    return _say(ctx, "cancel_failed"), "failed", kind
 
 
 # --- the owner's answers (from Settings) -------------------------------------------------------
@@ -963,6 +1107,8 @@ async def decide_request(request_id: str, decision: str) -> dict:
             return {"ok": True}
         if start <= ctx.now:
             return {"ok": False, "error": "That time has passed. Decline it instead."}
+        if ctx.now - float(record.get("approving_at") or 0) < store.HOLD_TTL_S:
+            return {"ok": False, "error": "Harbor is already adding that one. Check again in a moment."}
         booking = None
         skip = {"skip_request": request_id}
         if record.get("kind") == "move":
@@ -982,25 +1128,38 @@ async def decide_request(request_id: str, decision: str) -> dict:
             return {"ok": False, "error": "That time isn't free any more. Decline it, or free the time first."}
         values["minutes"] = minutes_phrase(minutes)
         values["zone"] = zone_abbr(start, ctx.zone)
-        if booking is not None:
-            if not await _move(booking, start):
-                return {"ok": False, "error": "Harbor couldn't move it. Try again from your calendar."}
-            text = _say(ctx, "move_done", day=values["day"], time=values["time"], zone=values["zone"])
-        else:
-            if not await _book(record["key"], record["platform"], record["asker_id"], start, minutes, ctx,
-                               _still_ok_for(request_id, record["key"])):
-                return {"ok": False, "error": "Harbor couldn't add it to your calendar. Try again in a moment."}
-            text = _say(ctx, "meeting_accepted", **values)
+        # The request itself keeps the slot busy; mark it so a second Approve waits, then let
+        # the lock go before the calendar call (up to 45 s).
+        await asyncio.to_thread(_mark_approving, request_id, ctx.now)
+    if booking is not None:
+        ok = await _move(booking, start)
+        error = "Harbor couldn't move it. Try again from your calendar."
+        text = _say(ctx, "move_done", day=values["day"], time=values["time"], zone=values["zone"])
+    else:
+        ok = await _book(record["key"], record["platform"], record["asker_id"], start, minutes, ctx,
+                         _still_ok_for(request_id, record["key"]))
+        error = "Harbor couldn't add it to your calendar. Try again in a moment."
+        text = _say(ctx, "meeting_accepted", **values)
+    if not ok:
+        await asyncio.to_thread(_mark_approving, request_id, 0)
+        return {"ok": False, "error": error}
 
-        def done() -> None:
-            with store.edit() as s:
-                s["requests"].pop(request_id, None)
-                _queue(s, record, text, "meet:" + request_id, kind)
-        await asyncio.to_thread(done)
+    def done() -> None:
+        with store.edit() as s:
+            s["requests"].pop(request_id, None)
+            _queue(s, record, text, "meet:" + request_id, kind)
+    await asyncio.to_thread(done)
     store.log({"platform": record["platform"], "workspace_id": record["workspace_id"],
                "asker_id": record["asker_id"], "asker_name": record.get("name", ""),
                "kind": kind, "outcome": "owner_approved", "shared": text, "reason": ""})
     return {"ok": True}
+
+
+def _mark_approving(request_id: str, when: float) -> None:
+    with store.edit() as s:
+        row = s["requests"].get(request_id)
+        if isinstance(row, dict):
+            row["approving_at"] = when
 
 
 # --- what waits for the bot to post ----------------------------------------------------------
@@ -1024,6 +1183,8 @@ def purge_disabled(state: dict, cfg: dict, now: float) -> None:
                        and _allowed_later(state, cfg, o.get("platform"), o.get("key"), o.get("kind"), now)]
     state["watches"] = {k: w for k, w in state["watches"].items() if isinstance(w, dict)
                         and _allowed_later(state, cfg, w.get("platform"), k, K.NOTIFY_FREE, now)}
+    state["confirms"] = {k: c for k, c in state["confirms"].items() if isinstance(c, dict)
+                         and _allowed_later(state, cfg, k.split("|", 1)[0], k, K.CANCEL_MEETING, now)}
 
 
 def _drain_sync(platform: str) -> list[Delivery]:
