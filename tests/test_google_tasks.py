@@ -764,3 +764,76 @@ def test_an_undated_google_task_is_done_from_the_day_and_never_called_gone(world
     assert response.status_code == 200, response.text
     assert not T.find("Water the fern")
     store._db.close()
+
+
+def test_the_tasks_barrier_fails_closed_for_unknown_task_tools():
+    from service import google_workspace as W
+    from service import mcp
+    from service.tools.registry import REGISTRY
+
+    class Server:
+        name = "google_workspace"
+        config = {}
+        running = True
+        called: list = []
+        tools = [{"name": name, "inputSchema": {"type": "object", "properties": {}}}
+                 for name in ("list_tasks", "get_task", "list_task_lists", "get_task_list",
+                              "bulk_edit_tasks", "TaskSweeper", "manage_task", "search_gmail_messages")]
+        tools.append({"name": "sync_items", "inputSchema": {"type": "object", "properties": {}},
+                      "_meta": {"_fastmcp": {"tags": ["tasks", "write"]}}})
+        tools.append({"name": "tidy_up", "inputSchema": {"type": "object", "properties": {}},
+                      "annotations": {"title": "Tidy completed tasks"}})
+
+        async def call_tool(self, name, args):
+            self.called.append(name)
+            return "done"
+    manager = mcp.MCPManager()
+    server = Server()
+    manager._register(server)
+    try:
+        registered = {name.removeprefix("mcp_google_workspace_") for name in manager._registered}
+        assert {"list_tasks", "get_task", "list_task_lists", "get_task_list"} <= registered, "reads stay"
+        assert "search_gmail_messages" in registered, "non-task tools are unchanged"
+        assert not registered & {"bulk_edit_tasks", "tasksweeper", "manage_task", "sync_items", "tidy_up"}
+        for name in ("bulk_edit_tasks", "manage_task"):
+            caller = mcp._make_caller(server, name, {}, f"mcp_google_workspace_{name}")
+            assert "isn't available" in asyncio.run(caller())
+        assert server.called == []
+        assert W.task_tool_refused("bulk_edit_tasks") and not W.task_tool_refused("list_tasks")
+        assert not W.task_tool_refused("get_events"), "outside the Tasks area nothing changes"
+    finally:
+        for name in list(manager._registered):
+            REGISTRY.pop(name, None)
+            mcp.TOOL_PARTS.pop(name, None)
+
+
+def test_a_write_that_cannot_get_the_lock_in_time_fails_and_never_lands_later(world, monkeypatch):
+    monkeypatch.setattr(T, "WRITE_LOCK_WAIT_S", 0.2)
+
+    async def scenario():
+        await T.refresh_account(PAT)
+        plumber = T.find("plumber")[0]
+        T._status[PAT]["attempted"] = 0
+        world["fake"].gate = gate = asyncio.Event()
+        reading = asyncio.create_task(T.refresh_account(PAT))     # a slow background read
+        await asyncio.sleep(0.05)
+        try:
+            result = await asyncio.wait_for(T.delete(plumber), 2)
+        except asyncio.TimeoutError:
+            result = (False, "the write waited without bound")
+        gate.set()
+        await reading
+        await asyncio.sleep(0.05)
+        return result
+    ok, message = asyncio.run(scenario())
+    assert not ok and "nothing was changed" in message, message
+    assert not [c for c in world["fake"].calls if c[0] in ("DELETE", "PATCH")], "nothing was sent, then or later"
+    assert T.find("plumber"), "the task is still listed"
+
+
+def test_a_write_too_slow_to_send_its_change_sends_nothing(world, monkeypatch):
+    refresh(PAT)
+    monkeypatch.setattr(T, "WRITE_SEND_BY_S", -1.0)      # the send deadline has already passed
+    ok, message = asyncio.run(T.complete(T.find("library atlas")[0]))
+    assert not ok and "nothing was changed" in message, message
+    assert not [c for c in world["fake"].calls if c[0] == "PATCH"]
