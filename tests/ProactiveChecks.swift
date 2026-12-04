@@ -533,7 +533,7 @@ struct ProactiveChecks {
         let todoAll = [todoMail, todoDup, todoSame, todoText, todoTitled]
         check(BriefReady.emailTodos(todoAll, besides: [tabMail, tabRead], cards: [draftedMail]).map { $0.id } == ["q1"],
               "a mail to-do joins the tab unless its email already shows (thread or reply card)")
-        check(BriefReady.otherTodos(todoAll).map { $0.id } == ["q4"], "texts' to-dos stay on Ready; no email to-do does")
+        check(BriefReady.otherTodos(todoAll).map { $0.id } == ["q4"], "otherTodos keeps only the non-email to-dos")
         check(BriefReady.tab(chosen: nil, readyItems: 0, emails: 1) == .emails && BriefReady.tab(chosen: .ready, readyItems: 0, emails: 1) == .emails,
               "one drafted email is enough for the tabs; with Ready empty, Emails is the default")
 

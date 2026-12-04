@@ -2153,7 +2153,7 @@ struct UncheckedMail: Equatable {
     /// The sentence under it.
     var detail: String {
         guard !reconnect.isEmpty else { return "Harbor will show that mail once it has checked." }
-        let fix = "Reconnect \(reconnect.count == 1 ? "it" : "them") in Harbor's Settings > Google so Harbor can read that mail."
+        let fix = "Reconnect \(reconnect.count == 1 ? "it" : "them") in Harbor's Settings > Privacy so Harbor can read that mail."
         return syncing.isEmpty ? fix : fix + " Harbor hasn't finished checking \(Self.list(syncing)) yet."
     }
 

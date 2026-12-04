@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Privacy and access: what Harbor may do on its own, what it reads, what it
-/// learns, and what this Mac lets it reach. Every switch here widens or narrows
+/// Privacy and access. The Privacy section leads with what Harbor may do on its
+/// own, your Google accounts and what this Mac lets it reach; standing rules,
+/// what it reads, what it learns and the vault wait under Advanced (`part`). Every switch here widens or narrows
 /// that, so an unconfirmed state is never shown as off and Turn off stays in reach.
 struct NotchSettingsPrivacy: View {
     @ObservedObject var model: OverlayModel
@@ -16,10 +17,17 @@ struct NotchSettingsPrivacy: View {
     /// "Delete recorded history…" was pressed and waits for its answer.
     @State private var confirmingDeleteUseLog = false
 
-    init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
+    let part: NotchSettingsPart
+    /// Passed on to the Google card.
+    private let preset: NotchSettingsPreset
+
+    init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset,
+         part: NotchSettingsPart = .main) {
         self.model = model
         self.settings = settings
         self.refreshes = refreshes
+        self.preset = preset
+        self.part = part
     }
 
     /// Said before Forget, word for word what the Settings window asked.
@@ -37,33 +45,41 @@ struct NotchSettingsPrivacy: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            NotchSettingsChrome.groupTitle("What Harbor may do")
-            NotchSettingsChrome.card {
-                fullAccessRow
-                NotchSettingsChrome.hairline
-                actForMeRow
-                NotchSettingsChrome.hairline
-                standingRulesRows
-            }
-            NotchSettingsChrome.groupTitle("What Harbor reads")
-            NotchSettingsPrivacySources(settings: settings, refreshes: refreshes)
-            NotchSettingsChrome.groupTitle("What Harbor learns")
-            NotchSettingsChrome.card {
-                learningRows
-                NotchSettingsChrome.hairline
-                useLogRows
-            }
-            NotchSettingsChrome.groupTitle("This Mac")
-            NotchSettingsChrome.card {
-                macPermissionsRows
+            switch part {
+            case .main:
+                NotchSettingsChrome.groupTitle("What Harbor may do")
+                NotchSettingsChrome.card {
+                    fullAccessRow
+                    NotchSettingsChrome.hairline
+                    actForMeRow
+                }
+                // Titled "Google accounts" by the card itself once one is connected.
+                NotchSettingsGoogle(model: model, settings: settings, refreshes: refreshes, preset: preset)
+                NotchSettingsChrome.groupTitle("This Mac")
+                NotchSettingsChrome.card { macPermissionsRows }
+            case .more:
+                NotchSettingsChrome.card { standingRulesRows }
+                NotchSettingsChrome.groupTitle("What Harbor reads")
+                NotchSettingsPrivacySources(settings: settings, refreshes: refreshes)
+                NotchSettingsChrome.groupTitle("What Harbor learns")
+                NotchSettingsChrome.card {
+                    learningRows
+                    NotchSettingsChrome.hairline
+                    useLogRows
+                }
+                NotchSettingsChrome.card { NotchSettingsVault() }
             }
         }
         .task {
             guard refreshes else { return }
-            // Full access and learning are read by the host as settings open.
-            await acting.refresh()
-            await settings.refreshStandingRules()
-            await settings.refreshUseLog()
+            switch part {
+            case .main:
+                // Acting for you is read by the host as settings open.
+                await acting.refresh()
+            case .more:
+                await settings.refreshStandingRules()
+                await settings.refreshUseLog()
+            }
         }
     }
 

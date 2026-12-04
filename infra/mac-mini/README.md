@@ -480,12 +480,21 @@ binding metadata include the authenticated sequence and statement digest.
 
 Live `activate` additionally requires `--signature`, `--publisher-trust`,
 `--publisher-trust-sha256`, `--publisher-key-id`, and `--release-sequence`.
-The public trust file is `{ "schema_version": 1, "keys": { "SHA256_OF_PEM": "PUBLIC_PEM" } }`.
+The public trust file is `{ "schema_version": 2, "keys": { "SHA256_OF_TEXT": "BASE64_ML_DSA_65_PUBLIC_KEY" } }`:
+publisher signatures are ML-DSA-65 (FIPS 204, post-quantum), made and checked through
+CryptoKit by a small helper compiled with `/usr/bin/swiftc`, so both the publisher
+and the verifying Mac need macOS 26 or later with the macOS 26 SDK. The legacy
+`{ "schema_version": 1, "keys": { "SHA256_OF_PEM": "PUBLIC_PEM" } }` (RSA/SHA-256)
+is still verified, but only when the pinned trust file is itself schema 1; the trust
+schema fixes the algorithm, so a schema 2 pin can never be downgraded to RSA. See
+`docs/post-quantum-crypto.md`.
 There is no default production key. Independently approve its hash, key identity,
 exact source/archive hashes and sequence; never copy expected pins from an untrusted
-envelope. Version-1 metadata binds purpose, RSA/SHA-256 algorithm, key ID, exact
+envelope. The metadata binds schema, purpose, algorithm (ML-DSA-65 for schema 2), key ID, exact
 source commit, archive SHA-256, monotonic sequence and a maximum seven-day lifetime.
 Unknown fields, duplicate JSON keys, downgrade, substitution, expiry and replay fail.
+The release ledger is the same for both schemas, so rotating a publisher from RSA to
+ML-DSA keeps every node's consumed sequence.
 
 Verification occurs before credential export and again before receiver staging.
 Private, locked, durable sequence ledgers on both machines consume a sequence before
@@ -496,7 +505,8 @@ SSH-authenticated request carries its reviewed trust pins to the receiver; this 
 not a separate trust root against a compromised primary account.
 
 `build-support/sign_mini_artifact.py` supports a separately approved publisher runner.
-Private signing material arrives through an inherited descriptor (`--key-fd`), never
+Private signing material (the 32-byte ML-DSA-65 seed; `--legacy-rsa` for a schema 1
+RSA key) arrives through an inherited descriptor (`--key-fd`), never
 a key command argument or committed file. It requires `--approved`, the explicit
 publisher approval environment flag, clean exact source and archive pins, and
 self-verification before output. Ordinary PR artifacts remain unsigned and cannot

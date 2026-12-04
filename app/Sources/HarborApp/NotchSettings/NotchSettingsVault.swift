@@ -1,0 +1,133 @@
+import AppKit
+import SwiftUI
+
+/// Settings › Advanced › Privacy and data: Harbor's encrypted vault (HarborVault, docs/vault.md).
+/// Turning it on asks once, then Harbor restarts and moves its data in before the
+/// service starts. Once on, the recovery key can be shown (after a confirm) to write down.
+struct NotchSettingsVault: View {
+    @State private var status = HarborVault.Status.off
+    @State private var requested = false
+    @State private var problem: String?
+    @State private var confirmingOn = false
+    @State private var confirmingShowKey = false
+    @State private var recovery: String?
+    @State private var keyProblem: String?
+
+    static let title = "Encrypted vault"
+    static let turnOnMessage = "Harbor restarts and moves everything it keeps about you (chats, memory, mail and "
+        + "text caches, Study, Day) into a vault encrypted with AES-256, then erases the unencrypted copy. "
+        + "The key stays in this Mac's Keychain, so Harbor opens the vault by itself when it starts and locks it "
+        + "when it quits. Write down the recovery key afterwards: without it, the data can't be opened on "
+        + "another Mac. Models stay outside the vault."
+    static let showKeyMessage = "The recovery key opens Harbor's vault on any Mac. Keep it somewhere safe, like a "
+        + "password manager, and don't share it."
+
+    var body: some View {
+        Group {
+            if confirmingOn {
+                NotchSettingsChrome.confirm("Turn on the encrypted vault?", message: Self.turnOnMessage,
+                                            confirmTitle: "Restart and Encrypt",
+                                            confirm: { confirmingOn = false; turnOn() },
+                                            cancel: { confirmingOn = false })
+            } else if confirmingShowKey {
+                NotchSettingsChrome.confirm("Show the recovery key?", message: Self.showKeyMessage,
+                                            confirmTitle: "Show", confirm: { confirmingShowKey = false; showKey() },
+                                            cancel: { confirmingShowKey = false })
+            } else {
+                NotchSettingsRow(Self.title, help: "Harbor's data, encrypted on disk whenever Harbor isn't running.") {
+                    Text(line)
+                } control: {
+                    switch status {
+                    case .off where !requested:
+                        NotchSettingsChrome.pill("Turn On…") { confirmingOn = true }
+                            .accessibilityLabel("Turn on the encrypted vault")
+                    case .active:
+                        NotchSettingsChrome.pill(recovery == nil ? "Recovery Key…" : "Hide Key") {
+                            if recovery == nil { confirmingShowKey = true } else { recovery = nil }
+                        }
+                        .accessibilityLabel(recovery == nil ? "Show the vault's recovery key" : "Hide the recovery key")
+                    default:
+                        EmptyView()
+                    }
+                }
+                if let recovery {
+                    HStack(spacing: 8) {
+                        Text(recovery).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                            .foregroundStyle(Theme.textPrimary)
+                        NotchSettingsChrome.pill("Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(recovery, forType: .string)
+                            Self.clearPasteboardLater(holding: recovery)
+                        }
+                        .accessibilityLabel("Copy the recovery key")
+                    }
+                    .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 10)
+                }
+                if let note = problem ?? keyProblem {
+                    NotchSettingsChrome.note(note, tone: .warn)
+                }
+            }
+        }
+        .onAppear(perform: refresh)
+    }
+
+    private var line: String {
+        switch status {
+        case .off: return requested ? "Turns on when Harbor restarts" : "Off · stored unencrypted in ~/.moe"
+        case .migrating: return "Moving your data in…"
+        case .active(let unlocked): return unlocked ? "On · AES-256, locked whenever Harbor is closed" : "On · locked"
+        case .unreadable: return "Harbor can't read the vault's record"
+        }
+    }
+
+    private func refresh() {
+        guard HarborVaultLaunch.applies else { status = .off; return }
+        status = HarborVault.status(.standard)
+        requested = HarborVault.isRequested()
+        problem = HarborVault.lastProblem(.standard)
+    }
+
+    private func turnOn() {
+        do {
+            try HarborVault.request()
+        } catch {
+            problem = "Harbor couldn't ask for the vault: \(error)"
+            return
+        }
+        requested = true
+        // Quit the ordinary way (the service and the engine stop), then open again;
+        // that launch moves the data in before the service starts.
+        if let arguments = HarborReset.relaunchArguments(pid: ProcessInfo.processInfo.processIdentifier,
+                                                        app: Bundle.main.bundleURL) {
+            let relaunch = Process()
+            relaunch.executableURL = URL(fileURLWithPath: HarborReset.relaunchShell)
+            relaunch.arguments = arguments
+            try? relaunch.run()
+        }
+        NSApp.terminate(nil)
+    }
+
+    /// Clears the copied recovery key after a minute, unless something else was copied since.
+    static func clearPasteboardLater(holding key: String) {
+        let change = NSPasteboard.general.changeCount
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+            if NSPasteboard.general.changeCount == change,
+               NSPasteboard.general.string(forType: .string) == key {
+                NSPasteboard.general.clearContents()
+            }
+        }
+    }
+
+    private func showKey() {
+        do {
+            guard let key = try HarborVault.KeychainKeyStore().load() else {
+                keyProblem = HarborVault.Failure.keyMissing.description
+                return
+            }
+            recovery = HarborVault.recoveryKey(key)
+            keyProblem = nil
+        } catch {
+            keyProblem = "\(error)"
+        }
+    }
+}

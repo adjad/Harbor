@@ -129,12 +129,17 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
           "the summary's times don't claim to set the Brief")
 
     // One section at a time; a Text size change rebuilds the panel and must keep it.
-    // Every setting is in the notch now: eight sections, in two rows of four where one line won't fit.
+    // Every setting is in the notch: five sections, in two rows where one line won't fit,
+    // the rest under Advanced in groups that start closed.
     check(QuickSettingsSection.allCases.map(\.title)
-          == ["General", "Brief", "Voice", "Models", "Power", "Google", "Privacy", "Advanced"], "the eight sections")
+          == ["General", "Brief", "Models", "Privacy", "Advanced"], "the five sections")
+    check(NotchAdvancedGroup.allCases.allSatisfy { !$0.title.isEmpty && !$0.summary.isEmpty },
+          "every Advanced group has a name and says what it holds")
     check(QuickSettingsSection.firstRow + QuickSettingsSection.secondRow == QuickSettingsSection.allCases,
           "the switcher's two rows hold every section once, in order")
     check(QuickSettingsSection.general.contents.contains("Text size"), "the General section says it holds Text size")
+    check(QuickSettingsSection.general.contents.contains("Speaking rate"), "the General section says it holds Voice")
+    check(QuickSettingsSection.privacy.contents.contains("Google accounts"), "the Privacy section says it holds Google")
     check(QuickSettingsSection.allCases.allSatisfy { !$0.contents.isEmpty }, "every section says what it holds")
     let pageSuite = "harbor.notch-models-page-check"
     if let pageDefaults = UserDefaults(suiteName: pageSuite) {
@@ -155,8 +160,12 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
     if let sectionDefaults = UserDefaults(suiteName: sectionSuite) {
         sectionDefaults.removePersistentDomain(forName: sectionSuite)
         check(QuickSettingsSection.saved(in: sectionDefaults) == .general, "General until one is chosen")
-        QuickSettingsSection.voice.save(in: sectionDefaults)
-        check(QuickSettingsSection.saved(in: sectionDefaults) == .voice, "the last section comes back")
+        QuickSettingsSection.privacy.save(in: sectionDefaults)
+        check(QuickSettingsSection.saved(in: sectionDefaults) == .privacy, "the last section comes back")
+        for (old, now) in [("voice", QuickSettingsSection.general), ("power", .models), ("google", .privacy)] {
+            sectionDefaults.set(old, forKey: QuickSettingsSection.defaultsKey)
+            check(QuickSettingsSection.saved(in: sectionDefaults) == now, "a saved \(old) section opens where it went")
+        }
         sectionDefaults.set("gone", forKey: QuickSettingsSection.defaultsKey)
         check(QuickSettingsSection.saved(in: sectionDefaults) == .general, "an unknown section reads as General")
         sectionDefaults.removePersistentDomain(forName: sectionSuite)

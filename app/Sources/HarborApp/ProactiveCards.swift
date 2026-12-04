@@ -648,13 +648,24 @@ struct ProactiveBriefSection: View, Equatable {
         /// Reply cards and to-dos made from email: pages of the Emails tab, ahead of / after its threads.
         var emailCards: [ProactiveCard] = []
         var emailTodos: [ProactiveTodo] = []
+        /// The email to-dos Ready shows: every one whose email Ready does not already show.
+        var readyEmailTodos: [ProactiveTodo] = []
         var count: Int { asks.count + study.count + found.count + due.count + mail.count + emailPages.count }
+        /// The emails important enough for Ready too: the ones waiting on a reply.
+        var importantEmails: [ProactiveThread] { emails.filter(\.needsReply) }
+        /// Ready's own count: every page of its large card plus its rows.
+        var readyCount: Int { pages.count + study.count + found.count + due.count }
         /// The Emails tab's pages, most important first: drafted replies, the threads, then to-dos.
         var emailPages: [ReadyPage] {
             emailCards.map(ReadyPage.card) + emails.map(ReadyPage.email) + emailTodos.map(ReadyPage.todo)
         }
-        /// The large card's pages, one at a time: what asks, then each email or text.
-        var pages: [ReadyPage] { asks.map(ReadyPage.card) + mail.map(ReadyPage.todo) }
+        /// The large card's pages, one at a time: what asks, the drafted replies and the
+        /// emails waiting on a reply, then each email or text Harbor made a to-do of.
+        /// The important email items stay here as well as on the Emails tab.
+        var pages: [ReadyPage] {
+            asks.map(ReadyPage.card) + emailCards.map(ReadyPage.card) + importantEmails.map(ReadyPage.email)
+                + mail.map(ReadyPage.todo) + readyEmailTodos.map(ReadyPage.todo)
+        }
     }
 
     /// One page of the large card.
@@ -703,7 +714,8 @@ struct ProactiveBriefSection: View, Equatable {
         return Ready(asks: asks, did: cards.filter(\.harborDidThis),
                      study: studyCards.cards, found: foundItems,
                      due: dueSoon.filter { BriefReady.dueTag(day: $0.day) != nil }, mail: mail, emails: emails,
-                     emailCards: emailCards, emailTodos: BriefReady.emailTodos(messages, besides: emails, cards: emailCards))
+                     emailCards: emailCards, emailTodos: BriefReady.emailTodos(messages, besides: emails, cards: emailCards),
+                     readyEmailTodos: BriefReady.emailTodos(messages, besides: emails.filter(\.needsReply), cards: emailCards))
     }
 
     /// "Found in your mail" while the person has it showing ("live"): every
@@ -777,7 +789,7 @@ struct ProactiveBriefSection: View, Equatable {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         let pages: [ReadyPage] = held.pages
         let rest: [ReadyItem] = readyItems(held)
-        let readyCount: Int = held.count - held.emailPages.count
+        let readyCount: Int = held.readyCount
         let tab: BriefReady.Tab? = BriefReady.tab(chosen: actions.readyTab.flatMap(BriefReady.Tab.init(rawValue:)),
                                                   readyItems: pages.count + rest.count + held.did.count,
                                                   emails: held.emailPages.count)

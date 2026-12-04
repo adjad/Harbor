@@ -98,7 +98,7 @@ enum NotchQAPages {
                                  section: QuickSettingsSection, known: Bool = true,
                                  picking: QuickSettingsView.BriefSlot? = nil, chosenTimes: [Int]? = nil,
                                  choosingVoice: Bool = false, modelsPage: NotchModelsPage = .overview,
-                                 width: CGFloat? = nil) {
+                                 advancedOpen: Set<NotchAdvancedGroup> = [], width: CGFloat? = nil) {
         // Known: one connected account, invented. A new user: no account yet, and a
         // client to connect with.
         let google = NotchGoogleModel()
@@ -123,7 +123,8 @@ enum NotchQAPages {
                               preset: NotchSettingsPreset(
                                 picking: picking,
                                 hours: { var hours = UserHours(); hours.briefTimes = chosenTimes; return hours }(),
-                                choosingVoice: choosingVoice, google: google, modelsPage: modelsPage))
+                                choosingVoice: choosingVoice, google: google, modelsPage: modelsPage,
+                                advancedOpen: advancedOpen))
         }
     }
 
@@ -175,22 +176,23 @@ enum NotchQAPages {
                 settings("settings-\(screen)-brief-chosen", l, header: header, section: .brief, chosenTimes: [540, 780, 1020])
                 settings("settings-\(screen)-brief-chosen-hours", l, header: header, section: .brief, picking: .morning,
                          chosenTimes: [540, 780, 1020])
-                settings("settings-\(screen)-voice-list", l, header: header, section: .voice, choosingVoice: true)
+                settings("settings-\(screen)-voice-list", l, header: header, section: .general, choosingVoice: true)
                 settings("settings-\(screen)-models-cloud", l, header: header, section: .models, modelsPage: .cloud)
                 settings("settings-\(screen)-models-local", l, header: header, section: .models, modelsPage: .local)
                 settings("settings-\(screen)-models-advanced", l, header: header, section: .models, modelsPage: .advanced)
                 modelsAdvancedConfirmed("settings-\(screen)-models-advanced-confirmed", l, header: header)
-                settings("settings-\(screen)-google-new-user", l, header: header, section: .google, known: false)
+                settings("settings-\(screen)-google-new-user", l, header: header, section: .privacy, known: false)
+                settings("settings-\(screen)-advanced-open", l, header: header, section: .advanced,
+                         advancedOpen: Set(NotchAdvancedGroup.allCases))
                 settings("settings-\(screen)-privacy-unconfirmed", l, header: header, section: .privacy, known: false)
             }
             // The panel's 320 pt floor.
             let small = layout(1352, 878)
             permissions("permissions-320-shot", small, header: header, focus: nil, states: shot, width: 320)
             settings("settings-320-general", small, header: header, section: .general, width: 320)
-            settings("settings-320-voice", small, header: header, section: .voice, width: 320)
             settings("settings-320-brief-chosen", small, header: header, section: .brief, chosenTimes: [540, 780, 1020], width: 320)
-            settings("settings-320-voice-list", small, header: header, section: .voice, choosingVoice: true, width: 320)
-            for section in [QuickSettingsSection.models, .power, .google, .privacy, .advanced] {
+            settings("settings-320-voice-list", small, header: header, section: .general, choosingVoice: true, width: 320)
+            for section in [QuickSettingsSection.models, .privacy, .advanced] {
                 settings("settings-320-\(section.rawValue)", small, header: header, section: section, width: 320)
             }
             settings("settings-320-models-cloud", small, header: header, section: .models, modelsPage: .cloud, width: 320)
@@ -398,14 +400,14 @@ enum NotchQAPages {
         print("press General section: \(pressedGeneral), General rows in the tree: \(generalShown)")
         if !pressedGeneral || !generalShown { failed = true; print("  FAILED: section press") }
 
-        let pressedSection = press(settingsAX, "Voice")
+        let pressedSection = press(settingsAX, "Privacy")
         try? await Task.sleep(nanoseconds: 500_000_000)
-        let voice = walk(settingsAX)
-        let voiceShown = voice.contains { ($0.label + $0.value).contains("Read answers aloud") }
-        let generalGone = !voice.contains { ($0.label + $0.value).contains("Open Harbor when you log in") }
-        print("press Voice section: \(pressedSection), Voice rows in the tree: \(voiceShown), General rows gone: \(generalGone)")
-        if !pressedSection || !voiceShown || !generalGone { failed = true; print("  FAILED: section press") }
-        dump("Settings, Voice", voice)
+        let privacy = walk(settingsAX)
+        let privacyShown = privacy.contains { ($0.label + $0.value).contains("Full access") }
+        let generalGone = !privacy.contains { ($0.label + $0.value).contains("Open Harbor when you log in") }
+        print("press Privacy section: \(pressedSection), Privacy rows in the tree: \(privacyShown), General rows gone: \(generalGone)")
+        if !pressedSection || !privacyShown || !generalGone { failed = true; print("  FAILED: section press") }
+        dump("Settings, Privacy", privacy)
     }
 }
 #endif

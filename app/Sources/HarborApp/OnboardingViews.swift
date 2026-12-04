@@ -99,7 +99,7 @@ struct OnboardingPill: View {
 
 // MARK: - Google
 
-/// Step 3: connect Google, optional. The same sign-in as Settings ▸ Google
+/// Step 3: connect Google, optional. The same sign-in as Settings ▸ Privacy
 /// (GoogleAccountModel.connect with Harbor's built-in client), run from here: the
 /// browser opens Google's consent page, this says "Waiting for Google…", and
 /// then shows the account with what it shared. More than one account is fine.
@@ -148,7 +148,7 @@ struct OnboardingGoogleStep: View {
     @ViewBuilder private var connectRow: some View {
         if model.loaded && !model.canConnect {
             OnboardingCard(icon: "person.crop.circle.badge.questionmark", title: "Google sign-in isn't built into this copy",
-                           detail: "You can add your own Google sign-in in Settings ▸ Google later. Skip this step for now.") {
+                           detail: "You can add your own Google sign-in in Settings ▸ Privacy later. Skip this step for now.") {
                 EmptyView()
             }
         } else {
