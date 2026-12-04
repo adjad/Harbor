@@ -212,9 +212,14 @@ def test_config_rules():
 GB = 1024**3
 
 
-def _ensure_world(monkeypatch, loaded, free, *, physical=24 * GB, sizes=None):
-    """`sizes`: the engine's measured size of each loaded model; None means it can't say."""
+def _ensure_world(monkeypatch, loaded, free, *, physical=24 * GB, sizes=None, encoders=(None, 0)):
+    """`sizes`: the engine's measured size of each loaded model; None means it can't say.
+    `encoders`: (Ask model, bytes its on-demand encoders hold beyond its measured size)."""
     monkeypatch.setattr(engine, "physical_bytes", lambda: physical)
+
+    async def encoder_bytes():
+        return encoders
+    monkeypatch.setattr(engine, "ask_encoder_bytes", encoder_bytes)
     rec = RecordingEngine(loaded)
     c = _client(rec, monkeypatch)
     order = []
@@ -377,3 +382,50 @@ def test_the_floor_and_its_words():
     assert engine.too_small_reason(24 * GB) == engine.too_small_reason(0) == ""
     assert engine.too_small_reason(64 * GB) == ""
     assert 0 <= engine.physical_bytes() < 4096 * GB
+
+
+def test_the_ask_models_encoders_count_toward_what_an_unload_frees(monkeypatch):
+    """/models/memory adds the encoders loaded since the engine measured Ask's model; so does the
+    early check. 9 GB free + 5 GB measured + 4 GB slack is just short of 18.1 GB on its own, but
+    3 GB of resident encoders make it reachable, so the run must still try the unload."""
+    rec, res, order = _ensure_world(monkeypatch, [ASK], free=9 * GB, sizes={ASK: 5 * GB})
+    with pytest.raises(engine.NoRoom):
+        asyncio.run(res._ensure())
+    assert rec.calls == [] and rec.loaded == [ASK]                     # without them: refused early
+
+    rec, res, order = _ensure_world(monkeypatch, [ASK], free=9 * GB, sizes={ASK: 5 * GB},
+                                    encoders=(ASK, 3 * GB))
+    with pytest.raises(engine.NoRoom):
+        asyncio.run(res._ensure())       # the stand-in's free memory doesn't grow after the unload
+    assert ("unload", ASK) in order
+
+
+def test_another_models_encoders_are_not_counted(monkeypatch):
+    rec, res, order = _ensure_world(monkeypatch, [ASK], free=9 * GB, sizes={ASK: 5 * GB},
+                                    encoders=(OTHER, 3 * GB))
+    with pytest.raises(engine.NoRoom):
+        asyncio.run(res._ensure())
+    assert rec.calls == [] and rec.loaded == [ASK]
+
+
+def test_the_early_check_leaves_generous_slack():
+    assert config.EVICT_SLACK_BYTES >= 4 * GB
+
+
+def test_ask_encoder_bytes_reads_the_encoders_status(monkeypatch):
+    from service import encoders
+
+    def run(towers, ask=ASK):
+        async def status():
+            if isinstance(towers, Exception):
+                raise towers
+            return towers
+        monkeypatch.setattr(encoders, "status", status)
+        monkeypatch.setattr(encoders, "ask_model", lambda: ask)
+        return asyncio.run(engine.ask_encoder_bytes())
+
+    assert run({"on_demand": True, "resident_bytes": 3 * GB}) == (ASK, 3 * GB)
+    assert run({"on_demand": False, "resident_bytes": 3 * GB}) == (None, 0)
+    assert run({"on_demand": True, "resident_bytes": 0}) == (None, 0)
+    assert run(None) == (None, 0)
+    assert run(RuntimeError("engine busy")) == (None, 0)

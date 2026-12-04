@@ -92,10 +92,11 @@ MEMORY_MARGIN_BYTES = 3 * 1024**3
 # (IdeateGPULimit.minimumPhysicalBytes, WildcardTabs.ideateMinimumPhysicalBytes).
 MIN_PHYSICAL_BYTES = 24 * 1024**3
 # Before Ideate unloads Harbor's other models it checks that free memory plus what they hold (the
-# engine's measured sizes) could reach Inkling's need. Unloading frees a little more than the measured
-# weights (caches, buffers), so this early check gives that much benefit of the doubt; the real check
-# after the unload still applies.
-EVICT_SLACK_BYTES = 2 * 1024**3
+# engine's measured sizes, plus the Ask model's on-demand encoders) could reach Inkling's need.
+# Unloading frees more than that (the warm model's KV and prefix caches, buffers), so this early check
+# refuses only when even this generous allowance falls short; the real check after the unload still
+# applies.
+EVICT_SLACK_BYTES = 4 * 1024**3
 # How long Ideate waits for the models it unloaded to leave memory before checking.
 EVICT_SETTLE_S = 30.0
 # A run that starts while an Ask turn is answering waits this long for it before taking the engine.

@@ -149,6 +149,22 @@ def api_key() -> str:
         return ""
 
 
+async def ask_encoder_bytes() -> tuple[str | None, int]:
+    """The Ask model and the bytes its on-demand encoders hold beyond the engine's load-time
+    measurement, as service/main.py's /models/memory adds them; (None, 0) when unknown."""
+    try:
+        from service import encoders
+        towers = await asyncio.wait_for(encoders.status(), 5)
+        if not towers or not towers.get("on_demand"):
+            return None, 0
+        extra = towers.get("resident_bytes")
+        if type(extra) is not int or extra <= 0:
+            return None, 0
+        return encoders.ask_model(), extra
+    except Exception:  # noqa: BLE001 - unknown: the early check just counts the measured sizes
+        return None, 0
+
+
 class Residency:
     """The default engine hooks. Tests pass a stand-in with the same methods."""
 
@@ -220,7 +236,8 @@ class Residency:
     async def _refuse_early(self, client, loaded: set[str], own_app: bool) -> None:
         """Raise NoRoom before unloading anything when Inkling cannot fit: the Mac is below
         Ideate's floor, or free memory plus what Harbor's own loaded models hold (the engine's
-        measured sizes; only these would be unloaded) is still short of the need. A size the
+        measured sizes plus the Ask model's encoders; only these would be unloaded) plus
+        EVICT_SLACK_BYTES for caches the sizes leave out is still short of the need. A size the
         engine didn't measure, or memory that can't be read, never refuses here: the check after
         the unload still applies."""
         need = room_needed()
@@ -235,6 +252,11 @@ class Residency:
         if any(sizes.get(m) is None for m in others):
             return
         reclaim = sum(sizes[m] for m in others)
+        # The engine measured each model once, right after it loaded; the Ask model's on-demand
+        # encoders loaded since then are freed by the unload too (the same sum /models/memory shows).
+        ask, encoder_bytes = await ask_encoder_bytes()
+        if ask in others:
+            reclaim += encoder_bytes
         free = await asyncio.to_thread(available_bytes)
         if free < 0:
             return
