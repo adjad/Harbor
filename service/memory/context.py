@@ -320,8 +320,9 @@ def _candidate_idx(sid: str, wanted: list[str], before_idx: int) -> list[int]:
     return sorted({int(r["turn_idx"]) for r in rows})
 
 
-def _visible(sid: str, turns: list[dict]) -> list[dict]:
-    """Turns whose words the user has not had Harbor forget. Fails closed."""
+def _visible(sid: str, turns: list[dict]) -> list[dict] | None:
+    """Turns whose words the user has not had Harbor forget; None when that
+    cannot be checked, so the caller fails closed (no excerpt, no fold)."""
     try:
         from service.memory.facts import store as facts
         from service.memory.queue import MemoryQueue, suppression_view
@@ -330,7 +331,7 @@ def _visible(sid: str, turns: list[dict]) -> list[dict]:
             {"text": t["content"] or "", "session_id": sid, "turn_idx": t["idx"],
              "role": t["role"]}, facts, view)]
     except Exception:  # noqa: BLE001 — no excerpt is better than a forgotten one
-        return []
+        return None
 
 
 def recall_excerpts(sid: str, query, before_idx: int, *,
@@ -360,7 +361,7 @@ def recall_excerpts(sid: str, query, before_idx: int, *,
                 f"({','.join('?' * len(needed))}) ORDER BY idx", (sid, *needed))]
     except Exception:  # noqa: BLE001 — recall is best-effort
         return []
-    rows = {t["idx"]: t for t in _visible(sid, fetched)}
+    rows = {t["idx"]: t for t in _visible(sid, fetched) or []}
 
     # Group into exchanges keyed by the user turn (an assistant turn joins the
     # user turn just before it).
@@ -639,9 +640,10 @@ def parse_checkpoint(text: str, *, default: str = CONDENSED) -> dict[str, list[s
         if heading is not None:
             current, headed = heading, True
             continue
-        if not headed and len(line.strip()) > _NOTE_MAX_CHARS:
-            # A paragraph from the earlier free-form summary: one note per
-            # sentence, so the cap never cuts a fact off its end.
+        if (not headed or current == CONDENSED) and len(line.strip()) > _NOTE_MAX_CHARS:
+            # A paragraph from an earlier free-form summary (or the prior
+            # summary an earlier fallback kept under its condensed-notes
+            # label): one note per clause run, so no fact is cut off its end.
             for sentence in _SENTENCE.split(_BULLET.sub("", line.strip(), count=1)):
                 for piece in _pieces(sentence, _NOTE_MAX_CHARS):
                     if note := _note(piece):
@@ -691,8 +693,11 @@ def _key_tokens(text: str) -> list[str]:
     return [t for t in dict.fromkeys(digits + names) if len(t) >= 2]
 
 
-_QUESTION = re.compile(r"\?\s*$|^(?:what|whats|what's|who|when|where|which|how|why|is|are|"
-                       r"can|could|do|does|did|will|would|should)\b", re.I)
+# A pure question: one sentence that opens with a question word and ends with
+# "?". "My code is 3-9-1-4, can you remember it?" opens with a statement, and
+# "Will Ortiz is my landlord" or "Can't make the 14:30" do not end with "?".
+_QUESTION = re.compile(r"^(?:what|what's|whats|who|who's|when|where|which|how|why|is|are|can|"
+                       r"could|do|does|did|will|would|should)(?![\w'’])[^.!?]*\?$", re.I)
 
 
 def _carry_forward(merged: dict[str, list[str]], fold_lines: list[str]) -> None:
@@ -727,15 +732,17 @@ def cap_checkpoint(sections: dict[str, list[str]], limit: int = _SUMMARY_MAX_CHA
     return text if len(text) <= limit else _clip(text, limit)
 
 
-def _fold_input(turns: list[dict]) -> tuple[list[str], int]:
+def _fold_input(turns: list[dict], shown: set[int] | None = None) -> tuple[list[str], int]:
     """Fold lines for the oldest of `turns` that fit _FOLD_INPUT_MAX_CHARS,
-    and how many turns they cover (always >= 1 when `turns` is non-empty)."""
+    and how many turns they cover (always >= 1 when `turns` is non-empty).
+    A turn whose idx is not in `shown` (when given) is folded with no line."""
     lines: list[str] = []
     used = 0
     folded = 0
     for turn in turns:
-        line = digest_line(turn["role"], turn["content"], user_chars=_FOLD_USER_CHARS,
-                           assistant_chars=_FOLD_ASSISTANT_CHARS)
+        line = (digest_line(turn["role"], turn["content"], user_chars=_FOLD_USER_CHARS,
+                            assistant_chars=_FOLD_ASSISTANT_CHARS)
+                if shown is None or turn["idx"] in shown else "")
         if folded and line and used + len(line) + 1 > _FOLD_INPUT_MAX_CHARS:
             break
         folded += 1
@@ -833,7 +840,13 @@ async def maybe_summarize(client: OMLXClient, sid: str, model: str, prepare=None
         due = max(overflow if overflow >= _FOLD_BATCH else 0, _pressure_fold(pending))
         if due <= 0:
             return
-        lines, folded = _fold_input(pending[:due])
+        # Only turns the user has not had Harbor forget reach the summarizer
+        # or are kept word for word. Unknown (the check failed): no fold now.
+        visible = _visible(sid, pending[:due])
+        if visible is None:
+            return
+        shown = {t["idx"] for t in visible}
+        lines, folded = _fold_input(pending[:due], shown)
         end_idx = summarized_idx + folded
         prior = parse_checkpoint(sess["summary"] or "")
         if not lines:
@@ -842,9 +855,7 @@ async def maybe_summarize(client: OMLXClient, sid: str, model: str, prepare=None
             store.set_summary(sid, sess["summary"] or "", end_idx)
             return
         transcript = "\n".join(lines)
-        # What is kept word for word (carry-forward, the fallback's notes) comes
-        # only from turns the user has not had Harbor forget; fails closed.
-        visible = _visible(sid, pending[:folded])
+        visible = [t for t in visible if t["idx"] < end_idx]
         carry = [line for t in visible
                  if (line := digest_line(t["role"], t["content"], user_chars=_FOLD_USER_CHARS,
                                          assistant_chars=_FOLD_ASSISTANT_CHARS))]

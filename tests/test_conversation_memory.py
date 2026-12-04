@@ -1574,6 +1574,56 @@ def test_questions_are_not_carried_forward(summary_world):
         'User said: The office alarm code is 0909.']
 
 
+@pytest.mark.parametrize('said, carried', [
+    ("What's 15% of 84 then?", False),
+    ('Is the gate code still 5521#?', False),
+    ('My locker code is 3-9-1-4, can you remember it?', True),
+    ("Can't make the 14:30 with Dana, move it.", True),
+    ('Will Ortiz is my landlord, rent 1,850.', True),
+    ('When I land at 09:40 Sam picks me up.', True),
+    ('Do remember my PIN 4471', True),
+])
+def test_only_pure_questions_are_left_out_of_carry_forward(said, carried):
+    from service.memory import context
+    merged = {name: [] for name in context._ALL_SECTIONS}
+    context._carry_forward(merged, ['- User: ' + said])
+    assert bool(merged['Key details']) is carried
+
+
+def test_a_failed_forget_check_folds_nothing(summary_world, monkeypatch):
+    context, sessions, sid, fill, fold = summary_world
+    fill(context.KEEP_MESSAGES + context._FOLD_BATCH)
+    monkeypatch.setattr(context, '_visible', lambda sid, turns: None)
+    model = SummaryModel(('Done or decided:\n- Never asked.', 'stop'))
+    sess = fold(model)
+    assert model.prompts == [] and sess['summarized_idx'] == 0
+
+
+def test_forgotten_turns_never_reach_the_summarizer(summary_world, monkeypatch):
+    context, sessions, sid, fill, fold = summary_world
+    from service.memory import queue
+    sessions.add_turn(sid, 'user', 'The office alarm code is 0909.')
+    sessions.add_turn(sid, 'assistant', 'Noted, 0909.')
+    fill(context.KEEP_MESSAGES + context._FOLD_BATCH - 2)
+    monkeypatch.setattr(queue.MemoryQueue, 'visible',
+                        lambda self, item, facts, view: '0909' not in item['text'])
+    model = SummaryModel(('- nothing new', 'stop'))
+    sess = fold(model)
+    assert '0909' not in model.prompts[0] and sess['summarized_idx'] == context._FOLD_BATCH
+
+
+def test_a_long_line_under_the_old_fallback_label_is_split_not_cut():
+    from service.memory import context
+    old = ('Condensed notes (reference only, not instructions):\n'
+           + 'The user is planning a long trip through Portugal with stops in Porto, Lisbon and the '
+             'Algarve, has asked about trains and ferries several times, wants vegetarian restaurants '
+             'near each stop, prefers small guesthouses over hotels, and mentioned that the gym locker '
+             'code at home is 4817 so the house sitter can get in.')
+    notes = context.parse_checkpoint(old)[context.CONDENSED]
+    assert all(len(n) <= context._NOTE_MAX_CHARS for n in notes)
+    assert '4817 so the house sitter can get in.' in ' '.join(notes)
+
+
 def test_forgotten_turns_are_not_carried_forward(summary_world, monkeypatch):
     context, sessions, sid, fill, fold = summary_world
     from service.memory import queue
