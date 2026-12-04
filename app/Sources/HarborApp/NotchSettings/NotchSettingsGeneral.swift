@@ -2,8 +2,8 @@ import ServiceManagement
 import SwiftUI
 
 /// General settings, the ones most people change: opening at login, Text size,
-/// reading answers aloud (Voice), and the extra tabs and Ideate's kind. Setup
-/// again and the way to Memory and Research are under Advanced
+/// the skin and its decal (Look), reading answers aloud (Voice), and the extra
+/// tabs and Ideate's kind. Setup again and the way to Memory and Research are under Advanced
 /// (NotchSettingsSetupLinks).
 struct NotchSettingsGeneral: View {
     @ObservedObject var model: OverlayModel
@@ -15,6 +15,9 @@ struct NotchSettingsGeneral: View {
     @StateObject private var launchAtLogin = LaunchAtLogin()
     /// The panel's Text size scale (Theme.textScale reads the same key).
     @AppStorage(Theme.textSizeKey) private var textSize: Double = 1.0
+    /// The skin and its decal (HarborSkin reads the same keys).
+    @AppStorage(HarborSkin.key) private var skin: String = HarborSkin.classic.rawValue
+    @AppStorage(HarborSkin.decalKey) private var showsDecal = false
     /// The wildcard tabs and the Ideate variant, as saved (WildcardTabs).
     @State private var wildcards = WildcardTabs.chosen()
     /// Set when a third tab is pressed at the cap; cleared by the next change.
@@ -38,6 +41,12 @@ struct NotchSettingsGeneral: View {
                 launchAtLoginRow
                 NotchSettingsChrome.hairline
                 textSizeRow
+            }
+            NotchSettingsChrome.groupTitle("Look")
+            NotchSettingsChrome.card {
+                skinRow
+                NotchSettingsChrome.hairline
+                decalRow
             }
             NotchSettingsChrome.groupTitle("Voice")
             NotchSettingsVoice(model: model, settings: settings, refreshes: refreshes, preset: preset)
@@ -163,6 +172,31 @@ struct NotchSettingsGeneral: View {
                         .accessibilityLabel(choice.label)
                 }
             }
+        }
+    }
+
+    /// The skin: four chips. Changing it rebuilds the panel once, as Text size does.
+    private var skinRow: some View {
+        NotchSettingsRow("Skin",
+                         help: "Colours what is selected or switched on, the orb and the decal. The panel stays black, and warnings keep their own red and amber.") {
+            Text((HarborSkin(rawValue: skin) ?? .classic).title)
+        } control: {
+            HStack(spacing: 6) {
+                ForEach(HarborSkin.allCases, id: \.self) { choice in
+                    NotchSettingsChrome.choice(choice.title, chosen: choice.rawValue == skin) { skin = choice.rawValue }
+                        .accessibilityLabel(choice.title)
+                }
+            }
+        }
+    }
+
+    private var decalRow: some View {
+        NotchSettingsRow("Decal",
+                         help: "Faint water across the whole panel, in the skin's colours. It moves slowly, and stays still when your Mac reduces motion.",
+                         detailLines: nil) {
+            Text("Faint, slow water behind everything in the panel.")
+        } control: {
+            Toggle("Decal", isOn: $showsDecal).toggleStyle(NotchSwitch())
         }
     }
 }
