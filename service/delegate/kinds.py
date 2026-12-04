@@ -142,6 +142,9 @@ T = {
     "meeting_no_slot": "{name} has no free {minutes} {day}. Try another day.",
     "meeting_not_free": "{name} isn't free {day} at {time}. Try another time.",
     "meeting_pending": "You already have a request waiting for {name}.",
+    "meeting_need_time": "Say a day and a time, for example “book 30 minutes on Friday at 2 PM”.",
+    "meeting_propose": "{name} is free {day} at {time} ({zone}). To ask for it, say “book {minutes} {day} at {time}”.",
+    "meeting_limit": "You can't ask {name} for more meetings right now.",
     "meeting_failed": "I couldn't add that to {name}'s calendar. {name} has been told.",
     "cancel_done": "I've cancelled your meeting with {name} {day} at {time}.",
     "cancel_none": "I don't have a meeting you booked with {name} through me.",
@@ -150,10 +153,11 @@ T = {
     "move_asked": "I've asked {name} to move your meeting to {day} at {time} ({zone}). I'll let you know.",
     "move_done": "Moved: your meeting with {name} is now {day} at {time} ({zone}).",
     "move_need_time": "Say the new day or time, for example “move my meeting to Friday at 2 PM”.",
+    # Someone the owner hasn't allowed: this one sentence, the same whatever they asked, whatever
+    # is switched on and whether or not the owner was asked, then nothing until they're allowed.
+    # No name, no list of what the bot does.
+    "stranger": "I can only answer people my owner has allowed.",
     # owner approval
-    "asked_owner": "I've asked {name} if I can answer you. I'll let you know.",
-    "asked_owner_later": "I've asked {name} if I can answer you. {name} will see it later.",
-    "asked_already": "I'm still waiting for {name} to answer.",
     "approved_now": "{name} said I can answer you. Ask me again any time.",
     # limits, bounds and refusals
     "horizon": "I can only help with {horizon}.",

@@ -6,8 +6,12 @@
                            replies waiting for the bot to post
   delegate/log.json        the owner-visible "Recent questions" (bounded)
 
-All 0600 through paths.private_write_bytes, written atomically. A file that is missing or
-damaged reads as the defaults (feature off, nobody approved). Never raises on read.
+All 0600 through paths.private_write_bytes, written atomically. A missing settings file, or
+a damaged one, reads as the defaults (feature off). A damaged state.json is different: it
+would read as "nobody approved, nobody blocked", which could let a blocked person through,
+so `load_state` raises StateDamaged, the engine answers nobody, nothing is written over the
+file, and the card shows the problem until the owner chooses Start over, which moves the
+damaged file aside (state.damaged-<time>.json) and starts empty.
 
 People are keyed by `person_key(platform, workspace_id, asker_id)`: the platform's user id
 in that workspace. A display name is kept only to show the owner who it was; it is never
@@ -17,6 +21,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 import threading
 import time
@@ -26,6 +31,8 @@ from service.delegate import kinds as K
 from service.paths import moe_dir, private_write_bytes
 
 PLATFORMS = ("slack", "discord")
+# The scope of a Discord direct message (no server id): its own approval, separate from any server.
+DM_SCOPE = "dm"
 DEFAULT_HORIZON = 14
 MAX_HORIZON = 28
 LOG_MAX = 300
@@ -64,7 +71,16 @@ def valid_id(value) -> bool:
     return isinstance(value, str) and bool(_ID.match(value))
 
 
+def scope_of(platform: str, workspace_id: str) -> str:
+    """The approval scope: the Slack workspace or Discord server id, or DM_SCOPE for a Discord
+    direct message (which has no server)."""
+    if platform == "discord" and workspace_id == "":
+        return DM_SCOPE
+    return workspace_id
+
+
 def person_key(platform: str, workspace_id: str, asker_id: str) -> str | None:
+    workspace_id = scope_of(platform, workspace_id) if isinstance(workspace_id, str) else workspace_id
     if platform not in PLATFORMS or not valid_id(workspace_id) or not valid_id(asker_id):
         return None
     return f"{platform}|{workspace_id}|{asker_id}"
@@ -85,7 +101,7 @@ def default_settings() -> dict:
         "kinds": dict(K.TOGGLES),
         "owner_name": "",
         "horizon_days": DEFAULT_HORIZON,
-        "model_fallback": True,
+        "model_fallback": False,
         "away_on": "",
         "sharing": SHARING,
     }
@@ -191,42 +207,149 @@ def save_settings(change: dict, *, today: str) -> dict:
 
 # --- state ----------------------------------------------------------------------------------
 
+ASK_TTL_S = 7 * 86400
+ASKS_MAX = 50
+REQUESTS_MAX = 20
+NOTE_TTL_S = 30 * 86400
+TOLD_TTL_S = 30 * 86400
+TOLD_MAX = 2000
+OUTBOX_TTL_S = 2 * 86400
+BOOKING_KEEP_S = 86400
+
+
+def clock() -> float:
+    """The delegate's clock (tests replace it)."""
+    return time.time()
+
+
+class StateDamaged(Exception):
+    """state.json exists but can't be read as the delegate's state."""
+
+
+_SHAPE = {"people": dict, "asks": dict, "requests": dict, "bookings": dict, "notes": list,
+          "watches": dict, "outbox": list, "told": dict, "counters": dict}
+
+
 def _empty_state() -> dict:
-    return {"people": {}, "asks": {}, "requests": {}, "bookings": {}, "notes": [], "watches": {},
-            "outbox": []}
+    return {key: kind() for key, kind in _SHAPE.items()}
 
 
 def load_state() -> dict:
+    """The state, or StateDamaged. Missing means empty (nobody asked yet)."""
     with _lock:
-        raw = _read("state.json")
+        try:
+            text = _path("state.json").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return _empty_state()
+        except (OSError, ValueError) as exc:
+            raise StateDamaged(str(type(exc).__name__)) from None
+    try:
+        raw = json.loads(text)
+    except (ValueError, RecursionError):
+        raise StateDamaged("not JSON") from None
+    if not isinstance(raw, dict):
+        raise StateDamaged("not an object")
     state = _empty_state()
-    if isinstance(raw, dict):
-        for key, empty in state.items():
-            value = raw.get(key)
-            if isinstance(value, type(empty)):
-                state[key] = value
+    for key, kind in _SHAPE.items():
+        if key in raw:
+            if not isinstance(raw[key], kind):
+                raise StateDamaged(f"{key} has the wrong shape")
+            state[key] = raw[key]
+    for key, person in state["people"].items():
+        if not isinstance(person, dict) or person.get("status") not in ("approved", "blocked", "once"):
+            raise StateDamaged("a person has the wrong shape")
     return state
 
 
+def damaged() -> bool:
+    try:
+        load_state()
+    except StateDamaged:
+        return True
+    return False
+
+
+def set_aside_damaged() -> bool:
+    """Start over: move a damaged state.json aside (never deleted) so a new one can be made."""
+    with _lock:
+        if not damaged():
+            return False
+        target = _path(f"state.damaged-{int(time.time())}.json")
+        os.replace(_path("state.json"), target)
+        return True
+
+
+def prune(state: dict, now: float) -> None:
+    """Expire and cap what waits: asks after a week (50 at most), requests whose time has come
+    (20 at most), notes after 30 days, bookings a day after they started, replies after two
+    days, and the "already told" marks after 30 days."""
+    asks = {i: a for i, a in state["asks"].items()
+            if isinstance(a, dict) and now - float(a.get("asked_at") or 0) < ASK_TTL_S}
+    state["asks"] = dict(sorted(asks.items(), key=lambda kv: kv[1].get("asked_at", 0))[-ASKS_MAX:])
+    requests = {i: r for i, r in state["requests"].items()
+                if isinstance(r, dict) and float(r.get("start_ts") or 0) > now}
+    state["requests"] = dict(sorted(requests.items(), key=lambda kv: kv[1].get("created_at", 0))[-REQUESTS_MAX:])
+    state["bookings"] = {i: b for i, b in state["bookings"].items()
+                         if isinstance(b, dict) and float(b.get("start_ts") or 0) > now - BOOKING_KEEP_S}
+    state["notes"] = [n for n in state["notes"]
+                      if isinstance(n, dict) and now - float(n.get("ts") or 0) < NOTE_TTL_S][-NOTES_MAX:]
+    state["outbox"] = [o for o in state["outbox"]
+                       if isinstance(o, dict) and now - float(o.get("ts") or 0) < OUTBOX_TTL_S][-OUTBOX_MAX:]
+    state["watches"] = {k: w for k, w in state["watches"].items()
+                        if isinstance(w, dict) and float(w.get("until") or 0) > now}
+    told = {k: t for k, t in state["told"].items()
+            if isinstance(t, (int, float)) and now - t < TOLD_TTL_S}
+    state["told"] = dict(sorted(told.items(), key=lambda kv: kv[1])[-TOLD_MAX:])
+    if len(state["people"]) > PEOPLE_MAX:
+        keep = sorted(state["people"].items(), key=lambda kv: -float(kv[1].get("added_at") or 0))
+        state["people"] = dict(keep[:PEOPLE_MAX])
+
+
+def purge_person(state: dict, key: str) -> None:
+    """Everything waiting for or from one person: their asks, meeting requests, "tell me when
+    free" and queued replies. Used when they are blocked or removed."""
+    state["watches"].pop(key, None)
+    state["outbox"] = [o for o in state["outbox"] if not (isinstance(o, dict) and o.get("key") == key)]
+    state["requests"] = {i: r for i, r in state["requests"].items()
+                         if not (isinstance(r, dict) and r.get("key") == key)}
+    state["asks"] = {i: a for i, a in state["asks"].items() if not (isinstance(a, dict) and a.get("key") == key)}
+
+
+def day_counters(state: dict, today: str) -> dict:
+    """Today's persisted counts (new people asking the owner, meeting requests and bookings),
+    reset when the day changes. Kept in state.json so a restart doesn't refill them."""
+    counters = state["counters"]
+    if counters.get("day") != today:
+        counters.clear()
+        counters.update({"day": today, "asks": 0, "asks_by": {}, "meetings": 0, "meetings_by": {}})
+    for name in ("asks", "meetings"):
+        if type(counters.get(name)) is not int:
+            counters[name] = 0
+        if not isinstance(counters.get(name + "_by"), dict):
+            counters[name + "_by"] = {}
+    return counters
+
+
 class _Edit:
-    """with edit() as state: ...  -> saved when the block ends without an error."""
+    """with edit() as state: ...  -> saved (pruned) when the block ends without an error.
+    Raises StateDamaged, writing nothing, when state.json is damaged."""
 
     def __enter__(self) -> dict:
         _lock.acquire()
-        self.state = load_state()
+        try:
+            self.state = load_state()
+        except BaseException:
+            _lock.release()
+            raise
         self.before = copy.deepcopy(self.state)
         return self.state
 
     def __exit__(self, kind, value, tb) -> bool:
         try:
-            if kind is None and self.state != self.before:
-                s = self.state
-                s["notes"] = s["notes"][-NOTES_MAX:]
-                s["outbox"] = s["outbox"][-OUTBOX_MAX:]
-                if len(s["people"]) > PEOPLE_MAX:
-                    keep = sorted(s["people"].items(), key=lambda kv: -float(kv[1].get("added_at") or 0))
-                    s["people"] = dict(keep[:PEOPLE_MAX])
-                _write("state.json", s)
+            if kind is None:
+                prune(self.state, clock())
+                if self.state != self.before:
+                    _write("state.json", self.state)
         finally:
             _lock.release()
         return False
@@ -237,7 +360,6 @@ def edit() -> _Edit:
 
 
 def new_id() -> str:
-    import os
     return os.urandom(8).hex()
 
 

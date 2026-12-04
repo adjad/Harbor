@@ -2,37 +2,71 @@
 
 `busy_intervals(start, end)` returns `Busy(known, intervals)`, where `intervals` is a
 tuple of (start_ts, end_ts) float pairs, merged and sorted. That is the whole interface.
-No other module of service/delegate/ imports the calendar store, a calendar tool or
-sync code (tests/test_delegate.py checks the imports), so an event's title, location,
-attendees, notes, calendar name or id never enter the delegate's process state: the
-query below selects three columns (start, end, all-day flag) and nothing more.
+No other module of service/delegate/ imports the calendar store, the sync status, Harbor's
+own-event record or a calendar tool (tests/test_delegate.py checks the imports), so an
+event's title, location, attendees, notes, calendar name or id never reach the delegate:
 
-- Only Calendar events (source 'calendar'), active ones, overlapping the window. Harbor's
-  own reminders and Day items are not meetings and are not read.
+- the calendar query selects three columns (start, end, all-day flag) and nothing more;
+- Harbor's own Day blocks that were written to the calendar are left out of Harbor's copy
+  of the calendar (they are Day's, not meetings), so they are read separately from their
+  record (service/assistant/harbor_events.py), parsed so that only the two time fields are
+  kept as the JSON is read; they count as busy like any event. Day plans that were NOT
+  added to the calendar are not busy time: the delegate can't see them (docs say so);
+- the sync facts (when the calendar was last read and which days that read covered) are
+  copied out as numbers only.
+
+Rules:
 - An event without a recorded end counts as busy for DEFAULT_SPAN_S (conservative).
-- All-day events never count as busy. Harbor's copy of the calendar doesn't record
-  whether an all-day entry is marked busy (EventKit availability isn't synced), and most
-  all-day entries are birthdays, holidays or trip reminders. Counting them would make
-  the owner look away on any day with one. The owner switches on "Away today" in
-  Settings instead, and the delegate answers "away" only then.
-- A calendar Harbor hasn't read (sync not ready, an error) is `known=False`: the
-  delegate says it can't check, never that the owner is free.
+- All-day events never count as busy. Harbor's copy of the calendar doesn't record whether
+  an all-day entry is marked busy (EventKit availability isn't synced), and most are
+  birthdays, holidays or trip reminders. The owner switches on "Away today" instead.
+- The calendar is unknown (`known=False`), never free, when Harbor hasn't read it, when the
+  last complete read is older than FRESH_S, or when the window asked about lies outside
+  the days that read covered. The delegate then says it can't check.
 """
 from __future__ import annotations
 
+import json
 import math
+import time
 from dataclasses import dataclass
 
 DEFAULT_SPAN_S = 30 * 60
 MAX_WINDOW_S = 16 * 86400
+FRESH_S = 10 * 60
 
-# Tests replace these two with fakes; nothing else here touches the store.
+# Tests replace these; nothing else here touches the store.
 _store = None
 
 
-def _calendar_ready() -> bool:
-    from service.assistant import sync_status
-    return sync_status.source_status("calendar").get("state") == "ready"
+def _number(value) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) and number > 0 else None
+
+
+def _sync_facts() -> dict:
+    """The last Calendar read, as numbers and flags only."""
+    from service.assistant import scheduler
+    raw = scheduler.connectors_status().get("calendar") or {}
+    diagnostics = raw.get("diagnostics") if isinstance(raw.get("diagnostics"), dict) else {}
+    return {"available": raw.get("available") is True,
+            "last_sync": _number(raw.get("last_sync")),
+            "coverage_start": _number(diagnostics.get("coverage_start")),
+            "coverage_end": _number(diagnostics.get("coverage_end")),
+            "complete": diagnostics.get("complete", True) is True and diagnostics.get("partial", False) is False}
+
+
+def _readable(start: float, end: float, now: float) -> bool:
+    facts = _sync_facts()
+    last, lo, hi = facts.get("last_sync"), facts.get("coverage_start"), facts.get("coverage_end")
+    return (facts.get("available") is True and facts.get("complete") is True
+            and last is not None and 0 <= now - last <= FRESH_S
+            and lo is not None and hi is not None and lo <= start and end <= hi)
 
 
 def _interval_rows(start: float, end: float) -> list:
@@ -48,18 +82,29 @@ def _interval_rows(start: float, end: float) -> list:
             (end, start - DEFAULT_SPAN_S, start)).fetchall())
 
 
+def _times_only(pairs):
+    return {k: v for k, v in pairs if k in ("when_ts", "end_ts")}
+
+
+def _day_block_rows(start: float, end: float) -> list:
+    """(start_ts, end_ts, 0) per Day block Harbor wrote to the calendar, from its record,
+    keeping only the two time fields while parsing."""
+    from service.assistant import harbor_events
+    try:
+        rows = json.loads(harbor_events._path().read_text(encoding="utf-8"), object_pairs_hook=_times_only)
+    except (OSError, ValueError, RecursionError):
+        return []
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict):
+            out.append((row.get("when_ts"), row.get("end_ts"), 0))
+    return out
+
+
 @dataclass(frozen=True)
 class Busy:
     known: bool
     intervals: tuple[tuple[float, float], ...] = ()
-
-
-def _number(value) -> float | None:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return number if math.isfinite(number) and number > 0 else None
 
 
 def _field(row, index: int, name: str):
@@ -72,15 +117,15 @@ def _field(row, index: int, name: str):
             return None
 
 
-def busy_intervals(start: float, end: float) -> Busy:
+def busy_intervals(start: float, end: float, *, now: float | None = None) -> Busy:
     """Merged busy intervals clipped to [start, end). Never raises."""
     try:
         start, end = float(start), float(end)
         if not (math.isfinite(start) and math.isfinite(end)) or end <= start or end - start > MAX_WINDOW_S:
             return Busy(False)
-        if not _calendar_ready():
+        if not _readable(start, end, time.time() if now is None else now):
             return Busy(False)
-        rows = _interval_rows(start, end)
+        rows = list(_interval_rows(start, end)) + list(_day_block_rows(start, end))
     except Exception:  # noqa: BLE001 - an unread calendar is never a free one
         return Busy(False)
     spans: list[list[float]] = []
@@ -95,10 +140,14 @@ def busy_intervals(start: float, end: float) -> Busy:
         begin, finish = max(begin, start), min(finish, end)
         if finish > begin:
             spans.append([begin, finish])
+    return Busy(True, merge(spans))
+
+
+def merge(spans) -> tuple[tuple[float, float], ...]:
     merged: list[list[float]] = []
-    for begin, finish in sorted(spans):
+    for begin, finish in sorted([list(s) for s in spans]):
         if merged and begin <= merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], finish)
         else:
             merged.append([begin, finish])
-    return Busy(True, tuple((b, f) for b, f in merged))
+    return tuple((b, f) for b, f in merged)

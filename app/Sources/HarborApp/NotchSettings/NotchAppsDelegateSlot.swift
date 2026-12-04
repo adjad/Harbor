@@ -22,6 +22,7 @@ struct NotchAppsDelegateSlot: View {
     @State private var removing: String?
     @State private var clearingLog = false
     @State private var clearingNotes = false
+    @State private var startingOver = false
 
     static let shownLog = 20
 
@@ -50,6 +51,7 @@ struct NotchAppsDelegateSlot: View {
                     }
                 }
             } else {
+                if !state.stateProblem.isEmpty { damagedCard }
                 mainCard
                 if state.enabled && (!state.asks.isEmpty || !state.requests.isEmpty) { waitingCard }
                 if state.enabled {
@@ -68,6 +70,28 @@ struct NotchAppsDelegateSlot: View {
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
                 guard !Task.isCancelled else { return }
                 await model.refresh()
+            }
+        }
+    }
+
+    // MARK: Damaged list
+
+    /// The service couldn't read its saved list: the bot answers nobody until the owner starts
+    /// over. The damaged file is kept aside, never deleted.
+    private var damagedCard: some View {
+        NotchSettingsChrome.card {
+            if startingOver {
+                NotchSettingsChrome.confirm("Start over?", message: "Harbor keeps the damaged file aside and starts "
+                    + "an empty list. You'll need to allow people again.", confirmTitle: "Start over", destructive: true,
+                    confirm: { startingOver = false; Task { await model.startOver() } },
+                    cancel: { startingOver = false })
+            } else {
+                NotchSettingsRow("Harbor can't read who may ask", help: "Until you start over, the bot answers "
+                                 + "nobody and Harbor writes nothing over the damaged list.", detailLines: nil) {
+                    Text(state.stateProblem + " The bot answers nobody until you start over.")
+                } control: {
+                    NotchSettingsChrome.dangerPill("Start over…") { startingOver = true }
+                }
             }
         }
     }
@@ -127,11 +151,13 @@ struct NotchAppsDelegateSlot: View {
                                                 decrease: stepDays(-1), increase: stepDays(1))
                 }
                 NotchSettingsChrome.hairline
-                NotchSettingsRow("Understand other wording", help: "When a question doesn't match the usual "
-                                 + "wording, the model on this Mac may sort it into one of the questions below. "
-                                 + "It sees only the question, never your calendar, and never a cloud model.",
+                NotchSettingsRow("Understand other wording", help: "Off unless you turn it on. When a question "
+                                 + "from someone you allowed doesn't match the usual wording, the model on this Mac "
+                                 + "may sort it into one of the questions below. It sees only the question, never "
+                                 + "your calendar, never a cloud model, and stops as soon as you use Ask.",
                                  detailLines: nil) {
-                    Text("On this Mac only. Sees only the question.")
+                    Text(state.modelFallback ? "On this Mac only. Sees only the question; gives way to Ask."
+                         : "Off. Only the usual wording is understood.")
                 } control: {
                     Toggle("Understand other wording", isOn: Binding(get: { state.modelFallback }, set: { on in
                         Task { await model.setSettings(["model_fallback": on]) } }))
@@ -185,9 +211,10 @@ struct NotchAppsDelegateSlot: View {
             NotchSettingsChrome.card {
                 ForEach(Array(state.asks.enumerated()), id: \.element.id) { index, ask in
                     if index > 0 { NotchSettingsChrome.hairline }
-                    NotchSettingsRow("\(DelegateParse.who(ask.name, ask.askerID)) on \(ask.app)",
-                                     help: "Someone new asked the bot. The name is what \(ask.app) shows; "
-                                        + "Harbor goes by their user id.", detailLines: nil) {
+                    NotchSettingsRow(DelegateParse.who(ask.app, ask.askerID, ask.whereLabel, ask.name),
+                                     help: "Someone new asked the bot. They were told only that it answers people "
+                                        + "you allow. The quoted name is whatever \(ask.app) shows; Harbor goes by "
+                                        + "their user id.", detailLines: nil) {
                         Text("Wants to ask: \(ask.kind) · \(ask.when)")
                     } control: {
                         HStack(spacing: 6) {
@@ -202,7 +229,7 @@ struct NotchAppsDelegateSlot: View {
                 }
                 ForEach(Array(state.requests.enumerated()), id: \.element.id) { index, request in
                     if index > 0 || !state.asks.isEmpty { NotchSettingsChrome.hairline }
-                    NotchSettingsRow("\(DelegateParse.who(request.name, request.askerID)) on \(request.app)",
+                    NotchSettingsRow(DelegateParse.who(request.app, request.askerID, request.whereLabel, request.name),
                                      help: "Approve adds it to your calendar and tells them. Decline tells them "
                                         + "you can't make it.", detailLines: nil) {
                         Text((request.move ? "Wants to move their meeting to " : "Asks for \(request.minutes) minutes, ")
@@ -239,7 +266,10 @@ struct NotchAppsDelegateSlot: View {
                     }
                     .padding(.horizontal, NotchSettingsChrome.inset).padding(.vertical, 8)
                 }
-                NotchSettingsChrome.note("Meetings are only added to your calendar after you approve them here.")
+                NotchSettingsChrome.note("Meetings need a day and a time, and are only added to your calendar after "
+                    + "you approve them here (or for someone you let book without asking).")
+                NotchSettingsChrome.note("Busy means your calendar and Day blocks added to it. Day plans not on your "
+                    + "calendar don't count, and the bot says it can't check when your calendar wasn't read recently.")
             }
         }
     }
@@ -251,8 +281,9 @@ struct NotchAppsDelegateSlot: View {
             NotchSettingsChrome.groupTitle("People")
             NotchSettingsChrome.card {
                 if state.people.isEmpty {
-                    NotchSettingsRow("Nobody yet", help: "When someone asks, Harbor asks you first.", detailLines: nil) {
-                        Text("When someone new asks, Harbor asks you here first.")
+                    NotchSettingsRow("Nobody yet", help: "Someone new is told only that the bot answers people you "
+                                     + "allow, then hears nothing until you allow them.", detailLines: nil) {
+                        Text("When someone new asks, they show up here for you to allow.")
                     }
                 }
                 ForEach(Array(state.people.enumerated()), id: \.element.id) { index, person in
@@ -273,14 +304,15 @@ struct NotchAppsDelegateSlot: View {
 
     @ViewBuilder private func personRow(_ person: DelegatePerson) -> some View {
         if removing == person.id {
-            NotchSettingsChrome.confirm("Remove \(DelegateParse.who(person.name, person.askerID))?",
-                message: "If they ask again, Harbor asks you first.", confirmTitle: "Remove", destructive: true,
+            NotchSettingsChrome.confirm("Remove \(DelegateParse.who(person.app, person.askerID, person.whereLabel, person.name))?",
+                message: "Anything waiting for them is dropped. If they ask again, they show up here.", confirmTitle: "Remove", destructive: true,
                 confirm: { removing = nil; Task { await model.removePerson(person.id) } },
                 cancel: { removing = nil })
         } else {
-            NotchSettingsRow(DelegateParse.who(person.name, person.askerID), help: "Harbor knows them by their "
-                             + "\(person.app) user id; the name is only what \(person.app) shows.", detailLines: nil) {
-                Text("\(person.app) · " + (person.status == "blocked" ? "Ignored"
+            NotchSettingsRow(DelegateParse.who(person.app, person.askerID, person.whereLabel, person.name),
+                             help: "Harbor knows them by their \(person.app) user id and where they ask; the quoted "
+                             + "name is only what \(person.app) shows.", detailLines: nil) {
+                Text((person.status == "blocked" ? "Ignored"
                      : person.status == "once" ? "Allowed once today"
                      : person.autoAccept ? "Allowed · books without asking" : "Allowed"))
             } control: {
@@ -304,8 +336,12 @@ struct NotchAppsDelegateSlot: View {
                     NotchSettingsChrome.choice(platform.label, chosen: addPlatform == platform.id) { addPlatform = platform.id }
                 }
             }
-            NotchSettingsChrome.field(addPlatform == "discord" ? "Server id" : "Workspace id", text: $addWorkspace,
+            NotchSettingsChrome.field(addPlatform == "discord" ? "Server id, or dm" : "Workspace id", text: $addWorkspace,
                                       label: "Workspace or server id", width: nil, monospaced: true)
+            if addPlatform == "discord" {
+                NotchSettingsChrome.note("Direct messages to the bot have no server: allow them with “dm”. "
+                    + "Allowing someone in a server doesn't allow their direct messages.")
+            }
             NotchSettingsChrome.field("User id", text: $addUser, label: "Their user id", width: nil, monospaced: true)
             NotchSettingsChrome.field("Name (optional, for you)", text: $addLabel, label: "Their name", width: nil)
             HStack(spacing: 6) {
@@ -339,7 +375,7 @@ struct NotchAppsDelegateSlot: View {
             NotchSettingsChrome.card {
                 ForEach(Array(state.notes.enumerated()), id: \.element.id) { index, note in
                     if index > 0 { NotchSettingsChrome.hairline }
-                    NotchSettingsRow("From \(note.name.isEmpty ? "someone" : note.name) on \(note.app)",
+                    NotchSettingsRow("From " + DelegateParse.who(note.app, note.askerID, note.whereLabel, note.name),
                                      help: "Their own words, shown as they wrote them. Harbor never acts on a note.",
                                      detailLines: nil) {
                         Text(verbatim: "\(note.when)\n\(note.text)")
@@ -376,7 +412,7 @@ struct NotchAppsDelegateSlot: View {
                 ForEach(Array(state.log.prefix(Self.shownLog).enumerated()), id: \.element.id) { index, line in
                     if index > 0 { NotchSettingsChrome.hairline }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: [line.when, line.app, DelegateParse.who(line.name, line.askerID)]
+                        Text(verbatim: [line.when, DelegateParse.who(line.app, line.askerID, "", line.name)]
                                 .filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.harbor(.footnote)).foregroundStyle(Theme.textMuted)
                         Text(verbatim: [line.kind, line.outcome].filter { !$0.isEmpty }.joined(separator: " · "))
