@@ -568,13 +568,18 @@ def reset_chip_gates():
     """Forget every cached kernel and chip decision on the verify path, so the
     next call rebuilds kernels (under the current guard) and re-reads the
     architecture."""
+    from omlx.custom_kernels import nax_skinny_qmm
     from omlx.custom_kernels.quant_matmul import fast as quant_fast
     from omlx.patches import m1_verify_mma, m1_verify_qmv, sdpa256_attention
     from omlx.patches import qwen35_verify_qmm as verify_qmm
     from omlx.utils import hardware, sampling
 
     hardware._GPU_GENERATION = None
-    for module in (verify_qmm, m1_verify_mma, m1_verify_qmv, sdpa256_attention):
+    # nax_skinny_qmm._kernel is cached too; qwen35_verify_qmm uses it for
+    # 9..48-row projections on NAX chips, so a stale one would skip the
+    # current pass's guard, simulated cap and recorder.
+    for module in (verify_qmm, nax_skinny_qmm, m1_verify_mma, m1_verify_qmv,
+                   sdpa256_attention):
         for value in list(vars(module).values()):
             clear = getattr(value, "cache_clear", None)
             if callable(clear) and getattr(value, "__module__", None) == module.__name__:
