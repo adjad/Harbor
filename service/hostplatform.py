@@ -184,7 +184,9 @@ def engine_key(environ=None) -> str:
     file (not a link) owned by this user with no group or other permission bits."""
     path = engine_key_file(environ)
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+        # O_NONBLOCK: a FIFO at this path must fail the regular-file check, not hang the open.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                     | getattr(os, "O_CLOEXEC", 0))
     except OSError:
         raise EngineSettingsError(f"The engine key file named by {ENGINE_KEY_FILE_ENV} "
                                   "can't be opened (missing, or a link)") from None

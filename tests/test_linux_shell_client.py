@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,6 +14,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux"))
 from harbor_shell import client as shell_client  # noqa: E402
 from harbor_shell.client import (EXIT_ANSWER, EXIT_CUT_OFF, EXIT_EMPTY, EXIT_ERROR, Client,  # noqa: E402
                                  TurnState, parse_sse)
+
+
+def _loopback_refusal() -> str | None:
+    """Why this process cannot run a real loopback listener, or None. The macOS Simulation
+    QA sandbox denies it; the tests that need one skip there, as tests/test_bundled_engine.py
+    does, and run for real everywhere else."""
+    try:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+    except OSError:
+        return "needs loopback sockets (refused by this sandbox)"
+    return None
+
+
+def test_loopback_probe_reports_a_refused_bind(monkeypatch):
+    def refuse(self, address):
+        raise PermissionError("denied")
+    monkeypatch.setattr(socket.socket, "bind", refuse)
+    assert "loopback" in _loopback_refusal()
 
 
 def _sse(*events: dict) -> list[bytes]:
@@ -124,6 +144,9 @@ class _Agent(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def agent_server():
+    reason = _loopback_refusal()
+    if reason:
+        pytest.skip(reason)
     _Agent.seen, _Agent.status = [], 200
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Agent)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -157,6 +180,9 @@ def test_client_reports_http_refusal_as_error(agent_server):
 
 
 def test_client_connection_refused_is_cut_off():
+    reason = _loopback_refusal()
+    if reason:
+        pytest.skip(reason)
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Agent)
     port = server.server_address[1]
     server.server_close()

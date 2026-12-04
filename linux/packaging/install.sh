@@ -13,8 +13,26 @@ desktop="$apps_dir/harbor.desktop"
 
 uninstall() {
     if [ -L "$link" ]; then
-        rm -f -- "$link"
-        echo "Removed $link"
+        # Only a link into a Harbor package: someone else's ~/.local/bin/harbor stays.
+        target=$(readlink -- "$link" || true)
+        resolved=$(readlink -f -- "$link" 2>/dev/null || true)
+        ours=0
+        case "$resolved" in
+            */bin/harbor)
+                pkg=$(dirname -- "$(dirname -- "$resolved")")
+                [ -d "$pkg/lib/harbor/shell/harbor_shell" ] && ours=1 ;;
+        esac
+        if [ "$ours" = 0 ] && [ ! -e "$link" ]; then
+            case "$target" in
+                *harbor-linux-*/bin/harbor) ours=1 ;;
+            esac
+        fi
+        if [ "$ours" = 1 ]; then
+            rm -f -- "$link"
+            echo "Removed $link"
+        else
+            echo "Left $link alone: it does not point at a Harbor package" >&2
+        fi
     fi
     if [ -f "$desktop" ] && grep -q '^X-Harbor-Linux=true$' "$desktop"; then
         rm -f -- "$desktop"

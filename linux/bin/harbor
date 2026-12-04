@@ -10,8 +10,9 @@ if [ ! -d "$shell_dir/harbor_shell" ]; then
     exit 4
 fi
 # The system Python runs the shell (it has PyGObject for the window); only the shell's
-# own directory is on its path. The service runs on the bundled Python.
-PYTHONPATH="$shell_dir"
-export PYTHONPATH
+# own directory is on its path. Isolated mode (-I) keeps the working directory, the user
+# site and PYTHONPATH off sys.path on every Python 3.8+ (-P needs 3.11), so a stray json.py
+# or harbor_shell/ in the current folder cannot shadow the real modules; the shell
+# directory is therefore added in code. The service runs on the bundled Python.
 unset PYTHONHOME PYTHONSTARTUP
-exec /usr/bin/env python3 -s -m harbor_shell "$@"
+exec /usr/bin/env python3 -I -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module("harbor_shell", run_name="__main__", alter_sys=True)' "$shell_dir" "$@"

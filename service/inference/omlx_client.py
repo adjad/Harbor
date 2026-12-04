@@ -1072,7 +1072,8 @@ class OMLXClient:
     async def health(self) -> dict[str, Any]:
         if self._plain_engine():
             # llama-server answers /health with 503 while it loads its model, then
-            # {"status": "ok"}; the model list proves the key as well.
+            # {"status": "ok"}. It may serve /health and /v1/models without the key, so a
+            # wrong key only shows on the first chat request.
             try:
                 data = await self._readiness_mapping("/health", 64 * 1024)
             except httpx.HTTPStatusError:

@@ -175,10 +175,24 @@ def _find_library(name: str) -> str | None:
     return None
 
 
-def gui_available(environ=os.environ) -> bool:
-    if not (environ.get("WAYLAND_DISPLAY") or environ.get("DISPLAY")):
+def _has_display(environ=os.environ) -> bool:
+    return bool(environ.get("WAYLAND_DISPLAY") or environ.get("DISPLAY"))
+
+
+def _has_gtk4() -> bool:
+    """PyGObject and the GTK 4 typelib; `gi` is imported here, not at module load."""
+    if importlib.util.find_spec("gi") is None:
         return False
-    return importlib.util.find_spec("gi") is not None
+    try:
+        import gi
+        gi.require_version("Gtk", "4.0")
+    except (ImportError, ValueError):
+        return False
+    return True
+
+
+def gui_available(environ=os.environ) -> bool:
+    return _has_display(environ) and _has_gtk4()
 
 
 def cmd_doctor(layout: paths.Layout, environ=os.environ) -> int:
@@ -221,8 +235,12 @@ def cmd_doctor(layout: paths.Layout, environ=os.environ) -> int:
         line(True, "runtime directory", str(paths.runtime_dir(environ)))
     except (OSError, paths.PathError) as error:
         line(False, "runtime directory", str(error))
-    line(None, "window", "available" if gui_available(environ) else
-         "not available (needs a display and PyGObject with GTK 4: python3-gi gir1.2-gtk-4.0)")
+    if not _has_gtk4():
+        line(None, "window", "not available: PyGObject with GTK 4 is missing (python3-gi gir1.2-gtk-4.0)")
+    elif not _has_display(environ):
+        line(None, "window", "not available: no display (DISPLAY or WAYLAND_DISPLAY is not set)")
+    else:
+        line(None, "window", "available")
     return 0 if problems == 0 else 1
 
 
@@ -246,6 +264,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     signal.signal(signal.SIGTERM, _sigterm_to_exit)
+    # Everything the launcher creates is private; mkdir(mode=) alone leaves parents (~/.moe) group-writable under umask 002.
+    os.umask(0o077)
     try:
         layout = paths.layout()
     except paths.PathError as error:
@@ -271,7 +291,7 @@ def main(argv: list[str] | None = None) -> int:
             from . import window
             return window.run(layout, self_test=getattr(args, "self_test", None),
                               timeout=getattr(args, "timeout", 1800))
-    except (fetch.FetchError, LockError, paths.PathError) as error:
+    except (fetch.FetchError, LockError, paths.PathError, OSError) as error:
         _err(f"Harbor could not start: {error}")
         return EXIT_START_FAILED
     except KeyboardInterrupt:

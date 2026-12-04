@@ -192,5 +192,59 @@ def test_packaged_command_runs_from_a_path_with_spaces(inputs, tmp_path):
     assert result.stdout.strip() == "9.8.7"
 
 
+def test_packaged_command_ignores_the_working_directory(inputs, tmp_path):
+    tarball, _ = _build(inputs, tmp_path / "dist")
+    with tarfile.open(tarball) as tar:
+        tar.extractall(tmp_path / "unpacked", filter="data")
+    command = tmp_path / "unpacked" / "harbor-linux-9.8.7-x86_64" / "bin" / "harbor"
+    hostile = tmp_path / "hostile"
+    (hostile / "harbor_shell").mkdir(parents=True)
+    (hostile / "json.py").write_text("raise RuntimeError('picked up the working directory')\n")
+    (hostile / "harbor_shell" / "__init__.py").write_text("raise RuntimeError('shadowed')\n")
+    env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
+    result = subprocess.run([str(command), "version"], capture_output=True, text=True, env=env,
+                            timeout=60, cwd=hostile)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "9.8.7"
+
+
+def _uninstall(home: Path) -> subprocess.CompletedProcess:
+    script = ROOT / "linux" / "packaging" / "install.sh"
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home)}
+    return subprocess.run(["sh", str(script), "--uninstall"], capture_output=True, text=True,
+                          env=env, timeout=30)
+
+
+def test_uninstall_removes_only_links_into_a_harbor_package(tmp_path):
+    home = tmp_path / "home"
+    bin_dir = home / ".local" / "bin"
+    bin_dir.mkdir(parents=True)
+    link = bin_dir / "harbor"
+
+    package = tmp_path / "harbor-linux-1.0-x86_64"
+    (package / "lib" / "harbor" / "shell" / "harbor_shell").mkdir(parents=True)
+    (package / "bin").mkdir()
+    (package / "bin" / "harbor").write_text("#!/bin/sh\n")
+    link.symlink_to(package / "bin" / "harbor")
+    assert _uninstall(home).returncode == 0
+    assert not link.is_symlink()
+
+    other = tmp_path / "other" / "bin"
+    other.mkdir(parents=True)
+    (other / "harbor").write_text("#!/bin/sh\n")
+    link.symlink_to(other / "harbor")
+    assert _uninstall(home).returncode == 0
+    assert link.is_symlink()
+    link.unlink()
+
+    link.symlink_to(tmp_path / "gone" / "harbor-linux-1.0-x86_64" / "bin" / "harbor")
+    assert _uninstall(home).returncode == 0
+    assert not link.is_symlink()
+
+    link.symlink_to(tmp_path / "gone" / "elsewhere" / "bin" / "harbor")
+    assert _uninstall(home).returncode == 0
+    assert link.is_symlink()
+
+
 def test_repo_version_comes_from_the_toolchain():
     assert build_tarball.repo_version() == json.loads((ROOT / "build-support" / "toolchain.json").read_text())["version"]

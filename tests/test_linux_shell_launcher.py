@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -20,6 +22,30 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "linux"))
 from harbor_shell import launcher, paths  # noqa: E402
 from harbor_shell.launcher import LaunchError, Launcher, Settings  # noqa: E402
+
+def _loopback_refusal(spawn: bool = True) -> str | None:
+    """Why this process cannot run a real loopback listener (and, with `spawn`, a child
+    process), or None. The macOS Simulation QA sandbox denies both; the tests below skip
+    there, as tests/test_bundled_engine.py does, and run for real everywhere else."""
+    try:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+    except OSError:
+        return "needs loopback sockets (refused by this sandbox)"
+    if spawn:
+        try:
+            subprocess.run([sys.executable, "-c", "pass"], check=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return "needs child processes (refused by this sandbox)"
+    return None
+
+
+def test_loopback_probe_reports_a_refused_bind(monkeypatch):
+    def refuse(self, address):
+        raise PermissionError("denied")
+    monkeypatch.setattr(socket.socket, "bind", refuse)
+    assert "loopback" in _loopback_refusal()
+
 
 FAKE_ENGINE = r'''
 import json, os, signal, stat, sys
@@ -89,6 +115,9 @@ server.serve_forever()
 
 @pytest.fixture
 def setup(tmp_path):
+    reason = _loopback_refusal()
+    if reason:
+        pytest.skip(reason)
     record = tmp_path / "record"
     record.mkdir()
     (tmp_path / "fake_engine.py").write_text(FAKE_ENGINE)
@@ -364,6 +393,9 @@ def test_data_root_and_service_port_choice(tmp_path):
 
 
 def test_free_port_skips_reserved_ports():
+    reason = _loopback_refusal()
+    if reason:
+        pytest.skip(reason)
     assert launcher.free_port() not in launcher.RESERVED_PORTS
 
 
@@ -373,3 +405,67 @@ def test_source_checkout_layout():
     assert layout.backend_root == ROOT
     assert layout.engine_server == Path("/opt/invented/llama/llama-server")
     assert layout.lock().model_id == "gemma-4-E2B-it-qat-q4_0"
+
+
+def test_service_on_the_port_must_be_our_childs_listener(tmp_path, monkeypatch):
+    launcher_obj = Launcher.__new__(Launcher)
+    launcher_obj.service_port = 4321
+    monkeypatch.setattr(Launcher, "service_log", tmp_path / "service.log")
+    monkeypatch.setattr(launcher, "get_json",
+                        lambda *a, **kw: (200, {"service": "harbor-backend", "pid": 77}))
+    # A process that merely copies the child's pid into /identity is refused.
+    monkeypatch.setattr(launcher, "listener_pid_matches", lambda pid, port: False)
+    with pytest.raises(LaunchError, match="another program"):
+        launcher_obj._service_ready(77)
+    # Unknown (no /proc) is accepted, as for the engine.
+    monkeypatch.setattr(launcher, "listener_pid_matches", lambda pid, port: None)
+    assert launcher_obj._service_ready(77) is True
+
+
+def test_launcher_entry_makes_a_fresh_data_root_private_under_umask_002(tmp_path, monkeypatch):
+    import signal
+    from harbor_shell import cli
+    monkeypatch.setattr(signal, "signal", lambda *a: None)
+    old = os.umask(0o002)
+    try:
+        monkeypatch.setattr(cli.paths, "layout", lambda: (_ for _ in ()).throw(paths.PathError("stop")))
+        assert cli.main(["version"]) == 4          # the entry point set the umask, then stopped
+        root = tmp_path / "home" / ".moe"
+        paths.private_dir(root / "run")
+        paths.model_dir({"HARBOR_HOME": str(root)}).mkdir(parents=True)
+    finally:
+        os.umask(old)
+    for path in (root, root / "run", root / "engine", root / "engine" / "models"):
+        assert stat.S_IMODE(path.stat().st_mode) & 0o077 == 0, path
+
+
+def test_verified_survives_an_unwritable_stamp(tmp_path):
+    import hashlib
+    from harbor_shell import fetch
+    from harbor_shell.lock import Asset
+    data = b"GGUF-model"
+    model = tmp_path / "m.gguf"
+    model.write_bytes(data)
+    asset = Asset(name="m.gguf", url="https://example.invalid/m", size=len(data),
+                  sha256=hashlib.sha256(data).hexdigest())
+    (tmp_path / "m.gguf.verified").mkdir()          # the stamp cannot be written as a file
+    assert fetch.verified(model, asset) is True
+
+
+def test_main_reports_an_os_error_as_could_not_start(monkeypatch, capsys):
+    import signal
+    from harbor_shell import cli
+    monkeypatch.setattr(signal, "signal", lambda *a: None)
+    monkeypatch.setattr(cli.paths, "layout", lambda: object())
+    monkeypatch.setattr(cli, "version", lambda layout: (_ for _ in ()).throw(OSError("disk full")))
+    assert cli.main(["version"]) == 4
+    assert "could not start" in capsys.readouterr().err
+
+
+def test_gui_needs_gtk4_and_doctor_names_what_is_missing(monkeypatch, capsys):
+    from harbor_shell import cli
+    monkeypatch.setattr(cli, "_has_gtk4", lambda: False)
+    assert cli.gui_available({"DISPLAY": ":0"}) is False
+    monkeypatch.setattr(cli, "_has_gtk4", lambda: True)
+    assert cli.gui_available({"DISPLAY": ":0"}) is True
+    assert cli.gui_available({}) is False

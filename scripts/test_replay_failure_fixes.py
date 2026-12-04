@@ -234,6 +234,10 @@ def _classify_failures(
 UNSANDBOXED_SOCKET_TESTS = frozenset({
     "tests/test_bundled_attribution.py",
     "tests/test_bundled_engine.py",
+    # The Linux build's engine, client and launcher checks, against stand-in servers.
+    "tests/test_linux_shell_client.py",
+    "tests/test_linux_shell_launcher.py",
+    "tests/test_llama_server_engine.py",
 })
 
 

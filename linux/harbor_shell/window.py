@@ -201,7 +201,8 @@ def run(layout, *, self_test: str | None = None, timeout: float = 1800) -> int:
 
     from .cli import _start
 
-    result = {"code": 0}
+    # A self-test passes only when a turn completes; until then it counts as not started.
+    result = {"code": EXIT_START_FAILED}
 
     def post(fn, *args) -> None:
         def call():

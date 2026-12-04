@@ -711,7 +711,9 @@ def test_real_manifest_runs_unrestricted_engine_socket_branches_on_pull_requests
     discovered = gate._tests()
     selected = {str(path.relative_to(gate.ROOT))
                 for path in gate._outside_simulation_qa(discovered)}
-    expected = {"tests/test_bundled_attribution.py", "tests/test_bundled_engine.py"}
+    expected = {"tests/test_bundled_attribution.py", "tests/test_bundled_engine.py",
+                "tests/test_linux_shell_client.py", "tests/test_linux_shell_launcher.py",
+                "tests/test_llama_server_engine.py"}
     assert gate.UNSANDBOXED_SOCKET_TESTS == expected
     assert selected == expected
     assert expected <= set(simqa.SAFE_FULL_TESTS)

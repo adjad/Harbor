@@ -56,7 +56,7 @@ jobs:
           {
             echo '### Python suite on Linux'
             echo '```'
-            sed -n '/^Regression gate: [0-9]/,$p' "$RUNNER_TEMP/linux-tests.out" 2>/dev/null || true
+            sed -n '/^Regression gate: [0-9]*\/[0-9]* /,$p' "$RUNNER_TEMP/linux-tests.out" 2>/dev/null || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload per-module logs
@@ -230,6 +230,8 @@ jobs:
           set +e
           "$HARBOR_PKG/bin/harbor" ask "What is 17 times 23? Use the calculator." > "$RUNNER_TEMP/tool-answer.txt" 2>&1
           status=$?
+          echo "Exit code: $status"
+          tail -n 40 "$RUNNER_TEMP/tool-answer.txt"
           {
             echo "### Tool question (informational, does not fail the job)"
             echo "Exit code: $status"

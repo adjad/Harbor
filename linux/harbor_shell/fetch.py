@@ -69,7 +69,10 @@ def verified(dest: Path, asset: Asset, *, full: bool = False) -> bool:
                 pass
         if sha256_file(dest) != asset.sha256:
             return False
-        _stamp_path(dest).write_text(json.dumps(stamp))
+        try:
+            _stamp_path(dest).write_text(json.dumps(stamp))
+        except OSError:
+            pass    # read-only or shared model directory: the file is still good
         return True
     except OSError:
         return False

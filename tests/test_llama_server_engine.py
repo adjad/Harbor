@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -21,6 +22,25 @@ ENGINE_KEY = "fedcba9876543210" * 4        # invented
 MODEL = hostplatform.LINUX_GENERAL_MODEL
 LLAMA_ROUTES = {("GET", "/health"), ("GET", "/v1/models"), ("POST", "/v1/chat/completions")}
 OMLX_ONLY_FIELDS = {"gpu_power_limit_w", "top_p", "top_k", "min_p", "repetition_penalty"}
+
+
+def _loopback_refusal() -> str | None:
+    """Why this process cannot run a real loopback listener, or None. The macOS Simulation
+    QA sandbox denies it; the tests that need one skip there, as tests/test_bundled_engine.py
+    does, and run for real everywhere else."""
+    try:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+    except OSError:
+        return "needs loopback sockets (refused by this sandbox)"
+    return None
+
+
+def test_loopback_probe_reports_a_refused_bind(monkeypatch):
+    def refuse(self, address):
+        raise PermissionError("denied")
+    monkeypatch.setattr(socket.socket, "bind", refuse)
+    assert "loopback" in _loopback_refusal()
 
 
 class FakeLlamaServer:
@@ -110,6 +130,9 @@ def _write_key(path, mode=0o600):
 
 @pytest.fixture
 def engine(monkeypatch, tmp_path):
+    reason = _loopback_refusal()
+    if reason:
+        pytest.skip(reason)
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
     monkeypatch.setattr(hostplatform, "IS_MACOS", False)
     monkeypatch.setattr(hostplatform, "IS_INTEL_MAC", False)

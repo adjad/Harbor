@@ -208,6 +208,8 @@ def engine_command(server: Path, model: Path, *, port: int, key_file: Path, mode
                    context: int, threads: int) -> list[str]:
     return [str(server), "--model", str(model), "--alias", model_id,
             "--host", "127.0.0.1", "--port", str(port),
+            # One slot keeps memory predictable; a background model call can therefore
+            # delay a foreground question until it finishes.
             "--ctx-size", str(context), "--parallel", "1", "--threads", str(threads),
             "--no-webui", "--api-key-file", str(key_file)]
 
@@ -445,6 +447,9 @@ class Launcher:
             return False
         if body.get("pid") != pid:
             raise LaunchError(f"another process answers on 127.0.0.1:{self.service_port}", self.service_log)
+        # /identity's pid is self-reported; the kernel's socket table is not.
+        if listener_pid_matches(pid, self.service_port) is False:
+            raise LaunchError(f"127.0.0.1:{self.service_port} is held by another program", self.service_log)
         return get_json(self.service_port, "/health", timeout=10)[0] == 200
 
     def _wait(self, name: str, child: subprocess.Popen, log: Path, timeout: float,

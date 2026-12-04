@@ -86,6 +86,13 @@ def test_key_file_is_read_when_private(tmp_path):
     assert hostplatform.engine_key({"HARBOR_ENGINE_KEY_FILE": str(path)}) == ENGINE_KEY
 
 
+def test_key_path_that_is_a_fifo_is_refused_without_hanging(tmp_path):
+    fifo = tmp_path / "engine.key"
+    os.mkfifo(fifo, 0o600)
+    with pytest.raises(hostplatform.EngineSettingsError, match="regular file"):
+        hostplatform.engine_key({"HARBOR_ENGINE_KEY_FILE": str(fifo)})
+
+
 @pytest.mark.parametrize("mode", [0o640, 0o604, 0o660, 0o644])
 def test_key_file_with_group_or_other_bits_is_refused(tmp_path, mode):
     path = _key_file(tmp_path, mode)
