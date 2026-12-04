@@ -191,6 +191,22 @@ final class GoogleAccountModel: ObservableObject {
         }
     }
 
+    /// Settings ▸ Privacy ▸ Google Tasks: one account's switch, or one list on or off.
+    func setTasks(_ account: String, enabled: Bool? = nil, list: String? = nil, on: Bool? = nil) {
+        Task {
+            var body: [String: Any] = ["account": account]
+            if let enabled { body["enabled"] = enabled }
+            if let list, let on { body["list_id"] = list; body["list_on"] = on }
+            guard let r = await request("POST", "assistant/google/tasks/settings", body: body, timeout: 20),
+                  r["ok"] as? Bool == true else {
+                message = "Couldn't change Google Tasks for \(account). Try again."
+                await refresh()
+                return
+            }
+            await refresh()
+        }
+    }
+
     private func watchForCompletion(generation: Int) {
         polling?.cancel()
         polling = Task { [weak self] in

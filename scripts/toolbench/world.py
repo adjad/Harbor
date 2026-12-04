@@ -1527,7 +1527,7 @@ def make_fakes(w: World) -> dict:
 
     # ---------------------------------------------------------------- reminders
 
-    def add_reminder(title, when_iso, kind=None, all_day=None, **_):
+    def add_reminder(title, when_iso, kind=None, all_day=None, task_list=None, notes=None, **_):
         all_day = False if all_day is None else all_day
         if type(all_day) is not bool or (all_day and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(when_iso))):
             return '(error: all-day reminders require an explicit YYYY-MM-DD date; nothing was added.)'
@@ -1620,7 +1620,7 @@ def make_fakes(w: World) -> dict:
         w.reminders.remove(hits[0]["_ref"])
         return f"Marked “{hits[0]['title']}” done."
 
-    def update_reminder(title=None, when_iso=None, day=None, new_title=None, expected_id=None, **_):
+    def update_reminder(title=None, when_iso=None, day=None, new_title=None, expected_id=None, notes=None, **_):
         rename_only = not when_iso and day not in {"today", "tomorrow"} and bool((new_title or "").strip())
         if not when_iso and day not in {"today", "tomorrow"} and not rename_only:
             return ("(error: pass when_iso, or day='today'/'tomorrow', or new_title to rename; "

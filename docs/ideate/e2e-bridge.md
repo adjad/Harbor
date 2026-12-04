@@ -1,3 +1,5 @@
+> History: this describes the coding Ideate, removed in December 2026 (PLAN.md D19). The tests it names no longer exist.
+
 # Ideate bridge, end to end (2026-11-21)
 
 Isolated Harbor service on 127.0.0.1:8893 (`HARBOR_HOME` in a temp folder, every text role set to

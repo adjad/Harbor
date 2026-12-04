@@ -166,6 +166,13 @@ struct SurfaceLayout: Equatable {
         }
         return place + " Click Harbor in the Dock for the full window."
     }
+    /// What text calls Harbor's panel on this display. Only a notch display has a
+    /// notch: on a menu-bar or floating display (M1 Air, 13-inch Pro, Mac mini,
+    /// Studio, iMac, a closed lid) the panel drops from the top of the screen.
+    var placeName: String { Self.placeName(style) }
+    static func placeName(_ style: Style) -> String {
+        style == .notch ? "the notch" : "Harbor's panel"
+    }
     var barCornerRadius: CGFloat {
         switch style {
         case .notch: return 9

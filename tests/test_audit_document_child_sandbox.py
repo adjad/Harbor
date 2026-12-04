@@ -212,10 +212,10 @@ def _top_level_file() -> Path:
 def test_an_interpreter_under_a_denied_root_still_starts_and_the_rest_stays_denied(monkeypatch, caplog):
     # The interpreter's own base prefix IS a denied root (left readable, logged), and the
     # backend folder CONTAINS the service package the child imports (carved out exactly).
-    from service.ideate import sandbox as ideate_sandbox
+    from service.safety import read_denials
     base, backend = Path(os.path.realpath(sys.base_prefix)), Path(D._ROOT)
-    real_roots = ideate_sandbox.denied_read_roots
-    monkeypatch.setattr(ideate_sandbox, "denied_read_roots", lambda: [*real_roots(), base, backend])
+    real_roots = read_denials.denied_read_roots
+    monkeypatch.setattr(read_denials, "denied_read_roots", lambda: [*real_roots(), base, backend])
     with caplog.at_level("WARNING", logger="service.documents"):
         profile = D.child_profile(None)
     lines = profile.splitlines()

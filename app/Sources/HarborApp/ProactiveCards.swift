@@ -427,10 +427,10 @@ struct ProactiveBriefSection: View, Equatable {
     var localeID = ""
     /// OverlayModel.conversationSettled: "Ask about this" waits for a turn to end.
     var conversationSettled = true
-    @ObservedObject var actions: ProactiveActions = .shared
+    @NotchPageObserved var actions: ProactiveActions = .shared
     /// Clear (and Mark done for a dated reminder) behind each to-do's and
     /// thread's trailing ×; shared with the Top 3's Needs you rows.
-    @ObservedObject var itemActions: NeedsYouActionsModel = NotchBriefView.needsYouActions
+    @NotchPageObserved var itemActions: NeedsYouActionsModel = NotchBriefView.needsYouActions
     /// The rest of today's calendar, for the calendar line.
     var events: [BriefEvents.Row] = []
     /// Today's all-day events, and how many timed ones have already ended, so
@@ -454,9 +454,9 @@ struct ProactiveBriefSection: View, Equatable {
     /// Open work due today and tomorrow (StudyDaySummary.dueSoon): READY FOR YOU's first compact rows.
     var dueSoon: [StudyDaySummary.Due] = []
     /// "Found in your mail": each suggestion is a row in READY FOR YOU.
-    @ObservedObject var mailMemory: MailMemoryModel = MailMemoryCards.model
+    @NotchPageObserved var mailMemory: MailMemoryModel = MailMemoryCards.model
     /// "Let Harbor act for me": the acting-for-you box's state, today's count and its log.
-    @ObservedObject var acting: ActForMeModel = .shared
+    @NotchPageObserved var acting: ActForMeModel = .shared
 
     #if HARBOR_NOTCH_QA
     /// The QA driver's acting state, so a render never reads the live service.

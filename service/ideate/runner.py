@@ -1,42 +1,38 @@
-"""Runs: one harness process at a time, its events, its approvals, cancel.
+"""Ideate's turns: one reply at a time from Harbor's own chat model, streamed to the tab.
 
-One run at a time across all projects: the engine serves one model and has no parallelism,
-so a second start is refused with a clear line (`Busy`) rather than queued behind a run
-that may wait on an approval for minutes.
+A turn runs as a task on the service's event loop:
+1. the person's words go into the idea's conversation (a `user` event, with the mode);
+2. the conversation (the newest turns that fit config.HISTORY_CHARS) goes to the model with
+   Ideate's creative system prompt and the mode's paragraph;
+3. the reply grows in memory (`draft`), where every poll of the tab reads it, so the words
+   appear as they come;
+4. the whole reply is written as one `text` event, then `done`. A model error writes `error`;
+   Stop keeps what was written so far and writes `stopped`.
 
-A run, on its own thread:
-1. checks the engine (Inkling listed? loaded?) and, when it is not loaded, says so in the
-   first event and loads it through the engine client's swap helper (engine.py);
-2. writes the harness's config and the sandbox profile, and starts the harness under
-   sandbox-exec (never without it: no sandbox, no run);
-3. sends the prompt and turns the harness's events into the tab's events;
-4. answers every gate request with gate.judge(): allowed at once, refused with Harbor's
-   reason, or held as a pending approval until the tab answers (a timeout is a no);
-5. ends on the harness's "settled" marker (done, cancelled, or failed with a line why).
-   When the engine's prefill guard refuses a step, the run starts once more in a fresh
-   conversation that carries a short summary and the file list (config.FRESH_RESTARTS);
-   after that it fails with config.GUARD_ERROR.
-Cancel sends the harness's abort, then kills the process group after config.CANCEL_GRACE_S.
+One turn at a time across all ideas: the engine serves one request at a time, and Ask shares
+the same model.
+
+The model call itself is not made here. main.py hands in `stream` (Harbor's general model,
+as /chat calls it) and `model_info` with configure(); tests hand in stand-ins.
 """
 from __future__ import annotations
 
-import atexit
+import asyncio
 import logging
-import os
-import re
-import secrets
-import signal
-import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
+from typing import Any, AsyncIterator, Awaitable, Callable
 
-from service.ideate import config, gate, harness, procs, sandbox, store
-from service.ideate import engine as engine_mod
+from service.ideate import config, store
+from service.inference import throughput
 
 log = logging.getLogger(__name__)
 
-_GUARD = re.compile(r"(?i)memory|prefill|exceed|too (?:large|long)|insufficient|\b507\b|context.length|\bkv\b")
+# (messages, max_tokens=, thinking=) -> typed events {"kind": "content"|"reasoning", "text"}.
+Stream = Callable[..., AsyncIterator[dict[str, Any]]]
+# () -> {"available": bool, "reason": str, "model": str, "on_device": bool}
+ModelInfo = Callable[[], Awaitable[dict[str, Any]]]
 
 
 class Busy(RuntimeError):
@@ -51,548 +47,287 @@ class NotFound(LookupError):
     pass
 
 
-@dataclass
-class Pending:
-    id: str
-    gate_id: str
-    call_id: str
-    tool: str
-    text: str
-    path: str
-    note: str
-    reason: str
-    timer: threading.Timer | None = None
+async def _no_stream(messages, **_kwargs):
+    raise Unavailable("Harbor's model isn't ready yet. Try again in a moment.")
+    yield {}  # pragma: no cover - makes this an async generator
 
-    def public(self) -> dict:
-        return {"id": self.id, "tool": self.tool, "text": self.text, "path": self.path,
-                "note": self.note, "reason": self.reason}
+
+async def _no_model() -> dict[str, Any]:
+    return {"available": False, "reason": "Harbor's model isn't ready yet. Try again in a moment.",
+            "model": "", "on_device": True}
 
 
 @dataclass
 class Run:
-    project: store.Project
-    prompt: str
-    resume: bool
-    install: harness.HarnessInstall
-    engine: harness.EngineTarget
+    idea: store.Idea
     kind: str
-    session: harness.HarnessSession | None = None
-    proc: subprocess.Popen | None = None
-    cancel: bool = False
-    pending: dict = field(default_factory=dict)
-    denied: set = field(default_factory=set)
-    calls: dict = field(default_factory=dict)
-    texts: list = field(default_factory=list)
-    error: str = ""
-    guard: bool = False
-    # Descendants of the harness seen so far, (pid -> start time), swept when the run ends.
-    tree: dict = field(default_factory=dict)
-    settled_at: float | None = None
-    last_event: float = field(default_factory=time.monotonic)
+    draft: str = ""
+    thinking: bool = False
+    task: asyncio.Task | None = None
+    # When the last token (or the start) was. The watchdog allows first_limit before the first
+    # one (the model may be loading, and a slower chip reads the prompt slower) and
+    # config.STALL_S between tokens after it.
+    last_token: float = field(default_factory=time.monotonic)
+    got_token: bool = False
     stalled: bool = False
-    thread: threading.Thread | None = None
-    done: threading.Event = field(default_factory=threading.Event)
+    # The wait allowed for the first token on this Mac (first_token_limit); None until the
+    # conversation is built, when config.FIRST_TOKEN_S applies.
+    first_limit: float | None = None
+
+
+def first_token_limit(messages: list[dict[str, str]]) -> float:
+    """How long the first token may take on this Mac: config.FIRST_TOKEN_S, or longer when
+    reading this conversation would take a slower chip longer (throughput.local_timeout, the
+    rule Harbor's other model calls follow). Never shorter."""
+    chars = sum(len(m.get("content") or "") for m in messages)
+    try:
+        return throughput.local_timeout(config.FIRST_TOKEN_S, prompt_chars=chars)
+    except Exception:  # noqa: BLE001 - a speed estimate never stops a turn
+        return config.FIRST_TOKEN_S
+
+
+def messages_for(events: list[dict], kind: str, limit: int = config.HISTORY_CHARS) -> list[dict[str, str]]:
+    """The chat the model sees: Ideate's system prompt and mode, then the conversation.
+
+    Same-role neighbours are joined (a turn that failed leaves two `user` events in a row, and
+    Gemma's template wants the roles to alternate). Only the newest turns that fit `limit`
+    characters are kept, plus the very first prompt, which says what the idea is."""
+    turns: list[dict[str, str]] = []
+    for event in events:
+        role = {"user": "user", "text": "assistant"}.get(event.get("kind"))
+        text = str(event.get("text") or "").strip()
+        if role is None or not text:
+            continue
+        if turns and turns[-1]["role"] == role:
+            turns[-1]["content"] += "\n\n" + text
+        else:
+            turns.append({"role": role, "content": text})
+    while turns and turns[0]["role"] != "user":
+        turns.pop(0)
+    kept: list[dict[str, str]] = []
+    used = 0
+    for turn in reversed(turns[1:]):
+        used += len(turn["content"])
+        if used > limit and kept:
+            break
+        kept.insert(0, turn)
+    if turns:
+        first = turns[0]
+        if kept and kept[0]["role"] == "user":
+            # The first prompt is folded into the oldest kept user turn, so roles still alternate.
+            if kept[0] is not first:
+                kept[0] = {"role": "user",
+                           "content": f"(Where this started: {first['content'][:1200]})\n\n{kept[0]['content']}"}
+        else:
+            kept.insert(0, {"role": "user", "content": first["content"][:limit]})
+    system = config.SYSTEM_PROMPT + "\n\n" + config.KIND_PROMPTS.get(kind, config.KIND_PROMPTS[config.DEFAULT_KIND])
+    return [{"role": "system", "content": system}, *kept]
 
 
 class Manager:
-    def __init__(self, store_: store.Store | None = None, adapter: harness.HarnessAdapter | None = None,
-                 residency=None, *, sandbox_usable=None, engine_target=None, api_key=None,
-                 popen=subprocess.Popen, contain=None, profile_builder=None):
+    def __init__(self, store_: store.Store | None = None, *, stream: Stream | None = None,
+                 model_info: ModelInfo | None = None):
         self.store = store_ or store.Store()
-        self.adapter = adapter or harness.default_adapter()
-        self.residency = residency or engine_mod.Residency()
-        self._sandbox_usable = sandbox_usable or sandbox.usable
-        self._engine_target = engine_target or engine_mod.target
-        self._api_key = api_key or engine_mod.api_key
-        self._popen = popen
-        self._contain = contain or sandbox.contain
-        self._profile = profile_builder or sandbox.build_profile
-        self._lock = threading.RLock()
+        self.stream: Stream = stream or _no_stream
+        self.model_info: ModelInfo = model_info or _no_model
         self.active: Run | None = None
-
-    # ------------------------------------------------------------------ availability ----
-    def preflight(self) -> tuple[harness.HarnessInstall | None, harness.EngineTarget | None, str]:
-        """(install, engine, reason). reason is "" when a run could start (model aside)."""
-        install, why = self.adapter.discover()
-        if install is None:
-            return None, None, why
-        if not self._sandbox_usable():
-            return install, None, ("Ideate can't start here: Harbor can't put its coding agent in a "
-                                   "sandbox on this Mac right now, and it never runs it without one.")
-        try:
-            target = self._engine_target()
-        except engine_mod.EngineUnavailable as exc:
-            return install, None, str(exc)
-        return install, target, ""
+        # A turn being set up (the claim is taken before the first await, so two requests
+        # that overlap can never both start one): "" until the idea is known, then its id.
+        self._claim: str | None = None
+        # Held by _finish while it writes a reply and clears the draft, and by view() while
+        # it reads the events and the draft, so a poll never sees the reply twice or not at all.
+        self._record = threading.Lock()
 
     def busy_with(self) -> str | None:
-        with self._lock:
-            if self.active is None:
-                return None
-            try:
-                return self.store.meta(self.active.project).get("name") or "another idea"
-            except (OSError, ValueError):
-                return "another idea"
+        if self._claim is not None:
+            return self._claim or "starting"
+        run = self.active
+        if run is None or run.task is None or run.task.done():
+            return None
+        return run.idea.id
 
-    # ------------------------------------------------------------------------ starts ----
-    def _refuse_if_busy(self) -> None:
-        name = self.busy_with()
-        if name is not None:
-            raise Busy(f"Ideate is already working on {name}. Wait for it to finish, or stop it first.")
-
-    def start_new(self, prompt: str, kind: str, name: str | None = None) -> store.Project:
-        with self._lock:
-            self._refuse_if_busy()
-            install, target, why = self.preflight()
-            if why:
-                raise Unavailable(why)
-            project = self.store.create(prompt, kind, name)
-            self._launch(project, prompt, False, install, target)
-            return project
-
-    def message(self, project_id: str, text: str) -> store.Project:
-        with self._lock:
-            project = self._project(project_id)
-            self._refuse_if_busy()
-            install, target, why = self.preflight()
-            if why:
-                raise Unavailable(why)
-            self.store.recover(project, running=False)
-            self.store.update(project, last_message=store.cap(text, config.PROMPT_CHARS))
-            self._launch(project, text, True, install, target)
-            return project
-
-    def _project(self, project_id: str) -> store.Project:
+    # ------------------------------------------------------------------------- turns ----
+    async def start_new(self, prompt: str, kind: str, name: str | None = None) -> store.Idea:
+        self._take_claim("")
         try:
-            return self.store.project(project_id)
-        except store.ProjectNotFound:
-            raise NotFound(project_id) from None
+            if kind not in store.KINDS:
+                kind = config.DEFAULT_KIND
+            idea = await asyncio.to_thread(self.store.create, prompt, kind, name)
+            self._claim = idea.id
+            await self._begin(idea, prompt, kind)
+            return idea
+        finally:
+            self._claim = None
 
-    def _launch(self, project, text, resume, install, target) -> None:
-        kind = self.store.meta(project).get("kind") or "general"
-        run = Run(project, text, resume, install, target, kind)
+    async def message(self, idea_id: str, text: str, kind: str | None = None) -> None:
+        idea = self._idea(idea_id)
+        self._take_claim(idea_id)
+        try:
+            meta = await asyncio.to_thread(self.store.meta, idea)
+            mode = kind if kind in store.KINDS else meta.get("kind")
+            if mode not in store.KINDS:
+                mode = config.DEFAULT_KIND
+            if mode != meta.get("kind"):
+                await asyncio.to_thread(self.store.update, idea, kind=mode)
+            await self._begin(idea, text, mode)
+        finally:
+            self._claim = None
+
+    async def cancel(self, idea_id: str) -> None:
+        self._idea(idea_id)
+        run = self.active
+        if run is None or run.idea.id != idea_id or run.task is None or run.task.done():
+            return
+        run.task.cancel()
+        # The task writes what it had and `stopped`; wait a moment so the reply shows it.
+        await asyncio.wait({run.task}, timeout=2.0)
+
+    def _take_claim(self, idea_id: str) -> None:
+        # Synchronous, on the event loop: nothing else runs between the check and the claim.
+        if self.busy_with() is not None:
+            raise Busy(config.BUSY_LINE)
+        self._claim = idea_id
+
+    def _idea(self, idea_id: str) -> store.Idea:
+        try:
+            return self.store.idea(idea_id)
+        except store.IdeaNotFound:
+            raise NotFound(idea_id) from None
+
+    async def _begin(self, idea: store.Idea, text: str, kind: str) -> None:
+        def record() -> None:
+            self.store.append(idea, "user", text=text, mode=kind)
+            meta = self.store.meta(idea)
+            self.store.update(idea, status="running", turns=int(meta.get("turns") or 0) + 1)
+        await asyncio.to_thread(record)
+        run = Run(idea=idea, kind=kind)
         self.active = run
+        run.task = asyncio.get_running_loop().create_task(self._turn(run), name=f"ideate-{idea.id}")
+
+    async def _turn(self, run: Run) -> None:
+        idea = run.idea
+        # The stream is read with a plain `async for`, all in this one task: the engine
+        # client's HTTP stream must open and close in the task that reads it. A watchdog
+        # task stops the turn when no token has come for config.STALL_S.
+        watchdog = asyncio.get_running_loop().create_task(self._watch(run))
         try:
-            self.store.update(project, status="starting")
-            run.thread = threading.Thread(target=self._drive, args=(run,), name=f"ideate-{project.id}",
-                                          daemon=True)
-            run.thread.start()
-        except BaseException:
-            # Nothing will run _finish for a run that never started: without this, Ideate
-            # stayed Busy until a restart.
+            events = await asyncio.to_thread(self.store.events, idea, 0, 10_000)
+            messages = messages_for(events, run.kind)
+            # Off the loop: the first estimate reads the chip name with sysctl.
+            run.first_limit = await asyncio.to_thread(first_token_limit, messages)
+            stream = self.stream(messages, max_tokens=config.MAX_OUTPUT_TOKENS, thinking=config.THINKING)
+            try:
+                async for event in stream:
+                    run.last_token = time.monotonic()
+                    run.got_token = True
+                    kind = event.get("kind")
+                    if kind == "content":
+                        run.draft += event.get("text") or ""
+                        run.thinking = False
+                    elif kind == "reasoning" and not run.draft:
+                        run.thinking = True
+            finally:
+                await stream.aclose()
+        except asyncio.CancelledError:
+            if run.stalled:
+                # The watchdog stopped it: a failure with a line why, not the person's Stop.
+                await asyncio.to_thread(self._finish, run, "error", config.STALL_ERROR)
+                return
+            await asyncio.to_thread(self._finish, run, "stopped", "")
+            raise
+        except Unavailable as exc:
+            await asyncio.to_thread(self._finish, run, "error", str(exc))
+            return
+        except Exception as exc:  # noqa: BLE001 - any model failure ends the turn with one line
+            log.warning("ideate turn failed: %s", type(exc).__name__)
+            await asyncio.to_thread(self._finish, run, "error", _plain_error(exc))
+            return
+        finally:
+            watchdog.cancel()
+        if not run.draft.strip():
+            await asyncio.to_thread(self._finish, run, "error",
+                                    "Harbor's model didn't say anything that time. Try again.")
+            return
+        await asyncio.to_thread(self._finish, run, "done", "")
+
+    @staticmethod
+    async def _watch(run: Run) -> None:
+        tick = max(0.01, min(1.0, config.STALL_S / 4))
+        while True:
+            await asyncio.sleep(tick)
+            first = run.first_limit if run.first_limit is not None else config.FIRST_TOKEN_S
+            limit = config.STALL_S if run.got_token else max(config.STALL_S, first)
+            if time.monotonic() - run.last_token > limit:
+                run.stalled = True
+                if run.task is not None:
+                    run.task.cancel()
+                return
+
+    def _finish(self, run: Run, how: str, line: str) -> None:
+        with self._record:
+            self._finish_locked(run, how, line)
+
+    def _finish_locked(self, run: Run, how: str, line: str) -> None:
+        idea = run.idea
+        try:
+            reply = run.draft.strip()
+            if reply:
+                self.store.append(idea, "text", text=reply, mode=run.kind)
+            if how == "done":
+                self.store.append(idea, "done")
+                status = "done"
+            elif how == "stopped":
+                self.store.append(idea, "stopped")
+                status = "cancelled"
+            else:
+                self.store.append(idea, "error", text=line)
+                status = "failed"
+            self.store.update(idea, status=status)
+        except (OSError, ValueError) as exc:
+            log.warning("ideate could not record the end of a turn: %s", type(exc).__name__)
+        finally:
             if self.active is run:
                 self.active = None
-            try:
-                self.store.update(project, status="failed")
-            except Exception:  # noqa: BLE001 — the disk may be what failed
-                pass
-            raise
+                # Read by view() while the turn is still the active one; cleared after.
+                run.draft = ""
 
-    # ------------------------------------------------------------------------- drive ----
-    def _drive(self, run: Run) -> None:
-        project = run.project
-        begun = False
-        outcome = "failed"
-        try:
-            try:
-                state = self.residency.state_sync()
-            except Exception:  # noqa: BLE001
-                state = engine_mod.ModelState(False, False, False)
-            if not state.reachable:
-                run.error = "Harbor's engine isn't answering. Try again in a moment."
-                return
-            if not state.listed:
-                run.error = (f"{config.MODEL_LABEL} isn't downloaded yet. Open Settings and download it, "
-                             "then come back.")
-                return
-            # An Ask turn answering right now finishes first; then the run holds the engine
-            # and makes Inkling the only model loaded (engine.py), even when it already is.
-            if self.residency.wait_for_ask() is False:
-                # Taking the engine now would unload Ask's model under a reply in progress.
-                run.error = "Ask is still answering. Try again when it finishes."
-                return
-            self.residency.begin()
-            begun = True
-            if not state.loaded:
-                self.store.append(project, "text", text=f"Loading {config.MODEL_LABEL}. Ask's model steps "
-                                                       "aside while Ideate works, and comes back after.")
-            try:
-                self.residency.ensure_sync()
-            except engine_mod.NoRoom as exc:
-                run.error = str(exc)
-                return
-            except Exception as exc:  # noqa: BLE001
-                log.info("ideate: model load failed: %s", type(exc).__name__)
-                run.error = f"{config.MODEL_LABEL} couldn't load. Close other apps to free memory, then try again."
-                return
-            if run.cancel:
-                outcome = "cancelled"
-                return
-            prompt, resume, restarts = run.prompt, run.resume, 0
-            while True:
-                outcome = self._session(run, prompt, resume)
-                if outcome == "guard" and restarts < config.FRESH_RESTARTS and not run.cancel:
-                    restarts += 1
-                    self.store.append(project, "text", text="That step was too big for the model's memory room. "
-                                                           "Starting fresh with a short summary.")
-                    prompt, resume = self._carry_over(run), False
-                    run.texts, run.guard, run.error = [], False, ""
-                    continue
-                break
-        except Exception:  # noqa: BLE001 - the tab must hear about it, never a stuck run
-            log.exception("ideate run failed")
-            run.error = "Ideate stopped unexpectedly. Your files are kept."
-            outcome = "failed"
-        finally:
-            self._finish(run, outcome, begun)
-
-    def _finish(self, run: Run, outcome: str, begun: bool) -> None:
-        project = run.project
-        with self._lock:
-            for pending in list(run.pending.values()):
-                if pending.timer:
-                    pending.timer.cancel()
-            run.pending.clear()
-        try:
-            if outcome == "done":
-                self.store.append(project, "done")
-                self.store.update(project, status="done")
-            elif outcome == "cancelled" or run.cancel:
-                self.store.append(project, "error", text="Stopped. Your files are kept.")
-                self.store.update(project, status="cancelled")
-            else:
-                text = config.GUARD_ERROR if outcome == "guard" else (run.error or "Ideate stopped with an error.")
-                self.store.append(project, "error", text=text)
-                self.store.update(project, status="failed")
-        finally:
-            if begun:
-                try:
-                    self.residency.end()
-                except Exception:  # noqa: BLE001
-                    log.exception("ideate: releasing the model failed")
-            with self._lock:
-                if self.active is run:
-                    self.active = None
-            run.done.set()
-
-    def _carry_over(self, run: Run) -> str:
-        said = store.cap(" ".join(run.texts[-3:]), config.CARRY_SUMMARY_CHARS) or "nothing yet"
-        names = [row["path"] for row in self.store.files(run.project, limit=30)]
-        return ("Continue this task from a fresh start (the earlier conversation got too long for the model).\n"
-                f"Task: {store.cap(run.prompt, 1200)}\n"
-                f"Where it got to: {said}\n"
-                f"Files in the folder: {', '.join(names) if names else 'none yet'}\n"
-                "Pick up from there in small steps.")
-
-    def _session(self, run: Run, prompt: str, resume: bool) -> str:
-        project = run.project
-        spec = self.adapter.prepare(project, run.install,
-                                    harness.EngineTarget(run.engine.base_url, run.engine.port, self._api_key()),
-                                    kind=run.kind, resume=resume)
-        profile_path = project.private / "sandbox.sb"
-        from service import paths
-        paths.private_write_bytes(profile_path, self._profile(
-            project.root, [project.work, project.agent], run.engine.port,
-            harness_roots=list(run.install.roots)).encode())
-        argv = self._contain(spec.argv, profile_path)
-        try:
-            if project.log_path.exists() and project.log_path.stat().st_size > config.HARNESS_LOG_BYTES:
-                project.log_path.unlink()
-        except OSError:
-            pass
-        log_fd = os.open(project.log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        try:
-            proc = self._popen(argv, cwd=str(spec.cwd), env=spec.env, stdin=subprocess.PIPE,
-                               stdout=subprocess.PIPE, stderr=log_fd, start_new_session=True)
-        finally:
-            os.close(log_fd)
-        session = self.adapter.session(proc)
-        with self._lock:
-            run.proc, run.session = proc, session
-        turns = int(self.store.meta(project).get("turns") or 0) + 1
-        self.store.update(project, status="running", turns=turns)
-        outcome = None
-        run.settled_at, run.last_event, run.stalled = None, time.monotonic(), False
-        watch_stop = threading.Event()
-        watchdog = threading.Thread(target=self._watch, args=(run, proc, watch_stop),
-                                    name=f"ideate-watch-{project.id}", daemon=True)
-        watchdog.start()
-        try:
-            if run.cancel:
-                # Stopped while Pi was starting: cancel() saw no process to kill, so the
-                # prompt is never sent and Pi is stopped here (the finally reaps it).
-                session.abort()
-                _kill_group(proc, run.tree)
-                return "cancelled"
-            session.prompt(prompt)
-            for event in session.events():
-                run.last_event = time.monotonic()
-                if event.kind == "settled":
-                    run.settled_at = run.last_event
-                    try:
-                        if proc.poll() is None:   # a reaped pid may already belong to someone else
-                            procs.remember(run.tree, proc.pid)
-                    except Exception:  # noqa: BLE001
-                        pass
-                    if event.aborted or run.cancel:
-                        outcome = "cancelled"
-                    elif run.guard:
-                        outcome = "guard"
-                    elif run.error:
-                        outcome = "failed"
-                    else:
-                        outcome = "done"
-                    session.close()
-                elif event.kind == "exit":
-                    if outcome is None:
-                        if run.cancel:
-                            outcome = "cancelled"
-                        elif run.guard:
-                            outcome = "guard"
-                        else:
-                            run.error = run.error or ("The coding agent stopped answering. Your files are kept."
-                                                      if run.stalled
-                                                      else "The coding agent stopped unexpectedly. Your files are kept.")
-                            outcome = "failed"
-                    break
-                else:
-                    self._event(run, event)
-        finally:
-            with self._lock:
-                for pending in list(run.pending.values()):
-                    if pending.timer:
-                        pending.timer.cancel()
-                run.pending.clear()
-            watch_stop.set()
-            session.close()
-            _reap(proc, run.tree)
-            with self._lock:
-                run.proc, run.session = None, None
-        return outcome or "failed"
-
-    def _watch(self, run: Run, proc: subprocess.Popen, stop: threading.Event) -> None:
-        """Keeps the run from outliving what it is for. Runs beside the event loop, which
-        blocks while Pi's output stays open: records the harness's descendants (so a sweep
-        can find them after their parent is gone), stops a harness that settled but did not
-        exit, and stops one that has said nothing for config.INACTIVITY_LIMIT_S."""
-        while not stop.wait(config.WATCHDOG_TICK_S):
-            alive = proc.poll() is None
-            if not alive and not run.tree:
-                continue
-            try:
-                # Only while the harness is alive: once reaped, its pid can be reused by an
-                # unrelated process, whose children must never be recorded (Auditor, b37a4421).
-                if alive:
-                    procs.remember(run.tree, proc.pid)
-            except Exception:  # noqa: BLE001
-                log.debug("ideate: process listing failed", exc_info=True)
-            now = time.monotonic()
-            if run.settled_at is not None and now - run.settled_at >= config.CANCEL_GRACE_S:
-                log.info("ideate: harness settled but did not exit; stopping it")
-                _kill_group(proc, run.tree)
-                return
-            if run.settled_at is None and not run.pending and now - run.last_event >= config.INACTIVITY_LIMIT_S:
-                log.info("ideate: no harness activity for %.0fs; stopping it", config.INACTIVITY_LIMIT_S)
-                run.stalled = True
-                _kill_group(proc, run.tree)
-                return
-
-    # ------------------------------------------------------------------------ events ----
-    def _event(self, run: Run, event: harness.HarnessEvent) -> None:
-        project, work = run.project, run.project.work
-        if event.kind == "thinking":
-            self.store.append(project, "thinking")
-        elif event.kind == "text":
-            run.texts.append(event.text)
-            run.error, run.guard = "", False       # a later answer means a retry got through
-            self.store.append(project, "text", text=event.text)
-        elif event.kind == "error":
-            if _GUARD.search(event.text or ""):
-                run.guard = True
-            else:
-                first = store.cap((event.text or "").strip().splitlines()[0] if (event.text or "").strip() else "", 160)
-                run.error = "The model stopped with an error" + (f": {first}" if first else ".")
-        elif event.kind == "tool_start":
-            run.error, run.guard = "", False
-            text, path = _describe(event.tool, event.args, work)
-            run.calls[event.call_id] = (event.tool, text, path)
-            self.store.append(project, "tool", tool=event.tool, text=text, path=path, status="running")
-        elif event.kind == "tool_end":
-            if event.call_id in run.denied:
-                return
-            tool, text, path = run.calls.get(event.call_id, (event.tool, "", ""))
-            self.store.append(project, "tool", tool=tool, text=text, path=path,
-                              status="ok" if event.ok else "error")
-            if event.ok and tool in ("write", "edit") and path:
-                self.store.append(project, "file", path=path)
-        elif event.kind == "gate":
-            self._gate(run, event)
-
-    def _gate(self, run: Run, event: harness.HarnessEvent) -> None:
-        session = run.session
-        if session is None:
-            return
-        if run.cancel:
-            session.answer_gate(event.gate_id, False, "Stopped.")
-            return
-        port = run.engine.port if run.engine is not None else None
-        verdict = gate.judge(event.tool, event.args, run.project.work, port)
-        if verdict.action == gate.ALLOW:
-            session.answer_gate(event.gate_id, True)
-            return
-        text, path = _describe(event.tool, event.args, run.project.work)
-        if verdict.action == gate.DENY:
-            session.answer_gate(event.gate_id, False, f"Not allowed by Harbor: {verdict.reason}")
-            self._denied(run, event.call_id, event.tool, text, path)
-            return
-        pending = Pending(id=secrets.token_hex(6), gate_id=event.gate_id, call_id=event.call_id,
-                          tool=event.tool, text=text, path=path, note=verdict.note, reason=verdict.reason)
-        timer = threading.Timer(config.APPROVAL_TIMEOUT_S, self._timeout, args=(run, pending.id))
-        timer.daemon = True
-        pending.timer = timer
-        with self._lock:
-            run.pending[pending.id] = pending
-        self.store.append(run.project, "approval", tool=event.tool, text=text or path, path=path, status="waiting")
-        self.store.update(run.project, status="waiting")
-        timer.start()
-
-    def _denied(self, run: Run, call_id: str, tool: str, text: str, path: str) -> None:
-        run.denied.add(call_id)
-        self.store.append(run.project, "tool", tool=tool, text=text, path=path, status="denied")
-
-    def _timeout(self, run: Run, approval_id: str) -> None:
-        self._resolve(run, approval_id, False, "No answer came in time, so Harbor said no.")
-
-    def _resolve(self, run: Run, approval_id: str, allow: bool, reason: str) -> bool:
-        with self._lock:
-            pending = run.pending.pop(approval_id, None)
-            session = run.session
-            left = len(run.pending)
-        if pending is None:
-            return False
-        if pending.timer:
-            pending.timer.cancel()
-        if session is not None:
-            session.answer_gate(pending.gate_id, allow, "" if allow else reason)
-        if not allow:
-            self._denied(run, pending.call_id, pending.tool, pending.text, pending.path)
-        if not left and not run.cancel and self.active is run:
-            self.store.update(run.project, status="running")
-        return True
-
-    # ----------------------------------------------------------------- tab's actions ----
-    def answer(self, project_id: str, approval_id: str, allow: bool) -> None:
-        self._project(project_id)
-        with self._lock:
+    # -------------------------------------------------------------------------- views ----
+    def view(self, idea_id: str, after: int = 0) -> dict:
+        idea = self._idea(idea_id)
+        with self._record:
             run = self.active
-        if run is None or run.project.id != project_id or not self._resolve(
-                run, approval_id, bool(allow), "The person said no to this step."):
-            raise NotFound(approval_id)
-
-    def cancel(self, project_id: str) -> None:
-        project = self._project(project_id)
-        with self._lock:
-            run = self.active
-            if run is None or run.project.id != project_id:
-                # Under the lock: a message() launch can't slip in and be marked failed.
-                self.store.recover(project, running=False)
-                return
-            run.cancel = True
-            pending_ids = list(run.pending)
-            session, proc = run.session, run.proc
-        for approval_id in pending_ids:
-            self._resolve(run, approval_id, False, "Stopped.")
-        if session is not None:
-            session.abort()
-        if proc is not None:
-            killer = threading.Timer(config.CANCEL_GRACE_S, _kill_group, args=(proc, run.tree))
-            killer.daemon = True
-            killer.start()
-
-    def view(self, project_id: str, after: int = 0) -> dict:
-        project = self._project(project_id)
-        with self._lock:
-            run = self.active if self.active and self.active.project.id == project_id else None
-            approvals = [p.public() for p in run.pending.values()] if run else []
-            # Inside the lock: a message() launch can't start between the read and the check.
-            self.store.recover(project, running=run is not None)
-        meta = self.store.meta(project)
-        out = store.summary(meta)
-        out["path"] = str(project.work)
-        out["events"] = self.store.events(project, after=max(0, int(after or 0)))
-        out["files"] = self.store.files(project)
-        out["approvals"] = approvals
+            running = run is not None and run.idea.id == idea_id and run.task is not None and not run.task.done()
+            # A turn being set up for this idea is not one a stopped service left behind.
+            self.store.recover(idea, running or self._claim == idea_id)
+            meta = self.store.meta(idea)
+            out = store.summary(meta)
+            out["events"] = self.store.events(idea, after)
+            out["draft"] = run.draft if running else ""
+            out["thinking"] = bool(running and run.thinking)
         return out
 
-    def shutdown(self) -> None:
-        with self._lock:
-            run = self.active
-        if run is not None:
-            run.cancel = True
-            if run.proc is not None:
-                _kill_group(run.proc, run.tree)
 
-
-def _describe(tool: str, args: dict, work) -> tuple[str, str]:
-    """(text, path) for an event: the command for bash, the project-relative path for files."""
-    args = args if isinstance(args, dict) else {}
-    if tool == "bash":
-        return store.cap(args.get("command") or "", config.COMMAND_TEXT_CHARS), ""
-    raw = args.get("path")
-    return "", store.relative_display(work, raw) if isinstance(raw, str) and raw else ""
-
-
-def _kill_group(proc: subprocess.Popen, known: dict | None = None) -> None:
-    """Stop the harness: its process group, then every descendant seen (a check that started
-    its own session, a backgrounded child). `known` is the run's record of descendants;
-    the current ones are added before anything is signalled, since they can no longer be
-    traced once their parent has died."""
-    if known is None:
-        known = {}
-    if proc.poll() is None:
-        try:
-            procs.remember(known, proc.pid)
-        except Exception:  # noqa: BLE001
-            log.debug("ideate: process listing failed", exc_info=True)
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            try:
-                os.killpg(proc.pid, sig)
-            except (ProcessLookupError, PermissionError, OSError):
-                break
-            try:
-                proc.wait(timeout=2)
-                break
-            except subprocess.TimeoutExpired:
-                continue
-    try:
-        procs.sweep(known)
-    except Exception:  # noqa: BLE001
-        log.debug("ideate: sweeping descendants failed", exc_info=True)
-
-
-def _reap(proc: subprocess.Popen, known: dict | None = None) -> None:
-    try:
-        proc.wait(timeout=config.CANCEL_GRACE_S)
-    except subprocess.TimeoutExpired:
-        pass
-    # Always sweep: a clean exit can leave a backgrounded child behind.
-    _kill_group(proc, known)
-    for stream in (proc.stdout, proc.stdin):
-        try:
-            if stream:
-                stream.close()
-        except OSError:
-            pass
+def _plain_error(exc: Exception) -> str:
+    text = str(exc).lower()
+    if any(word in text for word in ("memory", "prefill", "context", "too long", "too large", "507")):
+        return "This conversation got too long for Harbor's model. Start a new idea from the last reply."
+    if "connect" in text or "refused" in text or "timeout" in text:
+        return "Harbor's model isn't answering. Try again in a moment."
+    return config.MODEL_ERROR
 
 
 _manager: Manager | None = None
-_manager_lock = threading.Lock()
 
 
 def manager() -> Manager:
     global _manager
-    with _manager_lock:
-        if _manager is None:
-            _manager = Manager()
-            atexit.register(_manager.shutdown)
-        return _manager
+    if _manager is None:
+        _manager = Manager()
+    return _manager
+
+
+def configure(*, stream: Stream, model_info: ModelInfo) -> None:
+    """main.py: how Ideate reaches Harbor's model."""
+    current = manager()
+    current.stream = stream
+    current.model_info = model_info

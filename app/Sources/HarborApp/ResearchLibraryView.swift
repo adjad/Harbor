@@ -18,7 +18,7 @@ struct ResearchLibraryView: View {
                 }
                 Spacer()
                 Button("New research", action: onNew).buttonStyle(.borderedProminent)
-                    .help("Start a research plan in the notch's Research tab")
+                    .help("Start a research plan in Harbor's Research tab")
             }
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(Color.secondary.opacity(0.8))

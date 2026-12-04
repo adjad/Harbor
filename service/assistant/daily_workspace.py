@@ -722,7 +722,7 @@ def assess(day, timezone, state, evidence, *, now, behavior=None, ignored_window
             if isinstance(info.get("reason"), str) and info["reason"].strip():
                 coverage[-1]["reason"] = clean(info["reason"], 300)
         if info.get("ready") is not True:
-            records = [r for r in records if r.get("harbor_only") is True]
+            records = [r for r in records if r.get("harbor_only") is True or r.get("google_task") is True]
         for record in records:
             if record.get("status", "active") in {"done", "completed", "dismissed", "cancelled"}:
                 continue
@@ -757,6 +757,8 @@ def assess(day, timezone, state, evidence, *, now, behavior=None, ignored_window
                     item['due_date'] = record.get('due_date')
                 if record.get("harbor_only"):
                     item.update(source="harbor", reason="Harbor-only reminder; Apple copy/status unverified. " + item["reason"])
+                if record.get("google_task"):
+                    item["reason"] = clean("Google Tasks. " + item["reason"], 500)
             else:
                 # The source adapter supplies an existing grounded relevance rule.
                 # Unknown ownership remains explicit; receipt time never becomes due time.
@@ -1041,6 +1043,19 @@ def collect_evidence(store, state, day, timezone, *, now):
                     f"Native deletion/completeness unverified; {count} dated cached, undated listing {view.get('status', 'unknown')}." if current else "Reminders unavailable, stale or partial; native tasks withheld."))
     except Exception:
         result["reminders"] = dict(ready=False, records=[], detail="Reminders could not be read.")
+    # The owner's Google Tasks join the reminders as one to-do list. They come from
+    # Harbor's own cached Google read, so they stand when Apple Reminders can't be read.
+    try:
+        from service import google_tasks_source
+        google = google_tasks_source.day_records(lo, hi, now)
+    except Exception:
+        google = []
+    if google:
+        info = result["reminders"]
+        info["records"] = list(info.get("records") or []) + google
+        info["inspected"] = int(info.get("inspected") or 0) + len(google)
+        info["detail"] = (str(info.get("detail") or "") + f" Google Tasks: {len(google)} open task(s), "
+                          "cached from Google; dates only.").strip()
     try:
         from service.tools import email_tools as mail
         from service.tools.email_tools import raw_email_snapshot, digest_category, critical_account_mail
