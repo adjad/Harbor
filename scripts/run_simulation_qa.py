@@ -437,6 +437,7 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_rc3_mail_actions.py",
     "tests/test_rc3_move_rule_asks_again.py",
     "tests/test_rc3_notch_contract.py",
+    "tests/test_ask_reply_scroll_and_roll.py",
     "tests/test_rc3_page_reader.py",
     "tests/test_rc3_parent_watch.py",
     "tests/test_rc3_plain_delete_card.py",
