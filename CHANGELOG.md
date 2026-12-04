@@ -2,7 +2,9 @@
 
 All notable changes to Harbor are documented here.
 
-## [Unreleased]
+## [0.1.10] - 2026-12-04
+
+See [docs/releases/0.1.10.md](docs/releases/0.1.10.md) for the release notes.
 
 ### Added
 - **Text me** (Settings ▸ Brief): Harbor can text your own phone through Messages on this Mac, so a reminder reaches you away from the Mac. Choose what gets a text: your reminders when they're due, exams and assignments three hours before, meetings and events shortly before they start, and urgent mail and texts. Off until you turn it on and save your number or iMessage address; texts go only there, at most once per item and twelve a day, never late, and never while Harbor is View-only. "Send a test text" checks that your phone gets them.
