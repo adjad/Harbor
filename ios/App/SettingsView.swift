@@ -58,8 +58,8 @@ struct SettingsView: View {
     private var onDeviceDetail: String {
         if !OnDeviceModel.isSupportedHere { return "Unavailable here" }
         switch model.onDevice.state {
-        case .installed: return "Ling ready"
-        case .downloading, .verifying: return "Copying…"
+        case .installed: return "\(model.onDevice.activeKind?.shortName ?? "Model") ready"
+        case .downloading, .verifying: return "Downloading…"
         default: return "Not installed"
         }
     }
@@ -209,31 +209,37 @@ struct CloudSettingsView: View {
 struct OnDeviceSettingsView: View {
     @Environment(AppModel.self) private var model
 
+    private var recommended: OnDeviceModelKind { OnDeviceModel.recommendedKind }
+    private var pinned: PinnedModel { .gemma4E2B }
+
     var body: some View {
+        let onDevice = model.onDevice
         Form {
             Section {
-                switch model.onDevice.state {
-                case .notInstalled:
-                    Text("Ling isn't on this iPhone yet.")
+                if onDevice.installed.isEmpty, !onDevice.isBusy {
+                    Text("No model is on this iPhone yet.")
+                }
+                ForEach(onDevice.installed) { item in
+                    installedRow(item, inUse: item.id == onDevice.active?.id)
+                }
+                switch onDevice.state {
                 case .downloading(let file, let received, let total):
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Copying \(file) from your Mac")
+                        Text("Downloading \(file)")
                         ProgressView(value: total > 0 ? Double(received) / Double(total) : 0)
                         Text("\(OnDeviceModel.format(received)) of \(OnDeviceModel.format(total)). Keep Harbor open.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    Button("Cancel", role: .destructive) { model.onDevice.cancelDownload() }
+                    Button("Cancel", role: .destructive) { onDevice.cancelDownload() }
                 case .verifying(let file):
-                    HStack { Text("Verifying \(file)"); Spacer(); ProgressView() }
-                case .installed(let id, let bytes):
-                    LabeledContent("Model", value: id)
-                    LabeledContent("Size", value: OnDeviceModel.format(bytes))
-                    Button("Delete from iPhone", role: .destructive) { model.onDevice.delete() }
+                    HStack { Text("Checking \(file)"); Spacer(); ProgressView() }
                 case .failed(let message):
                     Text(message).foregroundStyle(Theme.danger)
+                case .notInstalled, .installed:
+                    EmptyView()
                 }
-            } header: { Text("Ling on this iPhone") } footer: {
-                Text("Ling runs entirely on the phone with MLX. Nothing you type in iPhone mode leaves the device. It has no tools, so it can't read your mail or calendar; use Mac mode for that.")
+            } header: { Text("On this iPhone") } footer: {
+                Text("The model runs entirely on the phone. Nothing you type in iPhone mode leaves the device. It has no tools, so it can't read your mail or calendar; use Mac mode for that.")
             }
 
             if !OnDeviceModel.isSupportedHere {
@@ -244,16 +250,67 @@ struct OnDeviceSettingsView: View {
 
             Section {
                 Button {
-                    if let gateway = model.gateway { model.onDevice.download(from: gateway) }
-                } label: { Label("Copy Ling from my Mac", systemImage: "arrow.down.circle") }
-                .disabled(model.gateway == nil || model.onDevice.isBusy)
+                    onDevice.download(pinned)
+                } label: {
+                    Label("Download \(pinned.kind.displayName)", systemImage: "arrow.down.circle")
+                }
+                .disabled(onDevice.isBusy)
+            } header: {
+                Text("Get a model")
+            } footer: {
+                Text(downloadFooter)
+            }
+
+            Section {
+                Button {
+                    if let gateway = model.gateway { onDevice.download(from: gateway) }
+                } label: { Label("Copy from my Mac", systemImage: "laptopcomputer.and.arrow.down") }
+                .disabled(model.gateway == nil || onDevice.isBusy)
             } footer: {
                 Text(model.gateway == nil
-                     ? "Pair your Mac first. The Mac sends the model over Tailscale, about 4.3 GB, verified file by file."
-                     : "About 4.3 GB over Tailscale. Every file's SHA-256 is checked against your Mac's copy before it's used.")
+                     ? "Pair your Mac first. It sends the model over Tailscale, checked file by file."
+                     : "Copies the model your Mac offers (\(recommended.displayName) if it has it) over Tailscale. Every file is checked against your Mac's copy before it's used.")
             }
         }
         .navigationTitle("iPhone")
-        .onAppear { if !model.onDevice.isBusy { model.onDevice.refresh() } }
+        .onAppear { if !onDevice.isBusy { onDevice.refresh() } }
+    }
+
+    private var downloadFooter: String {
+        let size = OnDeviceModel.format(pinned.totalBytes)
+        let fit = recommended == .gemma
+            ? "Recommended for this iPhone."
+            : "Works on any recent iPhone. Ling, copied from your Mac, is stronger on this one."
+        return "\(fit) About \(size) from Hugging Face, checked file by file. Only the download uses the internet; your chats never do."
+    }
+
+    @ViewBuilder private func installedRow(_ item: OnDeviceModel.Installed, inUse: Bool) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                Text(rowDetail(item)).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if inUse {
+                Image(systemName: "checkmark").foregroundStyle(Theme.teal)
+            } else if item.kind != nil {
+                Button("Use") { model.onDevice.use(item.id) }
+                    .buttonStyle(.borderless)
+                    .disabled(model.onDevice.isBusy || model.isSending)
+            }
+        }
+        .swipeActions {
+            Button("Delete", role: .destructive) { model.onDevice.delete(item.id) }
+                .disabled(model.onDevice.isBusy || model.isSending)
+        }
+    }
+
+    private func rowDetail(_ item: OnDeviceModel.Installed) -> String {
+        let size = OnDeviceModel.format(item.bytes)
+        guard let kind = item.kind else { return "\(size). Harbor can't run this one." }
+        if !kind.fits(physicalMemory: OnDeviceModel.physicalMemory) {
+            return "\(size). Needs an iPhone with 12 GB of memory."
+        }
+        return size
     }
 }

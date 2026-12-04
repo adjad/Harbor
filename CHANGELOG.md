@@ -2,6 +2,11 @@
 
 All notable changes to Harbor are documented here.
 
+## [Unreleased]
+
+### Added
+- **Gemma 4 E2B on iPhone**: the iPhone app can run Gemma 4 E2B on the phone itself, so iPhones with 8 GB of memory (iPhone 15 Pro and later) can chat with no Mac nearby. Download it in Settings straight from Hugging Face (3.8 GB, every file checked) or copy it from your Mac as before. Ling stays available on 12 GB iPhones.
+
 ## [0.1.10] - 2026-12-04
 
 See [docs/releases/0.1.10.md](docs/releases/0.1.10.md) for the release notes.

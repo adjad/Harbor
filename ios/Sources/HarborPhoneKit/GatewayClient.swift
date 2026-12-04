@@ -362,11 +362,14 @@ public enum VerifiedFileDownloader {
     public enum Failure: Error, Equatable, LocalizedError {
         case oversized
         case badRange
+        /// A web server (not the paired Mac) answered with this HTTP status.
+        case refused(Int)
 
         public var errorDescription: String? {
             switch self {
-            case .oversized: "Your Mac sent more than the file's listed size, so the download was stopped."
-            case .badRange: "Your Mac resumed the download at the wrong place. Try the download again."
+            case .oversized: "More than the file's listed size arrived, so the download was stopped."
+            case .badRange: "The download resumed at the wrong place. Try the download again."
+            case .refused(let status): "The download server answered \(status). Try again later."
             }
         }
     }
@@ -378,9 +381,27 @@ public enum VerifiedFileDownloader {
         backoff: @escaping @Sendable (Int) async throws -> Void = { try await Task.sleep(for: .seconds(2 * $0)) },
         progress: @escaping Progress
     ) async throws -> URL {
+        try await download(maxBytes: maxBytes, attempts: attempts, configuration: configuration, fromMac: true,
+                           backoff: backoff, progress: progress) {
+            try await gateway.fileRequest(model: model, file: file)
+        }
+    }
+
+    /// The same download from any HTTPS source, such as a Hugging Face file at a pinned commit.
+    /// `makeRequest` is called before every attempt; a retry resumes with `Range` when the
+    /// request's origin is unchanged and starts over otherwise. The caller still checks the
+    /// file's SHA-256: nothing here trusts the server.
+    public static func download(
+        maxBytes: Int64, attempts: Int = 4,
+        configuration: URLSessionConfiguration = .default,
+        fromMac: Bool = false,
+        backoff: @escaping @Sendable (Int) async throws -> Void = { try await Task.sleep(for: .seconds(2 * $0)) },
+        progress: @escaping Progress,
+        request makeRequest: @escaping @Sendable () async throws -> URLRequest
+    ) async throws -> URL {
         let partial = FileManager.default.temporaryDirectory.appendingPathComponent("harbor-download-\(UUID().uuidString)")
         guard FileManager.default.createFile(atPath: partial.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
-        let transfer = Transfer(file: partial, maxBytes: maxBytes, progress: progress)
+        let transfer = Transfer(file: partial, maxBytes: maxBytes, fromMac: fromMac, progress: progress)
         let session = URLSession(configuration: configuration, delegate: transfer, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         do {
@@ -390,7 +411,7 @@ public enum VerifiedFileDownloader {
                 try Task.checkCancellation()
                 if attempt > 0 { try await backoff(attempt) }
                 do {
-                    var request = try await gateway.fileRequest(model: model, file: file)
+                    var request = try await makeRequest()
                     let origin = request.url.map { "\($0.scheme ?? "")://\($0.host ?? ""):\($0.port ?? -1)" }
                     if origin != lastOrigin { try transfer.restart() }
                     lastOrigin = origin
@@ -418,6 +439,8 @@ public enum VerifiedFileDownloader {
     final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         private let file: URL
         private let maxBytes: Int64
+        /// The paired Mac's errors (401 = pairing revoked) mean something different from a web server's.
+        private let fromMac: Bool
         private let progress: Progress
         private let lock = NSLock()
         private var handle: FileHandle?
@@ -433,9 +456,10 @@ public enum VerifiedFileDownloader {
         /// cancel inside that window.
         var beforeStart: (@Sendable () -> Void)?
 
-        init(file: URL, maxBytes: Int64, progress: @escaping Progress) {
+        init(file: URL, maxBytes: Int64, fromMac: Bool = true, progress: @escaping Progress) {
             self.file = file
             self.maxBytes = maxBytes
+            self.fromMac = fromMac
             self.progress = progress
         }
 
@@ -511,8 +535,10 @@ public enum VerifiedFileDownloader {
                         try? restart()
                         fail(Failure.badRange, dataTask); return completionHandler(.cancel)
                     }
-                case 401:
+                case 401 where fromMac:
                     fail(GatewayError.unauthorized, dataTask); return completionHandler(.cancel)
+                case _ where !fromMac:
+                    fail(Failure.refused(http.statusCode), dataTask); return completionHandler(.cancel)
                 default:
                     fail(GatewayError.http(http.statusCode, "The Mac refused the model download."), dataTask)
                     return completionHandler(.cancel)

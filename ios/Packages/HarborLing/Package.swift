@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .library(name: "HarborLing", targets: ["HarborLing"]),
         .executable(name: "ling-parity", targets: ["LingParity"]),
+        .executable(name: "gemma-smoke", targets: ["GemmaSmoke"]),
     ],
     dependencies: [
         // FoundationModelsIntegration (default trait) is disabled: HarborLing needs
@@ -33,6 +34,13 @@ let package = Package(
                 "HarborLing",
                 .product(name: "MLX", package: "mlx-swift"),
                 .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
+            ]
+        ),
+        .executableTarget(
+            name: "GemmaSmoke",
+            dependencies: [
+                "HarborLing",
+                .product(name: "MLX", package: "mlx-swift"),
             ]
         ),
     ]
