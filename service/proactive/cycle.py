@@ -49,7 +49,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from service import brief_pace
-from service.proactive import (guard, handled, judge as judge_mod, prepare as prepare_mod, sent_check, sources,
+from service.proactive import (announce, guard, handled, judge as judge_mod, prepare as prepare_mod, sent_check, sources,
                                stable, triage)
 from service.proactive.prepare import todo_id
 
@@ -534,6 +534,7 @@ def with_waiting_people(ranked: list[dict], pool: list[dict], sched: dict, *, no
                   else "you answered last" if item.get("replied")
                   else "not a person" if not item.get("person") else "already judged" if item["id"] in have
                   else "older than 7 days" if now - (item.get("received_ts") or 0) > WAITING_S
+                  else "announcement" if announce.announcement(item) and item.get("source") == "mail"
                   else "no action item" if not _asks_something(candidate) else "")
         made = None
         if not reason:
@@ -602,6 +603,8 @@ def needs_reply(item: dict, result: dict, now: float) -> bool:
         # (card_due): a read "ok see you then" was taken care of.
         return age <= WAITING_S and _text_asks(item, result) and card_due(item, now)
     asks = str(result.get("asks_of_me") or "")
+    if item["source"] == "mail" and announce.announcement(item):
+        return False                      # written to a crowd, asks nothing of the user
     return (item["source"] == "mail" and bool(asks) and age <= _WAITING_MAIL_S
             and ("?" in (item.get("text") or "") or bool(_ANSWER.search(asks))))
 
