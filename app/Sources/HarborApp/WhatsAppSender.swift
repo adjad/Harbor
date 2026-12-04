@@ -20,7 +20,10 @@ import Foundation
 ///   only when no field held that text before the link was opened (else the match
 ///   can't be tied to the chat the link opened), and only when the open
 ///   conversation's header names the bound chat (its name as WhatsApp stores it,
-///   or its number: `headerMatches`). A header that can't be read or names another
+///   or its number: `headerMatches`). The header is found by `headerTexts`: the top
+///   line of text above the message list in the compose field's column, never
+///   anything inside a list or scroll container (so a message bubble can't pass
+///   for it). A header that can't be identified, can't be read or names another
 ///   chat presses nothing. The key goes to WhatsApp's process (postToPid), never to
 ///   whatever app is in front. What is left is the instant between the last check
 ///   and the key.
@@ -32,13 +35,16 @@ import Foundation
 ///   refused before WhatsApp is opened. (The service refuses them first too.)
 /// - What is posted back never claims more than was seen:
 ///   - `delivery: "sent"`: after Return, WhatsApp's own store shows an outgoing row
-///     with this exact text in this chat, newer than the newest row before the send
+///     with this exact text in this chat, newer than the newest row at the moment
+///     Return was pressed
 ///     (WhatsAppStore.probeSent, the way MessageDeliveryCheck reads chat.db). That
 ///     row means WhatsApp ACCEPTED it; it may still be queued while offline, so the
 ///     service never calls it delivered.
 ///   - `delivery: "wrong_chat"`, with `wrong_chat` (the chat id) and
-///     `wrong_chat_name`: the row appeared in ANOTHER chat. The service reports
-///     plainly that it was sent to the wrong chat, naming it; never "handed over".
+///     `wrong_chat_name`: when the whole window has passed, a matching new row is
+///     in ANOTHER chat and none is in this one (a match elsewhere is provisional
+///     until then: WhatsAppStore.settle). The service reports plainly that it was
+///     sent to the wrong chat, naming it; never "handed over".
 ///   - `delivery: "handed_over"`: the text was seen in WhatsApp, and the row didn't
 ///     show (or Return couldn't be pressed safely). It may sit in WhatsApp unsent.
 ///   - `delivery: "uncertain"`: WhatsApp was opened but the text never appeared in
@@ -50,7 +56,9 @@ import Foundation
 /// - ASSUMED, not checked on a real WhatsApp (docs/platforms.md › WhatsApp): that the
 ///   current Mac app handles `whatsapp://send?phone=&text=` by opening the chat with
 ///   the text filled in, exposes its compose field to Accessibility with the text
-///   as its value, and sends on Return.
+///   as its value, and sends on Return; and that its window shows the message list
+///   as a list or scroll container in the compose field's column with the chat's
+///   name (or number) as the top line of text above it.
 enum WhatsAppSender {
     static let checkedBeforeSend = "checked_before_send"
 
@@ -174,10 +182,10 @@ enum WhatsAppSender {
             .runningApplications(withBundleIdentifier: WhatsAppStore.bundleID)
             .contains { findCompose(pid: $0.processIdentifier, text: body) != nil }
 
-        // What the store held before: the row looked for afterwards must be newer.
+        // The store must be readable before anything is opened, or a sent row
+        // could never be checked.
         let storePath = WhatsAppStore.defaultPath
         let baseline = WhatsAppStore.newestMessageKey(path: storePath)
-        let since = Date().addingTimeInterval(-2)
 
         // From here on WhatsApp may hold the text.
         let config = NSWorkspace.OpenConfiguration()
@@ -229,12 +237,19 @@ enum WhatsAppSender {
               value(of: field)?.trimmingCharacters(in: .whitespacesAndNewlines) == body else {
             return report(actionId, delivery: "handed_over")
         }
+        // Rows counted afterwards must be newer than this moment: the newest key
+        // and the time right before the key, so nothing the owner sent earlier
+        // (in this chat or another) can be taken for this send.
+        let pressKey = WhatsAppStore.newestMessageKey(path: storePath) ?? baseline
+        let pressedAt = Date()
         pressReturn(pid: pid)
 
-        // Looked for in EVERY chat: a row that shows up in another chat is a send
-        // to the wrong chat, reported as that.
-        guard let baseline else { return report(actionId, delivery: "handed_over") }
-        let seen = WhatsAppStore.awaitSent(path: storePath, jid: to, text: body, since: since, afterKey: baseline,
+        // Looked for in EVERY chat until the window ends: the target chat's row
+        // wins whenever it appears; another chat's row is the wrong chat only if,
+        // at the end, it is there and the target's is not (WhatsAppStore.settle).
+        guard let pressKey else { return report(actionId, delivery: "handed_over") }
+        let seen = WhatsAppStore.awaitSent(path: storePath, jid: to, text: body,
+                                           since: pressedAt.addingTimeInterval(-1), afterKey: pressKey,
                                            window: max(1, min(10, deadline.untilEnd())))
         switch seen {
         case .found(let status):
@@ -292,10 +307,54 @@ enum WhatsAppSender {
         return out
     }
 
-    /// The texts of the open conversation's header: elements in WhatsApp's
-    /// focused window that sit over the compose field's column (not the chat list
-    /// beside it) and in the band at the top of the window (not the messages).
-    /// nil when it can't be read (no window, no frames, nothing there).
+    /// One element of WhatsApp's focused window as the header check sees it.
+    struct HeaderElement: Equatable {
+        var role: String
+        var frame: CGRect
+        /// Inside a list, table, outline, scroll or web area: the chat list or
+        /// the message list. Never a header, whatever its text says.
+        var inList: Bool
+        var texts: [String]
+    }
+
+    /// Container roles a message (or a chat in the chat list) lives inside.
+    static let listRoles: Set<String> = ["AXScrollArea", "AXList", "AXTable", "AXOutline", "AXWebArea",
+                                         "AXCollection", "AXGrid"]
+    static let headerRoles: Set<String> = ["AXStaticText", "AXHeading", "AXButton"]
+
+    /// The texts of the open conversation's header, or nil when it can't be told
+    /// with confidence (then nothing is pressed). The header is:
+    /// - in the compose field's column (not the chat list beside it);
+    /// - ABOVE the message list: the outermost list/scroll container in that
+    ///   column that ends above the compose field. No such container, no header;
+    /// - never inside any list or scroll container, so a message bubble that
+    ///   says the chat's name or number can never be taken for it;
+    /// - the top line only: the elements whose top is within `headerLineSlack`
+    ///   of the topmost candidate (the title; "online" and the like sit below).
+    static func headerTexts(_ elements: [HeaderElement], window: CGRect, compose: CGRect) -> [String]? {
+        guard compose.width > 0, compose.height > 0 else { return nil }
+        let column = compose.minX...compose.maxX
+        let lists = elements.filter { element in
+            listRoles.contains(element.role) && !element.inList
+                && element.frame.minX <= compose.midX && compose.midX <= element.frame.maxX
+                && element.frame.maxY <= compose.minY + 1 && element.frame.height > 0
+        }
+        guard let messages = lists.max(by: { $0.frame.maxY < $1.frame.maxY }) else { return nil }
+        let candidates = elements.filter { element in
+            headerRoles.contains(element.role) && !element.inList && !element.texts.isEmpty
+                && column.contains(element.frame.midX)
+                && element.frame.minY >= window.minY && element.frame.maxY <= messages.frame.minY + 1
+        }
+        guard let top = candidates.map(\.frame.minY).min() else { return nil }
+        let line = candidates.filter { $0.frame.minY <= top + headerLineSlack }
+        let texts = line.flatMap(\.texts)
+        return texts.isEmpty ? nil : texts
+    }
+
+    static let headerLineSlack: CGFloat = 6
+
+    /// Reads WhatsApp's focused window into HeaderElements (bounded) and asks
+    /// headerTexts. nil when it can't be read.
     static func conversationHeaderTexts(pid: pid_t, field: AXUIElement) -> [String]? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 1.0)
@@ -304,26 +363,22 @@ enum WhatsAppSender {
               let windowRef = focused, CFGetTypeID(windowRef) == AXUIElementGetTypeID() else { return nil }
         let window = windowRef as! AXUIElement
         guard let windowFrame = frame(of: window), let compose = frame(of: field) else { return nil }
-        let band = CGRect(x: compose.minX, y: windowFrame.minY,
-                          width: compose.width, height: min(headerBand, max(0, compose.minY - windowFrame.minY)))
-        var texts: [String] = []
-        var queue = [window]
+        var elements: [HeaderElement] = []
+        var queue: [(AXUIElement, Bool)] = [(window, false)]
         var visited = 0
         while !queue.isEmpty && visited < 4000 {
-            let element = queue.removeFirst()
+            let (element, inList) = queue.removeFirst()
             visited += 1
-            if let role = role(of: element),
-               role == kAXStaticTextRole as String || role == "AXHeading" || role == kAXButtonRole as String,
-               let box = frame(of: element), band.contains(CGPoint(x: box.midX, y: box.midY)) {
-                texts.append(contentsOf: strings(of: element))
+            let role = role(of: element) ?? ""
+            if let box = frame(of: element), listRoles.contains(role) || headerRoles.contains(role) {
+                elements.append(HeaderElement(role: role, frame: box, inList: inList,
+                                              texts: headerRoles.contains(role) ? strings(of: element) : []))
             }
-            queue.append(contentsOf: children(of: element))
+            let below = inList || listRoles.contains(role)
+            queue.append(contentsOf: children(of: element).map { ($0, below) })
         }
-        return texts.isEmpty ? nil : texts
+        return headerTexts(elements, window: windowFrame, compose: compose)
     }
-
-    /// How far down from the window's top the conversation header reaches.
-    static let headerBand: CGFloat = 110
 
     private static func children(of element: AXUIElement) -> [AXUIElement] {
         var out: CFTypeRef?

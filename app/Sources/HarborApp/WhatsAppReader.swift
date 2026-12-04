@@ -596,16 +596,33 @@ enum WhatsAppStore {
     /// Watches for the row for a short window after Send was pressed.
     static func awaitSent(path: String, jid: String, text: String, since: Date, afterKey: Int64,
                           window: TimeInterval = 10, step: TimeInterval = 0.5) -> Probe {
-        let started = Date()
+        settle(window: window, step: step) {
+            probeSent(path: path, jid: jid, text: text, since: since, afterKey: afterKey)
+        }
+    }
+
+    /// Polls `probe` until the row shows up in the target chat or `window` ends.
+    /// A match in ANOTHER chat is provisional: the owner may have typed the same
+    /// short text elsewhere, or the target's row may land a moment later. So the
+    /// wait goes on, and the target's row wins whenever it appears; the wrong
+    /// chat is the answer only if, at the end, a matching row exists elsewhere
+    /// and none in the target chat. `sleep` is injectable for the regression.
+    static func settle(window: TimeInterval, step: TimeInterval,
+                       now: () -> Date = Date.init,
+                       sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+                       probe: () -> Probe) -> Probe {
+        let started = now()
+        var elsewhere: Probe?
         var last = Probe.unreadable
         while true {
-            last = probeSent(path: path, jid: jid, text: text, since: since, afterKey: afterKey)
+            last = probe()
             switch last {
-            case .found, .wrongChat: return last
+            case .found: return last
+            case .wrongChat: elsewhere = last
             case .absent, .unreadable: break
             }
-            if Date().timeIntervalSince(started) + step > window { return last }
-            Thread.sleep(forTimeInterval: step)
+            if now().timeIntervalSince(started) + step > window { return elsewhere ?? last }
+            sleep(step)
         }
     }
 }

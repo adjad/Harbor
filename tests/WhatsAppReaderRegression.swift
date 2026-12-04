@@ -162,6 +162,12 @@ enum WhatsAppReaderRegression {
               == .found(status: 0), "the new row is found, in the WAL (this chat wins over another)")
         check(WhatsAppStore.probeSent(path: root.appendingPathComponent("none.sqlite").path, jid: robin,
                                       text: "x", since: since, afterKey: 0) == .unreadable, "no store is unreadable")
+        // Only rows newer than the moment Return was pressed count: the owner's
+        // earlier "On my way" in another chat (key 13) is before the press at 13.
+        check(WhatsAppStore.probeSent(path: path, jid: robin, text: "On my way", since: since, afterKey: 13)
+              == .found(status: 0), "a row elsewhere from before the press is not counted")
+        check(WhatsAppStore.probeSent(path: path, jid: robin, text: "On my way", since: since, afterKey: 15)
+              == .absent, "nothing newer than the press: absent, never the wrong chat")
 
         // The sender's pure parts.
         check(WhatsAppSender.phone(fromChatID: robin) == "15550100001", "phone from a chat id")
@@ -180,6 +186,8 @@ enum WhatsAppReaderRegression {
     /// The sender's decisions that don't need WhatsApp: which chat a row went to,
     /// whether the header names the bound chat, and the one deadline.
     static func senderRules() {
+        settleOrderings()
+        headerIdentification()
         let robin = "15550100001@s.whatsapp.net"
         let other = WhatsAppStore.OutgoingRow(jid: "15550100009@s.whatsapp.net", name: "Quinn Sample", status: 1)
         let mine = WhatsAppStore.OutgoingRow(jid: robin, name: "Robin Example", status: 0)
@@ -219,7 +227,102 @@ enum WhatsAppReaderRegression {
         check(!deadline.canPress(at: start.addingTimeInterval(WhatsAppSender.Deadline.pressBySeconds)),
               "at pressBy: never")
         check(!deadline.canPress(at: start.addingTimeInterval(40)), "late: never")
+        // The order of the safety checks in the sender itself.
+        let run = sourceOf("app/Sources/HarborApp/WhatsAppSender.swift")
+            .components(separatedBy: "private static func run(")[1]
+            .components(separatedBy: "// MARK: Accessibility")[0]
+        func at(_ text: String) -> String.Index {
+            guard let found = run.range(of: text) else { check(false, "sender has \(text)"); return run.startIndex }
+            return found.lowerBound
+        }
+        check(run.components(separatedBy: "pressReturn(").count == 2, "Return is pressed in one place")
+        let press = at("pressReturn(pid: pid)")
+        check(at("phone(fromChatID: to)") < at("NSWorkspace.shared.open(")
+              && at("findCompose(") < at("NSWorkspace.shared.open(")
+              && at("waitForCompose(") < at("guard !draftAlreadyThere") && at("guard !draftAlreadyThere") < press
+              && at("conversationHeaderTexts(") < at("headerMatches(") && at("headerMatches(") < press
+              && at("guard deadline.canPress(),") < press && at("isFocused(field, pid: pid)") < press
+              && at("let pressKey = ") < press && at("let pressedAt = Date()") < press
+              && press < at("WhatsAppStore.awaitSent("),
+              "every check comes before the one Return, and the row is looked for after it")
         check(deadline.untilPressBy(start.addingTimeInterval(100)) == 0
               && deadline.untilEnd(start.addingTimeInterval(100)) == 0, "no wait is negative")
+    }
+
+    static func sourceOf(_ path: String) -> String {
+        let here = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        guard let text = try? String(contentsOf: here.appendingPathComponent(path), encoding: .utf8) else {
+            check(false, "read \(path) (run from the repository root)"); return ""
+        }
+        return text
+    }
+
+    /// N1: a match in another chat is provisional until the window ends.
+    static func settleOrderings() {
+        let robin = "15550100001@s.whatsapp.net"
+        let elsewhere = WhatsAppStore.Probe.wrongChat(jid: "15550100009@s.whatsapp.net", name: "Quinn Sample")
+        func run(_ script: [WhatsAppStore.Probe], window: TimeInterval = 10) -> (WhatsAppStore.Probe, Int) {
+            var clock = Date(timeIntervalSince1970: 0)
+            var calls = 0
+            let result = WhatsAppStore.settle(window: window, step: 1, now: { clock },
+                                              sleep: { clock = clock.addingTimeInterval($0) }) {
+                calls += 1
+                return script[min(calls - 1, script.count - 1)]
+            }
+            return (result, calls)
+        }
+        _ = robin
+        // Another chat first, the target's row a moment later: sent, not the wrong chat.
+        check(run([elsewhere, elsewhere, .found(status: 1)]).0 == .found(status: 1),
+              "the target's row wins even after another chat's match")
+        // The target at once.
+        check(run([.found(status: nil)]) == (.found(status: nil), 1), "found at once stops the wait")
+        // Only another chat for the whole window: the wrong chat, and only at the end.
+        let (wrong, calls) = run([elsewhere])
+        check(wrong == elsewhere && calls >= 9, "the wrong chat only after the whole window (\(calls) looks)")
+        // A match elsewhere seen once, then the store unreadable: still the wrong chat.
+        check(run([elsewhere, .unreadable]).0 == elsewhere, "a seen match elsewhere is kept to the end")
+        // Nothing anywhere: absent; never readable: unreadable.
+        check(run([.absent]).0 == .absent && run([.unreadable]).0 == .unreadable, "nothing seen")
+    }
+
+    /// N4: the header is the top line above the message list, never a bubble.
+    static func headerIdentification() {
+        typealias E = WhatsAppSender.HeaderElement
+        let window = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let compose = CGRect(x: 320, y: 740, width: 660, height: 40)
+        let chatList = E(role: "AXScrollArea", frame: CGRect(x: 0, y: 60, width: 300, height: 740), inList: false, texts: [])
+        let messages = E(role: "AXScrollArea", frame: CGRect(x: 300, y: 70, width: 700, height: 660), inList: false, texts: [])
+        let title = E(role: "AXStaticText", frame: CGRect(x: 380, y: 14, width: 200, height: 20), inList: false,
+                      texts: ["Robin Example"])
+        let status = E(role: "AXStaticText", frame: CGRect(x: 380, y: 36, width: 200, height: 16), inList: false,
+                       texts: ["online"])
+        let call = E(role: "AXButton", frame: CGRect(x: 900, y: 16, width: 24, height: 24), inList: false,
+                     texts: ["Voice call"])
+        let bubble = E(role: "AXStaticText", frame: CGRect(x: 400, y: 90, width: 200, height: 20), inList: true,
+                       texts: ["Quinn Sample"])
+        let listed = E(role: "AXStaticText", frame: CGRect(x: 20, y: 80, width: 200, height: 20), inList: true,
+                       texts: ["Robin Example"])
+        let found = WhatsAppSender.headerTexts([chatList, listed, messages, bubble, title, status, call],
+                                               window: window, compose: compose)
+        check(found == ["Robin Example", "Voice call"], "the top line above the message list: \(found ?? [])")
+        check(!WhatsAppSender.headerMatches(found ?? [], name: "Quinn Sample", phone: "15550100009"),
+              "a bubble saying another name never matches")
+        // A bubble that is NOT marked as inside the list but sits below its top is still not the header.
+        let loose = E(role: "AXStaticText", frame: CGRect(x: 400, y: 300, width: 200, height: 20), inList: false,
+                      texts: ["Quinn Sample"])
+        check(WhatsAppSender.headerTexts([messages, loose], window: window, compose: compose) == nil,
+              "text below the top of the message list is never the header")
+        // No message list in the compose column: can't tell, so nothing.
+        check(WhatsAppSender.headerTexts([chatList, title], window: window, compose: compose) == nil,
+              "no message list: no header")
+        // Text in the chat list's column is never the header.
+        let side = E(role: "AXStaticText", frame: CGRect(x: 20, y: 14, width: 200, height: 20), inList: false,
+                     texts: ["Robin Example"])
+        check(WhatsAppSender.headerTexts([messages, side], window: window, compose: compose) == nil,
+              "the chat list's column is never the header")
+        // Only bubbles above the compose field: nothing.
+        check(WhatsAppSender.headerTexts([messages, bubble], window: window, compose: compose) == nil,
+              "only text inside the list: no header")
     }
 }
