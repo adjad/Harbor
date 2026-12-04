@@ -28,10 +28,19 @@ DelegateReply says what to post:
 Rules the adapters rely on:
 - handle() never raises and never blocks for long; it returns a reply or None
   (None: post nothing).
-- It reads nothing and changes nothing until the owner turns the feature on;
-  today it always answers NOT_ENABLED, privately when possible.
+- It reads nothing, changes nothing and returns None (post nothing) until the owner
+  turns the feature on, for that app, in Settings › Apps.
 - The asker is never the owner's agent: nothing here sends on the owner's
   behalf, and nothing outside the delegate's own allow-list is disclosed.
+
+Replies that come later (an answer after the owner approves the asker, a meeting the
+owner accepted, "they're free now"): `await drain(platform)` returns them as
+`Delivery(platform, workspace_id, channel_id, asker_id, thread_id, text, follow_up)`,
+removing them as it does. Post each one privately to the asker; drop one that can't be.
+An adapter that never calls drain() just leaves the asker to ask again.
+
+The implementation lives in service/delegate/engine.py; docs/platforms.md describes
+the boundary.
 """
 from __future__ import annotations
 
@@ -61,7 +70,28 @@ class DelegateReply:
 
 
 async def handle(request: DelegateRequest) -> DelegateReply | None:
-    """Answer one question addressed to the bot. Placeholder: not enabled."""
-    if not isinstance(request, DelegateRequest):
+    """Answer one question addressed to the bot. Never raises."""
+    if not isinstance(request, DelegateRequest) or request.platform not in ("slack", "discord"):
         return None
-    return DelegateReply(NOT_ENABLED, "private" if request.private_possible else "channel")
+    if not all(isinstance(getattr(request, f), str) for f in
+               ("workspace_id", "channel_id", "asker_id", "asker_name", "text", "thread_id")):
+        return None
+    try:
+        from service.delegate import engine
+        reply = await engine.handle(request)
+    except Exception:  # noqa: BLE001 - a failure posts nothing
+        import logging
+        logging.getLogger(__name__).warning("delegate question failed", exc_info=True)
+        return None
+    if reply is None or not isinstance(reply, DelegateReply) or reply.visibility not in VISIBILITIES:
+        return None
+    return reply
+
+
+async def drain(platform: str) -> list:
+    """Replies waiting to be posted privately on `platform` (engine.Delivery). Never raises."""
+    try:
+        from service.delegate import engine
+        return await engine.drain(platform)
+    except Exception:  # noqa: BLE001
+        return []

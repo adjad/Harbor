@@ -924,6 +924,7 @@ ADDITIONAL_FULL_TESTS = {
     # WhatsApp adapter and native reader: invented records, a synthetic ChatStorage
     # SQLite built by tests/WhatsAppReaderRegression.swift in a temp dir; no WhatsApp.
     "tests/test_platform_whatsapp.py",
+    "tests/test_delegate.py",  # People can ask Harbor: synthetic calendar, recorders, no model or network
     "tests/test_study_generate.py",
     "tests/test_study_canvas_parse.py",
     "tests/test_study_plan.py",
