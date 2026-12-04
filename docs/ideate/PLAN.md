@@ -4,6 +4,10 @@
 > sandbox, approvals, the engine hold and the GPU row) was removed. Ideate is a brainstorming and sketching
 > chat on Harbor's own General model. `service/ideate/README.md` describes the current design; the rest of
 > this file is the history of the coding version.
+>
+> The research it cites (`harness-static.md`, `harness-live.md`, `model-eval.md`, `bench-results.json`) and
+> `e2e-bridge.md` were removed with the coding agent; they are in the history of Harbor 0.1.9 and earlier.
+> The engine re-pin notes moved to `docs/engine/`.
 
 Base: the installed 0.1.8 source, b261fce8 (build 54), on its own feature branch.
 Quayside stage branch: local `stage-ideate` from `stage-0.1.8` 1ed0716. Never pushed, never published.
@@ -84,7 +88,7 @@ Version stays 0.1.8 (pipeline patch 0019). Preview staged as `/Applications/Quay
   Inkling 2 (`inkling2_loop` support arrived in oMLX 0.8.x). The user updated /Applications/oMLX.app to 0.8.2 on
   2026-11-20, so the Quayside pipeline's engine-guard check fails (4 of 11 patches) and no 0.7.3 copy is left on disk.
   Per the user's standing rule ("use my version of oMLX as the bundled version"), the preview re-pins the bundled
-  engine to 0.8.2 and ports the guard patches (docs/ideate/engine-0.8.2-repin.md). Needs a Release Auditor before
+  engine to 0.8.2 and ports the guard patches (docs/engine/oMLX-0.8.2-repin.md). Needs a Release Auditor before
   any release; the DMG pins can't be verified without a download.
 - **D13 Model folder.** The bundled engine sees only its own models folder. Ideate offers "Use the copy on this
   Mac": an APFS clone (no extra disk) of the Inkling folder from the oMLX folder into Harbor's engine models folder.
