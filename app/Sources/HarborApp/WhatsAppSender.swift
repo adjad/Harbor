@@ -15,8 +15,12 @@ import Foundation
 ///
 /// Rules:
 /// - IMPORTANT: Return is pressed only after Harbor has seen, through
-///   Accessibility, a text field in WhatsApp holding exactly this text, and only
-///   while WhatsApp is the frontmost app. Otherwise nothing is pressed.
+///   Accessibility, a text field in WhatsApp holding exactly this text, only while
+///   WhatsApp is the frontmost app and that field has WhatsApp's keyboard focus, and
+///   only when no field held that text before the link was opened (else the match
+///   can't be tied to the chat the link opened). Otherwise nothing is pressed. The
+///   key goes to WhatsApp's process (postToPid), never to whatever app is in front.
+///   What is left is the instant between the last check and the key.
 /// - One-to-one chats with a phone number only (`<digits>@s.whatsapp.net`). The link
 ///   cannot name a group, and a privacy id (`@lid`) has no number, so those are
 ///   refused before WhatsApp is opened. (The service refuses them first too.)
@@ -107,6 +111,14 @@ enum WhatsAppSender {
         guard AXIsProcessTrusted() else { return refuse(actionId, .accessibility) }
         guard let url = sendURL(phone: phone, text: text) else { return refuse(actionId, .badText) }
 
+        // A compose field that already holds exactly this text (a draft left in
+        // whatever chat is open, say by an earlier send that was only handed over)
+        // would match after the link too, whichever chat the link opened: then the
+        // match proves nothing, and nothing is pressed.
+        let draftAlreadyThere = NSRunningApplication
+            .runningApplications(withBundleIdentifier: WhatsAppStore.bundleID)
+            .contains { findCompose(pid: $0.processIdentifier, text: body) != nil }
+
         // What the store held before: the row looked for afterwards must be newer.
         let storePath = WhatsAppStore.defaultPath
         let baseline = WhatsAppStore.newestMessageKey(path: storePath)
@@ -139,12 +151,19 @@ enum WhatsAppSender {
         guard let field = waitForCompose(pid: pid, text: body, timeout: 10) else {
             return report(actionId, delivery: "uncertain")
         }
+        // The same text was already in a field before the link: it can't be told
+        // apart from the chat the link opened, so nothing is pressed.
+        guard !draftAlreadyThere else { return report(actionId, delivery: "uncertain") }
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
             return report(actionId, delivery: "handed_over")
         }
         AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        // Checked again right before the key: still WhatsApp, still exactly this text.
+        // Checked again right before the key: still WhatsApp in front, the field
+        // that holds exactly this text is the one with the keyboard (Return goes to
+        // WhatsApp's focused element, so a chat clicked in the meantime would get
+        // it), and it still holds exactly this text.
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              isFocused(field, pid: pid),
               value(of: field)?.trimmingCharacters(in: .whitespacesAndNewlines) == body else {
             return report(actionId, delivery: "handed_over")
         }
@@ -166,6 +185,16 @@ enum WhatsAppSender {
         var out: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &out) == .success else { return nil }
         return out as? String
+    }
+
+    /// Whether `field` is WhatsApp's focused element right now.
+    private static func isFocused(_ field: AXUIElement, pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 1.0)
+        var out: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &out) == .success,
+              let focused = out, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return false }
+        return CFEqual(focused, field)
     }
 
     private static func children(of element: AXUIElement) -> [AXUIElement] {

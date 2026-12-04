@@ -15,6 +15,12 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tests.platform_test_home import require_isolated_harbor_home
+
+# Refuses to run, before anything is created or deleted, unless Harbor's data
+# folder is a temporary one (never the real ~/.moe).
+require_isolated_harbor_home()
+
 from service.paths import MOE_DIR
 from service.platforms import api, credentials, registry, selection, store
 from service.platforms.base import AdapterStatus, Channel, SendResult
@@ -617,7 +623,9 @@ def test_disconnect_and_erase_is_asked_in_place_and_removes_keychain_items_first
     assert body.index("PlatformCredentialStore.remove") < body.index('"platforms/\\(id)/disconnect"')
 
 
-def test_whatsapp_hooks_are_wired_and_the_stub_sender_never_sends():
+def test_whatsapp_hooks_are_wired_and_the_sender_presses_return_only_on_what_it_saw():
+    # The app's refusal shape and the Python-side refusals are covered in
+    # tests/test_platform_whatsapp.py; here, the hooks and the order of the send.
     overlay = _swift("OverlayModel.swift")
     assert '"send_whatsapp"' in overlay[overlay.index("static let outboundActionTypes"):][:400]
     assert 'case "send_whatsapp":' in overlay and "WhatsAppSender.send(" in overlay
@@ -625,10 +633,30 @@ def test_whatsapp_hooks_are_wired_and_the_stub_sender_never_sends():
     readers = delegate[delegate.index("private func startNativeSourceReaders"):][:1500]
     assert "whatsAppReader = WhatsAppReader()" in readers and "whatsAppReader?.start()" in readers
     assert 'if sources.contains("whatsapp") { self.whatsAppReader?.sync() }' in delegate
+
     sender = _swift("WhatsAppSender.swift")
-    assert '"ok": ok' in sender and "ok: false" in sender and "ok: true" not in sender
-    from service.assistant import outbox
-    assert "send_whatsapp" in __import__("inspect").getsource(outbox)
+    run = sender[sender.index("private static func run("):sender.index("// MARK: Accessibility")]
+    # Groups and number-less chats are refused before WhatsApp is opened.
+    assert 'guard id.hasSuffix(suffix) else { return nil }' in sender and '"@s.whatsapp.net"' in sender
+    assert run.index("phone(fromChatID: to)") < run.index("NSWorkspace.shared.open(")
+    # Return is pressed once, only after the exact text was seen in WhatsApp's field,
+    # with no matching draft there before the link, WhatsApp in front, that field
+    # focused, and its value still exactly the text, all checked right before the key.
+    assert run.count("pressReturn(") == 1
+    press = run.index("pressReturn(")
+    assert run.index("findCompose(") < run.index("NSWorkspace.shared.open(")
+    assert run.index("waitForCompose(pid: pid, text: body") < run.index("guard !draftAlreadyThere") < press
+    last_check = run.rindex("guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid", 0, press)
+    final = run[last_check:press]
+    assert "isFocused(field, pid: pid)" in final and "value(of: field)" in final and "== body" in final
+    assert "postToPid(pid)" in sender and ".post(tap:" not in sender
+    # "sent" only after WhatsApp's own store shows the outgoing row; "delivered" never.
+    assert run.count('"delivery": "sent"') == 1
+    assert run.index("WhatsAppStore.awaitSent(") < run.index('"delivery": "sent"')
+    assert "if case .found(let status) = seen" in run[:run.index('"delivery": "sent"')]
+    assert '"delivered"' not in sender
+    from service.platforms.whatsapp import WhatsAppAdapter
+    assert WhatsAppAdapter.result_of({"ok": True, "delivery": "delivered"}).status == "unknown"
 
 
 def test_apps_section_is_in_the_switcher_with_a_slot_for_the_delegate_card():
@@ -670,3 +698,17 @@ def test_the_apps_own_not_sent_claim_is_unknown_and_only_a_pre_dispatch_refusal_
     refused = asyncio.run(outbox.request(operation, {"to": "Sam Rivera", "text": "hi"}, timeout=1))
     assert refused["status"] == "not_attempted" and refused["dispatch_started"] is False
     assert not outbox._pending and not outbox._pending_waiters
+
+
+# --- the test-home guard (tests/platform_test_home.py) -----------------------------
+
+def test_platform_tests_refuse_anything_but_a_temporary_harbor_home(tmp_path):
+    import pwd
+    from tests.platform_test_home import UnsafeHarborHome, check_isolated
+    real = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".moe")
+    for unsafe in (None, "", "   ", real, os.path.join(real, "platforms"),
+                   os.path.dirname(real), "/usr/local/harbor-example"):
+        with pytest.raises(UnsafeHarborHome):
+            check_isolated(unsafe)
+    assert check_isolated(str(tmp_path / "harbor")) == (tmp_path / "harbor").resolve()
+    assert MOE_DIR.resolve() == check_isolated(os.environ["HARBOR_HOME"])
