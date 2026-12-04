@@ -692,6 +692,8 @@ from service.advanced_settings_api import router as advanced_settings_router  # 
 app.include_router(advanced_settings_router)
 from service.platforms.api import router as platforms_router  # noqa: E402
 app.include_router(platforms_router)   # Settings › Apps: WhatsApp, Slack, Discord
+from service.delegate.api import router as delegate_router  # noqa: E402
+app.include_router(delegate_router)   # Settings › Apps: People can ask Harbor
 from service.attachment_api import router as attachment_router
 app.include_router(attachment_router)
 from service.meetings_api import router as meetings_router

@@ -42,6 +42,16 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   anything in a Google account, and disconnecting erases what it read.
 - **Study never acts on school sites.** It reads pages, and never submits, posts, clicks or types a
   password.
+- **People who ask Harbor see free or busy only.** The Slack and Discord bot (the delegate,
+  `service/delegate/`) is off by default, per app. Nobody gets an answer until the owner allows
+  that person's user id (a display name is never an identity). Their text is only sorted into a
+  fixed list of question types, by patterns or, if the owner allows, by the model on this Mac with
+  nothing but that text in the prompt; never by a cloud model. Replies are fixed sentences filled
+  with times, days and the owner's first name. The delegate reads the calendar only through one
+  function that returns busy start and end times, so event titles, places, attendees and notes
+  never reach it. A meeting goes on the calendar only after the owner approves it (or has let that
+  one person book without asking), and a person can cancel or move only what they booked through
+  the bot. Every question and what was shared is listed in Settings › Apps.
 - **Reset.** `/resetharbor` deletes Harbor's stored data and revokes its permissions.
 
 ## Supported versions
