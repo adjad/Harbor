@@ -4631,7 +4631,7 @@ async def sent_emails_view(query: str | None = None, day: str | None = None, cou
     native, problem, capped = await _native_sent(min(days, bridge.SENT_DAYS_MAX))
     if problem and not native and not accounts:
         return (f"I couldn't read your sent mail: {problem}. No Gmail account is linked in "
-                "Settings › Google to read it from instead.")
+                "Settings › Privacy to read it from instead.")
     rows = [dict(r) for r in gmail_source.sent_rows()] + native
     if account:
         wanted = account.strip().lower()

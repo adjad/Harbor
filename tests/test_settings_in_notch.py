@@ -53,12 +53,12 @@ def test_every_way_into_settings_opens_the_notchs_settings():
     # ⌘, in the app menu and the menu bar icon's Settings… both use openSettings.
     assert app.count('#selector(openSettings), keyEquivalent: ","') == 2
     # The Brief's Gmail reconnect link posts a notification AppDelegate observes,
-    # never a selector string a rename could silently break; it lands on Google.
+    # never a selector string a rename could silently break; it lands on Privacy, where Google accounts are.
     fix = _body(_read("NotchBriefView.swift"), "@MainActor static func open(_ action: BriefDetail.Action)")
     assert "NotificationCenter.default.post(name: .harborOpenSettings, object: nil)" in fix
     assert "sendAction" not in fix and "Selector(" not in fix
     observer = app[app.index("forName: .harborOpenSettings"):]
-    assert observer[:observer.index("}\n")].count("self?.showSettingsInNotch(section: .google)") == 1
+    assert observer[:observer.index("}\n")].count("self?.showSettingsInNotch(section: .privacy)") == 1
     # The notch saves the section (and Models page) asked for, tells settings already
     # on screen, shows them and expands a closed panel.
     opener = _body(_read("OverlayModel.swift"), "func openSettings(section: QuickSettingsSection? = nil")

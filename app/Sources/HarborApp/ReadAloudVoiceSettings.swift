@@ -3,7 +3,7 @@ import SwiftUI
 
 extension ReadAloudVoice {
     /// The installed voices as last read, for a view that is opening: asking
-    /// macOS for its voices took a noticeable share of Settings › Voice's first
+    /// macOS for its voices took a noticeable share of Settings › General › Voice's first
     /// frame. The first call reads them; later calls return what was read and
     /// read again half a second later, once the panel has drawn and settled.
     @MainActor static func installedForOpening(_ update: @escaping @MainActor ([Candidate]) -> Void) -> [Candidate] {
