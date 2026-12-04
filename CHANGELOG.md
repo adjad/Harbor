@@ -6,6 +6,8 @@ All notable changes to Harbor are documented here.
 
 ### Added
 - **Settings › Apps**, the groundwork for WhatsApp, Slack and Discord as connected apps used the way Messages is: each app's status, its tokens (typed in the notch and kept only in your Keychain), Full Disk Access for WhatsApp, a picker for the chats Harbor may read (none until you pick; turning one off erases what Harbor kept from it), and Disconnect & erase. Ask gains `view_chats` and `send_chat`, which appear only once an app is connected, and every send is shown on a card and waits for your yes. The apps themselves aren't connected in this build yet. See [docs/platforms.md](docs/platforms.md).
+- **Skins**: Settings › General › Look colours what is selected or switched on, the orb and raised cards. Classic is Harbor as it was; Daybreak, Tide and Dusk are new. The panel stays black and warnings keep their red and amber.
+- **Decal**: optional faint water drifting across the whole panel, behind every tab and settings page, in the skin's colours. It moves slowly and stays still when your Mac reduces motion. Off until you switch it on.
 
 ### Changed
 - The notch waits 5 seconds instead of 2 before closing on its own after the pointer or focus leaves it.
