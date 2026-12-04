@@ -127,17 +127,41 @@ threadgroup (448)", upstream issue jundot/omlx#4913, fixed in oMLX 0.7.3).
 `engine_guard/kernel_guard.py` (installed as `omlx/harbor_kernel_guard.py`) wraps
 `mx.fast.metal_kernel`. The first dispatch of each pipeline at a new size is
 evaluated at the call; a refusal is raised there, with the cap Metal reported,
-so the caller can fall back. The Gemma 4 verify kernel shrinks its row groups
-to that cap and retries, folds its fixed 1024-thread second pass in MLX ops
-where that pass cannot run, and otherwise takes the stock attention. Any error
-inside a Lightning MTP step rebuilds the committed cache and continues the
-reply with plain decoding; a threadgroup error keeps that model off MTP until
-it is reloaded. Memory enforcement errors and failed command buffers are never
-swallowed.
+so the caller can fall back. It also reads MLX's own wording for its built-in
+kernels ("Maximum threads per threadgroup is X but requested Y"). A pipeline
+that cannot be built or loaded on this GPU ("Unable to build metal library",
+"Unable to load kernel", "Unable to load function") is remembered and fails at
+once afterwards, instead of compiling again on every projection.
+
+The fused head-dim-512 Gemma 4 verify kernel shrinks its row groups to the cap
+and retries, folds its fixed 1024-thread second pass in MLX ops where that pass
+cannot run, and otherwise takes the stock attention. That kernel serves only
+Gemma 4 backbones without KV sharing (26B/31B). Harbor's Gemma-Wisp (E4B,
+`num_kv_shared_layers` 18) never reaches it: its MTP verify runs the
+`qwen35_verify_qmm` projection routes (on M1 the `m1_verify_qmv` and
+`m1_verify_mma` kernels, elsewhere sg8, mma or vk), whose failures fall back to
+the stock quantized matmul, and every token runs the sampler's top-k kernels.
+
+Any error inside a Lightning MTP step rebuilds the committed cache and continues
+the reply with plain decoding, and logs what the rebuild cost at WARNING (it
+re-reads the whole context, a visible pause on a slower GPU). A threadgroup
+error, or three other failures, keep that model off MTP; the mark lives on the
+loaded model object, so it lasts until the model is reloaded and never carries
+over to another model. A failure while MTP activates, right after the first
+token went out, resumes after that token without dropping the next one.
+Memory enforcement errors and failed command buffers are never swallowed.
 
 `scripts/engine_kernel_cap_check.py` runs the real kernels on the build host's
-GPU, at its own limits and as if every pipeline allowed 448 threads. It loads
-no model:
+GPU, at its own limits and as if every pipeline allowed 448 threads: the fused
+Gemma 4 kernel, and Gemma-Wisp's own verify routes on its real projection
+shapes against the stock quantized matmul. It then forces MLX's architecture
+string to M1, M2, M3 and M4 (`applegpu_g13s` to `applegpu_g16s`) so the
+chip-gated M1 kernels and the M1/M2 sdpa256 row split run on any Apple GPU,
+proves that a refused route falls back to identical stock output, runs the
+sampler's top-k kernels on a 262144-token row, and measures (never judges)
+MLX's own head-dim-256 attention for 2-9 query rows. The JSON report records
+the architecture, the host chip and memory, and the route and threadgroup size
+of every projection. It loads no model:
 
 ```bash
 python3 scripts/engine_kernel_cap_check.py --from-upstream /Applications/oMLX.app/Contents/Resources
@@ -148,6 +172,14 @@ On a Mac with a built Harbor, the same check against the installed engine:
 ```bash
 /Applications/Harbor.app/Contents/Resources/engine/py/bin/python3 scripts/engine_kernel_cap_check.py --engine-root /Applications/Harbor.app/Contents/Resources/engine
 ```
+
+In CI the `engine-gpu` job runs it on a macOS 26 runner (a paravirtual Apple
+GPU with M1-class limits) and records the runner's chip, model and memory. For a
+pull request that changes `build-support/engine_guard/**`,
+`build-support/engine*.json` (the engine lock, source, licence and prune pins),
+`build-support/engine_guard_overlay.py` or this script, "Verified macOS
+artifact" requires that job to pass on the exact head, and a runner without a
+Metal device fails it.
 
 The existing authenticated engine status endpoint reports a bounded guard
 snapshot from actual propagation and successful enforcement iterations. Default

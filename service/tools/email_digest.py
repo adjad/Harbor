@@ -27,8 +27,18 @@ Rules:
 - IMPORTANT: never concurrent with another call on the same model. Digests
   are serialized by a per-loop lock, and each one waits until nothing else is
   in flight on the model. The lock, the wait and the call share one
-  `_TIMEOUT_S` deadline, checked again right before the request is sent. A
-  timeout pauses digests for `_FAILURE_PAUSE_S`, so lookups don't stack stalls.
+  deadline, checked again right before the request is sent. A timeout backs
+  off that message; a run of timeouts pauses every digest for
+  `_FAILURE_PAUSE_S`, so lookups don't stack stalls.
+- The deadline fits this Mac (`_budget_s`): `_TIMEOUT_S` (tuned on an M5 Pro,
+  where it is unchanged), or longer when service/inference/throughput.py says
+  this Mac needs more to read this body and write `_MAX_TOKENS`, at most
+  `_MAX_BUDGET_S`. On a base-chip Mac (M1-M4 class, `perf_class().slow`) a
+  digest reads at most `_SLOW_INPUT_CHARS` and one view_emails call digests one
+  body, so a lookup never waits minutes. Every timeout counts toward the pause:
+  a wait on a busy engine (throughput.EngineBusy) and a call that overran its
+  budget (LocalTooSlow). The budget is already sized for this Mac, so a run of
+  overruns means an engine that takes requests and does not answer.
 - IMPORTANT: on any failure the email text is returned as it was, with a note;
   the loop's tool-result cap then cuts it, labelled, exactly as before.
 - IMPORTANT: the body is untrusted. The prompt says so before and after it,
@@ -61,6 +71,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from service import idle
+from service.inference import throughput
 from service.tools.untrusted import EMAIL_BODY, overhead
 
 # Bodies longer than this are digested; shorter ones stay verbatim.
@@ -106,6 +117,13 @@ _CUT_LABEL_CHARS = 230
 _ROW_HEADER_CHARS = 350 + overhead(EMAIL_BODY)
 _MAX_INPUT_CHARS = 20000
 _TIMEOUT_S = 20.0
+# A digest's budget on a slow Mac grows with the body, up to this.
+_MAX_BUDGET_S = 90.0
+# On a base-chip Mac (throughput.perf_class().slow) a digest reads at most this
+# much of the body, so its time stays close to a full-size digest on an M5 Pro.
+_SLOW_INPUT_CHARS = 8000
+# Prompt text around the body: the instructions, sender, subject and reminder.
+_PROMPT_OVERHEAD_CHARS = 400
 _FAILURE_PAUSE_S = 120.0
 _IDLE_POLL_S = 0.05
 _MAX_TOKENS = 700
@@ -414,9 +432,22 @@ def _query_window(body: str, query: str | None, limit: int) -> tuple[str, int]:
             len(body) - len(head) - len(middle))
 
 
+def _slow_local() -> bool:
+    """A base-chip Mac running the local engine (not cloud-everything), where each
+    digest takes long enough that optional work is trimmed."""
+    try:
+        from service.inference.remote_policy import cloud_everything_active
+        return throughput.perf_class().slow and not cloud_everything_active()
+    except Exception:  # noqa: BLE001 - an unreadable class keeps today's limits
+        return False
+
+
 def digest_limit(budget: int) -> int:
     """How many long bodies one result may digest: each digest keeps up to its share of
-    the budget, so a small result digests one or two, a large one up to the cap."""
+    the budget, so a small result digests one or two, a large one up to the cap. A
+    base-chip Mac digests one, so one lookup never waits through several slow calls."""
+    if _slow_local():
+        return 1
     return max(1, min(MAX_DIGESTS_PER_CALL, budget // (_MAX_DIGEST_CHARS + 600)))
 
 
@@ -536,11 +567,23 @@ def _resolve():
     return _c(), target.model, getattr(target, "context_window", None)
 
 
-def _input_budget(window: int | None) -> int:
-    """Chars of email the call may carry: ~3 chars/token, room for rules and reply."""
-    if not window:
-        return _MAX_INPUT_CHARS
-    return max(LONG_BODY_CHARS, min(_MAX_INPUT_CHARS, (window - _MAX_TOKENS - 800) * 3))
+def _input_budget(window: int | None, *, local: bool = False) -> int:
+    """Chars of email the call may carry: ~3 chars/token, room for rules and reply.
+    On the local engine of a base-chip Mac, at most _SLOW_INPUT_CHARS."""
+    limit = (_MAX_INPUT_CHARS if not window else
+             max(LONG_BODY_CHARS, min(_MAX_INPUT_CHARS, (window - _MAX_TOKENS - 800) * 3)))
+    if local and _slow_local():
+        limit = max(LONG_BODY_CHARS, min(limit, _SLOW_INPUT_CHARS))
+    return limit
+
+
+def _budget_s(body_chars: int) -> float:
+    """Seconds one local digest of a `body_chars` body may take, lock and engine wait
+    included: _TIMEOUT_S, or what this Mac needs to read the prompt and write
+    _MAX_TOKENS (throughput.local_timeout), at most _MAX_BUDGET_S."""
+    return throughput.local_timeout(
+        _TIMEOUT_S, prompt_chars=body_chars + len(_RULES) + _PROMPT_OVERHEAD_CHARS,
+        out_tokens=_MAX_TOKENS, cap_s=_MAX_BUDGET_S)
 
 
 async def _call(client, model: str, row: dict, body: str, query: str | None,
@@ -552,11 +595,12 @@ async def _call(client, model: str, row: dict, body: str, query: str | None,
     # A cloud model serves calls side by side; only this Mac's engine is waited for.
     while not cloud and idle.in_flight(client.activity_key(model)) > 0:
         if time.monotonic() >= deadline:
-            raise TimeoutError("model busy")
+            raise throughput.EngineBusy("model busy")
         await asyncio.sleep(_IDLE_POLL_S)
     remaining = deadline - time.monotonic()
     if remaining <= 0.5:
-        raise TimeoutError("no time left")
+        # The budget went on waiting for the lock or the engine.
+        raise throughput.EngineBusy("no time left")
     focus = (f"\n- The reader looked this email up for: {_neutralize(query)[:120]!r}. "
              "Include everything about that, exactly." if query else "")
     content = ("Summarize this email for the person who received it.\n" + _RULES + focus +
@@ -570,10 +614,18 @@ async def _call(client, model: str, row: dict, body: str, query: str | None,
         # The cloud model reasons before it writes, inside the same max_tokens.
         from service.inference.remote_policy import cloud_media_budget
         budget = cloud_media_budget(_MAX_TOKENS)
-    response = await asyncio.wait_for(
-        client.chat(model, request, max_tokens=budget,
-                    **thinking_kwargs(model, on=False)),
-        timeout=remaining)
+    budget_left = asyncio.timeout(remaining)
+    try:
+        async with budget_left:
+            response = await client.chat(model, request, max_tokens=budget,
+                                         **thinking_kwargs(model, on=False))
+    except throughput.EngineBusy:
+        raise                   # the client waited on a busy engine: kept as busy
+    except TimeoutError:
+        if budget_left.expired():
+            # Our own call was running and did not finish: not a busy engine.
+            raise throughput.LocalTooSlow("digest ran past its budget") from None
+        raise                   # some other timeout inside the client: unchanged
     debug_capture.record("model_call", model=model, request=request, response=response)
     choice = response["choices"][0]
     text = choice["message"].get("content")
@@ -607,12 +659,14 @@ async def _digest_outcome(row: dict, *, query: str | None = None, client=None,
     hit = _cache_get(key)
     if hit is not None:
         return hit
-    deadline = time.monotonic() + _TIMEOUT_S
+    started = time.monotonic()
     limit = _MAX_INPUT_CHARS
+    cloud = False
     try:
         if client is None or model is None:
             client, model, context_window = _resolve()
-        limit = _input_budget(context_window)
+        cloud = getattr(client, "managed", True) is not True
+        limit = _input_budget(context_window, local=not cloud)
         # The whole body is cleaned and searched; only then is it bounded to what the
         # call may carry, around the lookup's match.
         cleaned, quoted, footer = clean_body(body, query)
@@ -622,8 +676,13 @@ async def _digest_outcome(row: dict, *, query: str | None = None, client=None,
             return cleaned + (f"\n\n[{left_out}]" if left_out else ""), "cleaned"
         if time.monotonic() < _paused_until:
             raise TimeoutError("digests paused after a timeout")
-        async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
-            await _lock().acquire()
+        # The cloud keeps the fixed budget; this Mac's engine gets what it needs.
+        deadline = started + (_TIMEOUT_S if cloud else _budget_s(len(cleaned) + len(query or "")))
+        try:
+            async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+                await _lock().acquire()
+        except TimeoutError:
+            raise throughput.EngineBusy("another digest held the model") from None
         try:
             text = await _call(client, model, row, cleaned, query, deadline)
         finally:
@@ -636,7 +695,10 @@ async def _digest_outcome(row: dict, *, query: str | None = None, client=None,
         debug_capture.record("summary_status", status="degraded", reason=type(exc).__name__)
         if isinstance(exc, TimeoutError) and time.monotonic() >= _paused_until:
             # This message backs off through its cached failure below; only a run
-            # of timeouts (the engine itself stuck) pauses the rest.
+            # of timeouts (the engine itself stuck) pauses the rest. The budget is
+            # already sized for this Mac, so a local call that still overran it
+            # (LocalTooSlow) counts too: an engine that takes requests and never
+            # answers must pause the digests on every Mac.
             _timeouts_in_a_row += 1
             if _timeouts_in_a_row >= _TIMEOUTS_BEFORE_PAUSE:
                 _paused_until = time.monotonic() + _FAILURE_PAUSE_S

@@ -69,7 +69,7 @@ def test_found_in_your_mail_is_not_cut_to_three():
     found = _body(CARDS, "private var foundItems: [MailSuggestion]")
     assert "prefix(" not in found and "mailMemory.suggestions" in found
     # Counted in READY FOR YOU's heading and folded under its Show all.
-    assert "var count: Int { asks.count + study.count + found.count + due.count }" in CARDS
+    assert "var count: Int { asks.count + study.count + found.count + due.count + mail.count + emailPages.count }" in CARDS
 
 
 def test_cut_counts_and_skipped_rows_are_shown_when_sent():
@@ -96,3 +96,16 @@ def test_wording_is_plural_correct():
     assert 'static func cutLine(_ count: Int) -> String { "\\(count) more not shown" }' in SUMMARY
     label = _body(SUMMARY, "static func skippedLabel(_ count: Int, open: Bool) -> String")
     assert 'newsletter\\(count == 1 ? "" : "s")' in label
+
+
+def test_every_email_is_on_the_emails_tab_and_the_important_ones_stay_on_ready():
+    ready = _body(CARDS, "private func ready(_ shown: ProactiveState) -> Ready")
+    assert "BriefReady.isEmailCard" in ready and "BriefReady.otherTodos(messages)" in ready
+    assert "BriefReady.emailTodos(messages, besides: emails, cards: emailCards)" in ready
+    assert "emailCards.map(ReadyPage.card) + emails.map(ReadyPage.email) + emailTodos.map(ReadyPage.todo)" in CARDS
+    assert "emails: held.emailPages.count" in CARDS, "the tabs show for any email page, drafted or not"
+    # Ready keeps the important email items too: drafted replies, emails waiting on a reply, email to-dos.
+    pages = _body(CARDS, "var pages: [ReadyPage] {")
+    for part in ("emailCards.map(ReadyPage.card)", "importantEmails.map(ReadyPage.email)", "readyEmailTodos.map(ReadyPage.todo)"):
+        assert part in pages, part
+    assert "var importantEmails: [ProactiveThread] { emails.filter(\\.needsReply) }" in CARDS

@@ -96,6 +96,10 @@ final class OverlayModel: ObservableObject {
         /// What a tool in this reply needed and wasn't allowed ("calendar_access", …),
         /// from its own result (AskAccess), for the fix button under the reply.
         var needsAccess: [String] = []
+        /// A reply that arrived whole (the agent path checks its answer before
+        /// publishing it, so it never streams) rolls in from this moment
+        /// (RollingMarkdown). Nil for a streamed reply and for errors.
+        var rollsInFrom: Date? = nil
 
         // Debug metadata — populated on assistant turns only (see handle()'s
         // "done"/"error" cases). Everything a debug-mode export needs to
@@ -148,6 +152,10 @@ final class OverlayModel: ObservableObject {
     }
     private var inputEmptinessObserver: AnyCancellable?
     @Published var answer = ""
+    /// When the live answer arrived whole in one `text` event, the moment it
+    /// started rolling in on screen; carried to the reply's Turn at `done` so
+    /// the roll continues where it was. Nil while an answer streams.
+    @Published private(set) var answerRollStart: Date?
     @Published var reasoning = ""
     @Published var showReasoning = false
     @Published var role = ""
@@ -1858,7 +1866,7 @@ final class OverlayModel: ObservableObject {
         researchDispatchID = nil
         syncQueue()
         stopSyncProgress()
-        input = ""; answer = ""; reasoning = ""; activity = []
+        input = ""; answer = ""; answerRollStart = nil; reasoning = ""; activity = []
         routeSource = ""; statusText = ""
         clearAttachmentState(); messageDraft = nil; phase = .idle
         collapsed = false; turns = []
@@ -2205,6 +2213,7 @@ final class OverlayModel: ObservableObject {
             // Also resets the timing/rate metrics that stream was skewing —
             // they'll be recomputed fresh from the genuine answer.
             answer = ""; pendingDelta = ""; flushScheduled = false
+            answerRollStart = nil
             streamStart = nil; streamChars = 0; tokPerSec = 0
             turnFirstTokenAt = nil
             answerMoved()
@@ -2295,6 +2304,7 @@ final class OverlayModel: ObservableObject {
             // regardless).
             flushPendingDelta()
             if turnFirstTokenAt == nil { turnFirstTokenAt = Date() }
+            if answer.isEmpty { answerRollStart = Date() }
             answer += ev.str("text"); phase = .streaming
             answerMoved()
         case "error":
@@ -2371,6 +2381,7 @@ final class OverlayModel: ObservableObject {
                 turns.append(t)
                 answered(msg, question: turns.dropLast().last(where: { $0.role == "user" })?.text, isError: true)
                 answer = ""; activity = []
+                answerRollStart = nil
                 completedDispatch = true
             }
         case "done":
@@ -2386,6 +2397,7 @@ final class OverlayModel: ObservableObject {
             // correctly ordered, above the turn it actually belongs to.
             if !answer.isEmpty {
                 var t = Turn(role: "assistant", text: answer, activity: activity)
+                t.rollsInFrom = answerRollStart
                 applyDebugFields(to: &t)
                 turns.append(t)
                 answered(answer, question: turns.dropLast().last(where: { $0.role == "user" })?.text, isError: false)
@@ -2402,6 +2414,7 @@ final class OverlayModel: ObservableObject {
                 turns.append(t)
             }
             activity = []
+            answerRollStart = nil
             phase = .done
             completedDispatch = true
         default: break

@@ -2262,6 +2262,8 @@ _SHAPE_MIN_S = 10.0
 _ACROSS_FILES = 40
 _ACROSS_SPARE_S = 6.0               # left unspent before the deadline, so the answer is always returned
 _ACROSS_FACTS_S = 20.0
+# One file's facts call on a slower Mac may take what throughput says it needs, up to this.
+_ACROSS_FACTS_MAX_S = 60.0
 _ACROSS_MIN_S = 3.0                 # less than this left: no new file is started
 _ACROSS_NOTES_MAX = 600
 _NO_ALL_WORDS = "No file has all of those words; these have some of them."
@@ -2544,9 +2546,21 @@ def _nothing_found(found: _Found, name, label, messages: bool) -> str:
     return _plain(f"I didn't find any {kind}{named_text}{what}{where}. " + " ".join(found.notes)).strip()
 
 
+def _facts_budget(text: str) -> float:
+    """Seconds one file's facts call may take: _ACROSS_FACTS_S (unchanged on an M5 Pro), or
+    what this Mac needs to read the shown text and write the facts, at most _ACROSS_FACTS_MAX_S."""
+    from service import attachment_fields
+    from service.inference import throughput
+    shown = min(len(text or ""), attachment_fields.TEXT_CHARS + 100)
+    return throughput.local_timeout(
+        _ACROSS_FACTS_S, prompt_chars=shown + len(attachment_fields.SYSTEM) + 300,
+        out_tokens=attachment_fields.MAX_TOKENS, cap_s=_ACROSS_FACTS_MAX_S)
+
+
 async def _run_across(query, name, start, end, label, account, question, source) -> str:
     """The same few facts from each of up to 40 files, newest first, with the totals added up by code."""
     from service import attachment_fields, attachment_store, documents, gmail_source, large_document
+    from service.inference.throughput import LocalTooSlow
     messages = source == "messages"
     try:
         client, model = documents.local_model()
@@ -2565,7 +2579,7 @@ async def _run_across(query, name, start, end, label, account, question, source)
     await _stamp(ctx)
     rows: list[tuple[_Email, _File, dict | None, str, bool]] = []     # (email, file, facts, digest, part only)
     skipped = {"program": 0, "picture": 0, "unchecked": 0, "scan": 0, "unreadable": 0}
-    reached = risky = 0
+    reached = risky = too_slow = 0
     for email, f in considered:
         if ctx.remaining() < _ACROSS_MIN_S:
             break
@@ -2583,12 +2597,21 @@ async def _run_across(query, name, start, end, label, account, question, source)
             except Exception:  # noqa: BLE001
                 facts = None
         if facts is None:
+            own_deadline = time.monotonic() + _facts_budget(text)
             try:
                 facts = await attachment_fields.facts_of(
                     text, _suffix(_safe_name(f.name)), client=client, model=model,
-                    deadline=min(work, time.monotonic() + _ACROSS_FACTS_S))
+                    deadline=min(work, own_deadline))
             except asyncio.CancelledError:
                 raise
+            except LocalTooSlow:
+                if own_deadline > work:
+                    break               # the pass ran out of time: the rest is not reached
+                # This file alone was more than this Mac could read in its time; asking
+                # again would fail the same way, so go on to the next file.
+                too_slow += 1
+                reached += 1
+                continue
             except (TimeoutError, asyncio.TimeoutError):
                 break                   # the engine is busy: end here with what is done
             except Exception:  # noqa: BLE001
@@ -2635,6 +2658,9 @@ async def _run_across(query, name, start, end, label, account, question, source)
         skipped_count = sum(skipped.values())
         notes.append(f"Skipped {skipped_count} file{'' if skipped_count == 1 else 's'} without text: "
                      + ", ".join(parts) + ".")
+    if too_slow:
+        notes.append(f"{too_slow} file{' was' if too_slow == 1 else 's were'} more than this Mac could read "
+                     "in time; read one on its own, or ask about fewer files.")
     if not_reached:
         notes.append(f"{not_reached} file{'' if not_reached == 1 else 's'} not reached; ask again and Harbor "
                      "continues, because what it read is kept.")

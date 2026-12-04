@@ -1896,3 +1896,280 @@ def test_a_newer_behavior_db_pauses_the_runtime_and_keeps_the_file(tmp_path, sto
         assert not list(home.glob("behavior.db.schema-*.bak"))
     finally:
         rt.close()
+
+
+# --------------------------------------------------------------------------
+# M1-M4 Macs: the phraser's and interpreter's time bounds (audit T5)
+# --------------------------------------------------------------------------
+
+def _perf(monkeypatch, name):
+    from service.inference import throughput
+    monkeypatch.setenv("HARBOR_PERF_CLASS", name)
+    throughput._reset_for_tests()
+    monkeypatch.setattr("service.inference.remote_policy.remote_only_profile", lambda: None)
+
+
+def test_phraser_bound_is_unchanged_on_an_m5_pro_for_a_nudge(monkeypatch):
+    from service.assistant.behavior_phraser import TIMEOUT_S, budget_s
+    from service.behavior.phraser import PHRASE_SYSTEM
+    _perf(monkeypatch, "m5_pro")
+    assert budget_s(TIMEOUT_S, prompt_chars=len(PHRASE_SYSTEM) + 1500, out_tokens=200) == TIMEOUT_S
+
+
+def test_phraser_bound_grows_on_a_base_m1_within_its_cap_and_reaches_the_client(monkeypatch):
+    from service.assistant import behavior_phraser as P
+    from service.inference import omlx_client
+    _perf(monkeypatch, "m1")
+    _target(monkeypatch)
+    monkeypatch.setattr("service.config.no_thinking_kwargs", lambda model: {})
+    made = []
+
+    class Recording(FakeClient):
+        def __init__(self, *, target=None, timeout=None):
+            super().__init__("You usually hit the gym around 6:30.")
+            made.append(timeout)
+    monkeypatch.setattr(omlx_client, "OMLXClient", Recording)
+    assert P.HarborPhraser().phrase("habit_conflict", {"habit": "gym", "time": "6:30"})
+    assert len(made) == 1 and P.TIMEOUT_S < made[0] <= P.MAX_TIMEOUT_S
+    big = P.budget_s(P.TIMEOUT_S, prompt_chars=40_000, out_tokens=1400)
+    assert big == P.MAX_TIMEOUT_S
+
+
+def test_phraser_bound_on_a_remote_profile_is_unchanged(monkeypatch):
+    from service.assistant.behavior_phraser import TIMEOUT_S, budget_s
+    from tests.fixtures.remote_inference import example_profile
+    _perf(monkeypatch, "m1")
+    monkeypatch.setattr("service.inference.remote_policy.remote_only_profile", lambda: example_profile())
+    assert budget_s(TIMEOUT_S, prompt_chars=40_000, out_tokens=1400) == TIMEOUT_S
+
+
+def test_phraser_gives_way_at_once_when_a_turn_starts(monkeypatch):
+    import threading
+    import time as _time
+    from service import idle
+    from service.assistant.behavior_phraser import HarborPhraser
+    _perf(monkeypatch, "m1")                    # a long bound: only the turn can end the call early
+    _target(monkeypatch)
+    monkeypatch.setattr("service.config.no_thinking_kwargs", lambda model: {})
+    cancelled = []
+
+    class Slow(FakeClient):
+        async def chat(self, model, messages, **kw):
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
+            return await super().chat(model, messages, **kw)
+    timer = threading.Timer(0.3, idle.begin_foreground)
+    started = _time.monotonic()
+    timer.start()
+    try:
+        assert HarborPhraser(client_factory=lambda t: Slow("hi")).phrase("x", {"a": "hi"}) is None
+    finally:
+        timer.join()
+        idle.end_foreground()
+    assert cancelled == [True] and _time.monotonic() - started < 3
+
+
+def _backoff_runtime(tmp_path, monkeypatch, outcomes):
+    from service.assistant.behavior_sources import Batch
+    from service.behavior.engine import BehaviorEngine
+    monkeypatch.setenv("HARBOR_BEHAVIOR", "1")
+
+    class Fake:
+        timed_out = False
+
+        def interpret(self, *a, **kw):
+            self.timed_out = outcomes.pop(0)
+            return dict(state="unknown", patterns=[], demands=[])
+    record = dict(id="source:arbitrary", source="messages", reference={"identity": "arbitrary"},
+                  ts=NOW, text="The calibration is due tomorrow.", direction="incoming")
+    rt = br.BehaviorRuntime(tmp_path, local_factory=lambda p: BehaviorEngine(p, tz="UTC", clock=lambda: NOW),
+                            behavior_sources_fn=lambda _: Batch([record], [], [], {}),
+                            behavior_interpreter=Fake(), role_key_fn=lambda: "fake", clock=lambda: NOW)
+    rt.call("configure_signals", {"email": True, "interpretation": True}, NOW)
+    return rt
+
+
+def test_interpretation_backs_off_after_model_timeouts(tmp_path, monkeypatch):
+    outcomes = [True, True, False, True]
+    rt = _backoff_runtime(tmp_path, monkeypatch, outcomes)
+    try:
+        rt._refresh_availability(NOW)
+        assert rt._interpret_retry_at == NOW + br.INTERPRET_BACKOFF_S
+        rt._refresh_availability(NOW + 1)
+        assert rt._interpret_retry_at == NOW + 1 + 2 * br.INTERPRET_BACKOFF_S     # doubles in a row
+        rt._refresh_availability(NOW + 2)                                          # a call that fits
+        assert rt._interpret_timeouts == 0
+        rt._refresh_availability(NOW + 3)
+        assert rt._interpret_retry_at == NOW + 3 + br.INTERPRET_BACKOFF_S          # starts over
+        assert outcomes == []
+        rt.call("configure_signals", {"email": True, "interpretation": True}, NOW)
+        assert rt._interpret_retry_at == 0.0                                       # new settings: try now
+    finally:
+        rt.close()
+
+
+def test_interpretation_backoff_caps_at_an_hour(tmp_path, monkeypatch):
+    rt = _backoff_runtime(tmp_path, monkeypatch, [True] * 8)
+    try:
+        for i in range(8):
+            rt._refresh_availability(NOW + i)
+        assert rt._interpret_retry_at == NOW + 7 + br.INTERPRET_BACKOFF_MAX_S
+    finally:
+        rt.close()
+
+
+def test_a_backed_off_interpretation_is_skipped_by_the_work_pass(tmp_path, store, monkeypatch):
+    rt = _real_engine_runtime(tmp_path / "home", monkeypatch)
+    calls = []
+    monkeypatch.setattr(rt, "_refresh_availability", lambda now: calls.append(now))
+    try:
+        rt._availability_attempt = 0.0
+        rt._interpret_retry_at = NOW + 60
+        rt.work(store, NOW)
+        assert calls == []
+        rt._interpret_retry_at = NOW - 1
+        rt.work(store, NOW)
+        assert calls == [NOW]
+    finally:
+        rt.close()
+
+
+def test_a_waiting_run_now_makes_the_running_interpretation_yield(tmp_path, store, monkeypatch):
+    # On a slow Mac the interpretation call may take far longer than FORCE_WAIT_S;
+    # while "Run now" waits for the tick, the interpreter's admit turns False.
+    seen = []
+    rt = _backoff_runtime(tmp_path, monkeypatch, [False])
+    fake = rt._interpreter
+    original = fake.interpret
+
+    def interpret(*a, admit, **kw):
+        seen.append(admit())
+        rt._run_waiting = 1
+        seen.append(admit())
+        rt._run_waiting = 0
+        seen.append(admit())
+        return original(*a, admit=admit, **kw)
+    fake.interpret = interpret
+    try:
+        rt._refresh_availability(NOW)
+        assert seen == [True, False, True]
+    finally:
+        rt.close()
+
+    rt2, _ = make_runtime(tmp_path / "forced", FakeEngine())
+    counts = []
+
+    async def scenario():
+        rt2._tick_lock = asyncio.Lock()
+        await rt2._tick_lock.acquire()                     # a scheduled tick is mid-flight
+        forced = asyncio.ensure_future(rt2.tick(store, FakeHub(), force=True))
+        await asyncio.sleep(0.05)
+        counts.append(rt2._run_waiting)
+        rt2._tick_lock.release()
+        await forced
+        counts.append(rt2._run_waiting)
+    asyncio.run(scenario())
+    assert counts == [1, 0]
+
+    monkeypatch.setattr(br, "FORCE_WAIT_S", 0.05)
+
+    async def stuck():
+        rt2._tick_lock = asyncio.Lock()
+        await rt2._tick_lock.acquire()
+        with pytest.raises(br.TickBusy):
+            await rt2.tick(store, FakeHub(), force=True)
+    asyncio.run(stuck())
+    assert rt2._run_waiting == 0
+
+
+def test_a_newly_started_history_job_is_analysed_despite_the_backoff(tmp_path, store, monkeypatch):
+    rt = _real_engine_runtime(tmp_path / "home", monkeypatch)
+    calls = []
+    jobs = []
+    monkeypatch.setattr(rt, "_refresh_availability", lambda now: calls.append(now))
+    monkeypatch.setattr(rt._email_history, "worker_jobs", lambda: tuple(jobs))
+    monkeypatch.setattr(rt, "_history_backlog", lambda: {"acct": 1} if jobs else {})
+    monkeypatch.setattr(rt._history_driver, "analysis_due", lambda **kw: True)
+    try:
+        rt._interpret_retry_at = NOW + 600
+        rt.work(store, NOW)
+        assert calls == []                                  # backing off: nothing new asked for
+        jobs.append(dict(account_id="acct", revision=1))    # the user starts a history job
+        rt.work(store, NOW)
+        assert calls == [NOW]
+        rt._interpret_retry_at = NOW + 600                  # that job's call timed out too
+        rt.work(store, NOW)
+        assert calls == [NOW]                               # the same job keeps the backoff
+        jobs[0] = dict(account_id="acct", revision=2)       # started again
+        rt.work(store, NOW)
+        assert calls == [NOW, NOW]
+    finally:
+        rt.close()
+
+
+def test_yielding_to_run_now_keeps_availability_and_lets_the_forced_tick_interpret(tmp_path, monkeypatch):
+    # The running pass stops only so a waiting "Run now" gets the model: what was
+    # already published stays, and the forced tick may interpret at once.
+    rt = _backoff_runtime(tmp_path, monkeypatch, [False])
+    fake = rt._interpreter
+
+    def interpret(*a, admit, **kw):
+        rt._run_waiting = 1
+        allowed = admit()
+        rt._run_waiting = 0
+        assert allowed is False
+        return dict(state="cancelled", patterns=[], demands=[])
+    fake.interpret = interpret
+    try:
+        published = dict(epoch=rt.local_engine().signal_settings()["epoch"], result={})
+        rt._availability_cache = published
+        rt._refresh_availability(NOW)
+        assert rt._availability_attempt == 0.0
+        assert rt._availability_cache is published
+        assert rt._interpret_timeouts == 0 and rt._interpret_retry_at == 0.0
+        assert NOW - rt._availability_attempt >= br.INGEST_EVERY_S   # the next tick wants it
+    finally:
+        rt.close()
+
+
+def test_a_yield_never_brings_back_a_cache_from_other_settings(tmp_path, monkeypatch):
+    # stop(), a cancel or a settings change clears what was learned; a pass that
+    # yielded to Run now must not put it back.
+    rt = _backoff_runtime(tmp_path, monkeypatch, [False])
+
+    def interpret(*a, admit, **kw):
+        rt._run_waiting = 1
+        admit()
+        rt._run_waiting = 0
+        return dict(state="cancelled", patterns=[], demands=[])
+    rt._interpreter.interpret = interpret
+    try:
+        rt._availability_cache = dict(epoch="an-older-epoch", result={})
+        rt._refresh_availability(NOW)
+        assert rt._availability_cache is None
+        assert rt._availability_attempt == 0.0
+    finally:
+        rt.close()
+
+
+def test_a_stop_during_a_yield_leaves_no_learned_view_in_memory(tmp_path, monkeypatch):
+    rt = _backoff_runtime(tmp_path, monkeypatch, [False])
+
+    def interpret(*a, admit, **kw):
+        rt._run_waiting = 1
+        admit()
+        rt._run_waiting = 0
+        rt._stopped = True                      # stop() lands while the pass yields
+        rt._availability_cache = None
+        return dict(state="cancelled", patterns=[], demands=[])
+    rt._interpreter.interpret = interpret
+    try:
+        rt._availability_cache = dict(epoch=rt.local_engine().signal_settings()["epoch"], result={})
+        rt._refresh_availability(NOW)
+        assert rt._availability_cache is None
+    finally:
+        rt._stopped = False
+        rt.close()

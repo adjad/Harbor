@@ -88,7 +88,8 @@ async def _status(manager: runner.Manager) -> dict:
            "harness_version": install.version if install else "", "harness_source": install.source if install else "",
            "model": config.MODEL_LABEL, "model_id": config.MODEL_ID, "model_loaded": False,
            "projects_root": str(manager.store.root), "busy": manager.busy_with() is not None,
-           "model_found_at": "", "can_link": False, "link_pending_restart": False}
+           "model_found_at": "", "can_link": False, "link_pending_restart": False,
+           "ram_too_small": bool(reason) and reason == manager.too_small()}
     if reason:
         return out
     state = await manager.residency.state()

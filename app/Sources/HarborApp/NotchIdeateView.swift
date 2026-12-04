@@ -58,7 +58,7 @@ struct NotchIdeateView: View {
                     + (gpuConfirming ? 8 : 0))
     }
 
-    private enum Mode: Int { case unavailable, home, running, done, failed }
+    private enum Mode: Int { case unavailable, home, running, done, failed, tooSmall }
 
     private var mode: Mode {
         if ideate.current != nil {
@@ -69,6 +69,8 @@ struct NotchIdeateView: View {
             case .idle: break
             }
         }
+        // A Mac below 24 GB: only the reason, never a download, a link or the GPU row.
+        if ideate.ramTooSmall { return .tooSmall }
         if ideate.availabilityKnown && !ideate.availability.available { return .unavailable }
         return .home
     }
@@ -78,6 +80,7 @@ struct NotchIdeateView: View {
             VStack(alignment: .leading, spacing: 12) {
                 switch mode {
                 case .unavailable: unavailable.transition(.opacity)
+                case .tooSmall: tooSmall.transition(.opacity)
                 case .home: home.transition(.opacity)
                 case .running: running.transition(.opacity)
                 case .done: done.transition(.opacity)
@@ -460,6 +463,20 @@ struct NotchIdeateView: View {
                 }
                 pill("New idea", icon: "plus", filled: false) { ideate.newProject() }
             }
+        }
+    }
+
+    /// Nothing the person can do here makes Ideate fit, so no button: just why.
+    private var tooSmall: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Ideate isn't available on this Mac").font(.harbor(.headline, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+            Text(ideate.ramTooSmallReason)
+                .font(.harbor(.body)).foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Its coding model needs about 18 GB of free memory while it works.")
+                .font(.harbor(.footnote)).foregroundStyle(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

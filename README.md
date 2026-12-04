@@ -67,7 +67,7 @@ Harbor is a Swift app plus a bundled Python (FastAPI) service. It is Apache-2.0 
   built-in engine and one local model, Inkling 2 Mini. It shows each step as it goes and asks before
   anything risky: a command that reaches the network, or a change outside the project folder, always
   gets a card first. It has five starting points (General ideator, UI developer, Debugger, CS student,
-  Scripts & data). Ideate is for Apple silicon Macs with more than 16 GB of memory.
+  Scripts & data). Ideate is for Apple silicon Macs with 24 GB of memory or more.
 
 Ask, Brief and Day are always in the notch. You can add up to two extra tabs from Meet, Study and
 Ideate, in setup or in Settings (the gear in the notch, or ⌘,) › General.

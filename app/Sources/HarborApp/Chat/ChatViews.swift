@@ -158,9 +158,9 @@ struct ChatSidebar: View {
                            action: launchers.memory)
                 // Smart Search (⇧⌘F) reads the app in front, which from here is Harbor
                 // itself, so it has no row: ⌘K searches chats.
-                // Settings are in the notch: this opens them there.
+                // Settings are in the notch (Harbor's panel on a display without one): this opens them there.
                 ChatNavRow(symbol: "gearshape", title: "Settings", action: launchers.settings)
-                    .help("Settings are in the notch")
+                    .help("Settings are in \(DisplayGeometry.shared.layout.placeName)")
             }
             .padding(.horizontal, 8)
 
@@ -310,7 +310,7 @@ private struct ChatSidebarFooter: View {
             }
             Spacer()
             Button(action: launchers.settings) { Image(systemName: "slider.horizontal.3") }
-                .buttonStyle(ChatIconButtonStyle()).help("Settings, in the notch").accessibilityLabel("Settings")
+                .buttonStyle(ChatIconButtonStyle()).help("Settings, in \(DisplayGeometry.shared.layout.placeName)").accessibilityLabel("Settings")
         }
         .padding(.horizontal, 16).padding(.vertical, 11)
     }
