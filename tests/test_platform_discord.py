@@ -1,0 +1,730 @@
+"""Discord adapter (service/platforms/discord*.py) against a faked Discord: an
+httpx MockTransport for the HTTP API and an in-memory Gateway. No network, no
+Keychain (the token reader is replaced), no real ~/.moe (conftest's HARBOR_HOME).
+Every name, id, token and message here is invented."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import shutil
+
+import httpx
+import pytest
+
+from service.paths import MOE_DIR
+from service.platforms import credentials, registry, selection, store
+from service.platforms import discord as discord_mod
+from service.platforms import discord_bot, discord_gateway
+from service.platforms.discord import DiscordAdapter
+from service.platforms.discord_channels import (READ_MESSAGE_HISTORY, SEND_MESSAGES, VIEW_CHANNEL)
+from service.platforms.discord_gateway import GatewayClosed, GatewaySession
+
+TOKEN = "MTAwMDAwMDAwMDAwMDAwMDAx.Gfakee." + "Z" * 38
+BOT_ID = "100000000000000001"
+APP_ID = "100000000000000002"
+G1, G2 = "200000000000000001", "200000000000000002"
+GENERAL, RANDOM, HIDDEN, NOHIST, THREAD = ("300000000000000001", "300000000000000002",
+                                           "300000000000000003", "300000000000000004",
+                                           "300000000000000005")
+G2_GENERAL = "300000000000000011"
+ROLE_BOT = "400000000000000001"
+ASKER = "500000000000000001"
+OTHER_BOT = "500000000000000009"
+BASE_PERMS = VIEW_CHANNEL | SEND_MESSAGES | READ_MESSAGE_HISTORY | (1 << 38)
+
+
+def msg(mid: int, channel: str = GENERAL, text: str = "Lunch at noon?", *, guild: str = G1,
+        author: str = ASKER, name: str = "Robin", bot: bool = False, type_: int = 0, **extra):
+    return {"id": str(600000000000000000 + mid), "channel_id": channel, "guild_id": guild,
+            "type": type_, "content": text, "timestamp": "2026-12-01T10:00:00+00:00",
+            "author": {"id": author, "username": name.lower(), "global_name": name, "bot": bot},
+            "mentions": [], "attachments": [], **extra}
+
+
+# --- a fake Discord HTTP API ----------------------------------------------------
+
+class FakeDiscord:
+    def __init__(self):
+        self.token_ok = True
+        self.flags = 1 << 19        # GATEWAY_MESSAGE_CONTENT_LIMITED
+        self.requests: list[tuple[str, str, dict | None]] = []
+        self.params: list[dict] = []
+        self.history: dict[str, list[dict]] = {GENERAL: [msg(1), msg(2, text="Sure, see you")]}
+        self.fail: dict[tuple[str, str], list] = {}   # (method, path) -> queued outcomes
+        self.next_id = 700000000000000000
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handle)
+
+    def queue(self, method: str, path: str, *outcomes) -> None:
+        self.fail.setdefault((method, path), []).extend(outcomes)
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/api/v10")
+        body = json.loads(request.content) if request.content else None
+        self.requests.append((request.method, path, body))
+        self.params.append(dict(request.url.params))
+        assert request.headers.get("user-agent", "").startswith("DiscordBot (")
+        if request.headers.get("authorization") != f"Bot {TOKEN}" or not self.token_ok:
+            return httpx.Response(401, json={"message": "401: Unauthorized", "code": 0})
+        queued = self.fail.get((request.method, path))
+        if queued:
+            outcome = queued.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            if isinstance(outcome, httpx.Response):
+                return outcome
+        return self.route(request.method, path, body, request)
+
+    def route(self, method, path, body, request):
+        ok = lambda data, **h: httpx.Response(200, json=data, headers=h)  # noqa: E731
+        if path == "/users/@me":
+            return ok({"id": BOT_ID, "username": "helper", "global_name": "Helper Bot", "bot": True})
+        if path == "/applications/@me":
+            return ok({"id": APP_ID, "flags": self.flags, "bot": {"id": BOT_ID}})
+        if path == "/users/@me/guilds":
+            return ok([{"id": G1, "name": "Garden Club"}, {"id": G2, "name": "Chess Night"}])
+        if path == "/gateway/bot":
+            return ok({"url": "wss://gateway.example.test", "shards": 1})
+        if path == f"/applications/{APP_ID}/commands":
+            return ok([] if method == "GET" else {"id": "1", **(body or {})})
+        if path in (f"/guilds/{G1}", f"/guilds/{G2}"):
+            gid = path.rsplit("/", 1)[1]
+            return ok({"id": gid, "owner_id": ASKER, "roles": [
+                {"id": gid, "permissions": str(VIEW_CHANNEL | READ_MESSAGE_HISTORY)},
+                {"id": ROLE_BOT, "permissions": str(SEND_MESSAGES | (1 << 38))}]})
+        if path.startswith("/guilds/") and "/members/" in path:
+            return ok({"roles": [ROLE_BOT]})
+        if path == f"/guilds/{G1}/channels":
+            return ok([
+                {"id": GENERAL, "type": 0, "name": "general", "permission_overwrites": []},
+                {"id": RANDOM, "type": 0, "name": "random", "permission_overwrites": []},
+                {"id": HIDDEN, "type": 0, "name": "staff", "permission_overwrites": [
+                    {"id": G1, "type": 0, "allow": "0", "deny": str(VIEW_CHANNEL)}]},
+                {"id": NOHIST, "type": 0, "name": "announcements", "permission_overwrites": [
+                    {"id": ROLE_BOT, "type": 0, "allow": "0", "deny": str(READ_MESSAGE_HISTORY)},
+                    {"id": G1, "type": 0, "allow": "0", "deny": str(READ_MESSAGE_HISTORY)}]},
+                {"id": "300000000000000099", "type": 2, "name": "voice",
+                 "permission_overwrites": []},
+            ])
+        if path == f"/guilds/{G2}/channels":
+            return ok([{"id": G2_GENERAL, "type": 0, "name": "general", "permission_overwrites": []}])
+        if path == f"/guilds/{G1}/threads/active":
+            return ok({"threads": [{"id": THREAD, "type": 11, "name": "plans", "parent_id": GENERAL,
+                                    "thread_metadata": {"archived": False}}], "members": []})
+        if path.endswith("/threads/active"):
+            return ok({"threads": [], "members": []})
+        if path.startswith("/channels/") and path.endswith("/messages"):
+            channel = path.split("/")[2]
+            if method == "GET":
+                rows = list(reversed(self.history.get(channel, [])))   # newest first
+                return ok(rows, **{"x-ratelimit-bucket": "msgs", "x-ratelimit-remaining": "4",
+                                   "x-ratelimit-reset-after": "1"})
+            self.next_id += 1
+            return ok({"id": str(self.next_id), "channel_id": channel, "content": body["content"]})
+        if path.startswith("/interactions/") or path.startswith("/webhooks/"):
+            return httpx.Response(204)
+        if path == "/users/@me/channels":
+            return ok({"id": "800000000000000001", "type": 1})
+        return httpx.Response(404, json={"message": "Unknown", "code": 10003})
+
+    def posts(self, prefix: str = "/channels/") -> list[tuple[str, dict]]:
+        return [(p, b) for m, p, b in self.requests if m == "POST" and p.startswith(prefix)
+                and p.endswith("/messages")]
+
+
+# --- a fake Gateway -------------------------------------------------------------
+
+class FakeConn(discord_gateway.Connection):
+    def __init__(self, gateway: "FakeGateway", url: str):
+        self.gateway, self.url = gateway, url
+        self.inbox: asyncio.Queue = asyncio.Queue()
+        self.sent: list[dict] = []
+        self.closed_with: int | None = None
+
+    def push(self, op: int, d=None, t: str | None = None) -> None:
+        payload = {"op": op, "d": d}
+        if op == 0:
+            self.gateway.seq += 1
+            payload.update(t=t, s=self.gateway.seq)
+        self.inbox.put_nowait(json.dumps(payload))
+
+    def dispatch(self, t: str, d) -> None:
+        self.push(0, d, t)
+
+    async def send(self, data: str) -> None:
+        if self.closed_with is not None:
+            raise GatewayClosed(self.closed_with)
+        payload = json.loads(data)
+        self.sent.append(payload)
+        self.gateway.on_client(self, payload)
+
+    async def recv(self) -> str:
+        item = await self.inbox.get()
+        if isinstance(item, GatewayClosed):
+            raise item
+        return item
+
+    async def close(self, code: int = 1000) -> None:
+        if self.closed_with is None:
+            self.closed_with = code
+            self.inbox.put_nowait(GatewayClosed(code))
+
+    def server_close(self, code: int) -> None:
+        self.inbox.put_nowait(GatewayClosed(code))
+
+
+class FakeGateway:
+    def __init__(self, interval_ms: int = 40):
+        self.interval_ms = interval_ms
+        self.conns: list[FakeConn] = []
+        self.ack = True
+        self.seq = 0
+        self.identify_close: int | None = None   # close code sent after Identify
+
+    async def connect(self, url: str) -> FakeConn:
+        conn = FakeConn(self, url)
+        self.conns.append(conn)
+        conn.push(10, {"heartbeat_interval": self.interval_ms})
+        return conn
+
+    def on_client(self, conn: FakeConn, payload: dict) -> None:
+        op = payload["op"]
+        if op == 1 and self.ack:
+            conn.push(11)
+        elif op == 2:
+            if self.identify_close:
+                conn.server_close(self.identify_close)
+                return
+            conn.dispatch("READY", {"v": 10, "user": {"id": BOT_ID, "username": "helper"},
+                                    "session_id": f"session-{len(self.conns)}",
+                                    "resume_gateway_url": "wss://resume.example.test",
+                                    "guilds": [], "application": {"id": APP_ID, "flags": 0}})
+        elif op == 6:
+            conn.dispatch("RESUMED", {})
+
+    def sent_ops(self, conn_index: int = -1) -> list[int]:
+        return [p["op"] for p in self.conns[conn_index].sent]
+
+
+async def wait_for(predicate, timeout: float = 2.0) -> None:
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    while not predicate():
+        if loop.time() > end:
+            raise AssertionError("timed out waiting")
+        await asyncio.sleep(0.005)
+
+
+async def no_wait(_seconds: float) -> None:
+    await asyncio.sleep(0)
+
+
+# --- fixtures ---------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def clean_state(monkeypatch):
+    shutil.rmtree(MOE_DIR / "platforms", ignore_errors=True)
+    store._reset_for_tests()
+    selection._reset_for_tests()
+    credentials.forget()
+
+    async def fake_token(account):
+        assert account == "discord-bot"
+        return TOKEN
+    # Never the real Keychain.
+    monkeypatch.setattr(credentials, "read_token_async", fake_token)
+    monkeypatch.setattr(credentials, "_security", lambda args: pytest.fail("Keychain touched"))
+    registry.adapters()
+    original = dict(registry._adapters)
+    yield
+    registry._adapters.clear()
+    registry._adapters.update(original)
+    store._reset_for_tests()
+    selection._reset_for_tests()
+    credentials.forget()
+    shutil.rmtree(MOE_DIR / "platforms", ignore_errors=True)
+
+
+@pytest.fixture
+def fake():
+    return FakeDiscord()
+
+
+@pytest.fixture
+def sleeps():
+    return []
+
+
+@pytest.fixture
+def adapter(fake, sleeps):
+    async def record_sleep(seconds):
+        sleeps.append(seconds)
+    gateway = FakeGateway()
+    made = DiscordAdapter(transport=fake.transport(), ws_connect=gateway.connect,
+                          sleep=record_sleep, pause=no_wait, jitter=lambda: 0.0)
+    made.fake_gateway = gateway
+    registry._adapters["discord"] = made
+    return made
+
+
+async def connected(adapter, *, pick=(GENERAL,)):
+    status = await adapter.connect()
+    assert status.connected, status.detail
+    found = await adapter.list_channels()
+    selection.set_discovered("discord", found)
+    selection.set_selected("discord", list(pick))
+    return found
+
+
+# --- connect and status -----------------------------------------------------------
+
+async def test_connect_reports_bot_and_servers_and_scope(adapter, fake, caplog):
+    caplog.set_level(logging.DEBUG)
+    status = await adapter.connect()
+    assert status.connected and status.state == "connected"
+    assert status.account_label == "Helper Bot (bot) · 2 servers"
+    assert "not your own DMs" in status.detail and "posted by the bot" in status.detail
+    # /ask is registered once for the application.
+    assert ("POST", f"/applications/{APP_ID}/commands") in [(m, p) for m, p, _ in fake.requests]
+    posted = [b for m, p, b in fake.requests if p.endswith("/commands") and m == "POST"][0]
+    assert posted["name"] == "ask" and posted["options"][0]["type"] == 3
+    assert TOKEN not in caplog.text
+    assert TOKEN not in json.dumps(adapter.describe()) + json.dumps(status.to_dict())
+
+
+async def test_bad_token_is_a_clear_error(adapter, fake):
+    fake.token_ok = False
+    status = await adapter.connect()
+    assert not status.connected and status.state == "error"
+    assert "didn't accept the bot token" in status.detail and TOKEN not in status.detail
+
+
+async def test_missing_token(adapter, monkeypatch):
+    async def none(account):
+        return None
+    monkeypatch.setattr(credentials, "read_token_async", none)
+    status = await adapter.connect()
+    assert not status.connected and "No Discord bot token" in status.detail
+
+
+async def test_missing_message_content_intent_names_it_and_where(adapter, fake):
+    fake.flags = 0
+    status = await adapter.connect()
+    assert not status.connected
+    assert "Message Content intent" in status.detail
+    assert "Bot › Privileged Gateway Intents" in status.detail
+
+
+async def test_unreachable_discord(adapter, fake):
+    fake.queue("GET", "/users/@me", httpx.ConnectError("offline"))
+    status = await adapter.connect()
+    assert not status.connected and "Couldn't reach Discord" in status.detail
+
+
+# --- channels ----------------------------------------------------------------------
+
+async def test_list_channels_groups_by_server_and_checks_permissions(adapter):
+    await adapter.connect()
+    found = await adapter.list_channels()
+    by_id = {c.id: c for c in found}
+    assert set(by_id) == {GENERAL, RANDOM, THREAD, G2_GENERAL}   # no hidden, no history-less, no voice
+    assert by_id[GENERAL].label == "#general" and by_id[GENERAL].group_label == "Garden Club"
+    assert by_id[GENERAL].group_id == G1 and by_id[G2_GENERAL].group_label == "Chess Night"
+    assert by_id[THREAD].label == "#general › plans"
+    assert all(c.kind == "channel" for c in found)
+    assert "Read Message History" in adapter.status().detail
+
+
+async def test_no_readable_channel_is_reported(adapter, fake, monkeypatch):
+    original = fake.route
+
+    def route(method, path, body, request):
+        if path.startswith("/guilds/") and path.count("/") == 2:
+            gid = path.rsplit("/", 1)[1]
+            return httpx.Response(200, json={"id": gid, "owner_id": ASKER, "roles": [
+                {"id": gid, "permissions": "0"}, {"id": ROLE_BOT, "permissions": "0"}]})
+        return original(method, path, body, request)
+    fake.route = route
+    await adapter.connect()
+    assert await adapter.list_channels() == []
+    assert "View Channels and Read Message History" in adapter.status().detail
+
+
+# --- the Gateway ---------------------------------------------------------------------
+
+async def test_identify_heartbeat_and_resume_after_reconnect_request():
+    gateway = FakeGateway(interval_ms=30)
+    events, states = [], []
+
+    async def on_dispatch(kind, d):
+        events.append(kind)
+    session = GatewaySession(TOKEN, "wss://gateway.example.test", connect=gateway.connect,
+                             on_dispatch=on_dispatch, on_state=lambda s, c: states.append(s),
+                             jitter=lambda: 0.0, pause=no_wait)
+    task = asyncio.create_task(session.run())
+    await wait_for(lambda: "READY" in events)
+    first = gateway.conns[0]
+    assert first.url == "wss://gateway.example.test/?v=10&encoding=json"
+    identify = [p for p in first.sent if p["op"] == 2][0]["d"]
+    assert identify["token"] == TOKEN
+    assert identify["intents"] == (1 << 0) | (1 << 9) | (1 << 12) | (1 << 15)
+    assert set(identify["properties"]) == {"os", "browser", "device"}
+    await wait_for(lambda: gateway.sent_ops(0).count(1) >= 2)    # beats keep going while acked
+    first.dispatch("MESSAGE_CREATE", msg(5))
+    await wait_for(lambda: "MESSAGE_CREATE" in events)
+    first.push(7)                                                # Reconnect
+    await wait_for(lambda: "RESUMED" in events)
+    second = gateway.conns[1]
+    assert second.url.startswith("wss://resume.example.test/?v=10")
+    resume = [p for p in second.sent if p["op"] == 6][0]["d"]
+    assert resume == {"token": TOKEN, "session_id": "session-1", "seq": gateway.seq - 1}
+    assert session.identifies == 1 and first.closed_with not in (1000, 1001)
+    await session.stop()
+    await asyncio.wait_for(task, 1)
+    assert second.closed_with == 1000
+
+
+async def test_missing_heartbeat_ack_reconnects_and_resumes():
+    gateway = FakeGateway(interval_ms=20)
+    gateway.ack = False
+    events = []
+
+    async def on_dispatch(kind, d):
+        events.append(kind)
+    session = GatewaySession(TOKEN, "wss://gateway.example.test", connect=gateway.connect,
+                             on_dispatch=on_dispatch, jitter=lambda: 0.0, pause=no_wait)
+    task = asyncio.create_task(session.run())
+    await wait_for(lambda: len(gateway.conns) >= 2 and "RESUMED" in events)
+    assert gateway.conns[0].closed_with == 4000        # zombied: not 1000/1001
+    assert 6 in gateway.sent_ops(1)
+    await session.stop()
+    await asyncio.wait_for(task, 1)
+
+
+async def test_invalid_session_identifies_again_or_resumes():
+    gateway = FakeGateway(interval_ms=1000)
+    events = []
+
+    async def on_dispatch(kind, d):
+        events.append(kind)
+    session = GatewaySession(TOKEN, "wss://gateway.example.test", connect=gateway.connect,
+                             on_dispatch=on_dispatch, jitter=lambda: 0.0, pause=no_wait)
+    task = asyncio.create_task(session.run())
+    await wait_for(lambda: events.count("READY") == 1)
+    gateway.conns[0].push(9, False)                    # not resumable: identify again
+    await wait_for(lambda: events.count("READY") == 2)
+    assert session.identifies == 2 and session.resumes == 0
+    assert 6 not in gateway.sent_ops(1)
+    gateway.conns[1].push(9, True)                     # resumable
+    await wait_for(lambda: "RESUMED" in events)
+    assert session.resumes == 1 and session.identifies == 2
+    await session.stop()
+    await asyncio.wait_for(task, 1)
+
+
+@pytest.mark.parametrize("code,expected", [(4014, "Message Content intent"),
+                                           (4004, "didn't accept the bot token")])
+async def test_fatal_gateway_close_stops_and_explains(adapter, code, expected):
+    await connected(adapter)
+    adapter.fake_gateway.identify_close = code
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: adapter.status().state == "error")
+    assert expected in adapter.status().detail and not adapter.status().connected
+    assert len(adapter.fake_gateway.conns) == 1        # never retried
+    assert store.sync_state("discord") == "unavailable"
+    await adapter.stop_listener()
+
+
+async def test_transient_close_reconnects_with_backoff(adapter):
+    await connected(adapter)
+    await adapter.start_listener(store.add)
+    gateway = adapter.fake_gateway
+    await wait_for(lambda: gateway.seq >= 1)
+    gateway.conns[0].server_close(4000)
+    await wait_for(lambda: len(gateway.conns) == 2 and gateway.sent_ops(1).count(6) == 1)
+    assert adapter.status().connected
+    await adapter.stop_listener()
+    assert gateway.conns[1].closed_with == 1000
+
+
+# --- reading: selection gate, backfill, edits and deletes --------------------------
+
+async def test_listener_backfills_selected_channels_and_stores_only_those(adapter, fake):
+    fake.history[RANDOM] = [msg(9, channel=RANDOM, text="not picked")]
+    await connected(adapter)
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: store.sync_state("discord") == "ready")
+    fetched = [p for m, p, _ in fake.requests if m == "GET" and p.endswith("/messages")]
+    assert fetched == [f"/channels/{GENERAL}/messages"]           # never an unpicked channel
+    assert [m.text for m in store.messages("discord")] == ["Lunch at noon?", "Sure, see you"]
+    held = store.messages("discord")[0]
+    assert held.channel_label == "#general" and held.sender_name == "Robin"
+    assert held.url == f"https://discord.com/channels/{G1}/{GENERAL}/{held.message_id}"
+
+    conn = adapter.fake_gateway.conns[0]
+    conn.dispatch("MESSAGE_CREATE", msg(20, text="Picked channel"))
+    conn.dispatch("MESSAGE_CREATE", msg(21, channel=RANDOM, text="Unpicked channel"))
+    conn.dispatch("MESSAGE_CREATE", msg(22, text="beep", author=OTHER_BOT, bot=True))
+    conn.dispatch("MESSAGE_CREATE", msg(23, text="", type_=7))           # member joined
+    conn.dispatch("MESSAGE_CREATE", msg(24, text="hook", webhook_id="1"))
+    conn.dispatch("MESSAGE_CREATE", msg(25, text="Last one"))
+    await wait_for(lambda: any(m.text == "Last one" for m in store.messages("discord")))
+    texts = [m.text for m in store.messages("discord")]
+    assert "Picked channel" in texts and "Unpicked channel" not in texts
+    assert "beep" not in texts and "hook" not in texts and len(texts) == 4
+
+    conn.dispatch("MESSAGE_UPDATE", {"id": msg(20)["id"], "channel_id": GENERAL, "guild_id": G1,
+                                     "content": "Picked channel (edited)"})
+    conn.dispatch("MESSAGE_DELETE", {"id": msg(25)["id"], "channel_id": GENERAL, "guild_id": G1})
+    await wait_for(lambda: "Last one" not in [m.text for m in store.messages("discord")])
+    assert "Picked channel (edited)" in [m.text for m in store.messages("discord")]
+    await adapter.stop_listener()
+
+
+async def test_backfill_after_a_gap_fetches_only_newer(adapter, fake):
+    await connected(adapter)
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: store.count("discord") == 2)
+    gateway = adapter.fake_gateway
+    gateway.conns[0].push(9, False)              # session lost: a new READY, a gap to fill
+    await wait_for(lambda: len([p for m, p, _ in fake.requests
+                                if m == "GET" and p.endswith("/messages")]) == 2)
+    fetches = [q for (m, p, _), q in zip(fake.requests, fake.params)
+               if m == "GET" and p.endswith("/messages")]
+    assert fetches[0] == {"limit": "50"}
+    assert fetches[1] == {"limit": "100", "after": msg(2)["id"]}     # only what may be missing
+    assert store.count("discord") == 2                               # nothing duplicated
+    await adapter.stop_listener()
+
+
+async def test_backfill_skips_a_channel_deselected_meanwhile(adapter, fake):
+    await connected(adapter, pick=(GENERAL, RANDOM))
+    selection.set_selected("discord", [])
+    assert await adapter.backfill() == 0
+    assert not [p for m, p, _ in fake.requests if m == "GET" and p.endswith("/messages")]
+
+
+# --- rate limits -------------------------------------------------------------------
+
+async def test_429_waits_retry_after_then_succeeds(adapter, fake, sleeps):
+    await connected(adapter)
+    fake.queue("POST", f"/channels/{GENERAL}/messages", httpx.Response(
+        429, json={"message": "You are being rate limited.", "retry_after": 0.75, "global": False},
+        headers={"retry-after": "1", "x-ratelimit-bucket": "send"}))
+    result = await adapter.send(GENERAL, "Hello garden")
+    assert result.status == "sent" and sleeps == [0.75]
+
+
+async def test_exhausted_bucket_waits_before_the_next_request(adapter, fake, sleeps):
+    await connected(adapter)
+    fake.queue("POST", f"/channels/{GENERAL}/messages", httpx.Response(
+        200, json={"id": "700000000000000555"},
+        headers={"x-ratelimit-bucket": "send", "x-ratelimit-remaining": "0",
+                 "x-ratelimit-reset-after": "2.5"}))
+    assert (await adapter.send(GENERAL, "one")).status == "sent"
+    assert (await adapter.send(GENERAL, "two")).status == "sent"
+    assert len(sleeps) == 1 and 2.0 < sleeps[0] <= 2.5
+
+
+async def test_a_long_rate_limit_gives_up_without_sending(adapter, fake, sleeps):
+    await connected(adapter)
+    fake.queue("POST", f"/channels/{GENERAL}/messages", httpx.Response(
+        429, json={"message": "slow", "retry_after": 120, "global": True}))
+    result = await adapter.send(GENERAL, "hi")
+    assert result.status == "not_sent" and sleeps == []
+
+
+# --- sending -----------------------------------------------------------------------
+
+async def test_send_posts_as_the_bot_with_a_link_and_no_pings(adapter, fake):
+    await connected(adapter)
+    result = await adapter.send(GENERAL, "@everyone the @here meeting moved")
+    assert result.status == "sent" and result.dispatch_started
+    assert result.permalink.startswith(f"https://discord.com/channels/{G1}/{GENERAL}/")
+    assert "posted by the bot Helper Bot, not as you" in result.display
+    (_path, body), = fake.posts()
+    assert body["allowed_mentions"] == {"parse": []}
+
+
+async def test_send_allows_only_a_user_mention_in_the_confirmed_text(adapter, fake):
+    await connected(adapter)
+    await adapter.send(GENERAL, f"<@{ASKER}> your plot is ready <@&{ROLE_BOT}>")
+    (_path, body), = fake.posts()
+    assert body["allowed_mentions"] == {"users": [ASKER]}
+    assert "parse" not in body["allowed_mentions"]
+
+
+async def test_send_timeout_after_dispatch_is_unknown(adapter, fake):
+    await connected(adapter)
+    fake.queue("POST", f"/channels/{GENERAL}/messages", httpx.ReadTimeout("slow"))
+    result = await adapter.send(GENERAL, "hello")
+    assert result.status == "unknown" and result.dispatch_started
+
+
+async def test_send_that_never_left_is_not_sent(adapter, fake):
+    await connected(adapter)
+    fake.queue("POST", f"/channels/{GENERAL}/messages", httpx.ConnectError("offline"))
+    result = await adapter.send(GENERAL, "hello")
+    assert result.status == "not_sent" and result.dispatch_started is False
+
+
+async def test_send_refused_by_discord_is_not_called_unsent_for_certain(adapter, fake):
+    await connected(adapter)
+    fake.queue("POST", f"/channels/{GENERAL}/messages",
+               httpx.Response(403, json={"message": "Missing Permissions", "code": 50013}))
+    result = await adapter.send(GENERAL, "hello")
+    assert result.status == "not_sent" and result.dispatch_started is True
+    assert "permission" in result.error
+
+
+async def test_send_never_reaches_an_unpicked_channel_or_overlong_text(adapter, fake):
+    await connected(adapter)
+    assert (await adapter.send(RANDOM, "hi")).dispatch_started is False
+    assert (await adapter.send(GENERAL, "x" * 2001)).dispatch_started is False
+    assert fake.posts() == []
+
+
+async def test_resolve_target_exactly_one_channel(adapter):
+    await connected(adapter, pick=(GENERAL, G2_GENERAL, THREAD))
+    refused = adapter.resolve_target("#general")
+    assert isinstance(refused, str) and "Garden Club" in refused and "Chess Night" in refused
+    channel_id, display = adapter.resolve_target("general in Chess Night")
+    assert channel_id == G2_GENERAL and "posted by the bot" in display
+    assert adapter.resolve_target("plans")[0] == THREAD
+    assert isinstance(adapter.resolve_target("#random"), str)       # not picked
+
+
+async def test_send_chat_tool_card_and_receipt(adapter, fake):
+    import service.tools  # noqa: F401
+    from service.tools.action_tools import _chat_preview
+    from service.tools.registry import REGISTRY
+    await connected(adapter, pick=(G2_GENERAL,))
+    card = _chat_preview({"app": "discord", "to": "#general", "text": "Board is set."})
+    assert "posted by the bot Helper Bot, not as you" in card
+    result = await REGISTRY["send_chat"].func(app="discord", to="#general", text="Board is set.")
+    assert result.startswith("Sent to #general in Chess Night (posted by the bot")
+
+
+# --- the bot: /ask, mentions, DMs ----------------------------------------------------
+
+@pytest.fixture
+def delegate_calls(monkeypatch):
+    from service import delegate
+    calls, replies = [], []
+
+    async def handle(request):
+        calls.append(request)
+        return replies.pop(0) if replies else None
+    monkeypatch.setattr(delegate, "handle", handle)
+    return calls, replies
+
+
+def interaction(question: str = "Is the plot free Saturday?", *, guild: str = G1):
+    data = {"id": "900000000000000001", "application_id": APP_ID, "type": 2, "token": "itok-1",
+            "channel_id": GENERAL, "channel": {"id": GENERAL, "type": 0},
+            "data": {"name": "ask", "type": 1,
+                     "options": [{"name": "question", "type": 3, "value": question}]}}
+    if guild:
+        data.update(guild_id=guild, context=0, member={
+            "nick": "Robin R", "user": {"id": ASKER, "username": "robin"}})
+    else:
+        data.update(context=1, user={"id": ASKER, "username": "robin", "global_name": "Robin"})
+    return data
+
+
+async def test_slash_command_defers_then_answers_privately(adapter, fake, delegate_calls):
+    from service.delegate import DelegateReply
+    calls, replies = delegate_calls
+    await connected(adapter)
+    replies.append(DelegateReply("Saturday is free after 2.", "private"))
+    await discord_bot.on_interaction(adapter, interaction())
+    request = calls[0]
+    assert (request.platform, request.workspace_id, request.channel_id) == ("discord", G1, GENERAL)
+    assert request.asker_id == ASKER and request.asker_name == "Robin R"
+    assert request.text == "Is the plot free Saturday?" and request.private_possible is True
+    deferred = [b for m, p, b in fake.requests if p.endswith("/callback")]
+    assert deferred == [{"type": 5, "data": {"flags": 64}}]          # acknowledged, ephemeral
+    edits = [(m, b) for m, p, b in fake.requests if p.endswith("/messages/@original")]
+    assert edits == [("PATCH", {"content": "Saturday is free after 2.",
+                                "allowed_mentions": {"parse": []}})]
+    assert fake.posts() == []                                       # nothing in the channel
+
+
+async def test_slash_command_channel_reply_and_none(adapter, fake, delegate_calls):
+    from service.delegate import DelegateReply
+    calls, replies = delegate_calls
+    await connected(adapter)
+    replies.append(DelegateReply("Everyone: plot day is Saturday.", "channel"))
+    await discord_bot.on_interaction(adapter, interaction())
+    (path, body), = fake.posts()
+    assert path == f"/channels/{GENERAL}/messages" and body["allowed_mentions"] == {"parse": []}
+    fake.requests.clear()
+    await discord_bot.on_interaction(adapter, interaction())        # handle() returns None
+    assert fake.posts() == []
+    assert [m for m, p, _ in fake.requests if p.endswith("@original")] == ["DELETE"]
+
+
+async def test_mention_with_private_only_reply_posts_nothing(adapter, fake, delegate_calls):
+    from service.delegate import DelegateReply
+    calls, replies = delegate_calls
+    await connected(adapter)
+    replies.append(DelegateReply("Only for you.", "private"))
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: store.sync_state("discord") == "ready")
+    conn = adapter.fake_gateway.conns[0]
+    conn.dispatch("MESSAGE_CREATE", msg(40, channel=RANDOM, text=f"<@{BOT_ID}> is the plot free?"))
+    await wait_for(lambda: calls)
+    await asyncio.sleep(0.05)
+    assert calls[0].text == "is the plot free?" and calls[0].private_possible is False
+    assert fake.posts() == [] and not [p for m, p, _ in fake.requests if "/users/@me/channels" in p]
+    assert store.messages("discord", RANDOM) == []                  # unpicked: not stored
+    await adapter.stop_listener()
+
+
+async def test_mention_with_channel_reply_replies_without_pings(adapter, fake, delegate_calls):
+    from service.delegate import DelegateReply
+    calls, replies = delegate_calls
+    await connected(adapter)
+    replies.append(DelegateReply("Yes, it's free.", "channel"))
+    await discord_bot.on_message(adapter, msg(41, text=f"<@!{BOT_ID}> free?"))
+    (path, body), = fake.posts()
+    assert path == f"/channels/{GENERAL}/messages"
+    assert body["allowed_mentions"] == {"parse": [], "replied_user": True}
+    assert body["message_reference"]["message_id"] == msg(41)["id"]
+
+
+async def test_dm_to_the_bot_is_private_and_answered_there(adapter, fake, delegate_calls):
+    from service.delegate import DelegateReply
+    calls, replies = delegate_calls
+    await connected(adapter)
+    replies.append(DelegateReply("Just between us: yes.", "private"))
+    dm = msg(42, channel="800000000000000001", text="free saturday?", guild="")
+    dm.pop("guild_id")
+    assert discord_bot.addresses_bot(dm, BOT_ID)
+    await discord_bot.on_message(adapter, dm)
+    assert calls[0].private_possible is True and calls[0].workspace_id == ""
+    (path, body), = fake.posts()
+    assert path == "/channels/800000000000000001/messages" and "message_reference" not in body
+
+
+async def test_bots_and_itself_are_ignored_and_flood_guard(adapter, fake, delegate_calls):
+    calls, _ = delegate_calls
+    await connected(adapter)
+    await discord_bot.on_message(adapter, msg(50, text=f"<@{BOT_ID}> hi", author=OTHER_BOT, bot=True))
+    await discord_bot.on_message(adapter, msg(51, text=f"<@{BOT_ID}> hi", author=BOT_ID))
+    assert calls == []
+    for i in range(8):
+        await discord_bot.on_message(adapter, msg(60 + i, text=f"<@{BOT_ID}> q{i}"))
+    assert len(calls) == discord_bot.FLOOD_LIMIT
+
+
+async def test_disconnect_drops_the_token_and_stops(adapter):
+    await connected(adapter)
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: store.sync_state("discord") == "ready")
+    await adapter.disconnect()
+    assert adapter._token == "" and adapter._rest is None and not adapter.status().connected
+    assert adapter.fake_gateway.conns[-1].closed_with == 1000
+    assert discord_mod.ADAPTER is not adapter
