@@ -692,3 +692,15 @@ def test_api_is_native_only_and_checks_its_input(world):
     assert client.get("/delegate").json()["people"][0]["status"] == "blocked"
     assert client.post("/delegate/asks/nope", json={"decision": "once"}).status_code == 409
     assert client.post("/delegate/log/clear", json={}).json()["log"] == []
+
+
+def test_settings_card_uses_the_notch_kit_and_native_requests():
+    app = Path(__file__).resolve().parents[1] / "app" / "Sources" / "HarborApp"
+    card = (app / "NotchSettings" / "NotchAppsDelegateSlot.swift").read_text()
+    model = (app / "DelegateModel.swift").read_text()
+    assert "struct NotchAppsDelegateSlot: View" in card
+    for forbidden in (".sheet(", ".alert(", ".popover(", "NSAlert", ".confirmationDialog("):
+        assert forbidden not in card
+    assert "NotchSettingsChrome.confirm(" in card and "NotchSwitch(" in card
+    assert 'setValue("application/json", forHTTPHeaderField: "Content-Type")' in model
+    assert "Origin" not in model
