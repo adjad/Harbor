@@ -66,7 +66,10 @@ _NOT_A_RECIPIENT = re.compile(
 _RECIPIENT_QUESTION = re.compile(
     r"\b(?:who|whom|which|mean|meant|text\s+or\s+(?:an?\s+)?e-?mail|e-?mail\s+or\s+(?:a\s+)?text|"
     r"messages\s+or\s+(?:e-?mail|mail)|number|address|contact|matche[sd]|more\s+than\s+one|several|"
-    r"a\s+couple\s+of|group|or)\b", re.I)
+    r"a\s+couple\s+of|group\s+(?:chat|text|of))\b", re.I)
+# "Trishy or the family group?": an either/or counts only when a name is in it.
+# "Full plan or just the meetings?" asks about the content, not the person.
+_NAME_TOKEN = re.compile(r"\b(?!I\b)[A-Z][\w'’.-]*")
 # Harbor already reported the send's outcome: the chain is over.
 _SEND_OUTCOME = re.compile(r"\b(?:sent|didn['’]?t\s+send|did\s+not\s+send|not\s+sent|scheduled|cancel(?:l)?ed)\b", re.I)
 
@@ -103,7 +106,15 @@ def _asks_recipient(reply: str) -> bool:
     if end < 0 or end < len(reply) - 300 or _SEND_OUTCOME.search(reply):
         return False
     start = max(reply.rfind(".", 0, end), reply.rfind("!", 0, end), reply.rfind("\n", 0, end)) + 1
-    return bool(_RECIPIENT_QUESTION.search(reply[start:end]))
+    question = re.sub(r"[*_`]", "", reply[start:end]).strip()
+    if _RECIPIENT_QUESTION.search(question):
+        return True
+    if not re.search(r"\bor\b", question, re.I):
+        return False
+    # The first word is capitalised anyway: it is a name only when it is a whole
+    # option by itself ("Trishy or the family group?").
+    rest = question.split(None, 1)[1] if " " in question else ""
+    return bool(_NAME_TOKEN.search(rest) or re.match(r"[A-Z][\w'’.-]*\s+or\b", question))
 
 
 def for_text(answer: str) -> str:

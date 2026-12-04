@@ -121,6 +121,16 @@ def test_recipient_answers_still_continue_the_chain():
     assert "Problem set 4" in sr.referent([("what's tomorrow", PLAN)], "send this to Robin, please")
 
 
+@pytest.mark.parametrize("question, answer", [
+    ("Should I include the dinner or leave it out?", "leave out dinner"),
+    ("Full plan or just the meetings?", "just the meetings"),
+    ("Want me to add the 6pm dinner too, or keep it short?", "keep it short"),
+    ("Do you want it formal or casual?", "casual"),
+])
+def test_an_either_or_about_the_content_is_not_a_recipient_question(question, answer):
+    assert sr.referent([("what's tomorrow", PLAN), ("send this to Robin", question)], answer) is None
+
+
 def test_a_scheduled_send_is_bound_too():
     assert sr.bindings("x")["schedule_send"] == {"body": "x", "text": "x"}
 
