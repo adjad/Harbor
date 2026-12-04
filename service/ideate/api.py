@@ -10,12 +10,19 @@ from __future__ import annotations
 import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from service.ideate import config, runner, store
 from service.memory_saver_api import native_only
 
 router = APIRouter(prefix="/ideate", tags=["ideate"])
+
+
+def _require_words(value: str) -> str:
+    """Blank text would reach the model as no prompt at all."""
+    if not value.strip():
+        raise ValueError("needs some words")
+    return value
 
 
 class Start(BaseModel):
@@ -24,11 +31,21 @@ class Start(BaseModel):
     kind: StrictStr = config.DEFAULT_KIND
     name: StrictStr | None = Field(default=None, max_length=80)
 
+    @field_validator("prompt")
+    @classmethod
+    def has_words(cls, value: str) -> str:
+        return _require_words(value)
+
 
 class Message(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: StrictStr = Field(min_length=1, max_length=config.PROMPT_CHARS)
     kind: StrictStr | None = None
+
+    @field_validator("text")
+    @classmethod
+    def has_words(cls, value: str) -> str:
+        return _require_words(value)
 
 
 class Empty(BaseModel):

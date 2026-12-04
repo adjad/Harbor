@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Awaitable, Callable
@@ -62,8 +63,10 @@ class Run:
     draft: str = ""
     thinking: bool = False
     task: asyncio.Task | None = None
-    # When the last token (or the start) was; the watchdog compares it with config.STALL_S.
+    # When the last token (or the start) was. The watchdog allows config.FIRST_TOKEN_S before
+    # the first one (the model may be loading) and config.STALL_S between tokens after it.
     last_token: float = field(default_factory=time.monotonic)
+    got_token: bool = False
     stalled: bool = False
 
 
@@ -112,8 +115,16 @@ class Manager:
         self.stream: Stream = stream or _no_stream
         self.model_info: ModelInfo = model_info or _no_model
         self.active: Run | None = None
+        # A turn being set up (the claim is taken before the first await, so two requests
+        # that overlap can never both start one): "" until the idea is known, then its id.
+        self._claim: str | None = None
+        # Held by _finish while it writes a reply and clears the draft, and by view() while
+        # it reads the events and the draft, so a poll never sees the reply twice or not at all.
+        self._record = threading.Lock()
 
     def busy_with(self) -> str | None:
+        if self._claim is not None:
+            return self._claim or "starting"
         run = self.active
         if run is None or run.task is None or run.task.done():
             return None
@@ -121,23 +132,30 @@ class Manager:
 
     # ------------------------------------------------------------------------- turns ----
     async def start_new(self, prompt: str, kind: str, name: str | None = None) -> store.Idea:
-        self._check_free()
-        if kind not in store.KINDS:
-            kind = config.DEFAULT_KIND
-        idea = await asyncio.to_thread(self.store.create, prompt, kind, name)
-        await self._begin(idea, prompt, kind)
-        return idea
+        self._take_claim("")
+        try:
+            if kind not in store.KINDS:
+                kind = config.DEFAULT_KIND
+            idea = await asyncio.to_thread(self.store.create, prompt, kind, name)
+            self._claim = idea.id
+            await self._begin(idea, prompt, kind)
+            return idea
+        finally:
+            self._claim = None
 
     async def message(self, idea_id: str, text: str, kind: str | None = None) -> None:
         idea = self._idea(idea_id)
-        self._check_free()
-        meta = await asyncio.to_thread(self.store.meta, idea)
-        mode = kind if kind in store.KINDS else meta.get("kind")
-        if mode not in store.KINDS:
-            mode = config.DEFAULT_KIND
-        if mode != meta.get("kind"):
-            await asyncio.to_thread(self.store.update, idea, kind=mode)
-        await self._begin(idea, text, mode)
+        self._take_claim(idea_id)
+        try:
+            meta = await asyncio.to_thread(self.store.meta, idea)
+            mode = kind if kind in store.KINDS else meta.get("kind")
+            if mode not in store.KINDS:
+                mode = config.DEFAULT_KIND
+            if mode != meta.get("kind"):
+                await asyncio.to_thread(self.store.update, idea, kind=mode)
+            await self._begin(idea, text, mode)
+        finally:
+            self._claim = None
 
     async def cancel(self, idea_id: str) -> None:
         self._idea(idea_id)
@@ -148,9 +166,11 @@ class Manager:
         # The task writes what it had and `stopped`; wait a moment so the reply shows it.
         await asyncio.wait({run.task}, timeout=2.0)
 
-    def _check_free(self) -> None:
+    def _take_claim(self, idea_id: str) -> None:
+        # Synchronous, on the event loop: nothing else runs between the check and the claim.
         if self.busy_with() is not None:
             raise Busy(config.BUSY_LINE)
+        self._claim = idea_id
 
     def _idea(self, idea_id: str) -> store.Idea:
         try:
@@ -181,6 +201,7 @@ class Manager:
             try:
                 async for event in stream:
                     run.last_token = time.monotonic()
+                    run.got_token = True
                     kind = event.get("kind")
                     if kind == "content":
                         run.draft += event.get("text") or ""
@@ -216,13 +237,18 @@ class Manager:
         tick = max(0.01, min(1.0, config.STALL_S / 4))
         while True:
             await asyncio.sleep(tick)
-            if time.monotonic() - run.last_token > config.STALL_S:
+            limit = config.STALL_S if run.got_token else max(config.STALL_S, config.FIRST_TOKEN_S)
+            if time.monotonic() - run.last_token > limit:
                 run.stalled = True
                 if run.task is not None:
                     run.task.cancel()
                 return
 
     def _finish(self, run: Run, how: str, line: str) -> None:
+        with self._record:
+            self._finish_locked(run, how, line)
+
+    def _finish_locked(self, run: Run, how: str, line: str) -> None:
         idea = run.idea
         try:
             reply = run.draft.strip()
@@ -249,14 +275,16 @@ class Manager:
     # -------------------------------------------------------------------------- views ----
     def view(self, idea_id: str, after: int = 0) -> dict:
         idea = self._idea(idea_id)
-        run = self.active
-        running = run is not None and run.idea.id == idea_id and run.task is not None and not run.task.done()
-        self.store.recover(idea, running)
-        meta = self.store.meta(idea)
-        out = store.summary(meta)
-        out["events"] = self.store.events(idea, after)
-        out["draft"] = run.draft if running else ""
-        out["thinking"] = bool(running and run.thinking)
+        with self._record:
+            run = self.active
+            running = run is not None and run.idea.id == idea_id and run.task is not None and not run.task.done()
+            # A turn being set up for this idea is not one a stopped service left behind.
+            self.store.recover(idea, running or self._claim == idea_id)
+            meta = self.store.meta(idea)
+            out = store.summary(meta)
+            out["events"] = self.store.events(idea, after)
+            out["draft"] = run.draft if running else ""
+            out["thinking"] = bool(running and run.thinking)
         return out
 
 

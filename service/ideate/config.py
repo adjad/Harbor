@@ -59,8 +59,10 @@ MAX_OUTPUT_TOKENS = 1400
 # most of the budget (docs/modelbench). Off, so the first words come quickly.
 THINKING = False
 
-# A run with no new token for this long is stopped with a line why.
+# A turn with no new token for this long is stopped with a line why. Before the first token it
+# may wait longer: starting the engine and loading the General model come first.
 STALL_S = 120.0
+FIRST_TOKEN_S = 300.0
 
 # Sizes kept on disk and sent to the tab.
 EVENT_TEXT_CHARS = 12000

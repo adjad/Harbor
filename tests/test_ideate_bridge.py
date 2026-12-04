@@ -241,6 +241,7 @@ def test_an_empty_reply_and_a_silent_model_both_fail(tmp_path, monkeypatch):
         assert manager.view(idea.id)["status"] == "failed"
 
         monkeypatch.setattr(config, "STALL_S", 0.05)
+        monkeypatch.setattr(config, "FIRST_TOKEN_S", 0.05)
         manager, _ = make(tmp_path, FakeModel(hang=True))
         idea = await manager.start_new("y", "brainstorm")
         await settle(manager)
@@ -339,3 +340,83 @@ def test_main_hands_ideate_harbors_general_model():
     assert runner.manager().stream is main._ideate_stream
     assert runner.manager().model_info is main._ideate_model_info
     assert main._IDEATE_ROLE == "general"
+
+
+# ------------------------------------------------------------- review fixes (8da7ab9) ----
+
+def test_two_overlapping_starts_never_both_reach_the_model(tmp_path):
+    async def go():
+        manager, model = make(tmp_path)
+        model.gate = asyncio.Event()
+        results = await asyncio.gather(manager.start_new("one", "brainstorm"),
+                                       manager.start_new("two", "brainstorm"), return_exceptions=True)
+        assert sum(isinstance(r, runner.Busy) for r in results) == 1
+        idea = next(r for r in results if not isinstance(r, Exception))
+        assert manager.busy_with() == idea.id
+        for _ in range(5):
+            model.gate.set()
+            await asyncio.sleep(0.02)
+        await settle(manager)
+        assert len(model.calls) == 1 and manager.busy_with() is None
+        assert manager.view(idea.id)["status"] == "done"
+    asyncio.run(go())
+
+
+def test_a_follow_up_and_a_start_overlapping_are_one_turn(tmp_path):
+    async def go():
+        manager, model = make(tmp_path)
+        idea = await manager.start_new("first", "brainstorm")
+        await settle(manager)
+        results = await asyncio.gather(manager.message(idea.id, "more"), manager.start_new("other", "write"),
+                                       return_exceptions=True)
+        assert sum(isinstance(r, runner.Busy) for r in results) == 1
+        await settle(manager)
+        assert len(model.calls) == 2
+    asyncio.run(go())
+
+
+def test_a_claim_is_released_when_setting_up_fails(tmp_path, monkeypatch):
+    async def go():
+        manager, _ = make(tmp_path)
+        monkeypatch.setattr(manager.store, "create", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))
+        with pytest.raises(OSError):
+            await manager.start_new("x", "brainstorm")
+        assert manager.busy_with() is None
+    asyncio.run(go())
+
+
+def test_a_poll_while_a_turn_is_being_set_up_is_not_a_stopped_service(tmp_path):
+    s = store.Store(tmp_path / "ideas")
+    manager = runner.Manager(s)
+    idea = s.create("x", "brainstorm")
+    s.update(idea, status="running")
+    manager._claim = idea.id                       # the window between record() and self.active
+    view = manager.view(idea.id)
+    assert view["status"] == "running" and view["events"] == []
+    manager._claim = None
+
+
+def test_the_first_token_may_take_longer_than_the_gap_between_tokens(tmp_path, monkeypatch):
+    class SlowStart(FakeModel):
+        async def stream(self, messages, *, max_tokens, thinking):
+            self.calls.append(messages)
+            await asyncio.sleep(0.25)              # longer than STALL_S, shorter than FIRST_TOKEN_S
+            yield {"kind": "content", "text": "ready"}
+
+    async def go():
+        monkeypatch.setattr(config, "STALL_S", 0.1)
+        monkeypatch.setattr(config, "FIRST_TOKEN_S", 2.0)
+        manager, _ = make(tmp_path, SlowStart())
+        idea = await manager.start_new("x", "brainstorm")
+        await settle(manager)
+        assert manager.view(idea.id)["status"] == "done"
+    asyncio.run(go())
+
+
+def test_blank_words_are_refused(routes):
+    client, _, model = routes
+    assert client.post("/ideate/ideas", json={"prompt": "   \n "}).status_code == 422
+    started = client.post("/ideate/ideas", json={"prompt": "garden party"}).json()
+    wait_done(client, started["id"])
+    assert client.post(f"/ideate/ideas/{started['id']}/message", json={"text": "\t"}).status_code == 422
+    assert len(model.calls) == 1
