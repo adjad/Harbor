@@ -687,6 +687,8 @@ from service.advanced_settings_api import router as advanced_settings_router  # 
 app.include_router(advanced_settings_router)
 from service.attachment_api import router as attachment_router
 app.include_router(attachment_router)
+from service.text_me_api import router as text_me_router  # noqa: E402
+app.include_router(text_me_router)
 from service.meetings_api import router as meetings_router
 app.include_router(meetings_router)
 from service.personal_style_api import router as personal_style_router
