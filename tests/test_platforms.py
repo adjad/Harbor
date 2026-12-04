@@ -1,0 +1,471 @@
+"""Connected chat platforms (service/platforms): the store, the selection, the
+local API's native-only rules, tokens never leaving the Keychain path, the
+view_chats/send_chat tools and their safety classification, sync status, and
+the delegate seam. Every name, id, token and message here is invented."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import shutil
+import stat
+import time
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from service.paths import MOE_DIR
+from service.platforms import api, credentials, registry, selection, store
+from service.platforms.base import AdapterStatus, Channel, SendResult
+from service.platforms.slack import SlackAdapter
+from service.platforms.store import ChatMessage
+
+# Invented credential shapes; none of them is a real token.
+FAKE_SLACK_USER = "xoxp-1111111111-2222222222-3333333333-" + "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
+FAKE_SLACK_APP = "xapp-1-A0FAKE0001-4444444444444-" + "f" * 64
+FAKE_DISCORD = "MTIzNDU2Nzg5MDEyMzQ1Njc4OQ.Gabcde." + "Q" * 38
+
+NOW = time.time()
+
+
+class ConnectedSlack(SlackAdapter):
+    """A Slack adapter that says it is connected and records what it sends."""
+
+    def __init__(self, outcome: SendResult | None = None):
+        self.sent: list[tuple[str, str]] = []
+        self.outcome = outcome or SendResult("sent")
+        self.token_seen = ""
+
+    def status(self) -> AdapterStatus:
+        return AdapterStatus(connected=True, state="connected", account_label="Example Team")
+
+    async def connect(self) -> AdapterStatus:
+        self.token_seen = await credentials.read_token_async("slack-user") or ""
+        logging.getLogger("service.platforms").info("connected slack")
+        return self.status()
+
+    async def list_channels(self):
+        return [Channel("C100", "#general", "channel", "T1", "Example Team"),
+                Channel("C200", "#random", "channel", "T1", "Example Team"),
+                Channel("D300", "Sam Rivera", "dm", "T1", "Example Team")]
+
+    async def send(self, target: str, text: str) -> SendResult:
+        self.sent.append((target, text))
+        return self.outcome
+
+
+@pytest.fixture(autouse=True)
+def clean_state(monkeypatch):
+    shutil.rmtree(MOE_DIR / "platforms", ignore_errors=True)
+    store._reset_for_tests()
+    selection._reset_for_tests()
+    credentials.forget()
+    registry.adapters()
+    original = dict(registry._adapters)
+    yield
+    registry._adapters.clear()
+    registry._adapters.update(original)
+    store._reset_for_tests()
+    selection._reset_for_tests()
+    credentials.forget()
+    shutil.rmtree(MOE_DIR / "platforms", ignore_errors=True)
+    registry.sync_tool_availability()
+
+
+def connect_fake(monkeypatch, outcome: SendResult | None = None) -> ConnectedSlack:
+    fake = ConnectedSlack(outcome)
+    registry._adapters["slack"] = fake
+    selection.set_discovered("slack", asyncio.run(fake.list_channels()))
+    return fake
+
+
+def msg(channel="C100", mid="m1", text="lunch at noon?", ts=None, sender="Sam Rivera",
+        direction="in", unread=None, label="#general") -> ChatMessage:
+    return ChatMessage(platform="slack", channel_id=channel, channel_label=label,
+                       channel_kind="channel", sender_id="U1", sender_name=sender,
+                       direction=direction, timestamp=ts or NOW - 60, text=text,
+                       message_id=mid, unread=unread)
+
+
+def mode(path) -> int:
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+# --- selection ----------------------------------------------------------------
+
+def test_nothing_is_selected_by_default(monkeypatch):
+    connect_fake(monkeypatch)
+    assert selection.selected("slack") == frozenset()
+    assert [c.id for c in selection.discovered("slack")] == ["C100", "C200", "D300"]
+    assert mode(selection.PATH) == 0o600
+
+
+def test_unknown_ids_are_never_selected(monkeypatch):
+    connect_fake(monkeypatch)
+    result = selection.set_selected("slack", ["C100", "C999"], revision_number=3)
+    assert result["selected"] == ["C100"] and result["revision"] == 3
+
+
+def test_a_channel_that_disappears_is_deselected_and_erased(monkeypatch):
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100", "C200"])
+    store.add(msg(channel="C200", mid="x"))
+    selection.set_discovered("slack", [Channel("C100", "#general")])
+    assert selection.selected("slack") == {"C100"}
+    assert store.messages("slack") == []
+
+
+# --- store --------------------------------------------------------------------
+
+def test_unselected_channels_are_never_stored(monkeypatch):
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    assert store.add(msg(channel="C100", mid="a"))
+    assert not store.add(msg(channel="C200", mid="b"))
+    kept = store.replace("slack", [msg(channel="C200", mid="c").to_dict(),
+                                   msg(channel="C100", mid="d").to_dict()])
+    assert kept == 1
+    assert [m.message_id for m in store.messages("slack")] == ["d"]
+    on_disk = (store.ROOT / "slack" / "messages.json").read_text()
+    assert '"c"' not in on_disk and "C200" not in on_disk
+    assert mode(store.ROOT / "slack" / "messages.json") == 0o600
+
+
+def test_deselecting_erases_stored_messages_on_disk_at_once(monkeypatch):
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100", "C200"])
+    store.replace("slack", [msg(channel="C100", mid="a"), msg(channel="C200", mid="b",
+                                                                text="the gate code changed")])
+    selection.set_selected("slack", ["C100"])
+    assert [m.message_id for m in store.messages("slack")] == ["a"]
+    assert "gate code" not in (store.ROOT / "slack" / "messages.json").read_text()
+    # A restart reads back only what is selected.
+    store._reset_for_tests()
+    assert [m.message_id for m in store.messages("slack")] == ["a"]
+
+
+def test_erase_removes_the_file(monkeypatch):
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    store.replace("slack", [msg()])
+    store.erase("slack")
+    assert not (store.ROOT / "slack" / "messages.json").exists()
+    assert store.messages("slack") == []
+
+
+def test_store_is_bounded_by_count_and_age(monkeypatch):
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    monkeypatch.setattr(store, "MAX_MESSAGES", 3)
+    old = msg(mid="old", ts=NOW - (store.MAX_AGE_DAYS + 1) * 86400)
+    assert not store.add(old)
+    store.replace("slack", [msg(mid=f"m{i}", ts=NOW - 100 + i) for i in range(6)] + [old])
+    assert [m.message_id for m in store.messages("slack")] == ["m3", "m4", "m5"]
+
+
+def test_malformed_records_are_dropped():
+    assert ChatMessage.from_dict({"platform": "slack", "channel_id": "C1"}) is None
+    assert ChatMessage.from_dict({"platform": "teams", "channel_id": "C1", "message_id": "x",
+                                  "timestamp": NOW}) is None
+    record = ChatMessage.from_dict({"platform": "slack", "channel_id": "C1", "message_id": "x",
+                                    "timestamp": NOW, "url": "javascript:alert(1)",
+                                    "text": "x" * 10_000})
+    assert record.url == "" and len(record.text) == store.MAX_TEXT_CHARS
+
+
+def test_state_machine_matches_messages(monkeypatch):
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    assert store.sync_state("slack") == "syncing"
+    store.replace("slack", [msg()])
+    assert store.sync_state("slack") == "ready"
+    store.mark_unavailable("slack", "The network dropped.", "network")
+    assert store.sync_state("slack") == "ready" and store.stale("slack")["stale"]
+    assert store.messages("slack")
+    store.mark_unavailable("slack", "The token was revoked.", "auth")
+    assert store.sync_state("slack") == "unavailable"
+    assert store.unavailable("slack") == ("The token was revoked.", "auth")
+
+
+# --- API ----------------------------------------------------------------------
+
+def client() -> TestClient:
+    app = FastAPI()
+    app.include_router(api.router)
+    return TestClient(app)
+
+
+def test_writes_are_native_only(monkeypatch):
+    connect_fake(monkeypatch)
+    c = client()
+    body = {"selected": ["C100"]}
+    assert c.post("/platforms/slack/channels", json=body,
+                  headers={"Origin": "https://example.com"}).status_code == 403
+    assert c.post("/platforms/slack/channels", content=b'{"selected": []}',
+                  headers={"Content-Type": "text/plain"}).status_code == 415
+    ok = c.post("/platforms/slack/channels", json={**body, "revision": 2})
+    assert ok.status_code == 200
+    assert ok.json()["selected"] == ["C100"] and ok.json()["current"] and ok.json()["revision"] == 2
+    assert c.post("/platforms/nope/connect", json={}).status_code == 404
+
+
+@pytest.mark.parametrize("body", [
+    {"token": "anything-at-all-here"},
+    {"selected": [], "note": FAKE_SLACK_USER},
+    {"selected": [FAKE_DISCORD]},
+    {"selected": [], "slack_app": FAKE_SLACK_APP},
+])
+def test_a_token_is_refused_and_never_echoed(monkeypatch, body):
+    connect_fake(monkeypatch)
+    reply = client().post("/platforms/slack/channels", json=body)
+    assert reply.status_code == 400
+    for token in (FAKE_SLACK_USER, FAKE_DISCORD, FAKE_SLACK_APP):
+        assert token not in reply.text
+
+
+def test_tokens_never_appear_in_responses_or_logs(monkeypatch, caplog):
+    fake = connect_fake(monkeypatch)
+
+    class Done:
+        returncode, stderr = 0, b""
+        stdout = (FAKE_SLACK_USER + "\n").encode()
+    monkeypatch.setattr(credentials, "_security", lambda args: Done())
+    caplog.set_level(logging.DEBUG)
+    c = client()
+    connected = c.post("/platforms/slack/connect", json={})
+    listing = c.get("/platforms")
+    assert fake.token_seen == FAKE_SLACK_USER            # the adapter did get it from the Keychain
+    for reply in (connected, listing):
+        assert reply.status_code == 200
+        assert FAKE_SLACK_USER not in reply.text
+    slack = next(p for p in listing.json()["platforms"] if p["id"] == "slack")
+    assert slack["credentials"]["slack-user"] is True     # a yes/no, never the value
+    assert FAKE_SLACK_USER not in caplog.text
+
+
+def test_disconnect_erases_messages_selection_and_keychain(monkeypatch):
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    store.replace("slack", [msg()])
+    deleted = []
+    monkeypatch.setattr(credentials, "delete", lambda account: deleted.append(account) or True)
+    reply = client().post("/platforms/slack/disconnect", json={})
+    assert reply.status_code == 200
+    assert store.messages("slack") == [] and selection.discovered("slack") == []
+    assert sorted(deleted) == ["slack-app", "slack-bot", "slack-user"]
+
+
+def test_native_sync_only_for_native_readers_and_only_when_connected(monkeypatch):
+    c = client()
+    assert c.post("/platforms/slack/sync", json={"records": []}).status_code == 409
+    # The stub WhatsApp adapter is not connected: nothing is kept.
+    record = {"platform": "whatsapp", "channel_id": "chat-1", "message_id": "w1",
+              "timestamp": NOW, "text": "see you there"}
+    reply = c.post("/platforms/whatsapp/sync", json={"records": [record],
+                                                     "channels": [{"id": "chat-1", "label": "Sam"}]})
+    assert reply.json() == {"ok": True, "connected": False, "stored": 0}
+    assert selection.discovered("whatsapp") == []
+
+
+def test_native_sync_keeps_selected_chats_only(monkeypatch):
+    from service.platforms.whatsapp import WhatsAppAdapter
+
+    class On(WhatsAppAdapter):
+        def status(self):
+            return AdapterStatus(connected=True, state="connected")
+    registry._adapters["whatsapp"] = On()
+    c = client()
+    channels = [{"id": "chat-1", "label": "Sam", "kind": "dm"},
+                {"id": "chat-2", "label": "Book club", "kind": "group"}]
+    records = [{"platform": "whatsapp", "channel_id": cid, "message_id": f"w{cid}",
+                "timestamp": NOW, "text": "hello"} for cid in ("chat-1", "chat-2")]
+    first = c.post("/platforms/whatsapp/sync", json={"records": records, "channels": channels})
+    assert first.json()["stored"] == 0                     # nothing picked yet
+    selection.set_selected("whatsapp", ["chat-2"])
+    second = c.post("/platforms/whatsapp/sync", json={"records": records, "channels": channels})
+    assert second.json()["stored"] == 1
+    assert [m.channel_id for m in store.messages("whatsapp")] == ["chat-2"]
+    failed = c.post("/platforms/whatsapp/sync", json={
+        "diagnostics": {"available": False, "reason": "Harbor needs Full Disk Access.",
+                        "reason_kind": "full_disk_access"}})
+    assert failed.status_code == 200
+    assert store.sync_state("whatsapp") == "unavailable"
+
+
+# --- redaction ----------------------------------------------------------------
+
+@pytest.mark.parametrize("token", [FAKE_SLACK_USER, FAKE_SLACK_APP, FAKE_DISCORD,
+                                   "xoxb-" + "9" * 12 + "-" + "8" * 12 + "-" + "Z" * 24])
+def test_platform_tokens_are_redacted(token):
+    from service.safety.redaction import PLACEHOLDER, scrub
+    cleaned, count = scrub(f"here it is: {token} thanks")
+    assert token not in cleaned and PLACEHOLDER in cleaned and count == 1
+
+
+@pytest.mark.parametrize("text", ["see commit 3e100abb3e100abb3e100abb3e100abb3e100abb",
+                                  "version 1.2.3 of the app", "Meet at Main.Street.Cafe tomorrow"])
+def test_ordinary_text_is_not_redacted(text):
+    from service.safety.redaction import scrub
+    assert scrub(text) == (text, 0)
+
+
+# --- tools and safety -----------------------------------------------------------
+
+def test_tools_are_registered_hidden_until_a_platform_connects(monkeypatch):
+    import service.tools  # noqa: F401
+    from service.tools.registry import REGISTRY, is_tool_routable
+    assert REGISTRY["view_chats"].category == "chats_read"
+    assert REGISTRY["send_chat"].category == "chats_send"
+    registry.sync_tool_availability()
+    assert not is_tool_routable("view_chats") and not is_tool_routable("send_chat")
+    connect_fake(monkeypatch)
+    registry.sync_tool_availability()
+    assert is_tool_routable("view_chats") and is_tool_routable("send_chat")
+
+
+def test_send_always_confirms_and_is_never_grantable(monkeypatch):
+    from service.safety import grants, policy
+    from service.safety.policy import ALWAYS_CONFIRM_CATEGORIES, Tier, decide
+    assert "chats_send" in ALWAYS_CONFIRM_CATEGORIES
+    monkeypatch.setattr(policy, "full_access", lambda: True)
+    decision = decide("chats_send", {"app": "slack", "to": "#general", "text": "hi"}, tool="send_chat")
+    assert decision.tier == Tier.CONFIRM
+    assert "send_chat" in grants._NEVER_GRANTABLE
+    from service.safety.intent_guard import _IMMEDIATE_SENDS, _SEND_CATEGORIES
+    assert "chats_send" in _SEND_CATEGORIES and "send_chat" in _IMMEDIATE_SENDS
+
+
+def test_read_content_is_untrusted_and_personal():
+    from service.model_only import PERSONAL_SOURCE_CATEGORIES
+    from service.router.model_led import OFFERED_SEND_CATEGORIES, READ_CATEGORIES
+    from service.safety.policy import UNTRUSTED_CONTENT_CATEGORIES, turn_reads_untrusted
+    assert "chats_read" in UNTRUSTED_CONTENT_CATEGORIES
+    assert turn_reads_untrusted("view_chats", "chats_read", {"app": "slack"})
+    assert "chats_read" in READ_CATEGORIES and "chats_read" in PERSONAL_SOURCE_CATEGORIES
+    assert "chats_send" not in OFFERED_SEND_CATEGORIES
+
+
+def test_send_chat_is_in_every_outbound_truthfulness_list():
+    from service.agent import loop
+    from service.assistant import outbox  # noqa: F401
+    from service.tools import action_tools, registry as tools
+    assert "send_chat" in tools._NOT_SENT_TOOLS and tools._TOOL_EFFECTS["send_chat"] == "sent"
+    assert "chats_send" in tools._MUTATING_CATEGORIES
+    assert {"send_chat"} <= loop._EFFECT_TOOLS & loop._TERMINAL_OUTBOUND_DENIALS & loop._ASK_SEND_TOOLS
+    assert "send_chat" in action_tools._OUTBOUND_PREVIEW_TOOLS
+    tools._OutboundUnknownResult("x", operation="send_chat", action_id="a1")
+
+
+def run_send(**kwargs):
+    import service.tools  # noqa: F401
+    from service.tools.registry import REGISTRY
+    return asyncio.run(REGISTRY["send_chat"].func(**kwargs))
+
+
+def test_send_chat_reports_a_confirmed_send(monkeypatch):
+    from service.tools.registry import classify_tool_outcome, not_sent_receipt, REGISTRY
+    fake = connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    result = run_send(app="slack", to="#general", text="Build is green.")
+    assert fake.sent == [("C100", "Build is green.")]
+    assert result == "Sent to #general on Slack."
+    assert classify_tool_outcome("send_chat", result).status == "succeeded"
+    assert not not_sent_receipt(REGISTRY["send_chat"], result)
+
+
+def test_send_chat_never_reaches_an_unpicked_chat(monkeypatch):
+    from service.tools.registry import REGISTRY, classify_tool_outcome, not_sent_receipt
+    fake = connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    result = run_send(app="slack", to="#random", text="hello")
+    assert fake.sent == []
+    assert not_sent_receipt(REGISTRY["send_chat"], result)
+    assert classify_tool_outcome("send_chat", result).status == "failed"
+
+
+def test_send_chat_not_sent_and_unknown_outcomes(monkeypatch):
+    from service.tools.registry import _OutboundUnknownResult, REGISTRY, classify_tool_outcome, not_sent_receipt
+    connect_fake(monkeypatch, SendResult("not_sent", "channel archived", dispatch_started=False))
+    selection.set_selected("slack", ["C100"])
+    refused = run_send(app="slack", to="#general", text="hello")
+    assert not_sent_receipt(REGISTRY["send_chat"], refused)
+    connect_fake(monkeypatch, SendResult("not_sent", "timeout", dispatch_started=True))
+    selection.set_selected("slack", ["C100"])
+    unclear = run_send(app="slack", to="#general", text="hello")
+    assert type(unclear) is _OutboundUnknownResult
+    assert classify_tool_outcome("send_chat", unclear).status == "unknown"
+    connect_fake(monkeypatch, SendResult("handed_over"))
+    selection.set_selected("slack", ["C100"])
+    handed = run_send(app="slack", to="#general", text="hello")
+    assert handed.startswith("Handed to Slack for #general.")
+    assert classify_tool_outcome("send_chat", handed).status == "succeeded"
+
+
+def test_send_chat_when_nothing_is_connected_sends_nothing():
+    from service.tools.registry import REGISTRY, not_sent_receipt
+    result = run_send(app="discord", to="#general", text="hello")
+    assert not_sent_receipt(REGISTRY["send_chat"], result)
+
+
+def test_the_card_shows_app_recipient_and_text(monkeypatch):
+    from service.tools.action_tools import confirm_preview, outbound_content_problem
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    preview = confirm_preview("send_chat", {"app": "slack", "to": "general", "text": "On my way"})
+    assert preview == "App: Slack\nTo: #general\n\nOn my way"
+    assert outbound_content_problem("send_chat", {"text": "Hi [Your Name]"})
+
+
+def test_view_chats_reads_selected_chats_with_secrets_masked(monkeypatch):
+    import service.tools  # noqa: F401
+    from service.tools.registry import REGISTRY
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100", "C200"])
+    store.replace("slack", [
+        msg(mid="a", text=f"the deploy key is {FAKE_SLACK_USER}"),
+        msg(mid="b", channel="C200", label="#random", text="pizza friday?", ts=NOW - 30),
+    ])
+    out = asyncio.run(REGISTRY["view_chats"].func(app="slack"))
+    assert "pizza friday?" in out and "Sam Rivera" in out
+    assert FAKE_SLACK_USER not in out
+    one = asyncio.run(REGISTRY["view_chats"].func(app="slack", channel="random"))
+    assert "pizza" in one and "deploy key" not in one
+    none = asyncio.run(REGISTRY["view_chats"].func(app="slack", query="tacos"))
+    assert none.startswith("No Slack messages matching")
+
+
+def test_view_chats_says_what_is_missing():
+    import service.tools  # noqa: F401
+    from service.tools.registry import REGISTRY
+    out = asyncio.run(REGISTRY["view_chats"].func(app="discord"))
+    assert "isn't connected" in out
+    assert "Unknown app" in asyncio.run(REGISTRY["view_chats"].func(app="teams"))
+
+
+# --- sync status ----------------------------------------------------------------
+
+def test_platform_sources_show_only_when_connected_and_never_block_the_daily_summary(monkeypatch):
+    from service.assistant import sync_status
+    assert set(sync_status.PLATFORM_SOURCE_IDS).isdisjoint(sync_status.DAILY_SOURCE_IDS)
+    assert "slack" not in sync_status.shown_source_ids()
+    connect_fake(monkeypatch)
+    assert "slack" in sync_status.shown_source_ids()
+    row = sync_status.source_status("slack")
+    assert row["label"] == "Slack" and row["state"] == "syncing"
+    assert sync_status.source_status("discord")["state"] == "disabled"
+
+
+# --- delegate seam --------------------------------------------------------------
+
+def test_delegate_answers_not_enabled_and_reads_nothing():
+    from service import delegate
+    request = delegate.DelegateRequest(platform="slack", workspace_id="T1", channel_id="C100",
+                                       asker_id="U9", asker_name="Alex Kim",
+                                       text="is she free thursday?", private_possible=True)
+    reply = asyncio.run(delegate.handle(request))
+    assert reply == delegate.DelegateReply(delegate.NOT_ENABLED, "private")
+    public = asyncio.run(delegate.handle(delegate.DelegateRequest(
+        "discord", "G1", "C1", "U2", "Jo", "free friday?")))
+    assert public.visibility == "channel"
+    assert asyncio.run(delegate.handle("not a request")) is None

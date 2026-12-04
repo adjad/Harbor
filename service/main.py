@@ -584,6 +584,10 @@ async def lifespan(app: FastAPI):
         timers_alarms.rearm_all()
     except Exception:  # noqa: BLE001 — a bad timer store never blocks startup
         pass
+    # Connected chat apps (service/platforms): their tools are hidden while none is
+    # connected; listeners start in the background, never awaited here.
+    from service.platforms import registry as chat_platforms
+    platforms_task = asyncio.create_task(chat_platforms.start_all())
     # A10 WP3: serves the app's private bridge socket only when the app launched
     # this process with one (a browser enabled by the user). Otherwise this is a no-op.
     bridge_link = None
@@ -629,6 +633,8 @@ async def lifespan(app: FastAPI):
             bridge_link.stop()
         recovery_task.cancel()
         attachment_prune_task.cancel()
+        platforms_task.cancel()
+        await step("chat platforms", chat_platforms.stop_all(), _SHUTDOWN_STEP_SECONDS)
         for task in (cache_sweep_task, *started_tasks):
             task.cancel()
         await step("background tasks", asyncio.gather(recovery_task, attachment_prune_task, cache_sweep_task,
@@ -684,6 +690,8 @@ from service.power_api import router as power_router
 app.include_router(power_router)
 from service.advanced_settings_api import router as advanced_settings_router  # noqa: E402
 app.include_router(advanced_settings_router)
+from service.platforms.api import router as platforms_router  # noqa: E402
+app.include_router(platforms_router)   # Settings › Apps: WhatsApp, Slack, Discord
 from service.attachment_api import router as attachment_router
 app.include_router(attachment_router)
 from service.meetings_api import router as meetings_router
@@ -3672,9 +3680,9 @@ async def agent(body: dict[str, Any]):
                     sid, req_id, tool.name, args,
                     outbound=opaque_effect(tool.category)
                     or tool.name in OPAQUE_OUTBOUND_TOOLS
-                    or tool.category in {"email_send", "messages_send", "network_write"}
+                    or tool.category in {"email_send", "messages_send", "network_write", "chats_send"}
                     or tool.name in {"send_message", "send_email", "reply_to_email",
-                                     "forward_email", "schedule_send"})
+                                     "forward_email", "schedule_send", "send_chat"})
 
             def finish_model_action(claim, verified, **refusal):
                 return store.finish_model_effect(sid, claim, verified=verified, **refusal)
@@ -4422,8 +4430,9 @@ async def assistant_upcoming(days: int = 7) -> dict[str, Any]:
 async def assistant_sync_status(sources: str = "calendar,reminders,email,messages") -> dict[str, Any]:
     """Small progress-only payload: polling must not repeatedly copy calendar
     event titles/identifiers from the full connector status."""
-    from service.assistant.sync_status import SOURCE_IDS, sources_snapshot
-    wanted = [source for source in sources.split(",") if source in SOURCE_IDS]
+    from service.assistant.sync_status import shown_source_ids, sources_snapshot
+    shown = shown_source_ids()
+    wanted = [source for source in sources.split(",") if source in shown]
     return sources_snapshot(wanted)
 
 

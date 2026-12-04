@@ -192,7 +192,7 @@ _ADDRESSEE_RE = re.compile(
 _OUTBOUND_INTENT_RE = re.compile(
     r"\b(?:send|sent|sending|re-?send|text(?:ing|ed)?|txt|e-?mail\w*|emial|mail|reply|respond|"
     r"answer|write\s+(?:back|to)|forward|fwd|i?message|msg|sms|dm|notify|inform|cc|bcc|"
-    r"loop\s+in|share|unsubscribe|call|ring|phone|dial|facetime|fax|whatsapp|slack|signal|"
+    r"loop\s+in|share|unsubscribe|call|ring|phone|dial|facetime|fax|whatsapp|slack|signal|discord|"
     r"contact|ask|invite|thank|wish|congratulat\w*|apologi[sz]e|accept|decline|"
     r"get\s+back\s+to|get\s+in\s+touch|reach\s+out|hit\s+(?:\w+\s+)?up|holler|"
     r"pass\s+(?:this|that|it)\s+along|follow\s+up|check\s+in\s+with|confirm\s+with|check\s+with|"

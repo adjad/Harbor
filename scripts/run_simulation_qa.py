@@ -915,6 +915,10 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_study_store.py",
     "tests/test_study_api.py",
     "tests/test_study_connector.py",
+    # Connected chat platforms (service/platforms): scratch store and selection under the
+    # test's HARBOR_HOME, fake adapters, a stubbed Keychain reader and an in-process
+    # TestClient; no Keychain, network, WhatsApp, Slack or Discord.
+    "tests/test_platforms.py",
     "tests/test_study_generate.py",
     "tests/test_study_canvas_parse.py",
     "tests/test_study_plan.py",

@@ -37,7 +37,7 @@ Emit = Callable[[dict], Awaitable[None]]
 
 _EFFECT_TOOLS = frozenset({
     "send_message", "send_email", "reply_to_email", "forward_email", "schedule_send",
-    "draft_message", "draft_email", "add_reminder", "update_reminder",
+    "send_chat", "draft_message", "draft_email", "add_reminder", "update_reminder",
     "add_calendar_event", "update_event", "commit_private_meeting",
     "complete_reminder", "cancel_event", "clear_past_reminders", "clear_reminders",
     "cancel_scheduled_send", "toggle_setting",
@@ -46,6 +46,7 @@ _EFFECT_TOOLS = frozenset({
 })
 _TERMINAL_OUTBOUND_DENIALS = frozenset({
     "send_message", "send_email", "reply_to_email", "forward_email", "schedule_send",
+    "send_chat",
 })
 _CLOUD_PUBLIC_READ_TOOLS = frozenset({
     "web_search", "get_weather", "get_stock_price",
@@ -77,7 +78,8 @@ def _cloud_public_raw_evidence(value: object) -> str:
     return "\n".join(safe) if safe else "(no usable public tool evidence found.)"
 
 
-_DRAFTING_TOOLS = frozenset({"send_message", "draft_message", "send_email", "draft_email", "reply_to_email"})
+_DRAFTING_TOOLS = frozenset({"send_message", "draft_message", "send_email", "draft_email", "reply_to_email",
+                             "send_chat"})
 
 
 def _count_tool_use(tool: str) -> None:
@@ -147,6 +149,7 @@ _MAX_DRAFT_REWRITES = 2
 # retried with a stale revision. Other effects compare all their arguments.
 _EFFECT_TARGET_ARGS = {
     "send_message": ("to",), "send_email": ("to",), "schedule_send": ("channel", "to"),
+    "send_chat": ("app", "to"),
     "reply_to_email": ("message_id",), "forward_email": ("message_id", "to"),
     "toggle_setting": ("setting",), "delete_knowledge": ("record_id",),
 }
@@ -326,6 +329,8 @@ SYSTEM = (
     "their messages through these tools — never claim you cannot and never "
     "give a generic tutorial on how to use the Messages app. If the user "
     "names a specific day, pass it as `day`.\n"
+    "  WhatsApp, Slack and Discord are separate apps: `view_chats`/`send_chat` "
+    "with `app`, only when the user names one.\n"
     "- For anything the user wrote down or saved in Notes — an idea, a list, a "
     "code, project notes — call `search_notes` with a keyword `query`. This is "
     "always RAW verbatim content (there is no separate summary tool for notes).\n"
@@ -784,7 +789,7 @@ _ASK_WANTS_WORDING = re.compile(
     r"|\bwhat\s+(?:would|do|should)\s+you\s+(?:like|want)\s+(?:me\s+)?(?:it\s+)?to\s+(?:say|send|write|read)\b"
     r"|\bwhat\s+(?:should|do)\s+(?:i|you\s+want\s+the\s+message\s+to|the\s+(?:message|text|email))\s+say\b"
     r"|\b(?:provide|give|share|tell)\s+(?:me\s+)?the\s+(?:text|message|wording|content)\b", re.I)
-_ASK_SEND_TOOLS = frozenset({"send_message", "schedule_send", "send_email"})
+_ASK_SEND_TOOLS = frozenset({"send_message", "schedule_send", "send_email", "send_chat"})
 # Prose around a tool call the model wrote as text, claiming the action ran:
 # "I've sent the email." Nothing ran, so it is never shown (0.5.0 dev8 audit).
 _ASK_DONE_CLAIM = re.compile(
@@ -1770,6 +1775,7 @@ _SOURCE_LABELS = {
     "read_message_attachments": "From your Messages files",
     "summarize_messages": "From your messages",
     "view_messages": "From your messages",
+    "view_chats": "From your chats",
     "lookup_contact": "From your contacts",
     "list_contacts": "From your contacts",
     "recall": "From what you've told me",
@@ -3536,7 +3542,7 @@ async def run_agent(
         """`narration`: `text` is the model's own answer (or its summary of the
         results), not a fallback built from the tool results."""
         uncertain = [outcome for name, outcome in tool_outcomes
-                     if name in {"send_email", "send_message", "forward_email", "reply_to_email"}
+                     if name in {"send_email", "send_message", "forward_email", "reply_to_email", "send_chat"}
                      and outcome.status == "unknown"]
         if uncertain:
             # A missing receipt proves neither sent nor not sent. Stop before
@@ -3905,7 +3911,7 @@ async def run_agent(
                 await emit({"type": "done"})
                 return response
         elif (_direct_outcome.status == "unknown"
-              and _name in {"send_email", "send_message", "forward_email", "reply_to_email"}):
+              and _name in {"send_email", "send_message", "forward_email", "reply_to_email", "send_chat"}):
             response = _verified_final(_direct_outcome.text)
             await emit({"type": "text", "text": response})
             await emit({"type": "done"})
@@ -6180,7 +6186,7 @@ async def run_agent(
                     await emit({"type": "done"})
                     return response
             elif (outcome.status == "unknown"
-                  and name in {"send_email", "send_message", "forward_email", "reply_to_email"}):
+                  and name in {"send_email", "send_message", "forward_email", "reply_to_email", "send_chat"}):
                 response = _verified_final(outcome.text)
                 await emit({"type": "text", "text": response})
                 await emit({"type": "done"})

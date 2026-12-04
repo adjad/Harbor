@@ -54,6 +54,7 @@ _NAME = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 READ_CATEGORIES = frozenset({
     "fs_read", "screen", "assistant_read", "email_read", "messages_read",
     "notes_read", "browser_history_read", "web_read", "mcp_read", "system_read", "compute",
+    "chats_read",
 })
 PRIVATE_EGRESS_TOOLS = frozenset({
     "web_search", "web_fetch", "http_request", "run_shell", "run_applescript",
@@ -215,7 +216,7 @@ def opaque_effect(category: str) -> bool:
             "messages_write", "assistant_write", "notes_write", "system_write",
             "app_control", "clipboard", "calendar_write", "reminders_write",
             "email_draft", "email_triage", "messages_draft", "scheduled_send",
-            "timer_write", "network_active", "harbor_admin",
+            "timer_write", "network_active", "harbor_admin", "chats_send",
         })
 
 
@@ -416,6 +417,7 @@ _MODULE_FAMILIES = {
     "tool_authoring": "skills",
     "proactive_tools": "calendar",
     "ask_tools": "study",
+    "chat_tools": "messages_contacts",
 }
 _ACTIVITY_TOOLS = frozenset({"daily_brief", "get_recent_activity", "harbor_status",
                            "harbor_capabilities", "sync_sources", "search_coverage"})
@@ -667,6 +669,8 @@ def continuation_requires_baseline(prompt: str, last_assistant: str | None) -> b
 
 # The always-confirmed outbound categories (safety/policy._ALWAYS_CONFIRM_OUTBOUND
 # minus scheduled and network sends): their card is the user's authorization.
+# chats_send (send_chat) is deliberately not here: a bare "sure" after an offer
+# to text or email must not reach WhatsApp, Slack or Discord instead.
 OFFERED_SEND_CATEGORIES = frozenset({"messages_send", "email_send"})
 _SEND_OFFER = re.compile(
     r"\b(?:i\s+can|i\s+could|should\s+i|shall\s+i|want\s+me\s+to|would\s+you\s+like\s+me\s+to|"

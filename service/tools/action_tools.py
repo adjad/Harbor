@@ -41,7 +41,7 @@ _EMAIL_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$")
 
 _OUTBOUND_PREVIEW_TOOLS = {
     "send_message", "draft_message", "send_email", "draft_email", "reply_to_email",
-    "schedule_send", "forward_email",
+    "schedule_send", "forward_email", "send_chat",
 }
 # Not outbound text, but the card must still show what will run or change:
 # the command or script itself, and the file a write or move touches.
@@ -255,6 +255,8 @@ def confirm_preview(tool: str, args: dict) -> str | None:
         return _cancel_scheduled_preview(args)
     if tool not in _OUTBOUND_PREVIEW_TOOLS:
         return None
+    if tool == "send_chat":
+        return _chat_preview(args)
     if tool == "forward_email":
         to = ", ".join(_card_recipient(r, want_email=True) for r in _split_recipients(
             str(args.get("to", "")))) or "(no recipient given)"
@@ -690,6 +692,7 @@ def _looks_truncated(text: str) -> bool:
 # Fields whose content is the thing a human would be approving, per tool.
 _OUTBOUND_CONTENT_FIELDS = {
     "send_message": ("text",),
+    "send_chat": ("text",),
     "send_email": ("subject", "body"),
     "reply_to_email": ("body",),
     "schedule_send": ("subject", "body", "text"),
@@ -718,7 +721,7 @@ def outbound_content_problem(tool: str, args: dict) -> str | None:
     if any(_looks_truncated(p) for p in parts):
         correction = (
             f"Rewrite the complete text in {tool}'s arguments for the approval preview."
-            if tool in {"send_email", "send_message", "reply_to_email"} else
+            if tool in {"send_email", "send_message", "reply_to_email", "send_chat"} else
             f"Write the FULL text out in your reply first, then pass that same complete text to {tool}.")
         return (f"(NOT {verb} — the draft looks cut off mid-sentence rather "
                 f"than a complete message. {correction})")
@@ -2002,3 +2005,105 @@ async def send_message(to: str, text: str, confirmed_self_send: bool = False,
     return f"{MESSAGE_HANDED_OVER_PREFIX}{display}. {MESSAGE_HANDED_OVER}"
 
 
+
+
+# --- send_chat: WhatsApp, Slack and Discord (service/platforms) ---------------
+# The same machinery as send_message: always confirmed (category chats_send is
+# in policy._ALWAYS_CONFIRM_OUTBOUND, never grantable), a marked _not_sent only
+# when nothing left (the adapter's dispatch_started False), an
+# _OutboundUnknownResult whenever the outcome is not the platform's own
+# acknowledgement, and the "Sent to"/"Handed to" receipts the registry checks.
+# Sends only to a chat the owner picked in Settings › Apps (the adapter's
+# resolve_target). Not part of act-for-me: that is a separate consent.
+CHAT_HANDED_OVER = ("Delivery isn't confirmed yet, so don't tell the user it was sent or "
+                    "delivered; say it was handed to the app and delivery isn't confirmed.")
+
+
+def _chat_preview(args: dict) -> str:
+    from service.platforms import registry as platforms
+    adapter = platforms.resolve_app(str(args.get("app") or ""))
+    app = adapter.label if adapter else (str(args.get("app") or "").strip() or "(no app given)")
+    to = str(args.get("to") or "").strip()
+    if adapter is not None and to:
+        target = adapter.resolve_target(to)
+        if isinstance(target, tuple):
+            to = target[1] or to
+    text = str(args.get("text", "")).strip() or "(empty)"
+    return f"App: {app}\nTo: {to or '(no recipient given)'}\n\n{text}"
+
+
+@register(
+    "send_chat",
+    "Send a WhatsApp, Slack or Discord message NOW, to a chat the user picked for Harbor. `app` "
+    "required; `to` a chat, channel or person's name as the user said it. Full text once in "
+    "`text`, short, in the user's voice; the confirmation card shows it. iMessage/SMS is "
+    "send_message, not this.",
+    {"type": "object",
+     "properties": {
+         "app": {"type": "string", "enum": ["whatsapp", "slack", "discord"]},
+         "to": {"type": "string", "description": "chat, channel or person"},
+         "text": {"type": "string", "description": "the message to send"},
+     },
+     "required": ["app", "to", "text"]},
+    category="chats_send",
+    aliases=["whatsapp Sam I'm running late", "post in the team slack channel that the build is fixed",
+             "tell the discord server the game starts at eight"],
+    unavailable_reason="No chat app is connected. Connect WhatsApp, Slack or Discord in "
+                       "Harbor's notch › Settings › Apps.",
+)
+@_tracked_send("send_chat")
+async def send_chat(app: str, to: str, text: str) -> str:
+    from service.platforms import registry as platforms
+    adapter = platforms.resolve_app(app)
+    if adapter is None:
+        return _not_sent(f"(NOT sent — unknown app {app!r}: use whatsapp, slack or discord.)")
+    if not adapter.capabilities.can_send:
+        return _not_sent(f"(NOT sent — Harbor can't send on {adapter.label}.)")
+    if not platforms.status(adapter.id).connected:
+        return _not_sent(f"(NOT sent — {adapter.label} isn't connected. Connect it in Harbor's "
+                         "notch › Settings › Apps.)")
+    if not (to or "").strip():
+        return _not_sent("(no recipient — ask the user who to send it to)",
+                         question="Who should I send it to?", needs_recipient=True)
+    if _unreviewed():
+        text = _degarble(text)
+    if _unreviewed() and _looks_truncated(text):
+        return _not_sent("(NOT sent — the draft looks cut off mid-sentence rather than "
+                         "a complete message. Rewrite the complete text in "
+                         "send_chat's arguments for the approval preview.)")
+    if not (text or "").strip():
+        return _not_sent("(nothing to send — the message body is empty)")
+    if _unreviewed() and (holes := _unfilled_placeholders(text)):
+        return _not_sent(f"(NOT sent — the message still has unfilled placeholders: "
+                         f"{', '.join(holes[:4])}. Rewrite it with the real values.)")
+    target = adapter.resolve_target(to)
+    if not isinstance(target, tuple):
+        return _not_sent(f"(NOT sent — {target})", question=str(target))
+    channel_id, display = target
+    display = display or to
+    _dispatching(f"the {adapter.label} message to {display}")
+    try:
+        res = await adapter.send(channel_id, text)
+    except Exception:  # noqa: BLE001 - an adapter error after dispatch proves nothing
+        res = None
+    from service.platforms.base import SendResult
+    from service.tools.registry import _OutboundUnknownResult
+    if not isinstance(res, SendResult) or res.status not in {"sent", "delivered", "handed_over",
+                                                             "not_sent", "unknown"}:
+        return _OutboundUnknownResult(
+            f"{adapter.label} message outcome unknown — sending was not confirmed. Check "
+            f"{adapter.label} before trying again; do not retry automatically.",
+            operation="send_chat", action_id="")
+    if res.status == "not_sent" and res.dispatch_started is False:
+        return _not_sent(f"(the {adapter.label} message was NOT sent: "
+                         f"{res.error or 'unknown error'})")
+    if res.status in {"sent", "delivered"}:
+        _note_verified_send(f"the {adapter.label} message to {display}")
+        return (f"Sent to {display} on {adapter.label}."
+                + (f" {adapter.label} shows it as delivered." if res.status == "delivered" else ""))
+    if res.status == "handed_over":
+        return f"Handed to {adapter.label} for {display}. {CHAT_HANDED_OVER}"
+    return _OutboundUnknownResult(
+        f"{adapter.label} message outcome unknown — {adapter.label} didn't confirm it. Check "
+        f"{adapter.label} before trying again; do not retry automatically.",
+        operation="send_chat", action_id=re.sub(r"[^A-Za-z0-9:_-]", "_", res.action_id or "")[:128])

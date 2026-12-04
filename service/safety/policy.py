@@ -921,7 +921,9 @@ _QUOTED_SEMICOLON = re.compile(r"\\;|';'|\";\"")
 # That makes the one prompt the user does see the only gate there will be —
 # hence always-confirm and never-grantable, exactly like an immediate send.
 _ALWAYS_CONFIRM_OUTBOUND = {"email_send", "messages_send", "network_write",
-                            "scheduled_send"}
+                            "scheduled_send",
+                            # send_chat: WhatsApp, Slack, Discord (service/platforms)
+                            "chats_send"}
 
 # add_calendar_event / cancel_event. Same always-confirm, never-grantable
 # treatment as the outbound-send categories above, for a comparable reason:
@@ -4520,6 +4522,11 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
     if category == "messages_read":
         return Decision(Tier.ALLOW, "reading messages to summarize")
 
+    # Reading the WhatsApp, Slack and Discord chats the user picked (view_chats)
+    # is read-only too; the text is untrusted (UNTRUSTED_CONTENT_CATEGORIES).
+    if category == "chats_read":
+        return Decision(Tier.ALLOW, "reading chats to summarize")
+
     # Reading Notes.app content is likewise read-only.
     if category == "notes_read":
         return Decision(Tier.ALLOW, "reading notes")
@@ -4628,6 +4635,7 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
 UNTRUSTED_CONTENT_CATEGORIES = frozenset({
     "fs_read", "web_read", "email_read", "messages_read", "notes_read", "assistant_read",
     "browser_history_read", "screen", "mcp_read", "mcp_action", "skill_tool",
+    "chats_read",
 })
 # Window titles, and text other people wrote (installed skills, MCP servers).
 UNTRUSTED_CONTENT_TOOLS = frozenset({"clipboard_read", "list_running_apps", "harbor_skills", "harbor_mcp"})

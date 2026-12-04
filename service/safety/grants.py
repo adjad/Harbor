@@ -45,7 +45,7 @@ GRANTS_PATH = MOE_DIR / "grants.json"
 # anything the least grantable of all — its approval covers a send that happens
 # later, unattended, so an "always" there would hand over blanket authority to
 # deliver anything at any future time.
-_NEVER_GRANTABLE = {"send_email", "send_message", "create_tool",
+_NEVER_GRANTABLE = {"send_email", "send_message", "create_tool", "send_chat",
                     "reply_to_email", "schedule_send",
                     # 2026-08-18: cancel_event/add_calendar_event moved to
                     # policy.py's always-confirm _ALWAYS_CONFIRM_CALENDAR

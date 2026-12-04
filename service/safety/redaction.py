@@ -34,6 +34,10 @@ _PREFIXED = (
     _WORD_START + r"gh[pousr]_[A-Za-z0-9]{30,}",       # GitHub tokens
     r"github_pat_[A-Za-z0-9_]{40,}",
     _WORD_START + r"xox[a-eprs]-[A-Za-z0-9-]{20,}",    # Slack (xoxc/xoxd: browser session)
+    _WORD_START + r"xoxe\.xox[a-eprs]-[A-Za-z0-9-]{20,}",  # Slack rotating token
+    _WORD_START + r"xapp-\d-[A-Za-z0-9-]{20,}",        # Slack app-level (Socket Mode)
+    # Discord bot token: base64 user id . timestamp . HMAC.
+    _WORD_START + r"[MNO][A-Za-z0-9_-]{23,27}\.[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27,40}(?![A-Za-z0-9_-])",
     _WORD_START + r"ya29\.[A-Za-z0-9_-]{20,}",         # Google OAuth access token
     _WORD_START + r"1//[A-Za-z0-9_-]{30,}",            # Google OAuth refresh token
     _WORD_START + r"[sr]k_(?:live|test)_[A-Za-z0-9]{20,}",  # Stripe secret / restricted

@@ -46,11 +46,11 @@ def _sources() -> list[dict] | None:
     """Every source's live status (service/assistant/sync_status), or None when
     the readers can't be asked at all. One unreadable source never hides the rest."""
     try:
-        from service.assistant.sync_status import SOURCE_IDS, source_status
+        from service.assistant.sync_status import shown_source_ids, source_status
     except Exception:  # noqa: BLE001
         return None
     out = []
-    for source_id in SOURCE_IDS:
+    for source_id in shown_source_ids():
         try:
             out.append(source_status(source_id))
         except Exception:  # noqa: BLE001
@@ -468,13 +468,15 @@ def _can_lines(tools: set[str]) -> list[str]:
     reads = [label for label, needed in (
         ("calendar", {"get_upcoming"}), ("reminders", {"get_upcoming"}),
         ("mail", {"summarize_emails"}), ("messages", {"summarize_messages"}),
-        ("notes", {"search_notes"})) if needed <= tools]
+        ("notes", {"search_notes"}),
+        ("WhatsApp, Slack and Discord chats you picked", {"view_chats"})) if needed <= tools]
     if reads:
         lines.append(f"Read and sum up your {_join(reads)}, and tell you what needs a reply.")
     acts = [label for label, needed in (
         ("draft and send emails and texts", {"send_email", "send_message"}),
         ("add reminders and calendar events", {"add_reminder", "add_calendar_event"}),
-        ("move events on your calendar", {"update_event"})) if needed <= tools]
+        ("move events on your calendar", {"update_event"}),
+        ("send chat messages on WhatsApp, Slack or Discord", {"send_chat"})) if needed <= tools]
     if acts:
         joined = "; ".join(acts) if len(acts) > 2 else " and ".join(acts)
         lines.append(joined[0].upper() + joined[1:] + ". " + _confirm_line())

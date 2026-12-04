@@ -37,7 +37,7 @@ CORE: dict[str, tuple[str, ...]] = {
     "mail": ("view_emails", "summarize_emails", "send_email", "reply_to_email", "draft_email",
              "forward_email", "schedule_send"),
     "messages_contacts": ("lookup_contact", "send_message", "view_messages", "summarize_messages",
-                          "draft_message", "search_conversations"),
+                          "draft_message", "search_conversations", "view_chats", "send_chat"),
     "notes": ("search_notes", "create_note", "append_note", "delete_note"),
     "memory": ("remember", "recall", "search_conversations", "forget"),
     "files": ("find_files", "list_dir", "read_file", "move_path"),
@@ -86,6 +86,8 @@ HINTS: tuple[tuple[re.Pattern, tuple[str, ...]], ...] = tuple(
         (r"\b(?:what'?s new|anything new|what did i miss|anything i missed|catch me up|"
          r"while i was (?:out|away|gone))\b", ("harbor_activity",)),
         (r"\b(?:calculate|convert|what time is it in|percent|\d+\s*[x*/+-]\s*\d+)\b", ("compute",)),
+        # Connected chat apps (view_chats/send_chat, offered only while connected).
+        (r"\b(?:whats\s?app|slack|discord)\b", ("messages_contacts",)),
     ))
 
 

@@ -236,6 +236,8 @@ ASK_CORE_STUBS = frozenset({
     # files, earlier chats and knowledge notes. Every name is a registered tool.
     "use_skill", "harbor_skills", "read_message_attachments", "get_past_events", "find_files", "read_file",
     "search_conversations", "read_knowledge",
+    # WhatsApp, Slack, Discord: offered only while one is connected (service/platforms).
+    "view_chats", "send_chat",
 })
 
 DAY_PLAN_TOOL = "get_my_day_plan"
@@ -1170,7 +1172,7 @@ def pure_writing(prompt: str) -> bool:
 # "Draft an email to Priya" can still address the draft.
 WRITING_FORBIDDEN_READ_CATEGORIES = frozenset({
     "assistant_read", "email_read", "email_triage", "notes_read", "browser_history_read",
-    "fs_read", "web_read", "system_read",
+    "fs_read", "web_read", "system_read", "chats_read",
 })
 # use_skill loads an installed skill's instructions (a writing style, a
 # template); it is not a read of the user's data, so writing keeps it.
@@ -1180,7 +1182,7 @@ WRITING_FORBIDDEN_READS = frozenset({"view_messages", "summarize_messages"})
 
 COMPOSE_ONLY_FORBIDDEN_CATEGORIES = frozenset({
     "notes_write", "fs_write", "email_draft", "messages_draft", "email_send",
-    "messages_send", "scheduled_send", "calendar_write", "assistant_write",
+    "messages_send", "scheduled_send", "calendar_write", "assistant_write", "chats_send",
 })
 
 
@@ -1208,7 +1210,7 @@ def other_channel_sends(prompt: str) -> frozenset[str]:
     # real Mac): after "email"/"text", "a note saying …" is the message.
     notes = frozenset() if _IN_NOTES.search(text) else NOTE_WRITERS
     if _EMAIL_SOMEONE.search(text) and not _TEXT_WORD.search(text):
-        return frozenset({"send_message", "draft_message"}) | notes
+        return frozenset({"send_message", "draft_message", "send_chat"}) | notes
     if _TEXT_SOMEONE.search(text) and not _EMAIL_WORD.search(text):
         return frozenset({"send_email", "draft_email"}) | notes
     return frozenset()
@@ -1241,6 +1243,7 @@ def ask_forbidden_tools(prompt: str, registry: dict) -> frozenset[str]:
 PERSONAL_SOURCE_CATEGORIES = frozenset({
     "assistant_read", "email_read", "messages_read", "notes_read", "browser_history_read",
     "fs_read",  # the user's own files, knowledge notes and past chats
+    "chats_read",
 })
 PERSONAL_SOURCE_TOOLS = frozenset({
     "recall", "search_conversations", "read_knowledge", "describe_me",
