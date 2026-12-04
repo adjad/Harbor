@@ -61,11 +61,15 @@ class PerfClass:
     name: str
     prefill_tps: float   # prompt tokens read per second
     decode_tps: float    # tokens written per second
+    known: bool = True   # False: the chip was not recognised, the speeds are a guess
 
     @property
     def slow(self) -> bool:
-        """Base-chip speed or below: callers may trim optional work."""
-        return self.decode_tps < 40.0
+        """A known base-chip speed or below: callers may trim optional work.
+
+        An unrecognised chip gets cautious (slow) budgets but never loses features:
+        trimming needs a chip known to be slow."""
+        return self.known and self.decode_tps < 40.0
 
 
 # Estimates for Gemma-Wisp (Gemma 4 E4B, about 4.5-bit) with the bundled engine.
@@ -92,8 +96,8 @@ _CLASSES: dict[str, PerfClass] = {
     "m5_pro": PerfClass("m5_pro", 3000, 95),
     "m5_max": PerfClass("m5_max", 4000, 110),
 }
-# Unknown chip: assume the slowest supported Mac.
-_FALLBACK = _CLASSES["m1"]
+# Unknown chip: budgets as long as the slowest supported Mac's, features kept.
+_FALLBACK = PerfClass("unknown", 280, 22, known=False)
 
 _BRAND_RE = re.compile(r"\bM(\d+)(?:\s+(Pro|Max|Ultra))?\b", re.IGNORECASE)
 

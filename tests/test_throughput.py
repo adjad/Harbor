@@ -20,7 +20,7 @@ def _fresh(monkeypatch):
     ("Apple M5 Pro", "m5_pro"),
     ("Apple M4 Ultra", "m3_ultra"),      # no M4 Ultra in the table: nearest older Ultra
     ("Apple M9 Max", "m5_max"),          # future generation: newest known of its tier
-    ("", "m1"), ("Intel(R) Core(TM) i5", "m1"), ("Apple silicon", "m1"),
+    ("", "unknown"), ("Intel(R) Core(TM) i5", "unknown"), ("Apple silicon", "unknown"),
 ])
 def test_classify(brand, name):
     assert tp.classify(brand).name == name
@@ -30,7 +30,13 @@ def test_forced_class(monkeypatch):
     monkeypatch.setenv("HARBOR_PERF_CLASS", "m4_pro")
     assert tp.perf_class().name == "m4_pro"
     monkeypatch.setenv("HARBOR_PERF_CLASS", "nonsense")
-    assert tp.perf_class().name == "m1"
+    assert tp.perf_class().name == "unknown"
+
+
+def test_unknown_chip_gets_slow_budgets_but_keeps_features():
+    unknown, m1 = tp.classify("Apple silicon"), tp.classify("Apple M1")
+    assert (unknown.prefill_tps, unknown.decode_tps) == (m1.prefill_tps, m1.decode_tps)
+    assert m1.slow and not unknown.slow and not unknown.known
 
 
 def test_budget_never_below_base_and_unchanged_on_m5_pro(monkeypatch):

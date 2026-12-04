@@ -246,8 +246,8 @@ class Residency:
             log.info("ideate: not loading %s: this Mac has %d MB", config.MODEL_ID, total // 2**20)
             raise NoRoom(-1, need, total)
         others = loaded - {config.MODEL_ID}
-        if not others or own_app:
-            return          # nothing would be unloaded: the check right before the load is enough
+        if not others or own_app or not config.EARLY_REFUSAL_BY_ESTIMATE:
+            return          # nothing would be unloaded, or the estimate is off: the check right before the load is enough
         sizes = await self._resident_sizes(client)
         if any(sizes.get(m) is None for m in others):
             return

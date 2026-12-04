@@ -353,6 +353,7 @@ def test_an_unreadable_memory_size_never_blocks(monkeypatch):
 
 
 def test_ask_is_not_unloaded_when_unloading_could_not_make_room(monkeypatch):
+    monkeypatch.setattr(config, "EARLY_REFUSAL_BY_ESTIMATE", True)
     """24 GB with a big app open: 6 GB free plus Ask's 5 GB can't reach about 18 GB."""
     rec, res, order = _ensure_world(monkeypatch, [ASK], free=6 * GB, sizes={ASK: 5 * GB})
     with pytest.raises(engine.NoRoom) as err:
@@ -362,6 +363,7 @@ def test_ask_is_not_unloaded_when_unloading_could_not_make_room(monkeypatch):
 
 
 def test_an_unmeasured_model_leaves_it_to_the_check_after_the_unload(monkeypatch):
+    monkeypatch.setattr(config, "EARLY_REFUSAL_BY_ESTIMATE", True)
     rec, res, order = _ensure_world(monkeypatch, [ASK], free=6 * GB, sizes={ASK: None})
     with pytest.raises(engine.NoRoom):
         asyncio.run(res._ensure())
@@ -369,6 +371,7 @@ def test_an_unmeasured_model_leaves_it_to_the_check_after_the_unload(monkeypatch
 
 
 def test_room_after_the_unload_still_loads(monkeypatch):
+    monkeypatch.setattr(config, "EARLY_REFUSAL_BY_ESTIMATE", True)
     rec, res, order = _ensure_world(monkeypatch, [ASK], free=12 * GB, sizes={ASK: 5 * GB})
     with pytest.raises(engine.NoRoom):
         asyncio.run(res._ensure())       # the stand-in's free memory doesn't grow after the unload
@@ -385,6 +388,7 @@ def test_the_floor_and_its_words():
 
 
 def test_the_ask_models_encoders_count_toward_what_an_unload_frees(monkeypatch):
+    monkeypatch.setattr(config, "EARLY_REFUSAL_BY_ESTIMATE", True)
     """/models/memory adds the encoders loaded since the engine measured Ask's model; so does the
     early check. 9 GB free + 5 GB measured + 4 GB slack is just short of 18.1 GB on its own, but
     3 GB of resident encoders make it reachable, so the run must still try the unload."""
@@ -401,6 +405,7 @@ def test_the_ask_models_encoders_count_toward_what_an_unload_frees(monkeypatch):
 
 
 def test_another_models_encoders_are_not_counted(monkeypatch):
+    monkeypatch.setattr(config, "EARLY_REFUSAL_BY_ESTIMATE", True)
     rec, res, order = _ensure_world(monkeypatch, [ASK], free=9 * GB, sizes={ASK: 5 * GB},
                                     encoders=(OTHER, 3 * GB))
     with pytest.raises(engine.NoRoom):
@@ -429,3 +434,7 @@ def test_ask_encoder_bytes_reads_the_encoders_status(monkeypatch):
     assert run({"on_demand": True, "resident_bytes": 0}) == (None, 0)
     assert run(None) == (None, 0)
     assert run(RuntimeError("engine busy")) == (None, 0)
+
+
+def test_the_estimate_refusal_is_off_by_default_so_a_24_gb_mac_still_tries_the_unload():
+    assert config.EARLY_REFUSAL_BY_ESTIMATE is False

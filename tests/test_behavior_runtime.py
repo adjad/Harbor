@@ -2108,3 +2108,28 @@ def test_a_newly_started_history_job_is_analysed_despite_the_backoff(tmp_path, s
         assert calls == [NOW, NOW]
     finally:
         rt.close()
+
+
+def test_yielding_to_run_now_keeps_availability_and_lets_the_forced_tick_interpret(tmp_path, monkeypatch):
+    # The running pass stops only so a waiting "Run now" gets the model: what was
+    # already published stays, and the forced tick may interpret at once.
+    rt = _backoff_runtime(tmp_path, monkeypatch, [False])
+    fake = rt._interpreter
+
+    def interpret(*a, admit, **kw):
+        rt._run_waiting = 1
+        allowed = admit()
+        rt._run_waiting = 0
+        assert allowed is False
+        return dict(state="cancelled", patterns=[], demands=[])
+    fake.interpret = interpret
+    published = object()
+    try:
+        rt._availability_cache = published
+        rt._refresh_availability(NOW)
+        assert rt._availability_attempt == 0.0
+        assert rt._availability_cache is published
+        assert rt._interpret_timeouts == 0 and rt._interpret_retry_at == 0.0
+        assert NOW - rt._availability_attempt >= br.INGEST_EVERY_S   # the next tick wants it
+    finally:
+        rt.close()

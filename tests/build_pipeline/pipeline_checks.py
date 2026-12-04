@@ -2829,6 +2829,11 @@ print('external venv readable; private home and writes denied')
                        '[ "$ENGINE_GPU_REQUIRED" != "false" ]',
                        '"$ENGINE_GPU_RESULT@$ENGINE_GPU_SHA" != "success@$CANDIDATE_SHA"'):
             self.assertIn(needle, verify)
+        # The scope covers the overlay, its pins and the code that applies them
+        # (build-support/engine.py and engine_guard_overlay.py).
+        engine_gpu = self.workflow_job(workflow, "engine-gpu")
+        self.assertIn("build-support/engine_guard/*|build-support/engine*.json|build-support/engine*.py|"
+                      "scripts/engine_kernel_cap_check.py)", engine_gpu)
         # pull request (gates, engine GPU), push to a branch, tag or dispatch
         self.assertEqual(verify.count("exit 1"), 4)
 

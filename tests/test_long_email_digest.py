@@ -614,25 +614,30 @@ def test_a_12k_char_email_digests_at_base_m1_speed(monkeypatch):
     assert client.delay > D._TIMEOUT_S * SCALE
 
 
-def test_at_base_m1_speed_the_old_fixed_budget_times_out_without_pausing_digests(monkeypatch):
+def test_at_base_m1_speed_the_old_fixed_budget_times_out_and_pauses_digests(monkeypatch):
+    # Why the budget scales: with the M5 Pro's fixed 20 s, every long digest on a
+    # base M1 runs out of time, and a run of those pauses the digests.
     m1 = _m1(monkeypatch)
     _fixed_budget(monkeypatch, D._TIMEOUT_S * SCALE)
-    for i in range(D._TIMEOUTS_BEFORE_PAUSE + 1):
+    for i in range(D._TIMEOUTS_BEFORE_PAUSE):
         out = asyncio.run(D.digest_body(_row(i, body=_twelve_k_body()), model=MODEL,
                                         client=PacedClient(m1.prefill_tps, m1.decode_tps, SCALE)))
         assert out.startswith("[A digest of this long email was unavailable")
-    # Each call ran and was too slow (LocalTooSlow): no stuck engine, nothing paused.
-    assert D._timeouts_in_a_row == 0 and D._paused_until <= D.time.monotonic()
+    assert D._paused_until > D.time.monotonic()
 
 
-def test_a_running_call_that_is_too_slow_never_pauses_the_other_digests(monkeypatch):
-    _fixed_budget(monkeypatch, 0.6)
-    for i in range(D._TIMEOUTS_BEFORE_PAUSE + 1):
-        slow = asyncio.run(D.digest_body(_row(i), client=StubClient(delay=2.0), model=MODEL))
+def test_a_hung_engine_still_pauses_the_other_digests(monkeypatch):
+    # An engine that takes the request and never answers: each call runs out of its
+    # (already Mac-sized) budget as LocalTooSlow, and a run of them pauses digests.
+    _fixed_budget(monkeypatch, 0.7)
+    reasons = []
+    monkeypatch.setattr("service.debug_capture.record",
+                        lambda kind, **kw: reasons.append(kw.get("reason")) if kind == "summary_status" else None)
+    for i in range(D._TIMEOUTS_BEFORE_PAUSE):
+        slow = asyncio.run(D.digest_body(_row(i), client=StubClient(delay=3.0), model=MODEL))
         assert slow.startswith("[A digest of this long email was unavailable")
-    assert D._paused_until <= D.time.monotonic()
-    fast = StubClient()
-    assert asyncio.run(D.digest_body(_row(9), client=fast, model=MODEL)).startswith("[Harbor's digest")
+    assert reasons == ["LocalTooSlow"] * D._TIMEOUTS_BEFORE_PAUSE
+    assert D._paused_until > D.time.monotonic()
 
 
 def test_a_run_of_busy_engine_waits_still_pauses_digests(monkeypatch):

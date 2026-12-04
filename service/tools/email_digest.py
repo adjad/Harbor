@@ -693,13 +693,12 @@ async def _digest_outcome(row: dict, *, query: str | None = None, client=None,
         # No exception text: servers may echo the prompt (the email) in errors.
         from service import debug_capture
         debug_capture.record("summary_status", status="degraded", reason=type(exc).__name__)
-        stuck = (isinstance(exc, throughput.EngineBusy)
-                 or (cloud and isinstance(exc, TimeoutError)))
-        if stuck and time.monotonic() >= _paused_until:
+        if isinstance(exc, TimeoutError) and time.monotonic() >= _paused_until:
             # This message backs off through its cached failure below; only a run
-            # of busy-engine timeouts (the engine itself stuck) pauses the rest. A
-            # local call that ran but was too slow for this Mac (LocalTooSlow) is
-            # not a stuck engine and never pauses the other digests.
+            # of timeouts (the engine itself stuck) pauses the rest. The budget is
+            # already sized for this Mac, so a local call that still overran it
+            # (LocalTooSlow) counts too: an engine that takes requests and never
+            # answers must pause the digests on every Mac.
             _timeouts_in_a_row += 1
             if _timeouts_in_a_row >= _TIMEOUTS_BEFORE_PAUSE:
                 _paused_until = time.monotonic() + _FAILURE_PAUSE_S

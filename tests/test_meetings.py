@@ -386,7 +386,7 @@ def test_on_the_m5_pro_every_call_has_the_rest_of_the_shared_two_minutes(monkeyp
     throughput._reset_for_tests()
     given = []
 
-    async def ask(client, model, system, material, max_tokens, deadline):
+    async def ask(client, model, system, material, max_tokens, deadline, **_kw):
         given.append(deadline)
         return json.dumps(NOTES) if "JSON" in system else "- notes"
     monkeypatch.setattr(M, "_ask", ask)
@@ -484,3 +484,27 @@ def test_a_cloud_timeout_does_not_blame_this_mac(tmp_path, monkeypatch):
         idle._foreground_turns = 0
     assert done["status"] == "stopped" and done["error"] == M._CLOUD_TOO_SLOW
     assert "This Mac" not in done["error"]
+
+
+def test_an_empty_or_cut_off_part_note_is_not_kept_for_a_retry(monkeypatch):
+    scaled_budgets(monkeypatch, "m1")
+    calls, kept = [], []
+
+    async def ask(client, model, system, material, max_tokens, deadline, *, finished=None):
+        if "JSON" in system:
+            raise TimeoutError("stop before the write-up")
+        calls.append(system)
+        n = len(calls)
+        if finished is not None:
+            finished.append(n != 2)                 # the second part is cut off
+        return "" if n == 1 else "- a part note"    # the first part comes back empty
+
+    async def keep(key, note):
+        kept.append(note)
+    monkeypatch.setattr(M, "_ask", ask)
+    with pytest.raises(TimeoutError):
+        run(M.write_notes(SIXTY_MINUTES, client=SimpleNamespace(managed=True), model=MODEL,
+                          deadline=M.time.monotonic() + 60, saved={}, on_part=keep))
+    parts = len(M._chunks(SIXTY_MINUTES))
+    assert len(calls) == parts and parts > 2
+    assert kept == ["- a part note"] * (parts - 2)

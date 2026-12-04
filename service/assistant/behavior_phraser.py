@@ -15,9 +15,11 @@ reword one (``phrase``) or label ambiguous event titles from a fixed list
   local oMLX model and is used only when already resident (never a cold load);
 - any failure, timeout, empty answer, or an answer that appears to add facts
   returns ``None`` / ``{}`` so the engine keeps its template text.
-- the bound is ``TIMEOUT_S`` (tuned on an M5 Pro, unchanged there) or, on the
-  local engine of a slower Mac, what service/inference/throughput.py says this
-  call's prompt and ``max_tokens`` need, at most ``MAX_TIMEOUT_S`` (``budget_s``).
+- the bound is at least ``TIMEOUT_S`` and, on the local engine, what
+  service/inference/throughput.py says this call's prompt and ``max_tokens`` need,
+  at most ``MAX_TIMEOUT_S`` (``budget_s``). A short phrasing keeps ``TIMEOUT_S``
+  on an M5 Pro; a long call (the interpreter's 1,400 tokens) gets more time on
+  every Mac, the M5 Pro included (about 26 s there).
   A remote profile keeps the fixed bound. A call that a user's turn starts
   beside is cancelled at once, so a longer budget never slows a turn down.
 

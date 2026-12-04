@@ -172,7 +172,7 @@ jobs:
             required=false
             while IFS= read -r path; do
               case "$path" in
-                build-support/engine_guard/*|build-support/engine*.json|build-support/engine_guard_overlay.py|scripts/engine_kernel_cap_check.py)
+                build-support/engine_guard/*|build-support/engine*.json|build-support/engine*.py|scripts/engine_kernel_cap_check.py)
                   required=true
                   echo "engine change: $path" ;;
               esac

@@ -369,6 +369,7 @@ class BehaviorRuntime:
         self._history_jobs_seen = frozenset()
         # /behavior/run calls waiting for the running tick: its interpretation call yields.
         self._run_waiting = 0
+        self._yielded_to_run = False
         self._availability_cancel = threading.local()
         self._local_engine = None
         self._nudge_sources_fn = nudge_sources_fn
@@ -714,9 +715,20 @@ class BehaviorRuntime:
         """Worker-only bounded interpretation. Never called by a planning GET."""
         self._availability_attempt = now
         cancellation = getattr(self._availability_cancel, "event", None) or threading.Event()
+        previous = self._availability_cache
+        self._yielded_to_run = False
         try:
             self._refresh_availability_once(now, cancellation)
         finally:
+            if self._yielded_to_run:
+                # It stopped only so a waiting "Run now" could have the model: keep
+                # what was already published, and let the forced tick interpret
+                # again at once instead of after INGEST_EVERY_S.
+                self._yielded_to_run = False
+                if self._availability_cache is None:
+                    self._availability_cache = previous
+                self._availability_attempt = 0.0
+                self._last_interpreter = None
             self._note_interpretation(now)
 
     def _note_interpretation(self, now):
@@ -766,7 +778,10 @@ class BehaviorRuntime:
             def admit():
                 # A "Run now" waiting for this tick takes the model: on a slow Mac the
                 # interpretation call could otherwise outlast its FORCE_WAIT_S.
-                return (not cancellation.is_set() and not self._run_waiting and self.live()
+                if self._run_waiting:
+                    self._yielded_to_run = True
+                    return False
+                return (not cancellation.is_set() and self.live()
                         and engine.signal_settings() == settings
                         and batch.current() and self._analysis_role() == role)
             seed_index = engine.seed_index() if batch.snapshots else None

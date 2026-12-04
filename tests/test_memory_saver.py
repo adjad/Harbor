@@ -174,7 +174,8 @@ def test_pressure_closes_a_window_and_keeps_new_ones_shut():
     assert c.calls[-1] == ("unload", MODEL)
 
 
-def test_warn_from_the_windows_own_load_waits_out_its_minimum():
+def test_warn_from_the_windows_own_load_waits_out_its_minimum(monkeypatch):
+    monkeypatch.setattr(M, "_physical_bytes", lambda: 16 * 1024**3)
     # A window opens only at normal pressure; on a 16 GB Mac its own 5.5 GB load
     # can raise warn. Closing on the next tick would pay a load for no work.
     c = FakeClient()
@@ -186,6 +187,17 @@ def test_warn_from_the_windows_own_load_waits_out_its_minimum():
     assert tick(c, 95 * MIN, pressure=M.WARN) == M.KEEP
     assert tick(c, 96 * MIN, pressure=M.WARN) == M.CLOSE_WINDOW   # BATCH_MIN_S: warn closes it now
     assert M._state.last_reason == "pressure" and M._state.short_pressure_closes == 0
+
+
+def test_on_a_24_gb_mac_warn_still_closes_a_window_at_once(monkeypatch):
+    # There warn means other apps need the room: unchanged from before.
+    monkeypatch.setattr(M, "_physical_bytes", lambda: 24 * 1024**3)
+    c = FakeClient()
+    idle._last_turn = 0.0
+    tick(c, 30 * MIN)
+    assert tick(c, 90 * MIN) == M.OPEN_WINDOW
+    idle._last_used[MODEL] = 94 * MIN
+    assert tick(c, 91 * MIN, pressure=M.WARN) == M.CLOSE_WINDOW
 
 
 def test_critical_closes_a_window_at_once():

@@ -17,7 +17,9 @@ from service.behavior.availability import has_active_app_support
 VERSION = 1
 # The local call's bound: at least this, or what this Mac needs to read the
 # prompt and write MAX_TOKENS (behavior_phraser.budget_s), at most
-# behavior_phraser.MAX_TIMEOUT_S. Tuned on an M5 Pro, where 6 s was already tight.
+# behavior_phraser.MAX_TIMEOUT_S. 6 s was too tight even on the M5 Pro for a full
+# MAX_TOKENS answer, so this call gets longer there too (about 26 s); a turn that
+# starts beside it still cancels it at once.
 TIMEOUT_S = 6.0
 MAX_TOKENS = 1400
 # Evidence sent per call. A base-chip Mac (M1-M4 class) gets less, so one call

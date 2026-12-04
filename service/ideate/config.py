@@ -97,6 +97,11 @@ MIN_PHYSICAL_BYTES = 24 * 1024**3
 # refuses only when even this generous allowance falls short; the real check after the unload still
 # applies.
 EVICT_SLACK_BYTES = 4 * 1024**3
+# The estimate-based refusal before unloading (free + Harbor's measured models + slack
+# still short) is off until it has been measured on a 24 GB Mac with Ask warm: the
+# warm model's caches may exceed the slack and refuse runs that used to start there.
+# Below the memory floor Ideate is refused before any unload regardless.
+EARLY_REFUSAL_BY_ESTIMATE = False
 # How long Ideate waits for the models it unloaded to leave memory before checking.
 EVICT_SETTLE_S = 30.0
 # A run that starts while an Ask turn is answering waits this long for it before taking the engine.

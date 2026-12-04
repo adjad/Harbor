@@ -320,7 +320,8 @@ def local_notes_budget(text: str, done: set[str] | frozenset[str] = frozenset())
     return min(_NOTES_MAX_S, max(_NOTES_TIMEOUT_S, need))
 
 
-async def _ask(client, model: str, system: str, material: str, max_tokens: int, deadline: float) -> str:
+async def _ask(client, model: str, system: str, material: str, max_tokens: int, deadline: float,
+               *, finished: list | None = None) -> str:
     """One no-tools call, ending by `deadline` (time.monotonic()).
 
     EngineBusy when other work held this Mac's model until then, or left the call too
@@ -358,7 +359,10 @@ async def _ask(client, model: str, system: str, material: str, max_tokens: int, 
                 raise vision.ran_out(waited_s=waited, left_s=left, cloud=cloud) from None
     finally:
         idle.end_foreground()
-    content = ((response.get("choices") or [{}])[0].get("message") or {}).get("content")
+    choice = (response.get("choices") or [{}])[0]
+    content = (choice.get("message") or {}).get("content")
+    if finished is not None:
+        finished.append(choice.get("finish_reason") == "stop")
     return content if isinstance(content, str) else ""
 
 
@@ -427,10 +431,13 @@ async def write_notes(text: str, *, client, model: str, deadline: float,
             note = saved.get(key)
             if not isinstance(note, str):
                 fenced = untrusted.fence(piece, MEETING_TRANSCRIPT)
+                done: list = []
                 note = await _ask(client, model, _CHUNK_SYSTEM, fenced, _CHUNK_TOKENS,
                                   by(_call_budget(len(fenced) + len(_CHUNK_SYSTEM), _CHUNK_TOKENS,
-                                                  _CALL_S)))
-                if on_part is not None:
+                                                  _CALL_S)), finished=done)
+                # Only a complete, non-empty note is kept for a retry: an empty or
+                # cut-off one is used this time and asked again next time.
+                if on_part is not None and note.strip() and done == [True]:
                     await on_part(key, note)
             partial.append(note)
         material = untrusted.fence("\n\n".join(p.strip() for p in partial if p.strip()),

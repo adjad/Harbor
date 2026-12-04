@@ -39,7 +39,8 @@ IMPORTANT rules:
 - Memory pressure: critical parks after PRESSURE_GRACE_S. Warn (routine on a 16 GB
   Mac) doesn't park any sooner than PARK_AFTER_S. Either holds batch windows off.
   A window only opens at normal pressure, and its own load can push a 16 GB Mac to
-  warn: so warn closes an open window only once it has had BATCH_MIN_S, while
+  warn: so on Macs under 24 GB warn closes an open window only once it has had
+  BATCH_MIN_S (bigger Macs close it at warn at once, as before), while
   critical closes it at once. When the last PRESSURE_CLOSES_BEFORE_BACKOFF windows
   were each closed by pressure before BATCH_MIN_S, the next one waits twice
   BATCH_EVERY_S, so a Mac that can't hold the model isn't reloaded every hour.
@@ -121,6 +122,23 @@ BATCH_QUIET_S = 4 * 60
 BATCH_MAX_S = 15 * 60
 # Windows in a row closed by pressure before BATCH_MIN_S that double the wait.
 PRESSURE_CLOSES_BEFORE_BACKOFF = 2
+# Below this much memory, warn is routine and most likely the window's own load, so
+# warn waits out BATCH_MIN_S. On bigger Macs warn means other apps need the room and
+# closes a window at once, as before.
+WARN_ROUTINE_BELOW_BYTES = 24 * 1024**3
+
+
+def _physical_bytes() -> int:
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (OSError, ValueError):
+        return 0
+
+
+def warn_is_routine() -> bool:
+    """A Mac under 24 GB (an unreadable size counts as one): warn there is routine."""
+    total = _physical_bytes()
+    return total <= 0 or total < WARN_ROUTINE_BELOW_BYTES
 # On oMLX.app, another app's use of the model holds a park this long.
 OTHER_APP_HOLD_S = 30 * 60
 # oMLX stamps last_access when a request's lease ends, a moment after Harbor's call
@@ -516,6 +534,7 @@ def decide(*, now: float, loaded: bool, busy: bool, pressure: str, enabled: bool
             # A window opens only at normal pressure, so warn now is most likely the
             # window's own load (a 16 GB Mac): it gets its minimum before warn closes it.
             if (pressure == CRITICAL or age >= BATCH_MAX_S
+                    or (pressure == WARN and not warn_is_routine())
                     or (age >= BATCH_MIN_S and (quiet or pressure == WARN))):
                 return CLOSE_WINDOW
             return KEEP
