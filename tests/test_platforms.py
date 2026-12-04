@@ -153,6 +153,18 @@ def test_deselecting_erases_stored_messages_on_disk_at_once(monkeypatch):
     assert [m.message_id for m in store.messages("slack")] == ["a"]
 
 
+def test_remove_forgets_deleted_messages_on_disk_at_once(monkeypatch):
+    import json
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    store.replace("slack", [msg(mid="a"), msg(mid="b", text="the door code is 4411")])
+    assert store.remove("slack", ["b", "zzz"]) == 1
+    assert store.remove("slack", "b") == 0 and store.remove("slack", []) == 0
+    on_disk = json.loads((MOE_DIR / "platforms" / "slack" / "messages.json").read_text())
+    assert [m["message_id"] for m in on_disk] == ["a"] and "4411" not in json.dumps(on_disk)
+    assert store.sync_state("slack") == "ready"
+
+
 def test_erase_removes_the_file(monkeypatch):
     connect_fake(monkeypatch)
     selection.set_selected("slack", ["C100"])

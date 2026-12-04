@@ -267,6 +267,24 @@ def drop_channels(platform: str, channel_ids) -> int:
         return removed
 
 
+def remove(platform: str, message_ids) -> int:
+    """Forget these messages (deleted on the platform), on disk at once, without
+    a full replace(). Returns how many were held. Unknown ids are ignored."""
+    if isinstance(message_ids, str):
+        message_ids = [message_ids]
+    ids = {str(m) for m in message_ids or [] if str(m)}
+    if not ids:
+        return 0
+    with _lock:
+        entry = _store(platform)
+        gone = [k for k in ids if k in entry.messages]
+        for key in gone:
+            del entry.messages[key]
+        if gone:
+            _save_now(entry)
+        return len(gone)
+
+
 def erase(platform: str) -> None:
     """Disconnect & erase: every stored message of the platform, and its file."""
     with _lock:
