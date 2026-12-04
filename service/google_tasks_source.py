@@ -1,4 +1,4 @@
-"""Google Tasks for Google accounts linked in Settings ▸ Google: the second back end of
+"""Google Tasks for Google accounts linked in Settings ▸ Privacy: the second back end of
 Harbor's one to-do list (Apple Reminders is the first).
 
 What it does:
@@ -688,8 +688,8 @@ def resolve_list(hint: str) -> tuple[str, str, str] | str:
     writable = [a for a in active_accounts(accounts) if can_write(a, accounts[a])]
     if not writable:
         if any(account_settings(a)["enabled"] for a in accounts):
-            return f"{RECONNECT} in Settings ▸ Google, then try again."
-        return "No Google account with Google Tasks is connected (Settings ▸ Google)."
+            return f"{RECONNECT} in Settings ▸ Privacy, then try again."
+        return "No Google account with Google Tasks is connected (Settings ▸ Privacy)."
     text = _norm(hint)
     named = [a for a in writable if a in text]
     pool = named or writable
@@ -773,9 +773,9 @@ def _write_refusal(account: str) -> str | None:
     if item is None:
         return "(error: that Google account is no longer connected; nothing was changed.)"
     if not account_settings(account)["enabled"]:
-        return "(error: Google Tasks is switched off for that account in Settings ▸ Google; nothing was changed.)"
+        return "(error: Google Tasks is switched off for that account in Settings ▸ Privacy; nothing was changed.)"
     if not can_write(account, item) or _status.get(account, {}).get("scope_lost"):
-        return f"(error: {RECONNECT} in Settings ▸ Google: this sign-in can't change Google Tasks. Nothing was changed.)"
+        return f"(error: {RECONNECT} in Settings ▸ Privacy: this sign-in can't change Google Tasks. Nothing was changed.)"
     return None
 
 
@@ -783,7 +783,7 @@ def _failure(exc: Exception, what: str) -> str:
     if isinstance(exc, TasksBusy):
         return f"(error: {exc}. Try again in a moment.)"
     if isinstance(exc, TasksScopeLost):
-        return f"(error: {RECONNECT} in Settings ▸ Google; {what})"
+        return f"(error: {RECONNECT} in Settings ▸ Privacy; {what})"
     if isinstance(exc, httpx.HTTPError):
         return f"(error: Google Tasks could not be reached; {what})"
     return f"(error: {exc}; {what})"
@@ -929,14 +929,14 @@ async def delete(row: dict, *, transport=None) -> tuple[bool, str]:
 def gap_notes(*, asked_google: bool = False) -> list[str]:
     """Plain lines a tool result carries about Google Tasks it can't show in full: an
     account never read, an old copy (Google unreachable, the API off) or a capped list.
-    A sign-in without any Tasks scope is said in Settings ▸ Google; a tool result says
+    A sign-in without any Tasks scope is said in Settings ▸ Privacy; a tool result says
     it only when the person asked about Google Tasks (`asked_google`)."""
     gaps = coverage()
     several = len([a for a in G.connected_accounts() if account_settings(a)["enabled"]]) > 1
     name = (lambda account: f"Google Tasks ({account})") if several else (lambda account: "Google Tasks")
     notes = []
     if gaps["reconnect"] and asked_google:
-        notes.append(f"{RECONNECT}: {', '.join(gaps['reconnect'])} (Settings ▸ Google); "
+        notes.append(f"{RECONNECT}: {', '.join(gaps['reconnect'])} (Settings ▸ Privacy); "
                      "their Google Tasks are not listed and were not checked.")
     for account, message in gaps["errors"].items():
         notes.append(f"{name(account)}: {message} Its tasks are not listed.")
