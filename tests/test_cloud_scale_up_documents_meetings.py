@@ -195,7 +195,7 @@ class MeetingsGateOn(ScaleUpBase):
     def test_the_cloud_write_up_gets_more_time(self):
         seen = []
 
-        async def spy(text, *, client, model, deadline, held=None):
+        async def spy(text, *, client, model, deadline, held=None, **_):
             seen.append(deadline - time.monotonic())
             return dict(NOTES)
         cloud = self.client([])
@@ -231,7 +231,7 @@ class MeetingsGateOff(ScaleUpBase):
     def test_the_local_write_up_keeps_its_time(self):
         seen = []
 
-        async def spy(text, *, client, model, deadline, held=None):
+        async def spy(text, *, client, model, deadline, held=None, **_):
             seen.append(deadline - time.monotonic())
             return dict(NOTES)
         meeting = {"id": "abcdef654321", "title": "", "status": "summarizing", "started_at": time.time(),
