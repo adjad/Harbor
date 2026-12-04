@@ -174,7 +174,16 @@ enum NotchQADriver {
             ("brief-threads", .brief, { AnyView(NotchBriefView(model: model, today: today, uncapped: true,
                                                                actions: state { $0.qaReset(expanded: ["t-sam"], replying: "t-sam") })) }),
             ("brief-draft", .brief, { AnyView(NotchBriefView(model: model, today: today,
-                                                             actions: state { $0.qaReset(openDraft: "card-ed", hero: "card-ed") })) }),
+                                                             actions: state { $0.qaReset(openDraft: "card-ed", hero: "card-ed", readyTab: "emails", emailHero: "card-ed") })) }),
+            // A text Harbor made a to-do of, as a page of the large card (emails are on the Emails tab) (Day's Still to fit hands it over).
+            ("brief-mailcard", .brief, { AnyView(NotchBriefView(model: model, today: today,
+                                                                actions: state { $0.qaReset(hero: BriefReady.todoPageID("todo-jo")) })) }),
+            // READY FOR YOU's Emails tab: one email Harbor flagged, as a page.
+            ("brief-emails", .brief, { AnyView(NotchBriefView(model: model, today: today,
+                                                              actions: state { $0.qaReset(readyTab: "emails") })) }),
+            // The same tab on its first page: Dana's drafted reply, with its draft and Send, ahead of the rest.
+            ("brief-emails-drafted", .brief, { AnyView(NotchBriefView(model: model, today: today,
+                                                                      actions: state { $0.qaReset(readyTab: "emails", emailHero: "card-ed") })) }),
             ("brief-working", .brief, { AnyView(NotchBriefView(model: model, today: working, actions: state())) }),
             ("brief-judge", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                              actions: state { $0.qaReset(account: judgeAccount) })) }),
@@ -299,7 +308,7 @@ enum NotchQADriver {
                     precondition(scroll != nil, "\(name): Brief must sit in a scroll view")
                     if let scroll, let document = scroll.documentView {
                         let overflow = document.frame.height - scroll.contentView.bounds.height
-                        precondition(overflow > 0, "\(name): the fixture must overflow the cap")
+                        precondition(overflow > 0, "\(name): the fixture must overflow the cap (content \(Int(document.frame.height)) pt, cap \(Int(scroll.contentView.bounds.height)) pt)")
                         if name.hasSuffix("-end") {
                             scroll.contentView.scroll(to: NSPoint(x: 0, y: document.isFlipped ? overflow : 0))
                             scroll.reflectScrolledClipView(scroll.contentView)
@@ -349,9 +358,16 @@ enum NotchQADriver {
                     // as a Reply tap does, and must scroll it fully into sight.
                     let reveal = suffix == "-reveal"
                     let actions = state {
-                        $0.qaReset(openDraft: "card-ed", expanded: ["t-sam"], replying: reveal ? nil : "t-sam",
-                                   hero: "card-ed")
+                        // Sam's email is a page of READY FOR YOU's Emails tab; its reply opens there.
+                        // The texts left in NEEDS ATTENTION open too, and what was skipped,
+                        // so the Brief still overflows the cap.
+                        $0.qaReset(openDraft: "card-ed", expanded: ["t-sam", "t-jo", "t-lee-park"],
+                                   replying: reveal ? nil : "t-sam",
+                                   hero: "card-ed", showAll: true, readyTab: "emails",
+                                   emailHero: BriefReady.emailPageID("t-sam"))
                         $0.showAllThreads = true
+                        $0.showAllReady = true
+                        $0.showSkipped = true
                     }
                     if reveal { panelReplies[name] = actions }
                     return AnyView(VStack(alignment: .leading, spacing: 0) {
@@ -384,7 +400,7 @@ enum NotchQADriver {
     /// Cloud, Local app and Advanced pages. Also measured with the notch header.
     static func quickSettings(width: CGFloat, model: OverlayModel, offscreen: Bool = false) {
         model.qaShow(modelMemory: ModelMemory(models: [.init(id: "Mellum2.1-8B-oQ4e", bytes: 7_301_444_403)]))
-        // One connected account, invented, for the Google section.
+        // One connected account, invented, for Privacy's Google accounts.
         let google = NotchGoogleModel()
         google.status.clientSource = "builtin"
         google.status.accounts = [GoogleStatus.Account(id: "sam@example.com", state: .connected, message: "",
@@ -399,10 +415,10 @@ enum NotchQADriver {
             ("settings-models-cloud", .models, false, NotchSettingsPreset(modelsPage: .cloud)),
             ("settings-models-local", .models, false, NotchSettingsPreset(modelsPage: .local)),
             ("settings-models-advanced", .models, false, NotchSettingsPreset(modelsPage: .advanced)),
-            ("settings-google", .google, false, NotchSettingsPreset(google: google)),
-            ("settings-privacy", .privacy, false, NotchSettingsPreset()),
-            ("settings-power", .power, false, NotchSettingsPreset()),
+            ("settings-privacy", .privacy, false, NotchSettingsPreset(google: google)),
             ("settings-advanced", .advanced, false, NotchSettingsPreset()),
+            ("settings-advanced-open", .advanced, false,
+             NotchSettingsPreset(advancedOpen: Set(NotchAdvancedGroup.allCases))),
         ]
         for render in renders {
             let name = render.name

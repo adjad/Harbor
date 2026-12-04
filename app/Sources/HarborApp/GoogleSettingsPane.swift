@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Google accounts, one sign-in per account: the notch's Settings ▸ Google
+/// Google accounts, one sign-in per account: the notch's Settings ▸ Privacy
 /// (NotchSettingsGoogle) and onboarding's Google step both run on this.
 ///
 /// A Google sign-in serves everything: the Google Workspace tools Ask uses
