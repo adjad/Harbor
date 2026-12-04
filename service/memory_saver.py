@@ -38,6 +38,11 @@ IMPORTANT rules:
   unloaded, and windows stay at most one an hour.
 - Memory pressure: critical parks after PRESSURE_GRACE_S. Warn (routine on a 16 GB
   Mac) doesn't park any sooner than PARK_AFTER_S. Either holds batch windows off.
+  A window only opens at normal pressure, and its own load can push a 16 GB Mac to
+  warn: so warn closes an open window only once it has had BATCH_MIN_S, while
+  critical closes it at once. When the last PRESSURE_CLOSES_BEFORE_BACKOFF windows
+  were each closed by pressure before BATCH_MIN_S, the next one waits twice
+  BATCH_EVERY_S, so a Mac that can't hold the model isn't reloaded every hour.
 - Intent (the app opening Ask or the Harbor window, the Ask hotkeys) loads the
   model early so the reload hides behind typing, and holds it INTENT_HOLD_S.
 - Demo mode (service/stage_mode.py) reads Save memory as off without writing the
@@ -114,6 +119,8 @@ BATCH_AFTER_PARK_S = 15 * 60
 BATCH_MIN_S = 6 * 60
 BATCH_QUIET_S = 4 * 60
 BATCH_MAX_S = 15 * 60
+# Windows in a row closed by pressure before BATCH_MIN_S that double the wait.
+PRESSURE_CLOSES_BEFORE_BACKOFF = 2
 # On oMLX.app, another app's use of the model holds a park this long.
 OTHER_APP_HOLD_S = 30 * 60
 # oMLX stamps last_access when a request's lease ends, a moment after Harbor's call
@@ -204,6 +211,7 @@ class _State:
     other_app_at: float | None = None    # when another app last used it (oMLX's wall clock)
     not_ours: set[str] = field(default_factory=set)  # resident on oMLX.app, not Harbor's doing
     stage_at: float | None = None        # the last tick that saw Demo mode on
+    short_pressure_closes: int = 0       # windows in a row closed by pressure before BATCH_MIN_S
 
 
 _state = _State(started=time.monotonic(), started_wall=time.time())
@@ -505,7 +513,10 @@ def decide(*, now: float, loaded: bool, busy: bool, pressure: str, enabled: bool
         if window is not None:
             quiet = last_used is None or now - last_used >= BATCH_QUIET_S
             age = now - window
-            if tight or age >= BATCH_MAX_S or (age >= BATCH_MIN_S and quiet):
+            # A window opens only at normal pressure, so warn now is most likely the
+            # window's own load (a 16 GB Mac): it gets its minimum before warn closes it.
+            if (pressure == CRITICAL or age >= BATCH_MAX_S
+                    or (age >= BATCH_MIN_S and (quiet or pressure == WARN))):
                 return CLOSE_WINDOW
             return KEEP
         if pressure == CRITICAL and since_user >= PRESSURE_GRACE_S:
@@ -519,7 +530,8 @@ def decide(*, now: float, loaded: bool, busy: bool, pressure: str, enabled: bool
     if not _state.parked or busy or tight:
         return LEAVE
     last = _state.last_window if _state.last_window is not None else _state.parked_at
-    if last is not None and now - last < BATCH_EVERY_S:
+    every = BATCH_EVERY_S * (2 if _state.short_pressure_closes >= PRESSURE_CLOSES_BEFORE_BACKOFF else 1)
+    if last is not None and now - last < every:
         return LEAVE
     if _state.parked_at is not None and now - _state.parked_at < BATCH_AFTER_PARK_S:
         return LEAVE
@@ -586,10 +598,13 @@ async def tick(client, now: float | None = None, *, pressure: str | None = None,
     if action in (PARK, CLOSE_WINDOW):
         if view is not None and not await _quiet_on_omlx(client, model, view.row):
             return KEEP
+        opened = _state.window_started
         await client.unload(model)
         idle.forget(model)
         if action == CLOSE_WINDOW:
             reason = "pressure" if level in (WARN, CRITICAL) else "batch done"
+            short = (reason == "pressure" and opened is not None and now - opened < BATCH_MIN_S)
+            _state.short_pressure_closes = _state.short_pressure_closes + 1 if short else 0
         else:                          # warn parks on the ordinary timer
             reason = "pressure" if level == CRITICAL else "idle"
         note_parked(reason, now)

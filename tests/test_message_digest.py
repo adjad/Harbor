@@ -354,9 +354,45 @@ def test_timeout_cancels_local_call_and_returns_bounded_fallback(monkeypatch):
             cancelled.append(True)
     chat = client(monkeypatch)
     chat.side_effect = hanging
-    monkeypatch.setattr(M, "_SUMMARY_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(M, "_summary_timeout", lambda _request, _budget: 0.01)
     assert "Basic digest" not in summarize(ROWS)
     assert cancelled == [True]
+
+
+def _topic_request(conversations=10, topics=12):
+    candidates = {f"c{i}": [f"candidate topic number {j} for conversation {i}" for j in range(topics)]
+                  for i in range(conversations)}
+    return [{"role": "system", "content": M._TOPIC_SYS},
+            {"role": "user", "content": json.dumps(candidates)}]
+
+
+def _perf(monkeypatch, name):
+    from service.inference import remote_policy, throughput
+    monkeypatch.setenv("HARBOR_PERF_CLASS", name)
+    monkeypatch.setattr(remote_policy, "cloud_everything_active", lambda: False)
+    throughput._reset_for_tests()
+
+
+def test_topic_timeout_is_unchanged_on_an_m5_pro(monkeypatch):
+    _perf(monkeypatch, "m5_pro")
+    for conversations in (1, 5, 10):
+        assert M._summary_timeout(_topic_request(conversations), 600) == M._SUMMARY_TIMEOUT_SECONDS
+
+
+def test_topic_timeout_grows_on_a_base_m1_within_its_cap(monkeypatch):
+    _perf(monkeypatch, "m1")
+    busy_day = M._summary_timeout(_topic_request(10), 600)
+    assert M._SUMMARY_TIMEOUT_SECONDS < busy_day <= M._SUMMARY_MAX_SECONDS
+    assert M._summary_timeout(_topic_request(1, 2), 600) >= M._SUMMARY_TIMEOUT_SECONDS
+
+
+def test_topic_timeout_under_cloud_everything_keeps_the_cloud_rule(monkeypatch):
+    from service.inference import remote_policy, throughput
+    monkeypatch.setenv("HARBOR_PERF_CLASS", "m1")
+    throughput._reset_for_tests()
+    monkeypatch.setattr(remote_policy, "cloud_everything_active", lambda: True)
+    assert M._summary_timeout(_topic_request(10), 600) == remote_policy.cloud_call_timeout(
+        M._SUMMARY_TIMEOUT_SECONDS, 600)
 
 
 def test_superseded_turn_cancellation_is_not_swallowed(monkeypatch):

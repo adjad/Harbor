@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from typing import Any, Awaitable, Callable, AsyncIterator
 
 import httpx
@@ -550,6 +551,48 @@ def _power_call_ended(started: tuple[bool, int | None] | None) -> None:
     if started is not None:
         from service.inference.power_tier import call_ended
         call_ended(started)
+
+
+def _image_count(messages) -> int:
+    """Pictures in a request's messages (image_url parts), for the speed estimate."""
+    count = 0
+    for message in messages or ():
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list):
+            count += sum(1 for part in content
+                         if isinstance(part, dict) and part.get("type") == "image_url")
+    return count
+
+
+def _observe_local_call(messages, data, elapsed: float) -> None:
+    """Tell service/inference/throughput.py how long a finished local call took for
+    the tokens it used, so later budgets follow this Mac's real speed. The caller
+    only calls this for the managed local engine, after a call that succeeded and
+    shared the engine with nothing else; the usage counts must be plain ints."""
+    try:
+        usage = data.get("usage") if isinstance(data, dict) else None
+        if not isinstance(usage, dict):
+            return
+        prompt, out = usage.get("prompt_tokens"), usage.get("completion_tokens")
+        if type(prompt) is not int or type(out) is not int:
+            return
+        # oMLX's prefix cache serves a repeated prefix without reading it again and
+        # reports those tokens here. Counting them as read would make a cached call
+        # look fast and pull every later budget on M1-M4 Macs below their estimate.
+        details = usage.get("prompt_tokens_details")
+        cached = details.get("cached_tokens") if isinstance(details, dict) else None
+        if cached is not None and type(cached) is not int:
+            return
+        cached = max(0, cached or 0)
+        from service.inference import throughput
+        images = _image_count(messages)
+        if cached and images:
+            return          # which picture tokens came from the cache is unknown
+        # The engine's prompt count already includes each picture's tokens.
+        throughput.observe(max(0, prompt - cached - throughput.IMAGE_TOKENS * images), out, elapsed,
+                           images=images)
+    except Exception:  # noqa: BLE001 - an estimate never fails a request
+        pass
 
 
 def _start_use_log(client, model, messages, kwargs):
@@ -1299,7 +1342,12 @@ class OMLXClient:
                                    **extra, **reasoning})
         # A generation can make the engine load its model, so it counts as
         # engine activity for every readiness proof (see engine_epoch).
+        # Its wall time teaches the speed estimate only when nothing else used the
+        # engine from start to end (no other generation, load or unload).
+        alone = self.managed and engine_epoch.quiet()
         engine_epoch.begin()
+        epoch_at_start = engine_epoch.current()
+        started = time.monotonic()
         idle.begin(self.activity_key(model))
         power_call = _power_call_started(self, payload)
         try:
@@ -1351,6 +1399,8 @@ class OMLXClient:
                         raise IncompleteStreamError("Tool generation did not finish successfully")
                     if self.managed:
                         _demote_unclosed_think(choice["message"], choice.get("finish_reason"))
+            if alone and engine_epoch.current() == epoch_at_start:
+                _observe_local_call(messages, data, time.monotonic() - started)
             return data
         finally:
             _power_call_ended(power_call)

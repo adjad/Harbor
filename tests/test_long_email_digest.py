@@ -53,8 +53,26 @@ class StubClient:
 def fresh_cache(monkeypatch):
     D._cache.clear()
     monkeypatch.setattr(D, "_paused_until", 0.0)
+    monkeypatch.setattr(D, "_timeouts_in_a_row", 0)
     yield
     D._cache.clear()
+
+
+@pytest.fixture(autouse=True)
+def m5_pro_speed(monkeypatch):
+    """The Mac these budgets were tuned on, whatever Mac (or CI runner) runs the
+    tests; the slower classes are exercised explicitly below."""
+    from service.inference import throughput
+    monkeypatch.setenv("HARBOR_PERF_CLASS", "m5_pro")
+    throughput._reset_for_tests()
+    yield
+    throughput._reset_for_tests()
+
+
+def _fixed_budget(monkeypatch, seconds):
+    """Every digest gets exactly `seconds`, whatever the body or the Mac."""
+    monkeypatch.setattr(D, "_TIMEOUT_S", seconds)
+    monkeypatch.setattr(D, "_budget_s", lambda _chars: seconds)
 
 
 @pytest.fixture(autouse=True)
@@ -218,7 +236,7 @@ def test_failed_digest_returns_the_email_text_with_a_note(client):
 
 
 def test_timeout_falls_back_to_a_labelled_head_cut(monkeypatch):
-    monkeypatch.setattr(D, "_TIMEOUT_S", 0.05)
+    _fixed_budget(monkeypatch, 0.05)
     out = _digest(_row(), StubClient(delay=1.0))
     assert "digest of this long email was unavailable" in out
 
@@ -242,7 +260,7 @@ def test_waits_for_another_call_on_the_same_model_then_runs(monkeypatch):
 
 
 def test_a_model_that_stays_busy_falls_back_without_calling(monkeypatch):
-    monkeypatch.setattr(D, "_TIMEOUT_S", 0.1)
+    _fixed_budget(monkeypatch, 0.1)
     client = StubClient()
     key = client.activity_key(MODEL)
     idle.begin(key)
@@ -420,7 +438,7 @@ def test_n5_expired_entries_are_pruned_and_raw_changes_clear_the_cache(monkeypat
 
 
 def test_n6_a_timeout_pauses_digests_and_failures_are_cached(monkeypatch):
-    monkeypatch.setattr(D, "_TIMEOUT_S", 0.05)
+    _fixed_budget(monkeypatch, 0.05)
     slow = StubClient(delay=1.0)
     _digest(_row(0), slow)
     fast = StubClient()
@@ -455,7 +473,7 @@ def test_b3_failed_digest_leaves_every_row_as_before(monkeypatch, scenario):
         monkeypatch.setattr(D, "_resolve", refuse)
         out = asyncio.run(D.digest_rows(rows, query=None))
     elif scenario == "timeout":
-        monkeypatch.setattr(D, "_TIMEOUT_S", 0.05)
+        _fixed_budget(monkeypatch, 0.05)
         out = asyncio.run(D.digest_rows(rows, client=StubClient(delay=1.0), model=MODEL))
     else:
         monkeypatch.setattr(D, "_paused_until", D.time.monotonic() + 60)
@@ -465,7 +483,7 @@ def test_b3_failed_digest_leaves_every_row_as_before(monkeypatch, scenario):
 
 
 def test_b3_a_cached_failure_also_leaves_rows_as_before(monkeypatch):
-    monkeypatch.setattr(D, "_TIMEOUT_S", 0.05)
+    _fixed_budget(monkeypatch, 0.05)
     rows = _multi_rows()
     asyncio.run(D.digest_rows(rows, client=StubClient(delay=1.0), model=MODEL))
     monkeypatch.setattr(D, "_paused_until", 0.0)
@@ -527,18 +545,254 @@ def test_one_long_email_uses_the_whole_real_budget():
 
 
 def test_one_timeout_backs_off_that_message_not_every_digest(monkeypatch):
-    monkeypatch.setattr(D, "_TIMEOUT_S", 0.05)
+    _fixed_budget(monkeypatch, 0.05)
     monkeypatch.setattr(D, "_timeouts_in_a_row", 0)
     slow = asyncio.run(D.digest_body(_row(1), client=StubClient(delay=1.0), model=MODEL))
     assert slow.startswith("[A digest of this long email was unavailable")
     assert D._paused_until <= D.time.monotonic()                   # nothing else paused
-    monkeypatch.setattr(D, "_TIMEOUT_S", 20.0)
+    _fixed_budget(monkeypatch, 20.0)
     other = StubClient()
     assert asyncio.run(D.digest_body(_row(2), client=other, model=MODEL)).startswith("[Harbor's digest")
     again = StubClient()
     asyncio.run(D.digest_body(_row(1), client=again, model=MODEL))
     assert again.calls == []                                       # the slow message itself backs off
-    monkeypatch.setattr(D, "_TIMEOUT_S", 0.05)
+    _fixed_budget(monkeypatch, 0.05)
     for i in range(3, 3 + D._TIMEOUTS_BEFORE_PAUSE):               # a run of timeouts: the engine is stuck
         asyncio.run(D.digest_body(_row(i), client=StubClient(delay=1.0), model=MODEL))
     assert D._paused_until > D.time.monotonic()
+
+
+# --- M1-M4 Macs: the budget fits the chip (audit T1) ---------------------------------------------
+
+class PacedClient(StubClient):
+    """Answers at a chip's speed: prompt tokens / prefill + reply tokens / decode + overhead,
+    from the real prompt, with every second scaled by `scale` so the test stays short."""
+
+    def __init__(self, prefill, decode, scale, reply_tokens=600):
+        super().__init__()
+        self.prefill, self.decode, self.scale, self.reply_tokens = prefill, decode, scale, reply_tokens
+
+    async def chat(self, model, messages, **kwargs):
+        prompt_tokens = sum(len(m["content"]) for m in messages) / 3.5
+        self.delay = (prompt_tokens / self.prefill + self.reply_tokens / self.decode + 1.0) * self.scale
+        return await super().chat(model, messages, **kwargs)
+
+
+SCALE = 0.05     # one real second is 50 ms here
+
+
+def _scaled_budget(monkeypatch):
+    real = D._budget_s
+    monkeypatch.setattr(D, "_budget_s", lambda chars: real(chars) * SCALE)
+
+
+def _twelve_k_body():
+    filler = "The vendor confirmed routine details about the order and the delivery window. "
+    return filler * 160 + "\n\nCorrection: the deadline moved to December 1."
+
+
+def _m1(monkeypatch):
+    from service.inference import throughput
+    monkeypatch.setenv("HARBOR_PERF_CLASS", "m1")
+    throughput._reset_for_tests()
+    return throughput.perf_class()
+
+
+def test_a_12k_char_email_digests_at_base_m1_speed(monkeypatch):
+    m1 = _m1(monkeypatch)
+    body = _twelve_k_body()
+    assert len(body) > 12_000
+    _scaled_budget(monkeypatch)
+    client = PacedClient(m1.prefill_tps, m1.decode_tps, SCALE)
+    text, outcome = asyncio.run(D._digest_outcome(_row(0, body=body), client=client, model=MODEL))
+    assert outcome == "digest" and text.startswith("[Harbor's digest")
+    # A base-chip Mac reads at most _SLOW_INPUT_CHARS of the body, labelled.
+    prompt = client.calls[0]["messages"][0]["content"]
+    assert len(prompt) < D._SLOW_INPUT_CHARS + 2500
+    assert "characters of the email (not read)" in text
+    # The fixed M5 Pro budget could not have held this call on a base M1.
+    assert client.delay > D._TIMEOUT_S * SCALE
+
+
+def test_at_base_m1_speed_the_old_fixed_budget_times_out_without_pausing_digests(monkeypatch):
+    m1 = _m1(monkeypatch)
+    _fixed_budget(monkeypatch, D._TIMEOUT_S * SCALE)
+    for i in range(D._TIMEOUTS_BEFORE_PAUSE + 1):
+        out = asyncio.run(D.digest_body(_row(i, body=_twelve_k_body()), model=MODEL,
+                                        client=PacedClient(m1.prefill_tps, m1.decode_tps, SCALE)))
+        assert out.startswith("[A digest of this long email was unavailable")
+    # Each call ran and was too slow (LocalTooSlow): no stuck engine, nothing paused.
+    assert D._timeouts_in_a_row == 0 and D._paused_until <= D.time.monotonic()
+
+
+def test_a_running_call_that_is_too_slow_never_pauses_the_other_digests(monkeypatch):
+    _fixed_budget(monkeypatch, 0.6)
+    for i in range(D._TIMEOUTS_BEFORE_PAUSE + 1):
+        slow = asyncio.run(D.digest_body(_row(i), client=StubClient(delay=2.0), model=MODEL))
+        assert slow.startswith("[A digest of this long email was unavailable")
+    assert D._paused_until <= D.time.monotonic()
+    fast = StubClient()
+    assert asyncio.run(D.digest_body(_row(9), client=fast, model=MODEL)).startswith("[Harbor's digest")
+
+
+def test_a_run_of_busy_engine_waits_still_pauses_digests(monkeypatch):
+    _fixed_budget(monkeypatch, 0.1)
+    client = StubClient()
+    key = client.activity_key(MODEL)
+    idle.begin(key)
+    try:
+        for i in range(D._TIMEOUTS_BEFORE_PAUSE):
+            asyncio.run(D.digest_body(_row(i), client=client, model=MODEL))
+    finally:
+        idle.end(key)
+    assert client.calls == [] and D._paused_until > D.time.monotonic()
+
+
+def test_m5_pro_digest_budgets_are_unchanged():
+    # The autouse fixture forces the M5 Pro class: every size keeps the 20 s budget,
+    # the full input and up to three digests per lookup, exactly as before.
+    for chars in (D.LONG_BODY_CHARS + 1, 8000, 12_000, D._MAX_INPUT_CHARS + 2500):
+        assert D._budget_s(chars) == D._TIMEOUT_S
+    assert D._input_budget(None, local=True) == D._MAX_INPUT_CHARS
+    assert D._input_budget(16384, local=True) == min(D._MAX_INPUT_CHARS, (16384 - D._MAX_TOKENS - 800) * 3)
+    assert D.digest_limit(D.RESULT_BUDGET_CHARS) == min(
+        D.MAX_DIGESTS_PER_CALL, D.RESULT_BUDGET_CHARS // (D._MAX_DIGEST_CHARS + 600))
+    client = StubClient()
+    asyncio.run(D.digest_body(_row(0, body=_twelve_k_body()), client=client, model=MODEL))
+    assert len(client.calls[0]["messages"][0]["content"]) > 12_000       # the whole body is read
+
+
+def test_base_m1_trims_only_the_local_engine(monkeypatch):
+    _m1(monkeypatch)
+    assert D.digest_limit(D.RESULT_BUDGET_CHARS) == 1
+    assert D._input_budget(None, local=True) == D._SLOW_INPUT_CHARS
+    assert D._input_budget(None, local=False) == D._MAX_INPUT_CHARS
+    assert D._TIMEOUT_S < D._budget_s(8000) <= D._MAX_BUDGET_S
+    from service.inference import remote_policy
+    monkeypatch.setattr(remote_policy, "cloud_everything_active", lambda: True)
+    assert D.digest_limit(D.RESULT_BUDGET_CHARS) > 1                       # the cloud is not this Mac
+
+
+def test_a_cloud_digest_keeps_the_fixed_budget(monkeypatch):
+    _m1(monkeypatch)
+    budgets = []
+    monkeypatch.setattr(D, "_budget_s", lambda chars: budgets.append(chars) or 999.0)
+    client = StubClient()
+    client.managed = False
+    from service.inference import remote_policy
+    monkeypatch.setattr(remote_policy, "cloud_media_budget", lambda n: n)
+    asyncio.run(D.digest_body(_row(0, body=_twelve_k_body()), client=client, model=MODEL))
+    assert budgets == [] and len(client.calls) == 1
+
+
+# --- OMLXClient feeds the speed estimate the digest's budget comes from --------------------------
+
+def _observed_chat(monkeypatch, *, managed=True, status=200, usage=None, messages=None,
+                   other_engine_work=False):
+    import httpx
+    from service.inference import engine_epoch, omlx_client, throughput
+    seen = []
+    monkeypatch.setattr(throughput, "observe",
+                        lambda p, o, elapsed, images=0: seen.append((p, o, elapsed, images)))
+    body = {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]}
+    if usage is not None:
+        body["usage"] = usage
+
+    def handler(request):
+        return httpx.Response(status, json=body if status == 200 else {"error": {"message": "x"}})
+
+    async def run():
+        client = omlx_client.OMLXClient(
+            base_url="http://127.0.0.1:8000" if managed else "https://provider.invalid/v1", api_key="test")
+        client._client = httpx.AsyncClient(base_url=client.base_url, transport=httpx.MockTransport(handler))
+        if other_engine_work:
+            engine_epoch.begin()
+        try:
+            return await client.chat("some-model", messages or [{"role": "user", "content": "hello"}],
+                                     max_tokens=64)
+        finally:
+            if other_engine_work:
+                engine_epoch.end()
+            await client._client.aclose()
+    try:
+        asyncio.run(run())
+    except Exception:  # noqa: BLE001 - an error response is part of what is checked
+        pass
+    return seen
+
+
+def test_a_finished_local_call_teaches_the_estimate(monkeypatch):
+    seen = _observed_chat(monkeypatch, usage={"prompt_tokens": 900, "completion_tokens": 120})
+    assert len(seen) == 1 and seen[0][:2] == (900, 120) and seen[0][2] > 0 and seen[0][3] == 0
+
+
+def test_a_picture_call_counts_its_picture_once(monkeypatch):
+    from service.inference import throughput
+    picture = [{"role": "user", "content": [{"type": "text", "text": "what is this"},
+                                            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]}]
+    seen = _observed_chat(monkeypatch, messages=picture,
+                          usage={"prompt_tokens": 1000, "completion_tokens": 50})
+    assert seen and seen[0][0] == 1000 - throughput.IMAGE_TOKENS and seen[0][3] == 1
+
+
+@pytest.mark.parametrize("case", ["cloud", "error", "no_usage", "other_engine_work"])
+def test_the_estimate_learns_nothing_from_other_calls(monkeypatch, case):
+    usage = {"prompt_tokens": 900, "completion_tokens": 120}
+    if case == "cloud":
+        seen = _observed_chat(monkeypatch, managed=False, usage=usage)
+    elif case == "error":
+        seen = _observed_chat(monkeypatch, status=500, usage=usage)
+    elif case == "no_usage":
+        seen = _observed_chat(monkeypatch)
+    else:
+        seen = _observed_chat(monkeypatch, usage=usage, other_engine_work=True)
+    assert seen == []
+
+
+def test_a_busy_engine_inside_the_client_stays_busy_and_counts_toward_the_pause(monkeypatch):
+    # The client's own engine wait raising EngineBusy (a TimeoutError) is a busy
+    # engine, not a call too slow for this Mac.
+    from service.inference import throughput
+    _fixed_budget(monkeypatch, 20.0)
+    reasons = []
+    monkeypatch.setattr("service.debug_capture.record",
+                        lambda kind, **kw: reasons.append(kw.get("reason")) if kind == "summary_status" else None)
+    out = asyncio.run(D.digest_body(_row(0), model=MODEL,
+                                    client=StubClient(error=throughput.EngineBusy("engine busy"))))
+    assert out.startswith("[A digest of this long email was unavailable")
+    assert reasons == ["EngineBusy"] and D._timeouts_in_a_row == 1
+
+
+def test_a_timeout_inside_the_client_before_the_budget_is_not_called_too_slow(monkeypatch):
+    _fixed_budget(monkeypatch, 20.0)
+    reasons = []
+    monkeypatch.setattr("service.debug_capture.record",
+                        lambda kind, **kw: reasons.append(kw.get("reason")) if kind == "summary_status" else None)
+    asyncio.run(D.digest_body(_row(0), model=MODEL, client=StubClient(error=TimeoutError("read"))))
+    assert reasons == ["TimeoutError"]
+    _fixed_budget(monkeypatch, 0.6)
+    asyncio.run(D.digest_body(_row(1), model=MODEL, client=StubClient(delay=2.0)))
+    assert reasons == ["TimeoutError", "LocalTooSlow"]                 # our own budget ran out
+
+
+def test_cached_prompt_tokens_are_not_counted_as_read(monkeypatch):
+    seen = _observed_chat(monkeypatch, usage={"prompt_tokens": 900, "completion_tokens": 120,
+                                              "prompt_tokens_details": {"cached_tokens": 800}})
+    assert len(seen) == 1 and seen[0][:2] == (100, 120)
+    seen = _observed_chat(monkeypatch, usage={"prompt_tokens": 900, "completion_tokens": 120,
+                                              "prompt_tokens_details": {"cached_tokens": "800"}})
+    assert seen == []                                                  # unreadable cache count: learn nothing
+
+
+def test_a_fast_mostly_cached_call_does_not_lower_a_base_m1s_budgets(monkeypatch):
+    from service.inference import omlx_client, throughput
+    _m1(monkeypatch)
+    usage = {"prompt_tokens": 6000, "completion_tokens": 20,
+             "prompt_tokens_details": {"cached_tokens": 5980}}
+    for _ in range(20):                 # fast only because the engine reused the prefix
+        omlx_client._observe_local_call([{"role": "user", "content": "x"}], {"usage": usage}, 0.8)
+    assert throughput.slowdown() == 1.0
+    # Without the cache field the same timings read as a fast Mac (the bug's shape).
+    plain = {"prompt_tokens": 6000, "completion_tokens": 20}
+    omlx_client._observe_local_call([{"role": "user", "content": "x"}], {"usage": plain}, 0.8)
+    assert throughput.slowdown() < 1.0
