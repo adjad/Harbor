@@ -93,6 +93,18 @@ data cannot be opened.**
 - There is no "turn off" yet. Turning it off would move the data back out and delete
   the image.
 - Reset Harbor erases the data inside the vault and leaves the vault on.
+- The move-in assumes no Harbor service is still running from a crashed launch. A
+  leftover service that keeps writing during the copy fails the SHA-256 check, which
+  rolls back. A write landing after the check is lost with the plain copy.
+- The service checks the vault only at startup. If the volume is ejected by force while
+  Harbor runs, later writes land in the bare mount point. The next launch then refuses to
+  unlock over them and says so.
+- While the plain copy waits in `~/.moe-vault-migrating`, Time Machine or a local
+  snapshot may capture it, just as they captured `~/.moe` before.
+- If the plain copy disappears after the copy into the vault was verified, the vault
+  is simply recorded on. If it disappears earlier, Harbor refuses and keeps the image.
+  An image or key that existed before turning the vault on is never deleted.
+- A copied recovery key is cleared from the clipboard after a minute.
 - The native contract (`scripts/test_vault_contract.sh`, real disk images) runs in
   the macOS 26 CI job, not in Simulation QA. Simulation QA's sandbox cannot attach
   disk images.

@@ -57,6 +57,7 @@ struct NotchSettingsVault: View {
                         NotchSettingsChrome.pill("Copy") {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(recovery, forType: .string)
+                            Self.clearPasteboardLater(holding: recovery)
                         }
                         .accessibilityLabel("Copy the recovery key")
                     }
@@ -104,6 +105,17 @@ struct NotchSettingsVault: View {
             try? relaunch.run()
         }
         NSApp.terminate(nil)
+    }
+
+    /// Clears the copied recovery key after a minute, unless something else was copied since.
+    static func clearPasteboardLater(holding key: String) {
+        let change = NSPasteboard.general.changeCount
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+            if NSPasteboard.general.changeCount == change,
+               NSPasteboard.general.string(forType: .string) == key {
+                NSPasteboard.general.clearContents()
+            }
+        }
     }
 
     private func showKey() {

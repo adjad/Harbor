@@ -76,6 +76,9 @@ enum HarborVault {
         var engine: String?
         /// The plain copy is still on disk and must be erased.
         var erase_pending: Bool?
+        /// This move-in made the Keychain key, so undoing it removes the key; a key that
+        /// was there already is never removed.
+        var key_created: Bool?
     }
 
     enum Status: Equatable {
@@ -130,6 +133,8 @@ enum HarborVault {
         let temporary = layout.support.appendingPathComponent(".vault.json.\(getpid()).tmp")
         try data.write(to: temporary)   // already a temporary file renamed into place
         _ = chmod(temporary.path, 0o600)
+        // On the platter before the rename: the plain copy is erased right after "active".
+        fullFsync(temporary)
         guard rename(temporary.path, layout.stateFile.path) == 0 else {
             throw Failure.unavailable("Harbor couldn't record the vault's state.")
         }
@@ -361,7 +366,9 @@ enum HarborVault {
     static func unlock(withRecovery text: String, _ layout: Layout = .standard,
                        keys: KeyStore = KeychainKeyStore()) throws {
         guard let key = key(fromRecovery: text) else { throw Failure.wrongKey }
-        if !isUnlocked(layout) { try unlock(layout, key: key) }
+        // Only a key that just opened the volume goes into the Keychain.
+        guard !isUnlocked(layout) else { return }
+        try unlock(layout, key: key)
         try keys.save(key)
     }
 
@@ -391,7 +398,8 @@ enum HarborVault {
         if readState(layout)?.state == "migrating" { try rollBack(layout, keys: keys) }
         if isRequested(layout) {
             try? FileManager.default.removeItem(at: layout.requestFile)
-            if readState(layout) == nil {
+            if !FileManager.default.fileExists(atPath: layout.stateFile.path),
+               !FileManager.default.fileExists(atPath: layout.bundle.path) {
                 do {
                     try enable(layout, keys: keys)
                     noteProblem(nil, layout)
@@ -413,7 +421,13 @@ enum HarborVault {
     /// be running. Any failure before the vault is recorded active rolls back.
     static func enable(_ layout: Layout, keys: KeyStore) throws {
         let manager = FileManager.default
-        guard readState(layout) == nil else { throw Failure.unavailable("Harbor's vault is already on.") }
+        // Never from an unreadable record or over an existing image: that image may hold the data.
+        guard !manager.fileExists(atPath: layout.stateFile.path) else {
+            throw Failure.unavailable("Harbor's vault is already on.")
+        }
+        guard !manager.fileExists(atPath: layout.bundle.path) else {
+            throw Failure.unavailable("A vault image is already at \(layout.bundle.path).")
+        }
         guard !mountedOn(layout.home) else { throw Failure.unavailable("Something is already mounted on ~/.moe.") }
         try manager.createDirectory(at: layout.home, withIntermediateDirectories: true,
                                     attributes: [.posixPermissions: 0o700])
@@ -427,8 +441,10 @@ enum HarborVault {
             throw Failure.notEnoughSpace
         }
 
+        let existingKey = try keys.load()
         var state = State(state: "migrating", step: "start", bundle: layout.bundle.path,
-                          mountpoint: layout.home.path, engine: nil, erase_pending: nil)
+                          mountpoint: layout.home.path, engine: nil, erase_pending: nil,
+                          key_created: existingKey == nil ? true : nil)
         func record(_ step: String) throws {
             state.step = step
             try writeState(state, layout)
@@ -436,10 +452,9 @@ enum HarborVault {
         }
         do {
             try record("start")
-            let key = try keys.load() ?? newKey()
-            try keys.save(key)
+            let key = try existingKey ?? newKey()
+            if existingKey == nil { try keys.save(key) }
             try record("key")
-            if manager.fileExists(atPath: layout.bundle.path) { try manager.removeItem(at: layout.bundle) }
             try createImage(layout, key: key)
             try record("image")
             if manager.fileExists(atPath: engineInside.path) {
@@ -482,6 +497,7 @@ enum HarborVault {
         state.step = nil
         state.erase_pending = true
         try writeState(state, layout)
+        sync()
         eraseLeftoverPlainCopy(layout)
     }
 
@@ -499,6 +515,21 @@ enum HarborVault {
     /// Undoes an unfinished move, whatever step it reached; the plain folder comes back.
     static func rollBack(_ layout: Layout, keys: KeyStore) throws {
         let manager = FileManager.default
+        let recorded = readState(layout)
+        if let step = recorded?.step, ["staged", "mounted", "copied"].contains(step),
+           !manager.fileExists(atPath: layout.staging.path) {
+            // The plain copy is gone, so the image is the only copy: never delete it.
+            // After "copied" it was verified whole, so the vault simply is on.
+            guard step == "copied", var state = recorded else {
+                throw Failure.unavailable("Harbor's plain copy is missing mid-move; the vault image at "
+                                          + "\(layout.bundle.path) is kept untouched.")
+            }
+            state.state = "active"
+            state.step = nil
+            state.erase_pending = nil
+            try writeState(state, layout)
+            return
+        }
         if mountedOn(layout.home), !detach(layout) {
             throw Failure.unavailable("Harbor couldn't close the half-made vault; quit apps using ~/.moe and reopen Harbor.")
         }
@@ -517,7 +548,7 @@ enum HarborVault {
             try manager.moveItem(at: layout.engine, to: engineInside)
         }
         if manager.fileExists(atPath: layout.bundle.path) { try manager.removeItem(at: layout.bundle) }
-        try? keys.remove()
+        if recorded?.key_created == true { try? keys.remove() }
         try? manager.removeItem(at: layout.stateFile)
     }
 
@@ -595,6 +626,13 @@ enum HarborVault {
             }
         }
         if let extra = Set(target.keys).subtracting(source.keys).first { throw Failure.verifyFailed(extra) }
+    }
+
+    private static func fullFsync(_ url: URL) {
+        let fd = open(url.path, O_RDONLY)
+        guard fd >= 0 else { return }
+        if fcntl(fd, F_FULLFSYNC) != 0 { fsync(fd) }
+        close(fd)
     }
 
     private static func fsyncPath(_ url: URL) {

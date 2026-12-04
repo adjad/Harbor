@@ -190,6 +190,89 @@ struct HarborVaultChecks {
             check(false, "twice threw \(error)")
         }
 
+        // Power lost after the plain copy was erased but before "active" reached the disk:
+        // the verified image is the only copy, so the next launch keeps it and turns it on.
+        do {
+            let l = layout(scratch.appendingPathComponent("lost-active"))
+            try populate(l)
+            let keys = MemoryKeys()
+            HarborVault.crashAfterStep = "copied"
+            do { try HarborVault.enable(l, keys: keys) } catch is HarborVault.SimulatedCrash {}
+            HarborVault.crashAfterStep = nil
+            try manager.removeItem(at: l.staging)
+            try HarborVault.prepareAtLaunch(l, keys: keys)
+            check(HarborVault.status(l) == .active(unlocked: true), "lost-active: the vault is on")
+            check(manager.fileExists(atPath: l.bundle.path) && keys.key != nil, "lost-active: image and key kept")
+            check(manager.fileExists(atPath: l.home.appendingPathComponent("assistant.db").path),
+                  "lost-active: the data is readable")
+            HarborVault.lockIfActive(l)
+        } catch {
+            check(false, "lost-active threw \(error)")
+        }
+
+        // The same with the plain copy gone before the copy was verified: keep everything, refuse.
+        do {
+            let l = layout(scratch.appendingPathComponent("lost-mounted"))
+            try populate(l)
+            let keys = MemoryKeys()
+            HarborVault.crashAfterStep = "mounted"
+            do { try HarborVault.enable(l, keys: keys) } catch is HarborVault.SimulatedCrash {}
+            HarborVault.crashAfterStep = nil
+            try manager.removeItem(at: l.staging)
+            check((try? HarborVault.prepareAtLaunch(l, keys: keys)) == nil, "lost-mounted: refuses")
+            check(manager.fileExists(atPath: l.bundle.path) && keys.key != nil, "lost-mounted: image and key kept")
+            if HarborVault.mountedOn(l.home) { _ = HarborVault.detach(l) }
+        } catch {
+            check(false, "lost-mounted threw \(error)")
+        }
+
+        // An unreadable record with a request pending never replaces the existing image.
+        do {
+            let l = layout(scratch.appendingPathComponent("unreadable"))
+            try populate(l)
+            let keys = MemoryKeys()
+            try HarborVault.enable(l, keys: keys)
+            check(HarborVault.lockIfActive(l), "unreadable: locks")
+            let before = try HarborVault.listTree(l.bundle)
+            try Data("{".utf8).write(to: l.stateFile)
+            try HarborVault.request(l)
+            check((try? HarborVault.prepareAtLaunch(l, keys: keys)) == nil, "unreadable: launch refuses")
+            check(try HarborVault.listTree(l.bundle) == before, "unreadable: image untouched")
+            check(keys.key != nil, "unreadable: key kept")
+        } catch {
+            check(false, "unreadable threw \(error)")
+        }
+
+        // Rolling back keeps a key that was in the store before the move began.
+        do {
+            let l = layout(scratch.appendingPathComponent("old-key"))
+            try populate(l)
+            let keys = MemoryKeys()
+            let old = try HarborVault.newKey()
+            keys.key = old
+            HarborVault.crashAfterStep = "image"
+            do { try HarborVault.enable(l, keys: keys) } catch is HarborVault.SimulatedCrash {}
+            HarborVault.crashAfterStep = nil
+            try HarborVault.prepareAtLaunch(l, keys: keys)
+            check(HarborVault.status(l) == .off && keys.key == old, "old-key: rolled back, key kept")
+        } catch {
+            check(false, "old-key threw \(error)")
+        }
+
+        // A recovery key never replaces the stored key while the vault is already open.
+        do {
+            let l = layout(scratch.appendingPathComponent("recovery-open"))
+            try populate(l)
+            let keys = MemoryKeys()
+            try HarborVault.enable(l, keys: keys)
+            let good = keys.key
+            try HarborVault.unlock(withRecovery: HarborVault.recoveryKey(try HarborVault.newKey()), l, keys: keys)
+            check(keys.key == good, "recovery-open: stored key unchanged")
+            HarborVault.lockIfActive(l)
+        } catch {
+            check(false, "recovery-open threw \(error)")
+        }
+
         print("\(passed) passed, \(failures) failed")
         if failures > 0 { exit(1) }
     }
