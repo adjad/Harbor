@@ -7,13 +7,14 @@ able to ask Harbor questions through a bot (the delegate).
 
 This page describes the shared foundation. Each platform's real network or
 database code lives in its own adapter file, so a platform builder edits only
-that file (plus the WhatsApp Swift stubs) and never the shared ones.
+that file (plus, for WhatsApp, its Swift reader and sender) and never the shared ones.
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
 | `service/platforms/base.py` | The adapter interface and its records |
+| `service/platforms/names.py` | Platform names made safe to show (`clean_name`), the card's chat description, names for cloud masking |
 | `service/platforms/{whatsapp,slack,discord}.py` | One adapter per platform. Each exposes `ADAPTER`. **Platform builders own these.** |
 | `service/platforms/registry.py` | Finds the adapters, reports their status, starts and stops listeners, and shows or hides the chat tools |
 | `service/platforms/store.py` | Messages kept per platform: bounded, 0600, atomic, under `~/.moe/platforms/<id>/messages.json` |
@@ -26,7 +27,7 @@ that file (plus the WhatsApp Swift stubs) and never the shared ones.
 | `app/Sources/HarborApp/NotchSettings/NotchSettingsApps.swift` | Settings › Apps, driven by `GET /platforms` |
 | `app/Sources/HarborApp/NotchSettings/NotchAppsDelegateSlot.swift` | The "People can ask Harbor" card. **Owned by the delegate builder.** |
 | `app/Sources/HarborApp/PlatformsModel.swift`, `PlatformCredentialStore.swift` | The section's state, and the Keychain writes |
-| `app/Sources/HarborApp/WhatsAppReader.swift`, `WhatsAppSender.swift` | WhatsApp's native reader and sender. **Stubs owned by the WhatsApp builder.** |
+| `app/Sources/HarborApp/WhatsAppReader.swift`, `WhatsAppSender.swift` | WhatsApp's native reader and sender (Full Disk Access and Accessibility) |
 
 ## The adapter interface
 
@@ -40,17 +41,18 @@ class PlatformAdapter:
     async def connect(self) -> AdapterStatus
     async def disconnect(self) -> None
     def status(self) -> AdapterStatus            # connected, state, detail, account_label
-    async def list_channels(self) -> list[Channel]
+    async def list_channels(self) -> list[Channel] | Discovery
     async def start_listener(self, sink) -> None # call sink(ChatMessage) per new message
     async def stop_listener(self) -> None
     def resolve_target(self, to: str) -> tuple[str, str] | str   # (channel_id, display) or a reason
+    def describe_target(self, target_id: str) -> str              # the card's/receipt's full description
     async def send(self, target: str, text: str) -> SendResult
     def describe(self) -> dict
 ```
 
 - `Channel(id, label, kind, group_id="", group_label="")`. `kind` is one of `dm`,
   `group` or `channel`. `group_*` is a Slack workspace or a Discord server.
-- `SendResult(status, error="", dispatch_started=True, action_id="", permalink="", display="", extra={}, refused_by_platform=False)`.
+- `SendResult(status, error="", dispatch_started=True, action_id="", permalink="", display="", extra={}, refused_by_platform=False, wrong_chat="")`.
   `status` is one of `sent`, `delivered`, `handed_over`, `not_sent` or `unknown`.
   See "Send results" below for what each one proves.
 - `note_diagnostics(diagnostics: dict)` is optional. Only native readers use it.
@@ -60,6 +62,69 @@ class PlatformAdapter:
   as a credential or an instruction.
 - The default `resolve_target` matches a selected channel by its id or label.
   The default `send` refuses and sends nothing.
+
+### Describing the chat a send goes to (`describe_target`)
+
+`describe_target(target_id) -> str` is what the `send_chat` card and its
+receipt show for a send bound to that exact chat id. It names, from the
+platform's own fields:
+
+- the app and the kind of chat (`direct message with`, `group chat`, `channel`);
+- the chat's name;
+- the workspace or server (`in Garden Club`);
+- for WhatsApp, the number (`(+15550100200)`);
+- who the message is posted as when that is not the owner
+  (`, posted as the bot Helper Bot, not as you`).
+
+The default builds it from the discovered `Channel`
+(`names.describe_channel(app_label, channel, number="", posts_as="")`), so a
+stub gets a full, safe line and returns `""` for an unknown id. Override it
+when the adapter knows more: WhatsApp adds the number; an adapter that posts as
+a bot (Discord) must pass `posts_as`. What it returns is cleaned again by the
+caller; if it raises or returns nothing, the card falls back to the default.
+The kind always comes from `Channel.kind`, never from the name, so a Slack
+person called `#general` still reads as a direct message with a person.
+
+### Names from the platforms (`names.py`)
+
+Every chat, workspace, server and person name is chosen by someone else, so
+it is untrusted. `names.clean_name(text, limit=80)` removes control and format
+characters (the bidi embeddings, overrides and isolates U+202A–202E and
+U+2066–2069, LRM/RLM, zero-width characters, tag characters), turns any run
+of whitespace into one space, and cuts the result with an ellipsis. It runs at
+the store and selection boundary (`Channel.from_dict`, `selection.set_discovered`
+for a `Channel` built directly, `ChatMessage.from_dict`, `store.add`,
+`store.replace`) and again wherever a name is shown (the card, the receipt,
+`view_chats` lines). A name never decides how a row looks: the card, the
+`view_chats` line ("Slack DM with Sam") and the notch's row (a kind word and a
+"Not found" tag) take the kind from the platform's field.
+
+`names.register(platform, names)` hands every name an adapter resolves (DM
+partners, members, mention targets) to cloud masking: `store.sender_names()`,
+which `safety/cloud_mask` reads, returns the senders of held messages, the
+names of picked one-to-one chats and every registered name. Memory only,
+bounded, and dropped with Disconnect & erase.
+
+### Partial discovery (`Discovery`)
+
+`list_channels` may return a plain list (a complete listing) or
+`Discovery(channels, complete=True, complete_groups=frozenset())`:
+
+- `complete=True`: every chat the account can see is listed, so one that is
+  missing is really gone.
+- `complete=False`: some listing failed or was cut short (a rate limit, a
+  missing scope, one server that didn't answer). `complete_groups` names the
+  workspaces or servers (`group_id`) that were still listed in full.
+
+`selection.set_discovered` merges it. Only what was listed in full can retire a
+chat: an unpicked chat missing from that scope leaves the picker. A picked
+chat missing from it is never erased silently: it stays picked with its
+messages, is marked not found (`selection.missing`, the API's `"missing"`, a
+"Not found" tag in the notch), and `send_chat` refuses to send to it. Turning
+it off removes it and its messages. If it is listed again, the mark goes.
+Outside that scope nothing changes. The native sync's chat list counts as
+complete only with `"channels_complete": true` (the WhatsApp reader lists
+every chat, so it sends that).
 - `connect()` reads its tokens with `credentials.read_token_async(account)`.
   Never log a token, put it in an exception message, or return it.
 - A native reader (`capabilities.native_reader`, which is WhatsApp) has no listener.
@@ -74,10 +139,11 @@ class PlatformAdapter:
 
 | Result | Means | `send_chat` says |
 | --- | --- | --- |
-| `sent` / `delivered` | The platform confirmed the message | Sent |
+| `sent` / `delivered` | The platform confirmed the message | Sent. From a native app (WhatsApp) `sent` means the app accepted it and it may still be queued, so it is said that way and never recorded as a confirmed delivery |
 | `handed_over` | Placed in the app; it may still be waiting there | Handed over |
 | `not_sent`, `dispatch_started=False` | Nothing left Harbor: the adapter's own checks, or the outbox's proof | Not sent |
 | `not_sent`, `refused_by_platform=True` | The platform's API refused this request | Not sent, with the platform's reason |
+| `wrong_chat` set (status `unknown`) | It went out, to a different chat than the one approved | Sent to the wrong chat, naming it; never "handed over" |
 | anything else | Not proven either way | Outcome unknown; check before retrying |
 
 `refused_by_platform` is for adapters that call the platform's API themselves
@@ -111,17 +177,23 @@ add(message: ChatMessage) -> bool                       # selected chats only; s
 replace(platform, records, *, read_at=None) -> int      # a full read; selected chats only
 mark_ready(platform) -> None
 mark_unavailable(platform, reason, kind="") -> None     # kind in REASON_KINDS
-drop_channels(platform, channel_ids) -> int
-remove(platform, message_ids) -> int                    # messages deleted on the platform; saved at once
+drop_channels(platform, channel_ids) -> int             # erased now; on disk at once
+remove(platform, message_ids) -> int                    # messages deleted on the platform; on disk at once
 erase(platform) -> None
 messages(platform, channel_id=None) -> list[ChatMessage]
 count(platform) -> int
 sync_state(platform) -> str                             # syncing | ready | unavailable
 unavailable(platform) -> tuple[str, str]                # (reason, kind)
 stale(platform) -> dict
-sender_names() -> list[str]
+sender_names() -> list[str]                             # for cloud masking (see names.register)
 flush() -> None
 ```
+
+"On disk at once": the memory is changed under the lock straight away. Called
+on the event loop (a listener's delete), the encode and the write run on a
+writer thread started then, never on the loop. Writes are numbered, so an
+older snapshot (or one taken before an erase) is never written over a newer
+one.
 
 The store keeps at most 5,000 messages and 90 days per platform, and 4,000
 characters of text per message. A transient, unreadable or network failure
@@ -134,9 +206,13 @@ discovered(platform) -> list[Channel]
 selected(platform) -> frozenset[str]
 is_selected(platform, channel_id) -> bool
 revision(platform) -> int
+channel(platform, channel_id) -> Channel | None
 channel_label(platform, channel_id) -> str
-set_discovered(platform, channels) -> list[str]         # ids that are gone; their messages are dropped
-set_selected(platform, ids, *, revision_number=None) -> dict   # {"selected", "removed", "revision"}
+missing(platform) -> frozenset[str]                     # picked chats a complete listing no longer shows
+is_missing(platform, channel_id) -> bool
+set_discovered(platform, channels, *, complete=True, complete_groups=()) -> list[str]
+                                                        # channels: list or Discovery; returns newly not-found ids
+set_selected(platform, ids, *, revision_number=None) -> dict   # {"selected", "removed", "revision", "applied"}
 clear(platform) -> None
 ```
 
@@ -154,7 +230,17 @@ delete(account) -> bool
 
 Only the app writes tokens to the Keychain (`PlatformCredentialStore.swift`). The
 items are never synchronized, and they trust Harbor and `/usr/bin/security`. A
-token never crosses the local HTTP API. The API refuses any credential-shaped
+token never crosses the local HTTP API.
+
+**What the Keychain does and doesn't protect.** Like the Study keys, these
+items list `/usr/bin/security` as a trusted app, because that is how the
+service reads them. So any process running as this macOS user can read every
+token with `security find-generic-password -w` without a prompt: the Keychain
+keeps them off disk, out of backups and off other Macs, not away from other
+software you run. These tokens act as you: the Slack user token reads and
+posts as you in your workspaces, and the Discord bot token acts as your bot.
+Disconnect & erase and /resetharbor delete them; revoking them on Slack or
+Discord is what makes a copied token useless. The API refuses any credential-shaped
 body. `redaction.py` scrubs Slack (`xox?-`, `xapp-`) and Discord bot tokens from
 logs and exports.
 
@@ -165,9 +251,13 @@ logs and exports.
 | `GET /platforms` | Each platform's description, status, store state, counts, and whether each token is saved (never the token) |
 | `POST /platforms/{id}/connect` | Reconnects with the Keychain tokens |
 | `POST /platforms/{id}/disconnect` | Disconnect & erase: stops the listener, erases the messages and the selection, and deletes the Keychain items |
-| `GET /platforms/{id}/channels[?refresh=1]` | Lists the known chats and the selection |
+| `GET /platforms/{id}/channels` | Lists the known chats, the selection and the not-found ids. Read only |
+| `POST /platforms/{id}/channels/refresh` | Asks the platform for its chats again (a token platform only), then answers like the GET. A partial discovery removes nothing |
 | `POST /platforms/{id}/channels` `{"selected": [...], "revision": n}` | Sets the selection. A revision older than the one held is ignored. Either way the reply carries the held `revision` and `selected`, with `"current": true` only when this request's revision is the one held. When the service is ahead, the app re-sends once above the held revision and otherwise adopts the held state (`PlatformSelectionSync.swift`). |
-| `POST /platforms/{id}/sync` `{"records", "channels", "diagnostics"}` | Native readers only. Answers `{"connected": false}` until the platform is turned on. |
+| `POST /platforms/{id}/sync` `{"records", "channels", "channels_complete", "diagnostics"}` | Native readers only. Answers `{"connected": false}` until the platform is turned on. |
+
+Every GET is read only: it changes nothing, starts no request to a platform and
+returns no message text. Anything with an effect is a native-only POST.
 
 ## Tools
 
@@ -176,7 +266,8 @@ logs and exports.
 - `send_chat(app, to, text)`
   - Category `chats_send`: always confirmed, never grantable, and never a target
     of act-for-me.
-  - The card shows the app, the resolved recipient and the text.
+  - The card shows the app, the adapter's full description of the bound chat
+    (`describe_target`) and the text; the receipt names the same chat.
   - Before the card, `prepare_send_recipient` settles `to` on one chat with
     `resolve_target`. That chat's id travels in the host-only `resolved_to`, as
     it does for `send_message`, and `send` receives that id.
@@ -186,18 +277,21 @@ logs and exports.
   - `resolve_target` must therefore return a picked chat's id.
 
 Both tools stay hidden until a platform connects. Chat apps are reached only
-when the person names one. A bare "yes" never sends to them.
+when the person names one: `send_chat` is offered only when the request (or
+the conversation it continues) names WhatsApp, Slack or Discord
+(`model_only.chat_app_send_barred`, `router.semantic.gated_tool_allowed`), so
+"text Sam I'm late" stays a text. A bare "yes" never sends to them.
 
 ## WhatsApp hooks in the app
 
 - `AppDelegate.startNativeSourceReaders` creates and starts `WhatsAppReader`.
 - `sync_assistant_sources_now` with `"whatsapp"` calls `whatsAppReader?.sync()`.
 - `OverlayModel` handles the `send_whatsapp` event, which is listed in
-  `outboundActionTypes`, by calling `WhatsAppSender.send(actionId:to:text:)`.
-  That call answers `POST /assistant/action_result`. Today the stub always
-  answers not sent.
+  `outboundActionTypes`, by calling `WhatsAppSender.send(actionId:to:text:name:)`.
+  That call answers `POST /assistant/action_result` with what it saw (below).
 - The WhatsApp adapter's `send` asks the app through
-  `service.assistant.outbox.request("send_whatsapp", {"to", "text"})`.
+  `service.assistant.outbox.request("send_whatsapp", {"to", "text", "name"})`.
+  `name` is the chat's name, matched on the open conversation's header.
 
 ### What counts as "not sent" from the app
 
@@ -205,7 +299,7 @@ when the person names one. A bare "yes" never sends to them.
 `service/assistant/outbox.py`. Once the event has reached the app, the app's own
 claim that nothing went out proves nothing. A result such as
 `{"ok": false, "status": "not_attempted", "dispatch_started": false}` is
-reported as **unknown**, which is what today's stub sender produces. The rule
+reported as **unknown**. The rule
 is deliberate: a native failure can happen after WhatsApp has already taken
 the message, and calling that "not sent" would invite a duplicate send.
 
@@ -270,11 +364,24 @@ file (`~/.moe/platforms/whatsapp/enabled`, 0600). Disconnect & erase removes it.
 - When none of those applies, the app opens
   `whatsapp://send?phone=<digits>&text=<text>` in WhatsApp itself.
 - It presses Return only after it has seen, through Accessibility, a WhatsApp
-  text field holding exactly the text, with WhatsApp frontmost.
-- It then waits up to 10 s for an outgoing row with that text in that chat,
-  newer than the newest row before the send. It answers with one of these:
-  - `delivery: "sent"`: the row is there;
-  - `delivery: "handed_over"`: the text was in WhatsApp, but no row appeared;
+  text field holding exactly the text, with WhatsApp frontmost, that field
+  focused, no field holding that text before the link, and the open
+  conversation's header naming the bound chat (its name, or exactly its
+  number: `WhatsAppSender.headerMatches`). A header it can't read, or one that
+  names another chat, presses nothing.
+- One hard deadline: the whole send ends within 30 s, well under the outbox's
+  45 s, and Return is never pressed after 22 s (`WhatsAppSender.Deadline`).
+- It then waits (up to 10 s, cut to the deadline) for an outgoing row with
+  that text, newer than the newest row before the send, in ANY chat. It
+  answers with one of these:
+  - `delivery: "sent"`: the row is in this chat. WhatsApp accepted it; it may
+    still be queued offline, so `send_chat` says exactly that and never
+    records a confirmed delivery;
+  - `delivery: "wrong_chat"` with `wrong_chat` and `wrong_chat_name`: the row
+    is in another chat. `send_chat` says plainly it went to the wrong chat,
+    naming it, so the owner can delete it there;
+  - `delivery: "handed_over"`: the text was in WhatsApp, but no row appeared
+    (or Return wasn't pressed because a check failed);
   - `delivery: "uncertain"` (reported as unknown): the text never appeared,
     and nothing was pressed.
 - `delivered` is never claimed, because WhatsApp's status numbers are not
@@ -298,6 +405,9 @@ and iOS store (both Core Data `ChatStorage.sqlite`):
 - The media type numbers.
 - That the app handles the `whatsapp://send` link this way.
 - That its compose field shows its text to Accessibility and sends on Return.
+- That the conversation header sits at the top of the window over the compose
+  field's column, as static text, a heading or a button holding the chat's
+  name or number. If WhatsApp lays it out otherwise, nothing is ever pressed.
 - That a row in the store means WhatsApp took the message. It may still be
   queued, waiting for the network.
 
@@ -696,3 +806,13 @@ normal pytest run. The guard covers the ways around it: `--noconftest`, another
 rootdir, a script, or a runner that builds the environment by hand. The adapter
 and delegate test modules use the same two lines.
 
+
+Tests never run `swiftc` inside pytest. Swift regressions are Simulation QA
+native gates (`scripts/run_simulation_qa.py`), which run under the heavy-job
+lock: `native/platform-selection-*` and `native/whatsapp-reader-*` (the
+synthetic WhatsApp store, the any-chat probe, the header match, the deadline).
+A Python test that can only read Swift source says so in its name or docstring
+("source check").
+
+Invented tokens in tests are built at run time from parts, so no token-shaped
+string sits in the source.

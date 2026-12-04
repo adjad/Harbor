@@ -38,6 +38,13 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   the Keychain protects them from other accounts and while the Mac is locked, not from another
   program already running as you: such a program can ask the same tool. Builds without a
   Developer ID have no stable identity a Keychain item could be tied to instead.
+- **Chat app tokens act as you.** The Slack and Discord tokens (Keychain service
+  `com.harbor.platforms`) are kept the same way as the Study keys: their items trust
+  `/usr/bin/security`, so any process running as you can read them without a prompt. They are
+  not Harbor's tokens but yours: the Slack user token reads and posts as you in your workspaces,
+  and the Discord bot token acts as your bot. They never cross Harbor's local HTTP API and are
+  never logged. Disconnect & erase and /resetharbor delete them; to make a copied token useless,
+  revoke it on Slack or Discord. See `docs/platforms.md`.
 - **Google is read-only.** Sign-in asks for read-only scopes. Harbor cannot send, edit or delete
   anything in a Google account, and disconnecting erases what it read.
 - **Study never acts on school sites.** It reads pages, and never submits, posts, clicks or types a
