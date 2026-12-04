@@ -921,6 +921,7 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_platforms.py",
     # Discord adapter: a faked Gateway and an httpx MockTransport; no network or Keychain.
     "tests/test_platform_discord.py",
+    "tests/test_platform_slack.py",   # faked Slack Web API and Socket Mode; no network or Keychain
     # WhatsApp adapter and native reader: invented records, a synthetic ChatStorage
     # SQLite built by tests/WhatsAppReaderRegression.swift in a temp dir; no WhatsApp.
     "tests/test_platform_whatsapp.py",
