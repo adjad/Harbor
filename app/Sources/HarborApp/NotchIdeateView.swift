@@ -8,7 +8,7 @@ import AppKit
 /// Everything stays inline (the panel is non-activating: no sheets, alerts or popovers).
 /// Calm and monochrome: colour only for status, soft red for a failure.
 struct NotchIdeateView: View {
-    @ObservedObject var ideate: IdeateModel
+    @NotchPageObserved var ideate: IdeateModel
     var wide = false
     /// The tab scrolls inside this height when it is given.
     var cap: CGFloat?

@@ -446,6 +446,9 @@ async def complete_reminder(title: str, expected_id: str = "") -> str:
         rows += [{"id": item["source_id"], "source": "reminders", "source_id": item["source_id"],
                   "title": item["title"], "when_ts": None, "all_day": 0, "undated": True}
                  for item in undated]
+    # The owner's Google Tasks are to-dos too (service/google_tasks_source.py).
+    from service import google_tasks_source as google_tasks
+    rows += google_tasks.rows()
     hits = [r for r in rows if needle in (r.get("title") or "").lower()]
     exact = [r for r in hits if " ".join((r.get("title") or "").split()).casefold()
              == " ".join(title.split()).casefold()]
@@ -467,12 +470,15 @@ async def complete_reminder(title: str, expected_id: str = "") -> str:
         # A reminder every other view has stopped showing should not turn a clear
         # request into a question: prefer the ones still shown.
         shown_ids = {row["id"] for row in _store.active_between(None, None)}
-        shown = [row for row in hits if row["id"] in shown_ids or row.get("undated")]
+        shown = [row for row in hits if row["id"] in shown_ids or row.get("undated")
+                 or row.get("source") == "google_tasks"]
         if shown:
             hits = shown
     if len(hits) > 1:
         today = dt.date.today()
         listed = "\n".join(
+            f"  - {r['title']} ({google_tasks.due_label(r)}, {google_tasks.where(r)})"
+            if r.get("source") == "google_tasks" else
             f"  - {r['title']} (no due date)" if r.get("when_ts") is None else
             f"  - {r['title']} ({_fmt_day(dt.datetime.fromtimestamp(r['when_ts']).date(), today)}, "
             f"{_fmt_time(r['when_ts'])})" for r in hits[:8])
@@ -506,6 +512,9 @@ async def complete_commitment(row: dict, store=None) -> tuple[bool, str]:
     marks it done here. ``row`` carries ``duplicate_ids`` (a collapsed read).
     Returns ``(done, message)``."""
     store = store if store is not None else _store
+    if row.get("source") == "google_tasks":
+        from service import google_tasks_source
+        return await google_tasks_source.complete(row)
     if row.get("when_ts") is None and row.get("source") == "reminders":
         return await _complete_undated(row, store)
     group = [row] + [member for member in

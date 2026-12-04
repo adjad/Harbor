@@ -4,18 +4,30 @@ All notable changes to Harbor are documented here.
 
 ## [Unreleased]
 
+### Changed
+- **Ideate is now for creative work**: brainstorming, refining an idea, sketching out its rough shape and first drafts, in four modes (Brainstorm, Refine, Sketch, Write) with follow-ups that carry an idea from one to the next. It runs on Harbor's own model, the one Ask uses, so it no longer needs Inkling 2 Mini, extra memory or the GPU memory command, and it never runs commands or writes files. In Ask, "brainstorm …", "give me ideas for …" or "sketch out …" opens it; coding requests stay in Ask. The app no longer bundles Node or the coding agent. Projects from the old Ideate stay in their folder and are no longer listed. It works on every Mac Harbor does, 16 GB included, since it needs no model of its own.
+
+## [0.1.9] - 2026-12-04
+
+See [docs/releases/0.1.9.md](docs/releases/0.1.9.md) for the release notes.
+
 ### Added
 - **Skins**: Settings › General › Look colours what is selected or switched on, the orb and raised cards. Classic is Harbor as it was; Daybreak, Tide and Dusk are new. The panel stays black and warnings keep their red and amber.
 - **Decal**: optional faint water drifting across the whole panel, behind every tab and settings page, in the skin's colours. It moves slowly and stays still when your Mac reduces motion. Off until you switch it on.
 
 ### Changed
+- **M1 to M4 Macs with 16 GB or more** are supported: time limits scale with the chip, meeting notes resume after a timeout, the engine handles older GPUs' thread limit, and wording and window sizes fit Macs without a notch and small screens.
+- **Emails board**: Ready for you's Emails page shows every flagged email at once in Act now, This week and Whenever, with REPLY DRAFTED and HARBOR CAN DRAFT marks.
+- **Announcements** sent to a crowd are never marked as needing a reply or drafted; one that asks you personally becomes a to-do.
+- The notch redraws far less while an answer streams and while pages are hidden, so it no longer stutters.
 - The notch waits 5 seconds instead of 2 before closing on its own after the pointer or focus leaves it.
-- **Ideate is now for creative work**: brainstorming, refining an idea, sketching out its rough shape and first drafts, in four modes (Brainstorm, Refine, Sketch, Write) with follow-ups that carry an idea from one to the next. It runs on Harbor's own model, the one Ask uses, so it no longer needs Inkling 2 Mini, extra memory or the GPU memory command, and it never runs commands or writes files. In Ask, "brainstorm …", "give me ideas for …" or "sketch out …" opens it; coding requests stay in Ask. The app no longer bundles Node or the coding agent. Projects from the old Ideate stay in their folder and are no longer listed. It works on every Mac Harbor does, 16 GB included, since it needs no model of its own.
-- **Settings** all live in the notch now: the gear, ⌘, and the menu bar's Settings… open them there, one section at a time: General, Brief, Voice, Models, Power, Google, Privacy and Advanced. Models holds the engine, cloud keys, local apps and the setup guide. Questions such as Disconnect & erase are asked in the row itself. The Harbor window no longer has a Settings section; its Settings row opens the notch's.
+- **Settings** all live in the notch now: the gear, ⌘, and the menu bar's Settings… open them there, in five sections: General, Brief, Models, Privacy and Advanced. Models holds the engine, cloud keys, local apps and the setup guide. Questions such as Disconnect & erase are asked in the row itself. The Harbor window no longer has a Settings section; its Settings row opens the notch's.
 - **Long chats remember what was said early on.** Each request now brings along the few earlier exchanges of the same chat that match it, quoted exactly, so "what was my locker code?" a hundred exchanges later still finds it. The running summary of a long chat is kept as notes by section (about you, key details, done or decided, open threads); each update adds only what is new, so earlier notes are never rewritten away, and a number or name you gave that the notes missed is kept word for word. A chat with long replies is summarized before its older turns fall out of view.
+- **Google Tasks** joins Apple Reminders as one to-do list: a connected Google account's open tasks show in Ask, the Day's to-dos, the Brief and Needs you, and Ask can add, complete, edit and delete them with the same reminder requests and confirmations. Settings ▸ Privacy has a Google Tasks switch and list choice per account; an account that signed in before shows "Reconnect to add Google Tasks".
 - **Models has an Advanced page**: the folders the built-in engine finds models in (add, remove, show in Finder, or go back to the usual oMLX folders), sampling for replies on this Mac (temperature, top-p, top-k, or the model's own), and the GPU power limits on battery and in the background.
 
 ### Fixed
+- "Send this to Sam" after an answer sends that answer, not a made-up line.
 - Settings keeps showing the model saved for each kind of work when the engine isn't running, instead of a fallback.
 - **Mail and texts that matter are no longer filtered out.** A text with a "Reply STOP" footer (bank, pharmacy, school, airline and delivery alerts) is kept when it says something important; plain questions, requests in group chats, and texts from unsaved numbers or Apple ID addresses reach the Brief; an unanswered text stays for a week instead of three days; a message Harbor can't read shows as a placeholder instead of vanishing.
 - Mail from a real person is no longer dropped on one weak sign (a company address, a role mailbox such as info@ or billing@, a name containing "news"); fraud alerts, travel changes, patient-portal messages, legal and housing notices always get through; mail with no subject is listed; the Brief's mail also covers Google accounts that aren't in Mail and mail older than Mail's newest 50.

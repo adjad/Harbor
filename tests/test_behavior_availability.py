@@ -1168,6 +1168,7 @@ _PUBLIC_PLANNING_SOURCES = (
     'service/publication_authority.py',
     'service/gmail_behavior_history.py',
     'service/gmail_source.py',
+    'service/google_tasks_source.py',  # the Day's Google Tasks: Harbor's cached read only, no fetch
     'service/config/authority_changes.py',
     'service/tasks/__init__.py',
     'service/tasks/temporal.py',

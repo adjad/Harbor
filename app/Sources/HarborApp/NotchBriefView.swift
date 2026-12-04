@@ -48,7 +48,7 @@ struct NotchBriefView: View {
     /// "Found in your mail": the app's one model, or a QA scene's own.
     private let mailMemory: MailMemoryModel
     /// Clear and Mark done on the Top 3's Needs you rows.
-    @ObservedObject private var needActions: NeedsYouActionsModel = NotchBriefView.needsYouActions
+    @NotchPageObserved private var needActions: NeedsYouActionsModel = NotchBriefView.needsYouActions
     static let needsYouActions = NeedsYouActionsModel(baseURL: HarborClient.baseURL)
     /// The person's choice: the Brief in two columns (true) or one.
     static let wideKey = "HarborBriefWide"
