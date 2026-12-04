@@ -5,6 +5,7 @@ All notable changes to Harbor are documented here.
 ## [Unreleased]
 
 ### Changed
+- The notch waits 5 seconds instead of 2 before closing on its own after the pointer or focus leaves it.
 - **Ideate is now for creative work**: brainstorming, refining an idea, sketching out its rough shape and first drafts, in four modes (Brainstorm, Refine, Sketch, Write) with follow-ups that carry an idea from one to the next. It runs on Harbor's own model, the one Ask uses, so it no longer needs Inkling 2 Mini, extra memory or the GPU memory command, and it never runs commands or writes files. In Ask, "brainstorm …", "give me ideas for …" or "sketch out …" opens it; coding requests stay in Ask. The app no longer bundles Node or the coding agent. Projects from the old Ideate stay in their folder and are no longer listed.
 - **Settings** all live in the notch now: the gear, ⌘, and the menu bar's Settings… open them there, one section at a time: General, Brief, Voice, Models, Power, Google, Privacy and Advanced. Models holds the engine, cloud keys, local apps and the setup guide. Questions such as Disconnect & erase are asked in the row itself. The Harbor window no longer has a Settings section; its Settings row opens the notch's.
 - **Models has an Advanced page**: the folders the built-in engine finds models in (add, remove, show in Finder, or go back to the usual oMLX folders), sampling for replies on this Mac (temperature, top-p, top-k, or the model's own), and the GPU power limits on battery and in the background.
