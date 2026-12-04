@@ -241,7 +241,7 @@ class Interpreter:
 
             timeout = budget_s(TIMEOUT_S, prompt_chars=len(SYSTEM) + len(prompt) + 1000,
                                out_tokens=MAX_TOKENS)
-            phraser = HarborPhraser(client_factory=guarded_client, timeout=timeout)
+            phraser = HarborPhraser(client_factory=guarded_client, timeout=timeout, still_wanted=admit)
             complete = phraser._complete
         try:
             if not admit():

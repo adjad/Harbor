@@ -480,3 +480,22 @@ def test_a_call_past_its_bound_marks_the_interpreter_timed_out(monkeypatch):
     interpreter = Interpreter()
     result = interpreter.interpret(_records(2), [], now=NOW, timezone="UTC")
     assert result["state"] == "unknown" and interpreter.timed_out is True
+
+
+def test_the_interpreters_call_ends_when_its_admit_turns_false(monkeypatch):
+    # stop(), a settings change or a waiting "Run now" must not sit behind a long
+    # bound on a slow Mac: the call is cancelled within about a second.
+    import time as _time
+    from service.assistant import behavior_phraser
+    _real_model_path(monkeypatch, "m1", delay=10.0)
+    monkeypatch.setattr(behavior_phraser, "_STILL_WANTED_POLL_S", 0.1)
+    started = _time.monotonic()
+    state = {"calls": 0}
+
+    def admit():
+        state["calls"] += 1
+        return _time.monotonic() - started < 0.4
+    interpreter = Interpreter()
+    result = interpreter.interpret(_records(2), [], now=NOW, timezone="UTC", admit=admit)
+    assert result["state"] == "cancelled" and interpreter.timed_out is False
+    assert _time.monotonic() - started < 3

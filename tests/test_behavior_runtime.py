@@ -2035,3 +2035,76 @@ def test_a_backed_off_interpretation_is_skipped_by_the_work_pass(tmp_path, store
         assert calls == [NOW]
     finally:
         rt.close()
+
+
+def test_a_waiting_run_now_makes_the_running_interpretation_yield(tmp_path, store, monkeypatch):
+    # On a slow Mac the interpretation call may take far longer than FORCE_WAIT_S;
+    # while "Run now" waits for the tick, the interpreter's admit turns False.
+    seen = []
+    rt = _backoff_runtime(tmp_path, monkeypatch, [False])
+    fake = rt._interpreter
+    original = fake.interpret
+
+    def interpret(*a, admit, **kw):
+        seen.append(admit())
+        rt._run_waiting = 1
+        seen.append(admit())
+        rt._run_waiting = 0
+        seen.append(admit())
+        return original(*a, admit=admit, **kw)
+    fake.interpret = interpret
+    try:
+        rt._refresh_availability(NOW)
+        assert seen == [True, False, True]
+    finally:
+        rt.close()
+
+    rt2, _ = make_runtime(tmp_path / "forced", FakeEngine())
+    counts = []
+
+    async def scenario():
+        rt2._tick_lock = asyncio.Lock()
+        await rt2._tick_lock.acquire()                     # a scheduled tick is mid-flight
+        forced = asyncio.ensure_future(rt2.tick(store, FakeHub(), force=True))
+        await asyncio.sleep(0.05)
+        counts.append(rt2._run_waiting)
+        rt2._tick_lock.release()
+        await forced
+        counts.append(rt2._run_waiting)
+    asyncio.run(scenario())
+    assert counts == [1, 0]
+
+    monkeypatch.setattr(br, "FORCE_WAIT_S", 0.05)
+
+    async def stuck():
+        rt2._tick_lock = asyncio.Lock()
+        await rt2._tick_lock.acquire()
+        with pytest.raises(br.TickBusy):
+            await rt2.tick(store, FakeHub(), force=True)
+    asyncio.run(stuck())
+    assert rt2._run_waiting == 0
+
+
+def test_a_newly_started_history_job_is_analysed_despite_the_backoff(tmp_path, store, monkeypatch):
+    rt = _real_engine_runtime(tmp_path / "home", monkeypatch)
+    calls = []
+    jobs = []
+    monkeypatch.setattr(rt, "_refresh_availability", lambda now: calls.append(now))
+    monkeypatch.setattr(rt._email_history, "worker_jobs", lambda: tuple(jobs))
+    monkeypatch.setattr(rt, "_history_backlog", lambda: {"acct": 1} if jobs else {})
+    monkeypatch.setattr(rt._history_driver, "analysis_due", lambda **kw: True)
+    try:
+        rt._interpret_retry_at = NOW + 600
+        rt.work(store, NOW)
+        assert calls == []                                  # backing off: nothing new asked for
+        jobs.append(dict(account_id="acct", revision=1))    # the user starts a history job
+        rt.work(store, NOW)
+        assert calls == [NOW]
+        rt._interpret_retry_at = NOW + 600                  # that job's call timed out too
+        rt.work(store, NOW)
+        assert calls == [NOW]                               # the same job keeps the backoff
+        jobs[0] = dict(account_id="acct", revision=2)       # started again
+        rt.work(store, NOW)
+        assert calls == [NOW, NOW]
+    finally:
+        rt.close()

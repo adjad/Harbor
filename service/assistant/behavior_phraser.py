@@ -39,6 +39,8 @@ TIMEOUT_S = 6.0
 MAX_TIMEOUT_S = 90.0
 # While a call runs, how often it looks for a user's turn starting.
 _FOREGROUND_POLL_S = 0.25
+# ...and how often it asks the caller's `still_wanted` (stop, settings, "Run now").
+_STILL_WANTED_POLL_S = 1.0
 # Phrasing is decoration: cap model calls so one mining/nudge pass can never
 # queue minutes of generation behind it.
 MAX_CALLS_PER_WINDOW = 4
@@ -79,8 +81,12 @@ def budget_s(base: float, *, prompt_chars: int, out_tokens: int) -> float:
 class HarborPhraser:
     """``service.behavior.engine.Phraser`` backed by Harbor's ``fast`` role."""
 
-    def __init__(self, *, timeout: float = TIMEOUT_S, client_factory=None, clock=time.monotonic) -> None:
+    def __init__(self, *, timeout: float = TIMEOUT_S, client_factory=None, clock=time.monotonic,
+                 still_wanted=None) -> None:
         self.timeout = float(timeout)
+        # Asked while a call runs; False ends the call at once. A longer bound on a
+        # slow Mac must not keep stop(), "Run now" or a settings change waiting.
+        self._still_wanted = still_wanted
         self._client_factory = client_factory
         self._clock = clock
         self._lock = threading.Lock()
@@ -137,10 +143,18 @@ class HarborPhraser:
                     [{"role": "system", "content": system}, {"role": "user", "content": user}],
                     temperature=temperature, max_tokens=max_tokens, **extra))
                 try:
+                    loop = asyncio.get_running_loop()
+                    ask_at = loop.time() + _STILL_WANTED_POLL_S
                     while not call.done():
                         await asyncio.wait({call}, timeout=_FOREGROUND_POLL_S)
-                        if not call.done() and idle.foreground_busy():
+                        if call.done():
+                            break
+                        if idle.foreground_busy():
                             return None         # a user's turn started: it goes first
+                        if self._still_wanted is not None and loop.time() >= ask_at:
+                            ask_at = loop.time() + _STILL_WANTED_POLL_S
+                            if not self._still_wanted():
+                                return None     # stopped, changed or superseded
                     response = call.result()
                 finally:
                     if not call.done():

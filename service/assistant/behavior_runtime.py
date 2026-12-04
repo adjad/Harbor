@@ -365,6 +365,10 @@ class BehaviorRuntime:
         self._interpret_timeouts = 0
         self._interpret_retry_at = 0.0
         self._last_interpreter = None
+        # Explicit email-history jobs last seen; a new one is tried at once, past the backoff.
+        self._history_jobs_seen = frozenset()
+        # /behavior/run calls waiting for the running tick: its interpretation call yields.
+        self._run_waiting = 0
         self._availability_cancel = threading.local()
         self._local_engine = None
         self._nudge_sources_fn = nudge_sources_fn
@@ -760,7 +764,10 @@ class BehaviorRuntime:
                 ident, proof = pattern["id"], self._pattern_proof(pattern)
                 proofs[ident] = proof if ident not in proofs or proofs[ident] == proof else None
             def admit():
-                return (not cancellation.is_set() and self.live() and engine.signal_settings() == settings
+                # A "Run now" waiting for this tick takes the model: on a slow Mac the
+                # interpretation call could otherwise outlast its FORCE_WAIT_S.
+                return (not cancellation.is_set() and not self._run_waiting and self.live()
+                        and engine.signal_settings() == settings
                         and batch.current() and self._analysis_role() == role)
             seed_index = engine.seed_index() if batch.snapshots else None
             index_tokens = ((seed_index.publication_token(),) if seed_index is not None and
@@ -1552,7 +1559,9 @@ class BehaviorRuntime:
                 self.errors.pop("engine", None)
             except Exception as exc:  # noqa: BLE001
                 self.errors["engine"] = f"{type(exc).__name__}: {exc}"[:200]
-            explicit = bool(self._email_history.worker_jobs())
+            jobs = self._email_history.worker_jobs()
+            explicit = bool(jobs)
+            self._note_history_jobs(jobs)
             fast_pending = explicit and any(self._history_backlog().values())
             if now >= self._interpret_retry_at and self._history_driver.analysis_due(
                     wanted=fast_pending or now-self._availability_attempt >= INGEST_EVERY_S,explicit=explicit):
@@ -1560,6 +1569,19 @@ class BehaviorRuntime:
             if self._card is None or self.clock() - self._card[0] >= CARD_TTL_S:
                 self.refresh_card(now)
             return nudges, key
+
+    def _note_history_jobs(self, jobs) -> None:
+        """A history job the user just started is analysed at once, even while
+        interpretation is backing off after timeouts; a job already tried keeps
+        the backoff, so a Mac that cannot finish the call does not retry every pass."""
+        try:
+            seen = frozenset((row.get("account_id"), row.get("revision")) for row in jobs)
+        except Exception:  # noqa: BLE001 - an unexpected row shape keeps the backoff
+            return
+        if seen - self._history_jobs_seen:
+            self._interpret_retry_at = 0.0
+            self._interpret_timeouts = 0
+        self._history_jobs_seen = seen
 
     def _delivery_cursor(self, key: str) -> int:
         """The delivery cursor, rebased to 0 when the engine's store was replaced.
@@ -1751,10 +1773,14 @@ class BehaviorRuntime:
         if lock.locked():
             # /behavior/run: wait for the running tick instead of silently
             # doing nothing, so a fresh change is really ingested; bounded.
+            # While it waits, the running tick's interpretation call yields.
+            self._run_waiting += 1
             try:
                 await asyncio.wait_for(lock.acquire(), FORCE_WAIT_S)
             except asyncio.TimeoutError:
                 raise TickBusy(f"another behavior run is still in progress after {int(FORCE_WAIT_S)}s") from None
+            finally:
+                self._run_waiting -= 1
         else:
             await lock.acquire()
         try:
