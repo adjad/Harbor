@@ -72,23 +72,54 @@ def describe_channel(app_label: str, channel, *, number: str = "", posts_as: str
     Family", "Discord channel #general in Garden Club". `channel` is a
     base.Channel (or anything with id, label, kind, group_label). `number` is a
     phone number to show (WhatsApp); `posts_as` names who the message is posted
-    as when that is not the owner ("the bot Helper Bot")."""
+    as when that is not the owner ("the bot Helper Bot").
+    Each name is bounded on its own (DESCRIBE_LIMITS), so the whole line always
+    fits DESCRIPTION_LIMIT and nothing (above all who it posts as) is ever cut
+    off by a later bound."""
     kind = getattr(channel, "kind", "channel")
     kind = kind if kind in _KIND_WORDS else "channel"
-    name = clean_name(getattr(channel, "label", "")) or clean_name(getattr(channel, "id", ""), 40) \
-        or "an unnamed chat"
-    parts = [clean_name(app_label, 40), _KIND_WORDS[kind], name]
-    number = clean_name(number, 24)
+    name = clean_name(getattr(channel, "label", ""), DESCRIBE_LIMITS["name"]) \
+        or clean_name(getattr(channel, "id", ""), DESCRIBE_LIMITS["name"]) or "an unnamed chat"
+    parts = [clean_name(app_label, DESCRIBE_LIMITS["app"]), _KIND_WORDS[kind], name]
+    number = clean_name(number, DESCRIBE_LIMITS["number"])
     if number and number not in name:
         parts.append(f"({number})")
-    group = clean_name(getattr(channel, "group_label", ""))
+    group = clean_name(getattr(channel, "group_label", ""), DESCRIBE_LIMITS["group"])
     if group:
         parts.append(f"in {group}")
     text = " ".join(p for p in parts if p)
-    posts_as = clean_name(posts_as)
+    posts_as = clean_name(posts_as, DESCRIBE_LIMITS["posts_as"])
     if posts_as:
-        text += f", posted as {posts_as}, not as you"
+        text += f"{POSTS_AS_LEAD}{posts_as}{POSTS_AS_TAIL}"
     return text
+
+
+POSTS_AS_LEAD = ", posted as "
+POSTS_AS_TAIL = ", not as you"
+# The chat name and the workspace/server keep the platforms' own bounds
+# (base.LABEL_LIMIT, NAME_LIMIT), so a stored label is never shortened again.
+DESCRIBE_LIMITS = {"app": 16, "name": 100, "number": 24, "group": NAME_LIMIT, "posts_as": 48}
+# The longest line describe_channel can make, and the card's bound for any
+# adapter's description.
+DESCRIPTION_LIMIT = (sum(DESCRIBE_LIMITS.values()) + len(max(_KIND_WORDS.values(), key=len))
+                     + len(POSTS_AS_LEAD) + len(POSTS_AS_TAIL) + 12)
+
+
+def fit_description(text, limit: int = DESCRIPTION_LIMIT) -> str:
+    """An adapter's description cleaned and bounded WITHOUT ever cutting off
+    who it posts as: when it says ", posted as X, not as you", that part is
+    kept whole (X bounded on its own) and only what comes before it is cut."""
+    text = clean_name(text, 10_000)
+    if len(text) <= limit:
+        return text
+    cut = text.rfind(POSTS_AS_LEAD)
+    if cut < 0:
+        return clean_name(text, limit)
+    who = text[cut + len(POSTS_AS_LEAD):]
+    if who.endswith(POSTS_AS_TAIL):
+        who = who[: -len(POSTS_AS_TAIL)]
+    tail = f"{POSTS_AS_LEAD}{clean_name(who, DESCRIBE_LIMITS['posts_as'])}{POSTS_AS_TAIL}"
+    return clean_name(text[:cut], max(20, limit - len(tail))) + tail
 
 
 # -- names for cloud masking ---------------------------------------------------

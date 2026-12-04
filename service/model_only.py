@@ -1221,20 +1221,43 @@ SELF_SEND_HINT = ("SEND TO THE USER: the user named themselves as the recipient.
                   "use any words of the message as the recipient. Text after a colon is the message itself.")
 
 
-def chat_app_send_barred(prompt: str, context: str = "") -> bool:
-    """send_chat (WhatsApp, Slack, Discord) is offered only when the request
-    names the app, or the conversation it continues (`context`: the previous
-    prompt and answer) is about that app. "Text Sam I'm late" with Slack
-    connected is a text (send_message), never a chat app."""
+CHAT_TOOLS = frozenset({"view_chats", "send_chat"})
+
+
+def chat_send_allowed(prompt: str, previous_prompt: str = "", last_tools: str = "") -> bool:
+    """Whether send_chat (WhatsApp, Slack, Discord) may be offered this turn.
+
+    Only on the owner's own words or the previous turn's actual tool use:
+    the current or previous PROMPT names a chat app, or the previous turn
+    called view_chats or send_chat (`last_tools`, the stored tool digest).
+    The previous ANSWER's text never counts: an answer that merely mentions
+    Slack must not turn "text Sam I'm late" into a Slack send. Applied on
+    every path that offers tools (main.py, stage_warm, the retrievers'
+    gated_tool_allowed); the confirm card stays the safety net.
+
+    The tool digest records tool names, not their arguments, so a previous
+    view_chats/send_chat call opens the gate for whichever app it used."""
     from service.platforms.base import names_chat_app
-    return not names_chat_app(prompt) and not names_chat_app(context)
+    if names_chat_app(prompt or "") or names_chat_app(previous_prompt or ""):
+        return True
+    used = {part.strip() for part in (last_tools or "").split(",")}
+    return bool(used & CHAT_TOOLS)
 
 
-def ask_forbidden_tools(prompt: str, registry: dict, context: str = "") -> frozenset[str]:
+def chat_app_send_barred(prompt: str, context: str = "", *, last_tools: str = "") -> bool:
+    """send_chat is barred unless chat_send_allowed. `context` is the owner's
+    previous prompt only (never the previous answer). "Text Sam I'm late"
+    with Slack connected is a text (send_message), never a chat app."""
+    return not chat_send_allowed(prompt, context, last_tools)
+
+
+def ask_forbidden_tools(prompt: str, registry: dict, context: str = "", *,
+                        last_tools: str = "") -> frozenset[str]:
     """Tools a model-only Ask turn may not offer for this request: every read
     (except contact lookups) for a pure writing request, every write, draft
     and send for a writing request with no destination, and send_chat unless
-    the request or its `context` names a chat app (chat_app_send_barred)."""
+    chat_send_allowed (the request or the owner's previous prompt, `context`,
+    names a chat app, or the previous turn's `last_tools` used one)."""
     forbidden: set[str] = set()
     if pure_writing(prompt):
         forbidden |= {n for n, t in registry.items() if n not in WRITING_ALLOWED_READS
@@ -1246,7 +1269,7 @@ def ask_forbidden_tools(prompt: str, registry: dict, context: str = "") -> froze
     # Only while it is offered at all (a chat app connected); a hidden tool needs no bar.
     chat_send = registry.get("send_chat") if hasattr(registry, "get") else None
     if (chat_send is not None and not getattr(chat_send, "unavailable_reason", "")
-            and chat_app_send_barred(prompt, context)):
+            and chat_app_send_barred(prompt, context, last_tools=last_tools)):
         forbidden.add("send_chat")
     if single_reminder_delete(prompt):
         # One named reminder: cancel_event deletes it; the past-due clearer cannot see it.

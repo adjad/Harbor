@@ -1125,11 +1125,11 @@ def _describe_bound_chat(adapter, channel_id: str) -> str:
     nothing. Never the bare label alone: a chat's name is somebody else's and
     must not decide how the row reads (service/platforms/names.py)."""
     from service.platforms.base import PlatformAdapter
-    from service.platforms.names import clean_name
+    from service.platforms.names import clean_name, fit_description
     for describe in (getattr(adapter, "describe_target", None),
                      lambda cid: PlatformAdapter.describe_target(adapter, cid)):
         try:
-            text = clean_name(describe(channel_id), 240) if callable(describe) else ""
+            text = fit_description(describe(channel_id)) if callable(describe) else ""
         except Exception:  # noqa: BLE001 - an adapter's description never breaks the card
             text = ""
         if text:
@@ -2103,8 +2103,8 @@ def _chat_preview(args: dict) -> str:
         target = adapter.resolve_target(to)
         if isinstance(target, tuple):
             to = target[1] or to
-        from service.platforms.names import clean_name
-        to = clean_name(to, 240)
+        from service.platforms.names import fit_description
+        to = fit_description(to)
     text = str(args.get("text", "")).strip() or "(empty)"
     return f"App: {app}\nTo: {to or '(no recipient given)'}\n\n{text}"
 
@@ -2177,8 +2177,8 @@ async def send_chat(app: str, to: str, text: str, resolved_to: str = "") -> str:
         if selection.is_missing(adapter.id, channel_id):
             return _not_sent(f"(NOT sent — {adapter.label} no longer lists that chat. Nothing was sent.)")
         # No card settled it: the adapter's own display for what it matched.
-        from service.platforms.names import clean_name
-        display = clean_name(display, 240) or _describe_bound_chat(adapter, channel_id)
+        from service.platforms.names import fit_description
+        display = fit_description(display) or _describe_bound_chat(adapter, channel_id)
     _dispatching(f"the {adapter.label} message to {display}")
     try:
         res = await adapter.send(channel_id, text)

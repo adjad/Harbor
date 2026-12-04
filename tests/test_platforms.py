@@ -963,6 +963,108 @@ def test_the_bound_card_and_receipt_use_the_adapters_description(monkeypatch):
     assert approved_send(args) == "Sent to Slack channel #general in Example Team."
 
 
+LONG_BOT = "Example Relay Bot " + "x" * 63          # an 80-character bot name
+LONG_TEAM = "Example Workspace " + "w" * 150
+LONG_CHANNEL = "#" + "release-coordination-" * 8
+
+
+class LongNamesSlack(ConnectedSlack):
+    def describe_target(self, target_id):
+        return names.describe_channel("Slack", Channel(target_id, LONG_CHANNEL, "channel", "T1", LONG_TEAM),
+                                      posts_as=f"the bot {LONG_BOT}")
+
+
+class LongTextSlack(ConnectedSlack):
+    def describe_target(self, target_id):
+        # An adapter that builds its own long line rather than describe_channel.
+        return f"Slack channel {LONG_CHANNEL * 3} in {LONG_TEAM}, posted as the bot {LONG_BOT}, not as you"
+
+
+@pytest.mark.parametrize("adapter", [LongNamesSlack, LongTextSlack])
+def test_long_names_never_cut_off_who_the_message_is_posted_as(adapter):
+    from service.tools.action_tools import confirm_preview
+    fake = adapter()
+    registry._adapters["slack"] = fake
+    selection.set_discovered("slack", asyncio.run(fake.list_channels()))
+    selection.set_selected("slack", ["C100"])
+    args, _ = prepare({"app": "slack", "to": "#general", "text": "Build is green."})
+    card = confirm_preview("send_chat", args)
+    to = next(line for line in card.splitlines() if line.startswith("To: "))
+    assert to.endswith(", not as you") and ", posted as the bot Example Relay Bot" in to
+    assert len(to) <= len("To: ") + names.DESCRIPTION_LIMIT
+    receipt = approved_send(args)
+    assert receipt.endswith(", not as you.") and ", posted as the bot Example Relay Bot" in receipt
+
+
+def test_describe_channel_bounds_each_name_and_always_fits():
+    line = names.describe_channel("Slack", Channel("C1", LONG_CHANNEL * 4, "channel", "T1", LONG_TEAM * 2),
+                                  number="+1 555 0100 " * 5, posts_as=f"the bot {LONG_BOT * 3}")
+    assert line.endswith(", not as you") and len(line) <= names.DESCRIPTION_LIMIT
+    assert names.fit_description(line) == line
+    # Bounding the whole line to any shorter limit still keeps the tail.
+    for limit in (60, 120, 200):
+        fitted = names.fit_description(line, limit)
+        assert fitted.endswith(", not as you") and ", posted as the bot Example Relay" in fitted
+    plain = names.fit_description("Discord channel " + "y" * 400)
+    assert len(plain) <= names.DESCRIPTION_LIMIT and "posted as" not in plain
+
+
+# The Day's chat links: Swift (NotchDay.safeChatLink) and Python
+# (chat_attention.safe_url) accept exactly the same links.
+
+def _swift_chat_link_cases():
+    import codecs
+    import re as _re
+    text = (APP_SOURCES.parents[2] / "tests" / "NotchDayChecks.swift").read_text()
+    block = text[text.index("let chatLinkCases"):]
+    block = block[:block.index("\n]\n")]
+    cases = [(codecs.decode(link, "unicode_escape"), opens == "true")
+             for link, opens in _re.findall(r'\("((?:[^"\\]|\\.)*)", (true|false)\)', block)]
+    assert len(cases) >= 20
+    return cases
+
+
+def test_swift_and_python_accept_the_same_chat_links():
+    from service.assistant import chat_attention
+    for link, opens in _swift_chat_link_cases():
+        assert bool(chat_attention.safe_url(link)) is opens, link
+    assert chat_attention.safe_url("whatsapp://send?phone=" + "1" * 600) == ""
+    swift = _swift("NotchDay.swift")
+    line = next(l for l in swift.splitlines() if "static let chatLinkPattern" in l)
+    pattern = line[line.index('#"') + 2:line.rindex('"#')]
+    assert pattern == chat_attention._SAFE_URL.pattern
+    body = swift[swift.index("static func safeChatLink("):]
+    body = body[:body.index("var chatLink: URL?")]
+    assert "unicodeScalars.count <= 600" in body and "match.range == whole" in body \
+        and ".whitespacesAndNewlines" in body
+    assert "var chatLink: URL? { NeedsYouRow.safeChatLink(openURL) }" in swift
+
+
+# The Brief reads the chat apps once per render.
+
+def test_the_brief_reads_the_chat_apps_once_per_render(monkeypatch):
+    from service.assistant import brief, chat_attention
+    from service.tools import imessage_tools
+    calls = []
+    convo = dict(label="Slack · #design", count=2, ts=NOW - 60, speaker="Robin",
+                 body="can you review the mockups?", strong=True, url="")
+
+    def conversations(now=None):
+        calls.append(now)
+        return [dict(convo)]
+    monkeypatch.setattr(chat_attention, "conversations", conversations)
+    monkeypatch.setattr(imessage_tools, "messages_sync_state", lambda: "unavailable")
+    monkeypatch.setattr(brief, "_texts_section", lambda now: "- No important recent messages requiring attention.")
+    monkeypatch.setattr(brief, "_today_card", lambda now: "")
+    monkeypatch.setattr(brief, "_render_brief", lambda now, messages: messages)
+    sections = asyncio.run(brief._generate_brief("morning"))
+    assert len(calls) == 1
+    assert "Slack · #design" in sections["MESSAGES"] and "Slack · #design" in sections["FULL"]
+    # A second render reads afresh.
+    asyncio.run(brief._generate_brief("morning"))
+    assert len(calls) == 2
+
+
 def test_a_stub_adapter_gets_a_safe_default_description():
     selection.set_discovered("discord", [Channel("1", "general", "channel", "9", "Garden Club")])
     stub = PlatformAdapter()
@@ -1114,17 +1216,23 @@ def test_registered_names_reach_cloud_masking_and_go_with_the_platform(monkeypat
     assert "Quinn Example" not in store.sender_names()
 
 
-# send_chat is offered only when the request (or the conversation) names the app.
+# send_chat is offered only when the owner's own current or previous prompt
+# names the app, or the previous turn used view_chats/send_chat. The previous
+# answer's text never counts.
 
-@pytest.mark.parametrize("prompt,context,barred", [
-    ("Text Sam I'm running late", "", True),
-    ("Tell Sam I'm running late", "", True),
-    ("Message Sam on Slack that I'm running late", "", False),
-    ("whatsapp Sam I'm late", "", False),
-    ("post in the team discord that the game is at eight", "", False),
-    ("Tell him I'm on my way", "What did Sam say on Slack?\nSam asked about lunch.", False),
+@pytest.mark.parametrize("prompt,previous,last_tools,barred", [
+    ("Text Sam I'm running late", "", "", True),
+    ("Tell Sam I'm running late", "", "", True),
+    ("Message Sam on Slack that I'm running late", "", "", False),
+    ("whatsapp Sam I'm late", "", "", False),
+    ("post in the team discord that the game is at eight", "", "", False),
+    ("Tell him I'm on my way", "What did Sam say on Slack?", "", False),
+    ("Tell him I'm on my way", "What did Sam say?", "view_chats", False),
+    ("Tell him again", "Thanks", "lookup_contact, send_chat", False),
+    ("Text Sam I'm running late", "What's on today?", "get_upcoming, summarize_messages", True),
+    ("Tell him I'm on my way", "What did Sam say?", "summarize_messages", True),
 ])
-def test_send_chat_needs_the_app_named(monkeypatch, prompt, context, barred):
+def test_send_chat_needs_the_app_named(monkeypatch, prompt, previous, last_tools, barred):
     import service.tools  # noqa: F401
     from service import model_only as mo
     from service.router.semantic import gated_tool_allowed
@@ -1134,9 +1242,55 @@ def test_send_chat_needs_the_app_named(monkeypatch, prompt, context, barred):
     assert not REGISTRY["send_chat"].unavailable_reason
     # "Email Priya ..." bars it too (no app named), alongside the text send.
     assert "send_chat" in mo.ask_forbidden_tools("Email Priya that I'm late", REGISTRY)
-    assert ("send_chat" in mo.ask_forbidden_tools(prompt, REGISTRY, context=context)) is barred
-    if not context:
+    assert mo.chat_send_allowed(prompt, previous, last_tools) is (not barred)
+    assert ("send_chat" in mo.ask_forbidden_tools(prompt, REGISTRY, context=previous,
+                                                  last_tools=last_tools)) is barred
+    if not previous and not last_tools:
         assert gated_tool_allowed("send_chat", prompt) is (not barred and gated_tool_allowed("send_message", prompt))
+
+
+def test_send_chat_is_not_opened_by_the_previous_answer_alone(monkeypatch):
+    """Only the answer mentions Slack: a plain "text Sam" stays on iMessage, on
+    the Ask path and in the retrievers even when the context is open."""
+    import service.tools  # noqa: F401
+    from service import model_only as mo
+    from service.router.semantic import gated_tool_allowed
+    from service.tools.registry import REGISTRY
+    connect_fake(monkeypatch)
+    registry.sync_tool_availability()
+    prompt = "Text Sam that I'm running late"
+    answer = "Sam posted in #general on Slack an hour ago. Want me to reply?"
+    assert not mo.chat_send_allowed(prompt, "What's new today?", "")
+    assert "send_chat" in mo.ask_forbidden_tools(prompt, REGISTRY, context="What's new today?")
+    assert mo.chat_app_send_barred(prompt, "What's new today?")
+    # An open context (a continuation) no longer skips the app check.
+    assert not gated_tool_allowed("send_chat", prompt, context_open=True)
+    assert not gated_tool_allowed("send_chat", "yes do it", context_open=True)
+    assert gated_tool_allowed("send_chat", "yes, on Slack", context_open=True)
+    assert gated_tool_allowed("send_message", prompt)
+    # The answer's words are not an input to the rule at all.
+    import inspect
+    assert "assistant" not in str(inspect.signature(mo.chat_send_allowed))
+    del answer
+
+
+def test_send_chat_gate_covers_every_path_that_offers_tools():
+    """main.py applies chat_send_allowed once, after the model-led, rules and
+    planner decisions are made and before any tool is offered; the Ask path
+    passes the owner's previous prompt (never the answer) and the last tools;
+    stage_warm applies the same rule."""
+    root = APP_SOURCES.parents[2]
+    main = (root / "service" / "main.py").read_text()
+    gate = main.index('chat_send_allowed(prompt, last_user or "", last_tools or "")')
+    assert main.index("decision = RouteDecision(\n                    role=\"agent\", model=model_led_target") < gate
+    assert main.index("decision = await route(prompt, last_user=last_user,") < gate
+    assert main.index("planner_turn = True") < gate < main.index("super_model_cloud = False")
+    block = main[gate - 200:gate + 900]
+    assert '{"send_chat"}' in block and "force_first_tool" in block and "direct_calls" in block
+    ask = main[main.index("ask_forbidden = ask_forbidden_tools("):][:200]
+    assert "last_assistant" not in ask and "last_tools=last_tools" in ask
+    warm = (root / "service" / "stage_warm.py").read_text()
+    assert "chat_send_allowed(prompt)" in warm
 
 
 # Reset removes the chat apps' tokens; the whole-home pass removes their data.

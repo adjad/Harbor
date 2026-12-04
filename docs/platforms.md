@@ -81,7 +81,14 @@ The default builds it from the discovered `Channel`
 stub gets a full, safe line and returns `""` for an unknown id. Override it
 when the adapter knows more: WhatsApp adds the number; an adapter that posts as
 a bot (Discord) must pass `posts_as`. What it returns is cleaned again by the
-caller; if it raises or returns nothing, the card falls back to the default.
+caller (`names.fit_description`); if it raises or returns nothing, the card
+falls back to the default.
+
+Who it posts as is never cut off. `describe_channel` bounds each name on its
+own (`names.DESCRIBE_LIMITS`: app 16, chat 100 and workspace 80 as the platforms
+store them, number 24, posted as 48), so the whole line always fits `names.DESCRIPTION_LIMIT`. The card and
+the receipt bound an adapter's own line with `fit_description`, which keeps
+`, posted as X, not as you` whole and shortens only what comes before it.
 The kind always comes from `Channel.kind`, never from the name, so a Slack
 person called `#general` still reads as a direct message with a person.
 
@@ -277,10 +284,23 @@ returns no message text. Anything with an effect is a native-only POST.
   - `resolve_target` must therefore return a picked chat's id.
 
 Both tools stay hidden until a platform connects. Chat apps are reached only
-when the person names one: `send_chat` is offered only when the request (or
-the conversation it continues) names WhatsApp, Slack or Discord
-(`model_only.chat_app_send_barred`, `router.semantic.gated_tool_allowed`), so
-"text Sam I'm late" stays a text. A bare "yes" never sends to them.
+when the person names one. `send_chat` is offered only when
+(`model_only.chat_send_allowed`):
+
+- the owner's own current or previous prompt names WhatsApp, Slack or Discord; or
+- the previous turn actually called `view_chats` or `send_chat` (the stored
+  tool digest; it records tool names, not arguments, so it opens the gate for
+  whichever app that turn used).
+
+The previous answer's text never counts: an answer that mentions Slack does
+not turn "text Sam I'm late" into a Slack send. The same rule applies on every
+path that offers tools: `main.py` adds `send_chat` to the decision's forbidden
+tools after the model-led, rules and planner decisions; the Ask path passes the
+previous prompt and tools to `ask_forbidden_tools`; `stage_warm` applies it to
+the staged prompt; and the retrievers' `gated_tool_allowed` admits `send_chat`
+only when the current words name the app, even on a continuation
+(`context_open`), so the planner menu is at most as wide. The confirm card
+stays the safety net.
 
 ## WhatsApp hooks in the app
 
@@ -369,16 +389,30 @@ file (`~/.moe/platforms/whatsapp/enabled`, 0600). Disconnect & erase removes it.
   conversation's header naming the bound chat (its name, or exactly its
   number: `WhatsAppSender.headerMatches`). A header it can't read, or one that
   names another chat, presses nothing.
+- The header is identified, not guessed from a band of text
+  (`WhatsAppSender.headerTexts`, pure and covered by the Swift regression):
+  - the message list is the outermost list-like element (scroll area, list,
+    table, outline, web area, collection, grid) over the compose field's column
+    that ends at or above the compose field;
+  - header candidates are static text, headings and buttons in that column,
+    inside the window, entirely above the message list, and never inside any
+    list-like element;
+  - only the topmost line of those is read.
+  - No message list, or no candidate, means no header: nothing is pressed. So a
+    message bubble, which sits inside the list, can never satisfy the check.
 - One hard deadline: the whole send ends within 30 s, well under the outbox's
   45 s, and Return is never pressed after 22 s (`WhatsAppSender.Deadline`).
-- It then waits (up to 10 s, cut to the deadline) for an outgoing row with
-  that text, newer than the newest row before the send, in ANY chat. It
-  answers with one of these:
+- Just before Return it records the newest row and the time; it then waits
+  (up to 10 s, cut to the deadline) for an outgoing row with that text, newer
+  than that row and than the press, in ANY chat. A row in another chat is
+  provisional: it keeps looking for the target chat's row until the window
+  ends (`WhatsAppStore.settle`). It answers with one of these:
   - `delivery: "sent"`: the row is in this chat. WhatsApp accepted it; it may
     still be queued offline, so `send_chat` says exactly that and never
     records a confirmed delivery;
-  - `delivery: "wrong_chat"` with `wrong_chat` and `wrong_chat_name`: the row
-    is in another chat. `send_chat` says plainly it went to the wrong chat,
+  - `delivery: "wrong_chat"` with `wrong_chat` and `wrong_chat_name`: at the
+    end of the window a matching new row exists in another chat and none in
+    this one. `send_chat` says plainly it went to the wrong chat,
     naming it, so the owner can delete it there;
   - `delivery: "handed_over"`: the text was in WhatsApp, but no row appeared
     (or Return wasn't pressed because a check failed);
@@ -405,9 +439,12 @@ and iOS store (both Core Data `ChatStorage.sqlite`):
 - The media type numbers.
 - That the app handles the `whatsapp://send` link this way.
 - That its compose field shows its text to Accessibility and sends on Return.
-- That the conversation header sits at the top of the window over the compose
-  field's column, as static text, a heading or a button holding the chat's
-  name or number. If WhatsApp lays it out otherwise, nothing is ever pressed.
+- That the conversation header sits at the top of the conversation pane, over
+  the compose field's column and above the message list, as static text, a
+  heading or a button holding the chat's name or number, and that the message
+  list is exposed as a list-like element (scroll area, list, table, outline,
+  web area, collection or grid). If WhatsApp lays it out otherwise, nothing is
+  ever pressed.
 - That a row in the store means WhatsApp took the message. It may still be
   queued, waiting for the network.
 
@@ -919,7 +956,14 @@ never waits for it.
 - Bodies go through `filter_summary_message_rows`, so redaction matches texts.
 - The Brief labels each one with its app and chat ("Slack · #design"). Needs you
   shows "a Slack message from Jo" with a button that opens the chat. Only a
-  Slack or Discord https link or a `whatsapp://` link is ever offered.
+  Slack message link (`/archives/<channel>/p<ts>`), a Discord message link
+  (`/channels/<server>/<channel>/<message>`) or a `whatsapp://` link is ever
+  offered. Swift (`NeedsYouRow.safeChatLink`, `NotchDay.chatLinkPattern`) and
+  Python (`chat_attention.safe_url`) use the same pattern and the same
+  600-character bound; `tests/test_platforms.py` checks the patterns are equal
+  and runs the Swift corpus (`tests/NotchDayChecks.swift`) through Python.
+- The Brief reads the chat apps once per render: `_generate_brief` reads them
+  once and the card and the full section share that read (`_RENDER_CHATS`).
 - `get_recent_activity`, `collect_task_evidence` and `search_coverage` include
   connected chat apps.
 - Act for me (auto-add, holds, follow-ups) never reads them:
@@ -954,7 +998,9 @@ and delegate test modules use the same two lines.
 Tests never run `swiftc` inside pytest. Swift regressions are Simulation QA
 native gates (`scripts/run_simulation_qa.py`), which run under the heavy-job
 lock: `native/platform-selection-*` and `native/whatsapp-reader-*` (the
-synthetic WhatsApp store, the any-chat probe, the header match, the deadline).
+synthetic WhatsApp store, the any-chat probe, the header match and its
+identification, the orderings of the post-send wait, the order of checks before
+Return, the deadline).
 A Python test that can only read Swift source says so in its name or docstring
 ("source check").
 

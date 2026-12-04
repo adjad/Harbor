@@ -3527,6 +3527,21 @@ async def agent(body: dict[str, Any]):
                     forbidden_tools=frozenset(guard_forbidden),
                     tool_argument_bindings={**decision.tool_argument_bindings, **guard_bindings})
                 planner_turn = True
+            # send_chat (WhatsApp, Slack, Discord), one gate for every path
+            # above (model-led, rules, planner): only when the owner's own
+            # current or previous prompt names the app, or the previous turn
+            # used view_chats/send_chat. A plain "text Sam" stays on iMessage;
+            # the confirm card remains the safety net.
+            from service.model_only import chat_send_allowed
+            if ("send_chat" not in decision.forbidden_tools
+                    and not chat_send_allowed(prompt, last_user or "", last_tools or "")):
+                decision = dataclasses.replace(
+                    decision, forbidden_tools=frozenset(decision.forbidden_tools) | {"send_chat"},
+                    tool_subset=(None if decision.tool_subset is None
+                                 else [n for n in decision.tool_subset if n != "send_chat"]),
+                    direct_calls=[c for c in decision.direct_calls if c[0] != "send_chat"],
+                    force_first_tool=(None if decision.force_first_tool == "send_chat"
+                                      else decision.force_first_tool))
             super_model_cloud = False
             if remote_only_profile() is None and not model_led_turn and cloud_super_model_enabled():
                 if active_skill:
@@ -3833,7 +3848,8 @@ async def agent(body: dict[str, Any]):
                     # gets no reads (a [Name] placeholder covers what it lacks),
                     # and one with no destination gets no write/draft/send.
                     ask_forbidden = ask_forbidden_tools(
-                        prompt, REGISTRY, context=f"{previous_prompt or ''}\n{last_assistant or ''}")
+                        prompt, REGISTRY, context=previous_prompt or last_user or "",
+                        last_tools=last_tools or "")
                     from service.model_only import (chat_reminder, chat_reminder_hint, email_reply_hint,
                                                     email_reply_sender)
                     if that_title := chat_reminder(prompt, previous_prompt, last_assistant or ""):

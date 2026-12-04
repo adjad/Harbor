@@ -230,12 +230,16 @@ def gated_tool_allowed(name: str, text: str, *, context_open: bool = False) -> b
     ("try again" after a failed send, "Bob as well" after one), which the
     current words alone cannot show.
     """
+    if name == "send_chat":
+        # A chat app's send only when the app is named ("text Sam ..." is
+        # Messages), even on a continuation: an open context says a send may
+        # follow, not which app. A turn continuing a chat-app conversation is
+        # admitted by the caller's chat_send_allowed (model_only), which sees
+        # the owner's previous prompt and the previous turn's tools.
+        from service.platforms.base import names_chat_app
+        return names_chat_app(text) and (context_open or outbound_intent(text))
     if context_open:
         return True
-    if name == "send_chat":
-        # A chat app's send only when the app is named ("text Sam ..." is Messages).
-        from service.platforms.base import names_chat_app
-        return outbound_intent(text) and names_chat_app(text)
     if name in _OUTBOUND_TOOLS:
         return outbound_intent(text)
     if name in _BULK_DELETE_TOOLS:

@@ -35,6 +35,7 @@ rather than passing restored rows off as today's (see `_sections`).
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import re
 import time
@@ -1894,7 +1895,14 @@ def _conversation_lines(convos: list[dict], now: float) -> str:
     return "\n".join(lines)
 
 
-def _chat_conversations(now: float) -> list[dict]:
+# The chat-app conversations of the render in progress (_generate_brief), so
+# the card and the full section share one read instead of classifying the
+# picked chats (up to 400 messages per app) twice. Unset outside a render.
+_RENDER_CHATS: contextvars.ContextVar[list[dict] | None] = contextvars.ContextVar(
+    "brief_render_chats", default=None)
+
+
+def _read_chat_conversations(now: float) -> list[dict]:
     """Picked WhatsApp/Slack/Discord chats that need the user (chat_attention),
     [] when none is connected. Never raises: the brief never waits on them."""
     try:
@@ -1903,6 +1911,15 @@ def _chat_conversations(now: float) -> list[dict]:
     except Exception:  # noqa: BLE001
         traceback.print_exc()
         return []
+
+
+def _chat_conversations(now: float) -> list[dict]:
+    """The render's one read while _generate_brief is rendering (copies, so a
+    caller can't change what the other sees); otherwise a fresh read."""
+    held = _RENDER_CHATS.get()
+    if held is not None:
+        return [dict(convo) for convo in held]
+    return _read_chat_conversations(now)
 
 
 def _messages_section(now: float) -> str:
@@ -2193,9 +2210,15 @@ def _assemble_full(body: str, messages_section: str) -> str:
 async def _generate_brief(part_of_day: str) -> dict[str, str]:
     """Render the user-facing brief from grounded, already-synced sections."""
     now = time.time()
-    return {"TODAY": _today_card(now),
-            "MESSAGES": _messages_card(now),
-            "FULL": _render_brief(now, _messages_section(now))}
+    # One chat-app read for the whole render: the card and the section below
+    # both get this list from _chat_conversations while it is set.
+    token = _RENDER_CHATS.set(_read_chat_conversations(now))
+    try:
+        return {"TODAY": _today_card(now),
+                "MESSAGES": _messages_card(now),
+                "FULL": _render_brief(now, _messages_section(now))}
+    finally:
+        _RENDER_CHATS.reset(token)
 
 
 # One wait for the app's Calendar/Reminders/Mail/Messages reads, in one place.
