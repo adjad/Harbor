@@ -213,7 +213,8 @@ class Manager:
         try:
             events = await asyncio.to_thread(self.store.events, idea, 0, 10_000)
             messages = messages_for(events, run.kind)
-            run.first_limit = first_token_limit(messages)
+            # Off the loop: the first estimate reads the chip name with sysctl.
+            run.first_limit = await asyncio.to_thread(first_token_limit, messages)
             stream = self.stream(messages, max_tokens=config.MAX_OUTPUT_TOKENS, thinking=config.THINKING)
             try:
                 async for event in stream:
