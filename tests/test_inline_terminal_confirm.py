@@ -33,9 +33,8 @@ def test_no_caller_outside_the_confirm_card():
         text = path.read_text()
         assert "runInTerminal(" not in text, path
         if "runInTerminalConfirmed" in text:
-            # The code block's card, and the Ideate GPU row's own Cancel-first confirmation
-            # (tests/test_ideate_gpu_row.py).
-            assert path.name in ("MarkdownView.swift", "NotchIdeateView.swift"), path
+            # Only the code block's card.
+            assert path.name == "MarkdownView.swift", path
     assert MARKDOWN.count("runInTerminalConfirmed") == 1
     block = MARKDOWN[MARKDOWN.index('Button("Run in Terminal")'):]
     assert "runInTerminalConfirmed" in block[:200]

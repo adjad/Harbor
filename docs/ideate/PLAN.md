@@ -1,5 +1,10 @@
 # Ideate + Customize Quayside — plan and decision log
 
+> **December 2026: Ideate is now creative-only (D19).** The coding agent below (Pi, Inkling 2 Mini, the
+> sandbox, approvals, the engine hold and the GPU row) was removed. Ideate is a brainstorming and sketching
+> chat on Harbor's own General model. `service/ideate/README.md` describes the current design; the rest of
+> this file is the history of the coding version.
+
 Base: the installed 0.1.8 source, b261fce8 (build 54), on its own feature branch.
 Quayside stage branch: local `stage-ideate` from `stage-0.1.8` 1ed0716. Never pushed, never published.
 Version stays 0.1.8 (pipeline patch 0019). Preview staged as `/Applications/Quayside.app.new` only.
@@ -146,3 +151,13 @@ Version stays 0.1.8 (pipeline patch 0019). Preview staged as `/Applications/Quay
     no on-screen window. Gives the reads up to 15 min.
   - *Brief:* while Harbor reads a Mail it opened, the service gets `syncing` with reason_kind `mail_recaching`;
     Brief's Inbox says "Reading Mail…" and the model is told never to call the inbox empty.
+- **D19 Creative-only Ideate (user, 2026-12-03: "make it just for creative use, brainstorming, finetuning ideas,
+  sketching things out, etc.").** Ideate runs on Harbor's General model (the bundled Gemma 4 E4B), the one Ask uses, so
+  nothing extra loads. Four modes: Brainstorm (default), Refine, Sketch, Write; a follow-up can switch mode. It only
+  talks: no tools, commands, files or approvals. Removed: the Pi harness and its Node bundling
+  (`--ideate-harness`, `ideate-harness.lock.json`, `node.entitlements`), the sandbox profile (its read-deny list
+  moved to `service/safety/read_denials.py`, still used by the document reader), the engine hold's only caller,
+  the GPU memory row, model linking, loops and bash caps. Ask routes only explicit creative asks ("brainstorm …",
+  "give me ideas for …", "sketch out …", "refine my idea …"); coding requests stay in Ask. The builder personas
+  that were about code (Debugging, CS student) no longer suggest Ideate. Ideas live in `ideate/ideas/`; old
+  coding projects in `ideate/projects/` are left on disk and not listed.

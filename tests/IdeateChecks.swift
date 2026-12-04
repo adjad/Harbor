@@ -1,6 +1,6 @@
-// Contract for Ideate's pure layer (app/Sources/HarborApp/IdeateKind.swift): the ideator
-// kinds, the project status and the timeline reducer. Pure logic: never launches Harbor
-// or contacts its service. Compile with IdeateKind.swift only.
+// Contract for Ideate's pure layer (app/Sources/HarborApp/IdeateKind.swift): the creative
+// modes, the status, the poll rules and the transcript reducer. Pure logic: never launches
+// Harbor or contacts its service. Compile with IdeateKind.swift only.
 import Foundation
 
 @main
@@ -13,154 +13,82 @@ struct IdeateChecks {
         }
         typealias E = IdeateEvent
 
-        // Kinds: the five shared raw values, in order, unique, with their data.
-        check(IdeateKind.allCases.map(\.rawValue) == ["general", "ui", "debug", "learn", "script"], "five kinds, raw values keep")
-        check(Set(IdeateKind.allCases.map(\.rawValue)).count == 5, "raw values are unique")
-        check(IdeateKind.defaultKind == .general, "the default kind is general")
-        check(IdeateKind.defaultsKey == "harbor.ideate.kind", "the saved kind's key")
+        // Modes: the four shared raw values (service/ideate/config.py KINDS), in order.
+        check(IdeateKind.allCases.map(\.rawValue) == ["brainstorm", "refine", "sketch", "write"], "four modes, raw values keep")
+        check(IdeateKind.defaultKind == .brainstorm, "the default mode is brainstorm")
+        check(IdeateKind.defaultsKey == "harbor.ideate.kind", "the saved mode's key")
         for kind in IdeateKind.allCases {
             check(kind.starters.count == 3 && Set(kind.starters).count == 3 && !kind.starters.contains(""), "\(kind) has three starters")
-            check(!kind.subtitle.isEmpty && !kind.placeholder.isEmpty && !kind.title.isEmpty, "\(kind) has its words")
+            check(!kind.subtitle.isEmpty && !kind.placeholder.isEmpty && !kind.title.isEmpty && !kind.symbol.isEmpty,
+                  "\(kind) has its words")
+            check(!kind.followUp.isEmpty && !kind.followUpLabel.isEmpty, "\(kind) has a follow-up")
+            let words = (kind.subtitle + kind.placeholder + kind.starters.joined()).lowercased()
+            for coding in ["code", "build", "script", "debug", "folder", "test"] {
+                check(!words.contains(coding), "\(kind) says nothing about \(coding)")
+            }
         }
-        check(IdeateKind.ui.showsPreview && !IdeateKind.general.showsPreview, "only UI shows a preview")
-        check(IdeateKind.learn.showsTests && IdeateKind.learn.explainsSteps && !IdeateKind.ui.explainsSteps, "learn shows tests and explains")
-        check(IdeateKind.debug.pastesLog && !IdeateKind.learn.pastesLog, "only debug pastes a log")
-        check(IdeateKind.script.runsSample && !IdeateKind.debug.runsSample, "only script runs a sample")
-        check(IdeateKind.ui.starters[0] == "A pricing card with three tiers", "the UI starter")
-        check(IdeateKind(rawValue: "nope") == nil, "an unknown kind is nil")
+        check(Set(IdeateKind.allCases.map(\.followUpLabel)).count == 4, "the follow-up labels differ")
+        for old in ["general", "ui", "debug", "learn", "script"] {
+            check(IdeateKind(rawValue: old) == nil, "an old coding kind (\(old)) is not a mode")
+        }
 
         // Status.
-        check(IdeateProjectStatus.allCases.map(\.rawValue) == ["idle", "starting", "running", "waiting", "done", "failed", "cancelled"],
-              "status raw values")
-        check(IdeateProjectStatus.running.isActive && IdeateProjectStatus.waiting.isActive && IdeateProjectStatus.starting.isActive,
-              "starting, running and waiting are active")
-        check(!IdeateProjectStatus.done.isActive && !IdeateProjectStatus.idle.isActive && !IdeateProjectStatus.failed.isActive,
-              "idle, done and failed are not")
-        check(IdeateProjectStatus.waiting.text == "Waiting for you" && IdeateProjectStatus.running.text == "Working…", "status words")
-        check(IdeateProjectStatus(service: "RUNNING") == .running && IdeateProjectStatus(service: "wat") == .idle
-              && IdeateProjectStatus(service: nil) == .idle, "service status parsing")
-        for status in IdeateProjectStatus.allCases { check(!status.text.isEmpty, "\(status) has text") }
+        check(IdeateStatus.allCases.map(\.rawValue) == ["idle", "running", "done", "failed", "cancelled"], "status raw values")
+        check(IdeateStatus.running.isActive && !IdeateStatus.done.isActive && !IdeateStatus.failed.isActive
+              && !IdeateStatus.idle.isActive && !IdeateStatus.cancelled.isActive, "only running is active")
+        check(IdeateStatus(service: "RUNNING") == .running && IdeateStatus(service: "wat") == .idle
+              && IdeateStatus(service: nil) == .idle, "service statuses read case-blind, unknown is idle")
+        check(IdeateStatus(service: "waiting") == .running && IdeateStatus(service: "starting") == .running,
+              "the old coding statuses read as running")
 
-        // Timeline: empty.
-        check(IdeateTimeline.reduce([]) == IdeateTimelineResult(rows: [], earlier: 0), "no events, no rows")
+        // Polls.
+        check(IdeatePoll.lost(httpStatus: 404, failures: 1) == IdeatePoll.goneLine, "a 404 ends the turn at once")
+        check(IdeatePoll.lost(httpStatus: 0, failures: IdeatePoll.giveUpAfter - 1) == nil, "a few failures keep polling")
+        check(IdeatePoll.lost(httpStatus: 500, failures: IdeatePoll.giveUpAfter) == IdeatePoll.lostLine, "too many failures end it")
+        check(IdeatePoll.afterRefusedStart(previous: .running) == .idle && IdeatePoll.afterRefusedStart(previous: .done) == .done,
+              "a refused turn goes back to what the tab showed")
 
-        // Collapse consecutive thinking.
-        var result = IdeateTimeline.reduce([E(seq: 1, kind: .thinking, text: "a"), E(seq: 2, kind: .thinking, text: "b"),
-                                            E(seq: 3, kind: .thinking), E(seq: 4, kind: .text, text: "Plan: three files.")])
-        check(result.rows.map(\.text) == ["Thinking…", "Plan: three files."], "consecutive thinking collapses")
-        check(result.rows[0].id == 1 && result.rows[0].style == .thinking, "the thinking row keeps its first seq")
-        result = IdeateTimeline.reduce([E(seq: 1, kind: .thinking), E(seq: 2, kind: .text, text: "x"), E(seq: 3, kind: .thinking)])
-        check(result.rows.map(\.text) == ["Thinking…", "x", "Thinking…"], "thinking apart stays two rows")
+        // Events.
+        check(E(json: ["seq": 3, "kind": "user", "text": "hi", "mode": "sketch"]) == E(seq: 3, kind: .user, text: "hi", mode: .sketch),
+              "a user event reads with its mode")
+        check(E(json: ["seq": 4.0, "kind": "TEXT", "text": "x"])?.kind == .text, "a double seq and any case read")
+        check(E(json: ["seq": 5, "kind": "tool", "text": "ls"]) == nil, "an old coding project's tool row is skipped")
+        check(E(json: ["kind": "text"]) == nil, "no seq, no event")
+        check(E(json: ["seq": 6, "kind": "user", "mode": "debug"])?.mode == nil, "an unknown mode reads as none")
 
-        // Group tool calls.
-        result = IdeateTimeline.reduce([
-            E(seq: 1, kind: .tool, tool: "edit", path: "/p/site/index.html", status: "running"),
-            E(seq: 2, kind: .tool, tool: "edit", path: "/p/site/index.html", status: "ok"),
-            E(seq: 3, kind: .file, path: "/p/site/index.html"),
-            E(seq: 4, kind: .file, path: "/p/site/style.css"),
-            E(seq: 5, kind: .tool, tool: "bash", text: "python3 -m pytest", status: "running"),
-            E(seq: 6, kind: .tool, tool: "bash", text: "python3 -m pytest", status: "passed"),
-            E(seq: 7, kind: .tool, tool: "bash", text: "npm install", status: "failed"),
-            E(seq: 8, kind: .tool, tool: "read", path: "notes.md"),
-        ])
-        check(result.rows.map(\.text) == ["Edited index.html", "Saved style.css", "Ran `python3 -m pytest`", "Ran `npm install`", "Read notes.md"],
-              "tool calls group: \(result.rows.map(\.text))")
-        check(result.rows[0].state == "passed" && result.rows[2].state == "passed" && result.rows[3].state == "failed", "latest state wins")
-        check(IdeateTimeline.display(result.rows[2]) == "Ran `python3 -m pytest` — passed", "a run shows its result")
-        check(IdeateTimeline.display(result.rows[0]) == "Edited index.html — passed", "an edit shows its state")
-        check(IdeateTimeline.display(result.rows[1]) == "Saved style.css", "a plain row shows only its text")
-        check(IdeateTimeline.lastTestRun(result.rows)?.text == "Ran `python3 -m pytest`", "the last test run")
-        check(IdeateTimeline.lastTestRun([IdeateRow(id: 1, style: .run, text: "Ran `ls`", state: "passed")]) == nil, "no test run")
-        check(IdeateTimeline.display(IdeateRow(id: 1, style: .run, text: "Ran `ls`", state: "running")) == "Ran `ls`", "a running action shows no state")
-        result = IdeateTimeline.reduce([E(seq: 1, kind: .tool, tool: "write_file", path: "a.txt"), E(seq: 2, kind: .tool, tool: "mystery", text: "Did a thing")])
-        check(result.rows.map(\.text) == ["Edited a.txt", "Did a thing"], "write tools are edits and unknown tools use their text")
+        // Transcript.
+        let events = [
+            E(seq: 2, kind: .text, text: "- **Fern & Folly**"),
+            E(seq: 1, kind: .user, text: "Names for a plant shop", mode: .brainstorm),
+            E(seq: 3, kind: .done),
+            E(seq: 2, kind: .text, text: "a duplicate seq loses"),
+            E(seq: 4, kind: .user, text: "Refine the first", mode: .refine),
+            E(seq: 5, kind: .stopped),
+            E(seq: 6, kind: .user, text: "  "),
+            E(seq: 7, kind: .error, text: ""),
+        ]
+        let convo = IdeateTranscript.reduce(events)
+        check(convo.messages.map(\.id) == [1, 2, 4, 5, 7], "ordered, deduped, done and blank prompts dropped")
+        check(convo.messages.map(\.role) == [.user, .ideate, .user, .note, .note], "roles")
+        check(convo.messages[1].text == "- **Fern & Folly**", "the first copy of a seq wins")
+        check(convo.messages[2].mode == .refine, "a prompt keeps its mode")
+        check(convo.messages[3].text == "Stopped." && !convo.messages[3].isError, "a stop is a quiet note")
+        check(convo.messages[4].isError && convo.messages[4].text == "Something went wrong.", "an empty error still says something")
+        check(convo.lastReply == "- **Fern & Folly**" && convo.earlier == 0, "the last reply, nothing hidden")
 
-        // Dedupe by seq and order.
-        result = IdeateTimeline.reduce([E(seq: 2, kind: .text, text: "second"), E(seq: 1, kind: .text, text: "first"),
-                                        E(seq: 2, kind: .text, text: "second"), E(seq: 1, kind: .text, text: "first")])
-        check(result.rows.map(\.text) == ["first", "second"], "dedupe by seq and sort")
+        let streaming = IdeateTranscript.reduce([E(seq: 1, kind: .user, text: "x")], draft: "Half a re")
+        check(streaming.messages.last == IdeateMessage(id: -1, role: .ideate, text: "Half a re"), "the draft is the growing last reply")
+        check(IdeateTranscript.reduce([E(seq: 1, kind: .user, text: "x")], draft: "  \n").messages.count == 1,
+              "a blank draft shows nothing yet")
 
-        // Approval, done, error, blank text, long text.
-        result = IdeateTimeline.reduce([E(seq: 1, kind: .approval, text: "npm install"), E(seq: 2, kind: .done),
-                                        E(seq: 3, kind: .error, text: "The model stopped answering."), E(seq: 4, kind: .error),
-                                        E(seq: 5, kind: .text, text: "   \n  ")])
-        check(result.rows.map(\.text) == ["Waiting for your OK: npm install", "Done", "The model stopped answering.", "Something went wrong"],
-              "approval, done and error rows; blank text is skipped")
-        result = IdeateTimeline.reduce([E(seq: 1, kind: .text, text: "First line\nsecond line"), E(seq: 2, kind: .text, text: String(repeating: "x", count: 400))])
-        check(result.rows[0].text == "First line" && result.rows[1].text.count == IdeateTimeline.longestLine
-              && result.rows[1].text.hasSuffix("…"), "text rows are one short line")
+        let many = (1...30).map { E(seq: $0, kind: $0 % 2 == 1 ? .user : .text, text: "m\($0)") }
+        let capped = IdeateTranscript.reduce(many, keep: 6)
+        check(capped.messages.count == 6 && capped.earlier == 24 && capped.messages.first?.id == 25, "the newest six, the rest counted")
+        let long = String(repeating: "a", count: 2000)
+        check(IdeateTranscript.reduce([E(seq: 1, kind: .user, text: long)]).messages[0].text.count == IdeateTranscript.longestPrompt,
+              "a long prompt is shown cut short")
+        check(IdeateConversation.empty.lastReply == nil, "no reply to copy on an empty tab")
 
-        // Cap at the last eight with a count of the earlier ones.
-        let many = (1...20).map { E(seq: $0, kind: .text, text: "step \($0)") }
-        result = IdeateTimeline.reduce(many)
-        check(result.rows.count == 8 && result.earlier == 12 && result.rows.first?.text == "step 13" && result.rows.last?.text == "step 20",
-              "keeps the last eight")
-        result = IdeateTimeline.reduce(Array(many.prefix(8)))
-        check(result.rows.count == 8 && result.earlier == 0, "exactly eight shows all")
-        check(IdeateTimeline.keep == 8, "N is 8")
-
-        // Event decoding.
-        let json: [String: Any] = ["seq": 4.0, "kind": "tool", "text": "ls", "tool": "bash", "path": "", "status": "ok", "ts": 1.5]
-        check(E(json: json) == E(seq: 4, kind: .tool, tool: "bash", text: "ls", path: "", status: "ok", ts: 1.5), "decodes an event")
-        check(E(json: ["kind": "text"]) == nil && E(json: ["seq": 1, "kind": "banana"]) == nil, "a bad event is nil")
-
-        // Approval wording.
-        check(IdeateApprovalText.title(tool: "bash", text: "npm install", path: "") == "Ideate wants to run `npm install`", "run approval")
-        check(IdeateApprovalText.title(tool: "write_outside", text: "", path: "/Users/x/notes.txt")
-              == "Ideate wants to write outside the project: notes.txt", "write approval")
-        check(IdeateApprovalText.title(tool: "write", text: "", path: "") == "Ideate wants to write outside the project", "write approval without a path")
-
-        // The GPU memory limit row (IdeateGPULimit): the command from the memory size, when the row
-        // shows, and that the command reaches Terminal only as a bash block (the confirming card).
-        let gib: UInt64 = 1_073_741_824
-        let g24 = IdeateGPULimit(physicalBytes: 24 * gib, currentMB: 0)
-        // 90% of memory, in step with the engine's ceiling (MEMORY_CEILING_SHARE); a 24 GB Mac keeps 22118.
-        check(g24.neededMB == 22118 && g24.command == "sudo sysctl iogpu.wired_limit_mb=22118",
-              "24 GB: 90% is 22118 MB")
-        check(IdeateGPULimit(physicalBytes: 32 * gib, currentMB: 0).neededMB == 29491, "32 GB: 29491 MB")
-        check(IdeateGPULimit(physicalBytes: 36 * gib, currentMB: 0).neededMB == 33177, "36 GB: 33177 MB")
-        check(IdeateGPULimit(physicalBytes: 64 * gib, currentMB: 0).neededMB == 58982, "64 GB: 58982 MB")
-        check(IdeateGPULimit(physicalBytes: 128 * gib, currentMB: 0).neededMB == 117964, "128 GB: 117964 MB")
-        check(g24.isLow, "macOS's default (0) is low")
-        check(IdeateGPULimit(physicalBytes: 24 * gib, currentMB: 18000).isLow, "below 90% is low")
-        check(!IdeateGPULimit(physicalBytes: 24 * gib, currentMB: 22118).isLow, "exactly 90% hides the row")
-        check(!IdeateGPULimit(physicalBytes: 24 * gib, currentMB: 22528).isLow, "above 90% hides the row")
-        check(!IdeateGPULimit(physicalBytes: 24 * gib, currentMB: -1).isLow, "an unreadable limit shows nothing")
-        check(!IdeateGPULimit(physicalBytes: 0, currentMB: 0).isLow, "an unreadable memory size shows nothing")
-        // 16 and 18 GB Macs can never run Ideate: never offered the command, and told why.
-        check(IdeateGPULimit.minimumPhysicalBytes == 24 * gib, "Ideate's floor is 24 GB")
-        for gb: UInt64 in [8, 16, 18] {
-            let small = IdeateGPULimit(physicalBytes: gb * gib, currentMB: 0)
-            check(small.ramTooSmall && !small.isLow, "\(gb) GB: too small, and no GPU row at macOS's default")
-            check(!IdeateGPULimit(physicalBytes: gb * gib, currentMB: 4000).isLow, "\(gb) GB: no GPU row at any limit")
-            check(IdeateGPULimit.tooSmallReason(gb * gib)
-                  == "Ideate needs a Mac with 24 GB of memory or more; this one has \(gb) GB.", "\(gb) GB: the reason")
-        }
-        check(!g24.ramTooSmall && !IdeateGPULimit(physicalBytes: 0, currentMB: 0).ramTooSmall
-              && !IdeateGPULimit.ramTooSmall(64 * gib), "24 GB and up, or an unreadable size, is not too small")
-        check(g24.codeBlock == "```bash\nsudo sysctl iogpu.wired_limit_mb=22118\n```",
-              "the command is a bash block, so it runs only through the Run in Terminal card")
-        check(!g24.command.contains(";") && !g24.command.contains("&&") && !g24.command.contains("sysctl.conf")
-              && !g24.command.contains("launchctl") && !g24.command.contains("-w"),
-              "one command, nothing that makes it permanent")
-        check(IdeateGPULimit.detail.contains("resets when you restart") && IdeateGPULimit.detail.contains("never sees it")
-              && IdeateGPULimit.raised.contains("resets when you restart"), "the row says it resets and who sees the password")
-        let live = IdeateGPULimit.read()
-        check(live.physicalBytes == ProcessInfo.processInfo.physicalMemory && live.currentMB >= -1, "reads without a password")
-
-        // A failed poll: a vanished project ends the run at once, a silent service after ~30 s.
-        check(IdeatePoll.lost(httpStatus: 404, failures: 1) == IdeatePoll.goneLine, "a 404 ends the run")
-        check(IdeatePoll.lost(httpStatus: 0, failures: 1) == nil, "one missed poll keeps polling")
-        check(IdeatePoll.lost(httpStatus: 500, failures: IdeatePoll.giveUpAfter - 1) == nil, "short of the cap keeps polling")
-        check(IdeatePoll.lost(httpStatus: 0, failures: IdeatePoll.giveUpAfter) == IdeatePoll.lostLine,
-              "a service that stopped answering ends the run")
-        check(!IdeateProjectStatus.failed.isActive, "a lost run no longer counts as active")
-        // A refused start goes back to what the tab showed, never a stuck "Starting…".
-        check(IdeatePoll.afterRefusedStart(previous: .done) == .done, "a finished project stays finished")
-        check(IdeatePoll.afterRefusedStart(previous: .idle) == .idle, "the empty tab stays empty")
-        check(IdeatePoll.afterRefusedStart(previous: .failed) == .failed, "a failed project stays failed")
-        check(!IdeatePoll.afterRefusedStart(previous: .starting).isActive, "never left starting")
-
-        print("IdeateChecks: \(count) checks passed")
+        print("\(count) ideate checks passed.")
     }
 }

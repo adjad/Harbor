@@ -63,11 +63,12 @@ Harbor is a Swift app plus a bundled Python (FastAPI) service. It is Apache-2.0 
   link and can be added as a video source, but it is never opened. Nothing is added until you tick
   it.
 
-- **Ideate.** Describe a small project and Harbor builds it in its own folder on this Mac, with the
-  built-in engine and one local model, Inkling 2 Mini. It shows each step as it goes and asks before
-  anything risky: a command that reaches the network, or a change outside the project folder, always
-  gets a card first. It has five starting points (General ideator, UI developer, Debugger, CS student,
-  Scripts & data). Ideate is for Apple silicon Macs with 24 GB of memory or more.
+- **Ideate.** A creative partner for brainstorming, refining an idea, sketching out its rough shape
+  (an outline, a flow, a small text diagram) and first drafts. It has four modes (Brainstorm, Refine,
+  Sketch, Write) and follow-ups that carry an idea from one to the next. It runs on Harbor's own
+  model, the one Ask uses, so nothing extra loads and it works on any Mac Harbor does (16 GB
+  included), and it only talks: it never runs anything or
+  changes anything on your Mac. In Ask, "brainstorm …" or "give me ideas for …" opens it.
 
 Ask, Brief and Day are always in the notch. You can add up to two extra tabs from Meet, Study and
 Ideate, in setup or in Settings (the gear in the notch, or ⌘,) › General.
@@ -159,12 +160,10 @@ To turn cloud use off (Settings is the gear in the notch, or ⌘,):
 - macOS 26.2 or newer to use the built-in engine. On macOS 14 to 26.1, Harbor needs another local
   engine running (oMLX, Ollama, LM Studio or any OpenAI-compatible server on the Mac).
 - Building from source needs macOS 14 or newer, Python 3.13 (the version the app ships; the build driver itself starts on Python 3.9 or newer and fetches its own pinned 3.13 runtime), and Apple's Command Line Tools.
-- Intel Macs have their own download (`02-Harbor-…-intel.zip`). They cannot run the local model or
-  Ideate. A cloud-only mode sends every model role to one OpenAI-compatible server you configure
+- Intel Macs have their own download (`02-Harbor-…-intel.zip`). They cannot run the local model.
+  A cloud-only mode sends every model role to one OpenAI-compatible server you configure
   while your data, tools and approvals stay on the Mac. See
   [docs/REMOTE_INFERENCE.md](docs/REMOTE_INFERENCE.md).
-- Ideate needs the built-in engine, the Inkling 2 Mini download and about 18 GB of free memory when
-  a build starts.
 
 ## Install and first run
 

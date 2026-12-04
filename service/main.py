@@ -720,6 +720,67 @@ from service.study.find_api import router as study_find_router; app.include_rout
 app.include_router(__import__("service.engine.api", fromlist=["router"]).router)
 app.include_router(__import__("service.ideate.api", fromlist=["router"]).router)
 
+
+# Ideate (service/ideate): a creative chat on Harbor's General model, the one Ask's /chat uses.
+_IDEATE_ROLE = "general"
+
+
+async def _ideate_model_info() -> dict[str, Any]:
+    try:
+        target = role_target(_IDEATE_ROLE)
+        profile = remote_only_profile()
+        if profile is not None:
+            require_generation_role(target.role)
+    except Exception:  # noqa: BLE001 - the tab shows one plain line instead
+        return {"available": False, "model": "", "on_device": True,
+                "reason": "Ideate needs Harbor's General model, and none is set. Pick one in Settings > Models."}
+    return {"available": True, "reason": "", "model": target.model,
+            "on_device": bool(target.endpoint.managed) and target.endpoint.name != "local_provider"}
+
+
+async def _ideate_stream(messages: list[dict[str, Any]], *, max_tokens: int, thinking: bool):
+    """Ideate's turn: typed events from the General model, as /chat streams it."""
+    from service.config import thinking_kwargs
+    from service.inference.power_tier import CHAT, power_tier
+    target = role_target(_IDEATE_ROLE)
+    profile = remote_only_profile()
+    if profile is not None:
+        require_generation_role(target.role)
+        max_tokens = profile.fit_output(max_tokens)
+    if target.endpoint.name == "local_provider":
+        # An external local app gets static guidance and the current words only (as /chat).
+        max_tokens = min(max_tokens, _direct_generation_budget(target)[0])
+        messages = [messages[0], messages[-1]]
+    owned = None
+    if target.endpoint.managed:
+        active, model = client, target.model
+    else:
+        owned = active = OMLXClient(target=target)
+        model = target.model
+    idle.begin_foreground()
+    try:
+        with power_tier(CHAT):
+            if target.endpoint.managed:
+                await ensure_omlx()
+            if profile is not None:
+                await _prepare_remote_inference(active)
+            await active.ensure_only(model)
+            events = active.stream_events(model, messages, max_tokens=max_tokens,
+                                          **thinking_kwargs(model, on=thinking))
+            try:
+                async for event in events:
+                    yield event
+            finally:
+                await events.aclose()
+    finally:
+        idle.end_foreground()
+        if owned:
+            await owned.aclose()
+
+
+__import__("service.ideate.runner", fromlist=["configure"]).configure(
+    stream=_ideate_stream, model_info=_ideate_model_info)
+
 OMLX_CLI = "/Applications/oMLX.app/Contents/MacOS/omlx-cli"
 
 

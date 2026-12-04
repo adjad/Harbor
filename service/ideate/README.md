@@ -1,172 +1,81 @@
-# Ideate's service bridge
+# Ideate's service
 
-Ideate is the notch tab where a small coding agent builds a project in its own folder. The tab
-(`app/Sources/HarborApp/IdeateModel.swift`) talks to the routes here. The service runs one harness
-process, Pi in `--mode rpc` (PLAN.md D9), on Inkling 2 Mini oQ3e (D7), on the on-Mac engine.
+Ideate is the notch tab for creative work: brainstorming, refining an idea, sketching the
+rough shape of something, and first drafts. It is a conversation, nothing more. It runs on
+Harbor's own **General** model, the one Ask uses (the bundled default is
+`gemma-4-E4B-it-oQ4e-mtp`), so it never loads a second model. It never runs a command,
+never writes a file outside its own record of the conversation, and never acts on the Mac.
+
+The tab is `app/Sources/HarborApp/NotchIdeateView.swift`, with its client model in
+`IdeateModel.swift` and its pure layer (modes, status, transcript) in `IdeateKind.swift`.
 
 ## Files
 
-- `api.py`: the routes (`/ideate/status`, `/ideate/projects`, `.../message`, `.../cancel`,
-  `.../approvals/{id}`). Every write goes through `native_only`, like Meetings and Study.
-- `runner.py`: one run at a time, the run thread, events, approvals, cancel.
-- `harness.py`: the adapter interface (`HarnessAdapter`, `HarnessSession`) and the Pi adapter:
-  finding Pi, its private config, the gate extension, translating its RPC JSONL.
-- `gate.py`: the decision for each tool call, using Harbor's policy (`service/safety/policy.py`).
-- `sandbox.py`: the `sandbox-exec` profile.
-- `engine.py`: where the engine is, whether Inkling is there and loaded, and residency.
-- `store.py`: project folders, meta, the event log, the file list, path confinement.
-- `config.py`: every number below.
+- `api.py`: the routes. Every write goes through `native_only`, like Meetings and Study.
+- `runner.py`: one turn at a time, the streamed draft, Stop, errors, and the conversation
+  the model sees (`messages_for`).
+- `store.py`: ideas on disk.
+- `config.py`: the system prompt, the four modes' prompts and every number.
 
-## Projects on disk
+`main.py` hands the runner its model call with `runner.configure(stream=…, model_info=…)`:
+`_ideate_stream` resolves the `general` role exactly as `/chat` does (Harbor's engine, the
+person's own local provider or their cloud model), takes the foreground so background model
+work stands down, and streams typed events with thinking off.
 
-`<Harbor data folder>/ideate/projects/<id>/`, where the data folder is `service.paths.MOE_DIR`
-(`HARBOR_HOME` moves it). The id is 8 random lowercase letters and digits. The name comes from
-the prompt: letters, digits, spaces, `-` and `'` only, at most 28 characters.
+## Modes
 
-- `work/`: the harness's cwd (and `PWD`). This is the folder the tab opens.
-- `.ideate/`: Harbor's own record. `meta.json`, `events.jsonl`, `harness.log` (stderr, capped),
-  the gate extension, the system prompt and the sandbox profile. The harness can read these
-  files but not write them.
-- `.ideate/agent/`: the harness's private, writable state. `pi/` is `PI_CODING_AGENT_DIR`,
-  plus `sessions/`, `home/` (`HOME`), `tmp/` (`TMPDIR`) and `xdg/`. Harbor rewrites
-  `models.json` and `settings.json` before every start and removes `auth.json`.
+The raw values are shared with `IdeateKind.swift`; never rename one. Each adds one short
+paragraph to the system prompt (`config.KIND_PROMPTS`).
 
-A project left active when the service stopped is marked failed the next time it is read.
+| Mode | What the reply is |
+| --- | --- |
+| `brainstorm` (default) | 8 to 12 distinct one-line ideas, then the two worth exploring first |
+| `refine` | what's strong, what's shaky, the questions that matter, a sharper version |
+| `sketch` | an outline, a flow, or a small plain-text diagram in a `text` block |
+| `write` | a first draft and two short alternatives in another tone |
 
-## Safety (D6)
+A follow-up may switch the mode (`kind` on `/message`); the tab's "Refine it", "Sketch it" and
+"Draft it" chips do that. The system prompt asks for short Markdown and never a table (Ask's
+house style).
 
-- **Sandbox.** The profile starts from `deny default`. Reads are allowed broadly, except
-  Harbor's data folder (this project excepted), the Keychains folder, `~/.omlx` (holds the
-  engine's key), `~/.pi`, OpenCode's folders, `~/.ssh`, `~/.aws` and a few other key stores.
-  The person's Library stores (Mail, Messages, Safari, Calendars, Containers, Group
-  Containers, Cookies, Preferences, AddressBook, Chrome and Firefox data) are denied by name, since a
-  child inherits Harbor's Full Disk Access. Mach lookups are broad but exclude Launch Services, Apple
-  Events, the pasteboard, SecurityServer, securityd, windowserver, screencapture, nsurlsessiond and
-  tccd. `process-info` is limited to the process itself, so a bash child can't read Pi's
-  environment (`ps -E`). Residual risk: the engine key is still in Pi's own environment, and the
-  denial relies on that rule rather than on scrubbing. Only `/dev/tty` itself is writable.
-  A source-run Pi under `~/.pi/agent/install` gets read access to its own release folder only.
-  Writes are allowed only in `work/`, `.ideate/agent/` and the usual `/dev` nodes. The only
-  network allowed is outbound TCP to the engine's loopback port. There is no DNS, and Harbor's
-  own service ports are refused. Launch Services, Apple Events and the pasteboard are denied,
-  so `open` can't hand a URL to a browser. Paths are written in both spellings
-  (`/var` and `/private/var`). If `sandbox-exec` can't be applied
-  (`shell_sandbox.usable()` is False, as inside Simulation QA), `/ideate/status` says why and
-  nothing starts: Ideate never runs unconfined.
-- **Gate.** Harbor's extension (`.ideate/ideate-gate.ts`, loaded with `-ne -e`) asks the host
-  before every tool call, over Pi's RPC `extension_ui_request` (an `input` dialog titled
-  `harbor-ideate-gate`). It blocks unless the answer is an explicit yes. A timeout blocks, and
-  so does any error. The host decides with `gate.judge()`:
-  - bash: Harbor's floor and never-run list refuse. A command runs without a card only when
-    Harbor's policy allows it AND it is one of Harbor's validated read-only commands (`ls`,
-    `cat`, `head`, and so on). Full access doesn't lift this. Package installs and
-    anything that reaches the network always get a card, and the card says the sandbox has
-    no internet. Every other command gets a card.
-  - write/edit inside `work/` runs; the sandbox is the boundary. Outside `work/`, or through
-    `..`, `~` or a symlink, it gets a card saying the sandbox will refuse the write anyway,
-    or it's refused when Harbor's path floor refuses it.
-  - read runs inside `work/`; anywhere else it gets a card (Harbor's credential floor refuses
-    some paths outright). Any other tool is refused.
-  - A command naming the engine port, `127.0.0.1`, `localhost` or `0.0.0.0` gets its own card that
-    says it talks to Harbor's local model engine. `launchctl`, `security`, `screencapture`, `open`,
-    `osascript`, `shortcuts`, `defaults write` and `crontab` are refused with no card.
-  - A card waits `APPROVAL_TIMEOUT_S`; no answer counts as no. Pi's RPC `bash` command (the
-    human `!` command, which skips the hook) is never sent.
-- **Engine key.** When the engine has a key, it reaches Pi only as the environment variable
-  `HARBOR_IDEATE_ENGINE_KEY` (`models.json` says `"$HARBOR_IDEATE_ENGINE_KEY"`), and the gate
-  prefixes every bash command with `unset HARBOR_IDEATE_ENGINE_KEY;`. The harness environment
-  is built from scratch; nothing from the service's own environment is passed on.
-- **Offline.** `PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 --offline`. Every
-  discovered extension, skill, prompt template, theme, MCP server and context file is off.
+## Routes
 
-## The lean profile (D10)
+- `GET /ideate/status` → `{available, reason, model, on_device, busy, kinds}`
+- `GET /ideate/ideas` → `{ideas: [{id, name, kind, status, created_at, updated_at}]}`
+- `POST /ideate/ideas` `{prompt, kind, name?}` → the idea, its first turn started
+- `GET /ideate/ideas/{id}?after=<seq>` → the idea, `events` after seq, `draft` (the reply so
+  far) and `thinking`
+- `POST /ideate/ideas/{id}/message` `{text, kind?}` · `POST /ideate/ideas/{id}/cancel`
 
-The engine's prefill guard rejects prompts past roughly 1.5 to 2k tokens while oQ3e is
-resident. Ideate never raises that ceiling; it's the user's engine setting. So the harness
-runs small. All of these are constants in `config.py`:
+Event: `{seq, kind, text, mode?, ts}` with kind `user`, `text` (one whole reply), `done`,
+`error` or `stopped`. Status: `idle|running|done|failed|cancelled`.
 
-| Constant | Value | Why |
-| --- | --- | --- |
-| `TOOLS` | read, write, edit, bash | grep/find/ls cost schema tokens; bash covers them |
-| system prompt | about 170 tokens + a kind line of 30 or fewer | replaces Pi's default with `--system-prompt <file>` (the bench's working setup) |
-| `PROMPT_BUDGET_TOKENS` | 1400 | the conversation is kept below the guard |
-| `CONTEXT_WINDOW` | 4096 | what Pi is told; with `COMPACT_RESERVE_TOKENS` = 2696, Pi compacts once the context passes 1400 |
-| `COMPACT_KEEP_RECENT_TOKENS` | 500 | recent turns kept verbatim through a compaction |
-| `MAX_OUTPUT_TOKENS` | 2048 | one reply, thinking included |
-| `THINKING_LEVEL` | low | sent as `reasoning_effort` (`thinkingFormat: openai`); 70 to 95% of output is thinking. Not yet measured whether the engine honours it |
-| `TOOL_RESULT_CHARS` | 600 | the gate extension's `tool_result` hook keeps the head and tail |
-| `FRESH_RESTARTS` | 1 | on a guard rejection, one fresh conversation with a summary and the file list |
-| `CARRY_SUMMARY_CHARS` | 500 | the carried summary |
-| `APPROVAL_TIMEOUT_S` | 600 | a card unanswered for 10 minutes is a no |
-| `CANCEL_GRACE_S` | 5 | abort, then kill the process group |
-| `LOAD_TIMEOUT_S` | 240 | loading Inkling |
+## Turns
 
-Pi exits 0 when the provider rejects a request. The rejection shows up only in the stream: an
-assistant `message_end` with `stopReason: "error"` and `errorMessage`. The runner reads that.
-A memory or prefill rejection triggers the one fresh restart, and if that fails too the run
-ends `failed` with "The model ran out of memory room for this step. Try a smaller step, or
-raise oMLX's memory limit." Any other model error ends it `failed` with one line.
+One turn at a time across all ideas: the engine serves one request at a time and Ask shares the
+model. The reply grows in memory and every poll reads it (the tab polls about three times a
+second), so the words appear as they come; when the turn ends the whole reply is written as one
+`text` event. Stop keeps what was written. A model error ends the turn with one plain line. No
+token for `STALL_S` seconds ends it too; before the first token it waits `FIRST_TOKEN_S`, longer on
+a chip that reads the prompt slower (`runner.first_token_limit`, `service/inference/throughput.py`).
 
-## Which Macs (memory floor)
+Ideate needs no memory of its own: it uses the model Ask already has loaded, so it works on every Mac
+Harbor does, 16 GB included. (The 24 GB floor in the old coding Ideate was for its own model.) An idea left answering when the service stopped is
+marked failed the next time it is read.
 
-Inkling 2 Mini needs about 18 GB of free memory (15.1 GB resident plus a 3 GB margin), so Ideate
-needs a Mac with 24 GB of memory or more (`config.MIN_PHYSICAL_BYTES`). On a 16 or 18 GB Mac
-`/ideate/status` answers `available: false`, `ram_too_small: true` and "Ideate needs a Mac with
-24 GB of memory or more; this one has N GB.", a start is refused the same way (`Manager.preflight`),
-and the engine never unloads Ask's model for a load that cannot fit. An optional estimate before
-unloading (free memory plus what Harbor's own loaded models hold: the engine's measured sizes plus the
-Ask model's on-demand encoders, with 4 GB of `EVICT_SLACK_BYTES`) is off
-(`config.EARLY_REFUSAL_BY_ESTIMATE`) until it is measured on a 24 GB Mac with Ask warm; until then a
-24 GB Mac unloads and then checks free memory, as before. The app mirrors the floor: no GPU-limit row, no onboarding suggestion and no
-Extra tabs add below 24 GB (`IdeateGPULimit.minimumPhysicalBytes`,
-`WildcardTabs.ideateMinimumPhysicalBytes`). The GPU command stays 90% of memory, in step with the
-engine's memory ceiling (22118 MB on 24 GB).
+The model sees the system prompt, the mode, and the newest turns that fit `HISTORY_CHARS`
+(about 2.5k tokens), with the very first prompt always kept. Same-role neighbours are joined
+so roles alternate (Gemma's template requires it).
 
-## Model residency (D5)
+## On disk
 
-Harbor keeps Ask's chat model warm (`main.py`'s keep-warm set). `memory_saver.py` parks it when
-Harbor is idle, and `idle_unloader.py` drops other idle models. Ideate works with that:
+`<Harbor data folder>/ideate/ideas/<id>/{meta.json, events.jsonl}`, where the data folder is
+`service.paths.MOE_DIR` (`HARBOR_HOME` moves it). The id is 8 random lowercase letters and
+digits. Projects from the old coding Ideate (`ideate/projects/`) are left where they are and
+never read.
 
-1. Before a run, `engine.Residency.state()` reads `/v1/models/status`. If Inkling isn't
-   listed, the run fails with "isn't downloaded yet". If it isn't loaded, the run's first
-   event says "Loading Inkling 2 Mini. Ask's model steps aside while Ideate works, and comes
-   back after." Then the run calls the engine client's own swap helper,
-   `OMLXClient.ensure_only(MODEL_ID, exclusive=True)`, the same call Research makes. On the
-   bundled engine that evicts the other models; on the user's oMLX.app it unloads nothing.
-2. During the run, `idle.begin(MODEL_ID)` marks Inkling in flight, so the idle unloader
-   never drops it mid-run. `idle.begin_foreground()` makes background model work (mail
-   gists, the Brief, Save memory's batch windows) stand down rather than reload Ask's model
-   beside it.
-3. After the run, `idle.end` and `idle.end_foreground`. Nothing is pinned or unloaded. The
-   idle unloader releases Inkling after Harbor's idle minutes, and Ask's model returns on the
-   next Ask turn or prewarm.
+## History
 
-These calls run on the service's own event loop (`bind_loop`, from the routes), because the
-client's shared state (prewarm task, epochs) lives there.
-
-Known gap: an Ask turn started *during* an Ideate run calls `ensure_only` for Ask's model.
-On the bundled engine that evicts Inkling mid-run, and Pi's next request then waits for a
-reload or fails. That's the user's own action and is left to the existing swap logic.
-
-## Harness discovery
-
-1. Packaged app: `Contents/Resources/ideate/{node/bin/node, pi/...}`
-   (`build-support/ideate_harness.py`). If it's missing (built without `--ideate-harness`),
-   the status says "Ideate's coding agent isn't included in this build of Harbor."
-2. `HARBOR_IDEATE_PI`: a Pi release folder, the Pi install root, or `cli.js`. Node comes from
-   `HARBOR_IDEATE_NODE`, else as below.
-3. Source runs: the user's Pi (`~/.pi/agent/install/current-version`, then that release's
-   `cli.js`), with Node from `~/.local/share/pi-node/current/bin/node`, `/opt/homebrew/bin/node`
-   or `/usr/local/bin/node`. Only the release folder and `current-version` are read. Never
-   `auth.json`, `settings.json`, `sessions/` or `models-store.json`.
-
-`HARBOR_IDEATE_HARNESS` can name another registered adapter. Only `pi` exists. OpenCode would
-map its `serve` API onto the same session calls.
-
-## Event contract
-
-`{seq, kind, text, tool, path, status, ts}`, with kind one of text, thinking, tool, approval,
-file, done or error. `seq` increases monotonically per project and is persisted. Texts are
-capped at 2000 characters and commands at 400. Tool status values are `running`, `ok`, `error`
-and `denied`. An approval carries `{id, tool, text, path, note, reason}`. Project status is
-`idle|starting|running|waiting|done|failed|cancelled`.
+Until December 2026 Ideate was a coding agent (the Pi harness under `sandbox-exec` on
+Inkling 2 Mini, with tool approvals, an engine hold and a GPU memory row). That was removed:
+see `docs/ideate/PLAN.md` D19. The research notes in `docs/ideate/` describe that version.

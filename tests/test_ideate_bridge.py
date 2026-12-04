@@ -1,834 +1,442 @@
-"""Ideate's service bridge (service/ideate): projects, events, the gate, approvals, cancel,
-one run at a time, the sandbox profile and the lean Pi profile.
+"""Ideate's service (service/ideate): ideas on disk, the conversation sent to the model, one
+turn at a time, the streamed draft, Stop, errors, and the routes.
 
-No real Pi, Node or engine: the harness is a small Python stand-in (FAKE_PI below) that
-speaks Pi's RPC JSONL on stdin/stdout, started through the real PiAdapter/PiSession code
-with `contain` set to run it unwrapped (a sandbox cannot be applied inside another, e.g.
-Simulation QA). The engine is a stand-in Residency. HARBOR_HOME and the project root are
-under pytest's tmp_path. One test applies the real profile with sandbox-exec and is skipped
-where a sandbox cannot be applied.
+No real model: the runner gets a stand-in `stream` that yields typed events the way
+OMLXClient.stream_events does. Ideas live under pytest's tmp_path.
 """
 from __future__ import annotations
 
+import asyncio
 import json
-import os
-import subprocess
-import threading
-import sys
 import time
-from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from service.ideate import api, config, engine, gate, harness, runner, sandbox, store
-
-FAKE_PI = r'''
-import json, os, sys, time
-scenario = os.environ.get("FAKE_SCENARIO", "simple")
-marker = os.path.join(os.environ["HOME"], "launches")
-with open(marker, "a") as fh:
-    fh.write("x")
-launches = len(open(marker).read())
-with open(os.path.join(os.environ["HOME"], "argv.json"), "w") as fh:
-    json.dump({"argv": sys.argv, "pwd": os.environ.get("PWD"), "cwd": os.getcwd(),
-               "key": os.environ.get("HARBOR_IDEATE_ENGINE_KEY")}, fh)
-
-def out(rec):
-    sys.stdout.write(json.dumps(rec) + "\n"); sys.stdout.flush()
-
-def read():
-    line = sys.stdin.readline()
-    if not line:
-        sys.exit(0)
-    return json.loads(line)
-
-n = [0]
-def gate(tool, inp):
-    n[0] += 1
-    cid = "call%d" % n[0]
-    out({"type": "tool_execution_start", "toolCallId": cid, "toolName": tool, "args": inp})
-    out({"type": "extension_ui_request", "id": "g%d" % n[0], "method": "input", "title": "harbor-ideate-gate",
-         "placeholder": json.dumps({"id": cid, "tool": tool, "input": inp})})
-    while True:
-        rec = read()
-        if rec.get("type") == "abort":
-            out({"type": "agent_settled", "aborted": True}); sys.exit(0)
-        if rec.get("type") == "extension_ui_response":
-            ans = json.loads(rec.get("value") or "{}")
-            ok = ans.get("allow") is True
-            if ok and tool == "write":
-                with open(inp["path"], "w") as fh:
-                    fh.write(inp.get("content", ""))
-            out({"type": "tool_execution_end", "toolCallId": cid, "toolName": tool, "isError": not ok})
-            return ok
-
-def say(text, stop="stop", error=None):
-    out({"type": "message_start", "message": {"role": "assistant", "content": [], "stopReason": "pending"}})
-    out({"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": "hmm"}})
-    msg = {"role": "assistant", "content": [{"type": "text", "text": text}] if text else [], "stopReason": stop}
-    if error:
-        msg["errorMessage"] = error
-    out({"type": "message_end", "message": msg})
-
-rec = read()
-assert rec["type"] == "prompt", rec
-out({"id": rec.get("id"), "type": "response", "command": "prompt", "success": True, "data": {"disposition": "started"}})
-if scenario == "crash":
-    sys.exit(3)
-if scenario == "linger":
-    # Settles, leaves a detached grandchild behind, then keeps its stdout open and does not exit.
-    import subprocess
-    kid = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], start_new_session=True,
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    with open(os.path.join(os.environ["HOME"], "kid.pid"), "w") as fh:
-        fh.write(str(kid.pid))
-    say("ok"); out({"type": "agent_settled", "aborted": False})
-    time.sleep(120); sys.exit(0)
-if scenario == "silent":
-    time.sleep(120); sys.exit(0)
-if scenario == "guard" and (launches == 1 or os.environ.get("FAKE_ALWAYS_GUARD")):
-    say("", stop="error", error="Prefill memory estimate 7.9 GB exceeds the limit")
-    out({"type": "agent_settled", "aborted": False}); sys.exit(0)
-if scenario == "guard":
-    say("Picked it up again."); out({"type": "agent_settled", "aborted": False}); sys.exit(0)
-if scenario == "other_dialog":
-    out({"type": "extension_ui_request", "id": "q1", "method": "confirm", "title": "Trust?", "message": "x"})
-    rec = read()
-    with open(os.path.join(os.environ["HOME"], "dialog.json"), "w") as fh:
-        json.dump(rec, fh)
-    say("ok"); out({"type": "agent_settled", "aborted": False}); sys.exit(0)
-if scenario == "hang":
-    gate("bash", {"command": "touch made-by-agent.txt"})
-    say("after"); out({"type": "agent_settled", "aborted": False}); sys.exit(0)
-say("Plan: one page.")
-gate("write", {"path": "index.html", "content": "<h1>hi</h1>"})
-gate("bash", {"command": "ls"})
-gate("bash", {"command": "npm install left-pad"})
-gate("write", {"path": "../outside.txt", "content": "no"})
-gate("bash", {"command": "rm -rf /"})
-say("Done: open index.html.")
-out({"type": "agent_settled", "aborted": False})
-for line in sys.stdin:
-    pass
-'''
+from service.ideate import api, config, runner, store
 
 
-class FakeResidency:
-    def __init__(self, loaded=True, listed=True, reachable=True):
-        self.model = engine.ModelState(reachable, listed, loaded)
-        self.ensured = 0
-        self.begun = 0
-        self.ended = 0
+# ------------------------------------------------------------------------- stand-ins ----
 
-    async def state(self):
-        return self.model
+class FakeModel:
+    """A stand-in model: yields `words` one by one, waiting on `gate` before each when set."""
 
-    def state_sync(self):
-        return self.model
+    def __init__(self, words=("Idea ", "one.\n", "Idea ", "two."), *, fail: Exception | None = None,
+                 hang: bool = False, reasoning: int = 0):
+        self.words = list(words)
+        self.fail = fail
+        self.hang = hang
+        self.reasoning = reasoning
+        self.calls: list[dict] = []
+        self.gate: asyncio.Event | None = None
 
-    def ensure_sync(self):
-        self.ensured += 1
-        self.model = engine.ModelState(True, True, True)
+    async def stream(self, messages, *, max_tokens, thinking):
+        self.calls.append({"messages": messages, "max_tokens": max_tokens, "thinking": thinking})
+        for _ in range(self.reasoning):
+            yield {"kind": "reasoning", "text": "hmm"}
+        if self.fail is not None:
+            raise self.fail
+        if self.hang:
+            await asyncio.sleep(3600)
+        for word in self.words:
+            if self.gate is not None:
+                await self.gate.wait()
+                self.gate.clear()
+            yield {"kind": "content", "text": word}
+        yield {"kind": "final", "message": {"content": "".join(self.words)}}
 
-    def wait_for_ask(self):
-        self.waited = getattr(self, "waited", 0) + 1
-        return not getattr(self, "ask_busy", False)
-
-    def begin(self):
-        self.begun += 1
-
-    def end(self):
-        self.ended += 1
+    async def info(self):
+        return {"available": True, "reason": "", "model": "gemma-4-E4B-it-oQ4e-mtp", "on_device": True}
 
 
-class FakeAdapter(harness.PiAdapter):
-    def __init__(self, script: Path):
-        self.script = script
+def make(tmp_path, model: FakeModel | None = None) -> tuple[runner.Manager, FakeModel]:
+    model = model or FakeModel()
+    manager = runner.Manager(store.Store(tmp_path / "ideas"), stream=model.stream, model_info=model.info)
+    return manager, model
 
-    def discover(self):
-        return harness.HarnessInstall("pi", Path(sys.executable), self.script, "0.0-test", "env",
-                                      [self.script.parent]), ""
 
-    def prepare(self, *args, **kwargs):
-        spec = super().prepare(*args, **kwargs)
-        # The real environment is built from scratch; only the stand-in's own switches pass.
-        spec.env.update({k: v for k, v in os.environ.items() if k.startswith("FAKE_")})
-        return spec
+async def settle(manager: runner.Manager) -> None:
+    run = manager.active
+    if run is not None and run.task is not None:
+        await asyncio.wait({run.task}, timeout=5)
+    for _ in range(50):
+        if manager.active is None:
+            return
+        await asyncio.sleep(0.01)
 
+
+def kinds(manager, idea_id):
+    return [e["kind"] for e in manager.view(idea_id)["events"]]
+
+
+# --------------------------------------------------------------------------- store ----
+
+def test_names_are_short_and_skip_the_ask_words(tmp_path):
+    assert store.display_name("Brainstorm some ideas for a rainy-day picnic game") == "Rainy-day picnic game"
+    assert store.display_name("!!!") == "Untitled idea"
+    assert len(store.display_name("x" * 200)) <= 28
+
+
+def test_create_list_and_events(tmp_path):
+    s = store.Store(tmp_path / "ideas")
+    idea = s.create("Names for a bakery", "write")
+    assert store.valid_id(idea.id) and idea.meta_path.is_file()
+    s.append(idea, "user", text="Names for a bakery", mode="write")
+    s.append(idea, "text", text="1. **Crumb**")
+    rows = s.list()
+    assert rows[0]["id"] == idea.id and rows[0]["kind"] == "write" and rows[0]["status"] == "idle"
+    events = s.events(idea)
+    assert [e["kind"] for e in events] == ["user", "text"] and events[0]["mode"] == "write"
+    assert [e["seq"] for e in s.events(idea, after=1)] == [2]
+    with pytest.raises(ValueError):
+        s.append(idea, "tool", text="ls")
+
+
+def test_an_unknown_kind_becomes_brainstorm_and_ids_are_checked(tmp_path):
+    s = store.Store(tmp_path / "ideas")
+    assert s.meta(s.create("x", "debug"))["kind"] == "brainstorm"
+    for bad in ("../etc", "ABCDEFGH", "short", ""):
+        with pytest.raises(store.IdeaNotFound):
+            s.idea(bad)
+
+
+def test_an_idea_left_answering_by_a_stopped_service_is_failed_once(tmp_path):
+    s = store.Store(tmp_path / "ideas")
+    idea = s.create("x", "brainstorm")
+    s.update(idea, status="running")
+    s.recover(idea, running=False)
+    s.recover(idea, running=False)
+    assert s.meta(idea)["status"] == "failed"
+    assert [e["kind"] for e in s.events(idea)] == ["error"]
+
+
+def test_old_coding_projects_are_not_listed(tmp_path, monkeypatch):
+    from service import paths
+    monkeypatch.setattr(paths, "MOE_DIR", str(tmp_path))
+    old = tmp_path / "ideate" / "projects" / "abcd1234" / ".ideate"
+    old.mkdir(parents=True)
+    (old / "meta.json").write_text(json.dumps({"id": "abcd1234", "name": "Old", "kind": "ui"}))
+    assert store.Store().list() == []
+    assert store.ideas_root() == tmp_path / "ideate" / "ideas"
+
+
+# ------------------------------------------------------------------ the conversation ----
+
+def test_the_model_sees_ideates_prompt_and_the_mode():
+    events = [{"kind": "user", "text": "A cafe for night owls"}]
+    for kind in store.KINDS:
+        messages = runner.messages_for(events, kind)
+        assert messages[0]["role"] == "system"
+        assert messages[0]["content"].startswith(config.SYSTEM_PROMPT)
+        assert config.KIND_PROMPTS[kind] in messages[0]["content"]
+        assert messages[1:] == [{"role": "user", "content": "A cafe for night owls"}]
+    assert "table" in config.SYSTEM_PROMPT.lower()          # never a table (Ask's style)
+
+
+def test_roles_alternate_after_a_failed_turn():
+    events = [{"kind": "user", "text": "one"}, {"kind": "error", "text": "x"},
+              {"kind": "user", "text": "two"}, {"kind": "text", "text": "reply"},
+              {"kind": "done"}, {"kind": "user", "text": "three"}]
+    messages = runner.messages_for(events, "brainstorm")[1:]
+    assert [m["role"] for m in messages] == ["user", "assistant", "user"]
+    assert messages[0]["content"] == "one\n\ntwo"
+
+
+def test_a_long_conversation_keeps_the_newest_turns_and_the_first_prompt():
+    events = [{"kind": "user", "text": "THE FIRST IDEA"}]
+    for n in range(40):
+        events += [{"kind": "text", "text": f"reply {n} " + "x" * 600}, {"kind": "user", "text": f"more {n}"}]
+    messages = runner.messages_for(events, "refine", limit=3000)[1:]
+    assert sum(len(m["content"]) for m in messages) < 3000 + 1400
+    assert messages[-1] == {"role": "user", "content": "more 39"}
+    assert "THE FIRST IDEA" in messages[0]["content"] and messages[0]["role"] == "user"
+    assert all(a["role"] != b["role"] for a, b in zip(messages, messages[1:]))
+
+
+# ------------------------------------------------------------------------- turns ----
+
+def test_a_turn_streams_a_draft_then_writes_the_whole_reply(tmp_path):
+    async def go():
+        manager, model = make(tmp_path)
+        model.gate = asyncio.Event()
+        idea = await manager.start_new("A board game about tides", "brainstorm")
+        assert manager.view(idea.id)["status"] == "running"
+        model.gate.set()
+        for _ in range(100):
+            if manager.view(idea.id)["draft"]:
+                break
+            await asyncio.sleep(0.01)
+        assert manager.view(idea.id)["draft"] == "Idea "
+        with pytest.raises(runner.Busy):
+            await manager.start_new("another", "brainstorm")
+        for _ in range(3):
+            model.gate.set()
+            await asyncio.sleep(0.02)
+        await settle(manager)
+        view = manager.view(idea.id)
+        assert view["status"] == "done" and view["draft"] == ""
+        assert [e["kind"] for e in view["events"]] == ["user", "text", "done"]
+        assert view["events"][1]["text"] == "Idea one.\nIdea two."
+        call = model.calls[0]
+        assert call["max_tokens"] == config.MAX_OUTPUT_TOKENS and call["thinking"] is False
+        assert config.KIND_PROMPTS["brainstorm"] in call["messages"][0]["content"]
+    asyncio.run(go())
+
+
+def test_a_follow_up_carries_the_conversation_and_can_switch_mode(tmp_path):
+    async def go():
+        manager, model = make(tmp_path)
+        idea = await manager.start_new("A podcast about maps", "brainstorm")
+        await settle(manager)
+        await manager.message(idea.id, "Take the second one further", "refine")
+        await settle(manager)
+        assert manager.store.meta(idea)["kind"] == "refine"
+        sent = model.calls[1]["messages"]
+        assert config.KIND_PROMPTS["refine"] in sent[0]["content"]
+        assert [m["role"] for m in sent[1:]] == ["user", "assistant", "user"]
+        assert kinds(manager, idea.id) == ["user", "text", "done", "user", "text", "done"]
+        assert manager.view(idea.id)["events"][3]["mode"] == "refine"
+    asyncio.run(go())
+
+
+def test_stop_keeps_what_was_written(tmp_path):
+    async def go():
+        manager, model = make(tmp_path)
+        model.gate = asyncio.Event()
+        idea = await manager.start_new("A logo for a kite shop", "sketch")
+        model.gate.set()
+        for _ in range(100):
+            if manager.view(idea.id)["draft"]:
+                break
+            await asyncio.sleep(0.01)
+        await manager.cancel(idea.id)
+        await settle(manager)
+        view = manager.view(idea.id)
+        assert view["status"] == "cancelled"
+        assert [e["kind"] for e in view["events"]] == ["user", "text", "stopped"]
+        assert view["events"][1]["text"] == "Idea"
+        assert manager.busy_with() is None
+    asyncio.run(go())
+
+
+def test_a_model_error_ends_the_turn_with_one_plain_line(tmp_path):
+    async def go():
+        manager, _ = make(tmp_path, FakeModel(fail=ConnectionError("connect refused 127.0.0.1:8000")))
+        idea = await manager.start_new("x", "write")
+        await settle(manager)
+        view = manager.view(idea.id)
+        assert view["status"] == "failed"
+        assert view["events"][-1] == {**view["events"][-1], "kind": "error",
+                                      "text": "Harbor's model isn't answering. Try again in a moment."}
+        assert "127.0.0.1" not in json.dumps(view)
+    asyncio.run(go())
+
+
+def test_an_empty_reply_and_a_silent_model_both_fail(tmp_path, monkeypatch):
+    async def go():
+        manager, _ = make(tmp_path, FakeModel(words=(), reasoning=2))
+        idea = await manager.start_new("x", "brainstorm")
+        await settle(manager)
+        assert manager.view(idea.id)["status"] == "failed"
+
+        monkeypatch.setattr(config, "STALL_S", 0.05)
+        monkeypatch.setattr(config, "FIRST_TOKEN_S", 0.05)
+        monkeypatch.setattr(runner, "first_token_limit", lambda messages: 0.05)
+        manager, _ = make(tmp_path, FakeModel(hang=True))
+        idea = await manager.start_new("y", "brainstorm")
+        await settle(manager)
+        view = manager.view(idea.id)
+        assert view["status"] == "failed" and view["events"][-1]["text"] == config.STALL_ERROR
+    asyncio.run(go())
+
+
+def test_thinking_shows_until_the_first_words(tmp_path):
+    async def go():
+        model = FakeModel(reasoning=1)
+        model.gate = asyncio.Event()
+        manager, _ = make(tmp_path, model)
+        idea = await manager.start_new("x", "brainstorm")
+        for _ in range(100):
+            if manager.view(idea.id)["thinking"]:
+                break
+            await asyncio.sleep(0.01)
+        assert manager.view(idea.id)["thinking"] is True
+        manager.active.task.cancel()
+        await settle(manager)
+    asyncio.run(go())
+
+
+# ------------------------------------------------------------------------- routes ----
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
-    script = tmp_path / "fake_pi.py"
-    script.write_text(FAKE_PI)
-    monkeypatch.setattr(config, "APPROVAL_TIMEOUT_S", 30.0)
-    # Ideate's memory floor reads this Mac; a CI runner has less than 24 GB, so pin a Mac it runs on.
-    monkeypatch.setattr(engine, "physical_bytes", lambda: 24 * 1024**3)
-    residency = FakeResidency()
-    manager = runner.Manager(
-        store.Store(tmp_path / "projects"), FakeAdapter(script), residency,
-        sandbox_usable=lambda: True,
-        engine_target=lambda: harness.EngineTarget("http://127.0.0.1:8000/v1", 8000),
-        api_key=lambda: "",
-        contain=lambda argv, profile: list(argv))
+def routes(tmp_path, monkeypatch):
+    model = FakeModel()
+    manager = runner.Manager(store.Store(tmp_path / "ideas"), stream=model.stream, model_info=model.info)
     monkeypatch.setattr(runner, "_manager", manager)
     app = FastAPI()
     app.include_router(api.router)
     with TestClient(app) as client:
-        yield manager, client, residency
+        yield client, manager, model
 
 
-def wait_for(predicate, timeout=15.0):
-    end = time.time() + timeout
-    while time.time() < end:
-        value = predicate()
-        if value:
-            return value
-        time.sleep(0.05)
-    raise AssertionError("timed out waiting")
+def wait_done(client, idea_id):
+    for _ in range(200):
+        body = client.get(f"/ideate/ideas/{idea_id}").json()
+        if body["status"] != "running":
+            return body
+        time.sleep(0.01)
+    raise AssertionError("still running")
 
 
-def start(client, monkeypatch, scenario="simple", prompt="A habit tracker as a single page"):
-    monkeypatch.setenv("FAKE_SCENARIO", scenario)
-    reply = client.post("/ideate/projects", json={"prompt": prompt, "kind": "ui"})
-    assert reply.status_code == 200, reply.text
-    return reply.json()
+def test_routes_start_poll_follow_up_and_list(routes):
+    client, _, _ = routes
+    status = client.get("/ideate/status").json()
+    assert status["available"] and status["model"] == "gemma-4-E4B-it-oQ4e-mtp"
+    assert status["kinds"] == ["brainstorm", "refine", "sketch", "write"]
+    started = client.post("/ideate/ideas", json={"prompt": "Ideas for a garden party", "kind": "brainstorm"})
+    assert started.status_code == 200, started.text
+    idea_id = started.json()["id"]
+    body = wait_done(client, idea_id)
+    assert [e["kind"] for e in body["events"]] == ["user", "text", "done"]
+    more = client.post(f"/ideate/ideas/{idea_id}/message", json={"text": "Sketch the best one", "kind": "sketch"})
+    assert more.status_code == 200, more.text
+    body = wait_done(client, idea_id)
+    assert body["kind"] == "sketch"
+    assert client.get(f"/ideate/ideas/{idea_id}", params={"after": 3}).json()["events"][0]["seq"] == 4
+    assert client.get("/ideate/ideas").json()["ideas"][0]["id"] == idea_id
 
 
-def pending(client, project_id):
-    def check():
-        body = client.get(f"/ideate/projects/{project_id}").json()
-        return body if body["approvals"] else None
-    return wait_for(check)
-
-
-# ------------------------------------------------------------------- whole runs over HTTP ---
-
-def test_run_events_files_and_approval(world, monkeypatch):
-    manager, client, residency = world
-    project = start(client, monkeypatch)
-    for key in ("id", "name", "kind", "status", "path", "created_at", "updated_at", "events", "files", "approvals"):
-        assert key in project
-    assert project["kind"] == "ui" and project["name"] == "Habit tracker single page"
-    assert project["path"].endswith("/work")
-    waiting = pending(client, project["id"])
-    assert waiting["status"] == "waiting"
-    card = waiting["approvals"][0]
-    assert set(card) >= {"id", "tool", "text", "path"}
-    assert card["tool"] == "bash" and card["text"] == "npm install left-pad"
-    assert "no internet" in card["note"]
-    reply = client.post(f"/ideate/projects/{project['id']}/approvals/{card['id']}", json={"allow": False})
-    assert reply.status_code == 200
-    # The write outside the project is a card too (the sandbox would refuse it anyway).
-    outside = pending(client, project["id"])["approvals"][0]
-    assert outside["tool"] == "write" and outside["note"] == gate.OUTSIDE_NOTE
-    client.post(f"/ideate/projects/{project['id']}/approvals/{outside['id']}", json={"allow": False})
-    wait_for(lambda: manager.active is None)
-    body = client.get(f"/ideate/projects/{project['id']}").json()
-    assert body["status"] == "done" and body["approvals"] == []
-    kinds = [e["kind"] for e in body["events"]]
-    assert kinds[-1] == "done" and "thinking" in kinds and "approval" in kinds and "file" in kinds
-    seqs = [e["seq"] for e in body["events"]]
-    assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs)
-    tools = [(e["tool"], e["text"], e["path"], e["status"]) for e in body["events"] if e["kind"] == "tool"]
-    assert ("write", "", "index.html", "ok") in tools
-    assert ("bash", "ls", "", "ok") in tools                       # read-only: no card
-    assert ("bash", "npm install left-pad", "", "denied") in tools
-    assert ("bash", "rm -rf /", "", "denied") in tools             # Harbor's never-run list
-    assert not any(t[0] == "bash" and t[1] == "npm install left-pad" and t[3] == "error" for t in tools)
-    assert body["files"] == [{"path": "index.html", "size": 11}]
-    assert not (Path(body["path"]).parent / "outside.txt").exists()
-    # Events after a seq.
-    later = client.get(f"/ideate/projects/{project['id']}", params={"after": seqs[-2]}).json()["events"]
-    assert [e["seq"] for e in later] == [seqs[-1]]
-    listed = client.get("/ideate/projects").json()["projects"]
-    assert listed[0]["id"] == project["id"] and set(listed[0]) == {"id", "name", "kind", "status",
-                                                                    "created_at", "updated_at"}
-    assert residency.begun == residency.ended == 1
-
-
-def test_lean_pi_profile_and_private_config(world, monkeypatch, tmp_path):
-    manager, client, _ = world
-    project = start(client, monkeypatch, scenario="other_dialog")
-    wait_for(lambda: manager.active is None)
-    p = manager.store.project(project["id"])
-    seen = json.loads((p.agent / "home" / "argv.json").read_text())
-    argv = seen["argv"]
-    assert argv[argv.index("--mode") + 1] == "rpc"
-    assert argv[argv.index("--tools") + 1] == "read,write,edit,bash"
-    assert argv[argv.index("--thinking") + 1] == config.THINKING_LEVEL
-    prompt_file = Path(argv[argv.index("--system-prompt") + 1])
-    assert prompt_file.parent == p.private and len(prompt_file.read_text()) < 2400
-    assert "index.html" in prompt_file.read_text()                 # the UI variant
-    for flag in ("-ne", "--no-mcp", "--no-skills", "--no-context-files", "--offline", "--no-approve"):
-        assert flag in argv
-    assert Path(argv[argv.index("-e") + 1]).parent == p.private    # not writable by the harness
-    assert seen["pwd"] == str(p.work) and os.path.realpath(seen["cwd"]) == os.path.realpath(p.work)
-    assert seen["key"] is None
-    models = json.loads((p.agent / "pi" / "models.json").read_text())
-    provider = models["providers"][config.PROVIDER]
-    assert provider["apiKey"] == "local" and provider["baseUrl"] == "http://127.0.0.1:8000/v1"
-    assert provider["models"][0]["contextWindow"] - json.loads(
-        (p.agent / "pi" / "settings.json").read_text())["compaction"]["reserveTokens"] == config.PROMPT_BUDGET_TOKENS
-    # Any other dialog through the RPC channel is answered "cancelled".
-    assert json.loads((p.agent / "home" / "dialog.json").read_text())["cancelled"] is True
-    ext = (p.private / "ideate-gate.ts").read_text()
-    assert "harbor-ideate-gate" in ext and "block: true" in ext and str(config.TOOL_RESULT_CHARS) in ext
-
-
-def test_engine_key_goes_only_to_the_environment(world, monkeypatch):
-    manager, client, _ = world
-    monkeypatch.setattr(manager, "_api_key", lambda: "invented-test-key")
-    project = start(client, monkeypatch, scenario="other_dialog")
-    wait_for(lambda: manager.active is None)
-    p = manager.store.project(project["id"])
-    assert json.loads((p.agent / "home" / "argv.json").read_text())["key"] == "invented-test-key"
-    assert json.loads((p.agent / "pi" / "models.json").read_text())["providers"][config.PROVIDER]["apiKey"] \
-        == "$" + harness.ENGINE_KEY_ENV
-    for path in p.root.rglob("*"):
-        if path.is_file() and path.name != "argv.json":
-            assert b"invented-test-key" not in path.read_bytes(), path
-
-
-def test_approval_timeout_is_a_no(world, monkeypatch):
-    manager, client, _ = world
-    monkeypatch.setattr(config, "APPROVAL_TIMEOUT_S", 0.3)
-    project = start(client, monkeypatch, scenario="hang")
-    wait_for(lambda: manager.active is None)
-    body = client.get(f"/ideate/projects/{project['id']}").json()
-    assert ("bash", "touch made-by-agent.txt", "denied") in [(e["tool"], e["text"], e["status"])
-                                                              for e in body["events"] if e["kind"] == "tool"]
-    assert body["status"] == "done"
-    assert not (Path(body["path"]) / "made-by-agent.txt").exists()
-
-
-def test_cancel_and_one_run_at_a_time(world, monkeypatch):
-    manager, client, _ = world
-    project = start(client, monkeypatch, scenario="hang")
-    pending(client, project["id"])
-    second = client.post("/ideate/projects", json={"prompt": "Another one", "kind": "general"})
-    assert second.status_code == 409 and "already working on" in second.json()["detail"]
-    assert client.post(f"/ideate/projects/{project['id']}/message", json={"text": "more"}).status_code == 409
-    assert len(client.get("/ideate/projects").json()["projects"]) == 1
-    reply = client.post(f"/ideate/projects/{project['id']}/cancel", json={})
-    assert reply.status_code == 200
-    wait_for(lambda: manager.active is None)
-    body = client.get(f"/ideate/projects/{project['id']}").json()
-    assert body["status"] == "cancelled" and body["events"][-1]["kind"] == "error"
-    assert body["approvals"] == []
-    # Free again: a follow-up message resumes the same project.
-    monkeypatch.setenv("FAKE_SCENARIO", "other_dialog")
-    assert client.post(f"/ideate/projects/{project['id']}/message", json={"text": "go on"}).status_code == 200
-    wait_for(lambda: manager.active is None)
-    p = manager.store.project(project["id"])
-    assert "--continue" in json.loads((p.agent / "home" / "argv.json").read_text())["argv"]
-    assert client.get(f"/ideate/projects/{project['id']}").json()["status"] == "done"
-
-
-def test_guard_refusal_restarts_fresh_then_fails_honestly(world, monkeypatch):
-    manager, client, _ = world
-    project = start(client, monkeypatch, scenario="guard")
-    wait_for(lambda: manager.active is None)
-    body = client.get(f"/ideate/projects/{project['id']}").json()
-    assert body["status"] == "done"
-    assert any("Starting fresh" in e["text"] for e in body["events"])
-    p = manager.store.project(project["id"])
-    assert "--continue" not in json.loads((p.agent / "home" / "argv.json").read_text())["argv"]
-    monkeypatch.setenv("FAKE_ALWAYS_GUARD", "1")
-    project = start(client, monkeypatch, scenario="guard")
-    wait_for(lambda: manager.active is None)
-    body = client.get(f"/ideate/projects/{project['id']}").json()
-    assert body["status"] == "failed" and body["events"][-1]["text"] == config.GUARD_ERROR
-
-
-def test_crash_fails_with_a_line(world, monkeypatch):
-    manager, client, _ = world
-    project = start(client, monkeypatch, scenario="crash")
-    wait_for(lambda: manager.active is None)
-    body = client.get(f"/ideate/projects/{project['id']}").json()
-    assert body["status"] == "failed" and "stopped unexpectedly" in body["events"][-1]["text"]
-
-
-def test_model_swap_is_announced_and_released(world, monkeypatch):
-    manager, client, residency = world
-    residency.model = engine.ModelState(True, True, False)
-    assert client.get("/ideate/status").json()["model_loaded"] is False
-    project = start(client, monkeypatch, scenario="other_dialog")
-    wait_for(lambda: manager.active is None)
-    events = client.get(f"/ideate/projects/{project['id']}").json()["events"]
-    assert events[0]["kind"] == "text" and "Loading Inkling 2 Mini" in events[0]["text"]
-    assert residency.ensured == 1 and residency.begun == residency.ended == 1
-    assert residency.waited == 1
-
-
-def test_a_run_never_takes_the_engine_from_an_ask_reply(world, monkeypatch):
-    manager, client, residency = world
-    residency.ask_busy = True
-    project = start(client, monkeypatch, scenario="other_dialog")
-    wait_for(lambda: manager.active is None)
-    body = client.get(f"/ideate/projects/{project['id']}").json()
-    assert body["status"] == "failed" and "Ask is still answering" in body["events"][-1]["text"]
-    assert residency.begun == residency.ended == 0 and residency.ensured == 0
-
-
-def test_a_stop_while_pi_starts_never_sends_the_prompt(world, monkeypatch):
-    manager, client, residency = world
-    real = manager._popen
-    def popen_then_stop(*args, **kwargs):
-        proc = real(*args, **kwargs)
-        manager.active.cancel = True        # cancel() ran before the process was registered
-        return proc
-    monkeypatch.setattr(manager, "_popen", popen_then_stop)
-    sent = []
-    real_prompt = harness.PiSession.prompt
-    def recording_prompt(self, *args, **kwargs):
-        sent.append(args)
-        return real_prompt(self, *args, **kwargs)
-    monkeypatch.setattr(harness.PiSession, "prompt", recording_prompt)
-    project = start(client, monkeypatch, scenario="other_dialog")
-    wait_for(lambda: manager.active is None)
-    body = client.get(f"/ideate/projects/{project['id']}").json()
-    assert body["status"] == "cancelled" and sent == []
-    assert not any(e["kind"] == "tool" for e in body["events"])
-    assert residency.begun == residency.ended == 1
-
-
-def test_a_loaded_model_is_still_made_the_only_one(world, monkeypatch):
-    """Inkling already loaded: the run still calls the swap helper, which unloads the rest."""
-    manager, client, residency = world
-    residency.model = engine.ModelState(True, True, True)
-    project = start(client, monkeypatch, scenario="other_dialog")
-    wait_for(lambda: manager.active is None)
-    events = client.get(f"/ideate/projects/{project['id']}").json()["events"]
-    assert not any("Loading Inkling" in (e.get("text") or "") for e in events)
-    assert residency.ensured == 1 and residency.begun == residency.ended == 1
-
-
-def test_status_and_unavailable_reasons(world, monkeypatch, tmp_path):
-    manager, client, residency = world
-    body = client.get("/ideate/status").json()
-    assert body["available"] is True and body["harness"] == "pi" and body["model"] == config.MODEL_LABEL
-    assert set(body) >= {"available", "reason", "harness", "model", "model_loaded", "projects_root"}
-    monkeypatch.setattr(manager, "_sandbox_usable", lambda: False)
-    body = client.get("/ideate/status").json()
-    assert body["available"] is False and "sandbox" in body["reason"]
-    refused = client.post("/ideate/projects", json={"prompt": "x", "kind": "general"})
-    assert refused.status_code == 409 and "sandbox" in refused.json()["detail"]
-    assert client.get("/ideate/projects").json()["projects"] == []
-    monkeypatch.setattr(manager, "_sandbox_usable", lambda: True)
-    residency.model = engine.ModelState(True, False, False)
-    monkeypatch.setattr(engine, "_home", lambda: tmp_path / "no-home")
-    monkeypatch.setattr(engine, "models_dir", lambda: tmp_path / "no-models")
-    body = client.get("/ideate/status").json()
-    assert body["reason"] == "Inkling 2 Mini isn't on this Mac." and body["can_link"] is False
-
-
-@pytest.mark.parametrize("gib", [16, 18])
-def test_a_mac_below_24gb_is_told_it_is_too_small(world, monkeypatch, gib):
-    """Status says so before anything else (even with the model listed), and a start or a
-    follow-up is refused without touching the engine."""
-    manager, client, residency = world
-    monkeypatch.setattr(engine, "physical_bytes", lambda: gib * 1024**3)
-    reason = f"Ideate needs a Mac with 24 GB of memory or more; this one has {gib} GB."
-    body = client.get("/ideate/status").json()
-    assert body["available"] is False and body["ram_too_small"] is True and body["reason"] == reason
-    assert body["harness"] == "pi"            # the rest of the status is still filled in
-    refused = client.post("/ideate/projects", json={"prompt": "x", "kind": "general"})
-    assert refused.status_code == 409 and refused.json()["detail"] == reason
-    with pytest.raises(runner.Unavailable, match="24 GB"):
-        manager.start_new("x", "general")
-    assert residency.ensured == residency.begun == 0 and client.get("/ideate/projects").json()["projects"] == []
-
-
-def test_a_24gb_mac_is_available(world, monkeypatch):
-    _, client, _ = world
-    monkeypatch.setattr(engine, "physical_bytes", lambda: 24 * 1024**3)
-    body = client.get("/ideate/status").json()
-    assert body["available"] is True and body["ram_too_small"] is False and body["reason"] == ""
-    monkeypatch.setattr(engine, "physical_bytes", lambda: 0)          # unreadable: never blocks
-    assert client.get("/ideate/status").json()["available"] is True
-
-
-def test_routes_refuse_web_pages_bad_ids_and_kinds(world):
-    _, client, _ = world
-    assert client.post("/ideate/projects", json={"prompt": "x"}, headers={"Origin": "https://example.com"}
-                       ).status_code == 403
-    assert client.post("/ideate/projects", content=b'{"prompt":"x"}',
+def test_routes_refuse_web_pages_unknown_kinds_and_missing_ideas(routes):
+    client, _, _ = routes
+    assert client.post("/ideate/ideas", json={"prompt": "x"}, headers={"Origin": "https://example.com"}).status_code == 403
+    assert client.post("/ideate/ideas", content=b'{"prompt":"x"}',
                        headers={"Content-Type": "text/plain"}).status_code == 415
-    assert client.post("/ideate/projects", json={"prompt": "x", "kind": "nope"}).status_code == 400
-    assert client.get("/ideate/projects/..%2F..%2Fetc").status_code == 404
-    assert client.get("/ideate/projects/ABCDEFGH").status_code == 404
-    assert client.post("/ideate/projects/abcdefgh/approvals/zz", json={"allow": True}).status_code == 404
+    assert client.post("/ideate/ideas", json={"prompt": "x", "kind": "debug"}).status_code == 400
+    assert client.post("/ideate/ideas", json={"prompt": "x", "tools": ["bash"]}).status_code == 422
+    assert client.get("/ideate/ideas/zzzzzzzz").status_code == 404
+    assert client.post("/ideate/ideas/zzzzzzzz/message", json={"text": "x"}).status_code == 404
 
 
-def test_stale_active_project_is_recovered(world, tmp_path):
-    manager, client, _ = world
-    project = manager.store.create("An invented idea", "general")
-    manager.store.update(project, status="running")
-    body = client.get(f"/ideate/projects/{project.id}").json()
-    assert body["status"] == "failed" and "Harbor stopped" in body["events"][-1]["text"]
+def test_routes_say_why_when_the_model_is_not_set(routes):
+    client, manager, _ = routes
+
+    async def missing():
+        return {"available": False, "reason": "Ideate needs Harbor's General model, and none is set.",
+                "model": "", "on_device": True}
+    manager.model_info = missing
+    assert client.get("/ideate/status").json()["available"] is False
+    refused = client.post("/ideate/ideas", json={"prompt": "x"})
+    assert refused.status_code == 409 and "General model" in refused.json()["detail"]
 
 
-# -------------------------------------------------------------------------- pure pieces ----
-
-def test_names_and_ids_are_safe():
-    for prompt in ("../../etc/passwd; rm -rf ~", "<script>alert(1)</script>", "\x00\x1b[31m", "", "   "):
-        name = store.display_name(prompt)
-        assert name and "/" not in name and "\x00" not in name and "<" not in name and len(name) <= 28
-    assert store.display_name("Build me a tip splitter for dinners") == "Tip splitter dinners"
-    assert store.slug("Tip splitter: dinners!") == "tip-splitter-dinners" and store.slug("///") == "idea"
-    for _ in range(50):
-        assert store.valid_id(store.new_id())
-    for bad in ("../x", "abc", "ABCDEFGH", "abcdefgh/", "abcdefg.", ""):
-        assert not store.valid_id(bad)
+def test_the_coding_routes_are_gone(routes):
+    client, _, _ = routes
+    assert client.post("/ideate/model/link", json={}).status_code in (404, 405)
+    assert client.get("/ideate/projects").status_code == 404
 
 
-def test_path_confinement(tmp_path):
-    work = tmp_path / "proj" / "work"
-    (work / "src").mkdir(parents=True)
-    (tmp_path / "elsewhere").mkdir()
-    (work / "link").symlink_to(tmp_path / "elsewhere")
-    (work / "filelink").symlink_to(tmp_path / "elsewhere" / "f.txt")
-    assert store.inside(work, "src/new.py") is not None
-    assert store.inside(work, str(work / "a.txt")) is not None
-    assert store.inside(work, "deep/new/dir/a.txt") is not None
-    for bad in ("../x.txt", "src/../../x", "~/x", "/etc/hosts", str(tmp_path / "elsewhere" / "x"),
-                "link/x.txt", "filelink", "a\x00b", ""):
-        assert store.inside(work, bad) is None, bad
-    # The /private spelling of a temp folder is the same folder.
-    real = Path(os.path.realpath(work))
-    assert store.inside(work, str(real / "ok.txt")) is not None
+def test_main_hands_ideate_harbors_general_model():
+    import service.main as main
+    assert runner.manager().stream is main._ideate_stream
+    assert runner.manager().model_info is main._ideate_model_info
+    assert main._IDEATE_ROLE == "general"
 
 
-def test_gate_judgements(tmp_path):
-    work = tmp_path / "work"
-    work.mkdir()
-    assert gate.judge("read", {"path": "notes.txt"}, work).action == gate.ALLOW
-    assert gate.judge("write", {"path": "a.txt"}, work).action == gate.ALLOW
-    assert gate.judge("edit", {"path": "../a.txt"}, work).action == gate.CONFIRM
-    assert gate.judge("bash", {"command": "ls -la"}, work).action == gate.ALLOW
-    assert gate.judge("bash", {"command": "cat index.html"}, work).action == gate.ALLOW
-    for command in ("python3 app.py", "touch x", "node check.js"):
-        assert gate.judge("bash", {"command": command}, work).action == gate.CONFIRM, command
-    for command in ("npm install", "pip install requests", "curl https://example.com", "git clone x"):
-        verdict = gate.judge("bash", {"command": command}, work)
-        assert verdict.action == gate.CONFIRM and verdict.note == gate.NO_NETWORK_NOTE, command
-    assert gate.judge("bash", {"command": "rm -rf /"}, work).action == gate.DENY
-    assert gate.judge("bash", {"command": "curl http://127.0.0.1:8765/agent"}, work).action == gate.DENY
-    assert gate.judge("bash", {"command": "x" * 5000}, work).action == gate.DENY
-    assert gate.judge("bash", {}, work).action == gate.DENY
-    assert gate.judge("grep", {"pattern": "x"}, work).action == gate.DENY
+# ------------------------------------------------------------- review fixes (8da7ab9) ----
+
+def test_two_overlapping_starts_never_both_reach_the_model(tmp_path):
+    async def go():
+        manager, model = make(tmp_path)
+        model.gate = asyncio.Event()
+        results = await asyncio.gather(manager.start_new("one", "brainstorm"),
+                                       manager.start_new("two", "brainstorm"), return_exceptions=True)
+        assert sum(isinstance(r, runner.Busy) for r in results) == 1
+        idea = next(r for r in results if not isinstance(r, Exception))
+        assert manager.busy_with() == idea.id
+        for _ in range(5):
+            model.gate.set()
+            await asyncio.sleep(0.02)
+        await settle(manager)
+        assert len(model.calls) == 1 and manager.busy_with() is None
+        assert manager.view(idea.id)["status"] == "done"
+    asyncio.run(go())
 
 
-def test_gate_judges_the_path_pi_opens(tmp_path):
-    # Pi drops one leading "@", reads a file:// URL as a path and turns Unicode spaces
-    # into spaces before it opens a file; the gate must judge that same path.
-    work = tmp_path / "work"
-    work.mkdir()
-    outside = "/Users/example/Documents/notes.txt"
-    for raw in ("@" + outside, "file://" + outside, "@~/Documents/notes.txt"):
-        assert gate.judge("read", {"path": raw}, work).action == gate.CONFIRM, raw
-        assert gate.judge("write", {"path": raw}, work).action != gate.ALLOW, raw
-    assert gate.judge("read", {"path": "@notes.txt"}, work).action == gate.ALLOW
-    assert gate.pi_path("my\u00a0file.txt") == "my file.txt"
-    assert gate.pi_path("file:///tmp/a%20b.txt") == "/tmp/a b.txt"
+def test_a_follow_up_and_a_start_overlapping_are_one_turn(tmp_path):
+    async def go():
+        manager, model = make(tmp_path)
+        idea = await manager.start_new("first", "brainstorm")
+        await settle(manager)
+        results = await asyncio.gather(manager.message(idea.id, "more"), manager.start_new("other", "write"),
+                                       return_exceptions=True)
+        assert sum(isinstance(r, runner.Busy) for r in results) == 1
+        await settle(manager)
+        assert len(model.calls) == 2
+    asyncio.run(go())
 
 
-def test_pi_translation():
-    class Proc:
-        stdin = None
-    session = harness.PiSession(Proc())
-    events = [e for rec in (
-        {"type": "message_start", "message": {"role": "assistant"}},
-        {"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta"}},
-        {"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta"}},
-        {"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "Hi"}],
-                                            "stopReason": "stop"}},
-        {"type": "message_end", "message": {"role": "user", "content": "ignored"}},
-        {"type": "tool_execution_start", "toolCallId": "c1", "toolName": "bash", "args": {"command": "ls"}},
-        {"type": "tool_execution_end", "toolCallId": "c1", "toolName": "bash", "isError": True},
-        {"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error",
-                                            "errorMessage": "boom"}},
-        {"type": "agent_settled", "aborted": True},
-    ) for e in session.translate(rec)]
-    assert [e.kind for e in events] == ["thinking", "text", "tool_start", "tool_end", "error", "settled"]
-    assert events[3].ok is False and events[4].text == "boom" and events[5].aborted is True
+def test_a_claim_is_released_when_setting_up_fails(tmp_path, monkeypatch):
+    async def go():
+        manager, _ = make(tmp_path)
+        monkeypatch.setattr(manager.store, "create", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))
+        with pytest.raises(OSError):
+            await manager.start_new("x", "brainstorm")
+        assert manager.busy_with() is None
+    asyncio.run(go())
 
 
-# ---------------------------------------------------------------------- sandbox profile ----
-
-def test_profile_writes_only_the_project(tmp_path):
-    project = tmp_path / "proj"
-    work, agent = project / "work", project / ".ideate" / "agent"
-    work.mkdir(parents=True)
-    agent.mkdir(parents=True)
-    text = sandbox.build_profile(project, [work, agent], 8000)
-    assert "(deny default)" in text and "(allow default)" not in text
-    write_lines = [line for line in text.splitlines() if line.startswith("(allow file-write*")]
-    assert len(write_lines) == 1
-    subpaths = [part.split('"')[1] for part in write_lines[0].split("(subpath ")[1:]]
-    assert subpaths and all(Path(s) in (work, agent) or Path(s) in (Path(os.path.realpath(work)),
-                                                                   Path(os.path.realpath(agent)))
-                            for s in subpaths)
-    assert '(allow network-outbound (remote ip "localhost:8000"))' in text
-    assert text.count("network-outbound") == 1 + sum(1 for l in text.splitlines() if "(deny network-outbound" in l)
-    assert "/Library/Keychains" in text and "/.pi" in text and "/.config/opencode" in text
-    for name in ("/.git-credentials", "/.npmrc", "/.zsh_history", "/.claude", "/.codex",
-                 "/Library/Application Support/Claude"):
-        assert name in text, name
-    with pytest.raises(sandbox.ProfileError):
-        sandbox.build_profile(project, [tmp_path / "elsewhere"], 8000)
-    with pytest.raises(sandbox.ProfileError):
-        sandbox.build_profile(project, [work], 8765)
+def test_a_poll_while_a_turn_is_being_set_up_is_not_a_stopped_service(tmp_path):
+    s = store.Store(tmp_path / "ideas")
+    manager = runner.Manager(s)
+    idea = s.create("x", "brainstorm")
+    s.update(idea, status="running")
+    manager._claim = idea.id                       # the window between record() and self.active
+    view = manager.view(idea.id)
+    assert view["status"] == "running" and view["events"] == []
+    manager._claim = None
 
 
-@pytest.mark.skipif(not sandbox.usable(), reason="a sandbox cannot be applied inside another sandbox")
-def test_profile_really_confines_writes_and_network(tmp_path):
-    project = Path(os.path.realpath(tmp_path)) / "proj"
-    work, agent = project / "work", project / ".ideate" / "agent"
-    work.mkdir(parents=True)
-    agent.mkdir(parents=True)
-    profile = project / ".ideate" / "p.sb"
-    profile.write_text(sandbox.build_profile(project, [work, agent], 1))
-    script = (f"echo in > in.txt; echo out > {tmp_path}/out.txt; echo meta > {project}/.ideate/meta.json; "
-              "/usr/bin/curl -s -m 3 http://example.com >/dev/null && echo NET")
-    result = subprocess.run(sandbox.contain(["/bin/sh", "-c", script], profile), cwd=work,
-                            capture_output=True, text=True, timeout=30)
-    assert (work / "in.txt").exists()
-    assert not (tmp_path / "out.txt").exists() and not (project / ".ideate" / "meta.json").exists()
-    assert "NET" not in result.stdout
+def test_the_first_token_may_take_longer_than_the_gap_between_tokens(tmp_path, monkeypatch):
+    class SlowStart(FakeModel):
+        async def stream(self, messages, *, max_tokens, thinking):
+            self.calls.append(messages)
+            await asyncio.sleep(0.25)              # longer than STALL_S, shorter than FIRST_TOKEN_S
+            yield {"kind": "content", "text": "ready"}
+
+    async def go():
+        monkeypatch.setattr(config, "STALL_S", 0.1)
+        monkeypatch.setattr(config, "FIRST_TOKEN_S", 2.0)
+        manager, _ = make(tmp_path, SlowStart())
+        idea = await manager.start_new("x", "brainstorm")
+        await settle(manager)
+        assert manager.view(idea.id)["status"] == "done"
+    asyncio.run(go())
 
 
-def test_read_outside_the_project_needs_a_card(tmp_path):
-    work = tmp_path / "work"
-    work.mkdir()
-    assert gate.judge("read", {"path": "src/a.txt"}, work).action == gate.ALLOW
-    for path in ("/etc/hosts", "../x", "~/Documents/a.txt", "/Users/someone/Library/Mail/V10/x"):
-        assert gate.judge("read", {"path": path}, work).action in (gate.CONFIRM, gate.DENY), path
-    assert gate.judge("read", {"path": "/etc/hosts"}, work).action == gate.CONFIRM
-    assert gate.judge("read", {}, work).action == gate.DENY
+def test_blank_words_are_refused(routes):
+    client, _, model = routes
+    assert client.post("/ideate/ideas", json={"prompt": "   \n "}).status_code == 422
+    started = client.post("/ideate/ideas", json={"prompt": "garden party"}).json()
+    wait_done(client, started["id"])
+    assert client.post(f"/ideate/ideas/{started['id']}/message", json={"text": "\t"}).status_code == 422
+    assert len(model.calls) == 1
 
 
-def test_engine_talk_and_barred_commands(tmp_path):
-    work = tmp_path / "work"
-    work.mkdir()
-    for command in ("python3 -c 'import urllib.request as u; u.urlopen(\"http://localhost:8000/v1/models\")'",
-                    "nc 127.0.0.1 8000", "echo hi > /dev/tcp/0.0.0.0/22", "run-thing --port 8000"):
-        verdict = gate.judge("bash", {"command": command}, work, 8000)
-        assert verdict.action == gate.CONFIRM and verdict.note == gate.ENGINE_NOTE, command
-    assert "no internet" not in gate.ENGINE_NOTE and "fail" not in gate.ENGINE_NOTE
-    assert gate.judge("bash", {"command": "echo 18000"}, work, 8000).note != gate.ENGINE_NOTE
-    for command in ("launchctl list", "security find-generic-password -a x", "screencapture x.png",
-                    "open https://example.com", "osascript -e 'beep'", "shortcuts run x",
-                    "defaults write com.x y 1", "crontab -l", "ls && /usr/bin/open .", "sudo security dump-keychain",
-                    "echo a; osascript -e x"):
-        assert gate.judge("bash", {"command": command}, work, 8000).action == gate.DENY, command
-    assert gate.judge("bash", {"command": "python3 -c \"open('a.txt').read()\""}, work).action == gate.CONFIRM
-
-
-def test_profile_denies_stores_mach_and_foreign_ttys(tmp_path):
-    project = tmp_path / "proj"
-    work, agent = project / "work", project / ".ideate" / "agent"
-    work.mkdir(parents=True)
-    agent.mkdir(parents=True)
-    text = sandbox.build_profile(project, [work, agent], 8000)
-    for name in ("Library/Mail", "Library/Messages", "Library/Safari", "Library/Group Containers",
-                 "Library/Containers", "Library/Cookies", "Library/Preferences", "Library/Calendars",
-                 "Library/Keychains", "Application Support/AddressBook"):
-        assert name in text, name
-    for name in ("com.apple.SecurityServer", "com.apple.securityd", "com.apple.windowserver",
-                 "com.apple.screencapture", "com.apple.nsurlsessiond", "com.apple.tccd"):
-        assert name in text, name
-    assert '(literal "/dev/tty")' in text and 'regex #"^/dev/tty' not in text
-    assert "process-info* (target self)" in text and "same-sandbox))" not in text.split("process-info")[1][:40]
-
-
-def test_a_cancelled_run_gates_nothing(tmp_path):
-    answers = []
-
-    class Session:
-        def answer_gate(self, gate_id, allow, reason=""):
-            answers.append((gate_id, allow))
-
-    class Run:
-        cancel = True
-        session = Session()
-        engine = None
-        pending = {}
-
-    event = harness.HarnessEvent("gate", tool="write", args={"path": "a.txt"}, gate_id="g1", call_id="c1")
-    runner.Manager._gate(object(), Run(), event)
-    assert answers == [("g1", False)]
-
-
-def test_short_pi_override_is_unavailable(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARBOR_IDEATE_PI", "/cli.js")
-    monkeypatch.setattr(harness, "_release_entry", lambda path: (Path("/a/b/cli.js"), "1"))
-    monkeypatch.setattr(harness, "_first_node", lambda: Path("/usr/bin/true"))
-    monkeypatch.setattr("service.safety.shell_sandbox.app_bundle", lambda: None)
-    install, why = harness.PiAdapter().discover()
-    assert install is None and why
-
-
-@pytest.mark.skipif(not sandbox.usable(), reason="a sandbox cannot be applied inside another sandbox")
-def test_profile_hides_stores_parent_environment_and_ttys(tmp_path):
-    import shutil
-    project = Path(os.path.realpath(tmp_path)) / "proj"
-    work, agent = project / "work", project / ".ideate" / "agent"
-    work.mkdir(parents=True)
-    agent.mkdir(parents=True)
-    profile = project / ".ideate" / "p.sb"
-    profile.write_text(sandbox.build_profile(project, [work, agent], 1))
-    # Node (when present) still starts under the profile.
-    node = shutil.which("node")
-    if node:
-        ran = subprocess.run(sandbox.contain([node, "--version"], profile), cwd=work, capture_output=True,
-                             text=True, timeout=30)
-        assert ran.returncode == 0 and ran.stdout.startswith("v"), ran.stderr
-    # A child may not read its parent's environment (the engine key lives there).
-    script = "/bin/sh -c '/bin/ps -E -ww -p $PPID 2>&1 | grep -c INVENTED_KEY_VALUE'"
-    env = dict(os.environ, HARBOR_IDEATE_ENGINE_KEY="INVENTED_KEY_VALUE")
-    ran = subprocess.run(sandbox.contain(["/bin/sh", "-c", script], profile), cwd=work, env=env,
-                         capture_output=True, text=True, timeout=30)
-    assert ran.stdout.strip() in ("0", ""), ran.stdout
-    # The person's stores can't be listed, even by a process that holds Full Disk Access.
-    mail = Path.home() / "Library" / "Mail"
-    if mail.exists():
-        ran = subprocess.run(sandbox.contain(["/bin/ls", str(mail)], profile), cwd=work,
-                             capture_output=True, text=True, timeout=30)
-        assert ran.returncode != 0
-
-
-# --- watchdog, descendants, locking (invented fixtures; only this test's own children) --------
-
-def _pid_alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
-def _ps_usable():
-    from service.ideate import procs
-    return any(pid == os.getpid() for pid, _, _ in procs._rows())
-
-
-def test_a_settled_harness_that_will_not_exit_is_stopped_and_releases_the_engine(world, monkeypatch):
-    if not _ps_usable():
-        pytest.skip("ps cannot list processes here")
-    manager, client, residency = world
-    monkeypatch.setattr(config, "CANCEL_GRACE_S", 0.5)
-    monkeypatch.setattr(config, "WATCHDOG_TICK_S", 0.1)
-    project = start(client, monkeypatch, scenario="linger")
-    kid = None
-    try:
-        wait_for(lambda: manager.active is None, timeout=20)
-        body = client.get(f"/ideate/projects/{project['id']}").json()
-        assert body["status"] == "done"
-        assert residency.begun == residency.ended == 1
-        p = manager.store.project(project["id"])
-        kid = int((p.agent / "home" / "kid.pid").read_text())
-        # The detached grandchild (its own session) went with the run.
-        wait_for(lambda: not _pid_alive(kid), timeout=10)
-    finally:
-        if kid and _pid_alive(kid):
-            os.kill(kid, 9)
-
-
-def test_a_silent_harness_is_stopped_after_the_inactivity_limit(world, monkeypatch):
-    manager, client, residency = world
-    monkeypatch.setattr(config, "INACTIVITY_LIMIT_S", 0.6)
-    monkeypatch.setattr(config, "WATCHDOG_TICK_S", 0.1)
-    project = start(client, monkeypatch, scenario="silent")
-    wait_for(lambda: manager.active is None, timeout=20)
-    body = client.get(f"/ideate/projects/{project['id']}").json()
-    assert body["status"] == "failed" and "stopped answering" in body["events"][-1]["text"]
-    assert residency.begun == residency.ended == 1
-
-
-def test_a_run_waiting_on_an_approval_is_not_counted_as_silent(world, monkeypatch):
-    manager, client, _ = world
-    monkeypatch.setattr(config, "INACTIVITY_LIMIT_S", 0.5)
-    monkeypatch.setattr(config, "WATCHDOG_TICK_S", 0.1)
-    project = start(client, monkeypatch, scenario="hang")
-    pending(client, project["id"])
-    time.sleep(1.5)
-    assert manager.active is not None
-    client.post(f"/ideate/projects/{project['id']}/cancel", json={})
-    wait_for(lambda: manager.active is None)
-
-
-def test_sweep_signals_only_the_processes_it_saw_as_descendants():
-    from service.ideate import procs
-    if not _ps_usable():
-        pytest.skip("ps cannot list processes here")
-    mine = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    try:
-        known = procs.descendants(os.getpid())
-        assert mine.pid in known and other.pid in known
-        known.pop(other.pid)                              # not recorded: must survive
-        stale = {mine.pid: "Mon Jan  1 00:00:00 1990"}    # same pid, a different start time
-        assert procs.sweep(stale, grace=0.2) == 0 and mine.poll() is None
-        assert procs.sweep(known, grace=2.0) >= 1
-        mine.wait(timeout=5)
-        assert other.poll() is None
-    finally:
-        for proc in (mine, other):
-            if proc.poll() is None:
-                proc.kill()
-            proc.wait()
-
-
-def test_sweep_never_touches_pid_one_or_itself(monkeypatch):
-    from service.ideate import procs
-    sent = []
-    monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append((pid, sig)))
-    monkeypatch.setattr(procs, "_rows", lambda: [(1, 0, "x"), (os.getpid(), 1, "y")])
-    assert procs.sweep({1: "x", os.getpid(): "y"}, grace=0.1) == 0 and sent == []
-
-
-def test_view_recovers_under_the_manager_lock(world, monkeypatch):
-    manager, client, _ = world
-    project = manager.store.create("An invented idea", "general", None)
-    owned = []
-    real = manager.store.recover
-    def recording(*args, **kwargs):
-        owned.append(manager._lock._is_owned())
-        return real(*args, **kwargs)
-    monkeypatch.setattr(manager.store, "recover", recording)
-    manager.view(project.id)
-    manager.cancel(project.id)
-    assert owned == [True, True]
-
-
-def test_events_start_from_the_newest_and_page_forward(tmp_path):
-    st = store.Store(tmp_path / "projects")
-    project = st.create("An invented idea", "general", None)
-    for n in range(10):
-        st.append(project, "text", text=f"line {n}")
-    seqs = lambda rows: [e["seq"] for e in rows]
-    newest = st.events(project, after=0, limit=3)
-    assert seqs(newest) == sorted(seqs(newest)) and newest[-1]["text"] == "line 9"
-    assert seqs(st.events(project, after=newest[-1]["seq"], limit=3)) == []
-    first = st.events(project, after=2, limit=3)
-    assert seqs(first) == [first[0]["seq"] + i for i in range(3)] and first[0]["seq"] == 3
-
-
-def test_a_launch_that_cannot_start_its_thread_leaves_ideate_free(world, monkeypatch):
-    manager, client, _ = world
-    real_start = threading.Thread.start
-
-    def refuse(self):
-        if self.name.startswith("ideate-"):
-            raise RuntimeError("can't start new thread")
-        return real_start(self)
-    monkeypatch.setattr(threading.Thread, "start", refuse)
-    with pytest.raises(RuntimeError):
-        manager.start_new("A synthetic notes page", "ui")
-    assert manager.active is None
-    monkeypatch.setattr(threading.Thread, "start", real_start)
-    body = start(client, monkeypatch)                  # not Busy: a new run starts
-    assert body["id"]
+def test_the_first_token_wait_scales_with_the_chip_and_never_shrinks(monkeypatch):
+    """Ideate follows the rule Harbor's other model calls use (throughput.local_timeout): on the
+    fast Mac the budgets were tuned on, FIRST_TOKEN_S as is; on a slow chip reading a long
+    conversation, longer; if the estimate fails, FIRST_TOKEN_S."""
+    from service.inference import throughput
+    long_chat = [{"role": "system", "content": "s"}, {"role": "user", "content": "x" * 200_000}]
+    monkeypatch.setenv("HARBOR_PERF_CLASS", "m5_pro")
+    assert runner.first_token_limit(long_chat[:1]) == config.FIRST_TOKEN_S
+    monkeypatch.setattr(config, "FIRST_TOKEN_S", 10.0)
+    fast = runner.first_token_limit(long_chat)
+    monkeypatch.setenv("HARBOR_PERF_CLASS", "m1")
+    slow = runner.first_token_limit(long_chat)
+    assert 10.0 <= fast < slow
+    def broken(*_a, **_k):
+        raise RuntimeError("no estimate")
+    monkeypatch.setattr(throughput, "local_timeout", broken)
+    assert runner.first_token_limit(long_chat) == 10.0

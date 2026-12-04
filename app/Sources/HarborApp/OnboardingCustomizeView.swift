@@ -161,7 +161,7 @@ struct OnboardingCustomizeStep: View {
 
     private var ideateVariants: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Ideate is set up for").font(.system(size: 12, weight: .medium)).padding(.top, 6)
+            Text("Ideate starts in").font(.system(size: 12, weight: .medium)).padding(.top, 6)
             HStack(spacing: 6) {
                 ForEach(IdeateKind.allCases, id: \.self) { option in
                     Button(option.title) {
