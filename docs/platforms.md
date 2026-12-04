@@ -127,7 +127,7 @@ logs and exports.
 | `POST /platforms/{id}/connect` | Reconnects with the Keychain tokens |
 | `POST /platforms/{id}/disconnect` | Disconnect & erase: stops the listener, erases the messages and the selection, and deletes the Keychain items |
 | `GET /platforms/{id}/channels[?refresh=1]` | Lists the known chats and the selection |
-| `POST /platforms/{id}/channels` `{"selected": [...], "revision": n}` | Sets the selection. The reply echoes `revision`. |
+| `POST /platforms/{id}/channels` `{"selected": [...], "revision": n}` | Sets the selection. A revision older than the one held is ignored. Either way the reply carries the held `revision` and `selected`, with `"current": true` only when this request's revision is the one held. When the service is ahead, the app re-sends once above the held revision and otherwise adopts the held state (`PlatformSelectionSync.swift`). |
 | `POST /platforms/{id}/sync` `{"records", "channels", "diagnostics"}` | Native readers only. Answers `{"connected": false}` until the platform is turned on. |
 
 ## Tools
@@ -138,6 +138,13 @@ logs and exports.
   - Category `chats_send`: always confirmed, never grantable, and never a target
     of act-for-me.
   - The card shows the app, the resolved recipient and the text.
+  - Before the card, `prepare_send_recipient` settles `to` on one chat with
+    `resolve_target`. That chat's id travels in the host-only `resolved_to`, as
+    it does for `send_message`, and `send` receives that id.
+  - The chat must be one the owner picked. If it is gone or no longer picked
+    when the owner taps Send, the result is a proven not-sent. The name is
+    never matched again, so the message can't land in a different chat.
+  - `resolve_target` must therefore return a picked chat's id.
 
 Both tools stay hidden until a platform connects. Chat apps are reached only
 when the person names one. A bare "yes" never sends to them.
@@ -152,6 +159,28 @@ when the person names one. A bare "yes" never sends to them.
   answers not sent.
 - The WhatsApp adapter's `send` asks the app through
   `service.assistant.outbox.request("send_whatsapp", {"to", "text"})`.
+
+### What counts as "not sent" from the app
+
+`send_whatsapp` follows the same proof rules as `send_message` in
+`service/assistant/outbox.py`. Once the event has reached the app, the app's own
+claim that nothing went out proves nothing. A result such as
+`{"ok": false, "status": "not_attempted", "dispatch_started": false}` is
+reported as **unknown**, which is what today's stub sender produces. The rule
+is deliberate: a native failure can happen after WhatsApp has already taken
+the message, and calling that "not sent" would invite a duplicate send.
+
+Only these count as proof that nothing was sent:
+
+- The app isn't connected, so the event never left the service.
+- macOS refused the app's first request to WhatsApp. The app reports this as
+  exactly `{"ok": false, "error": "...", "refusal": "automation_denied"}`, with
+  no `status` key.
+
+Anything a sender checks before handing the message over, such as an unknown
+chat, belongs in the adapter's `send` or `resolve_target`. Return
+`SendResult("not_sent", reason, dispatch_started=False)` there, before
+`outbox.request`.
 
 ## Delegate contract
 

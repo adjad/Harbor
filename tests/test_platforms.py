@@ -210,6 +210,38 @@ def test_writes_are_native_only(monkeypatch):
     assert c.post("/platforms/nope/connect", json={}).status_code == 404
 
 
+def test_a_late_selection_retry_never_undoes_a_newer_choice(monkeypatch):
+    connect_fake(monkeypatch)
+    c = client()
+    store_chats = c.post("/platforms/slack/channels", json={"selected": ["C100", "C200"], "revision": 1_000})
+    assert store_chats.json()["current"] and store_chats.json()["revision"] == 1_000
+    newer = c.post("/platforms/slack/channels", json={"selected": ["C100"], "revision": 1_002})
+    assert newer.json()["selected"] == ["C100"]
+    store.add(msg(channel="C100", mid="kept"))
+    # The older change, retried late, is ignored and answered with what is held now.
+    late = c.post("/platforms/slack/channels", json={"selected": ["C200"], "revision": 1_001}).json()
+    assert late["current"] is False and late["revision"] == 1_002 and late["selected"] == ["C100"]
+    assert selection.selected("slack") == {"C100"} and selection.revision("slack") == 1_002
+    assert [m.message_id for m in store.messages("slack")] == ["kept"]
+    # The same revision sent again (a retry whose answer was lost) is harmless.
+    again = c.post("/platforms/slack/channels", json={"selected": ["C100"], "revision": 1_002}).json()
+    assert again["current"] is True and again["selected"] == ["C100"]
+
+
+def test_the_app_adopts_the_service_revision_instead_of_retrying_forever():
+    # The app side is checked by tests/PlatformSelectionSyncChecks.swift (Simulation QA
+    # native/platform-selection-contract); here, that the model uses it and is registered.
+    model = _swift("PlatformsModel.swift")
+    deliver = model[model.index("private func deliver"):]
+    assert "PlatformSelectionSync.outcome(reply: reply, sent: revision, resent: resent)" in deliver
+    for case in (".retry", ".confirmed(", ".resend(", ".adopt("):
+        assert case in deliver, case
+    assert "PlatformSelectionSync.nextRevision(after:" in model
+    runner = (APP_SOURCES.parents[2] / "scripts" / "run_simulation_qa.py").read_text()
+    assert '"native/platform-selection-contract": "native/platform-selection-compile"' in runner
+    assert "tests/PlatformSelectionSyncChecks.swift" in runner
+
+
 @pytest.mark.parametrize("body", [
     {"token": "anything-at-all-here"},
     {"selected": [], "note": FAKE_SLACK_USER},
@@ -605,3 +637,36 @@ def test_apps_section_is_in_the_switcher_with_a_slot_for_the_delegate_card():
     view = _swift("NotchSettings/NotchSettingsApps.swift")
     assert "NotchAppsDelegateSlot(apps: apps, refreshes: refreshes)" in view
     assert "struct NotchAppsDelegateSlot: View" in _swift("NotchSettings/NotchAppsDelegateSlot.swift")
+
+
+# --- send_whatsapp results from the app follow send_message's proof rules ---------
+
+class _AppSink:
+    """Stands in for the event hub: answers each send_whatsapp with `reply`."""
+    has_subscribers = True
+
+    def __init__(self, reply):
+        self.reply, self.events = reply, []
+
+    async def publish(self, event, **metadata):
+        from service.assistant import outbox
+        self.events.append(dict(event))
+        assert outbox.complete(event["action_id"], dict(self.reply))
+        return event
+
+
+@pytest.mark.parametrize("operation", ["send_message", "send_whatsapp"])
+def test_the_apps_own_not_sent_claim_is_unknown_and_only_a_pre_dispatch_refusal_is_proof(
+        monkeypatch, operation):
+    from service.assistant import outbox
+    # What WhatsAppSender's stub posts: the app's word alone cannot prove no send.
+    stub = {"ok": False, "error": "WhatsApp sending isn't available in this build yet.",
+            "status": "not_attempted", "dispatch_started": False}
+    monkeypatch.setattr(outbox, "hub", _AppSink(stub))
+    result = asyncio.run(outbox.request(operation, {"to": "Sam Rivera", "text": "hi"}, timeout=1))
+    assert result["status"] == "unknown" and result["dispatch_started"] is True
+    # The one native proof: macOS refused the app's first request (no "status" key).
+    monkeypatch.setattr(outbox, "hub", _AppSink({"ok": False, "error": "x", "refusal": "automation_denied"}))
+    refused = asyncio.run(outbox.request(operation, {"to": "Sam Rivera", "text": "hi"}, timeout=1))
+    assert refused["status"] == "not_attempted" and refused["dispatch_started"] is False
+    assert not outbox._pending and not outbox._pending_waiters
