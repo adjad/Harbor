@@ -9,7 +9,7 @@ import AppKit
 /// Calm and monochrome: colour only for status. Amber marks the one thing that needs
 /// you (an approval); soft red marks a failure; "Thinking…" is neutral.
 struct NotchIdeateView: View {
-    @ObservedObject var ideate: IdeateModel
+    @NotchPageObserved var ideate: IdeateModel
     var wide = false
     /// The tab scrolls inside this height when it is given.
     var cap: CGFloat?

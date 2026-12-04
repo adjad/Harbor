@@ -1635,11 +1635,14 @@ private struct HarborOrb: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @State private var screensAsleep = false
+    // A panel held open (pinned, a half-typed question) while the person works
+    // in another app: the orb waits for them, instead of drawing frames all day.
+    @State private var appActive = NSApp.isActive
 
     var body: some View {
         Group {
             if OrbMotion.breathes(reduceMotion: reduceMotion, lowPower: lowPower,
-                                  screensAsleep: screensAsleep, resting: resting) {
+                                  screensAsleep: screensAsleep, resting: resting || !appActive) {
                 BreathingOrb()
             } else {
                 OrbDisc(scale: 1, opacity: 1)
@@ -1653,6 +1656,12 @@ private struct HarborOrb: View {
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)) { _ in
             screensAsleep = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            appActive = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            appActive = false
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidWakeNotification)) { _ in
             screensAsleep = false
