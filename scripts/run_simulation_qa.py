@@ -551,6 +551,7 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_critical_mail.py",
     "tests/test_email_reply_api.py",
     "tests/test_google_calendar_source.py",
+    "tests/test_google_tasks.py",
     "tests/test_mcp_large_tool_list.py",
     "tests/test_model_only_quality.py",
     # Long-chat recall digest and _fit_window condensing: scratch SessionStore,

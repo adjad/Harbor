@@ -2956,10 +2956,12 @@ class GoogleConnectAndErase(unittest.TestCase):
     def test_every_consent_asks_for_read_and_workspace_scopes_in_one_go(self):
         query = self.consent_query()
         # One sign-in serves Brief's sync and the Workspace tools: Gmail and
-        # Calendar plus the read-only Workspace scopes, nothing that writes.
+        # Calendar plus the read-only Workspace scopes. Google Tasks is the one
+        # scope that writes (the reminder tools change tasks with it).
+        from service.google_tasks_source import TASKS_SCOPE
         scopes = query["scope"][0].split()
-        self.assertEqual(scopes, [G.SCOPE, G.CALENDAR_SCOPE, *self.W.WORKSPACE_SCOPES])
-        self.assertTrue(all(scope.endswith(".readonly") for scope in scopes))
+        self.assertEqual(scopes, [G.SCOPE, G.CALENDAR_SCOPE, *self.W.WORKSPACE_SCOPES, TASKS_SCOPE])
+        self.assertEqual([scope for scope in scopes if not scope.endswith(".readonly")], [TASKS_SCOPE])
         # No account is guessed as the login hint; only Reconnect passes one.
         self.assertNotIn("login_hint", query)
 
