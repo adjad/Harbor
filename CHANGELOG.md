@@ -5,7 +5,7 @@ All notable changes to Harbor are documented here.
 ## [Unreleased]
 
 ### Added
-- **8 GB Macs and iPhones**: Harbor now runs on Macs with 8 GB of memory. Setup offers Gemma 4 E2B there (a 3.9 GB download), the smaller sibling of Harbor's usual model, with the same settings; replies are quicker but less accurate on harder requests, and it is marked not validated until it has been through Harbor's tool test. On 16 GB and up it is listed as a lighter choice, and Gemma Harbor stays the recommendation. The iPhone app can run Gemma 4 E2B on the phone itself, so 8 GB iPhones (iPhone 15 Pro and later) can chat with no Mac nearby; Ling stays available on 12 GB iPhones.
+- **8 GB Macs**: Harbor now runs on Macs with 8 GB of memory. Setup offers Gemma 4 E2B there (a 3.9 GB download), the smaller sibling of Harbor's usual model, with the same settings; replies are quicker but less accurate on harder requests, and it is marked not validated until it has been through Harbor's tool test. On 16 GB and up it is listed as a lighter choice, and Gemma Harbor stays the recommendation.
 
 ## [0.1.10] - 2026-12-04
 

@@ -157,8 +157,7 @@ To turn cloud use off (Settings is the gear in the notch, or ⌘,):
 
 - Apple silicon (M1 or later) for the local model and about 8 GB free disk for the first model
   download. Macs with 16 GB of memory or more run Gemma Harbor; 8 GB Macs run the smaller
-  Gemma 4 E2B (3.9 GB), which is quicker but less accurate on harder requests. The iPhone app
-  can run Gemma 4 E2B on the phone itself (iPhone 15 Pro or later, 8 GB); see [ios/README.md](ios/README.md).
+  Gemma 4 E2B (3.9 GB), which is quicker but less accurate on harder requests.
 - macOS 26.2 or newer to use the built-in engine. On macOS 14 to 26.1, Harbor needs another local
   engine running (oMLX, Ollama, LM Studio or any OpenAI-compatible server on the Mac).
 - Building from source needs macOS 14 or newer, Python 3.13 (the version the app ships; the build driver itself starts on Python 3.9 or newer and fetches its own pinned 3.13 runtime), and Apple's Command Line Tools.
