@@ -36,6 +36,7 @@ from service.platforms import credentials, selection, store
 from service.platforms.base import (AdapterStatus, Capabilities, Channel, CredentialField,
                                     PlatformAdapter, SendResult, Setup)
 from service.platforms.discord_bot import FloodGuard
+from service.platforms.discord_channels import clean_name
 from service.platforms.discord_rest import AuthError, DiscordError, DiscordREST
 
 log = logging.getLogger("service.platforms.discord")
@@ -167,8 +168,8 @@ class DiscordAdapter(PlatformAdapter):
             return self._status
         self._token, self._rest = token, rest
         self._bot_id = str((me or {}).get("id") or "")
-        self._bot_name = str((me or {}).get("global_name") or (me or {}).get("username")
-                             or "your bot")[:100]
+        self._bot_name = clean_name((me or {}).get("global_name") or (me or {}).get("username"),
+                                    "your bot")
         self._app_id = str((app or {}).get("id") or "")
         self._guilds = guilds
         self._set_connected()
@@ -211,13 +212,18 @@ class DiscordAdapter(PlatformAdapter):
             found = await discover(self._rest, self._bot_id)
         except AuthError:
             await self._fatal(BAD_TOKEN)
-            return []
-        except DiscordError:
-            return list(selection.discovered(PLATFORM))
+            raise
+        # Any other DiscordError propagates too: the caller keeps the old list
+        # rather than retiring (and erasing) picks from a partial one.
         self._guilds = found.guilds
         self._channels = found.channels
         self._threads = {c.id for c in found.channels.values() if c.thread}
         readable = found.readable()
+        if found.truncated:
+            # Servers past what one discovery covers keep their earlier channels.
+            have = {c.id for c in readable}
+            readable += [c for c in selection.discovered(PLATFORM)
+                         if c.group_id not in found.scanned and c.id not in have]
         if self._guilds and not readable:
             self.permission_note = NO_PERMISSION
         elif found.no_history:
@@ -244,15 +250,18 @@ class DiscordAdapter(PlatformAdapter):
         if self._rest is None or not self._status.connected or self._gateway_task is not None:
             return
         self._sink = sink
-        from service.platforms.discord_gateway import GatewaySession, websockets_connect
+        from service.platforms.discord_gateway import (DEFAULT_GATEWAY, GatewaySession,
+                                                       safe_gateway_url, websockets_connect)
         try:
             info = await self._rest.request("GET", "/gateway/bot")
-            url = str((info or {}).get("url") or "wss://gateway.discord.gg")
+            url = str((info or {}).get("url") or "")
+            if not safe_gateway_url(url):
+                url = DEFAULT_GATEWAY
         except AuthError:
             await self._fatal(BAD_TOKEN)
             return
         except DiscordError:
-            url = "wss://gateway.discord.gg"
+            url = DEFAULT_GATEWAY
         kwargs = {}
         if self._jitter is not None:
             kwargs["jitter"] = self._jitter
@@ -340,7 +349,7 @@ class DiscordAdapter(PlatformAdapter):
             from service.platforms import discord_bot
             self._spawn(discord_bot.on_interaction(self, d))
         elif kind == "GUILD_CREATE" and d.get("id") and not d.get("unavailable"):
-            self._guilds[str(d["id"])] = str(d.get("name") or "Server")[:100]
+            self._guilds[str(d["id"])] = clean_name(d.get("name"), "Server")
             self._set_connected()
         elif kind == "GUILD_DELETE" and d.get("id") and not d.get("unavailable"):
             self._guilds.pop(str(d["id"]), None)
@@ -480,8 +489,9 @@ class DiscordAdapter(PlatformAdapter):
 
     # -- sending ---------------------------------------------------------------
     def _display(self, channel: Channel) -> str:
-        where = f"{channel.label} in {channel.group_label}" if channel.group_label else channel.label
-        return f"{where} (posted by the bot {self._bot_name or 'your bot'}, not as you)"
+        """The confirm card's recipient: the channel with its server, and who posts."""
+        return (f"{_with_server(channel)} (posted by the bot {self._bot_name or 'your bot'}, "
+                "not as you)")
 
     def resolve_target(self, to: str) -> tuple[str, str] | str:
         def norm(value: str) -> str:
@@ -496,6 +506,9 @@ class DiscordAdapter(PlatformAdapter):
             if c.id not in chosen:
                 continue
             label, server = norm(c.label), norm(c.group_label)
+            suffix = f" in {server}"
+            if server and label.endswith(suffix):
+                label = label[:-len(suffix)]
             names = {label}
             if "›" in label:
                 names.add(norm(label.split("›", 1)[1]))
@@ -508,7 +521,7 @@ class DiscordAdapter(PlatformAdapter):
         if len(matches) == 1:
             return matches[0].id, self._display(matches[0])
         if len(matches) > 1:
-            options = "; ".join(f"{c.label} in {c.group_label}" for c in matches[:5])
+            options = "; ".join(_with_server(c) for c in matches[:5])
             return f"More than one Discord channel you picked is called {to!r} ({options}). Which one?"
         return ("Harbor can only post to Discord channels you picked in Settings › Apps, and "
                 f"none is called {to!r}.")
@@ -547,10 +560,10 @@ class DiscordAdapter(PlatformAdapter):
         if not info.can_send:
             return SendResult("not_sent", f"The bot isn't allowed to post in {channel.label}.",
                               dispatch_started=False, display=display)
-        # No @everyone, @here or role pings, ever; a user mention only when
-        # the confirmed text itself names that user (<@id>).
-        users = list(dict.fromkeys(re.findall(r"<@!?(\d{5,25})>", text)))[:100]
-        mentions = {"users": users} if users else {"parse": []}
+        # No pings at all: not @everyone, @here or roles, and not a <@id>
+        # either. The confirm card shows the raw text, not a resolved name,
+        # so a mention copied from someone else's message must not ping.
+        mentions = {"parse": []}
         try:
             sent = await rest.request("POST", f"/channels/{target}/messages",
                                       json={"content": text, "allowed_mentions": mentions})
@@ -576,10 +589,15 @@ class DiscordAdapter(PlatformAdapter):
                           extra={"message_id": message_id, "posted_by": "bot"})
 
 
+def _with_server(channel: Channel) -> str:
+    label, server = channel.label, channel.group_label
+    return label if not server or label.endswith(f" in {server}") else f"{label} in {server}"
+
+
 def _display(user: dict, member: dict | None = None) -> str:
     member = member if isinstance(member, dict) else {}
-    return str(member.get("nick") or user.get("global_name") or user.get("username")
-               or "Someone")[:100]
+    return clean_name(member.get("nick") or user.get("global_name") or user.get("username"),
+                      "Someone")
 
 
 ADAPTER = DiscordAdapter()

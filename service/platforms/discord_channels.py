@@ -55,12 +55,38 @@ class Discovery:
     channels: dict[str, ChannelInfo]
     # Channels the bot can see but not read the history of.
     no_history: int = 0
-    guilds_unreadable: int = 0
+    # More servers than one discovery covers: the servers not scanned keep
+    # what was discovered for them before (see DiscordAdapter.list_channels).
+    truncated: bool = False
+    scanned: frozenset = frozenset()
 
     def readable(self) -> list[Channel]:
         rows = [c for c in self.channels.values() if c.readable]
         rows.sort(key=lambda c: (c.guild_label.casefold(), c.label.casefold()))
         return [c.channel() for c in rows]
+
+
+MAX_NAME = 60   # per channel, thread or server name: a label stays under 200
+
+
+def clean_name(value, fallback: str = "") -> str:
+    """A Discord name made safe to show: no control, bidi-override or other
+    format characters, whitespace collapsed, at most MAX_NAME characters.
+    (Swap for the shared display-name sanitiser when it lands.)"""
+    import unicodedata
+    text = "".join(" " if unicodedata.category(ch) in ("Cc", "Zl", "Zp") else ch
+                   for ch in str(value or "") if unicodedata.category(ch) not in ("Cf", "Cs", "Co"))
+    text = " ".join(text.split())
+    if len(text) > MAX_NAME:
+        text = text[:MAX_NAME - 1].rstrip() + "…"
+    return text or str(fallback or "")[:MAX_NAME]
+
+
+def label_for(name: str, server: str, parent: str = "") -> str:
+    """"#general in Garden Club", "#general › plans in Garden Club": the
+    server is always in the label, so a card or a listing can't lose it."""
+    where = f"#{parent} › {name}" if parent else f"#{name}"
+    return f"{where} in {server}" if server else where
 
 
 def _int(value) -> int:
@@ -103,43 +129,50 @@ def channel_permissions(base: int, channel: dict, guild_id: str, member_roles: l
     return perms
 
 
-async def list_guilds(rest: DiscordREST) -> dict[str, str]:
+class IncompleteDiscovery(DiscordError):
+    """Discovery could not cover every server: nothing may be retired from it."""
+
+
+async def list_guilds(rest: DiscordREST, *, complete: list | None = None) -> dict[str, str]:
     guilds: dict[str, str] = {}
     after = ""
+    finished = False
     for _ in range(MAX_GUILD_PAGES):
         params = {"limit": 200, **({"after": after} if after else {})}
         page = await rest.request("GET", "/users/@me/guilds", params=params)
-        if not isinstance(page, list) or not page:
-            break
+        if not isinstance(page, list):
+            raise IncompleteDiscovery("Discord answered the server list unreadably.")
         for g in page:
             if isinstance(g, dict) and g.get("id"):
-                guilds[str(g["id"])] = str(g.get("name") or "Server")[:100]
+                guilds[str(g["id"])] = clean_name(g.get("name"), "Server")
         if len(page) < 200:
+            finished = True
             break
         after = str(page[-1].get("id") or "")
+    if complete is not None:
+        complete.append(finished)
     return guilds
 
 
 async def discover(rest: DiscordREST, bot_id: str) -> Discovery:
     """Every server the bot is in and the text channels/threads it can see."""
-    guilds = await list_guilds(rest)
-    found = Discovery(guilds=guilds, channels={})
-    for guild_id, guild_label in list(guilds.items())[:MAX_GUILDS]:
-        try:
-            guild = await rest.request("GET", f"/guilds/{guild_id}")
-            member = await rest.request("GET", f"/guilds/{guild_id}/members/{bot_id}")
-            channels = await rest.request("GET", f"/guilds/{guild_id}/channels")
-        except DiscordError as exc:
-            if exc.status in (0, 401, 429) or not exc.outcome_known:
-                raise
-            found.guilds_unreadable += 1
-            continue
-        try:
-            active = await rest.request("GET", f"/guilds/{guild_id}/threads/active")
-        except DiscordError as exc:
-            if exc.status in (0, 401, 429):
-                raise
-            active = {}
+    complete: list = []
+    guilds = await list_guilds(rest, complete=complete)
+    scan = list(guilds.items())[:MAX_GUILDS]
+    found = Discovery(guilds=guilds, channels={},
+                      truncated=not complete[0] or len(guilds) > MAX_GUILDS,
+                      scanned=frozenset(g for g, _ in scan))
+    for guild_id, guild_label in scan:
+        # Any failure for one server fails the whole discovery (the caller
+        # keeps the old list): a list missing a server's channels or threads
+        # would deselect and erase the owner's picks.
+        guild = await rest.request("GET", f"/guilds/{guild_id}")
+        member = await rest.request("GET", f"/guilds/{guild_id}/members/{bot_id}")
+        channels = await rest.request("GET", f"/guilds/{guild_id}/channels")
+        active = await rest.request("GET", f"/guilds/{guild_id}/threads/active")
+        if not isinstance(guild, dict) or not isinstance(member, dict) \
+                or not isinstance(channels, list) or not isinstance(active, dict):
+            raise IncompleteDiscovery("Discord answered a server's channel list unreadably.")
         roles = [str(r) for r in (member or {}).get("roles") or []]
         base = base_permissions(guild or {}, roles, bot_id)
         by_id = {str(c.get("id")): c for c in channels or [] if isinstance(c, dict)}
@@ -149,8 +182,8 @@ async def discover(rest: DiscordREST, bot_id: str) -> Discovery:
             if _int(channel.get("type")) not in TEXT_TYPES:
                 continue
             perms = perms_of[cid]
-            name = str(channel.get("name") or cid)[:100]
-            info = ChannelInfo(cid, guild_id, guild_label, f"#{name}", name, False,
+            name = clean_name(channel.get("name"), cid)
+            info = ChannelInfo(cid, guild_id, guild_label, label_for(name, guild_label), name, False,
                                bool(perms & VIEW_CHANNEL and perms & READ_MESSAGE_HISTORY),
                                bool(perms & VIEW_CHANNEL and perms & SEND_MESSAGES))
             if perms & VIEW_CHANNEL and not perms & READ_MESSAGE_HISTORY:
@@ -166,10 +199,10 @@ async def discover(rest: DiscordREST, bot_id: str) -> Discovery:
             perms = perms_of.get(parent_id, 0)
             meta = thread.get("thread_metadata") or {}
             open_ = not meta.get("archived") and not meta.get("locked")
-            name = str(thread.get("name") or tid)[:100]
-            parent_name = str(parent.get("name") or parent_id)[:100]
+            name = clean_name(thread.get("name"), tid)
+            parent_name = clean_name(parent.get("name"), parent_id)
             found.channels[tid] = ChannelInfo(
-                tid, guild_id, guild_label, f"#{parent_name} › {name}", name, True,
+                tid, guild_id, guild_label, label_for(name, guild_label, parent_name), name, True,
                 bool(perms & VIEW_CHANNEL and perms & READ_MESSAGE_HISTORY),
                 bool(open_ and perms & VIEW_CHANNEL and perms & SEND_MESSAGES_IN_THREADS))
     return found
@@ -198,14 +231,14 @@ async def channel_info(rest: DiscordREST, bot_id: str, channel_id: str,
     roles = [str(r) for r in (member or {}).get("roles") or []]
     perms = channel_permissions(base_permissions(guild or {}, roles, bot_id), source, guild_id,
                                 roles, bot_id)
-    name = str(channel.get("name") or channel_id)[:100]
+    name = clean_name(channel.get("name"), channel_id)
     readable = bool(perms & VIEW_CHANNEL and perms & READ_MESSAGE_HISTORY)
     if thread:
         meta = channel.get("thread_metadata") or {}
         can_send = bool(not meta.get("archived") and not meta.get("locked")
                         and perms & VIEW_CHANNEL and perms & SEND_MESSAGES_IN_THREADS)
-        label = f"#{str(source.get('name') or '')[:100]} › {name}"
+        label = label_for(name, guild_label, clean_name(source.get("name"), ""))
     else:
         can_send = bool(perms & VIEW_CHANNEL and perms & SEND_MESSAGES)
-        label = f"#{name}"
+        label = label_for(name, guild_label)
     return ChannelInfo(channel_id, guild_id, guild_label, label, name, thread, readable, can_send)

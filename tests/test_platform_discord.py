@@ -91,7 +91,7 @@ class FakeDiscord:
         if path == "/users/@me/guilds":
             return ok([{"id": G1, "name": "Garden Club"}, {"id": G2, "name": "Chess Night"}])
         if path == "/gateway/bot":
-            return ok({"url": "wss://gateway.example.test", "shards": 1})
+            return ok({"url": "wss://gateway.discord.gg", "shards": 1})
         if path == f"/applications/{APP_ID}/commands":
             return ok([] if method == "GET" else {"id": "1", **(body or {})})
         if path in (f"/guilds/{G1}", f"/guilds/{G2}"):
@@ -214,7 +214,7 @@ class FakeGateway:
                 return
             conn.dispatch("READY", {"v": 10, "user": {"id": BOT_ID, "username": "helper"},
                                     "session_id": f"session-{len(self.conns)}",
-                                    "resume_gateway_url": "wss://resume.example.test",
+                                    "resume_gateway_url": "wss://gateway-us-east1-b.discord.gg",
                                     "guilds": [], "application": {"id": APP_ID, "flags": 0}})
         elif op == 6:
             conn.dispatch("RESUMED", {})
@@ -346,9 +346,10 @@ async def test_list_channels_groups_by_server_and_checks_permissions(adapter):
     found = await adapter.list_channels()
     by_id = {c.id: c for c in found}
     assert set(by_id) == {GENERAL, RANDOM, THREAD, G2_GENERAL}   # no hidden, no history-less, no voice
-    assert by_id[GENERAL].label == "#general" and by_id[GENERAL].group_label == "Garden Club"
+    assert by_id[GENERAL].label == "#general in Garden Club"
+    assert by_id[GENERAL].group_label == "Garden Club"
     assert by_id[GENERAL].group_id == G1 and by_id[G2_GENERAL].group_label == "Chess Night"
-    assert by_id[THREAD].label == "#general › plans"
+    assert by_id[THREAD].label == "#general › plans in Garden Club"
     assert all(c.kind == "channel" for c in found)
     assert "Read Message History" in adapter.status().detail
 
@@ -376,13 +377,13 @@ async def test_identify_heartbeat_and_resume_after_reconnect_request():
 
     async def on_dispatch(kind, d):
         events.append(kind)
-    session = GatewaySession(TOKEN, "wss://gateway.example.test", connect=gateway.connect,
+    session = GatewaySession(TOKEN, "wss://gateway.discord.gg", connect=gateway.connect,
                              on_dispatch=on_dispatch, on_state=lambda s, c: states.append(s),
                              jitter=lambda: 0.0, pause=no_wait)
     task = asyncio.create_task(session.run())
     await wait_for(lambda: "READY" in events)
     first = gateway.conns[0]
-    assert first.url == "wss://gateway.example.test/?v=10&encoding=json"
+    assert first.url == "wss://gateway.discord.gg/?v=10&encoding=json"
     identify = [p for p in first.sent if p["op"] == 2][0]["d"]
     assert identify["token"] == TOKEN
     assert identify["intents"] == (1 << 0) | (1 << 9) | (1 << 12) | (1 << 15)
@@ -393,7 +394,7 @@ async def test_identify_heartbeat_and_resume_after_reconnect_request():
     first.push(7)                                                # Reconnect
     await wait_for(lambda: "RESUMED" in events)
     second = gateway.conns[1]
-    assert second.url.startswith("wss://resume.example.test/?v=10")
+    assert second.url.startswith("wss://gateway-us-east1-b.discord.gg/?v=10")
     resume = [p for p in second.sent if p["op"] == 6][0]["d"]
     assert resume == {"token": TOKEN, "session_id": "session-1", "seq": gateway.seq - 1}
     assert session.identifies == 1 and first.closed_with not in (1000, 1001)
@@ -409,7 +410,7 @@ async def test_missing_heartbeat_ack_reconnects_and_resumes():
 
     async def on_dispatch(kind, d):
         events.append(kind)
-    session = GatewaySession(TOKEN, "wss://gateway.example.test", connect=gateway.connect,
+    session = GatewaySession(TOKEN, "wss://gateway.discord.gg", connect=gateway.connect,
                              on_dispatch=on_dispatch, jitter=lambda: 0.0, pause=no_wait)
     task = asyncio.create_task(session.run())
     await wait_for(lambda: len(gateway.conns) >= 2 and "RESUMED" in events)
@@ -425,7 +426,7 @@ async def test_invalid_session_identifies_again_or_resumes():
 
     async def on_dispatch(kind, d):
         events.append(kind)
-    session = GatewaySession(TOKEN, "wss://gateway.example.test", connect=gateway.connect,
+    session = GatewaySession(TOKEN, "wss://gateway.discord.gg", connect=gateway.connect,
                              on_dispatch=on_dispatch, jitter=lambda: 0.0, pause=no_wait)
     task = asyncio.create_task(session.run())
     await wait_for(lambda: events.count("READY") == 1)
@@ -476,7 +477,7 @@ async def test_listener_backfills_selected_channels_and_stores_only_those(adapte
     assert fetched == [f"/channels/{GENERAL}/messages"]           # never an unpicked channel
     assert [m.text for m in store.messages("discord")] == ["Lunch at noon?", "Sure, see you"]
     held = store.messages("discord")[0]
-    assert held.channel_label == "#general" and held.sender_name == "Robin"
+    assert held.channel_label == "#general in Garden Club" and held.sender_name == "Robin"
     assert held.url == f"https://discord.com/channels/{G1}/{GENERAL}/{held.message_id}"
 
     conn = adapter.fake_gateway.conns[0]
@@ -564,12 +565,13 @@ async def test_send_posts_as_the_bot_with_a_link_and_no_pings(adapter, fake):
     assert body["allowed_mentions"] == {"parse": []}
 
 
-async def test_send_allows_only_a_user_mention_in_the_confirmed_text(adapter, fake):
+async def test_send_never_pings_even_a_user_mention_in_the_text(adapter, fake):
+    # The card shows "<@id>" raw, not a resolved name: text copied from someone
+    # else's message must not ping anyone.
     await connected(adapter)
-    await adapter.send(GENERAL, f"<@{ASKER}> your plot is ready <@&{ROLE_BOT}>")
+    await adapter.send(GENERAL, f"<@{ASKER}> your plot is ready <@&{ROLE_BOT}> <@!{OTHER_BOT}>")
     (_path, body), = fake.posts()
-    assert body["allowed_mentions"] == {"users": [ASKER]}
-    assert "parse" not in body["allowed_mentions"]
+    assert body["allowed_mentions"] == {"parse": []}
 
 
 async def test_send_timeout_after_dispatch_is_unknown(adapter, fake):
@@ -910,3 +912,169 @@ async def test_the_listener_drains_about_once_a_minute_and_stops_with_it(fake, d
     seen = len(calls)
     await asyncio.sleep(0.06)
     assert len(calls) == seen                                       # stopped with the listener
+
+
+# --- review repairs: partial discovery (M4) --------------------------------------
+
+async def _refresh(adapter):
+    from service.platforms import api
+    return await api.list_channels("discord", refresh=1)
+
+
+@pytest.mark.parametrize("path,answer", [
+    (f"/guilds/{G2}/channels", httpx.Response(500, json={"message": "oops", "code": 0})),
+    (f"/guilds/{G2}", httpx.Response(403, json={"message": "Missing Access", "code": 50001})),
+    (f"/guilds/{G1}/threads/active", httpx.Response(503, json={"message": "busy", "code": 0})),
+    (f"/guilds/{G1}/threads/active", httpx.Response(403, json={"message": "no", "code": 50001})),
+    (f"/guilds/{G2}/members/{BOT_ID}", httpx.ReadTimeout("slow")),
+    (f"/guilds/{G1}/channels", httpx.Response(200, text="not json")),
+])
+async def test_one_failing_server_keeps_the_old_list_and_every_pick(adapter, fake, path, answer):
+    await connected(adapter, pick=(GENERAL, THREAD, G2_GENERAL))
+    store.add(adapter._record(msg(70, channel=G2_GENERAL, guild=G2, text="keep me")))
+    before = [c.to_dict() for c in selection.discovered("discord")]
+    fake.queue("GET", path, answer)
+    with pytest.raises(Exception):
+        await adapter.list_channels()
+    fake.queue("GET", path, answer)
+    payload = await _refresh(adapter)
+    assert payload["channels"] == before
+    assert set(payload["selected"]) == {GENERAL, THREAD, G2_GENERAL}
+    assert [m.text for m in store.messages("discord", G2_GENERAL)] == ["keep me"]
+
+
+async def test_a_rejected_token_during_discovery_keeps_the_picks(adapter, fake):
+    await connected(adapter, pick=(GENERAL,))
+    fake.token_ok = False
+    await _refresh(adapter)
+    assert selection.selected("discord") == {GENERAL}
+    assert not adapter.status().connected
+
+
+async def test_servers_past_the_scan_cap_keep_their_channels(adapter, fake, monkeypatch):
+    from service.platforms import discord_channels
+    await connected(adapter, pick=(GENERAL, G2_GENERAL))
+    monkeypatch.setattr(discord_channels, "MAX_GUILDS", 1)
+    found = {c.id for c in await adapter.list_channels()}
+    assert G2_GENERAL in found and GENERAL in found
+    await _refresh(adapter)
+    assert selection.selected("discord") == {GENERAL, G2_GENERAL}
+
+
+async def test_a_server_the_bot_left_is_retired_when_discovery_is_complete(adapter, fake):
+    await connected(adapter, pick=(GENERAL, G2_GENERAL))
+    original = fake.route
+
+    def route(method, path, body, request):
+        if path == "/users/@me/guilds":
+            return httpx.Response(200, json=[{"id": G1, "name": "Garden Club"}])
+        return original(method, path, body, request)
+    fake.route = route
+    await _refresh(adapter)
+    assert selection.selected("discord") == {GENERAL}
+
+
+# --- review repairs: Gateway hosts (L5) -------------------------------------------
+
+@pytest.mark.parametrize("url,ok", [
+    ("wss://gateway.discord.gg", True),
+    ("wss://gateway-us-east1-b.discord.gg/", True),
+    ("wss://gateway.discord.com", True),
+    ("ws://gateway.discord.gg", False),
+    ("https://gateway.discord.gg", False),
+    ("wss://discord.gg.attacker.example", False),
+    ("wss://attackerdiscord.gg", False),
+    ("wss://user:pw@gateway.discord.gg", False),
+    ("wss://gateway.discord.gg:8443", False),
+    ("wss://gateway.discord.gg/elsewhere", False),
+    ("wss://gateway.discord.gg/?v=6", False),
+    ("", False),
+])
+def test_only_discord_gateway_hosts_get_the_token(url, ok):
+    assert discord_gateway.safe_gateway_url(url) is ok
+
+
+async def test_an_unchecked_gateway_url_falls_back_to_the_default(adapter, fake):
+    original = fake.route
+
+    def route(method, path, body, request):
+        if path == "/gateway/bot":
+            return httpx.Response(200, json={"url": "ws://gateway.attacker.example"})
+        return original(method, path, body, request)
+    fake.route = route
+    await connected(adapter)
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: adapter.fake_gateway.conns)
+    assert adapter.fake_gateway.conns[0].url == "wss://gateway.discord.gg/?v=10&encoding=json"
+    await adapter.stop_listener()
+
+
+async def test_an_unchecked_resume_url_identifies_afresh_on_the_default():
+    gateway = FakeGateway(interval_ms=1000)
+    events = []
+    real = gateway.on_client
+
+    def on_client(conn, payload):
+        if payload["op"] == 2:
+            conn.dispatch("READY", {"user": {"id": BOT_ID}, "session_id": "s-1",
+                                    "resume_gateway_url": "wss://resume.attacker.example"})
+            return
+        real(conn, payload)
+    gateway.on_client = on_client
+
+    async def on_dispatch(kind, d):
+        events.append(kind)
+    session = GatewaySession(TOKEN, "wss://gateway.discord.gg", connect=gateway.connect,
+                             on_dispatch=on_dispatch, jitter=lambda: 0.0, pause=no_wait)
+    task = asyncio.create_task(session.run())
+    await wait_for(lambda: events.count("READY") == 1)
+    gateway.conns[0].push(7)                          # Reconnect
+    await wait_for(lambda: events.count("READY") == 2)
+    assert all("attacker" not in c.url for c in gateway.conns)
+    assert 6 not in gateway.sent_ops(1) and 2 in gateway.sent_ops(1)
+    await session.stop()
+    await asyncio.wait_for(task, 1)
+
+
+# --- review repairs: labels carry the server, names bounded (B1/M6) ----------------
+
+async def test_labels_carry_the_server_and_names_are_cleaned_and_bounded(adapter, fake):
+    original = fake.route
+    noisy = "Garden\u202e Club\n\x07" + "x" * 300
+
+    def route(method, path, body, request):
+        if path == "/users/@me/guilds":
+            return httpx.Response(200, json=[{"id": G1, "name": noisy}])
+        if path == f"/guilds/{G1}/channels":
+            rows = original(method, path, body, request).json()
+            rows[0]["name"] = "gen\u200beral\t" + "y" * 300
+            return httpx.Response(200, json=rows)
+        return original(method, path, body, request)
+    fake.route = route
+    await adapter.connect()
+    found = {c.id: c for c in await adapter.list_channels()}
+    general, thread = found[GENERAL], found[THREAD]
+    for text in (general.label, general.group_label, thread.label):
+        assert not any(ch in text for ch in "\u202e\u200b\n\t\x07")
+        assert len(text) <= 200
+    assert general.label.endswith(f" in {general.group_label}")
+    assert general.group_label.startswith("Garden Club x") and len(general.group_label) <= 60
+    assert thread.label.startswith("#gen") and " › plans in Garden Club" in thread.label
+    selection.set_discovered("discord", list(found.values()))
+    selection.set_selected("discord", [GENERAL])
+    channel_id, display = adapter.resolve_target(GENERAL)
+    assert display.startswith(general.label) and "not as you" in display
+
+
+async def test_a_bound_card_names_the_server_from_the_stored_label(adapter, fake):
+    # The shared card for a bound send shows selection.channel_label: it must
+    # carry the server (the "posted by the bot" note waits on the shared
+    # describe-target hook).
+    import service.tools  # noqa: F401
+    from service.tools.action_tools import _chat_preview, _prepare_chat
+    await connected(adapter, pick=(GENERAL, G2_GENERAL))
+    args, refused = _prepare_chat({"app": "discord", "to": "general in Chess Night",
+                                   "text": "Board is set."})
+    assert refused is None
+    card = _chat_preview(args)
+    assert "#general in Chess Night" in card and "Garden Club" not in card

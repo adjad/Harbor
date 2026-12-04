@@ -470,8 +470,16 @@ no Discord library.
 - **Channels**: text and announcement channels, plus active threads, listed
   per server (`group_id`/`group_label`). A channel is listed only if the bot
   has View Channels and Read Message History there. The permissions are
-  computed from roles and overwrites the way Discord documents it. Thread
-  labels read `#parent › thread`.
+  computed from roles and overwrites the way Discord documents it.
+  - Labels always carry the server: `#general in Garden Club`,
+    `#general › plans in Garden Club`. Every channel, thread and server name
+    has control, bidi and other format characters removed and whitespace
+    collapsed, and is cut to 60 characters, so a label stays under 200.
+  - Discovery never returns a partial list. If any server's request fails
+    (a 403, 404 or 5xx, a timeout, or an unreadable answer, threads
+    included), the whole refresh fails and the old list and picks stay.
+    Servers past the 100 that one refresh scans keep their earlier channels.
+    A server the bot has left is retired only by a complete refresh.
 - **Reading**: Gateway intents `GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES |
   MESSAGE_CONTENT`. Only messages in picked channels are stored, and only
   picked channels' history is fetched.
@@ -482,7 +490,12 @@ no Discord library.
   - Edits replace the held text, and deletes remove the message.
   - Other bots, webhooks and system messages (joins, pins, boosts) are noise.
     The bot's own posts are kept and labelled "(your bot)".
-- **Connection**: The first heartbeat is jittered. A missing ACK closes the
+- **Connection**: The token goes only to a checked Gateway URL: `wss://`, a
+  `discord.gg` or `discord.com` host, port 443, no credentials, path or
+  query. An unchecked URL from `GET /gateway/bot` is replaced by
+  `wss://gateway.discord.gg`. An unchecked `resume_gateway_url` is not
+  used, and the next connection identifies afresh on the default Gateway.
+  The first heartbeat is jittered. A missing ACK closes the
   connection (not with 1000) and resumes. Op 7 resumes. Op 9 `false`
   identifies again after a short random wait.
   - Close codes 4004, 4010–4014 stop for good with a clear status (4004: token;
@@ -495,9 +508,9 @@ no Discord library.
   `resolve_target` returned. A name is resolved to exactly one picked channel
   (`general`, `#general in Garden Club`, a thread's own name), or Harbor refuses
   and lists the matches.
-  - Every post sets `allowed_mentions`. It is `{"parse": []}` (no
-    @everyone, @here or role pings), or `{"users": [...]}` for the `<@id>`
-    user mentions written in the confirmed text.
+  - Every post sets `allowed_mentions` to `{"parse": []}`: no @everyone,
+    @here, role or user pings. A `<@id>` in the text doesn't ping, because
+    the card shows it raw, not as a resolved name.
   - `sent` with a `https://discord.com/channels/...` link when Discord returns
     the message.
   - `not_sent` with `dispatch_started=False` when nothing left the Mac: not
