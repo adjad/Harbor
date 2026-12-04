@@ -122,6 +122,17 @@ class SendResult:
     # Who it went to, as the person would say it ("#general", "Sam").
     display: str = ""
     extra: dict = field(default_factory=dict)
+    # The platform's own API answered THIS request with a definitive refusal, so
+    # nothing was posted although the request left Harbor (dispatch_started True).
+    # Only with status "not_sent", only from an adapter that talks to the
+    # platform's API itself (never a native reader such as WhatsApp, whose app
+    # reports through outbox.py), and only for an authenticated error response to
+    # the one request made for this send: Slack `ok: false` with an error code,
+    # Discord 4xx such as 403 Missing Permissions or 404 Unknown Channel, or a
+    # final 429 not retried. Never for a timeout, a dropped connection, a 5xx, an
+    # unreadable response, or after any earlier attempt for the same send whose
+    # outcome is unknown. docs/platforms.md › Send results.
+    refused_by_platform: bool = False
 
 
 class PlatformAdapter:

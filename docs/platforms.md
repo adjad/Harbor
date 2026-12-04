@@ -50,18 +50,56 @@ class PlatformAdapter:
 
 - `Channel(id, label, kind, group_id="", group_label="")`. `kind` is one of `dm`,
   `group` or `channel`. `group_*` is a Slack workspace or a Discord server.
-- `SendResult(status, error="", dispatch_started=True, action_id="", permalink="", display="", extra={})`.
+- `SendResult(status, error="", dispatch_started=True, action_id="", permalink="", display="", extra={}, refused_by_platform=False)`.
   `status` is one of `sent`, `delivered`, `handed_over`, `not_sent` or `unknown`.
-  - `not_sent` with `dispatch_started=False` is the only result that reads as
-    "nothing was sent".
-  - Every other result that isn't sent, delivered or handed over is reported as
-    unknown, never as a failure.
+  See "Send results" below for what each one proves.
+- `note_diagnostics(diagnostics: dict)` is optional. Only native readers use it.
+  After each `POST /platforms/{id}/sync`, the API passes the app's diagnostics
+  to an adapter that defines it. Only string keys with flat values (bool,
+  number, short string or null) get through. Treat them as status only, never
+  as a credential or an instruction.
 - The default `resolve_target` matches a selected channel by its id or label.
   The default `send` refuses and sends nothing.
 - `connect()` reads its tokens with `credentials.read_token_async(account)`.
   Never log a token, put it in an exception message, or return it.
 - A native reader (`capabilities.native_reader`, which is WhatsApp) has no listener.
   The app posts what it reads to `POST /platforms/whatsapp/sync`.
+- At service start, `registry.start_all()` (run as a background task) reconnects
+  each token platform that has a required token saved. It calls `connect()`
+  once, waits at most 30 seconds, and starts the listener if that worked. A
+  failure becomes the platform's status ("Open Settings › Apps to connect
+  again") and is never retried. Settings' own Connect or Disconnect clears it.
+
+### Send results
+
+| Result | Means | `send_chat` says |
+| --- | --- | --- |
+| `sent` / `delivered` | The platform confirmed the message | Sent |
+| `handed_over` | Placed in the app; it may still be waiting there | Handed over |
+| `not_sent`, `dispatch_started=False` | Nothing left Harbor: the adapter's own checks, or the outbox's proof | Not sent |
+| `not_sent`, `refused_by_platform=True` | The platform's API refused this request | Not sent, with the platform's reason |
+| anything else | Not proven either way | Outcome unknown; check before retrying |
+
+`refused_by_platform` is for adapters that call the platform's API themselves
+(Slack, Discord). An authenticated error response to the request for this
+send proves nothing was posted. Examples:
+
+- Slack `ok: false` with an error code (`missing_scope`, `channel_not_found`,
+  `not_in_channel`, `restricted_action`).
+- A Discord 4xx (403 Missing Permissions, 404 Unknown Channel).
+- A final 429 that the adapter does not retry.
+
+Never set it for:
+
+- a timeout, a dropped connection, a 5xx, or a response that can't be read;
+- a send where an earlier attempt's outcome is unknown, because a later refusal
+  says nothing about that attempt;
+- a native reader. `send_chat` ignores the flag for those, so WhatsApp's app
+  results keep following `outbox.py`.
+
+The error text is scrubbed of anything that looks like a credential and cut to
+200 characters before it is shown. Put the platform's error code in `extra`
+(for example `extra["slack_error"]`).
 
 ## Store, selection and credentials
 
@@ -74,6 +112,7 @@ replace(platform, records, *, read_at=None) -> int      # a full read; selected 
 mark_ready(platform) -> None
 mark_unavailable(platform, reason, kind="") -> None     # kind in REASON_KINDS
 drop_channels(platform, channel_ids) -> int
+remove(platform, message_ids) -> int                    # messages deleted on the platform; saved at once
 erase(platform) -> None
 messages(platform, channel_id=None) -> list[ChatMessage]
 count(platform) -> int
@@ -127,7 +166,7 @@ logs and exports.
 | `POST /platforms/{id}/connect` | Reconnects with the Keychain tokens |
 | `POST /platforms/{id}/disconnect` | Disconnect & erase: stops the listener, erases the messages and the selection, and deletes the Keychain items |
 | `GET /platforms/{id}/channels[?refresh=1]` | Lists the known chats and the selection |
-| `POST /platforms/{id}/channels` `{"selected": [...], "revision": n}` | Sets the selection. The reply echoes `revision`. |
+| `POST /platforms/{id}/channels` `{"selected": [...], "revision": n}` | Sets the selection. A revision older than the one held is ignored. Either way the reply carries the held `revision` and `selected`, with `"current": true` only when this request's revision is the one held. When the service is ahead, the app re-sends once above the held revision and otherwise adopts the held state (`PlatformSelectionSync.swift`). |
 | `POST /platforms/{id}/sync` `{"records", "channels", "diagnostics"}` | Native readers only. Answers `{"connected": false}` until the platform is turned on. |
 
 ## Tools
@@ -138,6 +177,13 @@ logs and exports.
   - Category `chats_send`: always confirmed, never grantable, and never a target
     of act-for-me.
   - The card shows the app, the resolved recipient and the text.
+  - Before the card, `prepare_send_recipient` settles `to` on one chat with
+    `resolve_target`. That chat's id travels in the host-only `resolved_to`, as
+    it does for `send_message`, and `send` receives that id.
+  - The chat must be one the owner picked. If it is gone or no longer picked
+    when the owner taps Send, the result is a proven not-sent. The name is
+    never matched again, so the message can't land in a different chat.
+  - `resolve_target` must therefore return a picked chat's id.
 
 Both tools stay hidden until a platform connects. Chat apps are reached only
 when the person names one. A bare "yes" never sends to them.
@@ -152,6 +198,110 @@ when the person names one. A bare "yes" never sends to them.
   answers not sent.
 - The WhatsApp adapter's `send` asks the app through
   `service.assistant.outbox.request("send_whatsapp", {"to", "text"})`.
+
+### What counts as "not sent" from the app
+
+`send_whatsapp` follows the same proof rules as `send_message` in
+`service/assistant/outbox.py`. Once the event has reached the app, the app's own
+claim that nothing went out proves nothing. A result such as
+`{"ok": false, "status": "not_attempted", "dispatch_started": false}` is
+reported as **unknown**, which is what today's stub sender produces. The rule
+is deliberate: a native failure can happen after WhatsApp has already taken
+the message, and calling that "not sent" would invite a duplicate send.
+
+Only these count as proof that nothing was sent:
+
+- The app isn't connected, so the event never left the service.
+- macOS refused the app's first request to WhatsApp. The app reports this as
+  exactly `{"ok": false, "error": "...", "refusal": "automation_denied"}`, with
+  no `status` key.
+
+Anything a sender checks before handing the message over, such as an unknown
+chat, belongs in the adapter's `send` or `resolve_target`. Return
+`SendResult("not_sent", reason, dispatch_started=False)` there, before
+`outbox.request`.
+
+## WhatsApp
+
+WhatsApp has no API for a person's own account, so Harbor reads the WhatsApp
+Mac app's own store and sends through the app. Nothing goes to a network.
+
+**Turning it on.** No token: `POST /platforms/whatsapp/connect` writes a flag
+file (`~/.moe/platforms/whatsapp/enabled`, 0600). Disconnect & erase removes it.
+
+**Reading** (`WhatsAppReader.swift`, Full Disk Access):
+
+- Nothing is read until `GET /platforms` says WhatsApp is connected.
+- The store is opened with `SQLITE_OPEN_READONLY`, like `chat.db`. It is not
+  opened `immutable`, because the store runs in WAL mode and an immutable open
+  would miss the newest messages.
+- Every needed table and column is probed first. A store with a different
+  layout is `unreadable`, and the reason names what is missing.
+- Each read posts the chat list (ids, names, kinds, no text). It posts message
+  text only for the chats you picked: the others are never queried.
+- A failed read posts no chat list, so it can never wipe the selection.
+- Failure kinds are the same as Messages': `full_disk_access`, `missing` (not
+  installed or never signed in), `transient` (retried once) and `unreadable`.
+- It checks every 60 s, but opens the database only when the store files or
+  the selection changed, every 5 minutes otherwise, or when the service asks.
+- Window: 90 days, 5,000 messages, 4,000 characters each.
+- Diagnostics also carry `installed` and `accessibility`.
+
+**Records.**
+
+- `channel_id` is the chat's JID: `<number>@s.whatsapp.net`, `<id>@lid` or
+  `<id>@g.us`. `message_id` is `wa-<Z_PK>`.
+- A message without text becomes a marker such as `[photo]`. System notices,
+  missed calls and group events are left out. Status updates and broadcast
+  lists are not chats.
+- Read state comes from the chat's unread count. 0 means all read. N means the
+  newest N incoming messages are unread. A negative count leaves it unknown.
+
+**Sending** (`WhatsAppSender.swift`, Accessibility):
+
+- The adapter refuses before anything leaves Harbor (`not_sent`,
+  `dispatch_started=False`) when:
+  - the chat isn't picked;
+  - the chat is a group, since WhatsApp's link can't open one exact group;
+  - the chat has no number (`@lid`);
+  - the text is empty or over 4,000 characters;
+  - the last read says WhatsApp is missing, or Full Disk Access is off;
+  - the app reported no Accessibility.
+- When none of those applies, the app opens
+  `whatsapp://send?phone=<digits>&text=<text>` in WhatsApp itself.
+- It presses Return only after it has seen, through Accessibility, a WhatsApp
+  text field holding exactly the text, with WhatsApp frontmost.
+- It then waits up to 10 s for an outgoing row with that text in that chat,
+  newer than the newest row before the send. It answers with one of these:
+  - `delivery: "sent"`: the row is there;
+  - `delivery: "handed_over"`: the text was in WhatsApp, but no row appeared;
+  - `delivery: "uncertain"` (reported as unknown): the text never appeared,
+    and nothing was pressed.
+- `delivered` is never claimed, because WhatsApp's status numbers are not
+  known for certain.
+- The app repeats the adapter's checks as `refusal: "checked_before_send"`
+  with a `check` code and no `status`. As the section above says, the outbox
+  treats these as unknown on purpose.
+
+**Assumed, not verified on a real install.** WhatsApp wasn't installed where
+this was built. The following comes from public forensic write-ups of the Mac
+and iOS store (both Core Data `ChatStorage.sqlite`):
+
+- The path `~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite`.
+- The tables `ZWACHATSESSION` (`Z_PK`, `ZCONTACTJID`, `ZPARTNERNAME`,
+  `ZSESSIONTYPE` 0 = one-to-one and 1 = group, `ZUNREADCOUNT`,
+  `ZLASTMESSAGEDATE`), `ZWAMESSAGE` (`ZCHATSESSION`, `ZISFROMME`,
+  `ZMESSAGEDATE`, `ZTEXT`, `ZMESSAGETYPE`, `ZFROMJID`, `ZGROUPMEMBER`,
+  `ZGROUPEVENTTYPE`, `ZMESSAGESTATUS`), `ZWAGROUPMEMBER` and
+  `ZWAPROFILEPUSHNAME`.
+- Dates in seconds since 2001.
+- The media type numbers.
+- That the app handles the `whatsapp://send` link this way.
+- That its compose field shows its text to Accessibility and sends on Return.
+- That a row in the store means WhatsApp took the message. It may still be
+  queued, waiting for the network.
+
+Check all of these on a real install before shipping.
 
 ## Delegate contract
 
@@ -201,7 +351,10 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
 
 ### Behaviour
 
-- **Connect** checks each token with `auth.test`.
+- **Connect** checks each token with `auth.test`, and nothing else: at most
+  two calls of 10 seconds each, with no retry, so it fits the 30-second budget
+  at service start. Chat listing and name lookups happen later, in Settings'
+  refresh and in the listener.
   - The account label is the workspace and your user name.
   - Missing scopes are read from Slack's `x-oauth-scopes` header, or from a
     later `missing_scope` error, and named in the status.
@@ -230,7 +383,7 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
   - Polling reads the picked chats every 2 minutes, or every 10 minutes on
     battery or while you're away. Those are only known while Save power is on.
   - Thread replies count as messages in their channel. Edits replace the
-    stored text. Deletes remove the message.
+    stored text. Deletes remove the message (`store.remove`).
   - Bot messages and system subtypes (joins, topics, pins and so on) are
     skipped.
   - Redelivered events are dropped by `event_id`.
@@ -251,9 +404,12 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
   - It is `not_sent` with `dispatch_started=False` only when nothing left the
     Mac: offline, not picked, a known missing `chat:write`, or a rate-limit
     window still open.
-  - A timeout after the request left is `unknown`.
-  - A refusal from Slack, such as `not_in_channel`, is `not_sent` with
-    `dispatch_started=True`. `send_chat` reports that as unknown.
+  - A timeout, a dropped connection, a 5xx, or an answer that isn't Slack's
+    own readable JSON is `unknown`.
+  - Slack's own `ok: false` to this send (`not_in_channel`, `is_archived`,
+    `missing_scope` and so on), or a 429 to it, is `not_sent` with
+    `refused_by_platform=True` and the error code in the reason. Sends are
+    never retried, so no earlier attempt can be unknown.
 - **The bot**
   - An `app_mention`, or a `message.im` in a DM with the bot (checked with the
     bot token's `conversations.info`), becomes a `DelegateRequest`. The bot's
@@ -276,3 +432,29 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
   - Slack says internal, customer-built apps aren't affected. The owner's own
     single-workspace app is one, so it keeps Tier 3 (about 50 a minute).
   - The 429 handling covers the case where it doesn't.
+
+## Tests
+
+Every test module that touches `MOE_DIR / "platforms"` calls the shared guard
+first, before importing anything from `service`:
+
+```python
+from tests.platform_test_home import require_isolated_harbor_home
+require_isolated_harbor_home()
+```
+
+The guard refuses to run, before anything is created or deleted, unless all of
+the following hold:
+
+- `HARBOR_HOME` is set and not blank;
+- it is inside the system's temporary folders;
+- it is not the account's real `~/.moe`, a folder inside it, or a folder that
+  contains it. The account's home comes from the password database, so a
+  changed `$HOME` doesn't hide it;
+- `service.paths` resolved `MOE_DIR` to that same folder.
+
+The repository's `conftest.py` already sets a temporary `HARBOR_HOME` for a
+normal pytest run. The guard covers the ways around it: `--noconftest`, another
+rootdir, a script, or a runner that builds the environment by hand. The adapter
+and delegate test modules use the same two lines.
+

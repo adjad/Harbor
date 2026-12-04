@@ -1,0 +1,172 @@
+// Synthetic SQLite only: every chat, name, number and message here is invented.
+// Compile with WhatsAppReader.swift, WhatsAppSender.swift and ResultPost.swift and
+// -lsqlite3 (tests/test_platform_whatsapp.py). Never opens WhatsApp or its real store.
+import Foundation
+import AppKit
+import SQLite3
+
+enum HarborClient {
+    static let baseURL = URL(string: "http://127.0.0.1:1")!
+}
+
+@main
+enum WhatsAppReaderRegression {
+    static func check(_ ok: Bool, _ what: String) {
+        if !ok { FileHandle.standardError.write(Data("FAILED: \(what)\n".utf8)); exit(1) }
+    }
+
+    static func main() throws {
+        let base = ProcessInfo.processInfo.environment["HARBOR_WHATSAPP_TEST_ROOT"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) } ?? FileManager.default.temporaryDirectory
+        let root = base.appendingPathComponent("harbor-whatsapp-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("ChatStorage.sqlite").path
+
+        check(WhatsAppStore.defaultPath.hasSuffix(
+            "Library/Group Containers/group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite"), "store path")
+
+        // Missing store: "missing", never a Full Disk Access claim.
+        if case .failure(let f) = WhatsAppStore.read(path: path, selected: []) {
+            check(f.kind == .missing && f.diagnostics["reason_kind"] as? String == "missing", "missing store")
+        } else { check(false, "missing store fails") }
+        check(WhatsAppReadFailure.classify(systemErrno: EPERM, sqliteCode: SQLITE_CANTOPEN, sqliteMessage: "").kind
+              == .fullDiskAccess, "EPERM is Full Disk Access")
+        check(WhatsAppReadFailure.classify(systemErrno: 0, sqliteCode: SQLITE_BUSY, sqliteMessage: "database is locked").kind
+              == .transient, "busy is transient")
+        check(WhatsAppReadFailure.classify(systemErrno: 0, sqliteCode: SQLITE_CORRUPT, sqliteMessage: "malformed").kind
+              == .unreadable, "corrupt is unreadable")
+
+        var db: OpaquePointer?
+        check(sqlite3_open(path, &db) == SQLITE_OK, "fixture open")
+        defer { sqlite3_close(db) }
+        func sql(_ statement: String) {
+            check(sqlite3_exec(db, statement, nil, nil, nil) == SQLITE_OK, "fixture SQL: \(statement)")
+        }
+        sql("PRAGMA journal_mode=WAL")
+
+        // An unknown layout is unreadable with the missing name, never a guess.
+        sql("CREATE TABLE ZWACHATSESSION (Z_PK INTEGER PRIMARY KEY, ZCONTACTJID VARCHAR, ZPARTNERNAME VARCHAR, "
+            + "ZSESSIONTYPE INTEGER, ZUNREADCOUNT INTEGER, ZLASTMESSAGEDATE TIMESTAMP)")
+        if case .failure(let f) = WhatsAppStore.read(path: path, selected: []) {
+            check(f.kind == .unreadable && f.reason.contains("ZWAMESSAGE table"), "missing table named: \(f.reason)")
+        } else { check(false, "missing table fails") }
+        sql("CREATE TABLE ZWAMESSAGE (Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZISFROMME INTEGER, "
+            + "ZMESSAGEDATE TIMESTAMP, ZMESSAGETYPE INTEGER, ZFROMJID VARCHAR, ZPUSHNAME VARCHAR, "
+            + "ZGROUPMEMBER INTEGER, ZGROUPEVENTTYPE INTEGER, ZSTANZAID VARCHAR, ZMESSAGESTATUS INTEGER)")
+        if case .failure(let f) = WhatsAppStore.read(path: path, selected: []) {
+            check(f.kind == .unreadable && f.reason.contains("ZWAMESSAGE.ZTEXT"), "missing column named: \(f.reason)")
+            let body = WhatsAppStore.syncBody(.failure(f), installed: true, accessibility: false)
+            check(body["channels"] == nil, "a failed read posts no chat list")
+            let diag = body["diagnostics"] as? [String: Any] ?? [:]
+            check(diag["available"] as? Bool == false && diag["reason_kind"] as? String == "unreadable"
+                  && diag["accessibility"] as? Bool == false, "failure diagnostics")
+        } else { check(false, "missing column fails") }
+        sql("ALTER TABLE ZWAMESSAGE ADD COLUMN ZTEXT VARCHAR")
+        sql("CREATE TABLE ZWAGROUPMEMBER (Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZMEMBERJID VARCHAR, "
+            + "ZCONTACTNAME VARCHAR, ZFIRSTNAME VARCHAR)")
+        sql("CREATE TABLE ZWAPROFILEPUSHNAME (Z_PK INTEGER PRIMARY KEY, ZJID VARCHAR, ZPUSHNAME VARCHAR)")
+
+        let now = Date().timeIntervalSince1970 - 978307200
+        // Chats: a named person, an unnamed number, a group, a privacy-id person, status
+        // updates and a broadcast list (both left out), and one never picked.
+        sql("INSERT INTO ZWACHATSESSION VALUES (1, '15550100001@s.whatsapp.net', 'Robin Example', 0, 2, \(now))")
+        sql("INSERT INTO ZWACHATSESSION VALUES (2, '15550100002@s.whatsapp.net', NULL, 0, 0, \(now - 10))")
+        sql("INSERT INTO ZWACHATSESSION VALUES (3, '120363000000000001@g.us', 'Book Club Example', 1, 0, \(now - 20))")
+        sql("INSERT INTO ZWACHATSESSION VALUES (4, '99990000000001@lid', 'Lee Sample', 0, -1, \(now - 30))")
+        sql("INSERT INTO ZWACHATSESSION VALUES (5, 'status@broadcast', 'Status', 3, 0, \(now - 40))")
+        sql("INSERT INTO ZWACHATSESSION VALUES (6, '1700000000@broadcast', 'List', 2, 0, \(now - 50))")
+        sql("INSERT INTO ZWACHATSESSION VALUES (7, '15550100007@s.whatsapp.net', 'Never Picked', 0, 0, \(now - 60))")
+        sql("INSERT INTO ZWAGROUPMEMBER VALUES (1, 3, '15550100009@s.whatsapp.net', 'Casey Member', NULL)")
+        sql("INSERT INTO ZWAPROFILEPUSHNAME VALUES (1, '15550100008@s.whatsapp.net', 'Pushed Name')")
+        func message(_ pk: Int, _ chat: Int, _ fromMe: Int, _ age: Double, _ text: String?, type: Int = 0,
+                     from: String? = nil, member: Int? = nil, event: Int = 0) {
+            let t = text.map { "'\($0)'" } ?? "NULL"
+            let f = from.map { "'\($0)'" } ?? "NULL"
+            let m = member.map(String.init) ?? "NULL"
+            sql("INSERT INTO ZWAMESSAGE (Z_PK, ZCHATSESSION, ZISFROMME, ZMESSAGEDATE, ZMESSAGETYPE, ZFROMJID, "
+                + "ZGROUPMEMBER, ZGROUPEVENTTYPE, ZTEXT, ZMESSAGESTATUS) VALUES "
+                + "(\(pk), \(chat), \(fromMe), \(now - age), \(type), \(f), \(m), \(event), \(t), 0)")
+        }
+        message(1, 1, 0, 300, "Are we still on for lunch?", from: "15550100001@s.whatsapp.net")
+        message(2, 1, 1, 200, "Yes, see you at noon")
+        message(3, 1, 0, 100, "Great", from: "15550100001@s.whatsapp.net")
+        message(4, 1, 0, 50, nil, type: 1, from: "15550100001@s.whatsapp.net")         // a photo, no caption
+        message(5, 1, 0, 40, nil, type: 6)                                              // a system notice
+        message(6, 1, 0, 100 * 86400, "Too old to keep", from: "15550100001@s.whatsapp.net")
+        message(7, 3, 0, 90, "Chapter five tonight", from: "120363000000000001@g.us", member: 1)
+        message(8, 3, 0, 80, "Count me in", from: "15550100008@s.whatsapp.net")
+        message(9, 3, 0, 70, "Someone joined", from: "120363000000000001@g.us", event: 1)
+        message(10, 7, 0, 60, "Secret text from an unpicked chat", from: "15550100007@s.whatsapp.net")
+        message(11, 4, 0, 55, "Hello from a privacy id", from: "99990000000001@lid")
+        message(12, 2, 0, 65, "Unnamed number says hi", from: "15550100002@s.whatsapp.net")
+
+        let before = try Data(contentsOf: URL(fileURLWithPath: path))
+        let selected: Set<String> = ["15550100001@s.whatsapp.net", "120363000000000001@g.us", "99990000000001@lid",
+                                     "15550100002@s.whatsapp.net"]
+        guard case .success(let chats, let records) = WhatsAppStore.read(path: path, selected: selected) else {
+            check(false, "fixture read"); return
+        }
+        check(try Data(contentsOf: URL(fileURLWithPath: path)) == before, "the store file is never written")
+        check(chats.map(\.id) == ["15550100001@s.whatsapp.net", "15550100002@s.whatsapp.net",
+                                  "120363000000000001@g.us", "99990000000001@lid", "15550100007@s.whatsapp.net"],
+              "chat list, newest first, status and broadcast left out: \(chats.map(\.id))")
+        check(chats[1].label == "+15550100002", "an unnamed number is labelled by it")
+        check(chats[2].kind == "group" && chats[3].kind == "dm", "kinds")
+        check(!records.contains { $0.chatID == "15550100007@s.whatsapp.net" }, "an unpicked chat's text is never read")
+        check(!records.contains { $0.text.contains("Secret") }, "no unpicked text anywhere")
+        check(!records.contains { $0.text == "Too old to keep" }, "the 90-day window")
+        check(!records.contains { $0.text == "Someone joined" }, "group events are left out")
+        let texts = records.map(\.text)
+        check(texts.contains("[photo]"), "a captionless photo stands as a marker")
+        check(records.count == 8, "eight messages kept, got \(records.count): \(texts)")
+        check(records.first?.messageID == "wa-4", "newest first")
+        let byText = Dictionary(uniqueKeysWithValues: records.map { ($0.text, $0) })
+        check(byText["Chapter five tonight"]?.senderName == "Casey Member", "group member name")
+        check(byText["Count me in"]?.senderName == "Pushed Name", "push name fallback")
+        check(byText["Great"]?.senderName == "Robin Example" && byText["Great"]?.fromMe == false, "dm sender")
+        check(byText["Yes, see you at noon"]?.fromMe == true && byText["Yes, see you at noon"]?.unread == false, "own")
+        // Robin's chat has 2 unread: the photo and "Great"; the first question is read.
+        check(byText["[photo]"]?.unread == true && byText["Great"]?.unread == true
+              && byText["Are we still on for lunch?"]?.unread == false, "unread from the chat's count")
+        check(byText["Hello from a privacy id"]?.unread == nil, "a hand-marked unread chat stays unknown")
+        check(byText["Chapter five tonight"]?.unread == false, "a zero count means read")
+        let wire = byText["Great"]!.wire
+        check(wire["platform"] as? String == "whatsapp" && wire["direction"] as? String == "in"
+              && wire["channel_kind"] as? String == "dm" && (wire["timestamp"] as? Double ?? 0) > 1_700_000_000,
+              "wire record")
+        let body = WhatsAppStore.syncBody(.success(chats: chats, records: records), installed: true, accessibility: true)
+        check((body["channels"] as? [[String: Any]])?.count == 5 && (body["records"] as? [Any])?.count == 8, "sync body")
+        check(JSONSerialization.isValidJSONObject(body), "sync body is JSON")
+
+        // The sent-message check: only a new outgoing row with this exact text in this chat.
+        let robin = "15550100001@s.whatsapp.net"
+        let baseline = WhatsAppStore.newestMessageKey(path: path)
+        check(baseline == 12, "newest key")
+        let since = Date(timeIntervalSince1970: now + 978307200 - 2)
+        check(WhatsAppStore.probeSent(path: path, jid: robin, text: "Yes, see you at noon", since: Date(timeIntervalSince1970: 0),
+                                      afterKey: baseline!) == .absent, "an older identical row is not this send")
+        message(13, 7, 1, 0, "On my way")                       // same text, another chat
+        message(14, 1, 0, 0, "On my way", from: robin)          // same text, not from me
+        check(WhatsAppStore.probeSent(path: path, jid: robin, text: "On my way", since: since, afterKey: baseline!)
+              == .absent, "other chat or other sender is not this send")
+        // The writer keeps its WAL un-checkpointed: a read-only (not immutable) open still sees it.
+        message(15, 1, 1, 0, "On my way")
+        check(WhatsAppStore.probeSent(path: path, jid: robin, text: " On my way ", since: since, afterKey: baseline!)
+              == .found(status: 0), "the new row is found, in the WAL")
+        check(WhatsAppStore.probeSent(path: root.appendingPathComponent("none.sqlite").path, jid: robin,
+                                      text: "x", since: since, afterKey: 0) == .unreadable, "no store is unreadable")
+
+        // The sender's pure parts.
+        check(WhatsAppSender.phone(fromChatID: robin) == "15550100001", "phone from a chat id")
+        check(WhatsAppSender.phone(fromChatID: "120363000000000001@g.us") == nil, "never a group")
+        check(WhatsAppSender.phone(fromChatID: "99990000000001@lid") == nil, "never a privacy id")
+        check(WhatsAppSender.phone(fromChatID: "1555@s.whatsapp.net") == nil, "too short")
+        let url = WhatsAppSender.sendURL(phone: "15550100001", text: "Fish & chips + tea? 100%\nyes")
+        check(url?.absoluteString == "whatsapp://send?phone=15550100001&text=Fish%20%26%20chips%20%2B%20tea%3F%20100%25%0Ayes",
+              "every reserved character escaped: \(url?.absoluteString ?? "nil")")
+        check(URLComponents(url: url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "text" }?.value
+              == "Fish & chips + tea? 100%\nyes", "the text round-trips")
+        print("WhatsAppReaderRegression: ok")
+    }
+}

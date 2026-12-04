@@ -68,6 +68,9 @@ MAX_BACKOFF_S = 300.0
 MAX_SEND_CHARS = 12000
 DELEGATE_TIMEOUT_S = 90.0
 MAX_QUESTION_CHARS = 4000
+# connect() makes at most two auth.test calls and nothing else (no channel or
+# name lookups), so it fits registry.start_all's 30 s budget.
+CONNECT_CALL_TIMEOUT_S = 10.0
 
 
 def _quiet() -> bool:
@@ -181,8 +184,9 @@ class SlackAdapter(PlatformAdapter):
         if not user_token.startswith("xoxp-"):
             return self._fail("That isn't a Slack user token. It starts with xoxp-.")
         try:
-            who = await self._call("auth.test", user_token)
-        except NotDispatched:
+            who = await self._call("auth.test", user_token, retries=0,
+                                   timeout=CONNECT_CALL_TIMEOUT_S)
+        except (NotDispatched, DispatchUnknown):
             return self._fail("Couldn't reach Slack. Check the connection and try again.")
         except RateLimited:
             return self._fail("Slack asked Harbor to slow down. Try again in a minute.")
@@ -213,7 +217,11 @@ class SlackAdapter(PlatformAdapter):
             rt.bot_missing.add("a bot token starting with xoxb-")
             return
         try:
-            who = await self._call("auth.test", bot_token)
+            who = await self._call("auth.test", bot_token, retries=0,
+                                   timeout=CONNECT_CALL_TIMEOUT_S)
+        except (NotDispatched, DispatchUnknown, RateLimited):
+            rt.bot_missing.add("a bot token Slack could check (try Connect again)")
+            return
         except SlackError as err:
             rt.bot_missing.add("a working bot token" if err.code in AUTH_ERRORS
                                else "a bot token Slack accepts")
@@ -412,17 +420,8 @@ class SlackAdapter(PlatformAdapter):
     def _remove(channel_id: str, ts: str) -> None:
         """A message deleted in Slack is deleted here too."""
         from service.platforms import store
-        key = message_id(channel_id, ts)
-        remover = getattr(store, "remove", None)
-        if callable(remover):
-            remover(PLATFORM, [key])
-            return
-        # store.py has no single-message delete yet (requested in the hand-off);
-        # until it does, drop the record through the store's own lock and writer.
-        with store._lock:
-            entry = store._store(PLATFORM)
-            if entry.messages.pop(key, None) is not None:
-                store._save_now(entry)
+        if ts:
+            store.remove(PLATFORM, [message_id(channel_id, ts)])
 
     # -- reading: history (backfill and polling) -----------------------------
     async def _read_channel(self, channel_id: str, sink, *, initial_days: float = BACKFILL_DAYS) -> int:
@@ -682,6 +681,8 @@ class SlackAdapter(PlatformAdapter):
                                     retries=1)
             convo = info.data.get("channel") or {}
             answer = bool(convo.get("is_im"))
+        except (NotDispatched, DispatchUnknown, RateLimited):
+            return False   # not known now; asked again next time
         except SlackError:
             answer = False
         if len(rt.bot_dms) > 5000:
@@ -828,15 +829,21 @@ class SlackAdapter(PlatformAdapter):
             return SendResult("not_sent", "Slack couldn't be reached.", dispatch_started=False,
                               display=channel.label)
         except RateLimited as err:
+            # A 429 to this one request, not retried (sends never are): Slack's
+            # own answer that it did not post it.
             return SendResult("not_sent", f"Slack is rate limiting; it said to wait "
-                              f"{int(err.retry_after)} s.", display=channel.label)
+                              f"{int(err.retry_after)} s (ratelimited).", display=channel.label,
+                              refused_by_platform=True, extra={"slack_error": "ratelimited"})
         except DispatchUnknown:
-            return SendResult("unknown", "Slack didn't answer in time.", display=channel.label)
+            # A timeout, a dropped connection, a 5xx or an unreadable answer.
+            return SendResult("unknown", "Slack didn't confirm the message.", display=channel.label)
         except SlackError as err:
+            # Slack's authenticated ok:false to this exact request: nothing was posted.
             if err.code == "missing_scope":
                 rt.missing.add("chat:write")
-            return SendResult("not_sent", _SEND_ERRORS.get(err.code, "Slack refused the message."),
-                              display=channel.label, extra={"slack_error": err.code})
+            reason = _SEND_ERRORS.get(err.code, "Slack refused the message.")
+            return SendResult("not_sent", f"{reason} ({err.code})", display=channel.label,
+                              refused_by_platform=True, extra={"slack_error": err.code})
         ts = str(posted.data.get("ts") or "")
         if not ts:
             return SendResult("unknown", "Slack didn't confirm the message.", display=channel.label)

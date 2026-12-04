@@ -113,11 +113,19 @@ def set_discovered(platform: str, channels: list[Channel]) -> list[str]:
 def set_selected(platform: str, channel_ids, *, revision_number: int | None = None) -> dict:
     """Make exactly `channel_ids` the selection (unknown ids are ignored).
     Messages of every channel that was selected and no longer is are erased.
-    Returns {"selected": [...], "removed": [...], "revision": n}."""
+    Returns {"selected": [...], "removed": [...], "revision": n, "applied": bool}.
+
+    `revision_number` older than the one held is a late retry of a change that
+    was already superseded: it is ignored ("applied": False) and the result is
+    the selection and revision held now, so it can never undo a newer choice."""
     _check(platform)
     wanted = [str(c) for c in (channel_ids or [])]
     with _lock:
         entry = _load()[platform]
+        if (isinstance(revision_number, int) and not isinstance(revision_number, bool)
+                and revision_number < entry["revision"]):
+            return {"selected": list(entry["selected"]), "removed": [],
+                    "revision": entry["revision"], "applied": False}
         known = {c.id for c in entry["channels"]}
         new = list(dict.fromkeys(c for c in wanted if c in known))
         removed = [s for s in entry["selected"] if s not in new]
@@ -125,7 +133,7 @@ def set_selected(platform: str, channel_ids, *, revision_number: int | None = No
         if isinstance(revision_number, int) and revision_number >= 0:
             entry["revision"] = revision_number
         _save()
-        result = {"selected": list(new), "removed": removed, "revision": entry["revision"]}
+        result = {"selected": list(new), "removed": removed, "revision": entry["revision"], "applied": True}
     if removed:
         from service.platforms import store
         store.drop_channels(platform, removed)

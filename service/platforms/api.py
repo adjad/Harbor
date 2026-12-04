@@ -98,6 +98,7 @@ async def list_platforms() -> dict[str, Any]:
 @router.post("/platforms/{platform}/connect", dependencies=[Depends(_native_only)])
 async def connect(platform: str) -> dict[str, Any]:
     adapter = _adapter(platform)
+    registry.clear_reconnect_problem(platform)
     for account in credentials.accounts_for(platform):
         credentials.forget(account)
     try:
@@ -116,6 +117,7 @@ async def disconnect(platform: str) -> dict[str, Any]:
     """Disconnect & erase: stop listening, forget the connection, erase every
     stored message and the selection, and delete the Keychain items."""
     adapter = _adapter(platform)
+    registry.clear_reconnect_problem(platform)
     await registry.stop_listener(platform)
     try:
         await adapter.disconnect()
@@ -132,9 +134,9 @@ async def disconnect(platform: str) -> dict[str, Any]:
     return {"ok": True, **(await asyncio.to_thread(platform_state, platform))}
 
 
-def _channels_payload(platform: str) -> dict[str, Any]:
+def _channels_payload(platform: str, *, current: bool = True) -> dict[str, Any]:
     chosen = selection.selected(platform)
-    return {"ok": True, "current": True, "revision": selection.revision(platform),
+    return {"ok": True, "current": current, "revision": selection.revision(platform),
             "channels": [c.to_dict() for c in selection.discovered(platform)],
             "selected": sorted(chosen)}
 
@@ -163,8 +165,10 @@ async def set_channels(platform: str, body: dict[str, Any]) -> dict[str, Any]:
     if revision is not None and (not isinstance(revision, int) or isinstance(revision, bool)
                                  or revision < 0):
         raise HTTPException(400, "revision must be a whole number.")
-    await asyncio.to_thread(selection.set_selected, platform, chosen, revision_number=revision)
-    return await asyncio.to_thread(_channels_payload, platform)
+    result = await asyncio.to_thread(selection.set_selected, platform, chosen, revision_number=revision)
+    # A revision older than the one held is a late retry: ignored, and answered
+    # with what is held now ("current": false) so the app adopts it.
+    return await asyncio.to_thread(_channels_payload, platform, current=result["applied"])
 
 
 @router.post("/platforms/{platform}/sync", dependencies=[Depends(_native_push)])
@@ -197,4 +201,34 @@ async def native_sync(platform: str, body: dict[str, Any]) -> dict[str, Any]:
             return 0
         return store.replace(platform, records)
     stored = await asyncio.to_thread(apply)
+    _note_diagnostics(adapter, diag)
     return {"ok": True, "connected": True, "stored": stored}
+
+
+MAX_DIAGNOSTIC_KEYS = 32
+MAX_DIAGNOSTIC_TEXT = 300
+
+
+def _note_diagnostics(adapter, diag: dict) -> None:
+    """Hand the app's diagnostics to an adapter that asks for them
+    (`note_diagnostics(diag)`, e.g. WhatsApp learning that Accessibility is off so
+    it can refuse a send before anything leaves Harbor). Only flat, short values
+    pass: string keys with a bool, number, short string or null. They are status
+    the app reports about this Mac, never a credential or an instruction, and an
+    adapter must use them for status only. A failure in the adapter changes
+    nothing about the sync."""
+    note = getattr(adapter, "note_diagnostics", None)
+    if not callable(note):
+        return
+    clean: dict[str, Any] = {}
+    for key, value in list(diag.items())[:MAX_DIAGNOSTIC_KEYS]:
+        if not isinstance(key, str) or len(key) > 64:
+            continue
+        if value is None or isinstance(value, (bool, int, float)):
+            clean[key] = value
+        elif isinstance(value, str) and len(value) <= MAX_DIAGNOSTIC_TEXT:
+            clean[key] = value
+    try:
+        note(clean)
+    except Exception:  # noqa: BLE001 - diagnostics are advisory
+        pass

@@ -88,17 +88,14 @@ struct QuickSettingsView: View {
         min(scrollCap(cap), 300 * Theme.textScale)
     }
 
-    /// One row where all nine fit, two rows (five and four) where they don't,
-    /// rows of three on the standard panel at large text.
+    /// One row where all six fit, two rows of three where they don't (the
+    /// smallest panel, large text).
     private var sectionSwitcher: some View {
         ViewThatFits(in: .horizontal) {
             sectionButtons(QuickSettingsSection.allCases)
             VStack(alignment: .leading, spacing: 4) {
                 sectionButtons(QuickSettingsSection.firstRow)
                 sectionButtons(QuickSettingsSection.secondRow)
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(QuickSettingsSection.thirds, id: \.first) { row in sectionButtons(row) }
             }
         }
         .accessibilityElement(children: .contain)
@@ -135,14 +132,8 @@ struct QuickSettingsView: View {
             NotchSettingsGeneral(model: model, settings: settings, refreshes: refreshes, preset: preset)
         case .brief:
             NotchSettingsBrief(model: model, settings: settings, refreshes: refreshes, preset: preset)
-        case .voice:
-            NotchSettingsVoice(model: model, settings: settings, refreshes: refreshes, preset: preset)
         case .models:
             NotchSettingsModels(model: model, settings: settings, setup: setup, refreshes: refreshes, preset: preset)
-        case .power:
-            NotchSettingsPower(model: model, settings: settings, refreshes: refreshes, preset: preset)
-        case .google:
-            NotchSettingsGoogle(model: model, settings: settings, refreshes: refreshes, preset: preset)
         case .apps:
             NotchSettingsApps(model: model, settings: settings, refreshes: refreshes, preset: preset)
         case .privacy:
@@ -171,6 +162,8 @@ struct NotchSettingsPreset {
     var google: NotchGoogleModel?
     /// Models: the page to open on, in place of the one last left.
     var modelsPage: NotchModelsPage?
+    /// Advanced: the groups open, in place of none.
+    var advancedOpen: Set<NotchAdvancedGroup> = []
     /// Apps: the platform state to show, in place of the service's.
     var apps: PlatformsModel?
     /// Apps: the platform whose chat list is open.

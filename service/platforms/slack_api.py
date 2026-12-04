@@ -12,8 +12,10 @@ What a failure means for a send:
                   connection after it was sent): the outcome is unknown.
 - RateLimited     Slack answered 429 (or "ratelimited"); retry_after seconds
                   come from its Retry-After header.
-- SlackError      Slack answered ok:false with `code` (and, for missing_scope,
-                  the scope it `needed`).
+- SlackError      Slack answered, readably, ok:false with `code` (and, for
+                  missing_scope, the scope it `needed`): an authenticated
+                  refusal of this request. A 5xx or an answer that can't be
+                  read is DispatchUnknown instead, never a SlackError.
 """
 from __future__ import annotations
 
@@ -108,7 +110,8 @@ class SlackHTTP:
         return max(0.0, self.blocked_until.get(method, 0.0) - self.clock())
 
     async def call(self, method: str, token: str, params: dict | None = None, *,
-                   json_body: dict | None = None, retries: int = 2) -> SlackResponse:
+                   json_body: dict | None = None, retries: int = 2,
+                   timeout: float | None = None) -> SlackResponse:
         """Call one Web API method. A 429 is waited out (up to MAX_RATE_WAIT_S,
         `retries` times); anything else raises one of the errors above."""
         if not token:
@@ -121,14 +124,15 @@ class SlackHTTP:
                     raise RateLimited(method, wait)
                 await self.sleep(wait)
             headers = {"Authorization": f"Bearer {token}"}
+            extra = {"timeout": httpx.Timeout(timeout, connect=min(timeout, 10.0))} if timeout else {}
             try:
                 client = self._get_client()
                 if json_body is not None:
-                    response = await client.post(method, headers=headers, json=json_body)
+                    response = await client.post(method, headers=headers, json=json_body, **extra)
                 else:
                     response = await client.post(method, headers=headers,
                                                  data={k: str(v) for k, v in (params or {}).items()
-                                                       if v is not None})
+                                                       if v is not None}, **extra)
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout,
                     httpx.UnsupportedProtocol):
                 raise NotDispatched("network", method=method) from None
@@ -137,13 +141,17 @@ class SlackHTTP:
             error = ""
             data: dict = {}
             if response.status_code != 429:
+                if response.status_code >= 500:
+                    raise DispatchUnknown("server_error", method=method)
                 try:
                     parsed = response.json()
-                    data = parsed if isinstance(parsed, dict) else {}
                 except ValueError:
-                    data = {}
-                error = "" if data.get("ok") else str(data.get("error") or
-                                                      f"http_{response.status_code}")
+                    parsed = None
+                if not isinstance(parsed, dict) or not isinstance(parsed.get("ok"), bool):
+                    # Not Slack's own answer: nothing proves either way.
+                    raise DispatchUnknown("bad_response", method=method)
+                data = parsed
+                error = "" if data["ok"] else str(data.get("error") or "unknown_error")
             if response.status_code == 429 or error == "ratelimited":
                 seconds = _retry_after(response.headers.get("retry-after"))
                 self.blocked_until[method] = self.clock() + seconds

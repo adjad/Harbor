@@ -4,7 +4,10 @@ no Keychain (credentials.read_token is replaced), store and selection under the
 test's HARBOR_HOME. Every name, id, token and message here is invented."""
 from __future__ import annotations
 
-import asyncio
+from tests.platform_test_home import require_isolated_harbor_home
+require_isolated_harbor_home()
+
+import asyncio  # noqa: E402
 import json
 import logging
 import shutil
@@ -610,6 +613,48 @@ def test_send_timeout_after_dispatch_is_unknown(tokens):
     assert result.status == "unknown" and result.dispatch_started
 
 
+@pytest.mark.parametrize("answer", [
+    lambda request: httpx.Response(502, text="Bad Gateway"),
+    lambda request: httpx.Response(200, text="<html>proxy</html>"),
+    lambda request: httpx.Response(200, json={"error": "not_in_channel"}),    # no "ok"
+    lambda request: httpx.RemoteProtocolError("dropped", request=request),
+    lambda request: httpx.ReadTimeout("slow", request=request),
+])
+def test_unreadable_or_dropped_answers_are_unknown_never_refusals(tokens, answer):
+    fake = FakeSlack()
+    fake.routes["chat.postMessage"] = lambda p, k, request: answer(request)
+    adapter, _ = make(fake)
+
+    async def run():
+        await connected(adapter)
+        return await adapter.send("C0GEN", "hello")
+    result = asyncio.run(run())
+    assert result.status == "unknown" and result.dispatch_started
+    assert result.refused_by_platform is False
+    assert len(fake.called("chat.postMessage")) == 1                        # never retried
+
+
+def test_connect_is_two_bounded_checks_and_no_lookups(tokens):
+    tokens.update({"slack-bot": BOT_TOKEN, "slack-app": APP_TOKEN})
+    fake = FakeSlack()
+    timeouts = []
+    base = fake.r_auth_test
+
+    def auth(params, kind, request):
+        timeouts.append(request.extensions.get("timeout", {}).get("read"))
+        return base(params, kind, request)
+    fake.routes["auth.test"] = auth
+    adapter, _ = make(fake)
+    asyncio.run(adapter.connect())
+    assert [m for m, _k, _p in fake.calls] == ["auth.test", "auth.test"]
+    assert timeouts and all(t is not None and t <= 10.0 for t in timeouts)
+
+    fake.routes["auth.test"] = {"ok": False, "_status": 429, "_headers": {"Retry-After": "45"}}
+    adapter2, slept = make(fake)
+    status = asyncio.run(adapter2.connect())
+    assert not status.connected and "slow down" in status.detail and 45.0 not in slept
+
+
 def test_send_that_never_left_is_not_sent(tokens):
     fake = FakeSlack()
     fake.routes["chat.postMessage"] = lambda p, k, request: httpx.ConnectError("offline", request=request)
@@ -635,8 +680,10 @@ def test_slack_refusals_and_rate_limits_are_never_reported_as_sent(tokens):
         outcomes["scope"] = await adapter.send("C0GEN", "hello")
         outcomes["after_scope"] = await adapter.send("C0GEN", "hello")
     asyncio.run(run())
-    assert outcomes["refused"].status == "not_sent" and "aren't in" in outcomes["refused"].error
-    assert "chat:write" in outcomes["scope"].error
+    refused = outcomes["refused"]
+    assert refused.status == "not_sent" and refused.refused_by_platform is True
+    assert "aren't in" in refused.error and "not_in_channel" in refused.error
+    assert outcomes["scope"].refused_by_platform and "chat:write" in outcomes["scope"].error
     # Known missing scope: refused here, before anything leaves.
     assert outcomes["after_scope"].dispatch_started is False
     assert len(fake.called("chat.postMessage")) == 2
@@ -652,6 +699,7 @@ def test_slack_refusals_and_rate_limits_are_never_reported_as_sent(tokens):
         return first, second
     first, second = asyncio.run(limited())
     assert first.status == "not_sent" and "rate limiting" in first.error
+    assert first.refused_by_platform is True
     assert second.dispatch_started is False and "wait" in second.error
     assert len(fake2.called("chat.postMessage")) == 1 and 30.0 not in slept
 

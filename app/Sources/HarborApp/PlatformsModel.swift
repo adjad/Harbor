@@ -164,6 +164,9 @@ final class PlatformsModel: ObservableObject {
 
     private var revisions: [String: Int] = [:]
     let live: Bool
+    /// Asks the app to read a native-reader platform now (AppDelegate sets it to
+    /// the sync_assistant_sources_now path). Nil in fixtures.
+    var syncNative: ((String) -> Void)?
 
     init(live: Bool = true) { self.live = live }
 
@@ -264,22 +267,61 @@ final class PlatformsModel: ObservableObject {
     func setSelected(_ id: String, _ ids: Set<String>) {
         selected[id] = ids
         guard live else { return }
-        let revision = (revisions[id] ?? 0) + 1
+        let revision = PlatformSelectionSync.nextRevision(after: revisions[id] ?? 0)
         revisions[id] = revision
         pending.insert(id)
         Task { await deliver(id, ids, revision: revision) }
     }
 
-    private func deliver(_ id: String, _ ids: Set<String>, revision: Int) async {
+    /// Sends the choice until the service holds its revision. A late or outrun
+    /// change is sent once more above the service's revision; after that the
+    /// section shows what the service holds instead of retrying forever
+    /// (PlatformSelectionSync). A newer change stops this one.
+    private func deliver(_ id: String, _ ids: Set<String>, revision first: Int) async {
+        var revision = first
+        var resent = false
         while revisions[id] == revision {
             let reply = await request("POST", "platforms/\(id)/channels",
                                       body: ["selected": Array(ids).sorted(), "revision": revision]) as? [String: Any]
-            if reply?["current"] as? Bool == true, reply?["revision"] as? Int == revision {
-                if revisions[id] == revision { pending.remove(id) }
+            guard revisions[id] == revision else { return }
+            switch PlatformSelectionSync.outcome(reply: reply, sent: revision, resent: resent) {
+            case .retry:
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            case .confirmed(let held):
+                pending.remove(id)
+                selected[id] = held
+                if platforms.first(where: { $0.id == id })?.nativeReader == true {
+                    // The newly picked chats' messages are read now, not at the next tick.
+                    await readNow(id, untilChats: false)
+                }
+                await refresh()
+                return
+            case .resend(let next):
+                resent = true
+                revision = next
+                revisions[id] = next
+            case .adopt(let held, let chosen):
+                revisions[id] = held
+                pending.remove(id)
+                selected[id] = chosen
+                notes[id] = "Harbor kept the chats it already had. Pick again if that isn't what you want."
                 await refresh()
                 return
             }
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+    }
+
+    /// A native reader's read now (the sync_assistant_sources_now path). Right after
+    /// turning it on, the chat list is looked for again a few times, as the read
+    /// posts it a moment later.
+    private func readNow(_ id: String, untilChats: Bool) async {
+        guard live, let syncNative else { return }
+        syncNative(id)
+        guard untilChats else { return }
+        for _ in 0..<8 {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await loadChannels(id)
+            if !(channels[id] ?? []).isEmpty { return }
         }
     }
 
@@ -305,7 +347,11 @@ final class PlatformsModel: ObservableObject {
         if let reply, let info = PlatformsParse.platform(reply) {
             replace(info)
             if !info.connected, !info.detail.isEmpty { notes[id] = info.detail }
-            if info.connected { notes[id] = nil; await loadChannels(id, rediscover: true) }
+            if info.connected {
+                notes[id] = nil
+                await loadChannels(id, rediscover: true)
+                if info.nativeReader { await readNow(id, untilChats: true) }
+            }
         }
     }
 
