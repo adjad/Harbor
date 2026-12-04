@@ -119,6 +119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // checks, which host no real panel, can exercise both answers.
     private var pointerInPanel: () -> Bool = { false }
     private var hoverIntent = HoverIntent()
+    // A window refit is already waiting for the next run-loop turn (model.onResize).
+    private var resizeQueued = false
     private var hoverDwell: DispatchWorkItem?
     private var hoverMonitors: [Any] = []
     // The menu-bar icon carries the bar's status where no bar is drawn
@@ -148,7 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var browserHistoryReader: BrowserHistoryReader?
     private var activityReader: ActivityReader?
     private var nativeSourceReadersStarted = false
-    private static let autoCollapseDelay: TimeInterval = 2
+    private static let autoCollapseDelay: TimeInterval = 5
     /// The content's fade at the start of a close. The shape is already
     /// moving (the close has no hold), slowly at first, so its edge crosses
     /// the fading content for these first frames; the content's layers are
@@ -406,6 +408,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // post again, and their launch-time posts went out before it was
                 // listening. Post them now, then load what was waiting.
                 self.resyncAllReaders()
+                // Ask's starter questions, read before the panel is first opened:
+                // read only on open, the first open drew Ask empty and the
+                // questions arrived a moment later, pushing the panel taller.
+                Task { await AskSuggestions.shared.refresh() }
                 StageMode.shared.pushIfOn()    // the service keeps Demo mode in memory only
                 Task { @MainActor [weak self] in
                     guard let self else { return }
@@ -430,7 +436,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 while let self, this == outage, self.backend.lastReachable == false,
                       self.model.isProcessing
                         || (!self.backend.everReachable && Date().timeIntervalSince(launchedAt) < 180) {
-                    self.model.serviceStarting = true
+                    if !self.model.serviceStarting { self.model.serviceStarting = true }
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                 }
                 guard let self, this == outage, self.backend.lastReachable == false else { return }
@@ -588,11 +594,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.stepBack() }
         }
-        // The Brief's Gmail reconnect link (BriefFix.open): settings, on Google.
+        // The Brief's Gmail reconnect link (BriefFix.open): settings, on Privacy, where Google accounts are.
         NotificationCenter.default.addObserver(
             forName: .harborOpenSettings, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.showSettingsInNotch(section: .google) }
+            MainActor.assumeIsolated { self?.showSettingsInNotch(section: .privacy) }
         }
         // Settings › Privacy's More Access… and Settings › Advanced's chat debug log.
         NotificationCenter.default.addObserver(
@@ -1746,7 +1752,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     // Auto-collapse triggers (mouse leaves the panel, or focus moves to another
-    // app) don't collapse immediately — they give a 3-second grace period so a
+    // app) don't collapse immediately — they give a 5-second grace period so a
     // quick glance away or an accidental drift-off doesn't tuck it away. Coming
     // back (re-hover or re-focus) cancels it.
     private func scheduleCollapse() {
@@ -1779,7 +1785,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// The answer a close was held for is done. The person left while it was being
-    /// written, so 3 seconds is too short to read it, and the panel shouldn't stay over
+    /// written, so the usual grace period is too short to read it, and the panel shouldn't stay over
     /// their work for good either.
     private func answerSettled() {
         guard collapseHeldForAnswer else { return }
@@ -1957,9 +1963,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func pointerMoved() {
-        let action = hoverIntent.pointerMoved(inZone: pointerInHoverZone(),
-                                              buttonsDown: NSEvent.pressedMouseButtons != 0,
-                                              collapsed: canHoverOpen)
+        // Every pointer move anywhere on screen lands here. Outside the hover
+        // zone the answer never depends on `collapsed` (HoverIntent), so the
+        // setup gate behind canHoverOpen is only read inside it.
+        let inZone = pointerInHoverZone()
+        let action = hoverIntent.pointerMoved(inZone: inZone,
+                                              buttonsDown: inZone && NSEvent.pressedMouseButtons != 0,
+                                              collapsed: inZone && canHoverOpen)
         switch action {
         case .beginDwell: beginHoverDwell()
         case .cancelDwell: cancelHoverDwell()
@@ -2048,8 +2058,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                                       canWiden: layout.canWiden))
             }
         }
+        // One fit per run-loop turn however many callers asked: each fit lays
+        // the whole panel out to measure it, and one state change can ask
+        // several times (a streamed flush asks, and so does the height change
+        // it causes).
         model.onResize = { [weak self] in
-            DispatchQueue.main.async { self?.panel?.resizeToFit() }
+            guard let self, !self.resizeQueued else { return }
+            self.resizeQueued = true
+            DispatchQueue.main.async { [weak self] in
+                self?.resizeQueued = false
+                self?.panel?.resizeToFit()
+            }
         }
         model.onResizeNow = { [weak self] in self?.panel?.resizeToFit() }
         model.requestExpand = { [weak self] in self?.expand() }
@@ -3656,9 +3675,9 @@ extension AppDelegate {
         model.requestExpand = { expanded += 1 }
         model.collapsed = true
         precondition(!delegate.settingsSetupOnScreen, "A closed panel shows no guide")
-        model.openSettings(section: .google)
+        model.openSettings(section: .privacy)
         NotificationCenter.default.removeObserver(observer)
-        precondition(expanded == 1 && model.showingQuickSettings && QuickSettingsSection.saved() == .google
+        precondition(expanded == 1 && model.showingQuickSettings && QuickSettingsSection.saved() == .privacy
                      && NotchModelsPage.saved() == .setup && moved == 2,
                      "From a closed panel it asks for the open, and a section alone leaves the Models page")
         model.collapsed = false

@@ -240,7 +240,8 @@ struct AboutYouView: View {
                     .font(.harbor(.footnote, on: .window)).foregroundStyle(ChatTheme.amber)
             }
             if model.loaded && !model.status.hasContent {
-                Text("Nothing here yet. Answer the four questions in the notch, or fill in whatever you like below.")
+                Text("Nothing here yet. Answer the four questions in \(DisplayGeometry.shared.layout.placeName), "
+                     + "or fill in whatever you like below.")
                     .font(.harbor(.footnote, on: .window)).foregroundStyle(ChatTheme.text3)
             }
         }
@@ -269,7 +270,7 @@ struct AboutYouView: View {
                 Button("Save changes") { Task { await model.save() } }
                     .keyboardShortcut("s", modifiers: .command)
                     .disabled(model.busy || !model.loaded || !model.hasChanges)
-                Button("Revisit the questions in the notch") { HarborRouter.shared.open(.knowYou) }
+                Button("Revisit the questions in \(DisplayGeometry.shared.layout.placeName)") { HarborRouter.shared.open(.knowYou) }
                     .disabled(model.busy)
                 Spacer()
                 Button("Erase everything", role: .destructive) { model.confirmingErase = true }

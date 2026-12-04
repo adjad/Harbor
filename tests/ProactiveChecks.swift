@@ -474,6 +474,104 @@ struct ProactiveChecks {
               "never a plan held for another time zone")
         check(BriefHold.pick(current: nil as String?, held: (todayKey, "held"), key: todayKey, failed: true) == nil,
               "never after a failed read")
+        // Emails and texts leave Day's Still to fit and become pages of the Brief's large card.
+        let pageMail = ProactiveTodo(id: "m1", title: "Reply about the lab", source: "mail", who: "Dana Okafor",
+                                     quote: "can you send it by Friday?", dueTs: 100, dueLabel: "Fri")
+        let pageText = ProactiveTodo(id: "m2", title: "Pick a time", source: "messages", who: "Jo")
+        let pageCarded = ProactiveTodo(id: "m3", title: "Thanks for the extension", source: "mail", cardID: "card-1")
+        let pageReminder = ProactiveTodo(id: "r1", title: "Readings", source: "reminders")
+        let pageAgain = ProactiveTodo(id: "m4", title: "Reply about the lab!", source: "mail")
+        let pagesFound = BriefReady.messageTodos([pageMail, pageText, pageCarded, pageReminder, pageAgain], cardIDs: ["card-1"], isOpen: { _ in true })
+        check(pagesFound.map { $0.id } == ["m1", "m2"],
+              "only emails and texts become pages, once each, and none a card already shows")
+        check(BriefReady.messageTodos([pageMail], cardIDs: [], isOpen: { _ in false }).isEmpty, "a done or cleared one is no page")
+        check(BriefReady.todoTag(pageMail, now: 200) == "OVERDUE" && BriefReady.todoTag(pageMail, now: 50) == "DUE"
+                && BriefReady.todoTag(pageText, now: 50) == "TO DO", "a page's tag says whether it is due")
+        check(BriefReady.todoMeta(pageMail) == "MAIL · FRI" && BriefReady.todoFrom(pageMail) == "From Dana Okafor"
+                && BriefReady.todoFrom(pageCarded) == nil, "a page says where it came from, when and who sent it")
+        check(BriefReady.todoDid(pageMail, addedToDay: false) == "Harbor made a to-do from this email"
+                && BriefReady.todoDid(pageText, addedToDay: false) == "Harbor made a to-do from this text"
+                && BriefReady.todoDid(pageMail, addedToDay: true) == "Added to your Day", "a page says what Harbor already did")
+        check(BriefReady.todoPageID("m1") != "m1", "a to-do's page id never matches a card's")
+
+        // READY FOR YOU's Emails tab.
+        let tabMail = ProactiveThread(id: "e1", source: "mail", who: "Dana Okafor", title: "Lab report",
+                                      summary: "Asks for the lab report by Friday.", needsReply: true)
+        let tabRead = ProactiveThread(id: "e2", source: "email", who: "Club Team", title: "",
+                                      summary: "Meeting moved to 6.")
+        let tabText = ProactiveThread(id: "e3", source: "messages", who: "Jo", summary: "Call me back")
+        check(BriefReady.emailThreads([tabMail, tabText, tabRead]).map { $0.id } == ["e1", "e2"],
+              "the Emails tab holds emails, in order, and no texts")
+        check(BriefReady.tab(chosen: nil, readyItems: 3, emails: 0) == nil, "no Emails tab without an open email")
+        check(BriefReady.tab(chosen: nil, readyItems: 3, emails: 2) == .ready, "Ready shows first")
+        check(BriefReady.tab(chosen: .emails, readyItems: 3, emails: 2) == .emails, "the chosen tab stays")
+        check(BriefReady.tab(chosen: .ready, readyItems: 0, emails: 2) == .emails, "with nothing else ready, the emails show")
+        check(BriefReady.emailTag(tabMail) == "REPLY" && BriefReady.emailTag(tabRead) == "TO READ", "an email's tag")
+        check(BriefReady.emailMeta(tabMail, time: "9:14 AM") == "MAIL · 9:14 AM", "an email's meta line")
+        check(BriefReady.emailTitle(tabMail) == "Lab report" && BriefReady.emailSummary(tabMail) == "Asks for the lab report by Friday.",
+              "subject as heading, summary under it")
+        check(BriefReady.emailTitle(tabRead) == "Meeting moved to 6." && BriefReady.emailSummary(tabRead) == nil,
+              "no subject: the summary is the heading, once")
+        check(BriefReady.emailPageID("e1") != BriefReady.todoPageID("e1") && BriefReady.emailPageID("e1").hasPrefix(BriefReady.emailPageID("")),
+              "an email's page id is its own")
+        check(BriefReady.emailDid(tabMail).contains("reply") && BriefReady.emailDid(tabRead).contains("reading"),
+              "an email says what Harbor did")
+        // The Emails tab is the one place for email: drafted replies, threads and mail to-dos.
+        let draftedMail = ProactiveCard(id: "c-reply", title: "Reply to Dana", sources: [.init(kind: "mail", ref: "mail:x1", who: "Dana Okafor")],
+                                      action: .init(method: "email_reply", draft: "Hi Dana, Friday works."))
+        let remindMail = ProactiveCard(id: "c-remind", title: "Remind me", sources: [.init(kind: "mail", ref: "mail:x1", who: "Dana Okafor")],
+                                       action: .init(method: "reminder"))
+        let draftedText = ProactiveCard(id: "c-text", title: "Reply to Jo", sources: [.init(kind: "messages", ref: "msg:j1", who: "Jo")],
+                                      action: .init(method: "text_reply", draft: "ok"))
+        check(BriefReady.isEmailCard(draftedMail) && !BriefReady.isEmailCard(remindMail) && !BriefReady.isEmailCard(draftedText)
+                && !BriefReady.isEmailCard(ProactiveCard(id: "bare")), "a drafted reply to an email is an Emails page; texts and reminders stay on Ready")
+        let todoMail = ProactiveTodo(id: "q1", title: "Send the form", source: "mail", who: "Pat Lin")
+        let todoDup = ProactiveTodo(id: "q2", title: "Lab report due", source: "mail", who: "Dana Okafor")
+        let todoSame = ProactiveTodo(id: "q3", title: "Sign up", source: "email", who: "club team")
+        let todoTitled = ProactiveTodo(id: "q5", title: "Confirm", source: "mail", who: "Dana Okafor, registrar")
+        let todoText = ProactiveTodo(id: "q4", title: "Call back", source: "messages", who: "Jo")
+        let todoAll = [todoMail, todoDup, todoSame, todoText, todoTitled]
+        check(BriefReady.emailTodos(todoAll, besides: [tabMail, tabRead], cards: [draftedMail]).map { $0.id } == ["q1"],
+              "a mail to-do joins the tab unless its email already shows (thread or reply card)")
+        check(BriefReady.otherTodos(todoAll).map { $0.id } == ["q4"], "otherTodos keeps only the non-email to-dos")
+        check(BriefReady.tab(chosen: nil, readyItems: 0, emails: 1) == .emails && BriefReady.tab(chosen: .ready, readyItems: 0, emails: 1) == .emails,
+              "one drafted email is enough for the tabs; with Ready empty, Emails is the default")
+
+        // The Emails tab as a board: Act now, This week, Whenever.
+        let boardNow: Double = 1_800_000_000
+        let day: Double = 86_400
+        check(BriefReady.EmailColumn.allCases.map(\.spoken) == ["Act now", "This week", "Whenever"], "three columns, in order")
+        check(BriefReady.column(card: draftedMail) == .actNow, "a drafted reply is Act now")
+        check(BriefReady.column(tabMail, now: boardNow) == .actNow, "an email that needs a reply is Act now")
+        let freshRead = ProactiveThread(id: "e4", source: "mail", title: "Week 10 is open", receivedTs: boardNow - 3_600)
+        let oldRead = ProactiveThread(id: "e5", source: "mail", title: "Newsletter", receivedTs: boardNow - 4 * day)
+        check(BriefReady.column(freshRead, now: boardNow) == .thisWeek, "a fresh email to read is This week")
+        check(BriefReady.column(oldRead, now: boardNow) == .whenever, "an older email to read is Whenever")
+        check(BriefReady.column(tabRead, now: boardNow) == .whenever, "an email to read with no time is Whenever")
+        func dueIn(_ seconds: Double?) -> ProactiveTodo {
+            var todo = ProactiveTodo(id: "d", title: "Form", source: "mail")
+            todo.dueTs = seconds.map { boardNow + $0 }
+            return todo
+        }
+        check(BriefReady.column(dueIn(-day), now: boardNow) == .actNow, "overdue is Act now")
+        check(BriefReady.column(dueIn(day), now: boardNow) == .actNow, "due tomorrow is Act now")
+        check(BriefReady.column(dueIn(4 * day), now: boardNow) == .thisWeek, "due in four days is This week")
+        check(BriefReady.column(dueIn(nil), now: boardNow) == .thisWeek, "a to-do with no date is This week")
+        check(BriefReady.column(dueIn(10 * day), now: boardNow) == .whenever, "due in ten days is Whenever")
+        // Its reply mark: drafted (one tap from sending), Harbor can draft, or none.
+        let canAnswer = ProactiveThread(id: "e6", source: "mail", who: "Dana", title: "Lab", needsReply: true,
+                                        replyRef: ["message_id": "<m1@x>"])
+        check(BriefReady.replyState(card: draftedMail) == .drafted, "a drafted reply is marked drafted")
+        check(BriefReady.replyState(card: remindMail) == .none, "a card with no draft is not")
+        check(BriefReady.replyState(canAnswer) == .canDraft, "a reply Harbor can write is marked so")
+        check(BriefReady.replyState(tabMail) == .none, "no message id: Harbor can't draft it")
+        check(BriefReady.replyState(freshRead) == .none, "nothing to answer: no mark")
+        check(BriefReady.replyMark(.drafted) == "Reply drafted" && BriefReady.replyMark(.canDraft) == "Harbor can draft"
+                && BriefReady.replyMark(.none) == nil, "the mark's words")
+        check(BriefReady.replyMarkHelp(.drafted)?.contains("only when you tap Send") == true
+                && BriefReady.replyMarkHelp(.canDraft)?.contains("Nothing sends by itself") == true,
+              "the mark says nothing goes out without a tap")
+        check(BriefReady.draftedCount(2) == "2 drafted" && BriefReady.draftedCount(0) == nil, "ACT NOW counts its drafted replies")
         print("Proactive checks: \(count) passed")
     }
 }

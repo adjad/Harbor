@@ -13,6 +13,11 @@ app completes the exact native reminder, checking its title and due time, and re
 completion back; the row leaves only on that verified result. Both answers run only on
 the user's explicit click.
 
+A Google task (service/google_tasks_source.py) on the same rows takes the same two
+answers through Google: Mark done and Cancel each read the task back first and act only
+while it still has the title and date the row showed (a read just before the change,
+which narrows but cannot close the window: Google Tasks has no conditional write).
+
 Cancel (the Day tab's reminder rows, 2026-11-18) deletes one dated reminder through
 the same verified removal Ask's cancel uses (assistant_tools._retire): the app deletes
 the exact native reminder, checking its title and due time, and reads back that it is
@@ -91,12 +96,22 @@ def reminder_for(store, item_id: str) -> dict | None:
     return reminder_where(store, lambda cid: key("reminders", cid) == item_id)
 
 
+def _google_task(item_id: str) -> dict | None:
+    """The Google task the row names (its Day id is key("reminders", its id)), dated or
+    not: Mark done completes an undated one too."""
+    try:
+        from service import google_tasks_source
+        return google_tasks_source.row_for_day_item(item_id)
+    except Exception:  # noqa: BLE001 — no Google copy is no target
+        return None
+
+
 @router.post("/{item_id}/done")
 async def done(body: Answer, request: Request, item_id: str = Path(pattern=_ITEM_ID)):
     _native_only(request)
     from service.assistant.daily_workspace import clean, needs_you_fingerprint
     store = _store()
-    row = reminder_for(store, item_id)
+    row = reminder_for(store, item_id) or _google_task(item_id)
     if row is None:
         raise HTTPException(404, "That reminder is no longer in your list.")
     if needs_you_fingerprint(clean(row["title"]), row["when_ts"]) != body.fingerprint:
@@ -123,12 +138,23 @@ async def cancel(body: CancelAnswer, request: Request, item_id: str = Path(patte
     _native_only(request)
     from service.assistant.daily_workspace import clean, needs_you_fingerprint
     store = _store()
-    row = reminder_for(store, item_id)
+    row = reminder_for(store, item_id) or _google_task(item_id)
     if row is None:
         raise HTTPException(404, "That reminder is no longer in your list.")
+    if row.get("source") == "google_tasks" and row.get("when_ts") is None:
+        # The Day never offers Cancel without a due date; say what is true if asked.
+        raise HTTPException(409, "That Google task has no due date; nothing was deleted. "
+                                 "Ask Harbor to delete it by name.")
     if needs_you_fingerprint(clean(row["title"]), row["when_ts"]) != needs_you_fingerprint(clean(body.title), body.due_ts):
         # It changed since the row was drawn: remove only what the user saw.
         raise HTTPException(409, "That reminder changed; nothing was cancelled.")
+    if row.get("source") == "google_tasks":
+        from service import google_tasks_source
+        ok, message = await google_tasks_source.delete(row)
+        if not ok:
+            raise HTTPException(502, message.strip("()").removeprefix("error: ").rstrip(". ") + ".")
+        await _changed()
+        return {"ok": True, "id": item_id, "decision": "cancelled"}
     from service.tools.assistant_tools import _retire
     error = await _retire(row)
     if error:

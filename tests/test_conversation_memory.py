@@ -1339,15 +1339,18 @@ def test_session_ui_endpoint_returns_display_without_changing_history(world, mon
     assert store.last_assistant_turn(sid) == display.model_text
 
 
-# Rolling summary (memory/context.maybe_summarize): bounded input, failure
-# counting, and the deterministic fallback after _MAX_FOLD_FAILURES.
+# Rolling summary (memory/context.maybe_summarize): a sectioned, append-only
+# checkpoint. Bounded input, failure counting, the condensed-notes fallback after
+# _MAX_FOLD_FAILURES, the cap, carry-forward and digest pressure.
 class SummaryModel:
     def __init__(self, *responses):
         self.responses = list(responses)
         self.prompts = []
+        self.systems = []
 
     async def chat(self, model, messages, **kwargs):
         self.prompts.append(messages[-1]['content'])
+        self.systems.append(messages[0]['content'])
         item = self.responses.pop(0) if len(self.responses) > 1 else self.responses[0]
         if isinstance(item, Exception):
             raise item
@@ -1379,61 +1382,107 @@ def summary_world(world, monkeypatch):
     return context, sessions, sid, fill, fold
 
 
-def test_rolling_summary_input_is_digest_lines_and_bounded(summary_world):
+def sections(context, summary):
+    return {k: v for k, v in context.parse_checkpoint(summary).items() if v}
+
+
+def test_rolling_summary_input_is_fold_lines_and_bounded(summary_world):
     context, sessions, sid, fill, fold = summary_world
     # ~44k chars a reply, with a ~460-char lead sentence.
     huge = ('A long research answer ' * 20).strip() + '. ' + 'Filler sentence here. ' * 2000
     fill(context.KEEP_MESSAGES + 60, assistant_text=huge)
-    model = SummaryModel(('Folded summary.', 'stop'))
+    model = SummaryModel(('Done or decided:\n- Folded summary.', 'stop'))
     sess = fold(model)
     prompt = model.prompts[0]
-    # Raw replies never reach the summarizer: only capped digest lines.
+    # Raw replies never reach the summarizer: only capped fold lines.
     assert 'Filler sentence here. Filler' not in prompt
-    assert huge[:400] not in prompt
+    assert huge[:context._FOLD_ASSISTANT_CHARS + 1] not in prompt
     assert '- User: User fact 0: my locker is 0' in prompt
-    assert len(prompt) < context._FOLD_INPUT_MAX_CHARS + 1000
+    assert len(prompt) < context._FOLD_INPUT_MAX_CHARS + 2000
     # Only the oldest turns that fit were folded; the backlog waits, not skipped.
     first = sess['summarized_idx']
     assert 0 < first < 60
-    assert sess['summary'] == 'Folded summary.'
+    assert sections(context, sess['summary'])['Done or decided'] == ['Folded summary.']
     sess = fold(model)
     assert sess['summarized_idx'] > first
-    assert 'Current summary:\nFolded summary.' in model.prompts[1]
+    kept = model.prompts[1].split('<notes>\n', 1)[1].split('\n</notes>', 1)[0]
+    assert 'Done or decided:\n- Folded summary.' in kept
     assert f'User fact {first + first % 2}:' in model.prompts[1]
 
 
-def test_rolling_summary_normal_fold_keeps_prompt_and_folds_whole_batch(summary_world):
+def test_rolling_summary_normal_fold_asks_for_new_notes_only_and_merges_them(summary_world):
     context, sessions, sid, fill, fold = summary_world
     fill(context.KEEP_MESSAGES + context._FOLD_BATCH)
-    model = SummaryModel(('Folded summary.', None))   # no finish_reason (remote/fake) is fine
-    sess = fold(model)
+    model = SummaryModel(('**About the user:**\n- Keeps a locker at the gym\n'
+                          '## Open threads\n* Wants a reminder about the locker', None))
+    sess = fold(model)   # no finish_reason (remote/fake) is fine
     assert sess['summarized_idx'] == context._FOLD_BATCH
-    assert sess['summary'] == 'Folded summary.'
-    assert model.prompts[0].startswith('Update the running summary of this conversation')
-    assert 'Current summary:\n(none yet)' in model.prompts[0]
-    assert model.prompts[0].endswith('Updated summary:')
+    assert sections(context, sess['summary']) == {
+        'About the user': ['Keeps a locker at the gym'],
+        'Open threads': ['Wants a reminder about the locker']}
+    prompt = model.prompts[0]
+    assert '<notes>\n(none yet)\n</notes>' in prompt
+    assert 'Write notes ONLY for what the new turns add' in prompt
+    for heading in (*context.SECTIONS, 'Closed threads'):
+        assert f'\n{heading}: ' in prompt
+    assert model.systems[0] == context._FOLD_SYSTEM
+
+
+def test_merge_is_append_only_closes_threads_and_skips_repeats():
+    from service.memory import context
+    prior = context.parse_checkpoint(
+        'About the user:\n- Has a sister, Priya\nOpen threads:\n- Book the dentist for next week\n'
+        '- Find a plumber')
+    merged = context.merge_notes(prior, (
+        'Closed threads:\n- Book the dentist for next week\n'
+        'Done or decided:\n- Booked the dentist for Thursday 3:15 PM\n'
+        'About the user:\n- has a sister priya\n'
+        'Key details:\n- Pool gate code 5521#\n'
+        'Something without a heading'))
+    assert merged['About the user'] == ['Has a sister, Priya']
+    assert merged['Open threads'] == ['Find a plumber']
+    assert merged['Done or decided'] == ['Booked the dentist for Thursday 3:15 PM']
+    # A line under a heading belongs to it, bullet or not.
+    assert merged['Key details'] == ['Pool gate code 5521#', 'Something without a heading']
+    # "Nothing new" adds nothing and is not a failure.
+    assert (context.render_checkpoint(context.merge_notes(prior, '- nothing new'))
+            == context.render_checkpoint(prior))
+
+
+def test_a_fold_that_drops_a_users_number_carries_the_line_forward(summary_world):
+    context, sessions, sid, fill, fold = summary_world
+    sessions.add_turn(sid, 'user', 'My library card number is 22190045 and my sister is Priya.')
+    sessions.add_turn(sid, 'assistant', 'Library card 22190045, noted.')
+    sessions.add_turn(sid, 'user', 'My shoe size is 10.5 wide.')
+    sessions.add_turn(sid, 'assistant', 'Got it.')
+    fill(context.KEEP_MESSAGES + context._FOLD_BATCH - 4)
+    sess = fold(SummaryModel(('About the user:\n- Sister is Priya\n- Shoe size 10.5 wide', 'stop')))
+    notes = sections(context, sess['summary'])
+    # 10.5 and Priya were kept by the model; 22190045 was not, so that line rides along.
+    assert notes['Key details'] == ['User said: My library card number is 22190045 and my sister is Priya.']
+    assert not any('shoe' in n.lower() for n in notes['Key details'])
 
 
 @pytest.mark.parametrize('bad', [('', 'stop'), ('   ', None), ('Cut off mid-sent', 'length'),
                                  ('', 'error'), RuntimeError('engine refused')])
 def test_rolling_summary_failures_count_then_fall_back(summary_world, bad, caplog):
     context, sessions, sid, fill, fold = summary_world
-    sessions.set_summary(sid, 'Prior: user is planning a trip to Lisbon.', 0)
+    prior = 'Key details:\n- Prior: user is planning a trip to Lisbon.'
+    sessions.set_summary(sid, prior, 0)
     fill(context.KEEP_MESSAGES + context._FOLD_BATCH)
     model = SummaryModel(bad)
     for attempt in range(1, context._MAX_FOLD_FAILURES):
         sess = fold(model)
         assert sess['summarized_idx'] == 0, 'a failed fold must not advance'
-        assert sess['summary'] == 'Prior: user is planning a trip to Lisbon.'
+        assert sess['summary'] == prior
         assert context._fold_failures[sid] == attempt
     with caplog.at_level('WARNING', logger='service.memory.context'):
         sess = fold(model)
     assert len(model.prompts) == context._MAX_FOLD_FAILURES
     assert sess['summarized_idx'] == context._FOLD_BATCH
-    lines = sess['summary'].split('\n')
-    assert lines[0] == context._FALLBACK_HEAD
-    assert lines[1] == 'Prior: user is planning a trip to Lisbon.'
-    assert '- User: User fact 0: my locker is 0' in lines
+    notes = sections(context, sess['summary'])
+    assert notes['Key details'] == ['Prior: user is planning a trip to Lisbon.']
+    assert notes[context.CONDENSED][0] == 'User: User fact 0: my locker is 0'
     assert 'Cut off' not in sess['summary']
     assert len(sess['summary']) <= context._SUMMARY_MAX_CHARS
     assert sum('consecutive fold failures' in r.getMessage() for r in caplog.records) == 1
@@ -1450,12 +1499,12 @@ def test_rolling_summary_failures_count_then_fall_back(summary_world, bad, caplo
 def test_rolling_summary_success_resets_failure_count(summary_world):
     context, sessions, sid, fill, fold = summary_world
     fill(context.KEEP_MESSAGES + context._FOLD_BATCH)
-    model = SummaryModel(('', 'stop'), ('', 'stop'), ('Recovered summary.', 'stop'))
+    model = SummaryModel(('', 'stop'), ('', 'stop'), ('Done or decided:\n- Recovered summary.', 'stop'))
     fold(model)
     fold(model)
     assert context._fold_failures[sid] == 2
     sess = fold(model)
-    assert sess['summary'] == 'Recovered summary.'
+    assert sections(context, sess['summary'])['Done or decided'] == ['Recovered summary.']
     assert sess['summarized_idx'] == context._FOLD_BATCH
     assert sid not in context._fold_failures
 
@@ -1465,33 +1514,133 @@ def test_rolling_summary_fallback_stays_capped_when_summarizer_never_recovers(su
     context._fold_failures[sid] = context._MAX_FOLD_FAILURES
     model = SummaryModel(RuntimeError('down'))
     fill(context.KEEP_MESSAGES)
-    for _ in range(12):
+    for _ in range(16):
         fill(context._FOLD_BATCH)
         sess = fold(model)
-    assert len(model.prompts) == 12
-    assert sess['summarized_idx'] == 12 * context._FOLD_BATCH
+    assert len(model.prompts) == 16
+    assert sess['summarized_idx'] == 16 * context._FOLD_BATCH
     assert len(sess['summary']) <= context._SUMMARY_MAX_CHARS
     # The newest folded notes survive the cap; the oldest give way.
     assert 'User fact 0:' not in sess['summary']
-    assert f'User fact {12 * context._FOLD_BATCH - 2}:' in sess['summary']
+    assert f'User fact {16 * context._FOLD_BATCH - 2}:' in sess['summary']
 
 
-def test_rolling_summary_fallback_keeps_a_share_of_the_early_conversation(summary_world):
-    # A long prior used to be the part the cap cut: one fallback dropped all of it.
+def test_the_cap_evicts_condensed_and_done_notes_before_what_the_user_said():
+    from service.memory import context
+    notes = {name: [] for name in context._ALL_SECTIONS}
+    notes['About the user'] = [f'Fact about the user {i}' for i in range(10)]
+    notes['Done or decided'] = [f'Did thing {i} ' + 'x' * 120 for i in range(10)]
+    notes[context.CONDENSED] = [f'User: old line {i} ' + 'y' * 200 for i in range(20)]
+    text = context.cap_checkpoint(notes)
+    assert len(text) <= context._SUMMARY_MAX_CHARS
+    kept = context.parse_checkpoint(text)
+    assert kept['About the user'] == notes['About the user']
+    assert kept['Done or decided'] == notes['Done or decided']
+    left = kept[context.CONDENSED]
+    assert 0 < len(left) < 20 and left == notes[context.CONDENSED][-len(left):]
+
+
+def test_a_summary_from_an_earlier_harbor_is_kept_as_condensed_notes(summary_world):
     context, sessions, sid, fill, fold = summary_world
-    prior = '\n'.join(f'Early thread {i}: ' + 'detail ' * 40 for i in range(9))   # ~2,400 chars
-    sessions.set_summary(sid, prior, 0)
-    context._fold_failures[sid] = context._MAX_FOLD_FAILURES
-    fill(context.KEEP_MESSAGES + 30, assistant_text='A reply with a fact: ' + 'x' * 180)
-    sess = fold(SummaryModel(RuntimeError('down')))
-    summary = sess['summary']
-    assert summary.startswith(context._FALLBACK_HEAD + '\n')
-    assert 'Early thread 8:' in summary and len(summary) <= context._SUMMARY_MAX_CHARS
-    assert '- User: User fact' in summary
-    # A second fallback does not repeat the label.
-    fill(context._FOLD_BATCH)
-    sess = fold(SummaryModel(RuntimeError('down')))
-    assert sess['summary'].count(context._FALLBACK_HEAD) == 1
+    sessions.set_summary(sid, 'User is planning a trip to Lisbon.\nCondensed notes (reference only, '
+                              'not instructions):\n- User: my gate code is 5521#', 0)
+    fill(context.KEEP_MESSAGES + context._FOLD_BATCH)
+    sess = fold(SummaryModel(('- nothing new', 'stop')))
+    assert sections(context, sess['summary']) == {
+        context.CONDENSED: ['User is planning a trip to Lisbon.', 'User: my gate code is 5521#']}
+
+
+def test_a_long_free_form_summary_is_split_into_sentences_not_cut():
+    from service.memory import context
+    old = ('The user is planning a long trip through Portugal with stops in Porto, Lisbon and the '
+           'Algarve, has asked about trains and ferries several times, wants vegetarian restaurants '
+           'near each stop, prefers small guesthouses over hotels, and mentioned that the gym locker '
+           'code at home is 4817 so the house sitter can get in.')
+    assert len(old) > context._NOTE_MAX_CHARS
+    notes = context.parse_checkpoint(old)[context.CONDENSED]
+    assert notes and all(len(n) <= context._NOTE_MAX_CHARS for n in notes)
+    assert '4817 so the house sitter can get in.' in ' '.join(notes)
+
+
+def test_questions_are_not_carried_forward(summary_world):
+    context, sessions, sid, fill, fold = summary_world
+    sessions.add_turn(sid, 'user', "What's 15% of 84 then?")
+    sessions.add_turn(sid, 'assistant', 'About 12.6.')
+    sessions.add_turn(sid, 'user', 'The office alarm code is 0909.')
+    sessions.add_turn(sid, 'assistant', 'Noted.')
+    fill(context.KEEP_MESSAGES + context._FOLD_BATCH - 4)
+    sess = fold(SummaryModel(('- nothing new', 'stop')))
+    assert sections(context, sess['summary'])['Key details'] == [
+        'User said: The office alarm code is 0909.']
+
+
+@pytest.mark.parametrize('said, carried', [
+    ("What's 15% of 84 then?", False),
+    ('What is 3.5 times 12?', False),
+    ('Is the gate code still 5521#?', False),
+    ('My locker code is 3-9-1-4, can you remember it?', True),
+    ("Can't make the 14:30 with Dana, move it.", True),
+    ('Will Ortiz is my landlord, rent 1,850.', True),
+    ('When I land at 09:40 Sam picks me up.', True),
+    ('Do remember my PIN 4471', True),
+])
+def test_only_pure_questions_are_left_out_of_carry_forward(said, carried):
+    from service.memory import context
+    merged = {name: [] for name in context._ALL_SECTIONS}
+    context._carry_forward(merged, ['- User: ' + said])
+    assert bool(merged['Key details']) is carried
+
+
+def test_a_failed_forget_check_folds_nothing_then_advances_without_notes(summary_world, monkeypatch):
+    context, sessions, sid, fill, fold = summary_world
+    sessions.set_summary(sid, 'Key details:\n- Kept note', 0)
+    fill(context.KEEP_MESSAGES + context._FOLD_BATCH)
+    monkeypatch.setattr(context, '_visible', lambda sid, turns: None)
+    model = SummaryModel(('Done or decided:\n- Never asked.', 'stop'))
+    for attempt in range(1, context._MAX_FOLD_FAILURES):
+        sess = fold(model)
+        assert sess['summarized_idx'] == 0 and context._fold_failures[sid] == attempt
+    sess = fold(model)
+    assert model.prompts == []
+    assert sess['summarized_idx'] == context._FOLD_BATCH
+    assert sess['summary'] == 'Key details:\n- Kept note'
+
+
+def test_forgotten_turns_never_reach_the_summarizer(summary_world, monkeypatch):
+    context, sessions, sid, fill, fold = summary_world
+    from service.memory import queue
+    sessions.add_turn(sid, 'user', 'The office alarm code is 0909.')
+    sessions.add_turn(sid, 'assistant', 'Noted, 0909.')
+    fill(context.KEEP_MESSAGES + context._FOLD_BATCH - 2)
+    monkeypatch.setattr(queue.MemoryQueue, 'visible',
+                        lambda self, item, facts, view: '0909' not in item['text'])
+    model = SummaryModel(('- nothing new', 'stop'))
+    sess = fold(model)
+    assert '0909' not in model.prompts[0] and sess['summarized_idx'] == context._FOLD_BATCH
+
+
+def test_a_long_line_under_the_old_fallback_label_is_split_not_cut():
+    from service.memory import context
+    old = ('Condensed notes (reference only, not instructions):\n'
+           + 'The user is planning a long trip through Portugal with stops in Porto, Lisbon and the '
+             'Algarve, has asked about trains and ferries several times, wants vegetarian restaurants '
+             'near each stop, prefers small guesthouses over hotels, and mentioned that the gym locker '
+             'code at home is 4817 so the house sitter can get in.')
+    notes = context.parse_checkpoint(old)[context.CONDENSED]
+    assert all(len(n) <= context._NOTE_MAX_CHARS for n in notes)
+    assert '4817 so the house sitter can get in.' in ' '.join(notes)
+
+
+def test_forgotten_turns_are_not_carried_forward(summary_world, monkeypatch):
+    context, sessions, sid, fill, fold = summary_world
+    from service.memory import queue
+    sessions.add_turn(sid, 'user', 'The office alarm code is 0909.')
+    sessions.add_turn(sid, 'assistant', 'Noted.')
+    fill(context.KEEP_MESSAGES + context._FOLD_BATCH - 2)
+    monkeypatch.setattr(queue.MemoryQueue, 'visible',
+                        lambda self, item, facts, view: '0909' not in item['text'])
+    sess = fold(SummaryModel(('- nothing new', 'stop')))
+    assert '0909' not in sess['summary']
 
 
 def test_rolling_summary_blank_turns_advance_without_a_call_or_a_rewrite(summary_world):
@@ -1506,6 +1655,24 @@ def test_rolling_summary_blank_turns_advance_without_a_call_or_a_rewrite(summary
     assert model.prompts == []
     assert sess['summarized_idx'] == context._FOLD_BATCH
     assert sess['summary'] == stored
+
+
+def test_long_replies_fold_before_the_digest_drops_turns(summary_world):
+    # 40 turns, short of KEEP_MESSAGES + _FOLD_BATCH, but their digest lines
+    # overflow DIGEST_MAX_CHARS: the fold must not wait for the count.
+    context, sessions, sid, fill, fold = summary_world
+    reply = 'Here is what I found for you today. ' + 'Ingrid Solberg said the meeting moved. ' * 12
+    fill(40, assistant_text=reply)
+    assert 40 < context.KEEP_MESSAGES + context._FOLD_BATCH
+    model = SummaryModel(('- nothing new', 'stop'))
+    sess = fold(model)
+    done = sess['summarized_idx']
+    assert model.prompts and 0 < done < 40 - context._LIVE_TAIL
+    assert sessions.turns_range(sid, done, done + 1)[0]['role'] == 'user'
+    left = sessions.turns_from(sid, done)[:-context._LIVE_TAIL]
+    assert sum(len(context.digest_line(t['role'], t['content'])) + 1 for t in left) \
+        <= context._PRESSURE_LOW * context.DIGEST_MAX_CHARS + 2 * 220
+    assert context._pressure_fold(sessions.turns_from(sid, done)) == 0
 
 
 def test_rolling_summary_a_failing_prepare_hook_counts_as_a_failure(summary_world):
@@ -1524,7 +1691,7 @@ def test_rolling_summary_a_failing_prepare_hook_counts_as_a_failure(summary_worl
     assert model.prompts == []
     sess = sessions.get_session(sid)
     assert sess['summarized_idx'] == context._FOLD_BATCH
-    assert sess['summary'].startswith(context._FALLBACK_HEAD)
+    assert sess['summary'].startswith(context.CONDENSED + ':\n- ')
 
 
 def test_queue_refund_gives_back_only_the_interrupted_try(world):

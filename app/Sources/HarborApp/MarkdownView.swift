@@ -484,3 +484,66 @@ private struct CodeBlockCard: View {
         .help(label)
     }
 }
+
+/// A finished answer that arrived in one piece, shown rolling in as if it were
+/// being written. Ask's agent path checks a reply before publishing it, so it
+/// never streams; this gives it the same live feel without showing anything
+/// unchecked. The roll is a pure function of `start` and the clock, so the live
+/// answer and the finished reply that replaces it continue the same roll, and
+/// a reply shown again later (panel reopened) is simply whole.
+///
+/// The full text is laid out hidden underneath from the first frame, so the
+/// panel takes its final height once and the words fill a still area instead
+/// of pushing the layout on every tick.
+struct RollingMarkdown: View {
+    let text: String
+    let start: Date?
+    var reduceMotion = false
+    @State private var finished = false
+
+    /// Characters per second: at least `minRate`, and fast enough that a long
+    /// reply is whole within `maxDuration`.
+    static let minRate: Double = 450
+    static let maxDuration: Double = 2.0
+
+    static func duration(for count: Int) -> Double {
+        min(Double(count) / minRate, maxDuration)
+    }
+
+    /// The prefix shown `elapsed` seconds in, cut at the end of a word so a
+    /// half-written word or marker never shows.
+    static func prefix(_ text: String, elapsed: Double) -> String {
+        let total = text.count
+        let d = duration(for: total)
+        guard d > 0, elapsed < d else { return text }
+        let shown = max(0, Int(Double(total) * elapsed / d))
+        guard shown < total else { return text }
+        var end = text.index(text.startIndex, offsetBy: shown)
+        while end < text.endIndex, !text[end].isWhitespace { end = text.index(after: end) }
+        return String(text[..<end])
+    }
+
+    var body: some View {
+        if finished || reduceMotion || start == nil || Self.isDone(text, start: start) {
+            MarkdownView(text: text)
+        } else if let start {
+            ZStack(alignment: .topLeading) {
+                MarkdownView(text: text).hidden().accessibilityHidden(true)
+                TimelineView(.periodic(from: start, by: 1.0 / 30)) { context in
+                    let shown = Self.prefix(text, elapsed: context.date.timeIntervalSince(start))
+                    MarkdownView(text: StreamingMarkdown.withoutOpenBold(shown))
+                }
+            }
+            .task(id: text) {
+                let left = start.addingTimeInterval(Self.duration(for: text.count)).timeIntervalSinceNow
+                if left > 0 { try? await Task.sleep(for: .seconds(left)) }
+                if !Task.isCancelled { finished = true }
+            }
+        }
+    }
+
+    static func isDone(_ text: String, start: Date?) -> Bool {
+        guard let start else { return true }
+        return Date().timeIntervalSince(start) >= duration(for: text.count)
+    }
+}

@@ -1,6 +1,6 @@
 import Foundation
 
-/// What the notch's Settings ▸ Google and onboarding know about Google, read from
+/// What the notch's Settings ▸ Privacy and onboarding know about Google, read from
 /// GET /assistant/gmail/status. Pure (Foundation only) so the contract checks
 /// in tests/GoogleConnectChecks.swift compile it alone.
 ///
@@ -28,6 +28,9 @@ struct GoogleStatus: Equatable {
         /// `workspaceDeclined` were left unticked rather than never asked.
         var workspaceRequested = false
         var workspaceDeclined: [String] = []
+        /// Google Tasks for this account (gmail_source status rows, tasks_*); nil
+        /// from a service that has no Google Tasks.
+        var tasks: GoogleTasks? = nil
 
         /// The one status line under the address.
         var statusLine: String {
@@ -64,7 +67,8 @@ struct GoogleStatus: Equatable {
                            note: row["note"] as? String ?? "",
                            calendar: row["calendar"] as? Bool,
                            workspaceRequested: row["workspace_requested"] as? Bool ?? false,
-                           workspaceDeclined: (row["workspace_declined"] as? [Any] ?? []).compactMap { $0 as? String })
+                           workspaceDeclined: (row["workspace_declined"] as? [Any] ?? []).compactMap { $0 as? String },
+                           tasks: GoogleTasks.parse(row))
         }
     }
 
@@ -98,6 +102,40 @@ struct GoogleStatus: Equatable {
     }
 }
 
+/// One account's Google Tasks: Harbor's second to-do back end beside Apple Reminders.
+/// `state` is on, off, needs_reconnect (the sign-in lacks the Tasks write scope; it may
+/// still read them) or attention; `message` is the one line Settings shows.
+struct GoogleTasks: Equatable {
+    struct TaskList: Identifiable, Equatable {
+        let id: String
+        let title: String
+        let on: Bool
+    }
+    enum State: String {
+        case on, off, needsReconnect = "needs_reconnect", attention
+    }
+    let state: State
+    let enabled: Bool
+    let message: String
+    let lists: [TaskList]
+
+    /// Reconnect is offered exactly when a new sign-in adds the Tasks scope.
+    var needsReconnect: Bool { state == .needsReconnect }
+    /// The list chips show only when there is a choice to make.
+    var showsLists: Bool { enabled && lists.count > 1 }
+
+    static func parse(_ row: [String: Any]) -> GoogleTasks? {
+        guard let raw = row["tasks"] as? String else { return nil }
+        let state = State(rawValue: raw) ?? .attention
+        let lists = (row["tasks_lists"] as? [[String: Any]] ?? []).compactMap { entry -> TaskList? in
+            guard let id = entry["id"] as? String, !id.isEmpty else { return nil }
+            return TaskList(id: id, title: entry["title"] as? String ?? "Tasks", on: entry["on"] as? Bool ?? true)
+        }
+        return GoogleTasks(state: state, enabled: row["tasks_enabled"] as? Bool ?? (state != .off),
+                           message: row["tasks_message"] as? String ?? "", lists: lists)
+    }
+}
+
 /// An account note is shown once: "Not now" hides that exact note for that
 /// account until the backend says something different.
 enum GoogleAccountNote {
@@ -126,7 +164,7 @@ enum GoogleConsentCopy {
 ///
 /// Only for a new user: no Google account connected and an OAuth client to
 /// connect with. Accounts, Reconnect and Disconnect & erase are in the notch's
-/// Settings ▸ Google (NotchSettingsGoogle). A sign-in started from the row keeps
+/// Settings ▸ Privacy (NotchSettingsGoogle). A sign-in started from the row keeps
 /// it visible until that sign-in ends, so its progress line isn't cut off the
 /// moment the account is saved.
 enum NotchGoogleVisibility {
@@ -147,6 +185,7 @@ enum GoogleErase {
         if erased("mail") { done.append("mail") }
         if erased("calendar") { done.append("calendar events") }
         if erased("proactive") { done.append("to-dos") }
+        if erased("google_tasks") { done.append("Google Tasks copy") }
         let removed = (r["removed"] as? [String] ?? []).contains(account)
         var line = removed ? "Disconnected \(account)" : "\(account) was not connected"
         if !done.isEmpty { line += " and erased its " + ListFormatter.localizedString(byJoining: done) }

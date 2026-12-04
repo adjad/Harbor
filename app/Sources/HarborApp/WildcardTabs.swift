@@ -2,7 +2,7 @@ import Foundation
 
 // Customize Harbor: who the person is picks the notch's wildcard tabs (the
 // strip is always Ask, Brief and Day, then at most two of Meet, Study and
-// Ideate) and, for someone who builds things, the Ideate variant.
+// Ideate) and, for someone who makes things, the mode Ideate starts in.
 //
 // Pure logic and a UserDefaults-backed store, Foundation only, so
 // tests/WildcardTabsChecks.swift compiles it with NotchTab.swift and
@@ -102,8 +102,10 @@ enum QuaysidePersona: String, CaseIterable, Equatable {
         switch self {
         case .studentHighSchool, .studentCollege: tabs = [.study]
         case .studentGrad: tabs = [.study, .meet]
-        case .builderUI, .builderDebug, .builderGeneral, .builderElse: tabs = [.ideate]
-        case .builderLearn: tabs = [.ideate, .study]
+        // Ideate brainstorms and sketches; it doesn't write or fix code (Ask does).
+        case .builderUI, .builderGeneral, .builderElse: tabs = [.ideate]
+        case .builderDebug: tabs = []
+        case .builderLearn: tabs = [.study]
         case .meetings, .manager: tabs = [.meet]
         case .creator: tabs = [.ideate]
         case .home, .basics: tabs = []
@@ -111,15 +113,12 @@ enum QuaysidePersona: String, CaseIterable, Equatable {
         return WildcardTabs.validated(tabs)
     }
 
-    /// The Ideate variant this answer starts with; nil when Ideate isn't suggested.
+    /// The mode Ideate starts in for this answer; nil when Ideate isn't suggested.
     var ideateKind: IdeateKind? {
         switch self {
-        case .builderUI: return .ui
-        case .builderDebug: return .debug
-        case .builderLearn: return .learn
-        case .builderGeneral: return .general
-        case .builderElse: return .script
-        case .creator: return .general
+        case .builderUI: return .sketch
+        case .builderGeneral, .builderElse: return .brainstorm
+        case .creator: return .write
         default: return nil
         }
     }
@@ -200,7 +199,7 @@ enum WildcardTabs {
         case .day: return "Your day hour by hour, with to-dos placed on the timeline."
         case .meet: return "Notes from a meeting as you listen: a summary, decisions and action items."
         case .study: return "School work in one place, with study guides and quizzes made from it."
-        case .ideate: return "Describe a small project and Harbor builds it in its own folder, asking before anything risky."
+        case .ideate: return "Brainstorm, refine and sketch out ideas with Harbor's own model."
         }
     }
 
@@ -209,7 +208,7 @@ enum WildcardTabs {
         switch tab {
         case .study: return "School work, guides and quizzes"
         case .meet: return "Meeting notes and action items"
-        case .ideate: return "Build a small project from an idea"
+        case .ideate: return "Brainstorm and sketch out ideas"
         default: return ""
         }
     }
@@ -222,7 +221,7 @@ enum WildcardTabs {
     /// Meet asks for nothing here: the microphone belongs to the moment a meeting starts.
     static let meetNote = "Meet asks for nothing now. It listens only when you start it, and the microphone has to be allowed first."
 
-    static let ideateNote = "Ideate builds in its own folder and asks before anything risky."
+    static let ideateNote = "Ideate is for ideas: it brainstorms, refines, sketches and drafts, and never acts on your Mac."
 
     // MARK: The words and the choice, shared by quick settings and the You step
 
@@ -281,8 +280,8 @@ enum WildcardTabs {
     }
 }
 
-/// The saved persona and Ideate variant. `harbor.ideate.kind` is the key the
-/// Ideate model reads, so the variant set here is the one a new project uses.
+/// The saved persona and the mode Ideate starts in. `harbor.ideate.kind` is the key
+/// the Ideate model reads, so the mode set here is the one the tab opens in.
 enum QuaysidePersonaStore {
     static let personaKey = "harbor.persona"
     static let ideateKindKey = "harbor.ideate.kind"
@@ -301,7 +300,7 @@ enum QuaysidePersonaStore {
     }
 
     /// Saves the persona and applies what it suggests: the wildcard tabs, and
-    /// the Ideate variant when it has one.
+    /// Ideate's starting mode when it has one.
     static func choose(_ persona: QuaysidePersona, defaults: UserDefaults = .standard) {
         defaults.set(persona.rawValue, forKey: personaKey)
         if let kind = persona.ideateKind { defaults.set(kind.rawValue, forKey: ideateKindKey) }

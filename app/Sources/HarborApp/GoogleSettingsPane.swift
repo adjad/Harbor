@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Google accounts, one sign-in per account: the notch's Settings ▸ Google
+/// Google accounts, one sign-in per account: the notch's Settings ▸ Privacy
 /// (NotchSettingsGoogle) and onboarding's Google step both run on this.
 ///
 /// A Google sign-in serves everything: the Google Workspace tools Ask uses
@@ -187,6 +187,22 @@ final class GoogleAccountModel: ObservableObject {
             let response = await request("POST", "assistant/gmail/disconnect", body: ["account": account], timeout: 20)
             message = GoogleErase.note(account: account, response: response)
                 + (response == nil ? "" : " Mail.app's own copy, if any, is untouched.")
+            await refresh()
+        }
+    }
+
+    /// Settings ▸ Privacy ▸ Google Tasks: one account's switch, or one list on or off.
+    func setTasks(_ account: String, enabled: Bool? = nil, list: String? = nil, on: Bool? = nil) {
+        Task {
+            var body: [String: Any] = ["account": account]
+            if let enabled { body["enabled"] = enabled }
+            if let list, let on { body["list_id"] = list; body["list_on"] = on }
+            guard let r = await request("POST", "assistant/google/tasks/settings", body: body, timeout: 20),
+                  r["ok"] as? Bool == true else {
+                message = "Couldn't change Google Tasks for \(account). Try again."
+                await refresh()
+                return
+            }
             await refresh()
         }
     }

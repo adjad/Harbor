@@ -70,7 +70,7 @@ struct NotchSettingsGoogle: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !google.status.accounts.isEmpty {
-                NotchSettingsChrome.groupTitle("Accounts")
+                NotchSettingsChrome.groupTitle("Google accounts")
                 NotchSettingsChrome.card {
                     ForEach(Array(google.status.accounts.enumerated()), id: \.element.id) { index, account in
                         if index > 0 { NotchSettingsChrome.hairline }
@@ -140,6 +140,7 @@ struct NotchSettingsGoogle: View {
                     }
                 }
                 sharedLines(account)
+                if let tasks = account.tasks { tasksBlock(account, tasks) }
                 if GoogleAccountNote.shows(account, dismissed: dismissedNotes[account.id]) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(account.note).font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
@@ -175,6 +176,45 @@ struct NotchSettingsGoogle: View {
                 }
                 .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 10)
             }
+        }
+    }
+
+    /// Google Tasks for this account: a switch, a Reconnect when the sign-in lacks the
+    /// Tasks scope, and (with several lists) which lists Harbor reads, as chips.
+    @ViewBuilder private func tasksBlock(_ account: GoogleStatus.Account, _ tasks: GoogleTasks) -> some View {
+        NotchSettingsRow("Google Tasks", help: "Harbor shows this account's Google Tasks with your reminders, and Ask can add, finish, change and delete them. Changes follow the same asks as reminders.",
+                         detailLines: nil) {
+            NotchSettingsChrome.status(tasks.message.isEmpty ? (tasks.enabled ? "On" : "Off") : tasks.message,
+                                       symbol: tasks.state == .on ? "checkmark.circle.fill"
+                                           : tasks.state == .off ? "circle" : "exclamationmark.circle",
+                                       tone: tasks.state == .on ? .good : tasks.state == .off ? .plain : .warn)
+        } control: {
+            HStack(spacing: 6) {
+                if tasks.needsReconnect && tasks.enabled {
+                    pill("Reconnect", primary: true, disabled: google.authorizing) {
+                        if refreshes { google.connect(reconnect: account.id) }
+                    }
+                }
+                Toggle("Google Tasks for \(account.id)", isOn: Binding(
+                    get: { tasks.enabled },
+                    set: { on in if refreshes { google.setTasks(account.id, enabled: on) } }))
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitch())
+            }
+        }
+        if tasks.showsLists {
+            let chips = ForEach(tasks.lists) { list in
+                NotchSettingsChrome.choice(list.title, chosen: list.on) {
+                    if refreshes { google.setTasks(account.id, list: list.id, on: !list.on) }
+                }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { chips }
+                VStack(alignment: .leading, spacing: 6) { chips }
+            }
+            .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 11)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Google Tasks lists Harbor reads for \(account.id)")
         }
     }
 

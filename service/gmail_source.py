@@ -8,7 +8,7 @@ MailReader fills (`_headers`, `_history`, `_raw_emails`) through
 `email_tools.cache_external_emails`, so every downstream tool is unchanged.
 
 Which OAuth client signs in (`resolve_client`): the user's own Desktop-type
-client, saved from Settings ▸ Google (or the Workspace setup), comes first.
+client, saved from Settings ▸ Privacy (or the Workspace setup), comes first.
 Otherwise the release build's built-in client is used: a Testing-mode app the
 project owner controls, which only Google accounts on its tester list can use.
 The build writes it from HARBOR_GOOGLE_OAUTH_CLIENT into the bundle as
@@ -36,6 +36,9 @@ What is fetched, per connected account, in the background (`run`):
   they live in the same expiring raw-body cache as Mail.app's. A message's
   content never changes under its id, so each body is fetched once (`_raw`);
   later syncs list the ids and re-read only which of them are unread.
+
+Consent also asks for the Google Tasks scope (google_tasks_source.py), the one
+scope that lets Harbor change something: tasks, through the reminder tools.
 
 Consent also asks for `calendar.readonly` (google_calendar_source.py reads the
 next week of events into the same calendar store EventKit fills). Google lets
@@ -108,7 +111,7 @@ UNVERIFIED_NOTICE = "Google will warn that Harbor isn't verified yet. Choose Con
 # the user can't see, so only its sign-ins mention it.
 CANCELLED_OR_NOT_TESTER = "Sign-in was cancelled, or this Google account isn't on Harbor's tester list yet."
 CANCELLED = "Sign-in was cancelled."
-SIGNIN_EXPIRED = "Google sign-in expired. Reconnect in Settings ▸ Google."
+SIGNIN_EXPIRED = "Google sign-in expired. Reconnect in Settings ▸ Privacy."
 
 HEADERS_LIMIT = 200          # per account, same depth as MailReader
 RAW_LIMIT = 50
@@ -788,7 +791,8 @@ def status() -> dict:
                # the app needs no Mail read for an account a Google link covers.
                "inferred_native_id": str((E._external_accounts.get(email) or {}).get("inferred_native_id")
                                          or item.get("inferred_native_id", "") or ""),
-               "calendar": has_calendar(email, item), **C.account_status(email)}
+               "calendar": has_calendar(email, item), **C.account_status(email),
+               **_tasks_status(email, item)}
         rows.append({**row, **account_state(row, workspace), "note": account_note(row)})
     first = rows[0] if rows else {}
     _, _, source = resolve_client(cfg)
@@ -907,6 +911,16 @@ def account_state(row: dict, workspace: dict | None = None) -> dict:
     return {"state": "connected", "message": "Connected", "detail": ""}
 
 
+def _tasks_status(email: str, item: dict) -> dict:
+    """The account's Google Tasks line (google_tasks_source.account_status)."""
+    try:
+        from service import google_tasks_source as T
+        return T.account_status(email, item)
+    except Exception as exc:  # noqa: BLE001 — the rest of the row still shows
+        return {"tasks": "attention", "tasks_message": "Google Tasks status couldn't be read.",
+                "tasks_error": type(exc).__name__}
+
+
 def _current() -> tuple[str, dict, int]:
     value = _context.get()
     if value is None:
@@ -941,7 +955,7 @@ async def _refresh_access_token(http: httpx.AsyncClient, email: str, cfg: dict) 
     if cached.get("token") and time.time() < cached.get("expires", 0) - 60:
         return cached["token"]  # Another part refreshed it while this one waited.
     if (connected_accounts().get(email) or {}).get("auth_expired"):
-        raise GmailError("Google sign-in expired; reconnect this account in Settings ▸ Google")
+        raise GmailError("Google sign-in expired; reconnect this account in Settings ▸ Privacy")
     response = await http.post(TOKEN_URL, data={
         "client_id": cfg.get("client_id", ""), "client_secret": cfg.get("client_secret", ""),
         "refresh_token": cfg.get("refresh_token", ""), "grant_type": "refresh_token"})
@@ -954,10 +968,10 @@ async def _refresh_access_token(http: httpx.AsyncClient, email: str, cfg: dict) 
         if body.get("error") == "invalid_grant":
             # Testing-mode tokens for restricted scopes end after 7 days.
             _mark_expired(email, cfg)
-            raise GmailError("Google sign-in expired; reconnect this account in Settings ▸ Google")
+            raise GmailError("Google sign-in expired; reconnect this account in Settings ▸ Privacy")
         raise GmailError("Google token refresh failed")
     if body.get("scope") and SCOPE not in str(body["scope"]).split():
-        raise GmailError("Gmail read access is missing; reconnect this account in Settings ▸ Google")
+        raise GmailError("Gmail read access is missing; reconnect this account in Settings ▸ Privacy")
     if not _still_connected():
         raise GmailError("Gmail connection changed during refresh")
     _access[email] = {"token": body["access_token"], "expires": time.time() + float(body.get("expires_in", 3600))}
@@ -1005,7 +1019,7 @@ def _announce_expired(email: str, stamp: int) -> None:
         from service.assistant.store import signin_expired_key
         hub.publish_sync({"type": "google_signin_expired", "account": email,
                           "expired_at": stamp, "title": "Google sign-in expired",
-                          "body": "Reconnect in Settings ▸ Google."},
+                          "body": "Reconnect in Settings ▸ Privacy."},
                          dedupe_key=signin_expired_key(email, stamp))
     except Exception as exc:  # noqa: BLE001 — Settings still shows Reconnect
         print(f"[gmail] expired sign-in notice failed: {type(exc).__name__}", flush=True)
@@ -1963,6 +1977,12 @@ async def run() -> None:
             await C.refresh_due(accounts)
         except Exception as exc:  # noqa: BLE001 — the mail loop must keep running
             print(f"[google_calendar] refresh failed: {type(exc).__name__}", flush=True)
+        # Google Tasks for switched-on accounts that can read it (every TASKS_EVERY).
+        from service import google_tasks_source as T
+        try:
+            await T.refresh_due(accounts)
+        except Exception as exc:  # noqa: BLE001 — the mail loop must keep running
+            print(f"[google_tasks] refresh failed: {type(exc).__name__}", flush=True)
         await asyncio.sleep(60)
 
 
@@ -2086,7 +2106,7 @@ async def _finish(client_id, client_secret, code, verifier, redirect, *,
         body = response.json()
         if response.status_code != 200 or not body.get("refresh_token"):
             why = body.get("error_description") or body.get("error") or response.status_code
-            hint = (" — paste your OAuth client secret in Settings ▸ Google and try again"
+            hint = (" — paste your OAuth client secret in Settings ▸ Privacy and try again"
                     if "secret" in str(why).lower() or body.get("error") == "invalid_request"
                     and not client_secret else "")
             raise GmailError(f"token exchange failed: {why}{hint}")
@@ -2203,7 +2223,11 @@ def _consent_scopes() -> tuple[str, ...]:
     files) stay with the Workspace server's own on-demand sign-in, and each
     of those tools still asks before it runs (service.mcp._category_for)."""
     from service import google_workspace
-    return CONSENT_SCOPES + google_workspace.WORKSPACE_SCOPES
+    from service.google_tasks_source import TASKS_SCOPE
+    # Google Tasks is the one write scope: Harbor's reminder tools add, complete, edit
+    # and delete tasks with it (service/google_tasks_source.py), each on the same
+    # confirm rules as a reminder.
+    return CONSENT_SCOPES + google_workspace.WORKSPACE_SCOPES + (TASKS_SCOPE,)
 
 
 def _workspace_consent() -> list[str]:
@@ -2298,6 +2322,17 @@ async def _after_connect(email: str) -> None:
             C.record_error(email, "Google Calendar timed out; it will retry in a few minutes")
         except Exception as exc:  # noqa: BLE001
             print(f"[google_calendar] first refresh failed: {type(exc).__name__}", flush=True)
+    from service import google_tasks_source as T
+    T._status.pop(email, None)          # a new sign-in may have granted Tasks again
+    if T.can_read(email):
+        try:
+            await asyncio.wait_for(T.refresh_account(email), 30.0)
+        except asyncio.TimeoutError:
+            T.record_error(email, "Google Tasks timed out; it will retry in a few minutes")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[google_tasks] first refresh failed: {type(exc).__name__}", flush=True)
+    else:
+        T.erase(email, keep_settings=True, only_if_present=True)
     if email not in connected_accounts():
         return
     _set_phase(email, "analyzing")
@@ -2435,6 +2470,7 @@ def erase_account_data(account: str, *, attachment_text: bool = True) -> dict:
       email cache (in memory and ~/.moe/cache) once it is out of the configured
       accounts; this re-asserts that and re-persists.
     - calendar: its Google Calendar rows (google_calendar_source.erase).
+    - google_tasks: its cached Google Tasks and Tasks settings (google_tasks_source.erase).
     - mail_overviews: the mail gist and inbox summary (mail_gists), which were
       written from the combined inbox and may describe this account's mail.
     - proactive: `service.proactive.store.erase_account(account)` (W1's
@@ -2470,6 +2506,11 @@ def erase_account_data(account: str, *, attachment_text: bool = True) -> dict:
         result["calendar"] = f"erased {C.erase(account)}"
     except Exception as exc:  # noqa: BLE001
         result["calendar"] = f"failed: {type(exc).__name__}"
+    try:
+        from service import google_tasks_source as T
+        result["google_tasks"] = f"erased {T.erase(account)}"
+    except Exception as exc:  # noqa: BLE001
+        result["google_tasks"] = f"failed: {type(exc).__name__}"
     try:
         from service.assistant import mail_gists
         mail_gists.invalidate(("summary", "inbox"))

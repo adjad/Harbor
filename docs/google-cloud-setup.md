@@ -8,11 +8,12 @@ A tester build can carry a built-in OAuth client, supplied at build time with `H
 mode, so only the Google accounts on its **Test users** list can sign in (sections 3 to 5 below). Testers
 see an "unverified app" warning and choose Continue, and their sign-in expires every 7 days. A build with
 no built-in client, or someone who prefers their own project, creates a client once (sections 1 to 8) and
-pastes it into **Settings ▸ Google ▸ Advanced ▸ Use your own OAuth client**. Harbor always uses a client you
+pastes it into **Settings ▸ Privacy ▸ Advanced ▸ Use your own OAuth client**. Harbor always uses a client you
 paste in before the built-in one. Allow about 15 minutes.
 
-Harbor makes one sign-in per Google account and asks for these read-only scopes in that one consent
-(`service/gmail_source.py` `_consent_scopes`, `service/google_workspace.py` `WORKSPACE_SCOPES`):
+Harbor makes one sign-in per Google account and asks for these scopes in that one consent
+(`service/gmail_source.py` `_consent_scopes`, `service/google_workspace.py` `WORKSPACE_SCOPES`,
+`service/google_tasks_source.py` `TASKS_SCOPE`). All are read-only except `tasks`:
 
 | Scope (after `https://www.googleapis.com/auth/`) | Google API to enable | Needed |
 | --- | --- | --- |
@@ -25,8 +26,9 @@ Harbor makes one sign-in per Google account and asks for these read-only scopes 
 | `chat.messages.readonly`, `chat.spaces.readonly` | Google Chat API | Optional. |
 | `tasks.readonly` | Google Tasks API | Optional. |
 | `contacts.readonly` | People API | Optional. |
+| `tasks` | Google Tasks API | Optional. Lets Harbor add, complete, edit and delete Google Tasks, on the same confirm rules as reminders. |
 
-Nothing here can send, edit or delete anything in Google. The person signing in can untick any scope
+Apart from Google Tasks, nothing here can send, edit or delete anything in Google. The person signing in can untick any scope
 except Gmail on Google's consent screen: Harbor refuses a sign-in without Gmail, and otherwise connects
 with whatever was granted (Settings then offers **Reconnect** to add the rest).
 
@@ -90,6 +92,10 @@ documentation, not from Harbor's code.
      `.../auth/chat.messages.readonly`, `.../auth/chat.spaces.readonly`, `.../auth/tasks.readonly` and
      `.../auth/contacts.readonly`, listed under **sensitive** scopes *(unverified: Google's console
      groups them and the grouping changes)*.
+   - `.../auth/tasks` (Google Tasks API, "Create, edit, organize, and delete all your tasks"), listed
+     under **sensitive** scopes. Accounts that signed in before Harbor asked for it read their tasks
+     with `tasks.readonly` and show "Reconnect to add Google Tasks" under Settings ▸ Google until they
+     sign in again.
    - If a scope doesn't appear, use **Manually add scopes** at the bottom of the panel. Paste the URLs
      from the table, one per line, then click **Add to table**.
 4. Click **Update**, then **Save** on the Data Access page.
@@ -111,7 +117,7 @@ Testing-mode limits:
 - **Test users are capped at 100** per project. Removing a user may not give the slot back *(unverified)*.
 - **Tokens last 7 days.** Google issues refresh tokens that expire after 7 days when an External app is in
   Testing and asks for anything beyond name/email/profile, which Harbor does. Harbor then shows "Google sign-in
-  expired; reconnect in Settings ▸ Google" and posts one "Google sign-in expired" notification per expiry. Tell testers to reconnect about once a week.
+  expired; reconnect in Settings ▸ Privacy" and posts one "Google sign-in expired" notification per expiry. Tell testers to reconnect about once a week.
 - Tokens issued while the app was in Testing keep that 7-day expiry even after you publish *(unverified)*.
   Reconnect after you change the status.
 
@@ -201,6 +207,8 @@ confirmed. Anything else is listed as "Not confirmed erased".
 - the account's saved sign-in for Harbor's Google tools (a file under `~/.moe/google_workspace/credentials`)
 - mail headers, history, bodies and identity entries, in memory and in `~/.moe/cache`
 - the account's Google Calendar events (`gcal:<email>:…` rows) and their side rows
+- Harbor's copy of the account's Google Tasks and its Tasks settings (`~/.moe/google_tasks/`); the tasks
+  themselves stay in Google
 - schedule versions of those rows
 - queued assistant events (notifications, nudges, actions) whose payload names those rows or the
   account's address

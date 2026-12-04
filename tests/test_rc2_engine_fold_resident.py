@@ -105,7 +105,7 @@ def test_fold_with_two_models_loaded_uses_the_resident_one_and_evicts_nothing(en
     _assert_no_residency_change(engine, [TURN_MODEL, engine.fast])
     assert engine.chats == [engine.fast]
     session = main.store.get_session(sid)
-    assert session["summary"] == "Earlier: notes."
+    assert "- Earlier: notes." in session["summary"].split("\n")
     assert session["summarized_idx"] > 0
 
 
@@ -138,7 +138,7 @@ def test_a_summary_model_never_resident_still_gets_the_condensed_fallback(engine
     assert engine.chats == []
     session = main.store.get_session(sid)
     assert session["summarized_idx"] == context._FOLD_BATCH
-    assert session["summary"].startswith(context._FALLBACK_HEAD)
+    assert session["summary"].startswith(context.CONDENSED + ":\n- ")
 
 
 def test_require_resident_reads_status_only(engine):

@@ -2363,6 +2363,26 @@ def _day_bounds(day: str) -> tuple[float, float, str]:
 
 
 _SUMMARY_TIMEOUT_SECONDS = 12.0
+# The topic reply is a short JSON object; budget the local call for this many
+# tokens of it (max_tokens stays larger), and never past _SUMMARY_MAX_SECONDS.
+_SUMMARY_EXPECTED_TOKENS = 250
+_SUMMARY_MAX_SECONDS = 60.0
+
+
+def _summary_timeout(request: list[dict], budget: int) -> float:
+    """The topic call's timeout. Cloud-everything keeps the cloud rule. On this
+    Mac's engine it is _SUMMARY_TIMEOUT_SECONDS (unchanged on an M5 Pro), or longer
+    when a slower chip needs it to read the candidates and write the topics
+    (service/inference/throughput.py); a base M1 otherwise fell back to the
+    deterministic topics on a busy day."""
+    from service.inference.remote_policy import cloud_call_timeout, cloud_everything_active
+    if cloud_everything_active():
+        return cloud_call_timeout(_SUMMARY_TIMEOUT_SECONDS, budget)
+    from service.inference import throughput
+    chars = sum(len(m.get("content") or "") for m in request)
+    return throughput.local_timeout(
+        _SUMMARY_TIMEOUT_SECONDS, prompt_chars=chars,
+        out_tokens=min(budget, _SUMMARY_EXPECTED_TOKENS), cap_s=_SUMMARY_MAX_SECONDS)
 _TOPIC_SYS = (
     "Select up to three useful, distinct topic strings for EACH conversation ID. "
     "Return ONLY a JSON object mapping every supplied ID to a nonempty list. "
@@ -2403,13 +2423,13 @@ async def _summarize(rows: list[tuple[float, str, str]], header_label: str) -> s
         model = role_to_model("fast")
         request = [{"role": "system", "content": _TOPIC_SYS},
                    {"role": "user", "content": json.dumps(candidates, ensure_ascii=False)}]
-        from service.inference.remote_policy import cloud_call_timeout, cloud_output_budget
+        from service.inference.remote_policy import cloud_output_budget
         budget = cloud_output_budget(user_facing_summary_budget(model, 600))
         response = await asyncio.wait_for(
             _c().chat(model, request, max_tokens=budget,
                       temperature=0,
                       **user_facing_summary_kwargs(model)),
-            timeout=cloud_call_timeout(_SUMMARY_TIMEOUT_SECONDS, budget))
+            timeout=_summary_timeout(request, budget))
         debug_capture.record("model_call", model=model, request=request, response=response)
         choice = response["choices"][0]
         content = choice["message"]["content"]

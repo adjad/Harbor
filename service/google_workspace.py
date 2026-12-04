@@ -84,6 +84,60 @@ WORKSPACE_SCOPES = (
     "https://www.googleapis.com/auth/contacts.readonly",
 )
 FULL_SCOPE = WORKSPACE_SCOPES[0]
+# Changing Google Tasks is Harbor's own (service/google_tasks_source.py: the
+# reminder confirm rules and a re-read before every change). Its scope is never
+# written into the server's credential files, so the server's Google client asks
+# only for the scopes listed there when it refreshes; and the server's tools in the
+# Tasks area are refused unless they are on TASK_READ_TOOLS (task_tool_refused), so a
+# renamed or new task-writing tool in a later server version is refused too.
+# BLOCKED_TOOLS is a second layer naming the known writers. The refresh token itself
+# still carries the grant, so the tool barrier is what stops the server: it can only
+# act through tools Harbor calls. The read tools keep working on tasks.readonly.
+HARBOR_ONLY_SCOPES = ("https://www.googleapis.com/auth/tasks",)
+TASK_READ_TOOLS = frozenset({"list_tasks", "get_task", "list_task_lists", "get_task_list"})
+BLOCKED_TOOLS = frozenset({
+    "manage_task", "manage_task_list", "create_task", "update_task", "delete_task",
+    "move_task", "clear_completed_tasks", "create_task_list", "update_task_list",
+    "delete_task_list",
+})
+_TASKS_AREA = re.compile(r"task", re.I)
+
+
+def _tags(value) -> set[str]:
+    """Every string under a "tags" key anywhere in a tool's _meta (FastMCP puts its
+    tags there); empty when the server sends none."""
+    found: set[str] = set()
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "tags" and isinstance(item, list):
+                found |= {str(tag).casefold() for tag in item if isinstance(tag, str)}
+            else:
+                found |= _tags(item)
+    elif isinstance(value, list):
+        for item in value:
+            found |= _tags(item)
+    return found
+
+
+def in_tasks_area(name, spec: dict | None = None) -> bool:
+    """A Workspace tool about Google Tasks: its name says "task", or its annotation
+    title or _meta tags do. Wide on purpose: a false match only hides a tool."""
+    if _TASKS_AREA.search(str(name or "")):
+        return True
+    spec = spec if isinstance(spec, dict) else {}
+    hints = spec.get("annotations") if isinstance(spec.get("annotations"), dict) else {}
+    if _TASKS_AREA.search(str(hints.get("title") or "")):
+        return True
+    return any(_TASKS_AREA.search(tag) for tag in _tags(spec.get("_meta")))
+
+
+def task_tool_refused(name, spec: dict | None = None) -> bool:
+    """Fail closed: a Tasks-area tool runs only when it is a known read tool; the
+    known writers are refused by name as well."""
+    name = str(name or "")
+    if name in BLOCKED_TOOLS:
+        return True
+    return in_tasks_area(name, spec) and name not in TASK_READ_TOOLS
 _UVX_FALLBACKS = ("~/.local/bin/uvx", "/opt/homebrew/bin/uvx", "/usr/local/bin/uvx")
 # The uvx the app bundle ships (build-support/uv_tool.py writes
 # Contents/Resources/bin/uv and uvx, signed with the app). The backend runs
@@ -464,7 +518,8 @@ def _write_credentials(email: str, item: dict) -> None:
         json.dump({"token": None, "refresh_token": item.get("refresh_token", ""),
                    "token_uri": TOKEN_URI, "client_id": item.get("client_id", ""),
                    "client_secret": item.get("client_secret", ""),
-                   "scopes": list(item.get("scopes") or []), "expiry": None}, handle)
+                   "scopes": [s for s in (item.get("scopes") or []) if s not in HARBOR_ONLY_SCOPES],
+                   "expiry": None}, handle)
     tmp.replace(path)
 
 
@@ -518,7 +573,7 @@ def _collect_server_changes() -> set[str]:
     current = gmail_source.connected_accounts()
     named = gmail_source.named_accounts()
     written = _read_written()
-    consent = set(gmail_source.CONSENT_SCOPES) | set(WORKSPACE_SCOPES)
+    consent = set(gmail_source.CONSENT_SCOPES) | set(WORKSPACE_SCOPES) | set(HARBOR_ONLY_SCOPES)
     updates: dict[str, dict] = {}
     undecided: set[str] = set()
     for path in CREDENTIALS_DIR.glob("*.json"):
@@ -647,7 +702,7 @@ def route_arguments(schema: dict, args: dict) -> dict | str:
     allowed = enabled_accounts()
     if not allowed:
         return ("(no Google account is connected for Google tools. "
-                "Connect one in Settings ▸ Google.)")
+                "Connect one in Settings ▸ Privacy.)")
     asked = str(args.get("user_google_email") or "").strip().lower()
     if asked in allowed:
         return {**args, "user_google_email": asked}

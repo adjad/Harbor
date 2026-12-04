@@ -56,3 +56,23 @@ def current_hardware() -> Hardware:
             return found
         _cached = found
     return _cached
+
+
+def detect_translated(run: Runner = _sysctl) -> bool:
+    """True when this process runs under Rosetta: the Intel build on an Apple silicon Mac.
+    A Mac or macOS without the key (an Intel Mac) is native, and so is any read that fails."""
+    try:
+        return run(["sysctl.proc_translated"]).strip() == "1"
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+
+
+_translated: bool | None = None
+
+
+def translated() -> bool:
+    """Read once per process: a process never changes how it is run."""
+    global _translated
+    if _translated is None:
+        _translated = detect_translated()
+    return _translated

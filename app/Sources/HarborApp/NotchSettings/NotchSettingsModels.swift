@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Settings › Models: the engine, the model for each kind of work, Gemini for
+/// Settings › Models: the engine, the model for each kind of work, Save power and
+/// Save memory, Gemini for
 /// everything, and the way into the Local app, Cloud, Setup guide and Advanced pages. Each
 /// page opens in place of the overview with a way back, and the page last shown
 /// is saved, so a Text size change or a deep link lands where it should.
@@ -104,8 +105,8 @@ struct NotchSettingsModels: View {
             }
         }
 
-        NotchSettingsChrome.groupTitle("Sampling")
-        NotchSettingsChrome.card { NotchSettingsSampling(refreshes: refreshes) }
+        NotchSettingsChrome.groupTitle("Power")
+        NotchSettingsPower(model: model, settings: settings, refreshes: refreshes, preset: NotchSettingsPreset(), part: .main)
 
         NotchSettingsChrome.card { geminiRow }
 

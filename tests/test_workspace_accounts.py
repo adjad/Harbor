@@ -117,10 +117,12 @@ class WorkspaceAccounts(unittest.TestCase):
         self.assertRegex(W.PACKAGE, re.compile(r"^workspace-mcp==\d+\.\d+\.\d+$"))
 
     def test_every_consent_asks_for_mail_calendar_and_workspace_read_scopes(self):
+        from service.google_tasks_source import TASKS_SCOPE
         scopes = GS._consent_scopes()
-        self.assertEqual(scopes, (GS.SCOPE, GS.CALENDAR_SCOPE, *W.WORKSPACE_SCOPES))
+        self.assertEqual(scopes, (GS.SCOPE, GS.CALENDAR_SCOPE, *W.WORKSPACE_SCOPES, TASKS_SCOPE))
         self.assertIn(W.FULL_SCOPE, scopes)
-        self.assertTrue(all(s.endswith(".readonly") for s in scopes))
+        # Google Tasks is the only scope that writes.
+        self.assertEqual([s for s in scopes if not s.endswith(".readonly")], [TASKS_SCOPE])
 
     def test_workspace_consent_lists_switched_on_accounts_still_lacking_the_scopes(self):
         self.account(ME, True)

@@ -970,3 +970,224 @@ enum BriefBuilding {
         return "Showing what's here · " + joined(names) + (names.count == 1 ? " hasn't" : " haven't") + " come in yet"
     }
 }
+
+extension BriefReady {
+    // MARK: Emails and texts as pages of the large card
+
+    /// A to-do's page id, apart from any card's.
+    static func todoPageID(_ id: String) -> String { "todo:" + id }
+
+    /// The emails and texts Day's Still to fit used to list: the open to-dos
+    /// made from mail or texts, each once, none a card already shows.
+    static func messageTodos(_ todos: [ProactiveTodo], cardIDs: Set<String>,
+                             isOpen: (ProactiveTodo) -> Bool) -> [ProactiveTodo] {
+        var seen = Set<String>()
+        return todos.filter { todo in
+            guard DayTimeline.isMessageSource(todo.source), isOpen(todo),
+                  !(todo.cardID.map(cardIDs.contains) ?? false) else { return false }
+            return seen.insert(DayTimeline.todoKey(todo.title)).inserted
+        }
+    }
+
+    /// Its tag: OVERDUE, DUE when it has a date, else TO DO.
+    static func todoTag(_ todo: ProactiveTodo, now: Double) -> String {
+        guard let due = todo.dueTs else { return "TO DO" }
+        return due < now ? "OVERDUE" : "DUE"
+    }
+
+    /// "MAIL · TODAY": where it came from and its due line.
+    static func todoMeta(_ todo: ProactiveTodo) -> String {
+        [DayTimeline.sourceName(todo.source), todo.dueLabel].filter { !$0.isEmpty }.joined(separator: " · ").uppercased()
+    }
+
+    /// Who sent it, or nil.
+    static func todoFrom(_ todo: ProactiveTodo) -> String? {
+        let who = todo.shownWho.trimmingCharacters(in: .whitespaces)
+        return who.isEmpty ? nil : "From " + who
+    }
+
+    /// What Harbor already did with it.
+    static func todoDid(_ todo: ProactiveTodo, addedToDay: Bool) -> String {
+        if addedToDay { return "Added to your Day" }
+        let from = DayTimeline.sourceName(todo.source) == "Texts" ? "this text" : "this email"
+        return "Harbor made a to-do from " + from
+    }
+
+    // MARK: The Emails tab
+
+    /// READY FOR YOU's two tabs: what Harbor got ready, and the emails to read.
+    enum Tab: String { case ready, emails }
+
+    /// An email's page id, apart from any card's or to-do's.
+    static func emailPageID(_ id: String) -> String { "mail:" + id }
+
+    /// Mail, not texts.
+    static func isEmail(_ source: String) -> Bool {
+        let source = source.lowercased()
+        return source == "mail" || source == "email"
+    }
+
+    /// The emails Harbor flagged that are still open, in the Brief's order
+    /// (replies first): the Emails tab's pages. Texts stay in NEEDS ATTENTION.
+    static func emailThreads(_ threads: [ProactiveThread]) -> [ProactiveThread] {
+        threads.filter { isEmail($0.source) }
+    }
+
+    /// A drafted reply to an email: a card that sends a draft and whose sources are all mail.
+    /// It keeps its draft and Send on the Emails tab. (A reminder made from mail stays on Ready.)
+    static func isEmailCard(_ card: ProactiveCard) -> Bool {
+        card.action?.sendsDraft == true && !card.sources.isEmpty && card.sources.allSatisfy { isEmail($0.kind) }
+    }
+
+    /// The open to-dos made from email that no thread or reply card already shows
+    /// (the same sender), so an email is never two pages.
+    static func emailTodos(_ todos: [ProactiveTodo], besides threads: [ProactiveThread],
+                           cards: [ProactiveCard]) -> [ProactiveTodo] {
+        // "Sam Rivera, recruiter" and "Sam Rivera" are one sender.
+        func key(_ who: String) -> String {
+            let name = BriefPlate.who(who).split(separator: ",", maxSplits: 1).first.map(String.init) ?? ""
+            return name.trimmingCharacters(in: .whitespaces).lowercased()
+        }
+        var shown = Set(threads.map { key($0.who) })
+        for card in cards { for source in card.sources { shown.insert(key(source.who)) } }
+        shown.remove("")
+        return todos.filter { isEmail($0.source) && !shown.contains(key($0.who)) }
+    }
+
+    /// The to-dos not made from email (texts, anything else): they stay on Ready.
+    static func otherTodos(_ todos: [ProactiveTodo]) -> [ProactiveTodo] { todos.filter { !isEmail($0.source) } }
+
+    /// The tab showing, or nil for no tabs (no email is open). The Emails tab
+    /// stays while any email is open; it shows by itself when nothing else is ready.
+    static func tab(chosen: Tab?, readyItems: Int, emails: Int) -> Tab? {
+        guard emails > 0 else { return nil }
+        if readyItems == 0 { return .emails }
+        return chosen ?? .ready
+    }
+
+    /// REPLY when it needs an answer, else TO READ.
+    static func emailTag(_ thread: ProactiveThread) -> String { thread.needsReply ? "REPLY" : "TO READ" }
+
+    /// "MAIL · 9:14 AM".
+    static func emailMeta(_ thread: ProactiveThread, time: String) -> String {
+        ["Mail", time].filter { !$0.isEmpty }.joined(separator: " · ").uppercased()
+    }
+
+    /// Its heading: the subject, else the summary.
+    static func emailTitle(_ thread: ProactiveThread) -> String {
+        let title = thread.title.trimmingCharacters(in: .whitespaces)
+        return title.isEmpty ? (thread.summary.isEmpty ? BriefMail.noSubject : thread.summary) : title
+    }
+
+    /// The summary under the heading, unless the heading already is it.
+    static func emailSummary(_ thread: ProactiveThread) -> String? {
+        let summary = thread.summary.trimmingCharacters(in: .whitespaces)
+        return summary.isEmpty || summary == emailTitle(thread) ? nil : summary
+    }
+
+    /// What Harbor already did with it.
+    static func emailDid(_ thread: ProactiveThread) -> String {
+        thread.needsReply ? "Harbor flagged this as needing your reply" : "Harbor flagged this as worth reading"
+    }
+
+    // MARK: The Emails tab as a board
+
+    /// The Emails tab's three columns: every email at once, by what it needs and when,
+    /// in place of paging through them one card at a time.
+    enum EmailColumn: String, CaseIterable, Identifiable {
+        case actNow, thisWeek, whenever
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .actNow: return "ACT NOW"
+            case .thisWeek: return "THIS WEEK"
+            case .whenever: return "WHENEVER"
+            }
+        }
+        var spoken: String {
+            switch self {
+            case .actNow: return "Act now"
+            case .thisWeek: return "This week"
+            case .whenever: return "Whenever"
+            }
+        }
+        /// What lands there, as the column heading's tooltip.
+        var help: String {
+            switch self {
+            case .actNow: return "Replies, and anything due in the next two days"
+            case .thisWeek: return "To-dos due this week, and emails from the last two days to read"
+            case .whenever: return "Older reads and things due later: no rush"
+            }
+        }
+        /// What an empty column says.
+        var empty: String {
+            switch self {
+            case .actNow: return "Nothing waiting on you"
+            case .thisWeek: return "Nothing for this week"
+            case .whenever: return "Nothing else"
+            }
+        }
+    }
+
+    /// Due within this long (or overdue): Act now.
+    static let actNowWindow: Double = 2 * 86_400
+    /// Due within this long: This week; later: Whenever.
+    static let thisWeekWindow: Double = 7 * 86_400
+    /// An email to read this recent stays in This week; older, Whenever.
+    static let freshReadWindow: Double = 2 * 86_400
+    /// Rows a column shows before its "+N more".
+    static let columnRows = 6
+
+    /// A drafted reply always waits on you: Act now.
+    static func column(card: ProactiveCard) -> EmailColumn { .actNow }
+
+    /// A reply is Act now; something to read is This week while it is fresh, else Whenever.
+    static func column(_ thread: ProactiveThread, now: Double) -> EmailColumn {
+        if thread.needsReply { return .actNow }
+        guard let at = thread.receivedTs, now - at < freshReadWindow else { return .whenever }
+        return .thisWeek
+    }
+
+    /// A to-do goes by its due date: overdue or within two days, Act now; within a week,
+    /// or no date, This week; later, Whenever.
+    static func column(_ todo: ProactiveTodo, now: Double) -> EmailColumn {
+        guard let due = todo.dueTs else { return .thisWeek }
+        if due - now < actNowWindow { return .actNow }
+        return due - now < thisWeekWindow ? .thisWeek : .whenever
+    }
+
+    /// How an email's reply stands, the board's clearest mark: Harbor already wrote
+    /// it (one tap to read and send), Harbor can write it when you tap Reply, or neither.
+    enum ReplyState: Equatable { case drafted, canDraft, none }
+
+    /// A drafted reply card (isEmailCard) with a draft in it.
+    static func replyState(card: ProactiveCard) -> ReplyState {
+        (card.action?.draft ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .none : .drafted
+    }
+
+    /// An email that needs a reply and that Harbor can answer from (its message id).
+    static func replyState(_ thread: ProactiveThread) -> ReplyState {
+        thread.needsReply && thread.canReply ? .canDraft : .none
+    }
+
+    /// The words on that mark.
+    static func replyMark(_ state: ReplyState) -> String? {
+        switch state {
+        case .drafted: return "Reply drafted"
+        case .canDraft: return "Harbor can draft"
+        case .none: return nil
+        }
+    }
+
+    /// The mark's tooltip: what a tap does, and that nothing goes out without one.
+    static func replyMarkHelp(_ state: ReplyState) -> String? {
+        switch state {
+        case .drafted: return "Harbor already wrote a reply. Open it to read, change or send it; it sends only when you tap Send."
+        case .canDraft: return "Tap Reply on it and Harbor writes a draft for you to edit. Nothing sends by itself."
+        case .none: return nil
+        }
+    }
+
+    /// "2 drafted" beside ACT NOW's heading, or nil with none.
+    static func draftedCount(_ count: Int) -> String? { count > 0 ? "\(count) drafted" : nil }
+}

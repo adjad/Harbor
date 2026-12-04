@@ -603,7 +603,9 @@ final class StudyModel: ObservableObject {
     private func fetchState() async {
         let request = makeRequest("GET", "study/state")
         guard let next = await send(request, as: StudyState.self) else { return }
-        state = next
+        // Every visit to the tab reads the state again; an unchanged one
+        // redraws nothing.
+        if next != state { state = next }
     }
 
     private static func pathComponent(_ id: String) -> String {

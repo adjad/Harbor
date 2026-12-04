@@ -1,8 +1,10 @@
 import ServiceManagement
 import SwiftUI
 
-/// General settings: opening at login, the extra tabs and Ideate's kind, Text
-/// size, setup again, and the way to Memory and Research in the Harbor window.
+/// General settings, the ones most people change: opening at login, Text size,
+/// the skin and its decal (Look), reading answers aloud (Voice), and the extra
+/// tabs and Ideate's kind. Setup again and the way to Memory and Research are under Advanced
+/// (NotchSettingsSetupLinks).
 struct NotchSettingsGeneral: View {
     @ObservedObject var model: OverlayModel
     @ObservedObject var settings: SettingsLoader
@@ -13,16 +15,23 @@ struct NotchSettingsGeneral: View {
     @StateObject private var launchAtLogin = LaunchAtLogin()
     /// The panel's Text size scale (Theme.textScale reads the same key).
     @AppStorage(Theme.textSizeKey) private var textSize: Double = 1.0
+    /// The skin and its decal (HarborSkin reads the same keys).
+    @AppStorage(HarborSkin.key) private var skin: String = HarborSkin.classic.rawValue
+    @AppStorage(HarborSkin.decalKey) private var showsDecal = false
     /// The wildcard tabs and the Ideate variant, as saved (WildcardTabs).
     @State private var wildcards = WildcardTabs.chosen()
     /// Set when a third tab is pressed at the cap; cleared by the next change.
     @State private var tabsBlockedNote: String?
     @State private var ideateKind = QuaysidePersonaStore.ideateKind()
 
+    /// Passed on to the Voice card.
+    private let preset: NotchSettingsPreset
+
     init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
         _model = ObservedObject(wrappedValue: model)
         _settings = ObservedObject(wrappedValue: settings)
         self.refreshes = refreshes
+        self.preset = preset
         _tabsBlockedNote = State(initialValue: preset.tabsBlockedNote)
     }
 
@@ -33,6 +42,14 @@ struct NotchSettingsGeneral: View {
                 NotchSettingsChrome.hairline
                 textSizeRow
             }
+            NotchSettingsChrome.groupTitle("Look")
+            NotchSettingsChrome.card {
+                skinRow
+                NotchSettingsChrome.hairline
+                decalRow
+            }
+            NotchSettingsChrome.groupTitle("Voice")
+            NotchSettingsVoice(model: model, settings: settings, refreshes: refreshes, preset: preset)
             NotchSettingsChrome.groupTitle("Tabs")
             NotchSettingsChrome.card {
                 tabsRow
@@ -40,12 +57,6 @@ struct NotchSettingsGeneral: View {
                     NotchSettingsChrome.hairline
                     ideateKindRow
                 }
-            }
-            NotchSettingsChrome.groupTitle("More")
-            NotchSettingsChrome.card {
-                setupRow
-                NotchSettingsChrome.hairline
-                memoryRow
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -123,27 +134,34 @@ struct NotchSettingsGeneral: View {
         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 
-    /// The Ideate variant a new project starts with. Five chips do not fit beside
-    /// the words, so they wrap under them.
+    /// The mode Ideate opens in. Four chips do not fit beside the words, so they sit
+    /// in one line under them, or two lines of two at the largest text sizes.
     private var ideateKindRow: some View {
         VStack(alignment: .leading, spacing: 0) {
-            NotchSettingsRow("Ideate is set up for",
-                             help: "The kind of project Ideate starts with. You can still ask for anything.") {
+            NotchSettingsRow("Ideate starts in",
+                             help: "The mode Ideate opens in. You can switch modes in the tab at any time.") {
                 Text(ideateKind.title)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150 * Theme.textScale), spacing: 6, alignment: .leading)],
-                      alignment: .leading, spacing: 6) {
-                ForEach(IdeateKind.allCases, id: \.self) { kind in
-                    NotchSettingsChrome.choice(kind.title, chosen: ideateKind == kind) {
-                        ideateKind = kind
-                        QuaysidePersonaStore.setIdeateKind(kind)
-                    }
-                    .accessibilityLabel(kind.title)
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { ideateKindChips }
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6, alignment: .leading),
+                                    GridItem(.flexible(), spacing: 6, alignment: .leading)],
+                          alignment: .leading, spacing: 6) { ideateKindChips }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 11)
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Ideate is set up for")
+            .accessibilityLabel("Ideate starts in")
+        }
+    }
+
+    private var ideateKindChips: some View {
+        ForEach(IdeateKind.allCases, id: \.self) { kind in
+            NotchSettingsChrome.choice(kind.title, chosen: ideateKind == kind) {
+                ideateKind = kind
+                QuaysidePersonaStore.setIdeateKind(kind)
+            }
+            .accessibilityLabel(kind.title)
         }
     }
 
@@ -161,6 +179,43 @@ struct NotchSettingsGeneral: View {
                         .accessibilityLabel(choice.label)
                 }
             }
+        }
+    }
+
+    /// The skin: four chips. Changing it rebuilds the panel once, as Text size does.
+    private var skinRow: some View {
+        NotchSettingsRow("Skin",
+                         help: "Colours what is selected or switched on, the orb and the decal. The panel stays black, and warnings keep their own red and amber.") {
+            Text((HarborSkin(rawValue: skin) ?? .classic).title)
+        } control: {
+            HStack(spacing: 6) {
+                ForEach(HarborSkin.allCases, id: \.self) { choice in
+                    NotchSettingsChrome.choice(choice.title, chosen: choice.rawValue == skin) { skin = choice.rawValue }
+                        .accessibilityLabel(choice.title)
+                }
+            }
+        }
+    }
+
+    private var decalRow: some View {
+        NotchSettingsRow("Decal",
+                         help: "Faint water across the whole panel, in the skin's colours. It moves slowly, and stays still when your Mac reduces motion.",
+                         detailLines: nil) {
+            Text("Faint, slow water behind everything in the panel.")
+        } control: {
+            Toggle("Decal", isOn: $showsDecal).toggleStyle(NotchSwitch())
+        }
+    }
+}
+
+/// Setup again and the way to Memory and Research in the Harbor window: once
+/// General's "More", now a group under Advanced.
+struct NotchSettingsSetupLinks: View {
+    var body: some View {
+        NotchSettingsChrome.card {
+            setupRow
+            NotchSettingsChrome.hairline
+            memoryRow
         }
     }
 

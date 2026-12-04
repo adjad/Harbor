@@ -137,29 +137,70 @@ jobs:
   # overlay applied; it loads no model, holds no secret and uploads only a
   # report. It reports the runner GPU's real threadgroup limits, then repeats
   # the checks as if every pipeline allowed 448 threads (what an M1 Pro
-  # reported). Not part of "Verified macOS artifact": a runner image without a
-  # Metal device makes the script skip (exit 3), which is reported, not failed.
+  # reported), and runs Gemma-Wisp's own verify kernels with MLX's architecture
+  # forced to M1, M2, M3 and M4 (the runner's paravirtual GPU names no Apple
+  # generation, so the chip-gated M1 kernels would otherwise never run here).
+  # "Verified macOS artifact" requires this job to pass when the pull request
+  # changes the engine overlay or its pins (see `required` below); then a
+  # runner without a Metal device (exit 3) fails it. For any other pull
+  # request a missing Metal device is a warning.
   engine-gpu:
     name: Engine Metal threadgroup check (PR)
     if: github.event_name == 'pull_request'
     runs-on: macos-26
     timeout-minutes: 30
+    outputs:
+      sha: ${{ steps.scope.outputs.sha }}
+      required: ${{ steps.scope.outputs.required }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Decide whether this pull request requires the check
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          echo "sha=$CANDIDATE_SHA" >> "$GITHUB_OUTPUT"
+          # Fails closed: if the changed files cannot be listed, the check is required.
+          required=true
+          if changed="$(git diff --name-only "$BASE_SHA...$CANDIDATE_SHA")"; then
+            required=false
+            while IFS= read -r path; do
+              case "$path" in
+                build-support/engine_guard/*|build-support/engine*.json|build-support/engine*.py|scripts/engine_kernel_cap_check.py)
+                  required=true
+                  echo "engine change: $path" ;;
+              esac
+            done <<< "$changed"
+          fi
+          echo "required=$required" >> "$GITHUB_OUTPUT"
+          echo "This pull request requires the engine GPU check: $required"
+      - name: Record the runner's hardware
+        run: |
+          sw_vers
+          # A runner image can move to other hardware under the same label.
+          sysctl -n machdep.cpu.brand_string hw.model hw.memsize || true
       # The pinned oMLX release only; size and SHA-256 are rechecked on every use.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .harbor-build/engine-cache/*.dmg
           key: harbor-engine-source-${{ hashFiles('build-support/engine-source.json') }}
       - name: Check Metal threadgroup handling on this runner's GPU
+        env:
+          REQUIRED: ${{ steps.scope.outputs.required }}
         run: |
-          sw_vers
           status=0
           python3 -B scripts/engine_kernel_cap_check.py --fetch --json engine-gpu-report.json || status=$?
           if [ "$status" = 3 ]; then
+            if [ "$REQUIRED" != "false" ]; then
+              echo "::error::This runner exposes no usable Metal device, and this pull request changes the engine overlay or its pins; the engine threadgroup check must run."
+              exit 1
+            fi
             echo "::warning::This runner exposes no usable Metal device; the engine threadgroup check did not run."
             exit 0
           fi
@@ -386,7 +427,7 @@ jobs:
   # and runs nothing from the candidate, it only binds the gate results.
   verify:
     name: Verified macOS artifact
-    needs: [preview, simulation-qa, push-build, full]
+    needs: [preview, simulation-qa, push-build, full, engine-gpu]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -404,6 +445,9 @@ jobs:
           PUSH_RESULT: ${{ needs.push-build.result }}
           PUSH_SHA: ${{ needs.push-build.outputs.sha }}
           FULL_RESULT: ${{ needs.full.result }}
+          ENGINE_GPU_RESULT: ${{ needs.engine-gpu.result }}
+          ENGINE_GPU_SHA: ${{ needs.engine-gpu.outputs.sha }}
+          ENGINE_GPU_REQUIRED: ${{ needs.engine-gpu.outputs.required }}
         run: |
           if [ "$EVENT" = "pull_request" ]; then
             echo "preview=$PREVIEW_RESULT ($PREVIEW_SHA) simulation-qa=$QA_RESULT ($QA_SHA) candidate=$CANDIDATE_SHA"
@@ -413,6 +457,13 @@ jobs:
                 exit 1
               fi
             done
+            # Engine overlay or pin changes also need the GPU check. An unknown
+            # scope (the job failed before deciding) counts as required.
+            echo "engine-gpu=$ENGINE_GPU_RESULT ($ENGINE_GPU_SHA) required=${ENGINE_GPU_REQUIRED:-unknown}"
+            if [ "$ENGINE_GPU_REQUIRED" != "false" ] && [ "$ENGINE_GPU_RESULT@$ENGINE_GPU_SHA" != "success@$CANDIDATE_SHA" ]; then
+              echo "::error::This pull request changes the engine overlay or its pins: the engine Metal check must pass on $CANDIDATE_SHA"
+              exit 1
+            fi
           elif [ "$EVENT" = "push" ] && [ "${REF_TYPE}" != "tag" ]; then
             echo "push-build=$PUSH_RESULT ($PUSH_SHA) candidate=$CANDIDATE_SHA"
             if [ "$PUSH_RESULT@$PUSH_SHA" != "success@$CANDIDATE_SHA" ]; then

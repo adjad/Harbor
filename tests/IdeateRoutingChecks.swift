@@ -1,5 +1,6 @@
 // Contract for Ask -> Ideate routing (app/Sources/HarborApp/IdeateRouting.swift).
 // Pure logic: never launches Harbor or contacts its service. Every prompt is invented.
+// Compile with IdeateKind.swift and IdeateRouting.swift.
 import Foundation
 
 @main
@@ -8,161 +9,77 @@ struct IdeateRoutingChecks {
         var count = 0
         func fail(_ m: String) -> Never { fputs("FAIL: \(m)\n", stderr); exit(1) }
         func check(_ c: Bool, _ m: String) { count += 1; if !c { fail(m) } }
+        func kind(_ text: String) -> IdeateKind? {
+            if case .ideate(_, _, let k) = IdeateRoute.classify(text) { return k }
+            return nil
+        }
 
-        let route = [
-            "make a small flask app with login and a todo list",
-            "build a pomodoro timer web page with start/pause and a sound",
-            "create a python CLI that renames files by date, with tests",
-            "prototype a chrome extension that hides youtube shorts",
-            "build me a snake game in python with a high score table",
-            "let's make a markdown note-taking app with tags and search",
-            "can you code up a discord bot that posts a daily trivia question",
-            "scaffold a fastapi server with a users endpoint and sqlite storage",
-            "create a landing page for my bakery with a menu and an order form",
-            "build a dashboard that shows cpu and memory usage with live charts",
-            "write a script that watches a folder and uploads new files to s3 with retries",
-            "I want you to build a weather app in react with a five day forecast and dark mode",
-            "make a tic tac toe game in html and javascript with a score counter",
-            "build a rust cli that counts words in text files and prints a summary table",
-            "please create a browser extension that blocks distracting sites during work hours",
-            "develop a REST API for a library catalog with auth and pagination",
-            "whip up a quick expense tracker app with charts and csv export",
-            "spin up a node server that serves a chat room with websockets and usernames",
-            "put together a static portfolio website with a gallery, about page and contact form",
-            "implement a url shortener service in go with a sqlite database and unit tests",
-            "build a flashcard app with spaced repetition and a deck editor",
-            "make a personal blog site with markdown posts and an rss feed",
-            "create a swift command line tool that resizes images in a folder and logs results",
-            "code up a minesweeper game with three difficulty levels and a timer",
-            "build a web scraper that collects product prices and saves them to a csv file",
-            "write a python script that merges pdf files, adds page numbers and sorts them by name",
-            "could you make a calculator app with history and keyboard support",
-            "create a kanban board web app with drag and drop and local storage",
-            "build a telegram bot that reminds a group about chores and tracks who did them",
-            "prototype a menu bar app in swift that shows the current phase of the moon",
-            "I need a small website for my band with a tour dates page and a mailing list form",
-            "make me a typing speed game with a leaderboard and difficulty settings",
-            "scaffold an express api with routes for books and authors plus tests",
-            "build a habit tracker app with streaks, reminders and a weekly chart",
-            "create a mortgage calculator page with sliders and a payment breakdown graph",
-            "generate a flask backend and a simple react frontend for a recipe box",
-            "develop a tui file manager in python with vim keys and a preview pane",
-            "let's build a platformer game with two levels and a simple level editor",
-            "write a go program that pings a list of hosts and shows uptime in a small dashboard",
-            "build a plugin for a text editor that sorts imports and removes unused ones",
-            "create a quiz app with multiple choice questions, a timer and a results screen",
-            "make a bookmark manager extension with folders, tags and import from html",
-            "Build a budget splitter app:\n- add friends\n- add expenses\n- show who owes whom",
-            "fix the crash in my project: Traceback in server.py line 12 and models.py line 40, fix it in my project",
-            "debug my repo, errors in parser.js and lexer.js and index.html keep breaking the build",
-            "implement a sudoku solver web app with a puzzle generator and hint button",
-            "set up a small django app with user accounts and a polls page",
+        let route: [(String, IdeateKind)] = [
+            ("brainstorm names for a plant shop", .brainstorm),
+            ("Brainstorm: a theme for my sister's birthday", .brainstorm),
+            ("let's brainstorm a weekend project for two", .brainstorm),
+            ("help me brainstorm ways to make mornings calmer", .brainstorm),
+            ("can you brainstorm a podcast name about maps", .brainstorm),
+            ("give me 10 ideas for a rainy day with kids", .brainstorm),
+            ("some ideas for a garden party theme", .brainstorm),
+            ("ideas for a short story about a lighthouse", .brainstorm),
+            ("give me names for a bike repair shop", .brainstorm),
+            ("come up with ideas for a team offsite", .brainstorm),
+            ("taglines for a bakery that opens at dawn", .brainstorm),
+            ("sketch out a plan for a birthday party", .sketch),
+            ("please sketch out a short film in five scenes", .sketch),
+            ("help me refine my idea for a study group app", .refine),
+            ("poke holes in my idea: a lending library for tools", .refine),
+            ("stress-test my idea of a weekly supper club", .refine),
         ]
+        for (text, expected) in route {
+            check(kind(text) == expected, "routes as \(expected): \(text)")
+        }
+
         let stay = [
-            "build a study schedule for Friday",
-            "make a reminder to call the plumber",
-            "write an email to my landlord about the broken heater",
-            "what does `TypeError: undefined is not a function` mean",
-            "regex for an email address",
-            "how do I reverse a list in python",
-            "create an event for dinner with Sam on Saturday at seven",
-            "make a playlist for a long drive with upbeat songs",
-            "build muscle fast without going to a gym",
-            "what is the difference between a thread and a process",
-            "explain how a hash map handles collisions",
-            "why does my python script say module not found",
-            "what's the best way to learn rust in a month",
-            "show me a bash one-liner to count the lines in every file",
-            "convert this to python: for (let i = 0; i < 3; i++) { print(i) }",
-            "write a sql query that counts orders per customer",
-            "how can I build a habit of reading every night?",
-            "find the invoice pdf I saved last week in my files",
-            "summarize my unread mail from this morning",
-            "what is on my calendar tomorrow afternoon",
-            "add milk and eggs to my reminders list for tonight",
-            "write a thank you note to my neighbor for watering the plants",
-            "research the best open source note apps and compare them",
-            "create a schedule for the week with gym, study and chores",
-            "make a packing list for a three day trip to the mountains",
-            "explain the build process of a swift package in simple words",
-            "what does a segmentation fault mean in c",
-            "is it better to use a class or a struct in swift",
-            "give me a quick snippet to debounce a function in javascript",
-            "tell me a joke about programmers and coffee machines",
-            "build me a plan to save money for a new laptop",
-            "write a poem about autumn leaves and quiet streets",
-            "can you explain what a closure is with an example",
-            "how do I make a git branch from my last commit?",
-            "where did I put the notes from last tuesday's meeting",
-            "draft a message to my team about the delayed release",
-            "create a note called ideas for the weekend trip",
-            "what's the difference between a mutex and a semaphore",
-            "make coffee reminders every morning at eight",
-            "build",
-            "make an app",
-            "create a game",
-            "what is a pomodoro timer",
-            "translate good morning into french and spanish please",
-            "write a script to back up my notes folder",
-            "I want to build a better sleep routine this month",
-            "which is faster, a for loop or a list comprehension in python?",
-            "open my calendar and make a meeting with the design team on monday",
-            "fix this error: ValueError invalid literal for int with base 10",
-            "write a python function that reverses a string",
-            "make a budget for my rent, food and travel this month",
-            "what does the swift keyword inout do exactly",
+            "brainstorm",                                         // nothing to brainstorm about
+            "give me ideas",
+            "what is a good name for a cat",                      // a question
+            "brainstorm replies to this email from my landlord",  // the person's own data
+            "give me ideas for my calendar next week",
+            "brainstorm names for this python function",          // code is Ask's
+            "ideas for fixing this error in my script",
+            "build a pomodoro timer web page with start/pause",   // building is no longer Ideate's
+            "write a poem about rain",                            // plain writing stays in Ask
+            "summarize the ideas in this article",
+            "how do I come up with ideas faster",
+            "tell me some ideas people had about mars",
+            "/ask brainstorm names for a plant shop",
+            "ask: give me 10 ideas for a party",
         ]
-        precondition(route.count >= 40 && stay.count >= 40)
+        for text in stay {
+            check(IdeateRoute.classify(text) == .ask, "stays in Ask: \(text)")
+        }
 
-        for p in route {
-            let d = IdeateRoute.classify(p)
-            if case .ideate = d { count += 1 } else { fail("should route to Ideate: \(p)") }
-            check(IdeateRoute.classify(p, ideateEnabled: false) == .ask, "disabled must stay in Ask: \(p)")
-        }
-        for p in stay {
-            check(IdeateRoute.classify(p) == .ask, "should stay in Ask: \(p)")
-        }
+        // Ideate off: nothing routes.
+        check(IdeateRoute.classify("brainstorm names for a plant shop", ideateEnabled: false) == .ask, "off means Ask")
+        check(IdeateRoute.classify("/ideate a garden party", ideateEnabled: false) == .ask, "off means Ask, even forced")
 
         // Overrides.
-        check(IdeateRoute.classify("/ideate a pomodoro timer") == .ideate(reason: "You asked for Ideate", projectName: "pomodoro-timer"),
-              "/ideate forces the route")
-        check(IdeateRoute.classify("/ideate fix it") != .ask, "/ideate routes even short text")
-        check(IdeateRoute.classify("/ideate a pomodoro timer", ideateEnabled: false) == .ask, "/ideate off when Ideate is not in the strip")
-        check(IdeateRoute.classify("/ideate") == .ask, "bare /ideate has no idea to send")
-        check(IdeateRoute.classify("/ideatex a game") == .ask, "/ideatex is not the command")
-        check(IdeateRoute.classify("/ask build a flask app with login and a todo list") == .ask, "/ask keeps it in Ask")
-        check(IdeateRoute.classify("ask: build a flask app with login and a todo list") == .ask, "ask: keeps it in Ask")
-        check(IdeateRoute.classify("Ask: make a small flask app with login and a todo list") == .ask, "Ask: is case-insensitive")
-        check(IdeateRoute.promptBody("/ideate a pomodoro timer") == "a pomodoro timer", "body of /ideate")
-        check(IdeateRoute.promptBody("ask: how are you") == "how are you", "body of ask:")
-        check(IdeateRoute.promptBody("build a thing") == "build a thing", "plain prompt unchanged")
+        check(kind("/ideate a garden party") == .brainstorm, "/ideate forces it, Brainstorm by default")
+        check(kind("/ideate sketch out a garden party") == .sketch, "/ideate keeps a named mode")
+        check(IdeateRoute.classify("/ideate") == .ask, "/ideate alone opens the tab elsewhere, not a turn")
+        check(IdeateRoute.classify("/ideatex brainstorm a garden party") == .ask || kind("/ideatex brainstorm a garden party") == nil,
+              "/ideatex is not the command")
+        check(IdeateRoute.promptBody("/ideate  a garden party ") == "a garden party", "the body drops /ideate")
+        check(IdeateRoute.promptBody("ask: hello") == "hello" && IdeateRoute.promptBody(" plain ") == "plain", "other bodies")
 
-        // Slugs.
-        let slugs: [(String, String)] = [
-            ("build a pomodoro timer web page with start/pause and a sound", "pomodoro-timer"),
-            ("make a small flask app with login and a todo list", "flask"),
-            ("create a python CLI that renames files by date, with tests", "python-cli"),
-            ("prototype a chrome extension that hides youtube shorts", "chrome-extension"),
-            ("build me a snake game in python with a high score table", "snake-game"),
-            ("create a landing page for my bakery with a menu and an order form", "landing-page"),
-        ]
-        for (p, want) in slugs {
-            guard case .ideate(_, let name) = IdeateRoute.classify(p) else { fail("slug case did not route: \(p)") }
-            // The flask case is allowed to be "flask-app"; others exact.
-            check(name == want || (want == "flask" && name == "flask-app"), "slug for '\(p)' was '\(name)', wanted '\(want)'")
-            check(name.range(of: #"^[a-z0-9]+(-[a-z0-9]+)*$"#, options: .regularExpression) != nil, "slug is folder-safe: \(name)")
-            check(name.count <= 32, "slug is short: \(name)")
+        // Names.
+        check(IdeateRoute.name(for: "brainstorm names for a plant shop") == "plant shop", "the name skips the ask")
+        check(IdeateRoute.name(for: "give me 10 ideas") == "your idea", "never empty")
+        check(IdeateRoute.name(for: String(repeating: "longword ", count: 20)).count <= 32, "at most 32 characters")
+
+        // Hand-off lines.
+        for k in IdeateKind.allCases {
+            let line = IdeateRoute.handoffLine(.ideate(reason: "", ideaName: "x", kind: k))
+            check(line.hasPrefix("Sent to Ideate") && !line.contains("build"), "a hand-off line for \(k)")
         }
-        check(IdeateRoute.slug(for: "") == "project", "empty slug falls back")
-        check(IdeateRoute.slug(for: "build me a Café Menü app??") == "caf-men-app" || IdeateRoute.slug(for: "build me a Café Menü app??").allSatisfy { $0.isASCII }, "non-ASCII is folder-safe")
-
-        // Hand-off line.
-        let d = IdeateRoute.classify("build a pomodoro timer web page with start/pause and a sound")
-        check(IdeateRoute.handoffLine(d) == "Sent to Ideate — it's building pomodoro-timer there.", "hand-off line")
         check(IdeateRoute.handoffLine(.ask).isEmpty, "no line for Ask")
-        if case .ideate(let reason, _) = IdeateRoute.classify("fix the crash in my project: Traceback in server.py line 12 and models.py line 40, fix it in my project") {
-            check(reason.hasPrefix("Fix"), "fix reason")
-        }
 
         print("\(count) ideate routing checks passed.")
     }

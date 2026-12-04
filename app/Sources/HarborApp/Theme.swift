@@ -81,6 +81,91 @@ enum HarborTextRole {
     }
 }
 
+// MARK: - Skins
+
+/// A skin: the hues the panel's few coloured parts take (what is selected or
+/// switched on, the orb, a raised card's cast) and the inks of its decal. The
+/// surface stays black under every skin, so the panel still joins the notch,
+/// and status keeps its own red and amber. `classic` is Harbor as it always
+/// was, black and white. Chosen in the notch's Settings > General.
+enum HarborSkin: String, CaseIterable {
+    case classic, daybreak, tide, dusk
+
+    /// The chosen skin's raw value.
+    static let key = "HarborSkin"
+    /// Whether the decal is drawn across the panel. Off until switched on.
+    static let decalKey = "HarborSkinDecal"
+
+    static var current: HarborSkin { ThemeSettingsCache.shared.skin }
+    static var showsDecal: Bool { ThemeSettingsCache.shared.decal }
+
+    fileprivate static func read() -> HarborSkin {
+        UserDefaults.standard.string(forKey: key).flatMap(HarborSkin.init(rawValue:)) ?? .classic
+    }
+
+    var title: String {
+        switch self {
+        case .classic: return "Classic"
+        case .daybreak: return "Daybreak"
+        case .tide: return "Tide"
+        case .dusk: return "Dusk"
+        }
+    }
+
+    /// Accent: the send arrow, progress, links of emphasis.
+    var accent: UInt32 {
+        switch self {
+        case .classic: return 0xffffff
+        case .daybreak: return 0x9fe6c4
+        case .tide: return 0x8fc0ff
+        case .dusk: return 0xc9b6ff
+        }
+    }
+
+    /// The fill of what is selected or on (a tab, a chip, a switch). Always
+    /// light enough for black text on it (each is over 13:1).
+    var selected: UInt32 {
+        switch self {
+        case .classic: return 0xf2f2f2
+        case .daybreak: return 0xcff6e3
+        case .tide: return 0xd3e6ff
+        case .dusk: return 0xe6dcff
+        }
+    }
+
+    /// A raised card: just off black, with the skin's cast.
+    var raised: UInt32 {
+        switch self {
+        case .classic: return 0x0b0b0b
+        case .daybreak: return 0x08100d
+        case .tide: return 0x080c13
+        case .dusk: return 0x0d0a13
+        }
+    }
+
+    /// The orb's core.
+    var orbCore: UInt32 {
+        switch self {
+        case .classic: return 0xffffff
+        case .daybreak: return 0xffe1a0
+        case .tide: return 0xd3e6ff
+        case .dusk: return 0xe6dcff
+        }
+    }
+
+    /// The decal's two inks, for alternate rows of its water.
+    var decal: (light: UInt32, deep: UInt32) {
+        switch self {
+        case .classic: return (0xd0d0d0, 0x9a9a9a)
+        case .daybreak: return (0xa8ecc9, 0x57b3ab)
+        case .tide: return (0x8fc0ff, 0x4f86d6)
+        case .dusk: return (0xc9b6ff, 0x8a74d6)
+        }
+    }
+
+    func color(_ hex: UInt32) -> Color { Color(nsColor: HarborInk.rgb(hex)) }
+}
+
 // MARK: - Notch
 
 // Monochrome "notch" palette — pure black surface to blend into the notch,
@@ -90,7 +175,10 @@ enum HarborTextRole {
 enum Theme {
     static let surface = Color.black
     static let textPrimary = Color.white
-    static let accent = Color.white
+    /// The chosen skin's accent; white in Classic.
+    static var accent: Color { HarborSkin.current.color(HarborSkin.current.accent) }
+    /// The fill of what is selected or on; black text goes on it.
+    static var selected: Color { HarborSkin.current.color(HarborSkin.current.selected) }
     /// Healthy and ready: deliberately neutral, the notch's normal state.
     static let good = Color.white
     /// Needs you: waiting for a yes, setup set aside, a degraded source.
@@ -111,12 +199,18 @@ enum Theme {
     static let chipFill = Color.white.opacity(0.08)
     static var chipStroke: Color { Color.white.opacity(increaseContrast ? 0.4 : 0.14) }
     /// A card raised just off the black, for grouped settings.
-    static let raised = Color(white: 0.043)
+    /// Over the decal it is a wash of the same tone instead of a solid, so the
+    /// decal carries on under cards and does not stop at their edges.
+    static var raised: Color {
+        let skin = HarborSkin.current
+        guard HarborSkin.showsDecal else { return skin.color(skin.raised) }
+        return skin == .classic ? Color.white.opacity(0.043) : skin.color(skin.accent).opacity(0.06)
+    }
     /// A switch's track or a control's resting fill on a raised card.
     static var controlFill: Color { Color(white: increaseContrast ? 0.3 : 0.17) }
 
     // MARK: - Text size
-    // "Text size" in the notch's Settings > Voice. Stored as the scale
+    // "Text size" in the notch's Settings > General > Voice. Stored as the scale
     // itself under this key; Font.harbor multiplies every font by it, in the
     // notch and in the Harbor window.
     static let textSizeKey = "HarborTextSize"
@@ -176,12 +270,20 @@ enum Theme {
     // transparent reads as ambient light sitting on the black surface rather
     // than an opaque ball. Still strictly monochrome (no color), just diffuse
     // instead of hard-edged, so it doesn't fight the surface for attention.
-    static let orb = RadialGradient(
-        colors: [Color.white, Color(white: 0.85).opacity(0.55), Color(white: 0.7).opacity(0)],
-        center: .center, startRadius: 0, endRadius: 15)
+    static var orb: RadialGradient {
+        let skin = HarborSkin.current
+        if skin == .classic {
+            return RadialGradient(
+                colors: [Color.white, Color(white: 0.85).opacity(0.55), Color(white: 0.7).opacity(0)],
+                center: .center, startRadius: 0, endRadius: 15)
+        }
+        let core = skin.color(skin.orbCore)
+        return RadialGradient(colors: [core, core.opacity(0.47), core.opacity(0)],
+                              center: .center, startRadius: 0, endRadius: 15)
+    }
 }
 
-/// Text size and Increase Contrast, kept: every font and colour token reads one,
+/// Text size, the skin and Increase Contrast, kept: every font and colour token reads one,
 /// hundreds of times per render. Each is read on first use and again after it
 /// changes: Text size through key-value observing of its default (synchronous
 /// with a write in this process, so the next read already sees it, and also
@@ -193,12 +295,16 @@ private final class ThemeSettingsCache: NSObject, @unchecked Sendable {
     private let lock = NSLock()
     private var scale: CGFloat?
     private var contrast: Bool?
+    private var chosenSkin: HarborSkin?
+    private var decalShown: Bool?
     /// Bumped on every change, so a read that raced one doesn't keep the old value.
     private var generation = 0
 
     private override init() {
         super.init()
         UserDefaults.standard.addObserver(self, forKeyPath: Theme.textSizeKey, options: [], context: nil)
+        UserDefaults.standard.addObserver(self, forKeyPath: HarborSkin.key, options: [], context: nil)
+        UserDefaults.standard.addObserver(self, forKeyPath: HarborSkin.decalKey, options: [], context: nil)
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: nil
         ) { [weak self] _ in
@@ -209,7 +315,27 @@ private final class ThemeSettingsCache: NSObject, @unchecked Sendable {
 
     override func observeValue(forKeyPath keyPath: String?, of object: Any?,
                                change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?) {
-        lock.lock(); scale = nil; generation &+= 1; lock.unlock()
+        lock.lock(); scale = nil; chosenSkin = nil; decalShown = nil; generation &+= 1; lock.unlock()
+    }
+
+    var decal: Bool {
+        lock.lock()
+        if let decalShown { lock.unlock(); return decalShown }
+        let seen = generation
+        lock.unlock()
+        let value = UserDefaults.standard.bool(forKey: HarborSkin.decalKey)
+        lock.lock(); if generation == seen { decalShown = value }; lock.unlock()
+        return value
+    }
+
+    var skin: HarborSkin {
+        lock.lock()
+        if let chosenSkin { lock.unlock(); return chosenSkin }
+        let seen = generation
+        lock.unlock()
+        let value = HarborSkin.read()
+        lock.lock(); if generation == seen { chosenSkin = value }; lock.unlock()
+        return value
     }
 
     var textScale: CGFloat {
@@ -265,7 +391,7 @@ struct ThemePalette {
                      textSecondary: Theme.textSecondary, textMuted: Theme.textMuted,
                      hairline: Theme.hairline, chipFill: Theme.chipFill, chipStroke: Theme.chipStroke,
                      accent: Theme.accent, onAccent: .black,
-                     selectedFill: .white.opacity(0.10), selectedStroke: .white.opacity(0.35),
+                     selectedFill: Theme.accent.opacity(0.10), selectedStroke: Theme.accent.opacity(0.35),
                      cardFill: .white.opacity(0.04), codeFill: .white.opacity(0.06),
                      actionFill: .white.opacity(0.12))
     }

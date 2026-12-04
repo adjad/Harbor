@@ -26,6 +26,11 @@ its own dispatches:
 Nothing is guessed: a size is trusted only after the GPU ran it, and a cap is
 only ever the number Metal reported.
 
+A pipeline that fails to compile or load on this GPU ("Unable to build metal
+library", "Unable to load kernel", "Unable to load function") is remembered
+too: later dispatches of it raise ``KernelUnavailableError`` at once instead
+of compiling again on every call.
+
 The second half is for Lightning MTP (``mlx_lm_mtp.batch_generator``): any
 error inside a verify cycle is reported here, and the reply continues with
 plain decoding.
@@ -44,6 +49,17 @@ logger = logging.getLogger(__name__)
 _LIMIT_RE = re.compile(
     r"Thread group size \((\d+)\).*?threads per threadgroup \((\d+)\)", re.S
 )
+# MLX's own kernels (sdpa_vector_2pass and others, MLX 0.32.5
+# check_kernel_threadgroup_size) word the same refusal differently:
+#   Maximum threads per threadgroup is 896 but requested 1024 for kernel ...
+_MLX_LIMIT_RE = re.compile(r"Maximum threads per threadgroup is (\d+) but requested (\d+)")
+# A pipeline this GPU cannot build or load. Retrying cannot help, so the
+# guard remembers it per pipeline.
+_UNAVAILABLE_MARKERS = (
+    "unable to build metal library",
+    "unable to load kernel",
+    "unable to load function",
+)
 # mx.eval refuses to run while a function is being traced (mx.compile, vmap);
 # the dispatch cannot be checked there and keeps upstream behaviour.
 _TRACING_MARKERS = ("function transformation", "during compile", "while tracing")
@@ -55,6 +71,7 @@ SIMULATED_CAP_ENV = "HARBOR_ENGINE_SIMULATED_THREAD_CAP"
 _lock = threading.Lock()
 _logged: set = set()
 _failures: list = []  # (kernel name, threads asked, cap), for diagnostics
+_unavailable: list = []  # (kernel name, error text), for diagnostics
 
 
 class ThreadgroupLimitError(ValueError):
@@ -74,15 +91,40 @@ class ThreadgroupLimitError(ValueError):
         self.cap = cap
 
 
+class KernelUnavailableError(RuntimeError):
+    """A pipeline this GPU already failed to build or load.
+
+    A RuntimeError like MLX's own compile error, so handlers that caught the
+    first failure catch every later one the same way.
+    """
+
+    def __init__(self, kernel: str, reason: str):
+        super().__init__(f"Kernel {kernel} is unavailable on this GPU: {reason}")
+        self.kernel = kernel
+        self.reason = reason
+
+
 def limit_of(exc: BaseException):
     """``(threads asked, pipeline cap)`` when ``exc`` is a threadgroup-limit
     error, else None."""
     if isinstance(exc, ThreadgroupLimitError):
         return exc.threads, exc.cap
-    match = _LIMIT_RE.search(str(exc))
-    if match is None:
-        return None
-    return int(match.group(1)), int(match.group(2))
+    text = str(exc)
+    match = _LIMIT_RE.search(text)
+    if match is not None:
+        return int(match.group(1)), int(match.group(2))
+    match = _MLX_LIMIT_RE.search(text)
+    if match is not None:
+        return int(match.group(2)), int(match.group(1))
+    return None
+
+
+def is_unavailable_error(exc: BaseException) -> bool:
+    """Whether ``exc`` says a pipeline cannot be built or loaded at all."""
+    if isinstance(exc, KernelUnavailableError):
+        return True
+    text = str(exc).lower()
+    return any(marker in text for marker in _UNAVAILABLE_MARKERS)
 
 
 def is_limit_error(exc: BaseException) -> bool:
@@ -124,6 +166,28 @@ def failures() -> list:
         return list(_failures)
 
 
+def unavailable() -> list:
+    """Pipelines this process saw fail to build or load: ``(kernel, error)``."""
+    with _lock:
+        return list(_unavailable)
+
+
+def _note_unavailable(kernel: str, exc: BaseException) -> None:
+    reason = str(exc).strip().splitlines()[0][:300] if str(exc).strip() else type(exc).__name__
+    mark = (kernel, reason)
+    with _lock:
+        if mark in _logged:
+            return
+        _logged.add(mark)
+        _unavailable.append(mark)
+    logger.warning(
+        "Harbor kernel guard: %s cannot be built on this GPU (%s); later calls "
+        "fail at once and the caller falls back",
+        kernel,
+        reason,
+    )
+
+
 def _note_refused(kernel: str, threads: int, cap: int) -> None:
     mark = (kernel, threads, cap)
     with _lock:
@@ -143,13 +207,19 @@ def _note_refused(kernel: str, threads: int, cap: int) -> None:
 class GuardedKernel:
     """A ``mx.fast.metal_kernel`` callable that checks its threadgroup sizes."""
 
-    __slots__ = ("_kernel", "name", "_state")
+    __slots__ = ("_kernel", "name", "_state", "_broken")
 
     def __init__(self, kernel, name: str):
         self._kernel = kernel
         self.name = name
         # pipeline key -> [largest size seen to work, learned cap or 0]
         self._state: dict = {}
+        # pipeline key -> reason, for pipelines this GPU cannot build or load
+        self._broken: dict = {}
+
+    def unavailable(self, template=None):
+        """Why the pipeline cannot be built on this GPU, None if it can."""
+        return self._broken.get(_key(template))
 
     def cap(self, template=None) -> int:
         """The pipeline's cap as Metal reported it, 0 while unknown."""
@@ -167,6 +237,9 @@ class GuardedKernel:
             template = args[1]
         threads = _threads(threadgroup)
         key = _key(template)
+        broken = self._broken.get(key)
+        if broken is not None:
+            raise KernelUnavailableError(self.name, broken)
         state = self._state.get(key)
         if state is not None:
             if threads <= state[0]:
@@ -204,6 +277,16 @@ class GuardedKernel:
             if any(marker in text for marker in _TRACING_MARKERS):
                 self._learn(key, works=_UNCHECKED)
                 return outputs
+            if is_unavailable_error(exc) and not must_propagate(exc):
+                # The same source and template would fail the same way on
+                # every call; remember it and raise the original error once.
+                with _lock:
+                    self._broken[key] = (
+                        str(exc).strip().splitlines()[0][:300] if str(exc).strip()
+                        else type(exc).__name__
+                    )
+                _note_unavailable(self.name, exc)
+                raise
             # Not ours to judge (a failed command buffer, memory): never hide it.
             raise
         self._learn(key, works=threads)
@@ -297,9 +380,41 @@ def install_when_ready() -> None:
 # ---------------------------------------------------------------------------
 
 _MTP_STRIKES = 3
+# The off-state and strike count live on the model object itself, so they
+# last exactly as long as the loaded model: a reload starts clean, and a new
+# model that reuses a freed id() never inherits them. These id()-keyed sets
+# are only for a model object that refuses new attributes.
+_OFF_ATTR = "_harbor_mtp_off"
+_STRIKES_ATTR = "_harbor_mtp_strikes"
+_LOGGED_ATTR = "_harbor_mtp_logged"
 _mtp_off_models: set = set()
 _mtp_strikes: dict = {}
 _mtp_logged: set = set()
+
+
+def _model_get(model, attr: str, fallback, default):
+    try:
+        value = model.__dict__.get(attr) if hasattr(model, "__dict__") else None
+    except Exception:
+        value = None
+    if value is not None:
+        return value
+    return fallback(id(model), default)
+
+
+def _model_set(model, attr: str, value, fallback) -> None:
+    try:
+        setattr(model, attr, value)
+        if model.__dict__.get(attr) == value:
+            return
+    except Exception:
+        pass
+    fallback(id(model), value)
+
+
+def model_mtp_off(model) -> bool:
+    """Whether ``model`` stays on plain decoding for as long as it is loaded."""
+    return bool(_model_get(model, _OFF_ATTR, lambda mark, d: mark in _mtp_off_models, False))
 
 
 def must_propagate(exc: BaseException) -> bool:
@@ -335,7 +450,8 @@ def mtp_blocked(gen_batch) -> bool:
     off = getattr(gen_batch, "_harbor_mtp_off", None)
     if off is not None and off == _reply_key(gen_batch):
         return True
-    return id(getattr(gen_batch, "model", None)) in _mtp_off_models
+    model = getattr(gen_batch, "model", None)
+    return model is not None and model_mtp_off(model)
 
 
 def mtp_failure(gen_batch, exc: BaseException) -> bool:
@@ -351,26 +467,43 @@ def mtp_failure(gen_batch, exc: BaseException) -> bool:
     if must_propagate(exc):
         return False
     model = getattr(gen_batch, "model", None)
-    mark = id(model)
     try:
         gen_batch._harbor_mtp_off = _reply_key(gen_batch)
     except Exception:
         pass
     limit = limit_of(exc)
     with _lock:
-        strikes = _mtp_strikes.get(mark, 0) + 1
-        _mtp_strikes[mark] = strikes
+        strikes = int(_model_get(model, _STRIKES_ATTR, lambda mark, d: _mtp_strikes.get(mark, d), 0)) + 1
+        _model_set(model, _STRIKES_ATTR, strikes, _mtp_strikes.__setitem__)
         if limit is not None or strikes >= _MTP_STRIKES:
-            _mtp_off_models.add(mark)
-        first = mark not in _mtp_logged
-        _mtp_logged.add(mark)
+            _model_set(model, _OFF_ATTR, True, lambda mark, value: _mtp_off_models.add(mark))
+        first = not _model_get(model, _LOGGED_ATTR, lambda mark, d: mark in _mtp_logged, False)
+        _model_set(model, _LOGGED_ATTR, True, lambda mark, value: _mtp_logged.add(mark))
+        off = model_mtp_off(model)
     if first:
         logger.warning(
             "Harbor: Lightning MTP failed (%s: %s); this reply continues with "
             "plain decoding%s",
             type(exc).__name__,
             exc,
-            " and MTP stays off for this model" if mark in _mtp_off_models else "",
+            " and MTP stays off for this model" if off else "",
             exc_info=exc,
         )
     return True
+
+
+def mtp_reconciled(gen_batch, seconds: float, *, batched: bool = False) -> None:
+    """Log, at WARNING, what an MTP fallback's cache rebuild cost.
+
+    The rebuild re-reads the whole reply context, so on a slower GPU it is a
+    visible pause in the middle of a reply; diagnostics must show it."""
+    try:
+        tokens = sum(len(row) for row in (getattr(gen_batch, "tokens", None) or ()))
+    except Exception:
+        tokens = -1
+    logger.warning(
+        "Harbor: Lightning MTP fallback rebuilt the %s cache (%d tokens) in %.2fs",
+        "batch" if batched else "reply",
+        tokens,
+        seconds,
+    )

@@ -21,29 +21,29 @@ struct NotchDayView: View {
     // Plans caught in texts and the stale-reminder questions come from shared
     // models (DayCards) that outlive a tab switch and load in the background
     // with the plan, so the Day tab's first frame already holds every card.
-    @ObservedObject private var attention = DayCards.attention
+    @NotchPageObserved private var attention = DayCards.attention
     @State private var minutes = 45
     @State private var addingTask = false
     @FocusState private var taskFieldFocused: Bool
     @State private var ignoredCaught = IgnoredCaught.load()
     // Evening check-in and weekly goal pulse (CheckInView.swift): one tap per
     // task at the end of the day, so tomorrow's plan starts honest.
-    @ObservedObject private var checkIn = CheckInModel.shared
+    @NotchPageObserved private var checkIn = CheckInModel.shared
     /// The Calendar block whose Move sub-panel is open from the timeline's ⋯ menu.
     @State private var movingEvent: CheckInEvent?
     /// The old-reminder questions show three until the person asks for all.
     @State private var showAllStale = false
     // Old undated reminders to keep or delete (StaleReminders.swift).
-    @ObservedObject private var staleReminders = DayCards.staleReminders
+    @NotchPageObserved private var staleReminders = DayCards.staleReminders
     // The offer to move an event outside working hours (UserHoursView.swift).
-    @ObservedObject private var hoursOffer = DayCards.hoursOffer
+    @NotchPageObserved private var hoursOffer = DayCards.hoursOffer
     // To-dos the proactive engine found (ProactiveCards.swift): check-offs and
     // Add to Day are shared with the Brief.
-    @ObservedObject private var proactive = ProactiveActions.shared
+    @NotchPageObserved private var proactive = ProactiveActions.shared
     // Mark done for a reminder Needs you can complete: the Brief's own model.
-    @ObservedObject private var needActions: NeedsYouActionsModel = NotchBriefView.needsYouActions
+    @NotchPageObserved private var needActions: NeedsYouActionsModel = NotchBriefView.needsYouActions
     // "Add to calendar" on study blocks: where each add stands this session.
-    @ObservedObject private var studyAdds = StudyBlockAdds.shared
+    @NotchPageObserved private var studyAdds = StudyBlockAdds.shared
 
     /// The agenda's time column. It grows with the Text size setting so
     /// "12:30 PM" keeps its room.
@@ -687,7 +687,8 @@ struct NotchDayView: View {
     /// What follows Old reminders in today's order.
     @ViewBuilder private func dayRest(_ plan: TodayPlan) -> some View {
         let fit = stillToFit(plan)
-        if !fit.isEmpty { fitSection(fit) }
+        let waiting = messagesWaiting(plan)
+        if !fit.isEmpty || waiting > 0 { fitSection(fit, waiting: waiting) }
         let school = schoolThisWeek(plan)
         if !school.isEmpty { schoolSection(school) }
     }
@@ -735,8 +736,13 @@ struct NotchDayView: View {
             unscheduled: plan.displayUnscheduled.map { (id: $0.task_id, title: $0.title, reason: $0.reason) },
             blocks: blocks, needs: plan.dayNeeds, now: today.now.timeIntervalSince1970,
             dayStart: bounds.start.timeIntervalSince1970,
-            dayEnd: bounds.end.timeIntervalSince1970, isToday: today.isShowingCurrentDay,
+            dayEnd: bounds.end.timeIntervalSince1970, isToday: today.isShowingCurrentDay, leavingMessages: true,
             dayClock: { NotchChrome.dayClock($0, zone: today.timezone, locale: today.clockLocale) })
+    }
+
+    /// The open emails and texts the Brief shows as cards instead (BriefReady.messageTodos).
+    private func messagesWaiting(_ plan: TodayPlan) -> Int {
+        dayTodos(plan).filter { !$0.done && DayTimeline.isMessageSource($0.source) }.count
     }
 
     private func proactiveTodo(_ id: String?) -> ProactiveTodo? {
@@ -745,7 +751,9 @@ struct NotchDayView: View {
 
     /// "Still to fit": what the planner couldn't place and to-dos with no time
     /// today, each with where it came from.
-    private func fitSection(_ rows: [DayFitRow]) -> some View {
+    /// Emails and texts aren't rows here: one line says how many wait in the
+    /// Brief, and opens it.
+    private func fitSection(_ rows: [DayFitRow], waiting: Int = 0) -> some View {
         let shown = Array(rows.prefix(5))
         return VStack(alignment: .leading, spacing: 5) {
             Text("STILL TO FIT").font(.harbor(size: 10, design: .monospaced)).foregroundStyle(Theme.textMuted)
@@ -755,10 +763,30 @@ struct NotchDayView: View {
                 Text("+\(rows.count - shown.count) more in the Brief").font(.harbor(size: 11)).foregroundStyle(Theme.textMuted)
                     .padding(.leading, 24)
             }
+            if waiting > 0 { messagesWaitingRow(waiting) }
         }
         .padding(.top, 2)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Still to fit")
+    }
+
+    /// "3 emails and texts wait in the Brief ›": opens the Brief, where each is a card.
+    private func messagesWaitingRow(_ count: Int) -> some View {
+        let line = DayTimeline.messagesWaitingLine(count)
+        return Button { model.tab = .brief } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 9) {
+                Image(systemName: "envelope").font(.harbor(size: 11)).foregroundStyle(Theme.textMuted).frame(width: 15)
+                Text(line).font(.harbor(size: 13)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                Image(systemName: "chevron.right").font(.harbor(size: 8, weight: .bold)).foregroundStyle(Theme.textMuted)
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 24)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Each one is a card in the Brief, with a summary and what you can do")
+        .accessibilityLabel(line)
+        .accessibilityHint("Opens the Brief")
     }
 
     /// Today only: school work due later this week, for reference. What is due
@@ -1829,7 +1857,7 @@ struct NotchDayView: View {
                 ProgressView().controlSize(.small)
                 Text("Deleting…").font(.harbor(size: 10.5)).foregroundStyle(Theme.textSecondary)
             } else {
-                Text(DayReminderCancel.question).font(.harbor(size: 10.5, weight: .medium)).foregroundStyle(Theme.textPrimary)
+                Text(DayReminderCancel.question(reason: reminder.reason)).font(.harbor(size: 10.5, weight: .medium)).foregroundStyle(Theme.textPrimary)
                 NotchChrome.small("Keep") { cancelAsking = nil; model.onResize() }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityLabel("Keep \(reminder.title)")
@@ -1839,7 +1867,7 @@ struct NotchDayView: View {
                     .padding(.horizontal, 8).padding(.vertical, 2)
                     .background(Capsule().fill(Theme.bad))
                     .fixedSize()
-                    .accessibilityLabel("Delete \(reminder.title) from Reminders")
+                    .accessibilityLabel("Delete \(reminder.title) from \(reminder.reason.hasPrefix("Google Tasks.") ? "Google Tasks" : "Reminders")")
             }
         }
     }

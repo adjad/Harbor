@@ -30,6 +30,10 @@ struct OverlayView: View {
     // change values that child views read when they are built, so a change
     // rebuilds the panel's content once. Cheap: both are rare, deliberate.
     @AppStorage(Theme.textSizeKey) private var textSize: Double = 1.0
+    // The skin's hues are read the same way, so a new skin rebuilds once too.
+    // So does the decal: raised cards turn see-through over it (Theme.raised).
+    @AppStorage(HarborSkin.key) private var skin: String = HarborSkin.classic.rawValue
+    @AppStorage(HarborSkin.decalKey) private var showsDecal = false
     @State private var contrastTick = 0
     // The wildcard tabs changed (setup's You step, settings): the strip is
     // read again, and a tab that left it gives way to Ask.
@@ -40,6 +44,9 @@ struct OverlayView: View {
     // Replies whose Details the person toggled away from the default (open in
     // Debug Mode, closed otherwise).
     @State private var detailsToggled: Set<UUID> = []
+    /// The live answer's first words were brought into view this turn, so the
+    /// finished reply keeps whatever position the reader has scrolled to.
+    @State private var liveAnswerShown = false
     // Live display layout: notch on notched MacBooks, nothing drawn on other
     // built-in displays (the menu-bar icon stands in), floating capsule on
     // monitors. Refreshes when displays change.
@@ -142,7 +149,7 @@ struct OverlayView: View {
         }
     }
 
-    private var renderKey: String { "\(textSize)-\(contrastTick)" }
+    private var renderKey: String { "\(textSize)-\(contrastTick)-\(skin)-\(showsDecal)" }
     private var layout: SurfaceLayout { display.layout }
     /// Whether the panel can be wide (NotchWide.canShow: Brief or Day); the
     /// header's toggle shows only then.
@@ -274,6 +281,13 @@ struct OverlayView: View {
         // SurfaceLayout.expandedWidth from the same state (AppDelegate's layout
         // provider asks NotchBriefView.showsWide), so they cannot disagree.
         .frame(width: surfaceWidth)
+        // The skin's decal, across the whole surface under everything on it.
+        .background {
+            if showsDecal {
+                SkinDecal(skin: HarborSkin(rawValue: skin) ?? .classic, animated: !reduceMotion)
+                    .opacity(veil)
+            }
+        }
         .background(Theme.surface)
         .clipShape(layout.panelShape)
         // No drop shadow. The window is exactly the surface at rest, so a
@@ -647,7 +661,7 @@ struct OverlayView: View {
 
     /// The strip's white capsule, wherever the selected tab is.
     private var selectionCapsule: some View {
-        Capsule().fill(Color.white)
+        Capsule().fill(HarborSkin.current == .classic ? Color.white : Theme.selected)
             .matchedGeometryEffect(id: model.tab.stripTab, in: tabSelection, isSource: false)
             .animation(Theme.Motion.panel(reduceMotion: reduceMotion), value: model.tab.stripTab)
     }
@@ -1076,7 +1090,7 @@ struct OverlayView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        ForEach(model.turns) { turn in turnView(turn) }
+                        ForEach(model.turns) { turn in turnView(turn).id(turn.id) }
                         liveTurn
                         if model.offersTryAnother { tryAnotherRow }
                         Color.clear.frame(height: 1).id("bottom")
@@ -1088,16 +1102,34 @@ struct OverlayView: View {
                 // was left (PanelScrollMemory). Anything new since goes to the end.
                 .modifier(RemembersScroll(key: Self.askScrollKey, version: askScrollVersion))
                 // Reopening the panel recreates this ScrollView; jump straight to
-                // the latest message so an existing conversation isn't scrolled to
-                // the top. Deferred a runloop so it runs after layout.
+                // the latest reply's start so an existing conversation isn't
+                // scrolled to the top, and a long reply reads from its first line.
+                // Deferred a runloop so it runs after layout.
                 .onAppear {
                     guard PanelScrollMemory.offset(Self.askScrollKey, version: askScrollVersion) == nil else { return }
-                    DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) }
+                    DispatchQueue.main.async {
+                        if !scrollToReplyStart(proxy, animated: false) { proxy.scrollTo("bottom", anchor: .bottom) }
+                    }
                 }
+                // A question just sent goes to the end, under the thinking row.
+                // A reply goes to its start: the question at the top and the
+                // answer reading down from there, never parked at its last line.
                 .onChange(of: model.turns.count) {
-                    withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                    let replyAlreadyShown = liveAnswerShown
+                    liveAnswerShown = false
+                    if model.turns.last?.role == "assistant" {
+                        // A streamed reply was brought to its start when its first
+                        // words arrived; leave it wherever the reader has scrolled.
+                        if !replyAlreadyShown { DispatchQueue.main.async { scrollToReplyStart(proxy) } }
+                    } else {
+                        withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                    }
                 }
-                .onChange(of: model.answer) { proxy.scrollTo("bottom", anchor: .bottom) }
+                .onChange(of: model.answer.isEmpty) { _, empty in
+                    guard !empty, !liveAnswerShown else { return }
+                    liveAnswerShown = true
+                    DispatchQueue.main.async { scrollToReplyStart(proxy) }
+                }
                 // A report opened from the menu bar or /report unfolds under an
                 // earlier reply; bring it into view.
                 .onChange(of: model.report.snapshot?.key) { _, key in
@@ -1107,6 +1139,37 @@ struct OverlayView: View {
             }
         }
     }
+
+    /// Scrolls the newest exchange to the top of the transcript: its question
+    /// when that is short enough to leave room for the answer, else the answer
+    /// itself. False when there is no reply yet to show.
+    @discardableResult
+    private func scrollToReplyStart(_ proxy: ScrollViewProxy, animated: Bool = true) -> Bool {
+        let target: AnyHashable
+        let hasLive = !model.answer.isEmpty
+        let lastReply = model.turns.last(where: { $0.role == "assistant" })
+        guard hasLive || model.turns.last?.role == "assistant" else { return false }
+        if let question = model.turns.last(where: { $0.role == "user" }),
+           question.text.count <= Self.questionLeadLimit {
+            target = question.id
+        } else if hasLive {
+            target = "liveAnswer"
+        } else if let lastReply {
+            target = lastReply.id
+        } else {
+            return false
+        }
+        if animated {
+            withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) { proxy.scrollTo(target, anchor: .top) }
+        } else {
+            proxy.scrollTo(target, anchor: .top)
+        }
+        return true
+    }
+
+    /// A question longer than this would push its answer below the fold, so the
+    /// answer leads instead.
+    private static let questionLeadLimit = 280
 
     private static let askScrollKey = PanelScrollMemory.key(.ask)
     /// Changes whenever the conversation does, so a kept position is only
@@ -1150,7 +1213,7 @@ struct OverlayView: View {
                     // links or create ScriptRunner controls from node content.
                     Text(verbatim: turn.text).textSelection(.enabled)
                 } else {
-                    MarkdownView(text: turn.text)
+                    RollingMarkdown(text: turn.text, start: turn.rollsInFrom, reduceMotion: reduceMotion)
                 }
                 if !turn.needsAccess.isEmpty { accessFixes(turn.needsAccess) }
                 if model.offersTryAgain(turn) {
@@ -1270,8 +1333,16 @@ struct OverlayView: View {
             .tint(Theme.textSecondary)
         }
         if !model.answer.isEmpty {
-            MarkdownView(text: StreamingMarkdown.withoutOpenBold(model.answer))
-                .frame(maxWidth: .infinity, alignment: .leading)
+            Group {
+                if let start = model.answerRollStart {
+                    // Arrived whole (checked before it was published): it rolls in.
+                    RollingMarkdown(text: model.answer, start: start, reduceMotion: reduceMotion)
+                } else {
+                    MarkdownView(text: StreamingMarkdown.withoutOpenBold(model.answer))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .id("liveAnswer")
             // Once real text starts, isProcessing (and the "Thinking…" row) go
             // away by design — the growing text itself is the signal. But if
             // generation genuinely PAUSES mid-stream (backend hiccup), that
@@ -1635,11 +1706,14 @@ private struct HarborOrb: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @State private var screensAsleep = false
+    // A panel held open (pinned, a half-typed question) while the person works
+    // in another app: the orb waits for them, instead of drawing frames all day.
+    @State private var appActive = NSApp.isActive
 
     var body: some View {
         Group {
             if OrbMotion.breathes(reduceMotion: reduceMotion, lowPower: lowPower,
-                                  screensAsleep: screensAsleep, resting: resting) {
+                                  screensAsleep: screensAsleep, resting: resting || !appActive) {
                 BreathingOrb()
             } else {
                 OrbDisc(scale: 1, opacity: 1)
@@ -1653,6 +1727,12 @@ private struct HarborOrb: View {
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)) { _ in
             screensAsleep = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            appActive = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            appActive = false
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidWakeNotification)) { _ in
             screensAsleep = false

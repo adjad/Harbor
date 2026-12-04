@@ -66,7 +66,7 @@ final class HarborClient {
         }
     }
 
-    struct SourceSyncStatus: Identifiable {
+    struct SourceSyncStatus: Identifiable, Equatable {
         let id: String
         let label: String
         let state: String

@@ -42,6 +42,17 @@ def _header(subject, sender="registrar@old.example.edu", ts=NOW - 400 * DAY, mes
     return "\x01".join(["H2", str(int(ts)), flag, account, account, "Registrar", sender, message_id, subject])
 
 
+@pytest.fixture(autouse=True)
+def m5_pro_speed(monkeypatch):
+    """The Mac the digest's limits were tuned on, whatever Mac or CI runner runs this:
+    a base-chip class reads less of each body (tests/test_long_email_digest.py covers it)."""
+    from service.inference import throughput
+    monkeypatch.setenv("HARBOR_PERF_CLASS", "m5_pro")
+    throughput._reset_for_tests()
+    yield
+    throughput._reset_for_tests()
+
+
 def _view(rows, *, headers="", history="", warning="", client=None, **kwargs):
     def resolve():
         if client is None:

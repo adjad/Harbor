@@ -75,6 +75,11 @@ TICK_S = 30.0
 AUTO_ACTION_TRIAL_S = 3 * 86400
 _ENGAGED_KEY = "auto_actions_engaged"
 INGEST_EVERY_S = 300.0
+# After the interpreter's model call runs out of time (a slow Mac, a busy engine),
+# interpretation waits this long before trying again, doubling per timeout in a
+# row up to INTERPRET_BACKOFF_MAX_S, instead of paying for the same call every pass.
+INTERPRET_BACKOFF_S = 600.0
+INTERPRET_BACKOFF_MAX_S = 3600.0
 MINE_EVERY_S = 1800.0
 NUDGE_EVERY_S = 60.0
 FORCE_WAIT_S = 30.0        # /behavior/run waits this long for a running tick
@@ -357,6 +362,14 @@ class BehaviorRuntime:
         self._seed_status = None
         self._planning_store = None
         self._availability_attempt = 0.0
+        self._interpret_timeouts = 0
+        self._interpret_retry_at = 0.0
+        self._last_interpreter = None
+        # Explicit email-history jobs last seen; a new one is tried at once, past the backoff.
+        self._history_jobs_seen = frozenset()
+        # /behavior/run calls waiting for the running tick: its interpretation call yields.
+        self._run_waiting = 0
+        self._yielded_to_run = False
         self._availability_cancel = threading.local()
         self._local_engine = None
         self._nudge_sources_fn = nudge_sources_fn
@@ -494,6 +507,7 @@ class BehaviorRuntime:
                 self._availability_cache = None
                 self._seed_status = None
                 self._availability_attempt = 0.0
+                self._interpret_retry_at = 0.0
                 return self.local_engine().configure_signals(*args, **kwargs)
         if method.startswith("history_") or method in {"observe_activity", "activity_lease"}:
             with self._in_flight(), self._work_lock:
@@ -701,6 +715,51 @@ class BehaviorRuntime:
         """Worker-only bounded interpretation. Never called by a planning GET."""
         self._availability_attempt = now
         cancellation = getattr(self._availability_cancel, "event", None) or threading.Event()
+        previous = self._availability_cache
+        self._yielded_to_run = False
+        try:
+            self._refresh_availability_once(now, cancellation)
+        finally:
+            if self._yielded_to_run:
+                # It stopped only so a waiting "Run now" could have the model: keep
+                # what was already published, and let the forced tick interpret
+                # again at once instead of after INGEST_EVERY_S.
+                self._yielded_to_run = False
+                with self._gate:
+                    # Never bring back what stop(), a cancel or a settings change
+                    # cleared meanwhile: those must leave no learned data in memory.
+                    if (self._availability_cache is None and previous is not None
+                            and not cancellation.is_set() and self.live()
+                            and self._same_signal_epoch(previous)):
+                        self._availability_cache = previous
+                self._availability_attempt = 0.0
+                self._last_interpreter = None
+            self._note_interpretation(now)
+
+    def _same_signal_epoch(self, cached) -> bool:
+        """Whether `cached` was made under the current signal settings' epoch."""
+        try:
+            settings = self.local_engine().signal_settings()
+            return isinstance(cached, dict) and cached.get("epoch") == settings["epoch"]
+        except Exception:  # noqa: BLE001 - unknown: don't restore
+            return False
+
+    def _note_interpretation(self, now):
+        """Back off after the interpreter's model call ran out of time: the same call
+        on the same Mac would most likely run out again on the next pass."""
+        interpreter = getattr(self, "_last_interpreter", None)
+        self._last_interpreter = None
+        if interpreter is None:
+            return
+        if getattr(interpreter, "timed_out", False):
+            interpreter.timed_out = False
+            self._interpret_timeouts += 1
+            wait = min(INTERPRET_BACKOFF_MAX_S, INTERPRET_BACKOFF_S * 2 ** (self._interpret_timeouts - 1))
+            self._interpret_retry_at = now + wait
+        else:
+            self._interpret_timeouts = 0
+
+    def _refresh_availability_once(self, now, cancellation):
         engine = self.local_engine()
         if not hasattr(engine, "signal_settings"):
             return
@@ -730,7 +789,13 @@ class BehaviorRuntime:
                 ident, proof = pattern["id"], self._pattern_proof(pattern)
                 proofs[ident] = proof if ident not in proofs or proofs[ident] == proof else None
             def admit():
-                return (not cancellation.is_set() and self.live() and engine.signal_settings() == settings
+                # A "Run now" waiting for this tick takes the model: on a slow Mac the
+                # interpretation call could otherwise outlast its FORCE_WAIT_S.
+                if self._run_waiting:
+                    self._yielded_to_run = True
+                    return False
+                return (not cancellation.is_set() and self.live()
+                        and engine.signal_settings() == settings
                         and batch.current() and self._analysis_role() == role)
             seed_index = engine.seed_index() if batch.snapshots else None
             index_tokens = ((seed_index.publication_token(),) if seed_index is not None and
@@ -747,7 +812,7 @@ class BehaviorRuntime:
             if type(baseline) is not Witness or not baseline.current():
                 self._availability_cache = None
                 return
-            interpreter = self._interpreter or Interpreter()
+            interpreter = self._last_interpreter = self._interpreter or Interpreter()
             result = None
             if batch.snapshots:
                 seed = Seed(seed_index)
@@ -1522,14 +1587,29 @@ class BehaviorRuntime:
                 self.errors.pop("engine", None)
             except Exception as exc:  # noqa: BLE001
                 self.errors["engine"] = f"{type(exc).__name__}: {exc}"[:200]
-            explicit = bool(self._email_history.worker_jobs())
+            jobs = self._email_history.worker_jobs()
+            explicit = bool(jobs)
+            self._note_history_jobs(jobs)
             fast_pending = explicit and any(self._history_backlog().values())
-            if self._history_driver.analysis_due(
+            if now >= self._interpret_retry_at and self._history_driver.analysis_due(
                     wanted=fast_pending or now-self._availability_attempt >= INGEST_EVERY_S,explicit=explicit):
                 self._refresh_availability(now)
             if self._card is None or self.clock() - self._card[0] >= CARD_TTL_S:
                 self.refresh_card(now)
             return nudges, key
+
+    def _note_history_jobs(self, jobs) -> None:
+        """A history job the user just started is analysed at once, even while
+        interpretation is backing off after timeouts; a job already tried keeps
+        the backoff, so a Mac that cannot finish the call does not retry every pass."""
+        try:
+            seen = frozenset((row.get("account_id"), row.get("revision")) for row in jobs)
+        except Exception:  # noqa: BLE001 - an unexpected row shape keeps the backoff
+            return
+        if seen - self._history_jobs_seen:
+            self._interpret_retry_at = 0.0
+            self._interpret_timeouts = 0
+        self._history_jobs_seen = seen
 
     def _delivery_cursor(self, key: str) -> int:
         """The delivery cursor, rebased to 0 when the engine's store was replaced.
@@ -1721,10 +1801,14 @@ class BehaviorRuntime:
         if lock.locked():
             # /behavior/run: wait for the running tick instead of silently
             # doing nothing, so a fresh change is really ingested; bounded.
+            # While it waits, the running tick's interpretation call yields.
+            self._run_waiting += 1
             try:
                 await asyncio.wait_for(lock.acquire(), FORCE_WAIT_S)
             except asyncio.TimeoutError:
                 raise TickBusy(f"another behavior run is still in progress after {int(FORCE_WAIT_S)}s") from None
+            finally:
+                self._run_waiting -= 1
         else:
             await lock.acquire()
         try:
@@ -1760,9 +1844,12 @@ class BehaviorRuntime:
             nudges, key = await asyncio.to_thread(run_work)
         except asyncio.CancelledError:
             with revocation():
-                cancellation.set()
+                with self._gate:
+                    # Under the gate, so a pass that yielded to Run now and is about to
+                    # restore its previous view sees the cancel first.
+                    cancellation.set()
+                    self._availability_cache = None
                 self._email_history.invalidate("Behavior tick cancelled")
-                self._availability_cache = None
             raise
         published: list[dict] = []
         for nudge in sorted(nudges, key=lambda n: n.seq):
