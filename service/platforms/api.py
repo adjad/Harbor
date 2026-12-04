@@ -199,4 +199,34 @@ async def native_sync(platform: str, body: dict[str, Any]) -> dict[str, Any]:
             return 0
         return store.replace(platform, records)
     stored = await asyncio.to_thread(apply)
+    _note_diagnostics(adapter, diag)
     return {"ok": True, "connected": True, "stored": stored}
+
+
+MAX_DIAGNOSTIC_KEYS = 32
+MAX_DIAGNOSTIC_TEXT = 300
+
+
+def _note_diagnostics(adapter, diag: dict) -> None:
+    """Hand the app's diagnostics to an adapter that asks for them
+    (`note_diagnostics(diag)`, e.g. WhatsApp learning that Accessibility is off so
+    it can refuse a send before anything leaves Harbor). Only flat, short values
+    pass: string keys with a bool, number, short string or null. They are status
+    the app reports about this Mac, never a credential or an instruction, and an
+    adapter must use them for status only. A failure in the adapter changes
+    nothing about the sync."""
+    note = getattr(adapter, "note_diagnostics", None)
+    if not callable(note):
+        return
+    clean: dict[str, Any] = {}
+    for key, value in list(diag.items())[:MAX_DIAGNOSTIC_KEYS]:
+        if not isinstance(key, str) or len(key) > 64:
+            continue
+        if value is None or isinstance(value, (bool, int, float)):
+            clean[key] = value
+        elif isinstance(value, str) and len(value) <= MAX_DIAGNOSTIC_TEXT:
+            clean[key] = value
+    try:
+        note(clean)
+    except Exception:  # noqa: BLE001 - diagnostics are advisory
+        pass

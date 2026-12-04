@@ -331,6 +331,33 @@ def test_native_sync_keeps_selected_chats_only(monkeypatch):
     assert store.sync_state("whatsapp") == "unavailable"
 
 
+def test_native_sync_hands_flat_diagnostics_to_an_adapter_that_asks(monkeypatch):
+    from service.platforms.whatsapp import WhatsAppAdapter
+    seen = []
+
+    class On(WhatsAppAdapter):
+        def status(self):
+            return AdapterStatus(connected=True, state="connected")
+
+        def note_diagnostics(self, diagnostics):
+            seen.append(diagnostics)
+            super().note_diagnostics(diagnostics)
+    adapter = On()
+    registry._adapters["whatsapp"] = adapter
+    c = client()
+    body = {"diagnostics": {"installed": True, "accessibility": False, "reason": "x" * 5000,
+                            "nested": {"accessibility": True}, "list": [1], "count": 3}}
+    assert c.post("/platforms/whatsapp/sync", json=body).status_code == 200
+    assert seen == [{"installed": True, "accessibility": False, "count": 3}]
+    assert adapter._accessibility is False
+
+    class Broken(On):
+        def note_diagnostics(self, diagnostics):
+            raise RuntimeError("synthetic")
+    registry._adapters["whatsapp"] = Broken()
+    assert c.post("/platforms/whatsapp/sync", json=body).json()["ok"] is True
+
+
 # --- redaction ----------------------------------------------------------------
 
 @pytest.mark.parametrize("token", [FAKE_SLACK_USER, FAKE_SLACK_APP, FAKE_DISCORD,
