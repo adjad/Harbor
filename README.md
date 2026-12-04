@@ -66,7 +66,8 @@ Harbor is a Swift app plus a bundled Python (FastAPI) service. It is Apache-2.0 
 - **Ideate.** A creative partner for brainstorming, refining an idea, sketching out its rough shape
   (an outline, a flow, a small text diagram) and first drafts. It has four modes (Brainstorm, Refine,
   Sketch, Write) and follow-ups that carry an idea from one to the next. It runs on Harbor's own
-  model, the one Ask uses, so nothing extra loads, and it only talks: it never runs anything or
+  model, the one Ask uses, so nothing extra loads and it works on any Mac Harbor does (16 GB
+  included), and it only talks: it never runs anything or
   changes anything on your Mac. In Ask, "brainstorm …" or "give me ideas for …" opens it.
 
 Ask, Brief and Day are always in the notch. You can add up to two extra tabs from Meet, Study and

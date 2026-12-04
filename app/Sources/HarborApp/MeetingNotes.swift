@@ -588,8 +588,14 @@ final class MeetingModel: ObservableObject {
         }
     }
 
+    /// How long the app waits for the notes. Never shorter than the service's longest
+    /// write-up (`_NOTES_MAX_S` in service/meetings.py, 1,500 s), which it reaches only on a
+    /// slower Mac with a long meeting (a base M1 can take several minutes for an hour of
+    /// meeting). On the M5 Pro the notes still come back well inside the old 180 s.
+    static let finishTimeout: TimeInterval = 1_560
+
     private func finish(_ id: String) async {
-        switch await MeetingClient.send("POST", "meetings/\(id)/finish", timeout: 180) {
+        switch await MeetingClient.send("POST", "meetings/\(id)/finish", timeout: Self.finishTimeout) {
         case .ok(let json): current = Meeting(json)
         case .refused(let why): message = why
         }

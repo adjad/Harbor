@@ -1353,6 +1353,9 @@ _KEPT_NOTE_PREFIXES = (
     "Host-recorded prior action attempts",
     "An older task is still pending",
     "Current subject from the last turns",
+    # memory/context.EXCERPT_HEADER: the older turns of this chat that match
+    # the request, which nothing else in the window still carries.
+    "Exact excerpts from earlier in this chat",
 )
 # The digest keeps this many of its newest lines before older tool traffic of
 # the current turn is cleared. Measured (scripts/measure_ask_history.py): an Ask

@@ -1817,8 +1817,17 @@ enum TodayWindow {
     static func show(model: TodayModel? = nil, onPresentation: ((TodayPresentation) -> Void)? = nil,
                      present: Bool = true, initialTab: Int = 1) -> NSWindow {
         if window == nil {
-            let created = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 800),
-                                   styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            // 860 x 800 where it fits; on a 13-inch display at a scaled mode or a
+            // small monitor, the room under the menu bar and above the Dock, title bar included.
+            let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
+            var size = NSSize(width: 860, height: 800)
+            if let room = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame, room.width > 0, room.height > 0 {
+                let most = NSWindow.contentRect(forFrameRect: room.insetBy(dx: 20, dy: 20), styleMask: style).size
+                size = NSSize(width: min(size.width, max(most.width, 1)).rounded(.down),
+                              height: min(size.height, max(most.height, 1)).rounded(.down))
+            }
+            let created = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                                   styleMask: style, backing: .buffered, defer: false)
             created.title = "Harbor · Today"
             created.contentView = NSHostingView(rootView: TodayView(model: model ?? TodayModel(),
                                                                     onPresentation: onPresentation, initialTab: initialTab))

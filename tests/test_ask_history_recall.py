@@ -110,7 +110,7 @@ def test_the_summary_stays_first_and_counts_against_the_budget(chat):
     session.plant(store, sid)
     store.set_summary(sid, "The user is planning a cabin trip. " * 20, 0)
     messages = context.build_messages(sid, max_tokens=2500)
-    assert messages[0]["content"].startswith("Summary of the earlier conversation:")
+    assert messages[0]["content"].startswith(context.SUMMARY_HEADER + "\n")
     assert context.is_digest(messages[1])
     assert tokens(messages[1:]) + context.estimate_tokens(
         "The user is planning a cabin trip. " * 20) <= 2500 + 10
@@ -269,8 +269,8 @@ def test_the_floor_still_gives_way_when_nothing_else_is_left():
 def test_kept_note_prefixes_match_the_notes_their_writers_send():
     import inspect
     from service import main
-    from service.memory import subject
-    source = inspect.getsource(main) + inspect.getsource(subject)
+    from service.memory import context as memory_context, subject
+    source = inspect.getsource(main) + inspect.getsource(subject) + memory_context.EXCERPT_HEADER
     for prefix in loop._KEPT_NOTE_PREFIXES:
         assert prefix in source, prefix
 

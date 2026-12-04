@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Awaitable, Callable
 
 from service.ideate import config, store
+from service.inference import throughput
 
 log = logging.getLogger(__name__)
 
@@ -63,11 +64,26 @@ class Run:
     draft: str = ""
     thinking: bool = False
     task: asyncio.Task | None = None
-    # When the last token (or the start) was. The watchdog allows config.FIRST_TOKEN_S before
-    # the first one (the model may be loading) and config.STALL_S between tokens after it.
+    # When the last token (or the start) was. The watchdog allows first_limit before the first
+    # one (the model may be loading, and a slower chip reads the prompt slower) and
+    # config.STALL_S between tokens after it.
     last_token: float = field(default_factory=time.monotonic)
     got_token: bool = False
     stalled: bool = False
+    # The wait allowed for the first token on this Mac (first_token_limit); None until the
+    # conversation is built, when config.FIRST_TOKEN_S applies.
+    first_limit: float | None = None
+
+
+def first_token_limit(messages: list[dict[str, str]]) -> float:
+    """How long the first token may take on this Mac: config.FIRST_TOKEN_S, or longer when
+    reading this conversation would take a slower chip longer (throughput.local_timeout, the
+    rule Harbor's other model calls follow). Never shorter."""
+    chars = sum(len(m.get("content") or "") for m in messages)
+    try:
+        return throughput.local_timeout(config.FIRST_TOKEN_S, prompt_chars=chars)
+    except Exception:  # noqa: BLE001 - a speed estimate never stops a turn
+        return config.FIRST_TOKEN_S
 
 
 def messages_for(events: list[dict], kind: str, limit: int = config.HISTORY_CHARS) -> list[dict[str, str]]:
@@ -197,6 +213,7 @@ class Manager:
         try:
             events = await asyncio.to_thread(self.store.events, idea, 0, 10_000)
             messages = messages_for(events, run.kind)
+            run.first_limit = first_token_limit(messages)
             stream = self.stream(messages, max_tokens=config.MAX_OUTPUT_TOKENS, thinking=config.THINKING)
             try:
                 async for event in stream:
@@ -237,7 +254,8 @@ class Manager:
         tick = max(0.01, min(1.0, config.STALL_S / 4))
         while True:
             await asyncio.sleep(tick)
-            limit = config.STALL_S if run.got_token else max(config.STALL_S, config.FIRST_TOKEN_S)
+            first = run.first_limit if run.first_limit is not None else config.FIRST_TOKEN_S
+            limit = config.STALL_S if run.got_token else max(config.STALL_S, first)
             if time.monotonic() - run.last_token > limit:
                 run.stalled = True
                 if run.task is not None:

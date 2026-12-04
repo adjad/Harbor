@@ -83,6 +83,8 @@ from pathlib import Path
 
 from service import idle
 from service.attachment_child import TILE_WHEN_SIDE
+from service.inference import throughput
+from service.inference.throughput import EngineBusy, LocalTooSlow
 
 IMAGE_TOKENS = 280               # flat cost of one image, whatever its size
 MAX_FRAMES = 8
@@ -103,6 +105,15 @@ _SECTIONS_MAX_TOKENS = 700
 _SECTION_SECONDS = 5.0
 _TILE_TIMEOUT_S = 25.0
 MAX_READ_IMAGES = 9
+# A call's budget grows past the fixed one above only when this Mac needs it
+# (service/inference/throughput.py), and never past this.
+_MAX_CALL_S = 300.0
+# The prompt around the pictures: instructions, the person's request, the notes.
+_PROMPT_TOKENS = 600
+TOO_SLOW_MESSAGE = ("That was more than this Mac could read in time. "
+                    "Try a smaller window, part of the screen or a shorter clip.")
+# The cloud model (cloud-everything mode) ran past the call's time: this Mac did no work on it.
+CLOUD_TOO_SLOW_MESSAGE = "The cloud model took too long to answer. Try again, or ask for less."
 _NO_CACHE_STORE = {"X-oMLX-Cache-Store": "off"}
 
 _DATA_URL = re.compile(r"^data:image/(jpeg|png|webp);base64,", re.IGNORECASE)
@@ -352,15 +363,71 @@ def chat_options(client, max_tokens: int) -> dict:
             "chat_template_kwargs": {"enable_thinking": False}}
 
 
-async def wait_for_engine(client, model: str, deadline: float) -> None:
-    """Wait until nothing else is in flight on this Mac's model, by `deadline`.
-    A cloud model serves calls side by side, so it never waits."""
+class CloudTimeout(TimeoutError):
+    """The cloud model, not this Mac, ran past the call's time (cloud-everything mode)."""
+
+
+async def wait_for_engine(client, model: str, deadline: float) -> float:
+    """Wait until nothing else is in flight on this Mac's model, by `deadline`, and
+    return the seconds spent waiting. A cloud model serves calls side by side, so it
+    never waits.
+
+    Raises EngineBusy (a TimeoutError) when other work held the model past `deadline`:
+    that is contention, and a retry a moment later can help."""
     if is_cloud(client):
-        return
+        return 0.0
+    began = time.monotonic()
     while idle.in_flight(client.activity_key(model)) > 0:
         if time.monotonic() >= deadline:
-            raise TimeoutError("model busy")
+            raise EngineBusy("model busy")
         await asyncio.sleep(_IDLE_POLL_S)
+    return time.monotonic() - began
+
+
+def ran_out(*, waited_s: float, left_s: float, cloud: bool) -> TimeoutError:
+    """The error for a call that ran past `deadline` after `waited_s` behind a busy
+    engine, with `left_s` seconds left when it started.
+
+    The cloud model: CloudTimeout. Waiting took most of the time (more than the call
+    had left): EngineBusy, since the call was cut short by contention and a retry can
+    help. Otherwise the call's own work was too big for this Mac in the time:
+    LocalTooSlow, so the person is told to ask for less rather than to try again."""
+    if cloud:
+        return CloudTimeout("the cloud model ran past its budget")
+    if waited_s > max(left_s, 0.0):
+        return EngineBusy("model busy")
+    return LocalTooSlow("the call ran past its budget")
+
+
+async def timed_call(call, deadline: float, *, waited_s: float = 0.0, cloud: bool = False):
+    """Await one model call until `deadline` (time.monotonic()); `waited_s` is the
+    time already spent waiting for the engine within the same deadline.
+
+    Running past it raises what ran_out() says. An EngineBusy from inside the call
+    stays as it is."""
+    left = deadline - time.monotonic()
+    try:
+        return await asyncio.wait_for(call, timeout=max(0.5, left))
+    except EngineBusy:
+        raise
+    except (TimeoutError, asyncio.TimeoutError):
+        raise ran_out(waited_s=waited_s, left_s=left, cloud=cloud) from None
+
+
+def call_budget(base_s: float, *, images: int, out_tokens: int) -> float:
+    """Seconds for one picture call: `base_s` (the fixed budget), or more when this
+    Mac needs it to read `images` pictures and write `out_tokens`."""
+    return throughput.local_timeout(base_s, prompt_tokens=_PROMPT_TOKENS, images=images,
+                                    out_tokens=out_tokens, cap_s=_MAX_CALL_S)
+
+
+def timeout_message(error: BaseException, too_slow: str = TOO_SLOW_MESSAGE) -> str:
+    """What to tell the person for a timeout: busy (try again) only for contention."""
+    if isinstance(error, CloudTimeout):
+        return CLOUD_TOO_SLOW_MESSAGE
+    if isinstance(error, LocalTooSlow):
+        return too_slow
+    return throughput.BUSY_MESSAGE
 
 
 async def _require_vision(client, model: str) -> None:
@@ -557,7 +624,9 @@ async def answer(prompt: str, images: list[str], *, transcript: str | None = Non
     """Answer `prompt` about the image(s) with one vision call.
 
     Raises ValueError for unusable media, VisionUnavailable when the Ask model
-    can't see, TimeoutError when the model stayed busy.
+    can't see, EngineBusy (a TimeoutError) when the model stayed busy, LocalTooSlow
+    (also a TimeoutError) when the call itself ran past its budget on this Mac,
+    CloudTimeout (also a TimeoutError) when the cloud model did.
     """
     images = validate_media(images, video_seconds)
     if client is None or model is None:
@@ -583,12 +652,13 @@ async def _answer(prompt, images, transcript, video_seconds, client, model,
     await _require_vision(client, model)
     if is_cloud(client):
         _check_cloud_images(images)
-    deadline = time.monotonic() + _TIMEOUT_S + (_SECTION_SECONDS * (len(images) - 1) if sections else 0.0)
-    await wait_for_engine(client, model, deadline)
+    max_tokens = _SECTIONS_MAX_TOKENS if sections else _MAX_TOKENS
+    base = _TIMEOUT_S + (_SECTION_SECONDS * (len(images) - 1) if sections else 0.0)
+    deadline = time.monotonic() + call_budget(base, images=len(images), out_tokens=max_tokens)
+    waited = await wait_for_engine(client, model, deadline)
     request = _messages(prompt, images, transcript, video_seconds, scanned_document, sections)
-    response = await asyncio.wait_for(
-        client.chat(model, request, **chat_options(client, _SECTIONS_MAX_TOKENS if sections else _MAX_TOKENS)),
-        timeout=max(0.5, deadline - time.monotonic()))
+    response = await timed_call(client.chat(model, request, **chat_options(client, max_tokens)), deadline,
+                                waited_s=waited, cloud=is_cloud(client))
     debug_capture.record("model_call", model=model, request=_redacted(request), response=response)
     choice = (response.get("choices") or [{}])[0]
     content = (choice.get("message") or {}).get("content")
@@ -742,8 +812,8 @@ async def run_turn(prompt: str, *, image: str | None, video: dict | None, emit, 
         message = str(error) or "Harbor couldn't read that."
         await emit({"type": "text", "text": message})
         return message
-    except (TimeoutError, asyncio.TimeoutError):
-        message = "Harbor is busy finishing something else. Try again in a moment."
+    except (TimeoutError, asyncio.TimeoutError) as error:
+        message = timeout_message(error)
         await emit({"type": "text", "text": message})
         return message
     except Exception:  # noqa: BLE001 — an engine failure is a plain answer, never a 500
@@ -892,10 +962,15 @@ async def _read(prompt, images, what, client, model, sections: bool = False, lim
     await _require_vision(client, model)
     if is_cloud(client):
         _check_cloud_images(images)
-    deadline = time.monotonic() + _TIMEOUT_S + (_SECTION_SECONDS * (len(images) - 1) if sections else 0.0)
+    max_tokens = (DESCRIBE_MAX_TOKENS if describe_only
+                  else READ_SECTIONS_MAX_TOKENS if sections else READ_MAX_TOKENS)
+    base = _TIMEOUT_S + (_SECTION_SECONDS * (len(images) - 1) if sections else 0.0)
+    # Sized from the pictures and the words to write on this Mac: on a base M1 or M2 an
+    # overview plus eight sections near the 1,400-token cap needs well over 85 s.
+    deadline = time.monotonic() + call_budget(base, images=len(images), out_tokens=max_tokens)
     if limit is not None:
         deadline = min(deadline, limit)
-    await wait_for_engine(client, model, deadline)
+    waited = await wait_for_engine(client, model, deadline)
     text =("The person's request, for context only (do not answer it): "
             + json.dumps((prompt or "").strip()[:500], ensure_ascii=False)
             + ("\n\nWrite the DESCRIPTION section for this image." if describe_only
@@ -907,11 +982,8 @@ async def _read(prompt, images, what, client, model, sections: bool = False, lim
     request = [{"role": "system", "content": system},
                {"role": "user", "content": [*({"type": "image_url", "image_url": {"url": u}} for u in images),
                                             {"type": "text", "text": text}]}]
-    response = await asyncio.wait_for(
-        client.chat(model, request, **chat_options(
-            client, DESCRIBE_MAX_TOKENS if describe_only
-            else READ_SECTIONS_MAX_TOKENS if sections else READ_MAX_TOKENS)),
-        timeout=max(0.5, deadline - time.monotonic()))
+    response = await timed_call(client.chat(model, request, **chat_options(client, max_tokens)), deadline,
+                                waited_s=waited, cloud=is_cloud(client))
     debug_capture.record("model_call", model=model, request=_redacted(request), response=response)
     choice = (response.get("choices") or [{}])[0]
     reading = _reading_text((choice.get("message") or {}).get("content"))
@@ -940,8 +1012,8 @@ async def read_turn(prompt: str, *, image: str, label: str | None, emit) -> str 
         return await read_picture(prompt, image, label=label)
     except (VisionUnavailable, ValueError) as error:
         message = str(error) or "Harbor couldn't read that."
-    except (TimeoutError, asyncio.TimeoutError):
-        message = "Harbor is busy finishing something else. Try again in a moment."
+    except (TimeoutError, asyncio.TimeoutError) as error:
+        message = timeout_message(error)
     except Exception:  # noqa: BLE001 — an engine failure is a plain answer, never a 500
         message = "Harbor couldn't read that right now. Try again in a moment."
     await emit({"type": "text", "text": message})

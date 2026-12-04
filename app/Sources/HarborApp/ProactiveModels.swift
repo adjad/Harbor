@@ -1089,4 +1089,105 @@ extension BriefReady {
     static func emailDid(_ thread: ProactiveThread) -> String {
         thread.needsReply ? "Harbor flagged this as needing your reply" : "Harbor flagged this as worth reading"
     }
+
+    // MARK: The Emails tab as a board
+
+    /// The Emails tab's three columns: every email at once, by what it needs and when,
+    /// in place of paging through them one card at a time.
+    enum EmailColumn: String, CaseIterable, Identifiable {
+        case actNow, thisWeek, whenever
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .actNow: return "ACT NOW"
+            case .thisWeek: return "THIS WEEK"
+            case .whenever: return "WHENEVER"
+            }
+        }
+        var spoken: String {
+            switch self {
+            case .actNow: return "Act now"
+            case .thisWeek: return "This week"
+            case .whenever: return "Whenever"
+            }
+        }
+        /// What lands there, as the column heading's tooltip.
+        var help: String {
+            switch self {
+            case .actNow: return "Replies, and anything due in the next two days"
+            case .thisWeek: return "To-dos due this week, and emails from the last two days to read"
+            case .whenever: return "Older reads and things due later: no rush"
+            }
+        }
+        /// What an empty column says.
+        var empty: String {
+            switch self {
+            case .actNow: return "Nothing waiting on you"
+            case .thisWeek: return "Nothing for this week"
+            case .whenever: return "Nothing else"
+            }
+        }
+    }
+
+    /// Due within this long (or overdue): Act now.
+    static let actNowWindow: Double = 2 * 86_400
+    /// Due within this long: This week; later: Whenever.
+    static let thisWeekWindow: Double = 7 * 86_400
+    /// An email to read this recent stays in This week; older, Whenever.
+    static let freshReadWindow: Double = 2 * 86_400
+    /// Rows a column shows before its "+N more".
+    static let columnRows = 6
+
+    /// A drafted reply always waits on you: Act now.
+    static func column(card: ProactiveCard) -> EmailColumn { .actNow }
+
+    /// A reply is Act now; something to read is This week while it is fresh, else Whenever.
+    static func column(_ thread: ProactiveThread, now: Double) -> EmailColumn {
+        if thread.needsReply { return .actNow }
+        guard let at = thread.receivedTs, now - at < freshReadWindow else { return .whenever }
+        return .thisWeek
+    }
+
+    /// A to-do goes by its due date: overdue or within two days, Act now; within a week,
+    /// or no date, This week; later, Whenever.
+    static func column(_ todo: ProactiveTodo, now: Double) -> EmailColumn {
+        guard let due = todo.dueTs else { return .thisWeek }
+        if due - now < actNowWindow { return .actNow }
+        return due - now < thisWeekWindow ? .thisWeek : .whenever
+    }
+
+    /// How an email's reply stands, the board's clearest mark: Harbor already wrote
+    /// it (one tap to read and send), Harbor can write it when you tap Reply, or neither.
+    enum ReplyState: Equatable { case drafted, canDraft, none }
+
+    /// A drafted reply card (isEmailCard) with a draft in it.
+    static func replyState(card: ProactiveCard) -> ReplyState {
+        (card.action?.draft ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .none : .drafted
+    }
+
+    /// An email that needs a reply and that Harbor can answer from (its message id).
+    static func replyState(_ thread: ProactiveThread) -> ReplyState {
+        thread.needsReply && thread.canReply ? .canDraft : .none
+    }
+
+    /// The words on that mark.
+    static func replyMark(_ state: ReplyState) -> String? {
+        switch state {
+        case .drafted: return "Reply drafted"
+        case .canDraft: return "Harbor can draft"
+        case .none: return nil
+        }
+    }
+
+    /// The mark's tooltip: what a tap does, and that nothing goes out without one.
+    static func replyMarkHelp(_ state: ReplyState) -> String? {
+        switch state {
+        case .drafted: return "Harbor already wrote a reply. Open it to read, change or send it; it sends only when you tap Send."
+        case .canDraft: return "Tap Reply on it and Harbor writes a draft for you to edit. Nothing sends by itself."
+        case .none: return nil
+        }
+    }
+
+    /// "2 drafted" beside ACT NOW's heading, or nil with none.
+    static func draftedCount(_ count: Int) -> String? { count > 0 ? "\(count) drafted" : nil }
 }

@@ -242,6 +242,7 @@ def test_an_empty_reply_and_a_silent_model_both_fail(tmp_path, monkeypatch):
 
         monkeypatch.setattr(config, "STALL_S", 0.05)
         monkeypatch.setattr(config, "FIRST_TOKEN_S", 0.05)
+        monkeypatch.setattr(runner, "first_token_limit", lambda messages: 0.05)
         manager, _ = make(tmp_path, FakeModel(hang=True))
         idea = await manager.start_new("y", "brainstorm")
         await settle(manager)
@@ -420,3 +421,22 @@ def test_blank_words_are_refused(routes):
     wait_done(client, started["id"])
     assert client.post(f"/ideate/ideas/{started['id']}/message", json={"text": "\t"}).status_code == 422
     assert len(model.calls) == 1
+
+
+def test_the_first_token_wait_scales_with_the_chip_and_never_shrinks(monkeypatch):
+    """Ideate follows the rule Harbor's other model calls use (throughput.local_timeout): on the
+    fast Mac the budgets were tuned on, FIRST_TOKEN_S as is; on a slow chip reading a long
+    conversation, longer; if the estimate fails, FIRST_TOKEN_S."""
+    from service.inference import throughput
+    long_chat = [{"role": "system", "content": "s"}, {"role": "user", "content": "x" * 200_000}]
+    monkeypatch.setenv("HARBOR_PERF_CLASS", "m5_pro")
+    assert runner.first_token_limit(long_chat[:1]) == config.FIRST_TOKEN_S
+    monkeypatch.setattr(config, "FIRST_TOKEN_S", 10.0)
+    fast = runner.first_token_limit(long_chat)
+    monkeypatch.setenv("HARBOR_PERF_CLASS", "m1")
+    slow = runner.first_token_limit(long_chat)
+    assert 10.0 <= fast < slow
+    def broken(*_a, **_k):
+        raise RuntimeError("no estimate")
+    monkeypatch.setattr(throughput, "local_timeout", broken)
+    assert runner.first_token_limit(long_chat) == 10.0

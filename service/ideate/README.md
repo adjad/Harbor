@@ -56,7 +56,11 @@ One turn at a time across all ideas: the engine serves one request at a time and
 model. The reply grows in memory and every poll reads it (the tab polls about three times a
 second), so the words appear as they come; when the turn ends the whole reply is written as one
 `text` event. Stop keeps what was written. A model error ends the turn with one plain line. No
-token for `STALL_S` seconds ends it too. An idea left answering when the service stopped is
+token for `STALL_S` seconds ends it too; before the first token it waits `FIRST_TOKEN_S`, longer on
+a chip that reads the prompt slower (`runner.first_token_limit`, `service/inference/throughput.py`).
+
+Ideate needs no memory of its own: it uses the model Ask already has loaded, so it works on every Mac
+Harbor does, 16 GB included. (The 24 GB floor in the old coding Ideate was for its own model.) An idea left answering when the service stopped is
 marked failed the next time it is read.
 
 The model sees the system prompt, the mode, and the newest turns that fit `HISTORY_CHARS`

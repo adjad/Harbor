@@ -60,7 +60,9 @@ MAX_OUTPUT_TOKENS = 1400
 THINKING = False
 
 # A turn with no new token for this long is stopped with a line why. Before the first token it
-# may wait longer: starting the engine and loading the General model come first.
+# may wait longer: starting the engine and loading the General model come first. FIRST_TOKEN_S
+# is the floor: runner.first_token_limit raises it on a chip that reads the prompt slower
+# (service/inference/throughput.py), never lowers it.
 STALL_S = 120.0
 FIRST_TOKEN_S = 300.0
 

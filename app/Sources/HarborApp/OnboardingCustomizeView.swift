@@ -26,7 +26,8 @@ struct OnboardingCustomizeStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             OnboardingHeading(title: "Who are you?",
-                              subtitle: "Harbor adds one or two tabs to the notch to suit you. It's one choice kept on this Mac, "
+                              subtitle: "Harbor adds one or two tabs to \(DisplayGeometry.shared.layout.placeName) to suit you. "
+                                  + "It's one choice kept on this Mac, "
                                   + "and you can change it any time in Settings. Skip it and nothing changes.")
             ForEach(QuaysidePersonaGroup.allCases, id: \.self) { item in
                 groupCard(item)

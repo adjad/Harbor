@@ -1,4 +1,6 @@
 .venv/
+# A worktree may link the shared environment instead of holding one.
+.venv
 __pycache__/
 *.pyc
 .DS_Store
