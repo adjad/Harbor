@@ -24,6 +24,7 @@ from service.platforms import discord_bot, discord_gateway  # noqa: E402
 from service.platforms.discord import DiscordAdapter  # noqa: E402
 from service.platforms.discord_channels import (READ_MESSAGE_HISTORY, SEND_MESSAGES, VIEW_CHANNEL)  # noqa: E402
 from service.platforms.discord_gateway import GatewayClosed, GatewaySession  # noqa: E402
+from service.platforms.base import Discovery  # noqa: E402
 
 TOKEN = "MTAwMDAwMDAwMDAwMDAwMDAx.Gfakee." + "Z" * 38
 BOT_ID = "100000000000000001"
@@ -288,9 +289,10 @@ async def connected(adapter, *, pick=(GENERAL,)):
     status = await adapter.connect()
     assert status.connected, status.detail
     found = await adapter.list_channels()
+    assert isinstance(found, Discovery) and found.complete
     selection.set_discovered("discord", found)
     selection.set_selected("discord", list(pick))
-    return found
+    return list(found.channels)
 
 
 # --- connect and status -----------------------------------------------------------
@@ -344,13 +346,15 @@ async def test_unreachable_discord(adapter, fake):
 async def test_list_channels_groups_by_server_and_checks_permissions(adapter):
     await adapter.connect()
     found = await adapter.list_channels()
-    by_id = {c.id: c for c in found}
+    assert found.complete and found.complete_groups == {G1, G2}
+    by_id = {c.id: c for c in found.channels}
     assert set(by_id) == {GENERAL, RANDOM, THREAD, G2_GENERAL}   # no hidden, no history-less, no voice
-    assert by_id[GENERAL].label == "#general in Garden Club"
+    # The server is the group, not part of the label: describe_channel adds it once.
+    assert by_id[GENERAL].label == "#general"
     assert by_id[GENERAL].group_label == "Garden Club"
     assert by_id[GENERAL].group_id == G1 and by_id[G2_GENERAL].group_label == "Chess Night"
-    assert by_id[THREAD].label == "#general › plans in Garden Club"
-    assert all(c.kind == "channel" for c in found)
+    assert by_id[THREAD].label == "#general › plans" and by_id[THREAD].group_label == "Garden Club"
+    assert all(c.kind == "channel" for c in found.channels)
     assert "Read Message History" in adapter.status().detail
 
 
@@ -365,7 +369,7 @@ async def test_no_readable_channel_is_reported(adapter, fake, monkeypatch):
         return original(method, path, body, request)
     fake.route = route
     await adapter.connect()
-    assert await adapter.list_channels() == []
+    assert (await adapter.list_channels()).channels == ()
     assert "View Channels and Read Message History" in adapter.status().detail
 
 
@@ -477,7 +481,7 @@ async def test_listener_backfills_selected_channels_and_stores_only_those(adapte
     assert fetched == [f"/channels/{GENERAL}/messages"]           # never an unpicked channel
     assert [m.text for m in store.messages("discord")] == ["Lunch at noon?", "Sure, see you"]
     held = store.messages("discord")[0]
-    assert held.channel_label == "#general in Garden Club" and held.sender_name == "Robin"
+    assert held.channel_label == "#general" and held.sender_name == "Robin"
     assert held.url == f"https://discord.com/channels/{G1}/{GENERAL}/{held.message_id}"
 
     conn = adapter.fake_gateway.conns[0]
@@ -560,7 +564,7 @@ async def test_send_posts_as_the_bot_with_a_link_and_no_pings(adapter, fake):
     result = await adapter.send(GENERAL, "@everyone the @here meeting moved")
     assert result.status == "sent" and result.dispatch_started
     assert result.permalink.startswith(f"https://discord.com/channels/{G1}/{GENERAL}/")
-    assert "posted by the bot Helper Bot, not as you" in result.display
+    assert "posted as the bot Helper Bot, not as you" in result.display
     (_path, body), = fake.posts()
     assert body["allowed_mentions"] == {"parse": []}
 
@@ -704,7 +708,7 @@ async def test_resolve_target_exactly_one_channel(adapter):
     refused = adapter.resolve_target("#general")
     assert isinstance(refused, str) and "Garden Club" in refused and "Chess Night" in refused
     channel_id, display = adapter.resolve_target("general in Chess Night")
-    assert channel_id == G2_GENERAL and "posted by the bot" in display
+    assert channel_id == G2_GENERAL and "posted as the bot Helper Bot, not as you" in display
     assert adapter.resolve_target("plans")[0] == THREAD
     assert isinstance(adapter.resolve_target("#random"), str)       # not picked
 
@@ -715,9 +719,10 @@ async def test_send_chat_tool_card_and_receipt(adapter, fake):
     from service.tools.registry import REGISTRY
     await connected(adapter, pick=(G2_GENERAL,))
     card = _chat_preview({"app": "discord", "to": "#general", "text": "Board is set."})
-    assert "posted by the bot Helper Bot, not as you" in card
+    assert "posted as the bot Helper Bot, not as you" in card
     result = await REGISTRY["send_chat"].func(app="discord", to="#general", text="Board is set.")
-    assert result.startswith("Sent to #general in Chess Night (posted by the bot")
+    assert result == ("Sent to Discord channel #general in Chess Night, posted as the bot "
+                      "Helper Bot, not as you.")
 
 
 # --- the bot: /ask, mentions, DMs ----------------------------------------------------
@@ -917,37 +922,76 @@ async def test_the_listener_drains_about_once_a_minute_and_stops_with_it(fake, d
 # --- review repairs: partial discovery (M4) --------------------------------------
 
 async def _refresh(adapter):
+    """The notch's "Refresh list": POST /platforms/discord/channels/refresh. The
+    route's native-only checks are covered in test_platforms.py; this calls its
+    handler on the test's own event loop (the adapter's HTTP client lives there)."""
     from service.platforms import api
-    return await api.list_channels("discord", refresh=1)
+    return await api.refresh_channels("discord")
 
 
-@pytest.mark.parametrize("path,answer", [
-    (f"/guilds/{G2}/channels", httpx.Response(500, json={"message": "oops", "code": 0})),
-    (f"/guilds/{G2}", httpx.Response(403, json={"message": "Missing Access", "code": 50001})),
-    (f"/guilds/{G1}/threads/active", httpx.Response(503, json={"message": "busy", "code": 0})),
-    (f"/guilds/{G1}/threads/active", httpx.Response(403, json={"message": "no", "code": 50001})),
-    (f"/guilds/{G2}/members/{BOT_ID}", httpx.ReadTimeout("slow")),
-    (f"/guilds/{G1}/channels", httpx.Response(200, text="not json")),
+def _rename(fake, path: str, channel_id: str, name: str) -> None:
+    original = fake.route
+
+    def route(method, p, body, request):
+        answer = original(method, p, body, request)
+        if p == path:
+            rows = answer.json()
+            for row in rows:
+                if row["id"] == channel_id:
+                    row["name"] = name
+            return httpx.Response(200, json=rows)
+        return answer
+    fake.route = route
+
+
+@pytest.mark.parametrize("path,answer,failing", [
+    (f"/guilds/{G2}/channels", httpx.Response(500, json={"message": "oops", "code": 0}), G2),
+    (f"/guilds/{G2}", httpx.Response(403, json={"message": "Missing Access", "code": 50001}), G2),
+    (f"/guilds/{G1}/threads/active", httpx.Response(503, json={"message": "busy", "code": 0}), G1),
+    (f"/guilds/{G1}/threads/active", httpx.Response(403, json={"message": "no", "code": 50001}), G1),
+    (f"/guilds/{G2}/members/{BOT_ID}", httpx.ReadTimeout("slow"), G2),
+    (f"/guilds/{G1}/channels", httpx.Response(200, text="not json"), G1),
 ])
-async def test_one_failing_server_keeps_the_old_list_and_every_pick(adapter, fake, path, answer):
+async def test_one_failing_server_keeps_its_chats_and_every_pick(adapter, fake, path, answer,
+                                                                 failing):
     await connected(adapter, pick=(GENERAL, THREAD, G2_GENERAL))
     store.add(adapter._record(msg(70, channel=G2_GENERAL, guild=G2, text="keep me")))
-    before = [c.to_dict() for c in selection.discovered("discord")]
+    store.add(adapter._record(msg(71, channel=THREAD, text="thread keep")))
+    healthy = G1 if failing == G2 else G2
+    # The healthy server still refreshes (a renamed channel shows its new name).
+    renamed_id = RANDOM if healthy == G1 else G2_GENERAL
+    _rename(fake, f"/guilds/{healthy}/channels", renamed_id, "renamed")
     fake.queue("GET", path, answer)
-    with pytest.raises(Exception):
-        await adapter.list_channels()
+    found = await adapter.list_channels()
+    assert found.complete is False and failing not in found.complete_groups
+    assert healthy in found.complete_groups
     fake.queue("GET", path, answer)
     payload = await _refresh(adapter)
-    assert payload["channels"] == before
+    labels = {c["id"]: c["label"] for c in payload["channels"]}
+    assert labels[renamed_id] == "#renamed"
+    assert {GENERAL, THREAD, G2_GENERAL} <= set(labels)          # nothing retired
     assert set(payload["selected"]) == {GENERAL, THREAD, G2_GENERAL}
+    assert selection.missing("discord") == frozenset()           # nothing marked not found
     assert [m.text for m in store.messages("discord", G2_GENERAL)] == ["keep me"]
+    assert [m.text for m in store.messages("discord", THREAD)] == ["thread keep"]
+
+
+async def test_a_failing_server_list_changes_nothing(adapter, fake):
+    await connected(adapter, pick=(GENERAL, G2_GENERAL))
+    before = [c.to_dict() for c in selection.discovered("discord")]
+    fake.queue("GET", "/users/@me/guilds", httpx.Response(502, json={"message": "bad", "code": 0}))
+    payload = await _refresh(adapter)
+    assert payload["channels"] == before and set(payload["selected"]) == {GENERAL, G2_GENERAL}
 
 
 async def test_a_rejected_token_during_discovery_keeps_the_picks(adapter, fake):
     await connected(adapter, pick=(GENERAL,))
+    store.add(adapter._record(msg(72, text="still here")))
     fake.token_ok = False
     await _refresh(adapter)
     assert selection.selected("discord") == {GENERAL}
+    assert selection.missing("discord") == frozenset()
+    assert [m.text for m in store.messages("discord")] == ["still here"]
     assert not adapter.status().connected
 
 
@@ -955,14 +999,19 @@ async def test_servers_past_the_scan_cap_keep_their_channels(adapter, fake, monk
     from service.platforms import discord_channels
     await connected(adapter, pick=(GENERAL, G2_GENERAL))
     monkeypatch.setattr(discord_channels, "MAX_GUILDS", 1)
-    found = {c.id for c in await adapter.list_channels()}
-    assert G2_GENERAL in found and GENERAL in found
+    found = await adapter.list_channels()
+    assert found.complete is False and found.complete_groups == {G1}
     await _refresh(adapter)
     assert selection.selected("discord") == {GENERAL, G2_GENERAL}
+    assert selection.missing("discord") == frozenset()
+    assert selection.channel("discord", G2_GENERAL) is not None
 
 
-async def test_a_server_the_bot_left_is_retired_when_discovery_is_complete(adapter, fake):
+async def test_a_server_the_bot_left_is_marked_not_found_not_erased(adapter, fake):
+    import service.tools  # noqa: F401
+    from service.tools.registry import REGISTRY, not_sent_receipt
     await connected(adapter, pick=(GENERAL, G2_GENERAL))
+    store.add(adapter._record(msg(73, channel=G2_GENERAL, guild=G2, text="left server")))
     original = fake.route
 
     def route(method, path, body, request):
@@ -970,8 +1019,21 @@ async def test_a_server_the_bot_left_is_retired_when_discovery_is_complete(adapt
             return httpx.Response(200, json=[{"id": G1, "name": "Garden Club"}])
         return original(method, path, body, request)
     fake.route = route
-    await _refresh(adapter)
-    assert selection.selected("discord") == {GENERAL}
+    found = await adapter.list_channels()
+    assert found.complete is True and found.complete_groups == {G1}
+    payload = await _refresh(adapter)
+    # A complete listing: the picked chat stays, with its messages, marked not found.
+    assert selection.selected("discord") == {GENERAL, G2_GENERAL}
+    assert selection.missing("discord") == {G2_GENERAL}
+    assert payload["missing"] == [G2_GENERAL]
+    assert [m.text for m in store.messages("discord", G2_GENERAL)] == ["left server"]
+    # Nothing goes to it.
+    direct = await adapter.send(G2_GENERAL, "hello")
+    assert direct.status == "not_sent" and direct.dispatch_started is False
+    via_tool = await REGISTRY["send_chat"].func(app="discord", to="general in Chess Night",
+                                                text="hello")
+    assert not_sent_receipt(REGISTRY["send_chat"], via_tool)
+    assert fake.posts() == []
 
 
 # --- review repairs: Gateway hosts (L5) -------------------------------------------
@@ -1038,7 +1100,9 @@ async def test_an_unchecked_resume_url_identifies_afresh_on_the_default():
 
 # --- review repairs: labels carry the server, names bounded (B1/M6) ----------------
 
-async def test_labels_carry_the_server_and_names_are_cleaned_and_bounded(adapter, fake):
+async def test_names_are_cleaned_bounded_and_the_server_shown_once(adapter, fake):
+    from service.platforms.base import LABEL_LIMIT
+    from service.platforms.names import NAME_LIMIT, registered
     original = fake.route
     noisy = "Garden\u202e Club\n\x07" + "x" * 300
 
@@ -1052,29 +1116,40 @@ async def test_labels_carry_the_server_and_names_are_cleaned_and_bounded(adapter
         return original(method, path, body, request)
     fake.route = route
     await adapter.connect()
-    found = {c.id: c for c in await adapter.list_channels()}
+    found = {c.id: c for c in (await adapter.list_channels()).channels}
     general, thread = found[GENERAL], found[THREAD]
     for text in (general.label, general.group_label, thread.label):
         assert not any(ch in text for ch in "\u202e\u200b\n\t\x07")
-        assert len(text) <= 200
-    assert general.label.endswith(f" in {general.group_label}")
-    assert general.group_label.startswith("Garden Club x") and len(general.group_label) <= 60
-    assert thread.label.startswith("#gen") and " › plans in Garden Club" in thread.label
+    assert len(general.label) <= LABEL_LIMIT and len(thread.label) <= LABEL_LIMIT
+    assert len(general.group_label) <= NAME_LIMIT
+    assert general.group_label.startswith("Garden Club x")
+    assert general.label.startswith("#general yyy") and "Garden" not in general.label
+    assert thread.label.startswith("#general yyy") and thread.label.endswith(" › plans")
     selection.set_discovered("discord", list(found.values()))
     selection.set_selected("discord", [GENERAL])
-    channel_id, display = adapter.resolve_target(GENERAL)
-    assert display.startswith(general.label) and "not as you" in display
+    line = adapter.describe_target(GENERAL)
+    assert line.startswith(f"Discord channel {general.label} in {general.group_label}")
+    assert line.count("Garden Club") == 1
+    assert line.endswith(", posted as the bot Helper Bot, not as you")
+    # Mention targets are registered for cloud masking, not only senders.
+    adapter._text({"content": f"hi <@{OTHER_BOT}>", "mentions": [
+        {"id": OTHER_BOT, "username": "x", "global_name": "Quinn Mentioned"}]})
+    assert "Quinn Mentioned" in registered()
 
 
-async def test_a_bound_card_names_the_server_from_the_stored_label(adapter, fake):
-    # The shared card for a bound send shows selection.channel_label: it must
-    # carry the server (the "posted by the bot" note waits on the shared
-    # describe-target hook).
+async def test_the_bound_card_and_receipt_name_the_server_and_the_bot(adapter, fake):
+    # prepare → confirm card → bound send → receipt, all through the shared code.
     import service.tools  # noqa: F401
-    from service.tools.action_tools import _chat_preview, _prepare_chat
+    from service.tools.action_tools import _prepare_chat, confirm_preview
+    from service.tools.registry import REGISTRY
     await connected(adapter, pick=(GENERAL, G2_GENERAL))
     args, refused = _prepare_chat({"app": "discord", "to": "general in Chess Night",
                                    "text": "Board is set."})
     assert refused is None
-    card = _chat_preview(args)
-    assert "#general in Chess Night" in card and "Garden Club" not in card
+    line = "Discord channel #general in Chess Night, posted as the bot Helper Bot, not as you"
+    card = confirm_preview("send_chat", args)
+    assert line in card and "Garden Club" not in card and card.count("Chess Night") == 1
+    receipt = await REGISTRY["send_chat"].func(**args)
+    assert line in receipt and receipt.startswith("Sent to")
+    (path, _body), = fake.posts()
+    assert path == f"/channels/{G2_GENERAL}/messages"

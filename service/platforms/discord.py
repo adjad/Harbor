@@ -36,7 +36,8 @@ from service.platforms import credentials, selection, store
 from service.platforms.base import (AdapterStatus, Capabilities, Channel, CredentialField,
                                     PlatformAdapter, SendResult, Setup)
 from service.platforms.discord_bot import FloodGuard
-from service.platforms.discord_channels import clean_name
+from service.platforms.discord_channels import server_name
+from service.platforms.names import clean_name
 from service.platforms.discord_rest import AuthError, DiscordError, DiscordREST
 
 log = logging.getLogger("service.platforms.discord")
@@ -168,8 +169,8 @@ class DiscordAdapter(PlatformAdapter):
             return self._status
         self._token, self._rest = token, rest
         self._bot_id = str((me or {}).get("id") or "")
-        self._bot_name = clean_name((me or {}).get("global_name") or (me or {}).get("username"),
-                                    "your bot")
+        self._bot_name = clean_name((me or {}).get("global_name")
+                                    or (me or {}).get("username")) or "your bot"
         self._app_id = str((app or {}).get("id") or "")
         self._guilds = guilds
         self._set_connected()
@@ -204,7 +205,9 @@ class DiscordAdapter(PlatformAdapter):
         return self._status
 
     # -- channels --------------------------------------------------------------
-    async def list_channels(self) -> list[Channel]:
+    async def list_channels(self):
+        """A base.Discovery: complete only when every server was listed and
+        read in full; complete_groups names the servers that were."""
         if self._rest is None or not self._status.connected:
             return []
         from service.platforms.discord_channels import discover
@@ -213,18 +216,13 @@ class DiscordAdapter(PlatformAdapter):
         except AuthError:
             await self._fatal(BAD_TOKEN)
             raise
-        # Any other DiscordError propagates too: the caller keeps the old list
-        # rather than retiring (and erasing) picks from a partial one.
+        # A failure of the server list itself propagates: the caller keeps the
+        # old list. One server failing only makes the discovery partial.
         self._guilds = found.guilds
-        self._channels = found.channels
-        self._threads = {c.id for c in found.channels.values() if c.thread}
+        self._channels = {**self._channels, **found.channels}
+        self._threads |= {c.id for c in found.channels.values() if c.thread}
         readable = found.readable()
-        if found.truncated:
-            # Servers past what one discovery covers keep their earlier channels.
-            have = {c.id for c in readable}
-            readable += [c for c in selection.discovered(PLATFORM)
-                         if c.group_id not in found.scanned and c.id not in have]
-        if self._guilds and not readable:
+        if self._guilds and not readable and found.complete:
             self.permission_note = NO_PERMISSION
         elif found.no_history:
             self.permission_note = (
@@ -234,7 +232,7 @@ class DiscordAdapter(PlatformAdapter):
         else:
             self.permission_note = ""
         self._set_connected()
-        return readable
+        return found.shared()
 
     def _is_thread(self, channel_id: str) -> bool:
         return channel_id in self._threads
@@ -349,7 +347,7 @@ class DiscordAdapter(PlatformAdapter):
             from service.platforms import discord_bot
             self._spawn(discord_bot.on_interaction(self, d))
         elif kind == "GUILD_CREATE" and d.get("id") and not d.get("unavailable"):
-            self._guilds[str(d["id"])] = clean_name(d.get("name"), "Server")
+            self._guilds[str(d["id"])] = server_name(d.get("name"))
             self._set_connected()
         elif kind == "GUILD_DELETE" and d.get("id") and not d.get("unavailable"):
             self._guilds.pop(str(d["id"]), None)
@@ -488,10 +486,20 @@ class DiscordAdapter(PlatformAdapter):
             self._backfill_running = False
 
     # -- sending ---------------------------------------------------------------
+    def _posts_as(self) -> str:
+        return f"the bot {self._bot_name or 'you connected'}"
+
+    def describe_target(self, target_id: str) -> str:
+        """"Discord channel #general in Garden Club, posted as the bot Helper
+        Bot, not as you": the card's and the receipt's line for a bound send."""
+        from service.platforms.names import describe_channel
+        channel = self._channel(target_id)
+        if channel is None:
+            return ""
+        return describe_channel(self.label, channel, posts_as=self._posts_as())
+
     def _display(self, channel: Channel) -> str:
-        """The confirm card's recipient: the channel with its server, and who posts."""
-        return (f"{_with_server(channel)} (posted by the bot {self._bot_name or 'your bot'}, "
-                "not as you)")
+        return self.describe_target(channel.id)
 
     def resolve_target(self, to: str) -> tuple[str, str] | str:
         def norm(value: str) -> str:
@@ -521,7 +529,8 @@ class DiscordAdapter(PlatformAdapter):
         if len(matches) == 1:
             return matches[0].id, self._display(matches[0])
         if len(matches) > 1:
-            options = "; ".join(_with_server(c) for c in matches[:5])
+            options = "; ".join(f"{c.label} in {c.group_label}" if c.group_label else c.label
+                                for c in matches[:5])
             return f"More than one Discord channel you picked is called {to!r} ({options}). Which one?"
         return ("Harbor can only post to Discord channels you picked in Settings › Apps, and "
                 f"none is called {to!r}.")
@@ -535,6 +544,9 @@ class DiscordAdapter(PlatformAdapter):
                               display=display)
         if channel is None or not selection.is_selected(PLATFORM, target):
             return SendResult("not_sent", "Harbor only posts to Discord channels you picked.",
+                              dispatch_started=False, display=display)
+        if selection.is_missing(PLATFORM, target):
+            return SendResult("not_sent", "Discord no longer lists that channel for the bot.",
                               dispatch_started=False, display=display)
         text = str(text or "").strip()
         if not text:
@@ -589,15 +601,15 @@ class DiscordAdapter(PlatformAdapter):
                           extra={"message_id": message_id, "posted_by": "bot"})
 
 
-def _with_server(channel: Channel) -> str:
-    label, server = channel.label, channel.group_label
-    return label if not server or label.endswith(f" in {server}") else f"{label} in {server}"
-
-
 def _display(user: dict, member: dict | None = None) -> str:
     member = member if isinstance(member, dict) else {}
-    return clean_name(member.get("nick") or user.get("global_name") or user.get("username"),
-                      "Someone")
+    name = clean_name(member.get("nick") or user.get("global_name") or user.get("username"))
+    if name:
+        # Every name resolved here (senders and mentioned people) is masked
+        # before anything goes to a cloud model.
+        from service.platforms.names import register
+        register(PLATFORM, [name])
+    return name or "Someone"
 
 
 ADAPTER = DiscordAdapter()
