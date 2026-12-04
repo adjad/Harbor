@@ -180,6 +180,9 @@ def refusal() -> str:
     inside a sandbox, running without a second one is the documented fallback;
     where the binary exists but does not work, running anyway would silently drop
     the containment the confirmation card promises."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        return "skill tools can't be contained on Linux yet, so Harbor doesn't run them"
     state = _probe()
     if state == "broken":
         return "the sandbox that contains skill tools exists on this Mac but could not be started"

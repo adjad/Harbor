@@ -482,10 +482,14 @@ async def _power_fields(client) -> dict[str, int]:
     a fresh look at other apps' GPU use.
 
     Only the managed local engine gets it: a remote provider has no use for it
-    and a remote-only profile refuses unknown payload keys. A module function,
-    not a method, because stand-in clients borrow OMLXClient.chat.
+    and a remote-only profile refuses unknown payload keys. Nor does the Linux
+    build's llama-server (no omlx_health): it gets plain OpenAI-compatible
+    requests, as do the sampling and temperature helpers below. A stand-in with
+    no provider counts as oMLX. A module function, not a method, because
+    stand-in clients borrow OMLXClient.chat.
     """
-    if not getattr(client, "managed", False):
+    if not (getattr(client, "managed", False)
+            and getattr(getattr(client, "provider", None), "omlx_health", True)):
         return {}
     from service.inference.power_tier import checked_payload_fields
     return await checked_payload_fields(lambda: _lift_gpu_power(client))
@@ -494,7 +498,8 @@ async def _power_fields(client) -> dict[str, int]:
 def _sampling_fields(client) -> dict[str, Any]:
     """The person's top-p and top-k (Settings › Models › Advanced), for the local
     oMLX engine only; a call's own value (in its extra fields) still wins."""
-    if not getattr(client, "managed", False):
+    if not (getattr(client, "managed", False)
+            and getattr(getattr(client, "provider", None), "omlx_health", True)):
         return {}
     try:
         from service.advanced_settings import sampling_fields
@@ -508,7 +513,8 @@ def _sampling_fields(client) -> dict[str, Any]:
 def _default_temperature(client, temperature: float | None) -> float | None:
     """A call's own temperature, else the person's (local oMLX engine only), else None
     so the engine's per-model setting applies."""
-    if temperature is not None or not getattr(client, "managed", False):
+    if temperature is not None or not (getattr(client, "managed", False)
+            and getattr(getattr(client, "provider", None), "omlx_health", True)):
         return temperature
     try:
         from service.advanced_settings import sampling_fields
@@ -541,7 +547,8 @@ def _power_call_started(client, payload: dict) -> tuple[bool, int | None] | None
     their cap while one runs (oMLX holds the lowest cap among active requests),
     and capped calls, which power_tier watches (and lifts through this client)
     while they run."""
-    if not getattr(client, "managed", False):
+    if not (getattr(client, "managed", False)
+            and getattr(getattr(client, "provider", None), "omlx_health", True)):
         return None
     from service.inference.power_tier import call_started
     return call_started(payload.get("gpu_power_limit_w"), lambda: _lift_gpu_power(client))
@@ -676,6 +683,10 @@ class OMLXClient:
         # is still correct and main.py still calls set_keep_warm; empty by
         # default → identical to plain exclusive residency.
         self._keep_warm: set[str] = set()
+
+    def _plain_engine(self) -> bool:
+        """Talking to the Linux build's llama-server (providers.plain_engine)."""
+        return bool(getattr(getattr(self, "provider", None), "plain_engine", False))
 
     def set_keep_warm(self, models: set[str]) -> None:
         self._keep_warm = set(models)
@@ -1059,6 +1070,17 @@ class OMLXClient:
         await response.aclose()
 
     async def health(self) -> dict[str, Any]:
+        if self._plain_engine():
+            # llama-server answers /health with 503 while it loads its model, then
+            # {"status": "ok"}; the model list proves the key as well.
+            try:
+                data = await self._readiness_mapping("/health", 64 * 1024)
+            except httpx.HTTPStatusError:
+                raise ModelLoadError("Harbor's local AI engine is still starting") from None
+            if data.get("status") not in ("ok", "healthy"):
+                raise ModelLoadError("Inference health unavailable")
+            await self.models()
+            return {"status": "ok"}
         if not self.provider.omlx_health:
             await self._remote_models_ready()
             return {"status": "ok"}
@@ -1072,6 +1094,9 @@ class OMLXClient:
         return [m["id"] for m in self._model_rows(data, "data", self.provider.inventory_rows)]
 
     async def status(self) -> dict[str, Any]:
+        if self._plain_engine():
+            # One process, one model, always resident: what it lists is what is loaded.
+            return {"models": [{"id": model, "loaded": True} for model in await self.models()]}
         if not self.provider.omlx_health:
             raise EndpointConfigurationError("Provider has no oMLX residency API")
         data = await self._readiness_mapping("/v1/models/status", 1024 * 1024)
@@ -1092,6 +1117,8 @@ class OMLXClient:
     async def unload(self, model: str) -> None:
         if not self.managed:
             raise EndpointConfigurationError("Only managed local models can be unloaded")
+        if self._plain_engine():
+            return          # llama-server keeps its one model for as long as it runs
         with engine_epoch.operation():
             r = await self._client.post(f"/v1/models/{model}/unload")
         r.raise_for_status()
@@ -1099,6 +1126,9 @@ class OMLXClient:
     async def load(self, model: str) -> None:
         if not self.managed:
             raise EndpointConfigurationError("Only managed local models can be loaded")
+        if self._plain_engine():
+            await self._served(model)
+            return
         engine_hold.check(model)       # an Ideate run holds the engine: nothing loads beside it
         with engine_epoch.operation(), idle.own_load(self.activity_key(model)):
             r = await self._client.post(f"/v1/models/{model}/load")
@@ -1112,6 +1142,11 @@ class OMLXClient:
             # the load route still reports its plain HTTP error instead.
             raise ModelNotDownloadedError(await _download_progress(model)) from None
         self._check_response(r)
+
+    async def _served(self, model: str) -> None:
+        """llama-server loads nothing on request: `model` must be the one it serves."""
+        if model not in await self.models():
+            raise ModelLoadError(f"Harbor's engine does not serve {_model_label(model)}.")
 
     async def _not_installed(self, model: str) -> bool:
         try:
@@ -1127,6 +1162,10 @@ class OMLXClient:
             self.target.endpoint.readiness_timeout if self.target else 5.0)
         try:
             async with asyncio.timeout(deadline):
+                if self._plain_engine():
+                    await self.health()
+                    await self._served(model)
+                    return
                 if not self.managed:
                     # Remote inference auto-loads on demand. The Pro does not own
                     # remote model admission, eviction, or administrative APIs.
@@ -1143,7 +1182,7 @@ class OMLXClient:
         except TimeoutError as exc:
             # An engine that accepts a load for an id it doesn't have (desktop
             # oMLX) never reports it; the wait just runs out. Say what is wrong.
-            if self.managed:
+            if self.managed and not self._plain_engine():
                 import asyncio
                 try:
                     async with asyncio.timeout(3):
@@ -1363,7 +1402,7 @@ class OMLXClient:
         power_call = _power_call_started(self, payload)
         try:
             if self.managed:
-                if engine_headers:
+                if engine_headers and getattr(self.provider, "omlx_health", True):
                     r = await self._client.post(self.api_prefix + "/chat/completions", json=payload,
                                                 headers=engine_headers)
                 else:

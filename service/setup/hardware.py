@@ -1,9 +1,13 @@
 """What Mac Harbor is running on, so setup can recommend a model that fits."""
 from __future__ import annotations
 
+import re
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
+
+from service import hostplatform
 
 Runner = Callable[[list[str]], str]
 
@@ -30,8 +34,27 @@ class Hardware:
         return "tight"
 
 
+def _linux_hardware(proc: Path = Path("/proc")) -> Hardware:
+    """Linux has no sysctl keys for these: RAM from /proc/meminfo, the CPU's name
+    from /proc/cpuinfo. Never raises."""
+    ram_gb, chip = 0, ""
+    try:
+        found = re.search(r"^MemTotal:\s+(\d+)\s+kB", (proc / "meminfo").read_text(), re.M)
+        ram_gb = round(int(found.group(1)) * 1024 / 2**30) if found else 0
+    except (OSError, ValueError):
+        pass
+    try:
+        found = re.search(r"^model name\s*:\s*(.+)$", (proc / "cpuinfo").read_text(), re.M)
+        chip = found.group(1).strip() if found else ""
+    except (OSError, ValueError):
+        pass
+    return Hardware(chip=chip or "Unknown CPU", ram_gb=max(ram_gb, 0))
+
+
 def detect_hardware(run: Runner = _sysctl) -> Hardware:
     """Never raises: an unreadable value degrades to the most cautious tier."""
+    if hostplatform.IS_LINUX and run is _sysctl:
+        return _linux_hardware()
     try:
         ram_gb = round(int(run(["hw.memsize"])) / 2**30)
     except (ValueError, OSError, subprocess.SubprocessError):

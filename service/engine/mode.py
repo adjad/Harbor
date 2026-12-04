@@ -133,6 +133,11 @@ def engine_present(root: Path | None = None) -> bool:
 
 
 def _configured_mode(external_installed: Callable[[], bool] | None = None) -> str:
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        # The bundled engine is the Mac's oMLX build. On Linux the launcher owns
+        # llama-server, and the service only talks to it (hostplatform).
+        return EXTERNAL
     if selection_unset():
         installed = external_installed or external_omlx_installed
         return (BUNDLED if engine_present() and unsupported_reason() is None

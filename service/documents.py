@@ -186,6 +186,8 @@ def _kill_group(child) -> None:
 _ATTACHMENT_CHILD = ("import sys; sys.path.insert(0, %r); "
                      "from service.attachment_child import main; main()") % _ROOT
 _NO_READER = "Harbor couldn't start its document reader. Try again in a moment."
+LINUX_NO_SANDBOX = ("Harbor reads documents only inside macOS's sandbox, which it doesn't have "
+                    "on Linux yet, so this document wasn't read.")
 
 # Run the reader children under sandbox-exec (child_profile). Where a sandbox can't
 # be applied (_contained) the child runs as before and that is logged once.
@@ -339,6 +341,10 @@ def _contained(argv: list[str], workdir: str | None) -> list[str]:
     sandbox-exec, Harbor itself sandboxed (Simulation QA), or a first trial child that
     did not start under the profile. The sandbox never stops a document being read."""
     global _sandbox_ok
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        # No reader sandbox on Linux yet: refuse rather than read a document unguarded.
+        raise ValueError(LINUX_NO_SANDBOX)
     if not CHILD_SANDBOX:
         return argv
     if _sandbox_ok is None:

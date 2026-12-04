@@ -756,8 +756,17 @@ def set_model_context_window(model: str, tokens: int) -> bool:
 
 
 
+# Roles served by an embedding or reranking model, never by the chat model.
+_NON_CHAT_ROLES = frozenset({"embedding", "reranker"})
+
+
 def _local_role_model(role: str) -> str:
     """Resolve only the local roster, ignoring any active remote binding."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX and role not in _NON_CHAT_ROLES:
+        # The roster names oMLX model folders, which do not exist on Linux: every chat
+        # role is the one model the launcher's llama-server serves.
+        return hostplatform.engine_model()
     roles = models_config()["roles"]
     model = roles.get(role)
     if not model:
@@ -777,19 +786,28 @@ def role_to_model(role: str) -> str:
     return binding.get("model_id") or model
 
 
+def _with_linux_model(models: list[str]) -> list[str]:
+    """`models` plus the Linux build's Gemma 4 E2B id on Linux: it follows the same
+    template rules as the Mac's Gemma 4 E4B/E2B entries in models.yaml."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX and hostplatform.LINUX_GENERAL_MODEL not in models:
+        return [*models, hostplatform.LINUX_GENERAL_MODEL]
+    return models
+
+
 def tool_capable_models() -> list[str]:
-    return models_config().get("tool_capable", [])
+    return _with_linux_model(models_config().get("tool_capable", []))
 
 
 def no_thinking_capable() -> list[str]:
-    return models_config().get("no_thinking_capable", [])
+    return _with_linux_model(models_config().get("no_thinking_capable", []))
 
 
 def thinking_after_tool_required(model: str) -> bool:
     """True when `model` must keep thinking ON for a step that follows a tool
     result (models.yaml `thinking_required_after_tool`): with thinking off it
     returns zero tokens there."""
-    return model in (models_config().get("thinking_required_after_tool") or [])
+    return model in _with_linux_model(models_config().get("thinking_required_after_tool") or [])
 
 
 def explicit_thinking_models() -> list[str]:
@@ -810,7 +828,17 @@ def model_context_window(model: str) -> int:
     because the user changes it in oMLX's admin UI and Harbor's budgets have to
     follow. This is the number every other context budget is derived from — see
     memory/context.history_budget.
+
+    On Linux the engine's model gets the window the launcher started it with
+    (HARBOR_ENGINE_CONTEXT); there is no oMLX settings file there.
     """
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        try:
+            if model == hostplatform.engine_model():
+                return hostplatform.engine_context()
+        except hostplatform.EngineSettingsError:
+            return _DEFAULT_CONTEXT_WINDOW
     try:
         with OMLX_MODEL_SETTINGS.open() as f:
             models = (json.load(f) or {}).get("models") or {}
@@ -1190,8 +1218,8 @@ def upgraded_cloud_profile(cfg: dict) -> dict | None:
 
 
 def _intel_mac() -> bool:
-    import platform
-    return platform.machine() == "x86_64"
+    from service import hostplatform
+    return hostplatform.intel_mac()
 
 
 def upgrade_cloud_profile() -> dict | None:
