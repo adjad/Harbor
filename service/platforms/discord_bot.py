@@ -105,8 +105,11 @@ async def register_command(adapter: "DiscordAdapter") -> bool:
 
 def _name(user: dict, member: dict | None = None) -> str:
     member = member or {}
-    from service.platforms.discord_channels import clean_name
-    return clean_name(member.get("nick") or user.get("global_name") or user.get("username"), "")
+    from service.platforms.names import clean_name, register
+    name = clean_name(member.get("nick") or user.get("global_name") or user.get("username"))
+    if name:
+        register("discord", [name])
+    return name
 
 
 def _clip(text: str) -> str:

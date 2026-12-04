@@ -574,7 +574,7 @@ account token (a "self-bot"): Discord's terms forbid that. So:
   personal DMs or group DMs.
 - Everything Harbor sends is posted **by the bot**, not as the owner. The
   confirm card's recipient says so, for example
-  `#general in Garden Club (posted by the bot Helper Bot, not as you)`.
+  `Discord channel #general in Garden Club, posted as the bot Helper Bot, not as you`.
 
 Everything runs on the Mac: HTTPS requests to `discord.com/api/v10` and one
 outbound Gateway websocket (v10, JSON). There is no inbound port, no relay and
@@ -625,15 +625,24 @@ no Discord library.
   per server (`group_id`/`group_label`). A channel is listed only if the bot
   has View Channels and Read Message History there. The permissions are
   computed from roles and overwrites the way Discord documents it.
-  - Labels always carry the server: `#general in Garden Club`,
-    `#general › plans in Garden Club`. Every channel, thread and server name
-    has control, bidi and other format characters removed and whitespace
-    collapsed, and is cut to 60 characters, so a label stays under 200.
-  - Discovery never returns a partial list. If any server's request fails
-    (a 403, 404 or 5xx, a timeout, or an unreadable answer, threads
-    included), the whole refresh fails and the old list and picks stay.
-    Servers past the 100 that one refresh scans keep their earlier channels.
-    A server the bot has left is retired only by a complete refresh.
+  - Labels are `#general` and `#general › plans`. The server is the
+    channel's `group_label`, and the shared describe code adds
+    `in Garden Club` once.
+  - Every name goes through `names.clean_name`: channel names up to 60
+    characters, thread and parent names up to 45 each (so a label fits
+    `LABEL_LIMIT`), and server names up to 80.
+  - Every display name resolved (senders, mentioned people, people who ask
+    the bot) goes to `names.register` for cloud masking.
+  - `list_channels` returns a `base.Discovery`. `complete_groups` names the
+    servers read in full: details, member, channels and active threads.
+    - A server that fails (a 403, 404 or 5xx, a timeout, a rate limit, or an
+      unreadable answer) or lies past the 100-server scan is left out of
+      `complete_groups`, so nothing there is retired. Healthy servers still
+      refresh.
+    - A failing server list, or a rejected token, changes nothing.
+    - A server the bot has left, seen in a complete listing, keeps its picked
+      channels and their messages, marked not found, and nothing is sent to
+      them.
 - **Reading**: Gateway intents `GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES |
   MESSAGE_CONTENT`. Only messages in picked channels are stored, and only
   picked channels' history is fetched.
@@ -658,6 +667,10 @@ no Discord library.
   - Disconnect and shutdown close with 1000.
   - The connection is idle between events, with a heartbeat roughly every 41 s.
     Harbor's save-power setting caps GPU use only, so it does not apply here.
+- **Card and receipt**: `describe_target` returns
+  `names.describe_channel(..., posts_as="the bot <name>")`, for example
+  `Discord channel #general in Garden Club, posted as the bot Helper Bot,
+  not as you`.
 - **Sending** (`send_chat`) goes only to a picked channel id that
   `resolve_target` returned. A name is resolved to exactly one picked channel
   (`general`, `#general in Garden Club`, a thread's own name), or Harbor refuses
