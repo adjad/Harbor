@@ -12,13 +12,18 @@ import shutil
 import httpx
 import pytest
 
-from service.paths import MOE_DIR
-from service.platforms import credentials, registry, selection, store
-from service.platforms import discord as discord_mod
-from service.platforms import discord_bot, discord_gateway
-from service.platforms.discord import DiscordAdapter
-from service.platforms.discord_channels import (READ_MESSAGE_HISTORY, SEND_MESSAGES, VIEW_CHANNEL)
-from service.platforms.discord_gateway import GatewayClosed, GatewaySession
+from tests.platform_test_home import require_isolated_harbor_home
+
+# Before anything from `service`: refuse to run unless HARBOR_HOME is a temp folder.
+require_isolated_harbor_home()
+
+from service.paths import MOE_DIR  # noqa: E402
+from service.platforms import credentials, registry, selection, store  # noqa: E402
+from service.platforms import discord as discord_mod  # noqa: E402
+from service.platforms import discord_bot, discord_gateway  # noqa: E402
+from service.platforms.discord import DiscordAdapter  # noqa: E402
+from service.platforms.discord_channels import (READ_MESSAGE_HISTORY, SEND_MESSAGES, VIEW_CHANNEL)  # noqa: E402
+from service.platforms.discord_gateway import GatewayClosed, GatewaySession  # noqa: E402
 
 TOKEN = "MTAwMDAwMDAwMDAwMDAwMDAx.Gfakee." + "Z" * 38
 BOT_ID = "100000000000000001"
@@ -115,6 +120,16 @@ class FakeDiscord:
                                     "thread_metadata": {"archived": False}}], "members": []})
         if path.endswith("/threads/active"):
             return ok({"threads": [], "members": []})
+        if path.startswith("/channels/") and path.count("/") == 2 and method == "GET":
+            cid = path.split("/")[2]
+            for gid in (G1, G2):
+                listing = self.route("GET", f"/guilds/{gid}/channels", None, request).json()
+                listing += self.route("GET", f"/guilds/{gid}/threads/active", None,
+                                      request).json()["threads"]
+                for c in listing:
+                    if c["id"] == cid:
+                        return ok({**c, "guild_id": gid})
+            return httpx.Response(404, json={"message": "Unknown Channel", "code": 10003})
         if path.startswith("/channels/") and path.endswith("/messages"):
             channel = path.split("/")[2]
             if method == "GET":
@@ -287,7 +302,8 @@ async def test_connect_reports_bot_and_servers_and_scope(adapter, fake, caplog):
     assert status.account_label == "Helper Bot (bot) · 2 servers"
     assert "not your own DMs" in status.detail and "posted by the bot" in status.detail
     # /ask is registered once for the application.
-    assert ("POST", f"/applications/{APP_ID}/commands") in [(m, p) for m, p, _ in fake.requests]
+    await wait_for(lambda: ("POST", f"/applications/{APP_ID}/commands")
+                   in [(m, p) for m, p, _ in fake.requests])
     posted = [b for m, p, b in fake.requests if p.endswith("/commands") and m == "POST"][0]
     assert posted["name"] == "ask" and posted["options"][0]["type"] == 3
     assert TOKEN not in caplog.text
@@ -576,7 +592,102 @@ async def test_send_refused_by_discord_is_not_called_unsent_for_certain(adapter,
                httpx.Response(403, json={"message": "Missing Permissions", "code": 50013}))
     result = await adapter.send(GENERAL, "hello")
     assert result.status == "not_sent" and result.dispatch_started is True
-    assert "permission" in result.error
+    assert result.refused_by_platform is True and "permission" in result.error
+
+
+@pytest.mark.parametrize("answer", [
+    httpx.Response(404, json={"message": "Unknown Channel", "code": 10003}),
+    httpx.Response(400, json={"message": "Invalid Form Body", "code": 50035}),
+])
+async def test_other_discord_4xx_refusals_are_proven_not_sent(adapter, fake, answer):
+    await connected(adapter)
+    fake.queue("POST", f"/channels/{GENERAL}/messages", answer)
+    result = await adapter.send(GENERAL, "hello")
+    assert result.status == "not_sent" and result.refused_by_platform is True
+
+
+async def test_a_final_429_is_a_refusal_after_its_retries(adapter, fake, sleeps):
+    await connected(adapter)
+    limited = lambda: httpx.Response(429, json={"message": "slow", "retry_after": 0.1,  # noqa: E731
+                                                "global": False})
+    fake.queue("POST", f"/channels/{GENERAL}/messages", *[limited() for _ in range(4)])
+    result = await adapter.send(GENERAL, "hello")
+    assert result.status == "not_sent" and result.refused_by_platform is True
+    assert len(fake.posts()) == 4 and len(sleeps) == 3
+
+
+@pytest.mark.parametrize("answer", [
+    httpx.Response(500, json={"message": "Internal error", "code": 0}),
+    httpx.Response(403, text="<html>blocked</html>"),             # not Discord's readable answer
+    httpx.ReadTimeout("slow"),
+    httpx.RemoteProtocolError("dropped"),
+])
+async def test_never_a_refusal_for_5xx_unreadable_timeouts_or_drops(adapter, fake, answer):
+    await connected(adapter)
+    fake.queue("POST", f"/channels/{GENERAL}/messages", answer)
+    result = await adapter.send(GENERAL, "hello")
+    assert result.status == "unknown" and result.refused_by_platform is False
+
+
+async def test_send_right_after_a_restart_checks_the_one_channel(fake, sleeps):
+    await connected(_fresh(fake))
+    restarted = _fresh(fake)                       # picked channels kept, nothing discovered
+    fake.requests.clear()
+    assert (await restarted.connect()).connected
+    await asyncio.sleep(0.01)                      # let /ask registration finish
+    assert not any(p.endswith("/channels") or "threads" in p or "/members/" in p
+                   for m, p, _ in fake.requests)   # connect does no channel discovery
+    fake.requests.clear()
+    result = await restarted.send(GENERAL, "Back again")
+    assert result.status == "sent"
+    assert ("GET", f"/channels/{GENERAL}") in [(m, p) for m, p, _ in fake.requests]
+    assert not any(p.endswith("/channels") or "threads" in p for m, p, _ in fake.requests)
+
+
+async def test_send_after_restart_refuses_cleanly_when_it_cannot_check(fake):
+    await connected(_fresh(fake))
+    restarted = _fresh(fake)
+    await restarted.connect()
+    fake.queue("GET", f"/channels/{GENERAL}", httpx.ConnectError("offline"))
+    result = await restarted.send(GENERAL, "hi")
+    assert result.status == "not_sent" and result.dispatch_started is False
+    assert fake.posts() == []
+
+
+async def test_send_after_restart_refuses_where_the_bot_may_not_post(fake):
+    original = fake.route
+
+    def route(method, path, body, request):
+        if path == f"/guilds/{G1}":
+            return httpx.Response(200, json={"id": G1, "owner_id": ASKER, "roles": [
+                {"id": G1, "permissions": str(VIEW_CHANNEL | READ_MESSAGE_HISTORY)},
+                {"id": ROLE_BOT, "permissions": "0"}]})
+        return original(method, path, body, request)
+    await connected(_fresh(fake))
+    fake.route = route
+    restarted = _fresh(fake)
+    await restarted.connect()
+    result = await restarted.send(GENERAL, "hi")
+    assert result.status == "not_sent" and result.dispatch_started is False
+    assert "isn't allowed to post" in result.error and fake.posts() == []
+
+
+def _fresh(fake) -> DiscordAdapter:
+    async def no_sleep(_s):
+        return None
+    made = DiscordAdapter(transport=fake.transport(), ws_connect=FakeGateway().connect,
+                          sleep=no_sleep, pause=no_wait, jitter=lambda: 0.0)
+    registry._adapters["discord"] = made
+    return made
+
+
+async def test_a_delete_uses_store_remove(adapter, monkeypatch):
+    await connected(adapter)
+    adapter._sink = store.add
+    adapter._on_message(msg(30, text="to be deleted"))
+    monkeypatch.setattr(store, "replace", lambda *a, **k: pytest.fail("full replace on delete"))
+    adapter._forget(GENERAL, [msg(30)["id"]])
+    assert store.messages("discord") == []
 
 
 async def test_send_never_reaches_an_unpicked_channel_or_overlong_text(adapter, fake):

@@ -15,6 +15,12 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tests.platform_test_home import require_isolated_harbor_home
+
+# Refuses to run, before anything is created or deleted, unless Harbor's data
+# folder is a temporary one (never the real ~/.moe).
+require_isolated_harbor_home()
+
 from service.paths import MOE_DIR
 from service.platforms import api, credentials, registry, selection, store
 from service.platforms.base import AdapterStatus, Channel, SendResult
@@ -63,7 +69,9 @@ def clean_state(monkeypatch):
     credentials.forget()
     registry.adapters()
     original = dict(registry._adapters)
+    registry._reconnect_problems.clear()
     yield
+    registry._reconnect_problems.clear()
     registry._adapters.clear()
     registry._adapters.update(original)
     store._reset_for_tests()
@@ -145,6 +153,18 @@ def test_deselecting_erases_stored_messages_on_disk_at_once(monkeypatch):
     assert [m.message_id for m in store.messages("slack")] == ["a"]
 
 
+def test_remove_forgets_deleted_messages_on_disk_at_once(monkeypatch):
+    import json
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    store.replace("slack", [msg(mid="a"), msg(mid="b", text="the door code is 4411")])
+    assert store.remove("slack", ["b", "zzz"]) == 1
+    assert store.remove("slack", "b") == 0 and store.remove("slack", []) == 0
+    on_disk = json.loads((MOE_DIR / "platforms" / "slack" / "messages.json").read_text())
+    assert [m["message_id"] for m in on_disk] == ["a"] and "4411" not in json.dumps(on_disk)
+    assert store.sync_state("slack") == "ready"
+
+
 def test_erase_removes_the_file(monkeypatch):
     connect_fake(monkeypatch)
     selection.set_selected("slack", ["C100"])
@@ -208,6 +228,38 @@ def test_writes_are_native_only(monkeypatch):
     assert ok.status_code == 200
     assert ok.json()["selected"] == ["C100"] and ok.json()["current"] and ok.json()["revision"] == 2
     assert c.post("/platforms/nope/connect", json={}).status_code == 404
+
+
+def test_a_late_selection_retry_never_undoes_a_newer_choice(monkeypatch):
+    connect_fake(monkeypatch)
+    c = client()
+    store_chats = c.post("/platforms/slack/channels", json={"selected": ["C100", "C200"], "revision": 1_000})
+    assert store_chats.json()["current"] and store_chats.json()["revision"] == 1_000
+    newer = c.post("/platforms/slack/channels", json={"selected": ["C100"], "revision": 1_002})
+    assert newer.json()["selected"] == ["C100"]
+    store.add(msg(channel="C100", mid="kept"))
+    # The older change, retried late, is ignored and answered with what is held now.
+    late = c.post("/platforms/slack/channels", json={"selected": ["C200"], "revision": 1_001}).json()
+    assert late["current"] is False and late["revision"] == 1_002 and late["selected"] == ["C100"]
+    assert selection.selected("slack") == {"C100"} and selection.revision("slack") == 1_002
+    assert [m.message_id for m in store.messages("slack")] == ["kept"]
+    # The same revision sent again (a retry whose answer was lost) is harmless.
+    again = c.post("/platforms/slack/channels", json={"selected": ["C100"], "revision": 1_002}).json()
+    assert again["current"] is True and again["selected"] == ["C100"]
+
+
+def test_the_app_adopts_the_service_revision_instead_of_retrying_forever():
+    # The app side is checked by tests/PlatformSelectionSyncChecks.swift (Simulation QA
+    # native/platform-selection-contract); here, that the model uses it and is registered.
+    model = _swift("PlatformsModel.swift")
+    deliver = model[model.index("private func deliver"):]
+    assert "PlatformSelectionSync.outcome(reply: reply, sent: revision, resent: resent)" in deliver
+    for case in (".retry", ".confirmed(", ".resend(", ".adopt("):
+        assert case in deliver, case
+    assert "PlatformSelectionSync.nextRevision(after:" in model
+    runner = (APP_SOURCES.parents[2] / "scripts" / "run_simulation_qa.py").read_text()
+    assert '"native/platform-selection-contract": "native/platform-selection-compile"' in runner
+    assert "tests/PlatformSelectionSyncChecks.swift" in runner
 
 
 @pytest.mark.parametrize("body", [
@@ -291,6 +343,33 @@ def test_native_sync_keeps_selected_chats_only(monkeypatch):
                         "reason_kind": "full_disk_access"}})
     assert failed.status_code == 200
     assert store.sync_state("whatsapp") == "unavailable"
+
+
+def test_native_sync_hands_flat_diagnostics_to_an_adapter_that_asks(monkeypatch):
+    from service.platforms.whatsapp import WhatsAppAdapter
+    seen = []
+
+    class On(WhatsAppAdapter):
+        def status(self):
+            return AdapterStatus(connected=True, state="connected")
+
+        def note_diagnostics(self, diagnostics):
+            seen.append(diagnostics)
+            super().note_diagnostics(diagnostics)
+    adapter = On()
+    registry._adapters["whatsapp"] = adapter
+    c = client()
+    body = {"diagnostics": {"installed": True, "accessibility": False, "reason": "x" * 5000,
+                            "nested": {"accessibility": True}, "list": [1], "count": 3}}
+    assert c.post("/platforms/whatsapp/sync", json=body).status_code == 200
+    assert seen == [{"installed": True, "accessibility": False, "count": 3}]
+    assert adapter._accessibility is False
+
+    class Broken(On):
+        def note_diagnostics(self, diagnostics):
+            raise RuntimeError("synthetic")
+    registry._adapters["whatsapp"] = Broken()
+    assert c.post("/platforms/whatsapp/sync", json=body).json()["ok"] is True
 
 
 # --- redaction ----------------------------------------------------------------
@@ -402,6 +481,34 @@ def test_send_chat_not_sent_and_unknown_outcomes(monkeypatch):
     assert classify_tool_outcome("send_chat", handed).status == "succeeded"
 
 
+def test_a_platform_refusal_is_proof_only_from_an_api_adapter_and_only_when_flagged(monkeypatch):
+    from service.tools.registry import (_OutboundUnknownResult, REGISTRY, classify_tool_outcome,
+                                        not_sent_receipt)
+    refused = SendResult("not_sent", "missing_scope " + FAKE_SLACK_USER, refused_by_platform=True,
+                         extra={"slack_error": "missing_scope"})
+    connect_fake(monkeypatch, refused)
+    selection.set_selected("slack", ["C100"])
+    result = run_send(app="slack", to="#general", text="hello")
+    assert not_sent_receipt(REGISTRY["send_chat"], result)
+    assert classify_tool_outcome("send_chat", result).status == "failed"
+    assert "Slack refused it: missing_scope" in result and FAKE_SLACK_USER not in result
+    # Without the flag, or not "not_sent", it stays unknown.
+    for outcome in (SendResult("not_sent", "timeout"),
+                    SendResult("unknown", "x", refused_by_platform=True),
+                    SendResult("handed_over", refused_by_platform=True)):
+        connect_fake(monkeypatch, outcome)
+        selection.set_selected("slack", ["C100"])
+        unclear = run_send(app="slack", to="#general", text="hello")
+        assert not not_sent_receipt(REGISTRY["send_chat"], unclear)
+        assert classify_tool_outcome("send_chat", unclear).status in {"unknown", "succeeded"}
+    # A native reader's result never uses it: the app reports through outbox.py.
+    fake = connect_fake(monkeypatch, refused)
+    fake.capabilities = type(fake.capabilities)(can_read=True, can_send=True, native_reader=True)
+    selection.set_selected("slack", ["C100"])
+    native = run_send(app="slack", to="#general", text="hello")
+    assert type(native) is _OutboundUnknownResult
+
+
 def test_send_chat_when_nothing_is_connected_sends_nothing():
     from service.tools.registry import REGISTRY, not_sent_receipt
     result = run_send(app="discord", to="#general", text="hello")
@@ -412,9 +519,90 @@ def test_the_card_shows_app_recipient_and_text(monkeypatch):
     from service.tools.action_tools import confirm_preview, outbound_content_problem
     connect_fake(monkeypatch)
     selection.set_selected("slack", ["C100"])
-    preview = confirm_preview("send_chat", {"app": "slack", "to": "general", "text": "On my way"})
+    args, problem = prepare({"app": "slack", "to": "general", "text": "On my way"})
+    assert problem is None
+    preview = confirm_preview("send_chat", args)
     assert preview == "App: Slack\nTo: #general\n\nOn my way"
     assert outbound_content_problem("send_chat", {"text": "Hi [Your Name]"})
+
+
+# --- the approved chat is the one that gets the message ---------------------------
+
+def prepare(args):
+    import service.tools  # noqa: F401
+    from service.tools.action_tools import prepare_send_recipient
+    from service.tools.registry import REGISTRY
+    return prepare_send_recipient(REGISTRY["send_chat"], args)
+
+
+def approved_send(args):
+    """The send as the agent loop runs it after the person taps Send on the card."""
+    from service.tools.action_tools import human_reviewed_content
+    from service.tools.registry import REGISTRY, run_tool
+    registry.sync_tool_availability()
+
+    async def go():
+        with human_reviewed_content():
+            return await run_tool(REGISTRY["send_chat"], args)
+    return asyncio.run(go())
+
+
+def test_the_card_binds_the_chat_and_drops_a_forged_binding(monkeypatch):
+    from service.tools.registry import REGISTRY, is_host_bound
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100", "C200"])
+    args, problem = prepare({"app": "slack", "to": "#general", "text": "hi", "resolved_to": "C200"})
+    assert problem is None and args["resolved_to"] == "C100" and is_host_bound(args["resolved_to"])
+    assert "resolved_to" not in REGISTRY["send_chat"].parameters["properties"]
+
+
+def test_a_name_matching_no_picked_chat_never_becomes_a_card(monkeypatch):
+    from service.tools.registry import REGISTRY, not_sent_receipt
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    args, problem = prepare({"app": "slack", "to": "#random", "text": "hi"})
+    assert problem and not_sent_receipt(REGISTRY["send_chat"], problem)
+    assert "resolved_to" not in args
+
+
+def test_the_approved_send_goes_to_the_bound_chat_without_matching_again(monkeypatch):
+    fake = connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100", "C200"])
+    args, _ = prepare({"app": "slack", "to": "#general", "text": "Build is green."})
+
+    def moved(to):  # after the card, the name would now match another chat
+        return ("C200", "#random")
+    monkeypatch.setattr(fake, "resolve_target", moved)
+    result = approved_send(args)
+    assert fake.sent == [("C100", "Build is green.")]
+    assert result == "Sent to #general on Slack."
+
+
+def test_a_bound_chat_that_is_gone_or_unpicked_is_a_proven_not_sent(monkeypatch):
+    from service.tools.registry import REGISTRY, classify_tool_outcome, not_sent_receipt
+    fake = connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100", "C200"])
+    args, _ = prepare({"app": "slack", "to": "#general", "text": "hello"})
+    selection.set_selected("slack", ["C200"])  # unpicked between card and tap
+    result = approved_send(args)
+    assert fake.sent == [] and not_sent_receipt(REGISTRY["send_chat"], result)
+    assert classify_tool_outcome("send_chat", result).status == "failed"
+    selection.set_selected("slack", ["C100", "C200"])
+    args, _ = prepare({"app": "slack", "to": "#general", "text": "hello"})
+    selection.set_discovered("slack", [Channel("C200", "#random")])  # the chat is gone
+    assert not_sent_receipt(REGISTRY["send_chat"], approved_send(args)) and fake.sent == []
+
+
+def test_a_forged_or_missing_binding_never_picks_a_chat_after_a_card(monkeypatch):
+    from service.tools.registry import REGISTRY, not_sent_receipt
+    fake = connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100", "C200"])
+    # A plain string from a model or stored step is refused at dispatch...
+    forged = approved_send({"app": "slack", "to": "#general", "text": "hi", "resolved_to": "C200"})
+    assert fake.sent == [] and "unexpected argument" in str(forged)
+    # ...and a reviewed send that carries no binding sends nothing.
+    unbound = approved_send({"app": "slack", "to": "#general", "text": "hi"})
+    assert fake.sent == [] and not_sent_receipt(REGISTRY["send_chat"], unbound)
 
 
 def test_view_chats_reads_selected_chats_with_secrets_masked(monkeypatch):
@@ -504,7 +692,9 @@ def test_disconnect_and_erase_is_asked_in_place_and_removes_keychain_items_first
     assert body.index("PlatformCredentialStore.remove") < body.index('"platforms/\\(id)/disconnect"')
 
 
-def test_whatsapp_hooks_are_wired_and_the_stub_sender_never_sends():
+def test_whatsapp_hooks_are_wired_and_the_sender_presses_return_only_on_what_it_saw():
+    # The app's refusal shape and the Python-side refusals are covered in
+    # tests/test_platform_whatsapp.py; here, the hooks and the order of the send.
     overlay = _swift("OverlayModel.swift")
     assert '"send_whatsapp"' in overlay[overlay.index("static let outboundActionTypes"):][:400]
     assert 'case "send_whatsapp":' in overlay and "WhatsAppSender.send(" in overlay
@@ -512,10 +702,30 @@ def test_whatsapp_hooks_are_wired_and_the_stub_sender_never_sends():
     readers = delegate[delegate.index("private func startNativeSourceReaders"):][:1500]
     assert "whatsAppReader = WhatsAppReader()" in readers and "whatsAppReader?.start()" in readers
     assert 'if sources.contains("whatsapp") { self.whatsAppReader?.sync() }' in delegate
+
     sender = _swift("WhatsAppSender.swift")
-    assert '"ok": ok' in sender and "ok: false" in sender and "ok: true" not in sender
-    from service.assistant import outbox
-    assert "send_whatsapp" in __import__("inspect").getsource(outbox)
+    run = sender[sender.index("private static func run("):sender.index("// MARK: Accessibility")]
+    # Groups and number-less chats are refused before WhatsApp is opened.
+    assert 'guard id.hasSuffix(suffix) else { return nil }' in sender and '"@s.whatsapp.net"' in sender
+    assert run.index("phone(fromChatID: to)") < run.index("NSWorkspace.shared.open(")
+    # Return is pressed once, only after the exact text was seen in WhatsApp's field,
+    # with no matching draft there before the link, WhatsApp in front, that field
+    # focused, and its value still exactly the text, all checked right before the key.
+    assert run.count("pressReturn(") == 1
+    press = run.index("pressReturn(")
+    assert run.index("findCompose(") < run.index("NSWorkspace.shared.open(")
+    assert run.index("waitForCompose(pid: pid, text: body") < run.index("guard !draftAlreadyThere") < press
+    last_check = run.rindex("guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid", 0, press)
+    final = run[last_check:press]
+    assert "isFocused(field, pid: pid)" in final and "value(of: field)" in final and "== body" in final
+    assert "postToPid(pid)" in sender and ".post(tap:" not in sender
+    # "sent" only after WhatsApp's own store shows the outgoing row; "delivered" never.
+    assert run.count('"delivery": "sent"') == 1
+    assert run.index("WhatsAppStore.awaitSent(") < run.index('"delivery": "sent"')
+    assert "if case .found(let status) = seen" in run[:run.index('"delivery": "sent"')]
+    assert '"delivered"' not in sender
+    from service.platforms.whatsapp import WhatsAppAdapter
+    assert WhatsAppAdapter.result_of({"ok": True, "delivery": "delivered"}).status == "unknown"
 
 
 def test_apps_section_is_in_the_switcher_with_a_slot_for_the_delegate_card():
@@ -524,3 +734,121 @@ def test_apps_section_is_in_the_switcher_with_a_slot_for_the_delegate_card():
     view = _swift("NotchSettings/NotchSettingsApps.swift")
     assert "NotchAppsDelegateSlot(apps: apps, refreshes: refreshes)" in view
     assert "struct NotchAppsDelegateSlot: View" in _swift("NotchSettings/NotchAppsDelegateSlot.swift")
+
+
+# --- send_whatsapp results from the app follow send_message's proof rules ---------
+
+class _AppSink:
+    """Stands in for the event hub: answers each send_whatsapp with `reply`."""
+    has_subscribers = True
+
+    def __init__(self, reply):
+        self.reply, self.events = reply, []
+
+    async def publish(self, event, **metadata):
+        from service.assistant import outbox
+        self.events.append(dict(event))
+        assert outbox.complete(event["action_id"], dict(self.reply))
+        return event
+
+
+@pytest.mark.parametrize("operation", ["send_message", "send_whatsapp"])
+def test_the_apps_own_not_sent_claim_is_unknown_and_only_a_pre_dispatch_refusal_is_proof(
+        monkeypatch, operation):
+    from service.assistant import outbox
+    # What WhatsAppSender's stub posts: the app's word alone cannot prove no send.
+    stub = {"ok": False, "error": "WhatsApp sending isn't available in this build yet.",
+            "status": "not_attempted", "dispatch_started": False}
+    monkeypatch.setattr(outbox, "hub", _AppSink(stub))
+    result = asyncio.run(outbox.request(operation, {"to": "Sam Rivera", "text": "hi"}, timeout=1))
+    assert result["status"] == "unknown" and result["dispatch_started"] is True
+    # The one native proof: macOS refused the app's first request (no "status" key).
+    monkeypatch.setattr(outbox, "hub", _AppSink({"ok": False, "error": "x", "refusal": "automation_denied"}))
+    refused = asyncio.run(outbox.request(operation, {"to": "Sam Rivera", "text": "hi"}, timeout=1))
+    assert refused["status"] == "not_attempted" and refused["dispatch_started"] is False
+    assert not outbox._pending and not outbox._pending_waiters
+
+
+# --- the test-home guard (tests/platform_test_home.py) -----------------------------
+
+def test_platform_tests_refuse_anything_but_a_temporary_harbor_home(tmp_path):
+    import pwd
+    from tests.platform_test_home import UnsafeHarborHome, check_isolated
+    real = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".moe")
+    for unsafe in (None, "", "   ", real, os.path.join(real, "platforms"),
+                   os.path.dirname(real), "/usr/local/harbor-example"):
+        with pytest.raises(UnsafeHarborHome):
+            check_isolated(unsafe)
+    assert check_isolated(str(tmp_path / "harbor")) == (tmp_path / "harbor").resolve()
+    assert MOE_DIR.resolve() == check_isolated(os.environ["HARBOR_HOME"])
+
+
+def test_settings_asks_for_a_native_read_after_turning_on_or_picking_chats():
+    delegate = _swift("AppDelegate.swift")
+    assert "PlatformsModel.shared.syncNative = { [weak model] platform in" in delegate
+    assert "model?.onSyncAssistantSources?([platform])" in delegate
+    model = _swift("PlatformsModel.swift")
+    connect = model[model.index("func connect(_ id: String)"):model.index("func disconnectAndErase")]
+    assert "if info.nativeReader { await readNow(id, untilChats: true) }" in connect
+    deliver = model[model.index("private func deliver"):]
+    confirmed = deliver[deliver.index("case .confirmed"):deliver.index("case .resend")]
+    assert "await readNow(id, untilChats: false)" in confirmed
+    reader = _swift("WhatsAppReader.swift")
+    assert "if force { forceAgain = true }" in reader and "if again { run(force: true) }" in reader
+
+
+
+# --- reconnecting at service start --------------------------------------------------
+
+class SleepingSlack(SlackAdapter):
+    """Disconnected until connect(); records connects and listener starts."""
+
+    def __init__(self, outcome="ok"):
+        self.connected, self.outcome, self.connects, self.listening = False, outcome, 0, 0
+
+    def status(self):
+        return AdapterStatus(connected=self.connected, state="connected" if self.connected else "not_connected")
+
+    async def connect(self):
+        self.connects += 1
+        if self.outcome == "raise":
+            raise RuntimeError("synthetic " + FAKE_SLACK_USER)
+        if self.outcome == "hang":
+            await asyncio.sleep(60)
+        self.connected = self.outcome == "ok"
+        return self.status()
+
+    async def start_listener(self, sink):
+        self.listening += 1
+
+
+def test_service_start_reconnects_a_saved_token_once_and_starts_its_listener(monkeypatch):
+    saved = {"slack-user"}
+    monkeypatch.setattr(credentials, "has_token", lambda account: account in saved)
+    from service.platforms.discord import DiscordAdapter
+    slack, discord = SleepingSlack(), SleepingSlack()
+    discord.id, discord.label, discord.setup = "discord", "Discord", DiscordAdapter.setup
+    registry._adapters["slack"], registry._adapters["discord"] = slack, discord
+    asyncio.run(registry.start_all())
+    assert (slack.connects, slack.listening) == (1, 1) and registry.status("slack").connected
+    assert (discord.connects, discord.listening) == (0, 0)          # no saved token: left alone
+    from service.tools.registry import REGISTRY
+    assert not REGISTRY["send_chat"].unavailable_reason              # tools offered again
+
+
+@pytest.mark.parametrize("outcome", ["raise", "hang", "refused"])
+def test_a_failed_reconnect_is_status_not_a_crash_or_a_retry(monkeypatch, outcome):
+    monkeypatch.setattr(credentials, "has_token", lambda account: account == "slack-user")
+    monkeypatch.setattr(registry, "RECONNECT_TIMEOUT_S", 0.05)
+    slack = SleepingSlack(outcome)
+    registry._adapters["slack"] = slack
+    asyncio.run(registry.start_all())
+    state = registry.status("slack")
+    assert slack.connects == 1 and slack.listening == 0 and not state.connected
+    if outcome != "refused":
+        assert state.state == "error" and "Settings › Apps" in state.detail
+        assert FAKE_SLACK_USER not in state.detail
+    # Settings' own connect clears it.
+    slack.outcome = "ok"
+    client().post("/platforms/slack/connect", json={})
+    assert registry._reconnect_problems == {}

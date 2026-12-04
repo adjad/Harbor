@@ -3,7 +3,7 @@ import SwiftUI
 
 /// A first Google connect's account state and sign-in progress.
 ///
-/// The notch's Settings ▸ Google (NotchSettingsGoogle) holds every Google
+/// The notch's Settings ▸ Privacy (NotchSettingsGoogle) holds every Google
 /// account: the list, Connect, Reconnect and "Disconnect & erase". This model's
 /// status and stage are also what the render fixtures hand that section
 /// (NotchSettingsPreset.google), which then shows them without the service.
@@ -69,7 +69,7 @@ final class NotchGoogleModel: ObservableObject {
                   let generation = r["generation"] as? Int,
                   let url = URL(string: s), url.scheme == "https", url.host == "accounts.google.com" else {
                 let error = r["error"] as? String ?? ""
-                stage = .failed(error.contains("client_id") ? "Set up Google in Settings ▸ Google."
+                stage = .failed(error.contains("client_id") ? "Set up Google in Settings ▸ Privacy."
                                 : error.isEmpty ? "Couldn't start Google sign-in." : error)
                 return
             }

@@ -70,7 +70,7 @@ enum HarborReset {
         PrivacyRelaunch.paneOpenedKey,
         NotchPermissionPage.resumeItemKey, NotchPermissionPage.resumeAtKey,
     ]
-    /// Per-account "Not now" notes in Settings ▸ Google (one key per account).
+    /// Per-account "Not now" notes in Settings ▸ Privacy (one key per account).
     static let markerPrefixes = ["harbor.", "Harbor"]
 
     /// Removes this app's defaults: the whole domain when it is Harbor's own, then

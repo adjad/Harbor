@@ -173,3 +173,39 @@ async def discover(rest: DiscordREST, bot_id: str) -> Discovery:
                 bool(perms & VIEW_CHANNEL and perms & READ_MESSAGE_HISTORY),
                 bool(open_ and perms & VIEW_CHANNEL and perms & SEND_MESSAGES_IN_THREADS))
     return found
+
+
+async def channel_info(rest: DiscordREST, bot_id: str, channel_id: str,
+                       guild_label: str = "") -> ChannelInfo | None:
+    """One channel's (or thread's) permissions for the bot, without discovering
+    every server: what send() needs right after a restart. None when it isn't
+    a server text channel or thread. Raises DiscordError."""
+    channel = await rest.request("GET", f"/channels/{channel_id}")
+    if not isinstance(channel, dict) or not channel.get("guild_id"):
+        return None
+    kind = _int(channel.get("type"))
+    thread = kind in THREAD_TYPES
+    if kind not in TEXT_TYPES and not thread:
+        return None
+    guild_id = str(channel["guild_id"])
+    source = channel
+    if thread:
+        source = await rest.request("GET", f"/channels/{channel.get('parent_id')}")
+        if not isinstance(source, dict):
+            return None
+    guild = await rest.request("GET", f"/guilds/{guild_id}")
+    member = await rest.request("GET", f"/guilds/{guild_id}/members/{bot_id}")
+    roles = [str(r) for r in (member or {}).get("roles") or []]
+    perms = channel_permissions(base_permissions(guild or {}, roles, bot_id), source, guild_id,
+                                roles, bot_id)
+    name = str(channel.get("name") or channel_id)[:100]
+    readable = bool(perms & VIEW_CHANNEL and perms & READ_MESSAGE_HISTORY)
+    if thread:
+        meta = channel.get("thread_metadata") or {}
+        can_send = bool(not meta.get("archived") and not meta.get("locked")
+                        and perms & VIEW_CHANNEL and perms & SEND_MESSAGES_IN_THREADS)
+        label = f"#{str(source.get('name') or '')[:100]} › {name}"
+    else:
+        can_send = bool(perms & VIEW_CHANNEL and perms & SEND_MESSAGES)
+        label = f"#{name}"
+    return ChannelInfo(channel_id, guild_id, guild_label, label, name, thread, readable, can_send)

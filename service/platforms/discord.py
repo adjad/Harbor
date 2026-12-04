@@ -170,9 +170,11 @@ class DiscordAdapter(PlatformAdapter):
                              or "your bot")[:100]
         self._app_id = str((app or {}).get("id") or "")
         self._guilds = guilds
-        from service.platforms import discord_bot
-        await discord_bot.register_command(self)
         self._set_connected()
+        # Off connect's path (registry.start_all gives connect 30 s): /ask is
+        # registered in the background; failure only means no slash command.
+        from service.platforms import discord_bot
+        self._spawn(discord_bot.register_command(self))
         return self._status
 
     def _account_label(self) -> str:
@@ -379,15 +381,7 @@ class DiscordAdapter(PlatformAdapter):
         if not channel_id or not selection.is_selected(PLATFORM, channel_id):
             return
         gone = {i for i in ids if i}
-        held = store.messages(PLATFORM)
-        if not any(m.message_id in gone for m in held):
-            return
-        remove = getattr(store, "remove", None)
-        if callable(remove):
-            remove(PLATFORM, gone)
-            return
-        store.replace(PLATFORM, [m for m in held if m.message_id not in gone],
-                      read_at=time.time())
+        store.remove(PLATFORM, gone)
 
     # -- records ---------------------------------------------------------------
     def _text(self, d: dict) -> str:
@@ -534,7 +528,20 @@ class DiscordAdapter(PlatformAdapter):
             return SendResult("not_sent", "Discord messages can be at most 2,000 characters.",
                               dispatch_started=False, display=display)
         info = self._channels.get(target)
-        if info is not None and not info.can_send:
+        if info is None:
+            # Not discovered in this launch (e.g. just after a restart): look
+            # up this one channel's permissions before anything is posted.
+            from service.platforms.discord_channels import channel_info
+            try:
+                info = await channel_info(rest, self._bot_id, target, channel.group_label)
+            except DiscordError:
+                info = None
+            if info is None:
+                return SendResult("not_sent", "Harbor couldn't check that the bot may post in "
+                                  f"{channel.label}. Try again in a moment.",
+                                  dispatch_started=False, display=display)
+            self._channels[target] = info
+        if not info.can_send:
             return SendResult("not_sent", f"The bot isn't allowed to post in {channel.label}.",
                               dispatch_started=False, display=display)
         # No @everyone, @here or role pings, ever; a user mention only when
@@ -550,9 +557,14 @@ class DiscordAdapter(PlatformAdapter):
             if not exc.outcome_known:
                 return SendResult("unknown", "Discord didn't confirm the message.",
                                   display=display)
-            # Discord answered with a refusal: reported as not sent, but the
-            # request did leave, so the tool says the outcome isn't confirmed.
-            return SendResult("not_sent", str(exc), dispatch_started=True, display=display)
+            if exc.refused and 400 <= exc.status < 500:
+                # Discord's own readable 4xx answer to this request (every
+                # earlier attempt of it was a 429, also a refusal): nothing
+                # was posted.
+                return SendResult("not_sent", str(exc), display=display,
+                                  refused_by_platform=True)
+            # A 5xx or an unreadable answer: not proven either way.
+            return SendResult("unknown", "Discord didn't confirm the message.", display=display)
         message_id = str((sent or {}).get("id") or "")
         if not message_id:
             return SendResult("unknown", "Discord didn't confirm the message.", display=display)

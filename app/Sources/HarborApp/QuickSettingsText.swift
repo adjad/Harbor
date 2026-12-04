@@ -82,8 +82,11 @@ struct EncoderResidency: Equatable {
 }
 
 /// Quick settings shows one section at a time. Every setting lives in exactly one.
+/// Six sections: the everyday ones lead with what most people change (Apps is
+/// where the owner picks the chats Harbor reads), and everything else waits
+/// under Advanced, in groups that start closed.
 enum QuickSettingsSection: String, CaseIterable, Identifiable {
-    case general, brief, voice, models, power, google, apps, privacy, advanced
+    case general, brief, models, apps, privacy, advanced
 
     var id: String { rawValue }
 
@@ -91,10 +94,7 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "General"
         case .brief: return "Brief"
-        case .voice: return "Voice"
         case .models: return "Models"
-        case .power: return "Power"
-        case .google: return "Google"
         case .apps: return "Apps"
         case .privacy: return "Privacy"
         case .advanced: return "Advanced"
@@ -105,36 +105,66 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
     /// alone doesn't say where Text size went.
     var contents: String {
         switch self {
-        case .general: return "Open at login, Tabs, Text size, Setup and Memory"
+        case .general: return "Open at login, Text size, Read answers aloud, Voice, Speaking rate and Tabs"
         case .brief: return "Daily summary, Brief updates, your working and quiet hours, and Harbor's plan on your calendar"
-        case .voice: return "Read answers aloud, Voice and Speaking rate"
-        case .models: return "The engine, the model for each kind of work and its sampling, local apps, cloud keys, the setup guide, and model folders and GPU power limits"
-        case .power: return "Save power, Save memory, idle unloading and Model memory"
-        case .google: return "Your Google accounts: connect, check and disconnect"
+        case .models: return "The engine, the model for each kind of work, Save power, Save memory, local apps, cloud keys, "
+            + "the setup guide, and model folders and GPU power limits"
         case .apps: return "WhatsApp, Slack and Discord: connect, pick the chats Harbor reads, and disconnect and erase"
-        case .privacy: return "Full access, acting for you, standing rules, what Harbor reads and learns, and Mac permissions"
-        case .advanced: return "Reply details, human-sounding replies, the chat debug log and background activity"
+        case .privacy: return "Full access, acting for you, your Google accounts and Mac permissions"
+        case .advanced: return "Sampling, idle unloading and Model memory; standing rules, what Harbor reads and learns, "
+            + "and the encrypted vault; reply details and human-sounding replies; background activity; "
+            + "Setup and Memory; the chat debug log, reporting a problem and Reset Harbor"
         }
     }
 
-    /// The switcher's rows: all on one line where they fit, otherwise two rows
-    /// (five and four), otherwise `thirds`.
-    static let firstRow: [QuickSettingsSection] = [.general, .brief, .voice, .models, .power]
-    static let secondRow: [QuickSettingsSection] = [.google, .apps, .privacy, .advanced]
-    /// The narrowest switcher (the standard panel, large text): rows of three, in order.
-    static var thirds: [[QuickSettingsSection]] {
-        stride(from: 0, to: allCases.count, by: 3).map { Array(allCases[$0..<min($0 + 3, allCases.count)]) }
-    }
+    /// The switcher's rows: all on one line where they fit, otherwise two rows of three.
+    static let firstRow: [QuickSettingsSection] = [.general, .brief, .models]
+    static let secondRow: [QuickSettingsSection] = [.apps, .privacy, .advanced]
+
+    /// Sections that were merged away, and the one each now lives in, so a saved
+    /// choice or a deep link from before still lands on the same settings.
+    static let merged: [String: QuickSettingsSection] = ["voice": .general, "power": .models, "google": .privacy]
 
     /// The section last shown. A Text size change rebuilds the panel, and it must
     /// not throw the person back to General.
     static let defaultsKey = "harbor.quickSettings.section"
 
     static func saved(in defaults: UserDefaults = .standard) -> QuickSettingsSection {
-        defaults.string(forKey: defaultsKey).flatMap(QuickSettingsSection.init(rawValue:)) ?? .general
+        guard let raw = defaults.string(forKey: defaultsKey) else { return .general }
+        return QuickSettingsSection(rawValue: raw) ?? merged[raw] ?? .general
     }
 
     func save(in defaults: UserDefaults = .standard) { defaults.set(rawValue, forKey: Self.defaultsKey) }
+}
+
+/// The groups under Advanced. Each starts closed, so the section opens as a short
+/// list of names; a render fixture may open them all.
+enum NotchAdvancedGroup: String, CaseIterable, Identifiable {
+    case models, privacy, replies, background, setup, troubleshooting
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .models: return "Models and memory"
+        case .privacy: return "Privacy and data"
+        case .replies: return "Replies"
+        case .background: return "Background activity"
+        case .setup: return "Setup and Memory"
+        case .troubleshooting: return "Troubleshooting"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .models: return "Sampling, Auto-unload idle models, Model memory"
+        case .privacy: return "Standing rules, what Harbor reads and learns, encrypted vault"
+        case .replies: return "Reply details, Human-sounding replies"
+        case .background: return "Mail history (up to a year)"
+        case .setup: return "Setup again, Memory and Research"
+        case .troubleshooting: return "Chat debug log, Report a problem, Reset Harbor"
+        }
+    }
 }
 
 /// The pages inside the Models section: the overview, then one page each for a
@@ -264,7 +294,7 @@ enum QuickSettingsText {
             """
     }
 
-    /// Settings › Advanced › Auto-unload idle models. The timer never unloads the
+    /// Settings › Advanced › Models and memory › Auto-unload idle models. The timer never unloads the
     /// chat model (service/idle_unloader.py skips keep-warm models); Save memory
     /// does that, so the line says which models this is about.
     static func idleUnload(minutes: Double) -> String {

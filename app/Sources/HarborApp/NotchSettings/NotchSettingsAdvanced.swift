@@ -6,8 +6,11 @@ enum DebugLogCopy {
         + "Check it before sharing."
 }
 
-/// Advanced: reply details, how written messages sound, the debug log, background
-/// syncs, and the ways to report a problem or start over.
+/// Advanced: everything the four everyday sections leave out, as a short list of
+/// groups that start closed (NotchAdvancedGroup). Models and memory (sampling, idle
+/// unloading, Model memory), Privacy and data (standing rules, what Harbor reads and
+/// learns, the vault), Replies, Background activity, Setup and Memory, and
+/// Troubleshooting (the debug log, and the ways to report a problem or start over).
 struct NotchSettingsAdvanced: View {
     @ObservedObject var model: OverlayModel
     @ObservedObject var settings: SettingsLoader
@@ -16,24 +19,78 @@ struct NotchSettingsAdvanced: View {
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool
 
+    /// The groups open. All closed when the section opens.
+    @State private var open: Set<NotchAdvancedGroup>
+    private let preset: NotchSettingsPreset
+
     init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
         self.model = model
         self.settings = settings
         self.refreshes = refreshes
+        self.preset = preset
+        _open = State(initialValue: preset.advancedOpen)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            ForEach(NotchAdvancedGroup.allCases) { group in
+                groupHeader(group)
+                if open.contains(group) {
+                    groupBody(group)
+                }
+            }
+        }
+    }
+
+    /// A group's name and what it holds, with Show or Hide.
+    private func groupHeader(_ group: NotchAdvancedGroup) -> some View {
+        let isOpen = open.contains(group)
+        return Button {
+            if isOpen { open.remove(group) } else { open.insert(group) }
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(group.title).font(.harbor(.body, weight: .semibold)).foregroundStyle(Theme.textPrimary)
+                    Text(group.summary).font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                    .font(.harbor(size: 10, weight: .semibold)).foregroundStyle(Theme.textSecondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, NotchSettingsChrome.inset).padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 14).fill(Theme.raised))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.hairline, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 14))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(group.title)
+        .accessibilityHint(group.summary)
+        .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+    }
+
+    @ViewBuilder private func groupBody(_ group: NotchAdvancedGroup) -> some View {
+        switch group {
+        case .models:
+            NotchSettingsChrome.card { NotchSettingsSampling(refreshes: refreshes) }
+            NotchSettingsPower(model: model, settings: settings, refreshes: refreshes, preset: preset, part: .more)
+        case .privacy:
+            NotchSettingsPrivacy(model: model, settings: settings, refreshes: refreshes, preset: preset, part: .more)
+        case .replies:
             NotchSettingsChrome.card {
                 replyDetailsRow
                 NotchSettingsChrome.hairline
                 humanizerRow
             }
-            NotchSettingsChrome.groupTitle("Background activity")
+        case .background:
             NotchSettingsChrome.card {
                 mailHistoryRow
             }
-            NotchSettingsChrome.groupTitle("Troubleshooting")
+        case .setup:
+            NotchSettingsSetupLinks()
+        case .troubleshooting:
             NotchSettingsChrome.card {
                 debugLogRow
                 NotchSettingsChrome.hairline

@@ -406,13 +406,13 @@ func firstDayChecks(_ check: (Bool, String) -> Void) {
     check(BriefDetail.texts(needing: [], ready: true, summary: nil, noSummary: times.noSummaryLine(hour: 5), age: { _ in "" })
             .lines.first?.text == "Today's summary arrives at 7 AM · or press Refresh", "the TEXTS list names the time")
 
-    // A Google account whose sign-in must be redone: the mail list links to Settings > Google.
+    // A Google account whose sign-in must be redone: the mail list links to Settings > Privacy.
     let row = SourceAccess(source: "email", ready: true)
     let reconnect = SourceAccess.mail(row, readBy: ["me@gmail.com"], unchecked: UncheckedMail(reconnect: ["work@gmail.com"]))
     let syncing = SourceAccess.mail(row, readBy: ["me@gmail.com"], unchecked: UncheckedMail(syncing: ["work@gmail.com"]))
     check(reconnect.fixLink == BriefDetail.googleSettings && syncing.fixLink == nil
           && SourceAccess(source: "calendar", ready: false, blocked: "calendar_access").fixLink == BriefDetail.calendarsAccess,
-          "only a sign-in to redo links to Settings > Google; System Settings links stay as they were")
+          "only a sign-in to redo links to Settings > Privacy; System Settings links stay as they were")
     let partly = BriefDetail.mail(needing: [BriefNeed(title: "Lunch?", sender: "Sam", person: true)], ready: true,
                                   summary: [], access: reconnect)
     check(partly.lines.first?.text == "Couldn't check work@gmail.com" && partly.action == BriefDetail.googleSettings

@@ -384,7 +384,7 @@ enum NotchQADriver {
     /// Cloud, Local app and Advanced pages. Also measured with the notch header.
     static func quickSettings(width: CGFloat, model: OverlayModel, offscreen: Bool = false) {
         model.qaShow(modelMemory: ModelMemory(models: [.init(id: "Mellum2.1-8B-oQ4e", bytes: 7_301_444_403)]))
-        // One connected account, invented, for the Google section.
+        // One connected account, invented, for Privacy's Google accounts.
         let google = NotchGoogleModel()
         google.status.clientSource = "builtin"
         google.status.accounts = [GoogleStatus.Account(id: "sam@example.com", state: .connected, message: "",
@@ -399,12 +399,12 @@ enum NotchQADriver {
             ("settings-models-cloud", .models, false, NotchSettingsPreset(modelsPage: .cloud)),
             ("settings-models-local", .models, false, NotchSettingsPreset(modelsPage: .local)),
             ("settings-models-advanced", .models, false, NotchSettingsPreset(modelsPage: .advanced)),
-            ("settings-google", .google, false, NotchSettingsPreset(google: google)),
             ("settings-apps", .apps, false, NotchSettingsPreset(apps: PlatformsModel.sample(known: true),
                                                                appsPicking: "slack")),
-            ("settings-privacy", .privacy, false, NotchSettingsPreset()),
-            ("settings-power", .power, false, NotchSettingsPreset()),
+            ("settings-privacy", .privacy, false, NotchSettingsPreset(google: google)),
             ("settings-advanced", .advanced, false, NotchSettingsPreset()),
+            ("settings-advanced-open", .advanced, false,
+             NotchSettingsPreset(advancedOpen: Set(NotchAdvancedGroup.allCases))),
         ]
         for render in renders {
             let name = render.name

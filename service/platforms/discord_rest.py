@@ -42,11 +42,15 @@ class DiscordError(Exception):
     JSON error code, if any. The message never carries a token or a body."""
 
     def __init__(self, message: str, *, status: int = 0, code: int = 0, dispatched: bool = True,
-                 outcome_known: bool = True):
+                 outcome_known: bool = True, refused: bool = False):
         super().__init__(message)
         self.status = status
         self.code = code
         self.dispatched = dispatched
+        # True only when Discord itself answered this request with a readable
+        # 4xx error (JSON body), which proves it acted on nothing: never for a
+        # timeout, a dropped connection, a 5xx or an unreadable answer.
+        self.refused = refused
         # False: the request left and no answer came back (timeout, dropped
         # connection): Discord may or may not have acted on it.
         self.outcome_known = outcome_known
@@ -182,7 +186,8 @@ class DiscordREST:
                     b.remaining, b.reset_at = 0, until
                 if attempt >= MAX_429_RETRIES or retry > MAX_RATE_WAIT_S:
                     raise RateLimited("Discord asked Harbor to slow down. Try again in a minute.",
-                                      status=429, code=_code(body))
+                                      status=429, code=_code(body),
+                                      refused=isinstance(body, dict))
                 await self._sleep(retry)
                 # Waited out: the next attempt goes straight away.
                 if is_global:
@@ -192,12 +197,15 @@ class DiscordREST:
                 continue
             if response.status_code == 401:
                 self.invalid_token = True
+                body = _json(response)
                 raise AuthError("Discord didn't accept the bot token.", status=401,
-                                code=_code(_json(response)))
+                                code=_code(body), refused=isinstance(body, dict))
             if response.status_code >= 400:
                 body = _json(response)
                 raise DiscordError(_explain(response.status_code, _code(body)),
-                                   status=response.status_code, code=_code(body))
+                                   status=response.status_code, code=_code(body),
+                                   outcome_known=response.status_code < 500,
+                                   refused=response.status_code < 500 and isinstance(body, dict))
             if response.status_code == 204 or not response.content:
                 return None
             return _json(response)
