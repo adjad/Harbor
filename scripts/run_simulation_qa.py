@@ -410,6 +410,7 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_notch_settings_complete.py",
     "tests/test_notch_ui_hit_targets_and_states.py",
     "tests/test_script_runner_html_policy.py",
+    "tests/test_skins.py",
     "tests/test_sync_persist_and_proactive_races.py",
     "tests/test_window_planner_memory_ui.py",
     "tests/test_final_weather_place.py",
@@ -436,6 +437,7 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_rc3_mail_actions.py",
     "tests/test_rc3_move_rule_asks_again.py",
     "tests/test_rc3_notch_contract.py",
+    "tests/test_ask_reply_scroll_and_roll.py",
     "tests/test_rc3_page_reader.py",
     "tests/test_rc3_parent_watch.py",
     "tests/test_rc3_plain_delete_card.py",
@@ -556,6 +558,10 @@ ADDITIONAL_FULL_TESTS = {
     # Long-chat recall digest and _fit_window condensing: scratch SessionStore,
     # synthetic chat, scripted model client and synthetic tools; no model or network.
     "tests/test_ask_history_recall.py",
+    # Long-run recall: exact excerpts of a chat's older turns and the rolling
+    # checkpoint fold, on a scratch SessionStore with the synthetic 120-exchange
+    # chat and a summarizer stub that always fails; no model or network.
+    "tests/test_long_chat_recall.py",
     # Owner-only (0600) SQLite stores: every store opened under tmp_path with a
     # 022 umask; no model, network or user data.
     "tests/test_private_sqlite_files.py",
@@ -623,6 +629,7 @@ ADDITIONAL_FULL_TESTS = {
     # Public-fact web lookups with private context: scripted model, fake web tools.
     "tests/test_public_fact_lookups.py",
     "tests/test_proactive_accounts.py",
+    "tests/test_proactive_announcements.py",
     "tests/test_proactive_auto_add.py",
     "tests/test_autoadd_mail_timing.py",
     # Let Harbor act for me: the gate, the shared record and card. Fake config and store; no model, network or native write.

@@ -95,6 +95,12 @@ final class ProactiveActions: ObservableObject {
     @Published var showActingLog = false
     /// The card shown large; nil is the first.
     @Published var heroID: String? = nil
+    /// READY FOR YOU's tab (BriefReady.Tab's raw value); nil is Ready.
+    @Published var readyTab: String? = nil
+    /// The email the Emails tab shows; nil is the first.
+    @Published var emailHeroID: String? = nil
+    /// Whether the Emails tab is the one showing (set as the panel lays out; the pager reads it).
+    var onEmailsTab = false
     /// The one of the Brief's rows that is open: "todos" or "threads".
     @Published var openRow: String? = nil
     /// Replies being written, by thread id. Kept here, not in the composer's
@@ -372,9 +378,12 @@ final class ProactiveActions: ObservableObject {
 
     #if HARBOR_NOTCH_QA
     func qaReset(account: String? = nil, openDraft: String? = nil, expanded: Set<String> = [], replying: String? = nil,
-                 hero: String? = nil, openRow: String? = nil, showAll: Bool = false) {
+                 hero: String? = nil, openRow: String? = nil, showAll: Bool = false,
+                 readyTab: String? = nil, emailHero: String? = nil) {
         self.account = account
         heroID = hero
+        self.readyTab = readyTab
+        emailHeroID = emailHero
         self.openRow = openRow
         showAllTodos = showAll
         openDrafts = openDraft.map { [$0] } ?? []
@@ -630,7 +639,46 @@ struct ProactiveBriefSection: View, Equatable {
         var study: [StudyBriefCard]
         var found: [MailSuggestion]
         var due: [StudyDaySummary.Due] = []
-        var count: Int { asks.count + study.count + found.count + due.count }
+        /// Emails and texts that became to-dos: each a page of the large card, as Day's Still to fit hands them over.
+        var mail: [ProactiveTodo] = []
+        /// The emails Harbor flagged that are still open: the Emails tab, one page each.
+        var emails: [ProactiveThread] = []
+        /// Reply cards and to-dos made from email: pages of the Emails tab, ahead of / after its threads.
+        var emailCards: [ProactiveCard] = []
+        var emailTodos: [ProactiveTodo] = []
+        /// The email to-dos Ready shows: every one whose email Ready does not already show.
+        var readyEmailTodos: [ProactiveTodo] = []
+        var count: Int { asks.count + study.count + found.count + due.count + mail.count + emailPages.count }
+        /// The emails important enough for Ready too: the ones waiting on a reply.
+        var importantEmails: [ProactiveThread] { emails.filter(\.needsReply) }
+        /// Ready's own count: every page of its large card plus its rows.
+        var readyCount: Int { pages.count + study.count + found.count + due.count }
+        /// The Emails tab's pages, most important first: drafted replies, the threads, then to-dos.
+        var emailPages: [ReadyPage] {
+            emailCards.map(ReadyPage.card) + emails.map(ReadyPage.email) + emailTodos.map(ReadyPage.todo)
+        }
+        /// The large card's pages, one at a time: what asks, the drafted replies and the
+        /// emails waiting on a reply, then each email or text Harbor made a to-do of.
+        /// The important email items stay here as well as on the Emails tab.
+        var pages: [ReadyPage] {
+            asks.map(ReadyPage.card) + emailCards.map(ReadyPage.card) + importantEmails.map(ReadyPage.email)
+                + mail.map(ReadyPage.todo) + readyEmailTodos.map(ReadyPage.todo)
+        }
+    }
+
+    /// One page of the large card.
+    private enum ReadyPage: Identifiable {
+        case card(ProactiveCard)
+        case todo(ProactiveTodo)
+        case email(ProactiveThread)
+
+        var id: String {
+            switch self {
+            case .card(let card): return card.id
+            case .todo(let todo): return BriefReady.todoPageID(todo.id)
+            case .email(let thread): return BriefReady.emailPageID(thread.id)
+            }
+        }
     }
 
     /// One compact row under the large card.
@@ -652,9 +700,20 @@ struct ProactiveBriefSection: View, Equatable {
 
     private func ready(_ shown: ProactiveState) -> Ready {
         let cards: [ProactiveCard] = liveCards(shown)
-        return Ready(asks: cards.filter { !$0.harborDidThis }, did: cards.filter(\.harborDidThis),
+        let live: [ProactiveCard] = cards.filter { !$0.harborDidThis }
+        let emailCards: [ProactiveCard] = live.filter(BriefReady.isEmailCard)
+        let asks: [ProactiveCard] = live.filter { !BriefReady.isEmailCard($0) }
+        let messages: [ProactiveTodo] = BriefReady.messageTodos(
+            shown.todos, cardIDs: Set(live.map(\.id)),
+            isOpen: { !actions.isDone($0) && !itemActions.isHidden($0.actionRow) })
+        let mail: [ProactiveTodo] = BriefReady.otherTodos(messages)
+        // Every email lands on the Emails tab: drafted-reply cards first, then threads, then to-dos.
+        let emails: [ProactiveThread] = BriefReady.emailThreads(listedThreads(shown, cards: cards))
+        return Ready(asks: asks, did: cards.filter(\.harborDidThis),
                      study: studyCards.cards, found: foundItems,
-                     due: dueSoon.filter { BriefReady.dueTag(day: $0.day) != nil })
+                     due: dueSoon.filter { BriefReady.dueTag(day: $0.day) != nil }, mail: mail, emails: emails,
+                     emailCards: emailCards, emailTodos: BriefReady.emailTodos(messages, besides: emails, cards: emailCards),
+                     readyEmailTodos: BriefReady.emailTodos(messages, besides: emails.filter(\.needsReply), cards: emailCards))
     }
 
     /// "Found in your mail" while the person has it showing ("live"): every
@@ -726,25 +785,31 @@ struct ProactiveBriefSection: View, Equatable {
     /// thing, then the acting-for-you box.
     private func readyPanel(_ held: Ready) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        let index: Int = held.asks.firstIndex { $0.id == actions.heroID } ?? 0
-        let rest: [ReadyItem] = readyItems(held, hero: held.asks.isEmpty ? nil : index)
+        let pages: [ReadyPage] = held.pages
+        let rest: [ReadyItem] = readyItems(held)
+        let readyCount: Int = held.readyCount
+        let tab: BriefReady.Tab? = BriefReady.tab(chosen: actions.readyTab.flatMap(BriefReady.Tab.init(rawValue:)),
+                                                  readyItems: pages.count + rest.count + held.did.count,
+                                                  emails: held.emailPages.count)
+        actions.onEmailsTab = tab == .emails
         return VStack(alignment: .leading, spacing: 8) {
             readyHeader(count: held.count)
+            if let tab { readyTabs(tab, ready: readyCount, emails: held.emailPages.count) }
             if proactive.isWorking || actions.analyzePending() { progressRow }
             if !actions.analyzeError.isEmpty {
                 Text(actions.analyzeError).font(.harbor(size: 11)).foregroundStyle(Theme.bad)
             }
-            if !held.asks.isEmpty {
-                cardView(held.asks[index], position: index, of: held.asks)
-                    .id(held.asks[index].id)
-                    .transition(.opacity)
+            if tab == .emails {
+                pageStack(held.emailPages, emails: true)
+            } else {
+                pageStack(pages, emails: false)
+                if !rest.isEmpty || studyCards.moreLine != nil { otherCards(rest) }
+                if MailMemoryNotes.shows(mailMemory) {
+                    MailMemoryNotes(memory: mailMemory, addLabel: "Add?", onResize: { model.onResize() })
+                        .padding(.leading, tagColumn + 10)
+                }
+                actingArea(held.did)
             }
-            if !rest.isEmpty || studyCards.moreLine != nil { otherCards(rest) }
-            if MailMemoryNotes.shows(mailMemory) {
-                MailMemoryNotes(memory: mailMemory, addLabel: "Add?", onResize: { model.onResize() })
-                    .padding(.leading, tagColumn + 10)
-            }
-            actingArea(held.did)
         }
         .padding(EdgeInsets(top: 8, leading: 12, bottom: 10, trailing: 12))
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -752,13 +817,52 @@ struct ProactiveBriefSection: View, Equatable {
         .overlay(shape.stroke(Theme.warn.opacity(0.24), lineWidth: 1))
     }
 
-    /// The rows under the large card: the other cards, Study's, then mail's.
-    private func readyItems(_ held: Ready, hero: Int?) -> [ReadyItem] {
-        let cards: [ReadyItem] = held.asks.enumerated().filter { $0.offset != hero }.map { ReadyItem.card($0.element) }
+    /// The large card: one page at a time, turned with ‹ › or a sideways scroll.
+    @ViewBuilder private func pageStack(_ pages: [ReadyPage], emails: Bool) -> some View {
+        if !pages.isEmpty {
+            let ids: [String] = pages.map(\.id)
+            let hero: String? = emails ? actions.emailHeroID : actions.heroID
+            let index: Int = ids.firstIndex { $0 == hero } ?? 0
+            Group {
+                switch pages[index] {
+                case .card(let card): cardView(card, position: index, of: ids)
+                case .todo(let todo): todoCard(todo, position: index, of: ids)
+                case .email(let thread): emailCard(thread, position: index, of: ids)
+                }
+            }
+            .id(ids[index])
+            .transition(.opacity)
+            .background(HorizontalSwipe { step in turnPage(by: step, of: ids) })
+        }
+    }
+
+    /// Ready · n and Emails · n, as the notch's own tabs look: the chosen one
+    /// a white capsule. Shown while any email is open.
+    private func readyTabs(_ chosen: BriefReady.Tab, ready: Int, emails: Int) -> some View {
+        HStack(spacing: 4) {
+            readyTabButton(.ready, title: "Ready", count: ready, chosen: chosen)
+            readyTabButton(.emails, title: "Emails", count: emails, chosen: chosen)
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Ready for you tabs")
+    }
+
+    private func readyTabButton(_ tab: BriefReady.Tab, title: String, count: Int, chosen: BriefReady.Tab) -> some View {
+        ReadyTabButton(title: title, count: count, on: tab == chosen,
+                       help: tab == .emails ? "The emails Harbor flagged, one card each" : "What Harbor got ready") {
+            withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) { actions.readyTab = tab.rawValue }
+            model.onResize()
+        }
+    }
+
+    /// The rows under the large card: what is due, Study's, then mail's. Every
+    /// card that asks is a page of the large card, not a row.
+    private func readyItems(_ held: Ready) -> [ReadyItem] {
         let study: [ReadyItem] = held.study.map { ReadyItem.study($0) }
         let found: [ReadyItem] = held.found.map { ReadyItem.found($0) }
         let due: [ReadyItem] = held.due.map { ReadyItem.due($0) }
-        return due + cards + study + found
+        return due + study + found
     }
 
     /// READY FOR YOU · n, what it read and when, the account menu and Analyze now.
@@ -1377,7 +1481,7 @@ struct ProactiveBriefSection: View, Equatable {
 
     // MARK: The large card
 
-    private func cardView(_ card: ProactiveCard, position: Int, of cards: [ProactiveCard]) -> some View {
+    private func cardView(_ card: ProactiveCard, position: Int, of cards: [String]) -> some View {
         let fire = actions.fires[card.id]
         let draftOpen = actions.openDrafts.contains(card.id)
         let action = card.action
@@ -1460,7 +1564,7 @@ struct ProactiveBriefSection: View, Equatable {
 
     /// The card's top line: what Harbor did (DRAFTED…), when and where from,
     /// then "1 of 3 ›" and Dismiss.
-    private func cardHead(_ card: ProactiveCard, position: Int, of cards: [ProactiveCard],
+    private func cardHead(_ card: ProactiveCard, position: Int, of cards: [String],
                           fire: ProactiveActions.Fire?) -> some View {
         let tag: String = BriefReady.cardTag(method: card.action?.method ?? "", hasDraft: !(card.action?.draft ?? "").isEmpty)
         return HStack(alignment: .center, spacing: 8) {
@@ -1484,25 +1588,198 @@ struct ProactiveBriefSection: View, Equatable {
         }
     }
 
-    /// "1 of 3 ›": the next card, large.
-    private func pager(position: Int, of cards: [ProactiveCard]) -> some View {
-        Button {
-            withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) {
-                actions.heroID = cards[(position + 1) % cards.count].id
-            }
-            model.onResize()
-        } label: {
-            HStack(spacing: 3) {
-                Text("\(position + 1) of \(cards.count)").monospacedDigit()
-                Image(systemName: "chevron.right").font(.harbor(size: 8.5, weight: .bold))
-            }
-            .font(.harbor(size: 11.5, weight: .medium)).foregroundStyle(Theme.textMuted)
-            .frame(minHeight: Theme.iconButtonSize)
-            .contentShape(Rectangle())
+    /// "‹ 1 of 3 ›": the previous and next page of the large card. A sideways
+    /// scroll on the card turns it too (HorizontalSwipe).
+    private func pager(position: Int, of pages: [String]) -> some View {
+        HStack(spacing: 0) {
+            pageButton("chevron.left", help: "Previous card", spoken: "Previous card") { turnPage(by: -1, of: pages) }
+            Text("\(position + 1) of \(pages.count)").monospacedDigit()
+                .font(.harbor(size: 11.5, weight: .medium)).foregroundStyle(Theme.textMuted)
+                .accessibilityLabel("Card \(position + 1) of \(pages.count)")
+            pageButton("chevron.right", help: "Next card", spoken: "Next card") { turnPage(by: 1, of: pages) }
         }
-        .buttonStyle(StudyRowButtonStyle())
-        .help("Next card")
-        .accessibilityLabel("Card \(position + 1) of \(cards.count); next")
+        .fixedSize()
+    }
+
+    private func pageButton(_ symbol: String, help: String, spoken: String, action: @escaping () -> Void) -> some View {
+        PagerArrow(symbol: symbol, help: help, spoken: spoken, action: action)
+    }
+
+    /// Shows the page `step` away, wrapping at either end.
+    private func turnPage(by step: Int, of pages: [String]) {
+        guard pages.count > 1 else { return }
+        // The Emails tab keeps its own place, so switching tabs never loses either.
+        let emails: Bool = actions.onEmailsTab
+        let at: Int = pages.firstIndex { $0 == (emails ? actions.emailHeroID : actions.heroID) } ?? 0
+        let next: String = pages[((at + step) % pages.count + pages.count) % pages.count]
+        withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) {
+            if emails { actions.emailHeroID = next } else { actions.heroID = next }
+        }
+        model.onResize()
+    }
+
+    // MARK: An email or text as a page
+
+    /// An email or text Harbor made a to-do of, as a page of the large card:
+    /// where it came from and when, what it is, a short summary, what Harbor
+    /// already did, then what you can do (Add to Day, Done) and Clear.
+    private func todoCard(_ todo: ProactiveTodo, position: Int, of pages: [String]) -> some View {
+        let now: Double = today.now.timeIntervalSince1970
+        let busy: Bool = actions.todoBusy.contains(todo.id)
+        let added: Bool = actions.addedToDay.contains(todo.id)
+        let clearing: Bool = itemActions.busy[todo.actionRow.id] != nil
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                readyTag(BriefReady.todoTag(todo, now: now))
+                Text(BriefReady.todoMeta(todo))
+                    .font(.harbor(size: 10, weight: .medium, design: .monospaced)).tracking(0.6)
+                    .foregroundStyle(Theme.textMuted).lineLimit(1)
+                Spacer(minLength: 4)
+                if pages.count > 1 { pager(position: position, of: pages) }
+                if clearing {
+                    ProgressView().controlSize(.mini)
+                } else if todo.actionRow.fingerprint != nil {
+                    glyphButton("xmark", help: "Clear: take it off your to-dos", spoken: "Clear") {
+                        Task { await itemActions.perform(.clear, on: todo.actionRow); model.onResize() }
+                    }
+                }
+            }
+            Text(todo.title)
+                .font(.harbor(size: 15.5, weight: .semibold)).foregroundStyle(Theme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let from = BriefReady.todoFrom(todo) {
+                Text(from).font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted).lineLimit(1)
+                    .help(from)
+            }
+            if !todo.quote.isEmpty {
+                ClampedText(text: todo.quote, onToggle: { model.onResize() })
+            }
+            HStack(spacing: 5) {
+                Image(systemName: "checkmark").font(.harbor(size: 9.5, weight: .bold))
+                Text(BriefReady.todoDid(todo, addedToDay: added)).lineLimit(1)
+            }
+            .font(.harbor(size: 11.5)).foregroundStyle(Theme.textSecondary)
+            .accessibilityElement(children: .combine)
+            HStack(alignment: .center, spacing: 12) {
+                if busy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    if todo.canAddToDay && !added {
+                        todoPrimary("Add to Day") { Task { await actions.addToDay(todo, today: today); model.onResize() } }
+                            .disabled(today.busy)
+                            .help("Fit it into today's plan")
+                    }
+                    if todo.canAddToDay && !added {
+                        secondary("Done") { Task { await actions.toggleDone(todo, today: today); model.onResize() } }
+                            .help("Check it off")
+                            .accessibilityLabel("Check off \(todo.title)")
+                    } else {
+                        todoPrimary("Done") { Task { await actions.toggleDone(todo, today: today); model.onResize() } }
+                            .help("Check it off")
+                            .accessibilityLabel("Check off \(todo.title)")
+                    }
+                }
+                Spacer(minLength: 4)
+            }
+            .padding(.top, 3)
+            if let failure = itemActions.failures[todo.actionRow.id] {
+                Text(failure).font(.harbor(size: 11)).foregroundStyle(Theme.bad)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(EdgeInsets(top: 9, leading: 13, bottom: 10, trailing: 9))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.cardFill))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.cardStroke, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(BriefReady.todoMeta(todo) + ". " + todo.title)
+    }
+
+    // MARK: An email as a page of the Emails tab
+
+    /// An email Harbor flagged, as a page of the Emails tab: REPLY or TO READ,
+    /// when it came, the subject, who sent it, Harbor's summary, what Harbor
+    /// did, then Reply (or Open), Ask about this and Done, which clears it.
+    private func emailCard(_ thread: ProactiveThread, position: Int, of pages: [String]) -> some View {
+        let clearing: Bool = itemActions.busy[thread.actionRow.id] != nil
+        let replying: Bool = actions.replying == thread.id
+        let who: String = thread.shownWho.isEmpty ? "Someone" : thread.shownWho
+        let title: String = BriefReady.emailTitle(thread)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                readyTag(BriefReady.emailTag(thread))
+                Text(BriefReady.emailMeta(thread, time: timeLabel(thread.receivedTs)))
+                    .font(.harbor(size: 10, weight: .medium, design: .monospaced)).tracking(0.6)
+                    .foregroundStyle(Theme.textMuted).lineLimit(1)
+                Spacer(minLength: 4)
+                if pages.count > 1 { pager(position: position, of: pages) }
+            }
+            Text(title)
+                .font(.harbor(size: 15.5, weight: .semibold)).foregroundStyle(Theme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("From " + who).font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted).lineLimit(1)
+                .help("From " + who)
+            if let summary = BriefReady.emailSummary(thread) {
+                ClampedText(text: summary, onToggle: { model.onResize() })
+            }
+            HStack(spacing: 5) {
+                Image(systemName: "sparkle").font(.harbor(size: 9.5, weight: .bold))
+                Text(BriefReady.emailDid(thread)).lineLimit(1)
+            }
+            .font(.harbor(size: 11.5)).foregroundStyle(Theme.textSecondary)
+            .accessibilityElement(children: .combine)
+            HStack(alignment: .center, spacing: 12) {
+                if thread.canReply {
+                    todoPrimary(replying ? "Close reply" : "Reply") {
+                        if replying { actions.closeReply(thread.id) } else {
+                            actions.replying = thread.id
+                            onReply?(thread)
+                        }
+                        model.onResize()
+                    }
+                    .help("Harbor drafts a reply you edit before sending")
+                    secondary("Open \(appName(thread)) ↗") { openSource(thread) }
+                } else {
+                    todoPrimary("Open \(appName(thread)) ↗") { openSource(thread) }
+                }
+                secondary("Ask about this") {
+                    model.askAbout("\(thread.who): \(thread.line)", reference: thread.reference)
+                }
+                .disabled(!conversationSettled)
+                Spacer(minLength: 4)
+                if clearing {
+                    ProgressView().controlSize(.small)
+                } else if thread.actionRow.fingerprint != nil {
+                    secondary("Done") { Task { await itemActions.perform(.clear, on: thread.actionRow); model.onResize() } }
+                        .help("Taken care of: Harbor won't show this email again")
+                        .accessibilityLabel("Done with \(title)")
+                }
+            }
+            .padding(.top, 3)
+            if replying { replyArea(thread).revealInPanel("reply-\(thread.id)") }
+            if let failure = itemActions.failures[thread.id] ?? itemActions.failures[thread.actionRow.id] {
+                Text(failure).font(.harbor(size: 11)).foregroundStyle(Theme.bad)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(EdgeInsets(top: 9, leading: 13, bottom: 10, trailing: 9))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.cardFill))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.cardStroke, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(BriefReady.emailTag(thread) + " email from " + who + ". " + title)
+    }
+
+    /// The page's main button: the white pill the large card's own action uses.
+    private func todoPrimary(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.harbor(size: 12.5, weight: .semibold)).foregroundStyle(Color.black).lineLimit(1)
+                .padding(.horizontal, 13).padding(.vertical, 5)
+                .background(Capsule().fill(Color.white.opacity(0.92)))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
     }
 
     /// What a reply answers, in one muted line; the whole line is its tooltip.
@@ -1742,7 +2019,9 @@ struct ProactiveBriefSection: View, Equatable {
     /// Day ›, then TO-DOS, SCHOOL and NEEDS ATTENTION as short lists.
     private func listsZone(_ shown: ProactiveState) -> some View {
         let todos: [ProactiveTodo] = listTodos(shown)
+        // Emails are the Emails tab's pages; NEEDS ATTENTION keeps the texts.
         let threads: [ProactiveThread] = listedThreads(shown, cards: liveCards(shown))
+            .filter { !BriefReady.isEmail($0.source) }
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 14) {
                 zoneTitle("YOUR LISTS", spoken: "Your lists", count: 0, lit: false).fixedSize()
@@ -1787,7 +2066,8 @@ struct ProactiveBriefSection: View, Equatable {
         // What the Needs you section above already shows isn't also a to-do.
         let inNeedsYou = needsYouShown
         let nameKeys = Set(inNeedsYou.map { DayTimeline.todoKey($0.text) })
-        let todos = shown.todos.filter { !itemActions.isHidden($0.actionRow) && !nameKeys.contains(DayTimeline.todoKey($0.title)) }
+        let todos = shown.todos.filter { !itemActions.isHidden($0.actionRow) && !nameKeys.contains(DayTimeline.todoKey($0.title))
+            && !DayTimeline.isMessageSource($0.source) }
             + dayTodos(besides: shown.todos).filter { !itemActions.isHidden($0.actionRow) }
         let bounds = today.dayInterval
         let tomorrow = schoolCalendar.date(byAdding: .day, value: 1, to: bounds.end) ?? bounds.end.addingTimeInterval(86_400)
@@ -2910,5 +3190,125 @@ struct BriefRowLine: Layout {
             sub.place(at: CGPoint(x: x, y: bounds.minY + top - baseline), anchor: .topLeading, proposal: size)
             if shown { x += width }
         }
+    }
+}
+
+
+/// Turns the Brief's large card with a sideways two-finger scroll: one turn
+/// per gesture, left for the next page and right for the one before, as
+/// pages scroll. It watches scroll events over its own frame and passes every
+/// event on, so the Brief still scrolls up and down.
+struct HorizontalSwipe: NSViewRepresentable {
+    let turn: (Int) -> Void
+
+    func makeNSView(context: Context) -> SwipeView {
+        let view = SwipeView()
+        view.turn = turn
+        return view
+    }
+
+    func updateNSView(_ view: SwipeView, context: Context) { view.turn = turn }
+
+    static func dismantleNSView(_ view: SwipeView, coordinator: ()) { view.stop() }
+
+    final class SwipeView: NSView {
+        var turn: ((Int) -> Void)?
+        private var monitor: Any?
+        private var travel: CGFloat = 0
+        private var turned = false
+
+        /// Never in the way of a click or hover: the card's own controls get them.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                self?.take(event)
+                return event
+            }
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        private func take(_ event: NSEvent) {
+            guard event.window === window, event.momentumPhase.isEmpty else { return }
+            let point = convert(event.locationInWindow, from: nil)
+            if event.phase == .began || event.phase == .mayBegin { travel = 0; turned = false }
+            guard bounds.contains(point) else { return }
+            let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
+            guard abs(dx) > abs(dy) * 1.5 else { return }
+            travel += dx
+            if !turned && abs(travel) > 40 {
+                turned = true
+                turn?(travel < 0 ? 1 : -1)
+            }
+            if event.phase == .ended || event.phase == .cancelled { travel = 0; turned = false }
+        }
+
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+    }
+}
+
+/// One of READY FOR YOU's tabs: the whole capsule is the click, at least
+/// 30 pt tall, and it lightens under the pointer so the target shows.
+private struct ReadyTabButton: View {
+    let title: String
+    let count: Int
+    let on: Bool
+    let help: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(title).font(.harbor(size: 12.5, weight: .semibold))
+                if count > 0 {
+                    Text(String(count)).font(.harbor(size: 10, weight: .bold)).monospacedDigit()
+                        .foregroundStyle(on ? Color.white : Color.black)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Capsule().fill(on ? Color.black : Color.white.opacity(0.85)))
+                }
+            }
+            .foregroundStyle(on ? Color.black : (hovering ? Theme.textPrimary : Theme.textSecondary))
+            .padding(.horizontal, 14)
+            .frame(minHeight: 30)
+            .background(Capsule().fill(on ? Color.white.opacity(0.92) : Color.white.opacity(hovering ? 0.12 : 0.06)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(count > 0 ? "\(title), \(count)" : title)
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+/// The pager's ‹ or ›: a 32 × 28 pt target, round-cornered and lit under the
+/// pointer, so where a click turns the card is plain.
+private struct PagerArrow: View {
+    let symbol: String
+    let help: String
+    let spoken: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.harbor(size: 10.5, weight: .bold))
+                .foregroundStyle(hovering ? Theme.textPrimary : Theme.textSecondary)
+                .frame(width: 32, height: 28)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(hovering ? 0.10 : 0)))
+                .contentShape(RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(spoken)
     }
 }

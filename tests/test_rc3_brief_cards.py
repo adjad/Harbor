@@ -25,7 +25,7 @@ def _body(text: str, signature: str) -> str:
 
 
 FIRE = _body(CARDS, "func fire(_ card: ProactiveCard, today: TodayModel) async")
-CARD_VIEW = _body(CARDS, "private func cardView(_ card: ProactiveCard, position: Int, of cards: [ProactiveCard]) -> some View")
+CARD_VIEW = _body(CARDS, "private func cardView(_ card: ProactiveCard, position: Int, of cards: [String]) -> some View")
 DRAFT_EDITOR = _body(CARDS, "private func draftEditor(_ card: ProactiveCard, _ action: ProactiveCard.Action")
 
 
