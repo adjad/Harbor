@@ -220,7 +220,7 @@ enum QuickSettingsText {
         + "memory back. Research and Smart Search keep it loaded while they run. Opening Ask or the "
         + "Harbor window loads it again while you type; a question asked right away waits about 6 "
         + "seconds. While it's unloaded, the Brief and other background work catch up about once an "
-        + "hour. Off keeps the model loaded, except after you hide the notch with its X."
+        + "hour. Off keeps the model loaded, except after you close Harbor's panel with its X."
 
     /// The help for what Save memory can do right now. No reply yet: the general one.
     static func saveMemoryHelp(detail: SaveMemoryDetail?) -> String {
@@ -252,7 +252,7 @@ enum QuickSettingsText {
             they run. Opening Ask or the Harbor window loads it again while you type, unless another model \
             is loaded in oMLX; a question asked right away waits about 6 seconds. While it's unloaded, \
             the Brief and other background work catch up about once an hour, unless another model is \
-            loaded. Off keeps the model loaded, except after you hide the notch with its X, unless \
+            loaded. Off keeps the model loaded, except after you close Harbor's panel with its X, unless \
             another app has used it in the last 30 minutes.
             """
     }
