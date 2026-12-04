@@ -21,7 +21,7 @@ import time
 from datetime import date, datetime
 
 from service.publication_authority import Authority, LIVE_CLOCK, Witness, mutating, revocation
-from service import idle, text_me
+from service import idle
 from service.assistant.store import assistant_store
 from service.assistant.reminders import due_reminders
 from service.assistant.hub import hub
@@ -177,7 +177,13 @@ async def _age_out_only(behavior_runtime) -> None:
 
 
 async def run() -> None:
-    text_me.recover()                    # a text left mid-send by a crash is never sent again
+    # Text me (Settings ▸ Brief) is imported here, not at module level, so importing the
+    # scheduler alone pulls in no outbound sender (tests/test_behavior_availability.py).
+    from service import text_me
+    try:
+        text_me.recover()                # a text left mid-send by a crash is never sent again
+    except Exception:  # noqa: BLE001 — never keeps the loop from starting
+        log.warning("text me recovery failed", exc_info=True)
     try:
         while True:
             # server-side connectors (none today)
