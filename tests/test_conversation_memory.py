@@ -1550,6 +1550,42 @@ def test_a_summary_from_an_earlier_harbor_is_kept_as_condensed_notes(summary_wor
         context.CONDENSED: ['User is planning a trip to Lisbon.', 'User: my gate code is 5521#']}
 
 
+def test_a_long_free_form_summary_is_split_into_sentences_not_cut():
+    from service.memory import context
+    old = ('The user is planning a long trip through Portugal with stops in Porto, Lisbon and the '
+           'Algarve, has asked about trains and ferries several times, wants vegetarian restaurants '
+           'near each stop, prefers small guesthouses over hotels, and mentioned that the gym locker '
+           'code at home is 4817 so the house sitter can get in.')
+    assert len(old) > context._NOTE_MAX_CHARS
+    notes = context.parse_checkpoint(old)[context.CONDENSED]
+    assert notes and all(len(n) <= context._NOTE_MAX_CHARS for n in notes)
+    assert '4817 so the house sitter can get in.' in ' '.join(notes)
+
+
+def test_questions_are_not_carried_forward(summary_world):
+    context, sessions, sid, fill, fold = summary_world
+    sessions.add_turn(sid, 'user', "What's 15% of 84 then?")
+    sessions.add_turn(sid, 'assistant', 'About 12.6.')
+    sessions.add_turn(sid, 'user', 'The office alarm code is 0909.')
+    sessions.add_turn(sid, 'assistant', 'Noted.')
+    fill(context.KEEP_MESSAGES + context._FOLD_BATCH - 4)
+    sess = fold(SummaryModel(('- nothing new', 'stop')))
+    assert sections(context, sess['summary'])['Key details'] == [
+        'User said: The office alarm code is 0909.']
+
+
+def test_forgotten_turns_are_not_carried_forward(summary_world, monkeypatch):
+    context, sessions, sid, fill, fold = summary_world
+    from service.memory import queue
+    sessions.add_turn(sid, 'user', 'The office alarm code is 0909.')
+    sessions.add_turn(sid, 'assistant', 'Noted.')
+    fill(context.KEEP_MESSAGES + context._FOLD_BATCH - 2)
+    monkeypatch.setattr(queue.MemoryQueue, 'visible',
+                        lambda self, item, facts, view: '0909' not in item['text'])
+    sess = fold(SummaryModel(('- nothing new', 'stop')))
+    assert '0909' not in sess['summary']
+
+
 def test_rolling_summary_blank_turns_advance_without_a_call_or_a_rewrite(summary_world):
     context, sessions, sid, fill, fold = summary_world
     stored = 'Kept line ' + 'y' * 3000          # one long line, longer than the cap

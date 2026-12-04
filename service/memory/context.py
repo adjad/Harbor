@@ -333,12 +333,12 @@ def _visible(sid: str, turns: list[dict]) -> list[dict]:
         return []
 
 
-def recall_excerpts(sid: str, query, before_idx: int, *, total: int | None = None,
+def recall_excerpts(sid: str, query, before_idx: int, *,
                     max_chars: int = _EXCERPT_MAX_CHARS) -> list[str]:
     """Excerpt lines for the exchanges of `sid` before turn `before_idx` that best
-    match `query`, oldest first, each with how many exchanges ago it was
-    (counted from `total` turns; `before_idx` when None). [] when nothing
-    matches well enough."""
+    match `query`, oldest first, each with how many exchanges ago it was (the
+    user turns since, counted in the store, so a reply that was never stored
+    does not shift the count). [] when nothing matches well enough."""
     from service.memory.facts import terms
     if not isinstance(query, str) or before_idx <= 0 or max_chars <= 0:
         return []
@@ -394,17 +394,23 @@ def recall_excerpts(sid: str, query, before_idx: int, *, total: int | None = Non
               if len(hit) >= need and (need == 2 or df[hit[0]] <= _EXCERPT_SPECIFIC)]
     scored.sort(key=lambda s: (s[0], s[1]), reverse=True)
 
+    chosen = sorted(scored[:_EXCERPT_MAX], key=lambda s: s[1])
+    if not chosen:
+        return []
+    with store._lock:
+        later_users = [int(r[0]) for r in store._db.execute(
+            "SELECT idx FROM turns WHERE session_id=? AND role='user' AND idx>=?",
+            (sid, chosen[0][1]))]
     lines: list[str] = []
     used = len(EXCERPT_HEADER) + 1
-    newest = (total if total is not None else before_idx) // 2
-    for _, key, hit in sorted(scored[:_EXCERPT_MAX], key=lambda s: s[1]):
+    for _, key, hit in chosen:
         parts = []
         for t in exchanges[key]:
             if t["role"] == "user":
                 parts.append("User: " + _focused(t["content"] or "", hit, _EXCERPT_USER_CHARS))
             else:
                 parts.append("Assistant: " + _focused(t["content"] or "", hit, _EXCERPT_ASSISTANT_CHARS))
-        ago = max(1, newest - key // 2)
+        ago = max(1, sum(1 for i in later_users if i >= key))
         line = f"- ({ago} exchange{'s' if ago != 1 else ''} ago) " + " | ".join(parts)
         if used + len(line) + 1 > max_chars:
             continue
@@ -484,10 +490,18 @@ def build_messages(sid: str, max_tokens: int | None = None, *, query=None) -> li
     total = turns[-1]["idx"] + 1 if turns else summarized_idx
     eligible = total - _EXCERPT_RECENT
     if query and eligible > 0:
-        excerpts = recall_excerpts(sid, query, eligible, total=total,
-                                   max_chars=min(_EXCERPT_MAX_CHARS, budget * 4 // 3))
+        try:
+            excerpts = recall_excerpts(sid, query, eligible,
+                                       max_chars=min(_EXCERPT_MAX_CHARS, budget * 4 // 3))
+        except Exception:  # noqa: BLE001 — recall must never break a turn
+            log.debug("in-chat excerpts skipped", exc_info=True)
+            excerpts = []
+        # Never on top of a newest turn that already fills the budget alone.
+        cost = estimate_tokens(excerpts_content(excerpts)) if excerpts else 0
+        if excerpts and costs and costs[-1] + cost > budget:
+            excerpts = []
         if excerpts:
-            split, lines = fit(budget - estimate_tokens(excerpts_content(excerpts)))
+            split, lines = fit(budget - cost)
     kept = [_render(t) for t in window[split:]]
 
     messages: list[dict] = []
@@ -602,15 +616,36 @@ def _norm_note(text: str) -> str:
     return " ".join(re.findall(r"\w+", text.casefold()))
 
 
+def _pieces(text: str, limit: int) -> list[str]:
+    """`text` as runs of whole clauses (split after , or ;) of at most `limit`
+    characters; a single clause longer than that stands alone."""
+    out: list[str] = []
+    for clause in re.split(r"(?<=[,;])\s+", text.strip()):
+        if out and len(out[-1]) + 1 + len(clause) <= limit:
+            out[-1] += " " + clause
+        else:
+            out.append(clause)
+    return out
+
+
 def parse_checkpoint(text: str, *, default: str = CONDENSED) -> dict[str, list[str]]:
     """Notes by section. Lines outside any heading (a summary from an earlier
     Harbor, or a model that skipped the headings) go to `default`."""
     sections: dict[str, list[str]] = {name: [] for name in _ALL_SECTIONS + (_CLOSED,)}
     current = default
+    headed = False
     for line in (text or "").split("\n"):
         heading = _heading(line)
         if heading is not None:
-            current = heading
+            current, headed = heading, True
+            continue
+        if not headed and len(line.strip()) > _NOTE_MAX_CHARS:
+            # A paragraph from the earlier free-form summary: one note per
+            # sentence, so the cap never cuts a fact off its end.
+            for sentence in _SENTENCE.split(_BULLET.sub("", line.strip(), count=1)):
+                for piece in _pieces(sentence, _NOTE_MAX_CHARS):
+                    if note := _note(piece):
+                        sections[current].append(note)
             continue
         note = _note(line)
         if note:
@@ -656,14 +691,21 @@ def _key_tokens(text: str) -> list[str]:
     return [t for t in dict.fromkeys(digits + names) if len(t) >= 2]
 
 
+_QUESTION = re.compile(r"\?\s*$|^(?:what|whats|what's|who|when|where|which|how|why|is|are|"
+                       r"can|could|do|does|did|will|would|should)\b", re.I)
+
+
 def _carry_forward(merged: dict[str, list[str]], fold_lines: list[str]) -> None:
-    """Keep, word for word, each folded user line whose names or numbers the
-    merged notes lost (see the section comment)."""
+    """Keep, word for word, each folded user statement whose names or numbers
+    the merged notes lost (see the section comment). A question carries no
+    fact of the user's ("what's 15% of 84?"), so it is never carried."""
     held = "\n".join(n for notes in merged.values() for n in notes).casefold()
     for line in fold_lines:
         if not line.startswith("- User: "):
             continue
         said = line[len("- User: "):]
+        if _QUESTION.search(said.strip()):
+            continue
         tokens = _key_tokens(said)
         if tokens and any(t.casefold() not in held for t in tokens):
             note = _clip("User said: " + said, _NOTE_MAX_CHARS)
@@ -800,7 +842,13 @@ async def maybe_summarize(client: OMLXClient, sid: str, model: str, prepare=None
             store.set_summary(sid, sess["summary"] or "", end_idx)
             return
         transcript = "\n".join(lines)
-        notes = [line[2:] for t in pending[:folded]
+        # What is kept word for word (carry-forward, the fallback's notes) comes
+        # only from turns the user has not had Harbor forget; fails closed.
+        visible = _visible(sid, pending[:folded])
+        carry = [line for t in visible
+                 if (line := digest_line(t["role"], t["content"], user_chars=_FOLD_USER_CHARS,
+                                         assistant_chars=_FOLD_ASSISTANT_CHARS))]
+        notes = [line[2:] for t in visible
                  if (line := digest_line(t["role"], t["content"]))]
     except Exception:  # noqa: BLE001 — memory upkeep must never break a chat
         return
@@ -832,7 +880,7 @@ async def maybe_summarize(client: OMLXClient, sid: str, model: str, prepare=None
         if failure is None:
             _fold_failures.pop(sid, None)
             merged = merge_notes(prior, delta)
-            _carry_forward(merged, lines)
+            _carry_forward(merged, carry)
             store.set_summary(sid, cap_checkpoint(merged), end_idx)
             return
         count = _fold_failures[sid] = _fold_failures.get(sid, 0) + 1

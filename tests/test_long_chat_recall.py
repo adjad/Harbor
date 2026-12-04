@@ -111,8 +111,7 @@ def test_a_correction_reads_as_newer(chat):
     play(store, sid, [("My locker code is 4817.", "Noted, your locker code is 4817.")] + filler
          + [("Actually my locker code changed to 5120.", "Updated: your locker code is now 5120.")]
          + filler)
-    lines = context.recall_excerpts(sid, "What's my locker code?", store.turn_count(sid) - 6,
-                                    total=store.turn_count(sid))
+    lines = context.recall_excerpts(sid, "What's my locker code?", store.turn_count(sid) - 6)
     assert len(lines) == 2
     assert "4817" in lines[0] and "5120" in lines[1]
     assert lines[0].startswith("- (14 exchanges ago)") and lines[1].startswith("- (7 exchanges ago)")
@@ -158,3 +157,33 @@ def test_a_title_does_not_end_the_sentence():
     line = context.digest_line("assistant", "Your appointment is with Dr. Okafor at Bayview Dental. "
                                             "Bring your card. " + "More text here. " * 20)
     assert "Dr. Okafor at Bayview Dental." in line
+
+
+def test_an_age_counts_user_turns_so_a_missing_reply_does_not_shift_it(chat):
+    store, sid = chat
+    store.add_turn(sid, "user", "The pool gate code is 5521#.")
+    store.add_turn(sid, "user", "Hello?")              # its reply was never stored
+    for _ in range(5):
+        store.add_turn(sid, "user", "Tell me about tea.")
+        store.add_turn(sid, "assistant", "Green tea likes cooler water.")
+    lines = context.recall_excerpts(sid, "What's the pool gate code?", store.turn_count(sid) - 6)
+    assert len(lines) == 1 and lines[0].startswith("- (7 exchanges ago)")
+
+
+def test_a_recall_error_never_breaks_building_the_history(long_chat, monkeypatch):
+    store, sid = long_chat
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("stemmer exploded")
+    monkeypatch.setattr(context, "_stem_keys_of", broken)
+    messages = context.build_messages(sid, max_tokens=ASK_BUDGET, query="What's the pool gate code?")
+    assert messages and not any(context.is_excerpts(m) for m in messages)
+
+
+def test_no_excerpts_on_top_of_a_newest_turn_that_fills_the_budget(chat):
+    store, sid = chat
+    play(store, sid, [("The pool gate code is 5521#.", "Noted.")]
+         + [("Tell me about tea.", "Green tea likes cooler water.")] * 4
+         + [("Summarize this.", "word " * 4000)])
+    messages = context.build_messages(sid, max_tokens=500, query="What's the pool gate code?")
+    assert not any(context.is_excerpts(m) for m in messages)
