@@ -24,9 +24,9 @@ Rules:
   link is a short reply naming a recipient to Harbor's own question about who
   or how to send. "no", "never mind", "what's the weather", "tell her hi" and
   any reply after Harbor reported the send end it. After an open "Who should I
-  send it to?" the reply cannot be found in the question, so one to three
-  words that read only as a name are taken; a question that also asks about
-  the content ("..., and should I include dinner?") takes no such reply.
+  send it to?" the reply cannot be found in the question, so it is taken only
+  when it is one of the user's saved contacts or a relation word ("mom"); a
+  question that also asks about the content takes no such reply.
 - Never a question: an answer that ends by asking something is not sent on.
 """
 from __future__ import annotations
@@ -89,11 +89,6 @@ _WHO_QUESTION = re.compile(
 _RELATIONS = {"mom", "mum", "mother", "dad", "father", "mama", "papa", "sister", "brother", "sis",
               "bro", "wife", "husband", "partner", "grandma", "grandpa", "nana", "aunt", "uncle",
               "cousin", "boss", "roommate", "son", "daughter"}
-# Short replies that are not a person.
-_NOT_A_PERSON = {"it", "this", "that", "them", "him", "her", "me", "myself", "everyone", "someone",
-                 "anyone", "nobody", "no", "one", "yes", "yeah", "yep", "ok", "okay", "sure", "please",
-                 "first", "second", "other", "same", "plan", "list", "schedule", "morning", "meetings",
-                 "a", "an", "and", "or", "for", "with", "from", "in", "on", "at", "up", "out", "both"}
 _ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\+?[\d(][\d ()./-]{6,}\d")
 # Harbor already reported the send's outcome: the chain is over.
 _SEND_OUTCOME = re.compile(r"\b(?:sent|didn['’]?t\s+send|did\s+not\s+send|not\s+sent|scheduled|cancel(?:l)?ed)\b", re.I)
@@ -157,17 +152,32 @@ def _names_recipient(prompt: str, question: str) -> bool:
 
 
 def _open_who_answer(core: str, asked: str) -> bool:
-    """A name given to an open "who should get it?" question that offered none."""
+    """A recipient given to an open "who should get it?" question that offered
+    none: a relation word on its own ("mom", "my sister") or one of the user's
+    saved contacts, matched on whole words. Anything else ("not now", "open
+    Safari", "add lunch", "hi mom") is not a recipient."""
     # Only the final question, and only when it asks about nothing else.
     last = re.split(r"(?<=[.!?\n])\s+", asked.strip().rstrip("?").strip())[-1]
     if not _WHO_QUESTION.search(last + "?") or re.search(r"\b(?:and|also|or)\b", last, re.I):
         return False
     words = core.split()
-    if not 1 <= len(words) <= 3:
+    if not 1 <= len(words) <= 3 or not all(re.fullmatch(r"[A-Za-z][A-Za-z'’.-]*", w) for w in words):
         return False
-    return (all(re.fullmatch(r"[A-Za-z][A-Za-z'’.-]*", w) and w.lower() not in _NOT_NAMES
-                and w.lower() not in _NOT_A_PERSON for w in words)
-            and any(w.lower() not in {"group", "chat", "of", "the"} for w in words))
+    if len(words) == 1 and words[0].lower() in _RELATIONS:
+        return True
+    return _is_saved_contact(core)
+
+
+def _is_saved_contact(name: str) -> bool:
+    try:
+        from service.tools import imessage_tools
+        found = imessage_tools.find_contacts(name)
+        aliases = imessage_tools._contact_aliases  # nickname, organization, ...
+    except Exception:  # noqa: BLE001 - no contacts: not a recipient we can vouch for
+        return False
+    whole = re.compile(rf"(?<![\w]){re.escape(name.strip())}(?![\w])", re.I)
+    return any(whole.search(n) for c in found
+               for n in [str(c.get("name") or ""), *aliases.get(str(c.get("name") or "").lower(), [])])
 
 
 def for_text(answer: str) -> str:

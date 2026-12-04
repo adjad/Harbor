@@ -199,42 +199,70 @@ def test_a_text_the_user_dictates_is_sent_as_written(chat):  # noqa: F811
 
 
 # ---- An open "who should get it?" question offers no names -------------------
+# Invented contacts; the reply must be one of them, or a relation word alone.
+@pytest.fixture
+def contacts():
+    from service.tools import imessage_tools
+    imessage_tools.cache_contacts(
+        {"+15550100123": "Robin Park", "sam@example.com": "Sam Lee", "+15550100777": "Jordy Vale"},
+        aliases={"jordy vale": ["Jo-Jo"]})
+    yield
+    imessage_tools.clear_contacts()
+
+
 @pytest.mark.parametrize("question, answer", [
-    ("Who should I send it to?", "Trishy"),
+    ("Who should I send it to?", "Jordy"),
     ("Who should I send it to?", "just robin"),
     ("Sure. Who do you want me to text it to?", "Robin Park"),
     ("Who's it for?", "my sister"),
     ("Which contact should get it?", "Sam, please"),
-    ("Who should I send this to?", "the family group"),
+    ("Who should I send this to?", "jo-jo"),
+    ("Who should I send it to?", "Mom"),
     ("Your mom or the family group?", "mom"),
     ("Did you mean Trish Kim or Trish Lee?", "Trish Lee please"),
 ])
-def test_a_name_given_to_a_who_question_continues(question, answer):
+def test_a_recipient_given_to_a_who_question_continues(contacts, question, answer):
     history = [("what's tomorrow", PLAN), ("send this", question)]
     assert "Problem set 4" in sr.referent(history, answer)
 
 
-@pytest.mark.parametrize("question, answer", [
-    ("Who should I send it to?", "never mind"),
-    ("Who should I send it to?", "what's the weather"),
-    ("Who should I send it to?", "just the morning"),
-    ("Who should I send it to?", "both"),
-    ("Who should I send it to?", "tell her hi"),
-    ("Who should I send it to?", "send it to her and say hi"),
-    ("Who should I send it to?", "the first one please now ok"),
-    ("Who should I send it to, and should I include dinner?", "skip dinner"),
-    ("Who should I send it to? Also, want the dinner in it?", "leave dinner out"),
-    ("Should I add the Standup too?", "standup"),
-    ("Sent to Robin. Who else should get it?", "Sam"),
+@pytest.mark.parametrize("answer", [
+    # declines and dismissals
+    "never mind", "Not now", "Not yet", "Skip", "Sorry", "Wrong", "Undo", "Hmm", "Lol",
+    "Whoever", "Go ahead", "Send", "Nobody", "Me", "both", "the first one please now ok",
+    # new requests and edits
+    "what's the weather", "Open Safari", "Play music", "Check weather", "Add lunch", "Shorter",
+    "Call Jordy", "Remind Robin", "Email Sam", "Text Sam", "tell her hi", "send it to her and say hi",
+    "just the morning",
+    # greetings, assistants, partial or unknown names
+    "Hello", "Hi mom", "Hey Jordy", "Siri", "Also Sam", "Ro", "the team", "Casey",
 ])
-def test_other_replies_to_a_who_question_end_the_chain(question, answer):
-    history = [("what's tomorrow", PLAN), ("send this", question)]
+def test_anything_else_after_a_who_question_ends_the_chain(contacts, answer):
+    history = [("what's tomorrow", PLAN), ("send this", "Who should I send it to?")]
     assert sr.referent(history, answer) is None
 
 
-def test_the_export_shape_with_an_open_question_sends_the_plan():
-    history = [("what is up for tomorrow", PLAN), ("send this to trishe", "Who should I send it to?")]
-    assert sr.referent(history, "Trishy") == sr.for_text(PLAN)
+@pytest.mark.parametrize("question, answer", [
+    ("Who should I send it to, and should I include dinner?", "Sam"),
+    ("Who should I send it to? Also, want the dinner in it?", "Sam"),
+    ("Should I add the Standup too?", "standup"),
+    ("Sent to Robin. Who else should get it?", "Sam"),
+])
+def test_a_who_question_that_asks_more_or_follows_a_send_takes_no_name(contacts, question, answer):
+    assert sr.referent([("what's tomorrow", PLAN), ("send this", question)], answer) is None
+
+
+def test_no_saved_contacts_means_only_relation_words(contacts):
+    from service.tools import imessage_tools
+    imessage_tools.clear_contacts()
+    history = [("what's tomorrow", PLAN), ("send this", "Who should I send it to?")]
+    assert sr.referent(history, "Jordy") is None
+    assert "Problem set 4" in sr.referent(history, "dad")
+
+
+def test_the_export_shape_with_an_open_question_sends_the_plan(contacts):
+    history = [("what is up for tomorrow", PLAN), ("send this to jordi", "Who should I send it to?")]
+    assert sr.referent(history, "Jordy") == sr.for_text(PLAN)
 
 
 @pytest.mark.parametrize("question, answer", [
@@ -245,7 +273,7 @@ def test_a_name_from_a_question_about_the_content_is_not_a_recipient(question, a
     assert sr.referent([("what's tomorrow", PLAN), ("send this to Robin", question)], answer) is None
 
 
-def test_an_open_who_question_then_a_name_sends_the_plan(chat):  # noqa: F811
+def test_an_open_who_question_then_a_name_sends_the_plan(chat, contacts):  # noqa: F811
     for role, text in (("user", "what is up for tomorrow"), ("assistant", PLAN),
                        ("user", "send this"), ("assistant", "Who should I send it to?")):
         chat.store.add_turn(chat.sid, role, text)
