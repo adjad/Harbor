@@ -1861,7 +1861,7 @@ def _conversations(now: float) -> list[dict]:
     return sorted(grouped.values(), key=lambda convo: convo["label"] not in strong)
 
 
-def _messages_section(now: float) -> str:
+def _texts_section(now: float) -> str:
     """One line per conversation: who, how many, and the latest message verbatim.
 
     Quoted rather than re-narrated, for the reason `_messages_rundown` documents
@@ -1878,16 +1878,44 @@ def _messages_section(now: float) -> str:
     convos = _conversations(now)
     if not convos:
         return "- No important recent messages requiring attention."
+    return _conversation_lines(convos, now)
+
+
+def _conversation_lines(convos: list[dict], now: float) -> str:
     lines = []
     for convo in convos[:_MAX_BRIEF_CONVERSATIONS]:
         count = convo["count"]
         tally = f"{count} message{'s' if count != 1 else ''}"
-        who = f"{convo['speaker']}: " if convo["speaker"] else ""
-        lines.append(f"- **{convo['label']}** · {tally}, latest "
-                     f"{_clock(convo['ts'], now)} — {who}“{convo['body']}”")
+        who = f"{_clean(convo['speaker'], 30)}: " if convo["speaker"] else ""
+        lines.append(f"- **{_clean(convo['label'], 60)}** · {tally}, latest "
+                     f"{_clock(convo['ts'], now)} — {who}“{_clean(convo['body'], 110)}”")
     if len(convos) > _MAX_BRIEF_CONVERSATIONS:
         lines.append(f"- …and {len(convos) - _MAX_BRIEF_CONVERSATIONS} other conversation(s).")
     return "\n".join(lines)
+
+
+def _chat_conversations(now: float) -> list[dict]:
+    """Picked WhatsApp/Slack/Discord chats that need the user (chat_attention),
+    [] when none is connected. Never raises: the brief never waits on them."""
+    try:
+        from service.assistant import chat_attention
+        return chat_attention.conversations(now)
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+        return []
+
+
+def _messages_section(now: float) -> str:
+    """Texts (_texts_section), then the picked chat apps' conversations that
+    need the user, labelled by app and chat ("Slack · #design")."""
+    texts = _texts_section(now)
+    chats = _chat_conversations(now)
+    if not chats:
+        return texts
+    lines = _conversation_lines(chats, now)
+    if texts == "- No important recent messages requiring attention.":
+        return lines
+    return texts + "\n" + lines
 
 
 def _keeping_in_mind(now: float) -> str:
@@ -2073,9 +2101,7 @@ def _today_card(now: float) -> str:
 def _messages_card(now: float) -> str:
     """The "💬 Messages" notification body: plain text, a few short lines."""
     from service.tools.imessage_tools import messages_sync_state
-    if messages_sync_state() != "ready":
-        return ""
-    convos = _conversations(now)
+    convos = (_conversations(now) if messages_sync_state() == "ready" else []) + _chat_conversations(now)
     if not convos:
         return ""
     total = sum(convo["count"] for convo in convos)
@@ -2137,7 +2163,7 @@ def _plain_messages_section(now: float) -> str:
     if state == "unavailable":
         return "- Messages could not be checked in this launch."
     recent = recent_priority_message_rows(now=now)
-    if not recent:
+    if not recent and not _chat_conversations(now):
         return "- No important recent messages requiring attention."
     return "- Your messages are ready whenever you'd like to catch up. 💬"
 
