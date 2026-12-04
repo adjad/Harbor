@@ -9,7 +9,11 @@ the lazy graph was evaluated, and nothing could fall back.
 The guard logic is tested here against a fake MLX with a 448-thread cap (no
 MLX, no GPU, no model). The real kernels are exercised by
 scripts/engine_kernel_cap_check.py, which the last test runs when a pinned
-oMLX and a Metal device are available.
+oMLX and a Metal device are available: the fused head-dim-512 Gemma 4 verify
+kernel (KV-unshared 26B/31B only; Harbor's Gemma-Wisp shares KV and never
+reaches it), and the kernels Gemma-Wisp's MTP verify does dispatch (the
+qwen35_verify_qmm routes, the M1 kernels with the architecture forced to
+M1-M4, the sdpa256 split and the sampler's top-k kernels).
 """
 from __future__ import annotations
 
@@ -36,6 +40,7 @@ class FakeMLX:
         self.eval_error = eval_error
         self.dispatched = []   # threads of every dispatch that reached "Metal"
         self.evals = 0
+        self.build_error = None  # raised at eval while set, like a pipeline that cannot compile
         self.fast = types.SimpleNamespace(metal_kernel=self._metal_kernel)
 
     def _metal_kernel(self, name, input_names=None, output_names=None, source="", **_):
@@ -48,6 +53,8 @@ class FakeMLX:
 
     def eval(self, *arrays):
         self.evals += 1
+        if self.build_error is not None:
+            raise self.build_error
         if self.eval_error is not None:
             raise self.eval_error
         for array in arrays:
@@ -132,6 +139,54 @@ def test_caps_are_kept_per_pipeline(guard, mx):
         dispatch(kernel, (512, 1, 1), template=(("T", "bf16"),))
 
 
+def test_mlx_builtin_limit_wording_is_a_limit_error(guard):
+    # MLX 0.32.5's own kernels (check_kernel_threadgroup_size), verbatim.
+    error = RuntimeError("Maximum threads per threadgroup is 896 but requested 1024 for kernel "
+                         "sdpa_vector_2pass_1_float16_t_256_256.")
+    assert guard.limit_of(error) == (1024, 896)
+    assert guard.is_limit_error(error)
+    assert guard.limit_of(RuntimeError("Maximum threads per threadgroup is unknown")) is None
+
+
+def test_mlx_builtin_limit_error_turns_mtp_off_for_the_model(guard):
+    current = batch()
+    error = RuntimeError("Maximum threads per threadgroup is 896 but requested 1024 for kernel "
+                         "sdpa_vector_2pass_1_bfloat16_t_256_256.")
+    assert guard.mtp_failure(current, error) is True
+    assert guard.mtp_blocked(batch(current.model))           # at once, not after three replies
+
+
+def test_a_pipeline_that_cannot_build_fails_fast_afterwards(guard, mx):
+    mx.build_error = RuntimeError("[metal::Device] Unable to build metal library from source\n"
+                                  "error: use of undeclared identifier")
+    kernel = mx.fast.metal_kernel(name="omlx_vk_sg8_m1", input_names=[], output_names=[], source="")
+    with pytest.raises(RuntimeError) as first:
+        dispatch(kernel, (256, 1, 1))
+    assert first.value is mx.build_error                      # the original error, once
+    before = (list(mx.dispatched), mx.evals)
+    for _ in range(3):
+        with pytest.raises(guard.KernelUnavailableError) as again:
+            dispatch(kernel, (64, 1, 1))                      # any size: the pipeline itself is broken
+        assert isinstance(again.value, RuntimeError)          # caught where the first one was
+    assert (mx.dispatched, mx.evals) == before                # never compiled or dispatched again
+    assert kernel.unavailable([("T", "bf16")]).startswith("[metal::Device] Unable to build metal library")
+    assert [name for name, _ in guard.unavailable()] == ["omlx_vk_sg8_m1"]
+    assert guard.failures() == []                             # not a threadgroup refusal
+
+
+@pytest.mark.parametrize("text", ["Unable to load kernel omlx_m1_verify_mma5",
+                                  "Unable to load function omlx_topk_merge_sorted"])
+def test_load_failures_are_remembered_per_pipeline(guard, mx, text):
+    mx.build_error = RuntimeError(text)
+    kernel = mx.fast.metal_kernel(name="k", input_names=[], output_names=[], source="")
+    with pytest.raises(RuntimeError):
+        dispatch(kernel, (64, 1, 1), template=(("T", "bf16"),))
+    mx.build_error = None
+    dispatch(kernel, (64, 1, 1), template=(("T", "fp16"),))  # another pipeline still builds
+    with pytest.raises(guard.KernelUnavailableError):
+        dispatch(kernel, (64, 1, 1), template=(("T", "bf16"),))
+
+
 def test_simulated_cap_refuses_before_metal(guard, mx, monkeypatch):
     mx.cap = 1024
     monkeypatch.setenv(guard.SIMULATED_CAP_ENV, "448")
@@ -197,8 +252,12 @@ def test_guard_goes_in_when_mlx_loads_not_before(guard, monkeypatch, tmp_path):
 
 # --- Lightning MTP ---------------------------------------------------------
 
+class Model:
+    """A loaded model object: takes attributes, as mlx's nn.Module does."""
+
+
 def batch(model=None, uids=(1,)):
-    return types.SimpleNamespace(model=model if model is not None else object(), uids=list(uids))
+    return types.SimpleNamespace(model=model if model is not None else Model(), uids=list(uids))
 
 
 def test_threadgroup_error_in_mtp_falls_back_and_keeps_the_model_off_mtp(guard):
@@ -212,12 +271,34 @@ def test_threadgroup_error_in_mtp_falls_back_and_keeps_the_model_off_mtp(guard):
 
 
 def test_other_mtp_errors_cost_the_reply_mtp_and_the_model_after_three(guard):
-    model = object()
+    model = Model()
     for attempt in range(3):
         current = batch(model)
         assert guard.mtp_failure(current, RuntimeError("anything")) is True
         assert guard.mtp_blocked(current)
         assert guard.mtp_blocked(batch(model)) is (attempt == 2)
+
+
+def test_mtp_off_state_lives_on_the_model_object(guard):
+    model = Model()
+    error = ValueError("Thread group size (512) is greater than  the maximum allowed threads per threadgroup (448)")
+    assert guard.mtp_failure(batch(model), error) is True
+    assert model._harbor_mtp_off is True and guard.model_mtp_off(model)
+    assert not guard._mtp_off_models                       # nothing keyed by id()
+    reloaded = Model()                                     # a reload builds a new object
+    assert not guard.mtp_blocked(batch(reloaded))
+    # A new object that reuses a freed id() inherits nothing.
+    mark = id(model)
+    del model
+    assert all(not guard.model_mtp_off(Model()) for _ in range(50))
+    assert mark not in guard._mtp_off_models
+
+
+def test_a_model_that_refuses_attributes_still_goes_off_mtp(guard):
+    model = object()                                       # no __dict__: id()-keyed fallback
+    for _ in range(3):
+        assert guard.mtp_failure(batch(model), RuntimeError("anything")) is True
+    assert guard.mtp_blocked(batch(model))
 
 
 def test_a_failed_reply_does_not_keep_the_next_reply_off_mtp(guard):
@@ -299,6 +380,13 @@ def test_mtp_step_catches_every_error_and_rebuilds_the_cache():
         # own corruption recovery knows how to handle.
         body = handler["new"]
         assert body.index("if harbor_failure:") < body.index("raise exc") < body.index("raise RuntimeError(")
+        # A Harbor fallback logs what the rebuild cost, at WARNING.
+        assert body.index("raise RuntimeError(") < body.index("_harbor_kernel_guard.mtp_reconciled(")
+    # Activation right after the first token: the sent token leaves the queue
+    # before the rebuild, and once the rebuild holds it the step that would
+    # feed it again is skipped (it would drop the next token).
+    assert (single.index("if first_sent and active.queue:") < single.index("active.queue.popleft()")
+            < single.index("_reconcile_mtp_to_standard(self, active)") < single.index("first_sent = False"))
     gates = [e["new"] for e in edits if "_harbor_kernel_guard.mtp_blocked(gen_batch)" in e["new"]]
     assert len(gates) == 1
 
@@ -345,5 +433,16 @@ def test_real_kernels_on_this_gpu_with_a_448_thread_cap(tmp_path):
     if result.returncode == 3:
         pytest.skip("no Metal device in this process (sandbox or headless host)")
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
-    checks = json.loads(report.read_text())["checks"]
-    assert len(checks) == 5 and all(check["ok"] for check in checks)
+    data = json.loads(report.read_text())
+    checks = data["checks"]
+    assert len(checks) == 10 and all(check["ok"] for check in checks), [c for c in checks if not c["ok"]]
+    assert data["gpu"]["architecture"] and "hw.memsize" in data["host"]
+    # Gemma-Wisp's verify path ran on every forced M1-M4 architecture, natively and capped.
+    for architecture in ("applegpu_g13s", "applegpu_g14s", "applegpu_g15s", "applegpu_g16s"):
+        assert f"{architecture} (native)" in data["verify_routes"]
+        assert f"{architecture} (cap {CAP})" in data["verify_routes"]
+    m1 = data["verify_routes"]["applegpu_g13s (native)"]["summary"]["kernels"]
+    assert any(name.startswith("omlx_m1_verify_mma") for name in m1)
+    assert any(name.startswith("omlx_m1_verify_qmv") for name in m1)
+    assert data["verify_routes"]["applegpu_g13s (native)"]["sdpa256_split"]["engaged"]
+    assert "cases" in data["stock_sdpa"]                    # a measurement, never a failure
