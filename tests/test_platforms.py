@@ -458,16 +458,15 @@ def test_platform_sources_show_only_when_connected_and_never_block_the_daily_sum
 
 # --- delegate seam --------------------------------------------------------------
 
-def test_delegate_answers_not_enabled_and_reads_nothing():
+def test_delegate_is_off_by_default_and_posts_nothing():
+    # Off until the owner turns it on (tests/test_delegate.py covers the rest).
     from service import delegate
     request = delegate.DelegateRequest(platform="slack", workspace_id="T1", channel_id="C100",
                                        asker_id="U9", asker_name="Alex Kim",
                                        text="is she free thursday?", private_possible=True)
-    reply = asyncio.run(delegate.handle(request))
-    assert reply == delegate.DelegateReply(delegate.NOT_ENABLED, "private")
-    public = asyncio.run(delegate.handle(delegate.DelegateRequest(
-        "discord", "G1", "C1", "U2", "Jo", "free friday?")))
-    assert public.visibility == "channel"
+    assert asyncio.run(delegate.handle(request)) is None
+    assert asyncio.run(delegate.handle(delegate.DelegateRequest(
+        "discord", "G1", "C1", "U2", "Jo", "free friday?"))) is None
     assert asyncio.run(delegate.handle("not a request")) is None
 
 
