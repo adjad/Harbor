@@ -2153,3 +2153,23 @@ def test_a_yield_never_brings_back_a_cache_from_other_settings(tmp_path, monkeyp
         assert rt._availability_attempt == 0.0
     finally:
         rt.close()
+
+
+def test_a_stop_during_a_yield_leaves_no_learned_view_in_memory(tmp_path, monkeypatch):
+    rt = _backoff_runtime(tmp_path, monkeypatch, [False])
+
+    def interpret(*a, admit, **kw):
+        rt._run_waiting = 1
+        admit()
+        rt._run_waiting = 0
+        rt._stopped = True                      # stop() lands while the pass yields
+        rt._availability_cache = None
+        return dict(state="cancelled", patterns=[], demands=[])
+    rt._interpreter.interpret = interpret
+    try:
+        rt._availability_cache = dict(epoch=rt.local_engine().signal_settings()["epoch"], result={})
+        rt._refresh_availability(NOW)
+        assert rt._availability_cache is None
+    finally:
+        rt._stopped = False
+        rt.close()

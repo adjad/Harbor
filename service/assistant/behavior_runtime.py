@@ -1844,9 +1844,12 @@ class BehaviorRuntime:
             nudges, key = await asyncio.to_thread(run_work)
         except asyncio.CancelledError:
             with revocation():
-                cancellation.set()
+                with self._gate:
+                    # Under the gate, so a pass that yielded to Run now and is about to
+                    # restore its previous view sees the cancel first.
+                    cancellation.set()
+                    self._availability_cache = None
                 self._email_history.invalidate("Behavior tick cancelled")
-                self._availability_cache = None
             raise
         published: list[dict] = []
         for nudge in sorted(nudges, key=lambda n: n.seq):
