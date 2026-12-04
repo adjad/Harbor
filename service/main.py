@@ -3421,6 +3421,7 @@ async def agent(body: dict[str, Any]):
             offered_creations: frozenset[str] = frozenset()
             draft_awaiting: dict | None = None
             draft_bound = False
+            send_referent_text: str | None = None
             if workflow_turn and workflow_turn.decision:
                 decision = workflow_turn.decision
                 await emit({"type": "workflow", "event": workflow_turn.event,
@@ -3455,6 +3456,20 @@ async def agent(body: dict[str, Any]):
                         if bound := resume_binding(draft_awaiting, prompt):
                             bindings = {**bindings, draft_awaiting["tool"]: bound}
                             draft_bound = True
+                # "send this to Trishy" / "just Trishy": the text is Harbor's own
+                # earlier answer, never a line the model makes up about the
+                # request (service/memory/send_referent.py). Bindings the turn
+                # already has for a send win over it.
+                if sess and not test_mode and not unresolved_block and not draft_bound:
+                    from service.memory import send_referent
+                    try:
+                        send_referent_text = send_referent.referent(store.recent_exchanges(sid), prompt)
+                    except Exception:  # noqa: BLE001 - no referent leaves the model to it
+                        send_referent_text = None
+                    if send_referent_text:
+                        bindings = {**bindings, **{
+                            tool: {**fixed, **(bindings.get(tool) or {})}
+                            for tool, fixed in send_referent.bindings(send_referent_text).items()}}
                 decision = RouteDecision(
                     role="agent", model=model_led_target.model, needs_tools=True,
                     source="model_led", route_source="model_led_discovery",
@@ -3650,6 +3665,10 @@ async def agent(body: dict[str, Any]):
                         from service.memory.subject import awaiting_message
                         messages.insert(1, awaiting_message(draft_awaiting, bound=draft_bound))
                         subject_tools = [draft_awaiting["tool"], *subject_tools]
+                    if send_referent_text:
+                        from service.memory.send_referent import system_message as referent_message
+                        messages.insert(1, referent_message())
+                        subject_tools = list(dict.fromkeys(["send_message", "send_email", *subject_tools]))
                 if task_owner_verdict != "none":
                     messages.insert(1, {"role": "system", "content": (
                         "An older task is still pending; this turn did not advance it. "

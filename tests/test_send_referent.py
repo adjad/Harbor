@@ -1,0 +1,122 @@
+"""'send this to Trishy' sends Harbor's earlier answer (service/memory/send_referent.py).
+
+2026-12-03 debug export: a day plan, then "send this to trishe", then the
+recipient question, then "just Trishy" -> the card's text was "Thanks for the
+clarification! I'm sending this now." Values below are invented."""
+from __future__ import annotations
+
+import os
+import tempfile
+
+os.environ.setdefault("HARBOR_HOME", tempfile.mkdtemp(prefix="harbor-referent-"))
+
+from service.memory import send_referent as sr  # noqa: E402
+
+PLAN = (
+    "It sounds like you have a full day ahead tomorrow, Sam.\n\n"
+    "**Tomorrow's Schedule (Friday)**\n\n"
+    "*   **9:00 AM – 10:00 AM:** Essay draft for HIST 2.\n"
+    "*   **10:30 AM – 11:30 AM:** Problem set 4 for MATH 3.\n\n"
+    "I hope this helps you prepare for tomorrow. Let me know if you'd like more detail!"
+)
+ASK_WHO = ("I found a couple of matches. Could you tell me if you mean **Robin** "
+           "or the **Group of 3 (Mom, Dad, Robin)**?")
+
+
+def test_the_export_case_binds_the_day_plan_not_a_filler_line():
+    history = [("what is up for tomorrow", PLAN), ("send this to robn", ASK_WHO)]
+    got = sr.referent(history, "just Robin")
+    assert got is not None
+    assert "9:00 AM – 10:00 AM: Essay draft for HIST 2." in got
+    assert "**" not in got and "- 10:30 AM" in got
+    assert "Let me know" not in got and "I hope" not in got
+
+
+def test_the_pointing_turn_itself_binds_the_answer_before_it():
+    assert "Problem set 4" in sr.referent([("what's tomorrow", PLAN)], "send this to Robin")
+    assert "Problem set 4" in sr.referent([("what's tomorrow", PLAN)], "can you forward that to mom?")
+    assert "Problem set 4" in sr.referent([("what's tomorrow", PLAN)], "text Robin this")
+    assert "Problem set 4" in sr.referent([("what's tomorrow", PLAN)], "share the schedule with dad")
+
+
+def test_a_message_of_the_users_own_is_never_replaced():
+    for prompt in ("text mom that I'm running late", "send this to mom: running late",
+                   "send Robin a text saying I'm on my way", "tell Robin I'll be late",
+                   'send "on my way" to Robin', "send it to Robin"):
+        assert sr.referent([("what's tomorrow", PLAN)], prompt) is None, prompt
+
+
+def test_a_new_short_request_after_the_send_is_not_part_of_the_chain():
+    sent = "Done — I sent your plan to Robin."
+    weather = "It's 61° and sunny in Santa Cruz right now, with a light breeze off the bay."
+    history = [("what's tomorrow", PLAN), ("send this to Robin", sent), ("what's the weather", weather)]
+    # "send that to dad" now means the weather, not the plan two turns back.
+    assert "61°" in sr.referent(history, "send that to dad")
+    # A short reply that does not answer a question of Harbor's is not a recipient.
+    assert sr.referent([("what's tomorrow", PLAN), ("send this to Robin", sent)], "thanks") is None
+
+
+def test_harbors_own_draft_offer_is_left_to_the_model():
+    draft = "Here's a draft for Robin: \"Running 10 minutes late, sorry!\" Want me to send it?"
+    assert sr.referent([("draft a text to robin", draft)], "send that to Robin") is None
+
+
+def test_the_chain_is_short_lived():
+    history = [("what's tomorrow", PLAN), ("send this to robn", ASK_WHO),
+               ("robin", "Text or email?"), ("text", "Which number?"), ("the mobile", "Home or work?")]
+    assert sr.referent(history, "home") is None
+
+
+def test_bindings_cover_every_send_and_draft_tool():
+    b = sr.bindings("hello there")
+    assert b["send_message"] == {"text": "hello there"} and b["send_email"] == {"body": "hello there"}
+    assert set(b) == {"send_message", "draft_message", "send_email", "draft_email"}
+
+
+def test_store_pairs_turns_oldest_first(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path))
+    from service.memory.store import SessionStore
+    store = SessionStore(tmp_path / "m.db")
+    sid = store.create_session()
+    for role, text in (("user", "what's tomorrow"), ("assistant", PLAN),
+                       ("user", "send this to robn"), ("assistant", ASK_WHO)):
+        store.add_turn(sid, role, text)
+    assert store.recent_exchanges(sid) == [("what's tomorrow", PLAN), ("send this to robn", ASK_WHO)]
+    assert sr.referent(store.recent_exchanges(sid), "just Robin").startswith("It sounds like")
+
+
+# ---- End to end: real /agent turns, real send tool, scripted model ----------
+from tests.test_send_recipient_preflight import REAL_TOOLS, chat  # noqa: E402,F401
+from tests.test_model_led_entrypoint import endpoint, tool_call  # noqa: E402,F401
+from service.router.model_led import family_for, registry_specs  # noqa: E402
+
+FILLER = "Thanks for the clarification! I'm sending this now."
+
+
+def _text_call(to, text=FILLER):
+    family = family_for(registry_specs({"send_message": REAL_TOOLS["send_message"]})[0])
+    return [[tool_call("get_tool_schemas", families=[family], tools=["send_message"])],
+            [tool_call("send_message", to=to, text=text)], "Sent."]
+
+
+def test_the_export_conversation_sends_the_plan(chat):  # noqa: F811
+    for role, text in (("user", "what is up for tomorrow"), ("assistant", PLAN),
+                       ("user", "send this to robn"), ("assistant", ASK_WHO)):
+        chat.store.add_turn(chat.sid, role, text)
+    chat.script = _text_call("+15550100123")
+    chat.request("just Robin", chat.sid)
+    assert len(chat.cards.shown) == 1
+    preview = chat.cards.shown[0]["preview"]
+    assert "Essay draft for HIST 2" in preview and FILLER not in preview
+    assert chat.dispatched == [("send_message", {"to": "+15550100123", "text": sr.for_text(PLAN)})]
+    request = chat.owned[-1].requests[0]
+    assert any(m["role"] == "system" and "Harbor fills in that answer" in str(m["content"])
+               for m in request["messages"])
+
+
+def test_a_text_the_user_dictates_is_sent_as_written(chat):  # noqa: F811
+    chat.store.add_turn(chat.sid, "user", "what is up for tomorrow")
+    chat.store.add_turn(chat.sid, "assistant", PLAN)
+    chat.script = _text_call("+15550100123", "Running late")
+    chat.request("text +15550100123 that I'm running late", chat.sid)
+    assert chat.dispatched and chat.dispatched[0][1]["text"] == "Running late"
