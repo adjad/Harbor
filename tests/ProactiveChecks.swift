@@ -536,6 +536,42 @@ struct ProactiveChecks {
         check(BriefReady.otherTodos(todoAll).map { $0.id } == ["q4"], "otherTodos keeps only the non-email to-dos")
         check(BriefReady.tab(chosen: nil, readyItems: 0, emails: 1) == .emails && BriefReady.tab(chosen: .ready, readyItems: 0, emails: 1) == .emails,
               "one drafted email is enough for the tabs; with Ready empty, Emails is the default")
+
+        // The Emails tab as a board: Act now, This week, Whenever.
+        let boardNow: Double = 1_800_000_000
+        let day: Double = 86_400
+        check(BriefReady.EmailColumn.allCases.map(\.spoken) == ["Act now", "This week", "Whenever"], "three columns, in order")
+        check(BriefReady.column(card: draftedMail) == .actNow, "a drafted reply is Act now")
+        check(BriefReady.column(tabMail, now: boardNow) == .actNow, "an email that needs a reply is Act now")
+        let freshRead = ProactiveThread(id: "e4", source: "mail", title: "Week 10 is open", receivedTs: boardNow - 3_600)
+        let oldRead = ProactiveThread(id: "e5", source: "mail", title: "Newsletter", receivedTs: boardNow - 4 * day)
+        check(BriefReady.column(freshRead, now: boardNow) == .thisWeek, "a fresh email to read is This week")
+        check(BriefReady.column(oldRead, now: boardNow) == .whenever, "an older email to read is Whenever")
+        check(BriefReady.column(tabRead, now: boardNow) == .whenever, "an email to read with no time is Whenever")
+        func dueIn(_ seconds: Double?) -> ProactiveTodo {
+            var todo = ProactiveTodo(id: "d", title: "Form", source: "mail")
+            todo.dueTs = seconds.map { boardNow + $0 }
+            return todo
+        }
+        check(BriefReady.column(dueIn(-day), now: boardNow) == .actNow, "overdue is Act now")
+        check(BriefReady.column(dueIn(day), now: boardNow) == .actNow, "due tomorrow is Act now")
+        check(BriefReady.column(dueIn(4 * day), now: boardNow) == .thisWeek, "due in four days is This week")
+        check(BriefReady.column(dueIn(nil), now: boardNow) == .thisWeek, "a to-do with no date is This week")
+        check(BriefReady.column(dueIn(10 * day), now: boardNow) == .whenever, "due in ten days is Whenever")
+        // Its reply mark: drafted (one tap from sending), Harbor can draft, or none.
+        let canAnswer = ProactiveThread(id: "e6", source: "mail", who: "Dana", title: "Lab", needsReply: true,
+                                        replyRef: ["message_id": "<m1@x>"])
+        check(BriefReady.replyState(card: draftedMail) == .drafted, "a drafted reply is marked drafted")
+        check(BriefReady.replyState(card: remindMail) == .none, "a card with no draft is not")
+        check(BriefReady.replyState(canAnswer) == .canDraft, "a reply Harbor can write is marked so")
+        check(BriefReady.replyState(tabMail) == .none, "no message id: Harbor can't draft it")
+        check(BriefReady.replyState(freshRead) == .none, "nothing to answer: no mark")
+        check(BriefReady.replyMark(.drafted) == "Reply drafted" && BriefReady.replyMark(.canDraft) == "Harbor can draft"
+                && BriefReady.replyMark(.none) == nil, "the mark's words")
+        check(BriefReady.replyMarkHelp(.drafted)?.contains("only when you tap Send") == true
+                && BriefReady.replyMarkHelp(.canDraft)?.contains("Nothing sends by itself") == true,
+              "the mark says nothing goes out without a tap")
+        check(BriefReady.draftedCount(2) == "2 drafted" && BriefReady.draftedCount(0) == nil, "ACT NOW counts its drafted replies")
         print("Proactive checks: \(count) passed")
     }
 }
