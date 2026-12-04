@@ -961,6 +961,21 @@ func dayTodoChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: Doubl
     check(!none.items.contains { $0.style == .todo }, "without to-dos nothing new is drawn")
 
     // Still to fit: the planner's leftovers, then to-dos with no time today.
+    // Emails, texts and the grouped "Review 8 emails" wait in the Brief, not in Day's Still to fit.
+    let messageTodos = [DayTodoInput(id: "m", title: "Reply to Dana", source: "mail", who: "Dana", due: nil, dueLabel: "", kind: "", done: false),
+                        DayTodoInput(id: "x", title: "Text Jo back", source: "messages", who: "Jo", due: nil, dueLabel: "", kind: "", done: false),
+                        DayTodoInput(id: "r", title: "Buy stamps", source: "reminders", who: "", due: nil, dueLabel: "", kind: "", done: false)]
+    let reviews = [(id: "g", title: "Review 8 emails · Orientation team +5", reason: ""), (id: "p", title: "Problem set 4", reason: "")]
+    let leaving = DayTimeline.stillToFit(todos: messageTodos, unscheduled: reviews, blocks: [], now: 0, dayStart: 0, dayEnd: 86_400,
+                                         isToday: true, leavingMessages: true, dayClock: { _ in "" })
+    check(leaving.map(\.title) == ["Problem set 4", "Buy stamps"], "Day leaves emails, texts and grouped mail reviews to the Brief")
+    let keeping = DayTimeline.stillToFit(todos: messageTodos, unscheduled: reviews, blocks: [], now: 0, dayStart: 0, dayEnd: 86_400,
+                                         isToday: true, dayClock: { _ in "" })
+    check(keeping.count == 5, "without it, Still to fit lists them as before")
+    check(DayTimeline.isMessageReview("Review 3 messages · Jo") && !DayTimeline.isMessageReview("Review 3 notes")
+            && !DayTimeline.isMessageReview("Review: lecture notes"), "only a grouped email or message review is mail")
+    check(DayTimeline.messagesWaitingLine(1) == "1 email or text waits in the Brief"
+            && DayTimeline.messagesWaitingLine(6) == "6 emails and texts wait in the Brief", "Day says how many wait in the Brief")
     let fit = DayTimeline.stillToFit(
         todos: todos, unscheduled: [(id: "t1", title: "Essay outline", reason: "Needs 45 min; the largest gap is 30 min"),
                                     (id: "t2", title: "nothing", reason: "")],

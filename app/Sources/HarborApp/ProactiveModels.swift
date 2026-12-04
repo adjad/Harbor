@@ -970,3 +970,123 @@ enum BriefBuilding {
         return "Showing what's here · " + joined(names) + (names.count == 1 ? " hasn't" : " haven't") + " come in yet"
     }
 }
+
+extension BriefReady {
+    // MARK: Emails and texts as pages of the large card
+
+    /// A to-do's page id, apart from any card's.
+    static func todoPageID(_ id: String) -> String { "todo:" + id }
+
+    /// The emails and texts Day's Still to fit used to list: the open to-dos
+    /// made from mail or texts, each once, none a card already shows.
+    static func messageTodos(_ todos: [ProactiveTodo], cardIDs: Set<String>,
+                             isOpen: (ProactiveTodo) -> Bool) -> [ProactiveTodo] {
+        var seen = Set<String>()
+        return todos.filter { todo in
+            guard DayTimeline.isMessageSource(todo.source), isOpen(todo),
+                  !(todo.cardID.map(cardIDs.contains) ?? false) else { return false }
+            return seen.insert(DayTimeline.todoKey(todo.title)).inserted
+        }
+    }
+
+    /// Its tag: OVERDUE, DUE when it has a date, else TO DO.
+    static func todoTag(_ todo: ProactiveTodo, now: Double) -> String {
+        guard let due = todo.dueTs else { return "TO DO" }
+        return due < now ? "OVERDUE" : "DUE"
+    }
+
+    /// "MAIL · TODAY": where it came from and its due line.
+    static func todoMeta(_ todo: ProactiveTodo) -> String {
+        [DayTimeline.sourceName(todo.source), todo.dueLabel].filter { !$0.isEmpty }.joined(separator: " · ").uppercased()
+    }
+
+    /// Who sent it, or nil.
+    static func todoFrom(_ todo: ProactiveTodo) -> String? {
+        let who = todo.shownWho.trimmingCharacters(in: .whitespaces)
+        return who.isEmpty ? nil : "From " + who
+    }
+
+    /// What Harbor already did with it.
+    static func todoDid(_ todo: ProactiveTodo, addedToDay: Bool) -> String {
+        if addedToDay { return "Added to your Day" }
+        let from = DayTimeline.sourceName(todo.source) == "Texts" ? "this text" : "this email"
+        return "Harbor made a to-do from " + from
+    }
+
+    // MARK: The Emails tab
+
+    /// READY FOR YOU's two tabs: what Harbor got ready, and the emails to read.
+    enum Tab: String { case ready, emails }
+
+    /// An email's page id, apart from any card's or to-do's.
+    static func emailPageID(_ id: String) -> String { "mail:" + id }
+
+    /// Mail, not texts.
+    static func isEmail(_ source: String) -> Bool {
+        let source = source.lowercased()
+        return source == "mail" || source == "email"
+    }
+
+    /// The emails Harbor flagged that are still open, in the Brief's order
+    /// (replies first): the Emails tab's pages. Texts stay in NEEDS ATTENTION.
+    static func emailThreads(_ threads: [ProactiveThread]) -> [ProactiveThread] {
+        threads.filter { isEmail($0.source) }
+    }
+
+    /// A drafted reply to an email: a card that sends a draft and whose sources are all mail.
+    /// It keeps its draft and Send on the Emails tab. (A reminder made from mail stays on Ready.)
+    static func isEmailCard(_ card: ProactiveCard) -> Bool {
+        card.action?.sendsDraft == true && !card.sources.isEmpty && card.sources.allSatisfy { isEmail($0.kind) }
+    }
+
+    /// The open to-dos made from email that no thread or reply card already shows
+    /// (the same sender), so an email is never two pages.
+    static func emailTodos(_ todos: [ProactiveTodo], besides threads: [ProactiveThread],
+                           cards: [ProactiveCard]) -> [ProactiveTodo] {
+        // "Sam Rivera, recruiter" and "Sam Rivera" are one sender.
+        func key(_ who: String) -> String {
+            let name = BriefPlate.who(who).split(separator: ",", maxSplits: 1).first.map(String.init) ?? ""
+            return name.trimmingCharacters(in: .whitespaces).lowercased()
+        }
+        var shown = Set(threads.map { key($0.who) })
+        for card in cards { for source in card.sources { shown.insert(key(source.who)) } }
+        shown.remove("")
+        return todos.filter { isEmail($0.source) && !shown.contains(key($0.who)) }
+    }
+
+    /// The to-dos not made from email (texts, anything else): they stay on Ready.
+    static func otherTodos(_ todos: [ProactiveTodo]) -> [ProactiveTodo] { todos.filter { !isEmail($0.source) } }
+
+    /// The tab showing, or nil for no tabs (no email is open). The Emails tab
+    /// stays while any email is open; it shows by itself when nothing else is ready.
+    static func tab(chosen: Tab?, readyItems: Int, emails: Int) -> Tab? {
+        guard emails > 0 else { return nil }
+        if readyItems == 0 { return .emails }
+        return chosen ?? .ready
+    }
+
+    /// REPLY when it needs an answer, else TO READ.
+    static func emailTag(_ thread: ProactiveThread) -> String { thread.needsReply ? "REPLY" : "TO READ" }
+
+    /// "MAIL · 9:14 AM".
+    static func emailMeta(_ thread: ProactiveThread, time: String) -> String {
+        ["Mail", time].filter { !$0.isEmpty }.joined(separator: " · ").uppercased()
+    }
+
+    /// Its heading: the subject, else the summary.
+    static func emailTitle(_ thread: ProactiveThread) -> String {
+        let title = thread.title.trimmingCharacters(in: .whitespaces)
+        return title.isEmpty ? (thread.summary.isEmpty ? BriefMail.noSubject : thread.summary) : title
+    }
+
+    /// The summary under the heading, unless the heading already is it.
+    static func emailSummary(_ thread: ProactiveThread) -> String? {
+        let summary = thread.summary.trimmingCharacters(in: .whitespaces)
+        return summary.isEmpty || summary == emailTitle(thread) ? nil : summary
+    }
+
+    /// What Harbor already did with it.
+    static func emailDid(_ thread: ProactiveThread) -> String {
+        thread.needsReply ? "Harbor flagged this as needing your reply" : "Harbor flagged this as worth reading"
+    }
+}
