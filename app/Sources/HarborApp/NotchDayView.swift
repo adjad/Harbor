@@ -687,7 +687,8 @@ struct NotchDayView: View {
     /// What follows Old reminders in today's order.
     @ViewBuilder private func dayRest(_ plan: TodayPlan) -> some View {
         let fit = stillToFit(plan)
-        if !fit.isEmpty { fitSection(fit) }
+        let waiting = messagesWaiting(plan)
+        if !fit.isEmpty || waiting > 0 { fitSection(fit, waiting: waiting) }
         let school = schoolThisWeek(plan)
         if !school.isEmpty { schoolSection(school) }
     }
@@ -735,8 +736,13 @@ struct NotchDayView: View {
             unscheduled: plan.displayUnscheduled.map { (id: $0.task_id, title: $0.title, reason: $0.reason) },
             blocks: blocks, needs: plan.dayNeeds, now: today.now.timeIntervalSince1970,
             dayStart: bounds.start.timeIntervalSince1970,
-            dayEnd: bounds.end.timeIntervalSince1970, isToday: today.isShowingCurrentDay,
+            dayEnd: bounds.end.timeIntervalSince1970, isToday: today.isShowingCurrentDay, leavingMessages: true,
             dayClock: { NotchChrome.dayClock($0, zone: today.timezone, locale: today.clockLocale) })
+    }
+
+    /// The open emails and texts the Brief shows as cards instead (BriefReady.messageTodos).
+    private func messagesWaiting(_ plan: TodayPlan) -> Int {
+        dayTodos(plan).filter { !$0.done && DayTimeline.isMessageSource($0.source) }.count
     }
 
     private func proactiveTodo(_ id: String?) -> ProactiveTodo? {
@@ -745,7 +751,9 @@ struct NotchDayView: View {
 
     /// "Still to fit": what the planner couldn't place and to-dos with no time
     /// today, each with where it came from.
-    private func fitSection(_ rows: [DayFitRow]) -> some View {
+    /// Emails and texts aren't rows here: one line says how many wait in the
+    /// Brief, and opens it.
+    private func fitSection(_ rows: [DayFitRow], waiting: Int = 0) -> some View {
         let shown = Array(rows.prefix(5))
         return VStack(alignment: .leading, spacing: 5) {
             Text("STILL TO FIT").font(.harbor(size: 10, design: .monospaced)).foregroundStyle(Theme.textMuted)
@@ -755,10 +763,30 @@ struct NotchDayView: View {
                 Text("+\(rows.count - shown.count) more in the Brief").font(.harbor(size: 11)).foregroundStyle(Theme.textMuted)
                     .padding(.leading, 24)
             }
+            if waiting > 0 { messagesWaitingRow(waiting) }
         }
         .padding(.top, 2)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Still to fit")
+    }
+
+    /// "3 emails and texts wait in the Brief ›": opens the Brief, where each is a card.
+    private func messagesWaitingRow(_ count: Int) -> some View {
+        let line = DayTimeline.messagesWaitingLine(count)
+        return Button { model.tab = .brief } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 9) {
+                Image(systemName: "envelope").font(.harbor(size: 11)).foregroundStyle(Theme.textMuted).frame(width: 15)
+                Text(line).font(.harbor(size: 13)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                Image(systemName: "chevron.right").font(.harbor(size: 8, weight: .bold)).foregroundStyle(Theme.textMuted)
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 24)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Each one is a card in the Brief, with a summary and what you can do")
+        .accessibilityLabel(line)
+        .accessibilityHint("Opens the Brief")
     }
 
     /// Today only: school work due later this week, for reference. What is due
