@@ -2123,13 +2123,33 @@ def test_yielding_to_run_now_keeps_availability_and_lets_the_forced_tick_interpr
         assert allowed is False
         return dict(state="cancelled", patterns=[], demands=[])
     fake.interpret = interpret
-    published = object()
     try:
+        published = dict(epoch=rt.local_engine().signal_settings()["epoch"], result={})
         rt._availability_cache = published
         rt._refresh_availability(NOW)
         assert rt._availability_attempt == 0.0
         assert rt._availability_cache is published
         assert rt._interpret_timeouts == 0 and rt._interpret_retry_at == 0.0
         assert NOW - rt._availability_attempt >= br.INGEST_EVERY_S   # the next tick wants it
+    finally:
+        rt.close()
+
+
+def test_a_yield_never_brings_back_a_cache_from_other_settings(tmp_path, monkeypatch):
+    # stop(), a cancel or a settings change clears what was learned; a pass that
+    # yielded to Run now must not put it back.
+    rt = _backoff_runtime(tmp_path, monkeypatch, [False])
+
+    def interpret(*a, admit, **kw):
+        rt._run_waiting = 1
+        admit()
+        rt._run_waiting = 0
+        return dict(state="cancelled", patterns=[], demands=[])
+    rt._interpreter.interpret = interpret
+    try:
+        rt._availability_cache = dict(epoch="an-older-epoch", result={})
+        rt._refresh_availability(NOW)
+        assert rt._availability_cache is None
+        assert rt._availability_attempt == 0.0
     finally:
         rt.close()

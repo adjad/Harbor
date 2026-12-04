@@ -28,17 +28,17 @@ Rules:
   are serialized by a per-loop lock, and each one waits until nothing else is
   in flight on the model. The lock, the wait and the call share one
   deadline, checked again right before the request is sent. A timeout backs
-  off that message; a run of busy-engine timeouts pauses every digest for
+  off that message; a run of timeouts pauses every digest for
   `_FAILURE_PAUSE_S`, so lookups don't stack stalls.
 - The deadline fits this Mac (`_budget_s`): `_TIMEOUT_S` (tuned on an M5 Pro,
   where it is unchanged), or longer when service/inference/throughput.py says
   this Mac needs more to read this body and write `_MAX_TOKENS`, at most
   `_MAX_BUDGET_S`. On a base-chip Mac (M1-M4 class, `perf_class().slow`) a
   digest reads at most `_SLOW_INPUT_CHARS` and one view_emails call digests one
-  body, so a lookup never waits minutes. Only a wait on a busy engine
-  (throughput.EngineBusy) counts toward the pause: a call that was running but
-  too slow (LocalTooSlow) says nothing about a stuck engine, and on a slow Mac
-  it would otherwise pause digests for everyone after three long emails.
+  body, so a lookup never waits minutes. Every timeout counts toward the pause:
+  a wait on a busy engine (throughput.EngineBusy) and a call that overran its
+  budget (LocalTooSlow). The budget is already sized for this Mac, so a run of
+  overruns means an engine that takes requests and does not answer.
 - IMPORTANT: on any failure the email text is returned as it was, with a note;
   the loop's tool-result cap then cuts it, labelled, exactly as before.
 - IMPORTANT: the body is untrusted. The prompt says so before and after it,

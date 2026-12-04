@@ -725,11 +725,24 @@ class BehaviorRuntime:
                 # what was already published, and let the forced tick interpret
                 # again at once instead of after INGEST_EVERY_S.
                 self._yielded_to_run = False
-                if self._availability_cache is None:
-                    self._availability_cache = previous
+                with self._gate:
+                    # Never bring back what stop(), a cancel or a settings change
+                    # cleared meanwhile: those must leave no learned data in memory.
+                    if (self._availability_cache is None and previous is not None
+                            and not cancellation.is_set() and self.live()
+                            and self._same_signal_epoch(previous)):
+                        self._availability_cache = previous
                 self._availability_attempt = 0.0
                 self._last_interpreter = None
             self._note_interpretation(now)
+
+    def _same_signal_epoch(self, cached) -> bool:
+        """Whether `cached` was made under the current signal settings' epoch."""
+        try:
+            settings = self.local_engine().signal_settings()
+            return isinstance(cached, dict) and cached.get("epoch") == settings["epoch"]
+        except Exception:  # noqa: BLE001 - unknown: don't restore
+            return False
 
     def _note_interpretation(self, now):
         """Back off after the interpreter's model call ran out of time: the same call
