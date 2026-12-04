@@ -739,3 +739,17 @@ def test_platform_tests_refuse_anything_but_a_temporary_harbor_home(tmp_path):
             check_isolated(unsafe)
     assert check_isolated(str(tmp_path / "harbor")) == (tmp_path / "harbor").resolve()
     assert MOE_DIR.resolve() == check_isolated(os.environ["HARBOR_HOME"])
+
+
+def test_settings_asks_for_a_native_read_after_turning_on_or_picking_chats():
+    delegate = _swift("AppDelegate.swift")
+    assert "PlatformsModel.shared.syncNative = { [weak model] platform in" in delegate
+    assert "model?.onSyncAssistantSources?([platform])" in delegate
+    model = _swift("PlatformsModel.swift")
+    connect = model[model.index("func connect(_ id: String)"):model.index("func disconnectAndErase")]
+    assert "if info.nativeReader { await readNow(id, untilChats: true) }" in connect
+    deliver = model[model.index("private func deliver"):]
+    confirmed = deliver[deliver.index("case .confirmed"):deliver.index("case .resend")]
+    assert "await readNow(id, untilChats: false)" in confirmed
+    reader = _swift("WhatsAppReader.swift")
+    assert "if force { forceAgain = true }" in reader and "if again { run(force: true) }" in reader

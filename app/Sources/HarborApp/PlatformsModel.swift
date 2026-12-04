@@ -164,6 +164,9 @@ final class PlatformsModel: ObservableObject {
 
     private var revisions: [String: Int] = [:]
     let live: Bool
+    /// Asks the app to read a native-reader platform now (AppDelegate sets it to
+    /// the sync_assistant_sources_now path). Nil in fixtures.
+    var syncNative: ((String) -> Void)?
 
     init(live: Bool = true) { self.live = live }
 
@@ -287,6 +290,10 @@ final class PlatformsModel: ObservableObject {
             case .confirmed(let held):
                 pending.remove(id)
                 selected[id] = held
+                if platforms.first(where: { $0.id == id })?.nativeReader == true {
+                    // The newly picked chats' messages are read now, not at the next tick.
+                    await readNow(id, untilChats: false)
+                }
                 await refresh()
                 return
             case .resend(let next):
@@ -301,6 +308,20 @@ final class PlatformsModel: ObservableObject {
                 await refresh()
                 return
             }
+        }
+    }
+
+    /// A native reader's read now (the sync_assistant_sources_now path). Right after
+    /// turning it on, the chat list is looked for again a few times, as the read
+    /// posts it a moment later.
+    private func readNow(_ id: String, untilChats: Bool) async {
+        guard live, let syncNative else { return }
+        syncNative(id)
+        guard untilChats else { return }
+        for _ in 0..<8 {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await loadChannels(id)
+            if !(channels[id] ?? []).isEmpty { return }
         }
     }
 
@@ -326,7 +347,11 @@ final class PlatformsModel: ObservableObject {
         if let reply, let info = PlatformsParse.platform(reply) {
             replace(info)
             if !info.connected, !info.detail.isEmpty { notes[id] = info.detail }
-            if info.connected { notes[id] = nil; await loadChannels(id, rediscover: true) }
+            if info.connected {
+                notes[id] = nil
+                await loadChannels(id, rediscover: true)
+                if info.nativeReader { await readNow(id, untilChats: true) }
+            }
         }
     }
 

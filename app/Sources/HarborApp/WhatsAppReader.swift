@@ -38,6 +38,8 @@ final class WhatsAppReader {
     private let lock = NSLock()
     private var inFlight = false
     private var lastSignature = ""
+    /// A forced read was asked for while one was running (guarded by `lock`).
+    private var forceAgain = false
     private var lastReadAt = Date.distantPast
     static let tick: TimeInterval = 60
     static let fullReadEvery: TimeInterval = 300
@@ -62,7 +64,13 @@ final class WhatsAppReader {
 
     private func run(force: Bool) {
         lock.lock()
-        if inFlight { lock.unlock(); return }
+        if inFlight {
+            // A read asked for now (a chat just picked) while one is running: one
+            // more forced read follows it, instead of waiting for the next tick.
+            if force { forceAgain = true }
+            lock.unlock()
+            return
+        }
         inFlight = true
         lock.unlock()
         Task.detached(priority: .utility) { [weak self] in
@@ -72,7 +80,12 @@ final class WhatsAppReader {
     }
 
     private func finished() {
-        lock.lock(); inFlight = false; lock.unlock()
+        lock.lock()
+        inFlight = false
+        let again = forceAgain
+        forceAgain = false
+        lock.unlock()
+        if again { run(force: true) }
     }
 
     private func pass(force: Bool) async {

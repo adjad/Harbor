@@ -2137,6 +2137,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if sources.contains("browser_history") { self.browserHistoryReader?.sync() }
             if sources.contains("whatsapp") { self.whatsAppReader?.sync() }
         }
+        // Settings › Apps asks for the same read after turning a native-reader app
+        // on or changing its picked chats, so the picker fills without a wait.
+        PlatformsModel.shared.syncNative = { [weak model] platform in
+            model?.onSyncAssistantSources?([platform])
+        }
         model.onMailMemoryRead = { [weak self] payload in
             self?.mailMemoryReader?.handle(payload) ?? false
         }
