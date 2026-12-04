@@ -224,7 +224,8 @@ struct NotchIdeateView: View {
             Text(ideate.current?.name ?? "New idea").font(.harbor(.headline, weight: .semibold))
                 .foregroundStyle(Theme.textPrimary).lineLimit(1)
             if ideate.isActive {
-                Text(ideate.status.text).font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
+                Text(ideate.conversation.messages.last?.id == -1 ? "Writing…" : ideate.status.text)
+                    .font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
             }
             Spacer(minLength: 0)
             if !ideate.isActive {

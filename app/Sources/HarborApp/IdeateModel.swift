@@ -385,7 +385,7 @@ final class IdeateModel: ObservableObject {
         let recent = [
             IdeateIdeaSummary(id: "p3", name: "Plant shop names", kind: .brainstorm, status: .done, updatedAt: 3),
             IdeateIdeaSummary(id: "p2", name: "Birthday party plan", kind: .sketch, status: .done, updatedAt: 2),
-            IdeateIdeaSummary(id: "p1", name: "Toast for my sister", kind: .write, status: .done, updatedAt: 1),
+            IdeateIdeaSummary(id: "p1", name: "Bike shop tagline", kind: .write, status: .done, updatedAt: 1),
         ]
         let prompts: [IdeateKind: String] = [
             .brainstorm: "Names for a plant shop", .refine: "A podcast about local history",
