@@ -42,8 +42,27 @@ INTENTS = INTENT_GUILDS | INTENT_GUILD_MESSAGES | INTENT_DIRECT_MESSAGES | INTEN
 FATAL_CLOSE_CODES = {4004, 4010, 4011, 4012, 4013, 4014}
 # Closes after which the old session cannot be resumed.
 FRESH_CLOSE_CODES = {4003, 4007, 4009}
+DEFAULT_GATEWAY = "wss://gateway.discord.gg"
+_GATEWAY_DOMAINS = ("discord.gg", "discord.com")
 BACKOFF_START_S = 1.0
 BACKOFF_MAX_S = 60.0
+
+
+def safe_gateway_url(url) -> bool:
+    """Whether a Gateway URL from Discord (GET /gateway/bot, READY's
+    resume_gateway_url) may receive the token: wss:// only, a discord.gg or
+    discord.com host, no credentials, the standard port, no path or query."""
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(str(url or ""))
+        host = (parts.hostname or "").lower()
+        port = parts.port
+    except ValueError:
+        return False
+    return (parts.scheme == "wss" and not parts.username and not parts.password
+            and port in (None, 443) and parts.path in ("", "/") and not parts.query
+            and not parts.fragment
+            and any(host == d or host.endswith("." + d) for d in _GATEWAY_DOMAINS))
 
 
 class GatewayClosed(Exception):
@@ -117,7 +136,8 @@ class GatewaySession:
                  intents: int = INTENTS, jitter: Callable[[], float] = random.random,
                  pause: Callable[[float], Awaitable[Any]] = asyncio.sleep):
         self._token = token
-        self._url = url.rstrip("/")
+        # The token goes only to a checked Discord Gateway host.
+        self._url = (url if safe_gateway_url(url) else DEFAULT_GATEWAY).rstrip("/")
         self._connect = connect
         self._on_dispatch = on_dispatch
         self._on_state = on_state or (lambda state, code: None)
@@ -183,7 +203,7 @@ class GatewaySession:
     async def _run_once(self) -> bool:
         """One websocket, from Hello to its close. True when it got as far as
         READY/RESUMED (so the backoff restarts)."""
-        resuming = bool(self.session_id and self.resume_url)
+        resuming = bool(self.session_id and safe_gateway_url(self.resume_url))
         url = (self.resume_url if resuming else self._url).rstrip("/")
         conn = await self._connect(f"{url}/?v={GATEWAY_VERSION}&encoding=json")
         self._conn = conn
@@ -214,7 +234,10 @@ class GatewaySession:
                     kind, data = payload.get("t"), payload.get("d")
                     if kind == "READY":
                         self.session_id = str(data.get("session_id") or "")
-                        self.resume_url = str(data.get("resume_gateway_url") or "")
+                        resume = str(data.get("resume_gateway_url") or "")
+                        # Unchecked: the next connection identifies afresh
+                        # on the default Gateway instead of resuming there.
+                        self.resume_url = resume if safe_gateway_url(resume) else ""
                         healthy = True
                         self._state("ready", None)
                     elif kind == "RESUMED":
