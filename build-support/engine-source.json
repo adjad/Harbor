@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "repo": "jundot/omlx",
-  "tag": "v0.8.4",
-  "omlx_version": "0.8.4",
-  "asset": "oMLX-0.8.4-macos26-27.dmg",
-  "size": 392226048,
-  "sha256": "445c3d42b1ac5dbdd1d8f1eadca0ad4e35dded846026b3ca3d8537dd7ce08a0b"
+  "tag": "v0.8.5",
+  "omlx_version": "0.8.5",
+  "asset": "oMLX-0.8.5-macos26-27.dmg",
+  "size": 396337312,
+  "sha256": "fde2a188deaf4d80ba17a3c1d40723a05db0f90b07a33ddaa030c58d1bd49e39"
 }
