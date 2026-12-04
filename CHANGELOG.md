@@ -4,8 +4,11 @@ All notable changes to Harbor are documented here.
 
 ## [Unreleased]
 
+### Added
+- **Settings › Apps**, the groundwork for WhatsApp, Slack and Discord as connected apps used the way Messages is: each app's status, its tokens (typed in the notch and kept only in your Keychain), Full Disk Access for WhatsApp, a picker for the chats Harbor may read (none until you pick; turning one off erases what Harbor kept from it), and Disconnect & erase. Ask gains `view_chats` and `send_chat`, which appear only once an app is connected, and every send is shown on a card and waits for your yes. The apps themselves aren't connected in this build yet. See [docs/platforms.md](docs/platforms.md).
+
 ### Changed
-- **Settings** all live in the notch now: the gear, ⌘, and the menu bar's Settings… open them there, one section at a time: General, Brief, Voice, Models, Power, Google, Privacy and Advanced. Models holds the engine, cloud keys, local apps and the setup guide. Questions such as Disconnect & erase are asked in the row itself. The Harbor window no longer has a Settings section; its Settings row opens the notch's.
+- **Settings** all live in the notch now: the gear, ⌘, and the menu bar's Settings… open them there, one section at a time: General, Brief, Voice, Models, Power, Google, Apps, Privacy and Advanced. Models holds the engine, cloud keys, local apps and the setup guide. Questions such as Disconnect & erase are asked in the row itself. The Harbor window no longer has a Settings section; its Settings row opens the notch's.
 - **Models has an Advanced page**: the folders the built-in engine finds models in (add, remove, show in Finder, or go back to the usual oMLX folders), sampling for replies on this Mac (temperature, top-p, top-k, or the model's own), and the GPU power limits on battery and in the background.
 
 ### Fixed
