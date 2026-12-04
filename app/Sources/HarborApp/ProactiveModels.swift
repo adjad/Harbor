@@ -1033,6 +1033,30 @@ extension BriefReady {
         threads.filter { isEmail($0.source) }
     }
 
+    /// A drafted reply to an email: a card that sends a draft and whose sources are all mail.
+    /// It keeps its draft and Send on the Emails tab. (A reminder made from mail stays on Ready.)
+    static func isEmailCard(_ card: ProactiveCard) -> Bool {
+        card.action?.sendsDraft == true && !card.sources.isEmpty && card.sources.allSatisfy { isEmail($0.kind) }
+    }
+
+    /// The open to-dos made from email that no thread or reply card already shows
+    /// (the same sender), so an email is never two pages.
+    static func emailTodos(_ todos: [ProactiveTodo], besides threads: [ProactiveThread],
+                           cards: [ProactiveCard]) -> [ProactiveTodo] {
+        // "Sam Rivera, recruiter" and "Sam Rivera" are one sender.
+        func key(_ who: String) -> String {
+            let name = BriefPlate.who(who).split(separator: ",", maxSplits: 1).first.map(String.init) ?? ""
+            return name.trimmingCharacters(in: .whitespaces).lowercased()
+        }
+        var shown = Set(threads.map { key($0.who) })
+        for card in cards { for source in card.sources { shown.insert(key(source.who)) } }
+        shown.remove("")
+        return todos.filter { isEmail($0.source) && !shown.contains(key($0.who)) }
+    }
+
+    /// The to-dos not made from email (texts, anything else): they stay on Ready.
+    static func otherTodos(_ todos: [ProactiveTodo]) -> [ProactiveTodo] { todos.filter { !isEmail($0.source) } }
+
     /// The tab showing, or nil for no tabs (no email is open). The Emails tab
     /// stays while any email is open; it shows by itself when nothing else is ready.
     static func tab(chosen: Tab?, readyItems: Int, emails: Int) -> Tab? {

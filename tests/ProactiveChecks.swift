@@ -516,6 +516,26 @@ struct ProactiveChecks {
               "an email's page id is its own")
         check(BriefReady.emailDid(tabMail).contains("reply") && BriefReady.emailDid(tabRead).contains("reading"),
               "an email says what Harbor did")
+        // The Emails tab is the one place for email: drafted replies, threads and mail to-dos.
+        let draftedMail = ProactiveCard(id: "c-reply", title: "Reply to Dana", sources: [.init(kind: "mail", ref: "mail:x1", who: "Dana Okafor")],
+                                      action: .init(method: "email_reply", draft: "Hi Dana, Friday works."))
+        let remindMail = ProactiveCard(id: "c-remind", title: "Remind me", sources: [.init(kind: "mail", ref: "mail:x1", who: "Dana Okafor")],
+                                       action: .init(method: "reminder"))
+        let draftedText = ProactiveCard(id: "c-text", title: "Reply to Jo", sources: [.init(kind: "messages", ref: "msg:j1", who: "Jo")],
+                                      action: .init(method: "text_reply", draft: "ok"))
+        check(BriefReady.isEmailCard(draftedMail) && !BriefReady.isEmailCard(remindMail) && !BriefReady.isEmailCard(draftedText)
+                && !BriefReady.isEmailCard(ProactiveCard(id: "bare")), "a drafted reply to an email is an Emails page; texts and reminders stay on Ready")
+        let todoMail = ProactiveTodo(id: "q1", title: "Send the form", source: "mail", who: "Pat Lin")
+        let todoDup = ProactiveTodo(id: "q2", title: "Lab report due", source: "mail", who: "Dana Okafor")
+        let todoSame = ProactiveTodo(id: "q3", title: "Sign up", source: "email", who: "club team")
+        let todoTitled = ProactiveTodo(id: "q5", title: "Confirm", source: "mail", who: "Dana Okafor, registrar")
+        let todoText = ProactiveTodo(id: "q4", title: "Call back", source: "messages", who: "Jo")
+        let todoAll = [todoMail, todoDup, todoSame, todoText, todoTitled]
+        check(BriefReady.emailTodos(todoAll, besides: [tabMail, tabRead], cards: [draftedMail]).map { $0.id } == ["q1"],
+              "a mail to-do joins the tab unless its email already shows (thread or reply card)")
+        check(BriefReady.otherTodos(todoAll).map { $0.id } == ["q4"], "texts' to-dos stay on Ready; no email to-do does")
+        check(BriefReady.tab(chosen: nil, readyItems: 0, emails: 1) == .emails && BriefReady.tab(chosen: .ready, readyItems: 0, emails: 1) == .emails,
+              "one drafted email is enough for the tabs; with Ready empty, Emails is the default")
         print("Proactive checks: \(count) passed")
     }
 }

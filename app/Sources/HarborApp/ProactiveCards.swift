@@ -99,6 +99,8 @@ final class ProactiveActions: ObservableObject {
     @Published var readyTab: String? = nil
     /// The email the Emails tab shows; nil is the first.
     @Published var emailHeroID: String? = nil
+    /// Whether the Emails tab is the one showing (set as the panel lays out; the pager reads it).
+    var onEmailsTab = false
     /// The one of the Brief's rows that is open: "todos" or "threads".
     @Published var openRow: String? = nil
     /// Replies being written, by thread id. Kept here, not in the composer's
@@ -641,9 +643,14 @@ struct ProactiveBriefSection: View, Equatable {
         var mail: [ProactiveTodo] = []
         /// The emails Harbor flagged that are still open: the Emails tab, one page each.
         var emails: [ProactiveThread] = []
-        var count: Int { asks.count + study.count + found.count + due.count + mail.count + emails.count }
-        /// The Emails tab's pages.
-        var emailPages: [ReadyPage] { emails.map(ReadyPage.email) }
+        /// Reply cards and to-dos made from email: pages of the Emails tab, ahead of / after its threads.
+        var emailCards: [ProactiveCard] = []
+        var emailTodos: [ProactiveTodo] = []
+        var count: Int { asks.count + study.count + found.count + due.count + mail.count + emailPages.count }
+        /// The Emails tab's pages, most important first: drafted replies, the threads, then to-dos.
+        var emailPages: [ReadyPage] {
+            emailCards.map(ReadyPage.card) + emails.map(ReadyPage.email) + emailTodos.map(ReadyPage.todo)
+        }
         /// The large card's pages, one at a time: what asks, then each email or text.
         var pages: [ReadyPage] { asks.map(ReadyPage.card) + mail.map(ReadyPage.todo) }
     }
@@ -682,14 +689,19 @@ struct ProactiveBriefSection: View, Equatable {
 
     private func ready(_ shown: ProactiveState) -> Ready {
         let cards: [ProactiveCard] = liveCards(shown)
-        let asks: [ProactiveCard] = cards.filter { !$0.harborDidThis }
-        let mail: [ProactiveTodo] = BriefReady.messageTodos(
-            shown.todos, cardIDs: Set(asks.map(\.id)),
+        let live: [ProactiveCard] = cards.filter { !$0.harborDidThis }
+        let emailCards: [ProactiveCard] = live.filter(BriefReady.isEmailCard)
+        let asks: [ProactiveCard] = live.filter { !BriefReady.isEmailCard($0) }
+        let messages: [ProactiveTodo] = BriefReady.messageTodos(
+            shown.todos, cardIDs: Set(live.map(\.id)),
             isOpen: { !actions.isDone($0) && !itemActions.isHidden($0.actionRow) })
+        let mail: [ProactiveTodo] = BriefReady.otherTodos(messages)
+        // Every email lands on the Emails tab: drafted-reply cards first, then threads, then to-dos.
         let emails: [ProactiveThread] = BriefReady.emailThreads(listedThreads(shown, cards: cards))
         return Ready(asks: asks, did: cards.filter(\.harborDidThis),
                      study: studyCards.cards, found: foundItems,
-                     due: dueSoon.filter { BriefReady.dueTag(day: $0.day) != nil }, mail: mail, emails: emails)
+                     due: dueSoon.filter { BriefReady.dueTag(day: $0.day) != nil }, mail: mail, emails: emails,
+                     emailCards: emailCards, emailTodos: BriefReady.emailTodos(messages, besides: emails, cards: emailCards))
     }
 
     /// "Found in your mail" while the person has it showing ("live"): every
@@ -763,13 +775,14 @@ struct ProactiveBriefSection: View, Equatable {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         let pages: [ReadyPage] = held.pages
         let rest: [ReadyItem] = readyItems(held)
-        let readyCount: Int = held.count - held.emails.count
+        let readyCount: Int = held.count - held.emailPages.count
         let tab: BriefReady.Tab? = BriefReady.tab(chosen: actions.readyTab.flatMap(BriefReady.Tab.init(rawValue:)),
                                                   readyItems: pages.count + rest.count + held.did.count,
-                                                  emails: held.emails.count)
+                                                  emails: held.emailPages.count)
+        actions.onEmailsTab = tab == .emails
         return VStack(alignment: .leading, spacing: 8) {
             readyHeader(count: held.count)
-            if let tab { readyTabs(tab, ready: readyCount, emails: held.emails.count) }
+            if let tab { readyTabs(tab, ready: readyCount, emails: held.emailPages.count) }
             if proactive.isWorking || actions.analyzePending() { progressRow }
             if !actions.analyzeError.isEmpty {
                 Text(actions.analyzeError).font(.harbor(size: 11)).foregroundStyle(Theme.bad)
@@ -1584,7 +1597,7 @@ struct ProactiveBriefSection: View, Equatable {
     private func turnPage(by step: Int, of pages: [String]) {
         guard pages.count > 1 else { return }
         // The Emails tab keeps its own place, so switching tabs never loses either.
-        let emails: Bool = pages.first.map { $0.hasPrefix(BriefReady.emailPageID("")) } ?? false
+        let emails: Bool = actions.onEmailsTab
         let at: Int = pages.firstIndex { $0 == (emails ? actions.emailHeroID : actions.heroID) } ?? 0
         let next: String = pages[((at + step) % pages.count + pages.count) % pages.count]
         withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) {

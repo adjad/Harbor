@@ -174,13 +174,16 @@ enum NotchQADriver {
             ("brief-threads", .brief, { AnyView(NotchBriefView(model: model, today: today, uncapped: true,
                                                                actions: state { $0.qaReset(expanded: ["t-sam"], replying: "t-sam") })) }),
             ("brief-draft", .brief, { AnyView(NotchBriefView(model: model, today: today,
-                                                             actions: state { $0.qaReset(openDraft: "card-ed", hero: "card-ed") })) }),
-            // An email Harbor made a to-do of, as a page of the large card (Day's Still to fit hands it over).
+                                                             actions: state { $0.qaReset(openDraft: "card-ed", hero: "card-ed", readyTab: "emails", emailHero: "card-ed") })) }),
+            // A text Harbor made a to-do of, as a page of the large card (emails are on the Emails tab) (Day's Still to fit hands it over).
             ("brief-mailcard", .brief, { AnyView(NotchBriefView(model: model, today: today,
-                                                                actions: state { $0.qaReset(hero: BriefReady.todoPageID("todo-sam")) })) }),
+                                                                actions: state { $0.qaReset(hero: BriefReady.todoPageID("todo-jo")) })) }),
             // READY FOR YOU's Emails tab: one email Harbor flagged, as a page.
             ("brief-emails", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                               actions: state { $0.qaReset(readyTab: "emails") })) }),
+            // The same tab on its first page: Dana's drafted reply, with its draft and Send, ahead of the rest.
+            ("brief-emails-drafted", .brief, { AnyView(NotchBriefView(model: model, today: today,
+                                                                      actions: state { $0.qaReset(readyTab: "emails", emailHero: "card-ed") })) }),
             ("brief-working", .brief, { AnyView(NotchBriefView(model: model, today: working, actions: state())) }),
             ("brief-judge", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                              actions: state { $0.qaReset(account: judgeAccount) })) }),
