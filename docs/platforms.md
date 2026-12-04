@@ -755,24 +755,36 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
   - The bot token must belong to the same workspace, or it is ignored.
 - **Chats** come from `users.conversations`, one type at a time and paginated:
   public and private channels, group DMs and DMs.
-  - Every label carries the kind and the workspace: `#general (Example Team)`,
-    `#plans (private, Example Team)`, `Group: ana, ben (Example Team)` and
-    `Sam Rivera (DM, Example Team)`.
-  - Names come from `users.info`. Control, bidi and other invisible characters
-    are removed, whitespace is collapsed and names are cut to 80 characters.
-  - A person's name never starts with `#` or `@`, so a DM can't pass for a
-    channel. A request that matches both a channel and such a person is
-    refused as ambiguous.
+  - Labels are bare names, cleaned with `names.clean_name`: `#general`,
+    `ana, ben` for a group DM, and `Sam Rivera` for a DM.
+  - The kind comes from `Channel.kind` and the workspace from `group_label`.
+    `describe_target` builds the card and receipt line with
+    `names.describe_channel`, e.g. "Slack direct message with Sam Rivera in
+    Example Team". A person called `#general` still reads as a direct message.
+  - A request that matches both a picked channel and a picked person (`#general`)
+    is refused as ambiguous.
+  - Every name resolved through `users.info` is handed to
+    `names.register("slack", …)` for cloud masking. That covers DM partners,
+    message senders, and people `<@…>`-mentioned in a picked chat.
   - Archived chats and deleted users are left out.
-  - If a type's scope is missing, that type is skipped and the scope is named.
-    Any other failure keeps the old list, because a partial list would
-    deselect chats.
-  - A picked chat that the listing left out is looked up on its own with
-    `conversations.info`. It is let go only when Slack says it is gone: not
-    found, archived, or you're no longer a member. On any other failure the
-    last known entry is kept.
-  - Past `selection.MAX_CHANNELS` (2,000), every picked chat is still kept and
-    the rest are cut. The status says how many aren't shown.
+  - `list_channels` returns a `Discovery`.
+    - It is `complete`, with the workspace in `complete_groups`, only when
+      every conversation type was listed in full.
+    - A type skipped for a missing scope (which is named in the status), any
+      other listing error, more pages than Harbor reads, or the cut at
+      `selection.MAX_CHANNELS` makes it partial, so nothing is retired.
+    - A token error keeps the old list.
+    - A picked chat that a complete listing no longer shows is kept by
+      `selection` and marked not found, and `send_chat` refuses it.
+  - Past `selection.MAX_CHANNELS` (2,000), every picked chat is kept and the
+    rest are cut. The status says how many aren't shown.
+  - The owner: the listener resolves the owner's own Slack names in the
+    background. `adapter.owner_user_id()` and `adapter.owner_names()` give the
+    real name first, then the display name and the handle; the list is `[]`
+    until resolved.
+    - An incoming `<@owner>` is stored as `@<real name>`.
+    - The owner's own messages are stored with `direction="out"`,
+      `sender_id` set to the owner's Slack id, and `sender_name` set to "You".
 - **Reading** never fetches a chat that isn't picked. Every history call and
   every store write checks `selection.is_selected` first.
   - With an app token, events arrive over Socket Mode. Each envelope is

@@ -27,22 +27,25 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
 
 from service.platforms import credentials, selection
 from service.platforms.base import (AdapterStatus, Capabilities, Channel, CredentialField,
-                                    PlatformAdapter, SendResult, Setup)
+                                    Discovery, PlatformAdapter, SendResult, Setup)
+from service.platforms.names import clean_name, describe_channel
+from service.platforms.names import register as register_names
 from service.platforms.slack_api import (AUTH_ERRORS, DispatchUnknown, NotDispatched,
                                          RateLimited, SlackError, SlackHTTP)
 from service.platforms.slack_events import (DELETE, EDIT, FloodGuard, SeenSet, channel_kind,
-                                            chat_label, clean_name, event_kind, is_noise,
-                                            label_name, message_id, mpim_label,
+                                            event_kind, is_noise, message_id, mpim_label,
                                             neutralise_broadcasts, permalink, plain_text,
                                             strip_mention, ts_float)
 
 PLATFORM = "slack"
+_MENTIONED = re.compile(r"<@([UW][A-Z0-9]+)(?:\|[^>]*)?>")
 
 # What the owner's user token needs, by what it is for.
 USER_SCOPES = {
@@ -341,11 +344,28 @@ class SlackAdapter(PlatformAdapter):
         profile = user.get("profile") or {}
         names = [str(profile.get("real_name") or user.get("real_name") or ""),
                  str(profile.get("display_name") or ""), str(user.get("name") or "")]
-        names = [clean_name(n, person=True) for n in names]
+        names = [clean_name(n) for n in names]
         best = next((n for n in names if n), user_id)
         rt.names[user_id] = best
-        rt.aliases[user_id] = {n.casefold() for n in names if n}
+        rt.aliases[user_id] = {n.casefold().lstrip("#@").strip() for n in names if n}
+        register_names(PLATFORM, [n for n in names if n])   # cloud masking covers them
         return best
+
+    def owner_names(self) -> list[str]:
+        """The owner's own Slack names (real name, display name, handle), once
+        resolved by the listener; [] before that. For recognising mentions of
+        the owner (an incoming <@owner> is stored as "@<real name>")."""
+        rt = self.__dict__.get("_runtime")
+        conn = rt.conn if rt else None
+        if conn is None or conn.user_id not in rt.names:
+            return []
+        first = rt.names[conn.user_id]
+        others = sorted(a for a in rt.aliases.get(conn.user_id, set()) if a != first.casefold())
+        return [first, *others]
+
+    def owner_user_id(self) -> str:
+        rt = self.__dict__.get("_runtime")
+        return rt.conn.user_id if rt and rt.conn else ""
 
     def _cached_name(self, user_id: str) -> str:
         return self._rt.names.get(user_id, "")
@@ -358,6 +378,7 @@ class SlackAdapter(PlatformAdapter):
             return []
         found: list[Channel] = []
         any_ok = False
+        complete = True
         for kind, scope in _CONVERSATION_TYPES:
             cursor = ""
             try:
@@ -372,53 +393,33 @@ class SlackAdapter(PlatformAdapter):
                     cursor = str((page.data.get("response_metadata") or {}).get("next_cursor") or "")
                     if not cursor:
                         break
+                if cursor:
+                    complete = False          # more pages than Harbor reads
                 any_ok = True
                 rt.missing.discard(scope)
             except SlackError as err:
-                if err.code != "missing_scope":
-                    raise   # a partial list would deselect chats: keep the old one
-                rt.missing.add(scope)
+                if err.code in AUTH_ERRORS:
+                    raise
+                if err.code == "missing_scope":
+                    rt.missing.add(scope)
+                # A type that couldn't be listed: what was seen is partial, so
+                # nothing outside it is retired (selection.set_discovered).
+                complete = False
         if not any_ok:
             raise SlackError("missing_scope", needed=",".join(s for _k, s in _CONVERSATION_TYPES))
-        found = await self._keep_picked(found, conn)
         picked = selection.selected(PLATFORM)
         chosen = [c for c in found if c.id in picked]
         others = [c for c in found if c.id not in picked]
         room = max(0, selection.MAX_CHANNELS - len(chosen))
         rt.truncated = max(0, len(others) - room)
+        if rt.truncated:
+            complete = False
         order = {"channel": 0, "group": 1, "dm": 2}
         kept = chosen + others[:room]
         kept.sort(key=lambda c: (order.get(c.kind, 3), c.label.casefold()))
         rt.kinds = {c.id: c.kind for c in kept}
-        return kept
-
-    async def _keep_picked(self, found: list[Channel], conn: _Conn) -> list[Channel]:
-        """Every picked chat the listing missed is looked up on its own, so a
-        long or partial listing never deselects (and erases) it. Only Slack's
-        own word that it is gone (not found, archived, no longer a member)
-        lets it go; on any other failure the last known entry is kept."""
-        have = {c.id for c in found}
-        previous = {c.id: c for c in selection.discovered(PLATFORM)}
-        for cid in sorted(selection.selected(PLATFORM) - have):
-            try:
-                info = await self._call("conversations.info", conn.user_token, {"channel": cid},
-                                        retries=1)
-            except (NotDispatched, DispatchUnknown, RateLimited):
-                if cid in previous:
-                    found.append(previous[cid])
-                continue
-            except SlackError as err:
-                if err.code not in {"channel_not_found", "not_in_channel", "is_archived"} \
-                        and cid in previous:
-                    found.append(previous[cid])
-                continue
-            convo = info.data.get("channel") or {}
-            if not convo.get("is_im") and not convo.get("is_mpim") and convo.get("is_member") is False:
-                continue
-            channel = await self._channel(convo, conn)
-            if channel is not None:
-                found.append(channel)
-        return found
+        return Discovery(tuple(kept), complete=complete,
+                         complete_groups=frozenset({conn.team_id}) if complete else frozenset())
 
     async def _channel(self, convo: dict, conn: _Conn) -> Channel | None:
         rt = self._rt
@@ -435,15 +436,14 @@ class SlackAdapter(PlatformAdapter):
                 name = await self._user_name(other)
             else:
                 name = other
-            label = chat_label("dm", clean_name(name, person=True) or other, conn.team_name)
+            label = clean_name(name) or other
         elif kind == "group":
-            label = chat_label("group", clean_name(mpim_label(str(convo.get("name") or ""))),
-                               conn.team_name)
+            label = clean_name(mpim_label(str(convo.get("name") or "")))
         else:
-            label = chat_label("channel", clean_name(convo.get("name") or cid, person=True) or cid,
-                               conn.team_name, private=bool(convo.get("is_private")
-                                                            or convo.get("is_group")))
-        return Channel(cid, label[:200], kind, conn.team_id, clean_name(conn.team_name))
+            label = "#" + (clean_name(convo.get("name")) or cid)
+        # Bare names: the kind and the workspace come from Channel.kind and
+        # group_label (names.describe_channel), never from the label.
+        return Channel(cid, label, kind, conn.team_id, clean_name(conn.team_name))
 
     def _kind(self, channel_id: str, channel_type: str = "") -> str:
         kind = self._rt.kinds.get(channel_id)
@@ -470,6 +470,8 @@ class SlackAdapter(PlatformAdapter):
             return False
         user = str(raw.get("user") or "")
         name = "You" if user == conn.user_id else await self._user_name(user)
+        for mentioned in list(dict.fromkeys(_MENTIONED.findall(str(raw.get("text") or ""))))[:10]:
+            await self._user_name(mentioned)   # cached; named in the text and masked
         thread_ts = str(raw.get("thread_ts") or "")
         text = plain_text(raw.get("text") or "", self._cached_name)
         if not text.strip() and raw.get("files"):
@@ -630,6 +632,8 @@ class SlackAdapter(PlatformAdapter):
     async def _run(self) -> None:
         rt = self._rt
         self._spawn(self._drain())
+        if rt.conn is not None:
+            self._spawn(self._user_name(rt.conn.user_id))   # owner_names(), mentions of them
         if rt.conn is not None and rt.conn.bot_token:
             self._spawn(self._deliver_loop())
         backoff = 1.0
@@ -944,7 +948,7 @@ class SlackAdapter(PlatformAdapter):
         aliases = rt.aliases if rt else {}
 
         def label_key(channel: Channel) -> str:
-            return label_name(channel.label)
+            return clean_name(channel.label).casefold().lstrip("#@").strip()
 
         def names(channel: Channel) -> set:
             found = {label_key(channel), channel.id.casefold()}
@@ -968,6 +972,13 @@ class SlackAdapter(PlatformAdapter):
                     "Settings › Apps first.")
         return (f"I can only send to Slack chats you picked in Settings › Apps, and none "
                 f"matches {to!r}.")
+
+    def describe_target(self, target_id: str) -> str:
+        """"Slack channel #general in Example Team", "Slack direct message with
+        Sam Rivera in Example Team": the kind from Channel.kind, never from the
+        name. Sent as the owner (user token), so no posts_as."""
+        channel = selection.channel(PLATFORM, target_id)
+        return describe_channel(self.label, channel) if channel is not None else ""
 
     async def send(self, target: str, text: str) -> SendResult:
         rt = self._rt
