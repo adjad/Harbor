@@ -839,6 +839,8 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_model_led_effect_ownership.py",
     # Real send tools and loop with a fake bridge, synthetic contacts, scripted model.
     "tests/test_send_recipient_preflight.py",
+    # Pure referent rules plus real /agent turns through that same fake bridge; nothing is sent.
+    "tests/test_send_referent.py",
     # Real effect tools and loop with a fake bridge and queue, fake Notes results, scripted model.
     "tests/test_effect_refusal_no_lock.py",
     "tests/test_model_led_1_2_5_boundaries.py",
