@@ -285,13 +285,26 @@ def _plain(text: str) -> str:
     return re.sub(r"[.!]+$", "", text.strip()).strip()
 
 
+_DAY_TOKENS = (1, 2)          # indexes into _TAIL_TOKENS
+_TIME_TOKENS = (3, 4, 5, 6)
+
+
 def _tail_ok(rest: str, *, move: bool = False) -> bool:
+    """Only allowed words after the verb and what to book, with at most one day and one time
+    ("tomorrow friday" or "at 3pm at 4pm" is not a request). A move has its one target after
+    "to"."""
     left = rest.strip()
     if move:
         left = _MOVE_TO.sub("", left).strip()
-    for token in _TAIL_TOKENS:
+    days = times = 0
+    for index, token in enumerate(_TAIL_TOKENS):
+        found = len(token.findall(left))
+        if index in _DAY_TOKENS:
+            days += found
+        elif index in _TIME_TOKENS:
+            times += found
         left = re.sub(r"\s+", " ", token.sub(" ", left)).strip()
-    return not left
+    return not left and days <= 1 and times <= 1
 
 
 def acting(text: str) -> str | None:

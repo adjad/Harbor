@@ -122,7 +122,14 @@ def _ctx(cfg: dict) -> Ctx | None:
     return ctx
 
 
-def _held(state: dict | None, *, skip_request: str = "", skip_booking: str = "") -> list[tuple[float, float]]:
+def _live_hold(hold, now: float) -> bool:
+    """A hold counts only while its calendar call can still be running; one left by a crash
+    stops counting after store.HOLD_TTL_S, even before a write prunes it."""
+    return isinstance(hold, dict) and 0 <= now - float(hold.get("created_at") or 0) < store.HOLD_TTL_S
+
+
+def _held(state: dict | None, *, now: float | None = None, skip_request: str = "",
+          skip_booking: str = "") -> list[tuple[float, float]]:
     """The delegate's own bookings and waiting requests, as busy time (so two people can't
     be given, or book, the same slot before the calendar copy shows the first)."""
     if state is None:
@@ -134,8 +141,9 @@ def _held(state: dict | None, *, skip_request: str = "", skip_booking: str = "")
     for i, r in state["requests"].items():
         if isinstance(r, dict) and i != skip_request:
             out.append((float(r["start_ts"]), float(r["start_ts"]) + int(r["minutes"]) * 60))
+    now = store.clock() if now is None else now
     for h in state.get("holds", {}).values():
-        if isinstance(h, dict):
+        if _live_hold(h, now):
             out.append((float(h["start_ts"]), float(h["start_ts"]) + int(h["minutes"]) * 60))
     return out
 
@@ -148,7 +156,7 @@ def busy_reader(now: float, state: dict | None = None, **skip):
         if not busy.known:
             return busy
         try:
-            held = _held(store.load_state() if state is None else state, **skip)
+            held = _held(store.load_state() if state is None else state, now=now, **skip)
         except store.StateDamaged:
             return freebusy.Busy(False)
         extra = [(max(b, lo), min(f, hi)) for b, f in held if f > lo and b < hi]
@@ -666,7 +674,7 @@ def _meeting_cap(state: dict, key: str, ctx: Ctx) -> bool:
                       and r.get("kind") == "meeting")
     outstanding += sum(1 for b in state["bookings"].values() if isinstance(b, dict) and b.get("key") == key
                        and float(b.get("start_ts") or 0) > ctx.now)
-    outstanding += sum(1 for h in state["holds"].values() if isinstance(h, dict) and h.get("key") == key)
+    outstanding += sum(1 for h in state["holds"].values() if _live_hold(h, ctx.now) and h.get("key") == key)
     return (outstanding >= MEETINGS_OUTSTANDING_PER_PERSON
             or counters["meetings_by"].get(key, 0) >= MEETINGS_PER_PERSON_DAY
             or len(state["requests"]) >= MEETINGS_PENDING_TOTAL
@@ -784,6 +792,17 @@ async def _act(request, key: str, scope: str, person: dict, parsed: parse.Parsed
             if auto:
                 hold_id = store.new_id()
                 await asyncio.to_thread(_reserve, hold_id, key, start, minutes, ctx, True)
+            else:
+                # Saved in the same locked block as the cap and free-time checks above.
+                request_id = store.new_id()
+                record = _record(request, key, scope, id=request_id, kind="meeting", start_ts=start,
+                                 minutes=minutes, created_at=ctx.now)
+
+                def save_request() -> None:
+                    with store.edit() as s:
+                        s["requests"][request_id] = record
+                        _count_meeting(s, key, ctx)
+                await asyncio.to_thread(save_request)
         if auto:
             # The lock is released: the slot is held while the calendar call runs (up to 45 s),
             # so the owner's Approve never waits behind it.
@@ -796,16 +815,6 @@ async def _act(request, key: str, scope: str, person: dict, parsed: parse.Parsed
             actions.notify_owner(f"bookfail:{key}:{int(start)}", f"Harbor couldn't add a meeting "
                                  f"{values['day']} at {values['time']} to your calendar for {who}.")
             return _say(ctx, "meeting_failed"), "failed", ""
-        async with _book_lock():
-            request_id = store.new_id()
-            record = _record(request, key, scope, id=request_id, kind="meeting", start_ts=start,
-                             minutes=minutes, created_at=ctx.now)
-
-            def save_request() -> None:
-                with store.edit() as s:
-                    s["requests"][request_id] = record
-                    _count_meeting(s, key, ctx)
-            await asyncio.to_thread(save_request)
         actions.notify_owner("meet:" + request_id, f"Meeting request: {values['minutes']} {values['day']} at "
                              f"{values['time']}, from {who}. Approve or decline in Settings › Apps.")
         return _say(ctx, "meeting_asked", **values), "asked_owner", "meet:" + request_id

@@ -580,8 +580,9 @@ by code. No model writes reply text.
      the verb (book, schedule, set up, arrange, put in, pencil in, block; cancel, call off; move,
      reschedule, push, shift), what to book ("30 minutes", "a call", "an hour", "a quick sync") or
      "my/our/the meeting", and then only day words, time words, "for <duration>", "with <one or
-     two words>", "please"/"thanks" (and "to" for a move). Anything left over ("is over", "for my
-     book club", "about the plan") means it is not a request.
+     two words>", "please"/"thanks" (and "to" for a move), with at most one day and one time.
+     Anything left over ("is over", "for my book club", "about the plan"), or two days or two
+     times ("tomorrow friday", "at 3pm at 4pm"), means it is not a request.
   The day and the time come from that same clause. A message that mentions booking, cancelling
   or moving but fails any test gets the fixed "To book, say: …" reply and nothing happens.
   A request also needs a time: with a day but no time the bot proposes a free time back; with
@@ -593,7 +594,8 @@ by code. No model writes reply text.
   Per person: at most 2 meetings waiting, held or booked ahead and 2 new a day; in all: at most
   10 waiting and 10 new a day (counted in `state.json`). One lock covers the free-time check and
   the saved request or slot hold; the native calendar call (up to 45 s) runs after the lock is
-  released, with the slot held (busy for everyone else) until it succeeds or fails, so the
+  released, with the slot held (busy for everyone else, for at most 2 minutes, so a hold left by
+  a crash stops counting on its own) until it succeeds or fails, so the
   owner's Approve never waits behind an automatic booking.
 - **Changes.** A meeting is created through Harbor's verified calendar path
   (`attention_calendar.create_calendar`) only after Approve in Settings › Apps, or for a person the
