@@ -45,7 +45,7 @@ def _cases() -> list[str]:
 
 def test_every_section_is_built_and_has_its_own_file():
     cases = _cases()
-    assert cases == ["general", "brief", "voice", "models", "power", "google", "privacy", "advanced"]
+    assert cases == ["general", "brief", "models", "privacy", "advanced"]
     switch = _body(_read("QuickSettingsView.swift"), "@ViewBuilder private var sectionBody: some View")
     handled = re.findall(r"case \.(\w+):\s*\n\s*(NotchSettings\w+)\(", switch)
     assert [case for case, _ in handled] == cases, handled
@@ -57,8 +57,9 @@ def test_every_section_is_built_and_has_its_own_file():
         assert f"struct {view}: View" in source.read_text(), view
     # Each section has a title, says what it holds, and sits in one of the switcher's rows.
     text = _read("QuickSettingsText.swift")
+    enum = _body(text, "enum QuickSettingsSection: String, CaseIterable, Identifiable")
     for case in cases:
-        assert text.count(f"case .{case}: return ") == 2, case
+        assert enum.count(f"case .{case}: return ") == 2, case
     rows = re.findall(r"static let (?:first|second)Row: \[QuickSettingsSection\] = \[([^\]]+)\]", text)
     assert [name.strip(" .") for row in rows for name in row.split(",")] == cases
 
@@ -139,18 +140,25 @@ def test_models_advanced_is_a_page_of_the_models_section():
         assert "NSOpenPanel" not in text, name
     assert "NSOpenPanel" not in model
     # The Models section says what it holds.
-    assert "model for each kind of work and its sampling" in _read("QuickSettingsText.swift")
+    assert "the model for each kind of work, Save power, Save memory" in _read("QuickSettingsText.swift")
     assert "model folders and GPU power limits" in _read("QuickSettingsText.swift")
 
 
-def test_sampling_sits_on_the_models_page():
-    """Sampling is a card on the Models page, under the model for each kind of work, not
-    a page away in Advanced; it reads and saves through the same model and rules."""
+def test_sampling_sits_under_advanced_and_power_on_the_models_page():
+    """Sampling waits under Advanced › Models and memory; the Models page leads with the
+    model for each kind of work, then Save power and Save memory. Sampling still reads
+    and saves through the same model and rules."""
     models = _section_sources()["NotchSettingsModels.swift"]
     overview = models[models.index("@ViewBuilder private var overview: some View"):]
+    assert "NotchSettingsSampling(" not in overview
     assert overview.index('groupTitle("A model for each kind of work")') \
-        < overview.index('NotchSettingsChrome.card { NotchSettingsSampling(refreshes: refreshes) }') \
+        < overview.index("NotchSettingsPower(model: model, settings: settings, refreshes: refreshes,") \
         < overview.index('groupTitle("Connections")')
+    advanced_section = _section_sources()["NotchSettingsAdvanced.swift"]
+    group = _body(advanced_section, "@ViewBuilder private func groupBody(")
+    models_group = group[group.index("case .models:"):group.index("case .privacy:")]
+    assert "NotchSettingsChrome.card { NotchSettingsSampling(refreshes: refreshes) }" in models_group
+    assert "part: .more" in models_group
     page = _section_sources()["NotchSettingsModelsAdvanced.swift"]
     advanced = _body(page, "struct NotchSettingsModelsAdvanced: View")
     sampling = _body(page, "struct NotchSettingsSampling: View")
@@ -160,6 +168,33 @@ def test_sampling_sits_on_the_models_page():
     task = sampling[sampling.index(".task {"):]
     assert task.index("guard refreshes else { return }") < task.index("await advanced.refresh()")
     assert '"Checking…" : "Not confirmed"' in sampling
+
+
+def test_five_sections_lead_with_the_everyday_settings_and_the_rest_waits_under_advanced():
+    """General carries Voice; Privacy carries Google accounts and leads with what Harbor may
+    do; Advanced is a list of groups that start closed and holds everything else."""
+    general = _section_sources()["NotchSettingsGeneral.swift"]
+    body = _body(general, "var body: some View")
+    assert body.index("launchAtLoginRow") < body.index("textSizeRow") < body.index("NotchSettingsVoice(") \
+        < body.index('groupTitle("Tabs")')
+    assert "setupRow" not in body and "memoryRow" not in body
+    privacy = _section_sources()["NotchSettingsPrivacy.swift"]
+    main = privacy[privacy.index("case .main:"):privacy.index("case .more:")]
+    assert main.index("fullAccessRow") < main.index("actForMeRow") < main.index("NotchSettingsGoogle(") \
+        < main.index("macPermissionsRows")
+    for hidden in ("standingRulesRows", "NotchSettingsPrivacySources(", "learningRows", "useLogRows", "NotchSettingsVault("):
+        assert hidden not in main, hidden
+    advanced = _section_sources()["NotchSettingsAdvanced.swift"]
+    assert "_open = State(initialValue: preset.advancedOpen)" in advanced
+    assert "var advancedOpen: Set<NotchAdvancedGroup> = []" in _read("QuickSettingsView.swift")
+    group = _body(advanced, "@ViewBuilder private func groupBody(")
+    for needle in ("NotchSettingsPrivacy(model: model, settings: settings, refreshes: refreshes, preset: preset, part: .more)",
+                   "NotchSettingsSetupLinks()", "replyDetailsRow", "humanizerRow", "mailHistoryRow",
+                   "debugLogRow", "reportProblemRow", "resetRow"):
+        assert needle in group, needle
+    # A section saved or linked before the merge lands where its settings went.
+    text = _read("QuickSettingsText.swift")
+    assert '["voice": .general, "power": .models, "google": .privacy]' in text
 
 
 def test_a_change_that_needs_a_restart_offers_one_in_place():

@@ -149,10 +149,10 @@ def _accounts_report() -> str:
             uses.append("Drive, Docs and Sheets")
         kind = ("work or school (Google Workspace) account" if _is_work_address(email)
                 else "personal Google account")
-        note = " (sign-in expired: reconnect it in Settings ▸ Google)" if item.get("auth_expired") else ""
+        note = " (sign-in expired: reconnect it in Settings ▸ Privacy)" if item.get("auth_expired") else ""
         lines.append(f"- {email}: {kind}; {', '.join(uses)}{note}")
     out = (["Google accounts linked to Harbor:"] + lines) if lines else [
-        "No Google account is linked to Harbor (Settings ▸ Google links one)."]
+        "No Google account is linked to Harbor (Settings ▸ Privacy links one)."]
     try:
         from service.tools.email_tools import get_identity_emails, native_email_accounts
         mail = sorted({row["name"] for row in native_email_accounts() if row.get("name")})

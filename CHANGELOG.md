@@ -5,6 +5,7 @@ All notable changes to Harbor are documented here.
 ## [Unreleased]
 
 ### Changed
+- The notch waits 5 seconds instead of 2 before closing on its own after the pointer or focus leaves it.
 - **Settings** all live in the notch now: the gear, ⌘, and the menu bar's Settings… open them there, one section at a time: General, Brief, Voice, Models, Power, Google, Privacy and Advanced. Models holds the engine, cloud keys, local apps and the setup guide. Questions such as Disconnect & erase are asked in the row itself. The Harbor window no longer has a Settings section; its Settings row opens the notch's.
 - **Google Tasks** joins Apple Reminders as one to-do list: a connected Google account's open tasks show in Ask, the Day's to-dos, the Brief and Needs you, and Ask can add, complete, edit and delete them with the same reminder requests and confirmations. Settings ▸ Google has a Google Tasks switch and list choice per account; an account that signed in before shows "Reconnect to add Google Tasks".
 - **Models has an Advanced page**: the folders the built-in engine finds models in (add, remove, show in Finder, or go back to the usual oMLX folders), sampling for replies on this Mac (temperature, top-p, top-k, or the model's own), and the GPU power limits on battery and in the background.

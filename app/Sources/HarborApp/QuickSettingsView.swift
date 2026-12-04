@@ -88,8 +88,8 @@ struct QuickSettingsView: View {
         min(scrollCap(cap), 300 * Theme.textScale)
     }
 
-    /// One row where all eight fit, two rows of four where they don't (the
-    /// standard panel, large text).
+    /// One row where all five fit, two rows where they don't (the smallest
+    /// panel, large text).
     private var sectionSwitcher: some View {
         ViewThatFits(in: .horizontal) {
             sectionButtons(QuickSettingsSection.allCases)
@@ -132,14 +132,8 @@ struct QuickSettingsView: View {
             NotchSettingsGeneral(model: model, settings: settings, refreshes: refreshes, preset: preset)
         case .brief:
             NotchSettingsBrief(model: model, settings: settings, refreshes: refreshes, preset: preset)
-        case .voice:
-            NotchSettingsVoice(model: model, settings: settings, refreshes: refreshes, preset: preset)
         case .models:
             NotchSettingsModels(model: model, settings: settings, setup: setup, refreshes: refreshes, preset: preset)
-        case .power:
-            NotchSettingsPower(model: model, settings: settings, refreshes: refreshes, preset: preset)
-        case .google:
-            NotchSettingsGoogle(model: model, settings: settings, refreshes: refreshes, preset: preset)
         case .privacy:
             NotchSettingsPrivacy(model: model, settings: settings, refreshes: refreshes, preset: preset)
         case .advanced:
@@ -166,4 +160,6 @@ struct NotchSettingsPreset {
     var google: NotchGoogleModel?
     /// Models: the page to open on, in place of the one last left.
     var modelsPage: NotchModelsPage?
+    /// Advanced: the groups open, in place of none.
+    var advancedOpen: Set<NotchAdvancedGroup> = []
 }

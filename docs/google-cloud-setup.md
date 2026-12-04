@@ -8,7 +8,7 @@ A tester build can carry a built-in OAuth client, supplied at build time with `H
 mode, so only the Google accounts on its **Test users** list can sign in (sections 3 to 5 below). Testers
 see an "unverified app" warning and choose Continue, and their sign-in expires every 7 days. A build with
 no built-in client, or someone who prefers their own project, creates a client once (sections 1 to 8) and
-pastes it into **Settings ▸ Google ▸ Advanced ▸ Use your own OAuth client**. Harbor always uses a client you
+pastes it into **Settings ▸ Privacy ▸ Advanced ▸ Use your own OAuth client**. Harbor always uses a client you
 paste in before the built-in one. Allow about 15 minutes.
 
 Harbor makes one sign-in per Google account and asks for these scopes in that one consent
@@ -117,7 +117,7 @@ Testing-mode limits:
 - **Test users are capped at 100** per project. Removing a user may not give the slot back *(unverified)*.
 - **Tokens last 7 days.** Google issues refresh tokens that expire after 7 days when an External app is in
   Testing and asks for anything beyond name/email/profile, which Harbor does. Harbor then shows "Google sign-in
-  expired; reconnect in Settings ▸ Google" and posts one "Google sign-in expired" notification per expiry. Tell testers to reconnect about once a week.
+  expired; reconnect in Settings ▸ Privacy" and posts one "Google sign-in expired" notification per expiry. Tell testers to reconnect about once a week.
 - Tokens issued while the app was in Testing keep that 7-day expiry even after you publish *(unverified)*.
   Reconnect after you change the status.
 
