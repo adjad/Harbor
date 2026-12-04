@@ -1829,7 +1829,7 @@ struct NotchDayView: View {
                 ProgressView().controlSize(.small)
                 Text("Deleting…").font(.harbor(size: 10.5)).foregroundStyle(Theme.textSecondary)
             } else {
-                Text(DayReminderCancel.question).font(.harbor(size: 10.5, weight: .medium)).foregroundStyle(Theme.textPrimary)
+                Text(DayReminderCancel.question(reason: reminder.reason)).font(.harbor(size: 10.5, weight: .medium)).foregroundStyle(Theme.textPrimary)
                 NotchChrome.small("Keep") { cancelAsking = nil; model.onResize() }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityLabel("Keep \(reminder.title)")
@@ -1839,7 +1839,7 @@ struct NotchDayView: View {
                     .padding(.horizontal, 8).padding(.vertical, 2)
                     .background(Capsule().fill(Theme.bad))
                     .fixedSize()
-                    .accessibilityLabel("Delete \(reminder.title) from Reminders")
+                    .accessibilityLabel("Delete \(reminder.title) from \(reminder.reason.hasPrefix("Google Tasks.") ? "Google Tasks" : "Reminders")")
             }
         }
     }

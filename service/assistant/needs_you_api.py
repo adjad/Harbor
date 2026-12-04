@@ -96,13 +96,13 @@ def reminder_for(store, item_id: str) -> dict | None:
 
 
 def _google_task(item_id: str) -> dict | None:
-    """A dated Google task the row names (its Day id is key("reminders", its id))."""
+    """The Google task the row names (its Day id is key("reminders", its id)), dated or
+    not: Mark done completes an undated one too."""
     try:
         from service import google_tasks_source
-        row = google_tasks_source.row_for_day_item(item_id)
+        return google_tasks_source.row_for_day_item(item_id)
     except Exception:  # noqa: BLE001 — no Google copy is no target
         return None
-    return row if row is not None and row.get("when_ts") is not None else None
 
 
 @router.post("/{item_id}/done")
@@ -140,6 +140,10 @@ async def cancel(body: CancelAnswer, request: Request, item_id: str = Path(patte
     row = reminder_for(store, item_id) or _google_task(item_id)
     if row is None:
         raise HTTPException(404, "That reminder is no longer in your list.")
+    if row.get("source") == "google_tasks" and row.get("when_ts") is None:
+        # The Day never offers Cancel without a due date; say what is true if asked.
+        raise HTTPException(409, "That Google task has no due date; nothing was deleted. "
+                                 "Ask Harbor to delete it by name.")
     if needs_you_fingerprint(clean(row["title"]), row["when_ts"]) != needs_you_fingerprint(clean(body.title), body.due_ts):
         # It changed since the row was drawn: remove only what the user saw.
         raise HTTPException(409, "That reminder changed; nothing was cancelled.")

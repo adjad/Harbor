@@ -655,6 +655,10 @@ async def get_upcoming(days: int = 7, account: str | None = None,
         google = [row for row in google_tasks_source.rows()
                   if row["when_ts"] is not None and lo <= row["when_ts"] < end]
         items += _match_schedule_query(google, query) if query else google
+        gaps = google_tasks_source.gap_notes()
+        if gaps:
+            # Old or capped Google Tasks copy: say so, never present it as complete.
+            reminder_note += "\n" + " ".join(gaps)
     # `upcoming()` normally makes this redundant, but the tool must not
     # describe a just-elapsed entry as "upcoming" when a source returns one.
     # A Calendar event already under way (started, not yet over) is still on the schedule:
@@ -1103,8 +1107,18 @@ async def _update_google_task(title: str, when_iso: str, day: str, new_title: st
     back ends asks which one; an exact title beats a partial one."""
     from service import google_tasks_source as T
     if not (title or "").strip() and not expected_id:
-        return None
-    hits = T.find(title, expected_id)
+        # An immediate correction ("I mean today") is about the to-do Harbor created
+        # last, whichever back end holds it: a Google task only when it is newer than
+        # every Harbor/Apple reminder.
+        newest_apple = max((float(c.get("created_at") or 0.0)
+                            for c in reminders_matching("all", "", include_stale=True)), default=0.0)
+        latest = T.last_created(since=newest_apple)
+        if latest is None:
+            return None
+        hits = [latest[0]]
+        expected_id = latest[0]["id"]
+    else:
+        hits = T.find(title, expected_id)
     if not hits:
         return None
     if not expected_id:
@@ -1509,10 +1523,24 @@ def cancel_plan(title: str, when_iso: str = "", *, now: float | None = None) -> 
     matches, upcoming, problem = _cancel_matches(title, when_iso, now=now)
     if problem:
         return {"error": problem, "needs_input": True}
+    # The owner's Google Tasks: the same one-item delete, on the same card. A date in
+    # the request narrows them like a time narrows the rest; an exact title in one
+    # back end beats a partial one in the other; exact (or partial) in both asks.
+    from service import google_tasks_source as T
+    google_hits = T.cancel_candidates(title, when_iso)
+    if matches and google_hits:
+        exact_here = any(_norm_title(c["title"]) == q for c in matches)
+        exact_google = [r for r in google_hits if T.is_exact(r, title)]
+        if exact_google and not exact_here:
+            matches, google_hits = [], exact_google
+        elif exact_here and not exact_google:
+            google_hits = []
+        else:
+            choices = "; ".join([f"{c['title']} ({_when_words(c)})" for c in matches[:5]]
+                                + [f"{r['title']} ({T.due_label(r)}, {T.where(r)})" for r in google_hits[:5]])
+            return {"error": f"Several items match “{title}”: {choices}. Which one?", "needs_input": True}
     if not matches:
-        # The owner's Google Tasks: the same one-item delete, on the same card.
-        from service import google_tasks_source as T
-        google = T.cancel_plan(title)
+        google = T.cancel_plan(title, when_iso, google_hits)
         if google is not None:
             return google
         from service.tools.title_match import near_miss_note
@@ -2051,13 +2079,18 @@ async def _google_tasks_section(query: str, scope: str) -> str:
     list (service/google_tasks_source.py). A bounded refresh first; the cached copy
     answers when Google is slow."""
     from service import google_tasks_source as T
+    from service.tools.self_send import turn_text
     try:
         await T.refresh_if_stale()
         words, normalized, horizon = _reminder_query_scope(query, scope)
+        # "my Google tasks" names the back end, not a title.
+        asked = T.asked_about_google(turn_text(), query)
+        words = re.sub(r"\b(?:in\s+|on\s+|my\s+)?(?:google|gtasks?)(?:\s+tasks?)?\b", " ", words or "", flags=re.I).strip()
         if (words or "").strip().lower() in _LISTING_WORDS:
             words = ""
         normalized = (normalized or "all").strip().lower()
-        return T.search_section(words, normalized if normalized in _REMINDER_SCOPES else "all", horizon)
+        return T.search_section(words, normalized if normalized in _REMINDER_SCOPES else "all", horizon,
+                                asked_google=asked)
     except Exception as exc:  # noqa: BLE001 — never hide the Apple answer behind it
         return f"Google Tasks couldn't be read just now ({type(exc).__name__}); none are listed."
 
