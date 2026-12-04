@@ -198,10 +198,13 @@ struct NotchBriefView: View {
                                           dueSoon: plan.study?.dueSoon ?? [],
                                           mailMemory: mailMemory)
                     .equatable()
-                    HStack(spacing: 12) {
-                        askChip(plan)
-                        Spacer(minLength: 0)
-                        workLine(proactive)
+                    // The Emails tab leaves the footer out, so the board has the room.
+                    BriefFootGate(actions: actions) {
+                        HStack(spacing: 12) {
+                            askChip(plan)
+                            Spacer(minLength: 0)
+                            workLine(proactive)
+                        }
                     }
                 } else {
                     let brief = BriefContent(plan: plan, today: today, composed: composedToday)
@@ -1041,4 +1044,15 @@ enum BriefFollowsToday {
 
     /// Checks reset the memory.
     static func forget() { dayToRestore = nil }
+}
+
+/// Shows the Brief's footer except while READY FOR YOU's Emails tab is up.
+/// Its own view, so a tab change redraws the footer and not the whole Brief.
+private struct BriefFootGate<Content: View>: View {
+    @ObservedObject var actions: ProactiveActions
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if !actions.emailsTabShown { content() }
+    }
 }
