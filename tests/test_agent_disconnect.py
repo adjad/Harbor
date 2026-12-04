@@ -807,7 +807,7 @@ def test_the_rolling_summary_is_written_after_the_app_closes_at_done(monkeypatch
         await asyncio.wait_for(fold, 5)
         await asyncio.sleep(0)
         session = main.store.get_session(sid)
-        assert session["summary"] == "Earlier: planning notes."
+        assert "- Earlier: planning notes." in session["summary"].split("\n")
         assert session["summarized_idx"] > 0
         assert not main._SUMMARY_TASKS and not idle.foreground_busy()
         payload = json.loads((tmp_path / "diagnostics" / (trace_id + ".json")).read_text())
@@ -838,7 +838,7 @@ def test_the_fold_runs_outside_the_finished_turns_context(monkeypatch, isolated)
                 break
             await asyncio.sleep(0.01)
         assert seen == [(None, power_tier.CHAT, True)]
-        assert main.store.get_session(sid)["summary"] == "Earlier notes."
+        assert "- Earlier notes." in main.store.get_session(sid)["summary"].split("\n")
         assert not idle.foreground_busy()
     asyncio.run(scenario())
 

@@ -226,7 +226,7 @@ def test_direct_turn_still_folds_overflow_memory_when_due(endpoint, monkeypatch)
     raw.loaded_models = loaded_models
     asyncio.run(request("summarize my messages", session_id=sid))
     assert [c[0] for c in calls] == ["tool", "start", "chat"]
-    assert store.get_session(sid)["summary"] == "Preserved rolling summary."
+    assert "- Preserved rolling summary." in store.get_session(sid)["summary"].split("\n")
     assert store.get_session(sid)["summarized_idx"] == context._FOLD_BATCH
 
 
