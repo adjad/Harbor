@@ -264,22 +264,43 @@ final class PlatformsModel: ObservableObject {
     func setSelected(_ id: String, _ ids: Set<String>) {
         selected[id] = ids
         guard live else { return }
-        let revision = (revisions[id] ?? 0) + 1
+        let revision = PlatformSelectionSync.nextRevision(after: revisions[id] ?? 0)
         revisions[id] = revision
         pending.insert(id)
         Task { await deliver(id, ids, revision: revision) }
     }
 
-    private func deliver(_ id: String, _ ids: Set<String>, revision: Int) async {
+    /// Sends the choice until the service holds its revision. A late or outrun
+    /// change is sent once more above the service's revision; after that the
+    /// section shows what the service holds instead of retrying forever
+    /// (PlatformSelectionSync). A newer change stops this one.
+    private func deliver(_ id: String, _ ids: Set<String>, revision first: Int) async {
+        var revision = first
+        var resent = false
         while revisions[id] == revision {
             let reply = await request("POST", "platforms/\(id)/channels",
                                       body: ["selected": Array(ids).sorted(), "revision": revision]) as? [String: Any]
-            if reply?["current"] as? Bool == true, reply?["revision"] as? Int == revision {
-                if revisions[id] == revision { pending.remove(id) }
+            guard revisions[id] == revision else { return }
+            switch PlatformSelectionSync.outcome(reply: reply, sent: revision, resent: resent) {
+            case .retry:
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            case .confirmed(let held):
+                pending.remove(id)
+                selected[id] = held
+                await refresh()
+                return
+            case .resend(let next):
+                resent = true
+                revision = next
+                revisions[id] = next
+            case .adopt(let held, let chosen):
+                revisions[id] = held
+                pending.remove(id)
+                selected[id] = chosen
+                notes[id] = "Harbor kept the chats it already had. Pick again if that isn't what you want."
                 await refresh()
                 return
             }
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
         }
     }
 

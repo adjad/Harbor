@@ -132,9 +132,9 @@ async def disconnect(platform: str) -> dict[str, Any]:
     return {"ok": True, **(await asyncio.to_thread(platform_state, platform))}
 
 
-def _channels_payload(platform: str) -> dict[str, Any]:
+def _channels_payload(platform: str, *, current: bool = True) -> dict[str, Any]:
     chosen = selection.selected(platform)
-    return {"ok": True, "current": True, "revision": selection.revision(platform),
+    return {"ok": True, "current": current, "revision": selection.revision(platform),
             "channels": [c.to_dict() for c in selection.discovered(platform)],
             "selected": sorted(chosen)}
 
@@ -163,8 +163,10 @@ async def set_channels(platform: str, body: dict[str, Any]) -> dict[str, Any]:
     if revision is not None and (not isinstance(revision, int) or isinstance(revision, bool)
                                  or revision < 0):
         raise HTTPException(400, "revision must be a whole number.")
-    await asyncio.to_thread(selection.set_selected, platform, chosen, revision_number=revision)
-    return await asyncio.to_thread(_channels_payload, platform)
+    result = await asyncio.to_thread(selection.set_selected, platform, chosen, revision_number=revision)
+    # A revision older than the one held is a late retry: ignored, and answered
+    # with what is held now ("current": false) so the app adopts it.
+    return await asyncio.to_thread(_channels_payload, platform, current=result["applied"])
 
 
 @router.post("/platforms/{platform}/sync", dependencies=[Depends(_native_push)])
