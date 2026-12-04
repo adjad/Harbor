@@ -78,4 +78,5 @@ never read.
 
 Until December 2026 Ideate was a coding agent (the Pi harness under `sandbox-exec` on
 Inkling 2 Mini, with tool approvals, an engine hold and a GPU memory row). That was removed:
-see `docs/ideate/PLAN.md` D19. The research notes in `docs/ideate/` describe that version.
+see `docs/ideate/PLAN.md` D19, the decision log for that version. Its research notes and
+mockups were removed; they are in the history of Harbor 0.1.9 and earlier.

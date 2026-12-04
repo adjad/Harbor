@@ -73,7 +73,8 @@ enum NotchQAIdeate {
             await write(view, to: outDir, name: name, width: 640, settle: true)
         }
 
-        // Settings, General, with Ideate and Study on.
+        // Settings, General, with Ideate and Study on. No cap: the whole section is drawn,
+        // so the Extra tabs row below Look and Voice is in the image.
         choose([.ideate, .study], kind: .sketch)
         let google = NotchGoogleModel()
         let overlay = OverlayModel()
@@ -83,14 +84,14 @@ enum NotchQAIdeate {
         loader.behaviorEnabled = true
         kept += [overlay, loader]
         let settings = panel(header: ideateHeader) {
-            QuickSettingsView(model: overlay, settings: loader, refreshes: false, cap: ideateRoom, section: .general,
+            QuickSettingsView(model: overlay, settings: loader, refreshes: false, cap: nil, section: .general,
                               preset: NotchSettingsPreset(hours: UserHours(), google: google))
         }
         await write(settings, to: outDir, name: "settings-tabs-row", width: 640, settle: true)
 
         // The same row with Meet pressed at the cap: the note the press shows.
         let blocked = panel(header: ideateHeader) {
-            QuickSettingsView(model: overlay, settings: loader, refreshes: false, cap: ideateRoom, section: .general,
+            QuickSettingsView(model: overlay, settings: loader, refreshes: false, cap: nil, section: .general,
                               preset: NotchSettingsPreset(hours: UserHours(),
                                                           tabsBlockedNote: WildcardTabs.blockedNote(for: .meet),
                                                           google: google))
