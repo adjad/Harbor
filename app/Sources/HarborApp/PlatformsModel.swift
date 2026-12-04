@@ -17,6 +17,19 @@ struct PlatformChannel: Identifiable, Hashable {
     var kind = "channel"        // dm | group | channel
     var groupID = ""            // a Slack workspace or Discord server
     var groupLabel = ""
+    /// Picked, but the platform's last complete listing no longer shows it. Kept
+    /// (with its messages) until the owner removes it; never dropped silently.
+    var missing = false
+
+    /// What kind of chat this is, from the platform's own field, never the name:
+    /// a person called "#general" is still a direct message.
+    var kindWord: String {
+        switch kind {
+        case "dm": return "Direct message"
+        case "group": return "Group"
+        default: return "Channel"
+        }
+    }
 }
 
 /// One connected-app platform as GET /platforms describes it. Everything the
@@ -104,10 +117,12 @@ enum PlatformsParse {
 
     static func channels(_ json: Any?) -> (channels: [PlatformChannel], selected: Set<String>, revision: Int)? {
         guard let root = json as? [String: Any], let rows = root["channels"] as? [[String: Any]] else { return nil }
+        let missing = Set(root["missing"] as? [String] ?? [])
         let channels: [PlatformChannel] = rows.compactMap { row in
             guard let id = row["id"] as? String, !id.isEmpty else { return nil }
             return PlatformChannel(id: id, label: row["label"] as? String ?? id, kind: row["kind"] as? String ?? "channel",
-                                   groupID: row["group_id"] as? String ?? "", groupLabel: row["group_label"] as? String ?? "")
+                                   groupID: row["group_id"] as? String ?? "", groupLabel: row["group_label"] as? String ?? "",
+                                   missing: missing.contains(id))
         }
         return (channels, Set(root["selected"] as? [String] ?? []), root["revision"] as? Int ?? 0)
     }
@@ -225,11 +240,12 @@ final class PlatformsModel: ObservableObject {
 
     private func url(_ path: String) -> URL { HarborClient.baseURL.appendingPathComponent(path) }
 
-    private func request(_ method: String, _ path: String, body: [String: Any]? = nil) async -> Any? {
+    private func request(_ method: String, _ path: String, body: [String: Any]? = nil,
+                         timeout: TimeInterval = 20) async -> Any? {
         guard live else { return nil }
         var req = URLRequest(url: url(path))
         req.httpMethod = method
-        req.timeoutInterval = 20
+        req.timeoutInterval = timeout
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try? JSONSerialization.data(withJSONObject: body)
@@ -250,14 +266,14 @@ final class PlatformsModel: ObservableObject {
         loaded = true
     }
 
+    /// The chats Harbor holds. `rediscover` first asks the platform again: a
+    /// native-only POST, since it reaches out to the platform (GETs read only).
     func loadChannels(_ id: String, rediscover: Bool = false) async {
         guard live else { return }
-        let path = "platforms/\(id)/channels" + (rediscover ? "?refresh=1" : "")
-        var req = URLRequest(url: URL(string: path, relativeTo: HarborClient.baseURL) ?? url(path))
-        req.timeoutInterval = 30
-        guard let (data, response) = try? await URLSession.shared.data(for: req),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let parsed = PlatformsParse.channels(try? JSONSerialization.jsonObject(with: data)) else { return }
+        let reply = rediscover
+            ? await request("POST", "platforms/\(id)/channels/refresh", body: [:], timeout: 60)
+            : await request("GET", "platforms/\(id)/channels", timeout: 30)
+        guard let parsed = PlatformsParse.channels(reply) else { return }
         channels[id] = parsed.channels
         if !pending.contains(id) { selected[id] = parsed.selected }
         revisions[id] = max(revisions[id] ?? 0, parsed.revision)

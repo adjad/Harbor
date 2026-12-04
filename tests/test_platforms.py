@@ -27,10 +27,12 @@ from service.platforms.base import AdapterStatus, Channel, SendResult
 from service.platforms.slack import SlackAdapter
 from service.platforms.store import ChatMessage
 
-# Invented credential shapes; none of them is a real token.
-FAKE_SLACK_USER = "xoxp-1111111111-2222222222-3333333333-" + "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
-FAKE_SLACK_APP = "xapp-1-A0FAKE0001-4444444444444-" + "f" * 64
-FAKE_DISCORD = "MTIzNDU2Nzg5MDEyMzQ1Njc4OQ.Gabcde." + "Q" * 38
+# Invented credentials, built here from parts so that no token-shaped string
+# sits in the source for a secret scanner (or a reader) to mistake for a real
+# one. They only need the shapes the validators and the redaction check.
+FAKE_SLACK_USER = "-".join(["xox" + "p", "1" * 10, "2" * 10, "3" * 10, "0f" * 16])
+FAKE_SLACK_APP = "-".join(["xap" + "p", "1", "A0" + "FAKE" + "0001", "4" * 13, "f" * 64])
+FAKE_DISCORD = ".".join(["MTIz" + "NDU2Nzg5MDEyMzQ1Njc4OQ", "G" + "abcde", "Q" * 38])
 
 NOW = time.time()
 
@@ -115,13 +117,25 @@ def test_unknown_ids_are_never_selected(monkeypatch):
     assert result["selected"] == ["C100"] and result["revision"] == 3
 
 
-def test_a_channel_that_disappears_is_deselected_and_erased(monkeypatch):
+def test_a_picked_channel_that_disappears_is_kept_as_not_found_never_erased(monkeypatch):
     connect_fake(monkeypatch)
     selection.set_selected("slack", ["C100", "C200"])
     store.add(msg(channel="C200", mid="x"))
+    gone = selection.set_discovered("slack", [Channel("C100", "#general")])
+    # Picked and missing from a complete listing: kept, selected, with its messages.
+    assert gone == ["C200"] and selection.missing("slack") == {"C200"}
+    assert selection.selected("slack") == {"C100", "C200"}
+    assert [m.message_id for m in store.messages("slack")] == ["x"]
+    # The unpicked one that went is retired from the picker.
+    assert {c.id for c in selection.discovered("slack")} == {"C100", "C200"}
+    # Back again: no longer not found.
+    selection.set_discovered("slack", [Channel("C100", "#general"), Channel("C200", "#random")])
+    assert selection.missing("slack") == frozenset()
+    # The owner removes it: then (and only then) it and its messages go.
     selection.set_discovered("slack", [Channel("C100", "#general")])
-    assert selection.selected("slack") == {"C100"}
-    assert store.messages("slack") == []
+    selection.set_selected("slack", ["C100"])
+    assert selection.missing("slack") == frozenset() and store.messages("slack") == []
+    assert {c.id for c in selection.discovered("slack")} == {"C100"}
 
 
 # --- store --------------------------------------------------------------------
@@ -522,7 +536,8 @@ def test_the_card_shows_app_recipient_and_text(monkeypatch):
     args, problem = prepare({"app": "slack", "to": "general", "text": "On my way"})
     assert problem is None
     preview = confirm_preview("send_chat", args)
-    assert preview == "App: Slack\nTo: #general\n\nOn my way"
+    # The card names exactly the bound chat, as the adapter describes it.
+    assert preview == "App: Slack\nTo: Slack channel #general in Example Team\n\nOn my way"
     assert outbound_content_problem("send_chat", {"text": "Hi [Your Name]"})
 
 
@@ -575,7 +590,7 @@ def test_the_approved_send_goes_to_the_bound_chat_without_matching_again(monkeyp
     monkeypatch.setattr(fake, "resolve_target", moved)
     result = approved_send(args)
     assert fake.sent == [("C100", "Build is green.")]
-    assert result == "Sent to #general on Slack."
+    assert result == "Sent to Slack channel #general in Example Team."
 
 
 def test_a_bound_chat_that_is_gone_or_unpicked_is_a_proven_not_sent(monkeypatch):
@@ -691,9 +706,11 @@ def test_disconnect_and_erase_is_asked_in_place_and_removes_keychain_items_first
     assert body.index("PlatformCredentialStore.remove") < body.index('"platforms/\\(id)/disconnect"')
 
 
-def test_whatsapp_hooks_are_wired_and_the_sender_presses_return_only_on_what_it_saw():
-    # The app's refusal shape and the Python-side refusals are covered in
-    # tests/test_platform_whatsapp.py; here, the hooks and the order of the send.
+def test_source_check_whatsapp_hooks_and_the_order_of_checks_before_return():
+    """Source check only: greps the Swift for the hooks and for the ORDER of the
+    checks before Return, which can't run without WhatsApp. What can run (which
+    chat a stored row went to, the header match, the deadline) is exercised by
+    tests/WhatsAppReaderRegression.swift in the native/whatsapp-reader gate."""
     overlay = _swift("OverlayModel.swift")
     assert '"send_whatsapp"' in overlay[overlay.index("static let outboundActionTypes"):][:400]
     assert 'case "send_whatsapp":' in overlay and "WhatsAppSender.send(" in overlay
@@ -714,14 +731,24 @@ def test_whatsapp_hooks_are_wired_and_the_sender_presses_return_only_on_what_it_
     press = run.index("pressReturn(")
     assert run.index("findCompose(") < run.index("NSWorkspace.shared.open(")
     assert run.index("waitForCompose(pid: pid, text: body") < run.index("guard !draftAlreadyThere") < press
-    last_check = run.rindex("guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid", 0, press)
+    last_check = run.rindex("guard deadline.canPress(),", 0, press)
     final = run[last_check:press]
+    assert "NSWorkspace.shared.frontmostApplication?.processIdentifier == pid" in final
     assert "isFocused(field, pid: pid)" in final and "value(of: field)" in final and "== body" in final
+    # The open conversation's header must name the bound chat before the key.
+    header = run.index("conversationHeaderTexts(pid: pid, field: field)")
+    assert run.index("waitForCompose(") < header < run.index("headerMatches(header, name: name, phone: phone)") < press
+    # Every wait is cut to the one deadline.
+    assert "let deadline = Deadline()" in run[:run.index("NSWorkspace.shared.open(")]
+    assert "min(15, deadline.untilPressBy())" in run and "min(10, deadline.untilPressBy())" in run
     assert "postToPid(pid)" in sender and ".post(tap:" not in sender
     # "sent" only after WhatsApp's own store shows the outgoing row; "delivered" never.
     assert run.count('"delivery": "sent"') == 1
     assert run.index("WhatsAppStore.awaitSent(") < run.index('"delivery": "sent"')
-    assert "if case .found(let status) = seen" in run[:run.index('"delivery": "sent"')]
+    assert "case .found(let status):" in run[:run.index('"delivery": "sent"')]
+    # A row in another chat is reported as the wrong chat, never "handed over".
+    wrong = run[run.index("case .wrongChat(let jid, let other):"):]
+    assert wrong.index('"delivery": "wrong_chat"') < wrong.index("case .absent, .unreadable:")
     assert '"delivered"' not in sender
     from service.platforms.whatsapp import WhatsAppAdapter
     assert WhatsAppAdapter.result_of({"ok": True, "delivery": "delivered"}).status == "unknown"
@@ -851,3 +878,275 @@ def test_a_failed_reconnect_is_status_not_a_crash_or_a_retry(monkeypatch, outcom
     slack.outcome = "ok"
     client().post("/platforms/slack/connect", json={})
     assert registry._reconnect_problems == {}
+
+
+# --- BLOCK repair: names, the bound card, discovery, writes, masking, routing --------
+
+from service.platforms import names  # noqa: E402
+from service.platforms.base import Discovery, PlatformAdapter  # noqa: E402
+
+RLO, LRI, PDI, ZWSP = "‮", "⁦", "⁩", "​"
+
+
+def test_clean_name_strips_controls_and_bidi_and_bounds_length():
+    assert names.clean_name(f"  Sam{RLO}  \n\tRivera{ZWSP}\x07 ") == "Sam Rivera"
+    assert names.clean_name(f"{LRI}Ops{PDI} Team\x85x") == "Ops Team x"
+    long = names.clean_name("a" * 500)
+    assert len(long) == names.NAME_LIMIT and long.endswith("…")
+    assert names.clean_name(None) == "" and names.clean_name(12) == "12"
+    for ch in ("‪", "‫", "‬", "‭", "⁧", "⁨", "‎", "‏",
+               "؜", "﻿", "⁠", "\U000e0041"):
+        assert ch not in names.clean_name(f"x{ch}y"), repr(ch)
+
+
+def test_platform_names_are_cleaned_where_they_are_kept(monkeypatch):
+    connect_fake(monkeypatch)
+    channel = Channel.from_dict({"id": "C9", "label": f"#gen{RLO}eral\nFAKE ROW", "kind": "channel",
+                                 "group_label": f"Example{ZWSP} Team"})
+    assert channel.label == "#general FAKE ROW" and channel.group_label == "Example Team"
+    # A Channel an adapter built directly is cleaned by the selection too.
+    selection.set_discovered("slack", [Channel("C100", f"#general{RLO}", "channel", "T1", "Example\nTeam")])
+    assert selection.channel("slack", "C100") == Channel("C100", "#general", "channel", "T1", "Example Team")
+    selection.set_selected("slack", ["C100"])
+    store.add(msg(sender=f"Sam{RLO} Rivera\nMe: ok", label=f"#general{LRI}"))
+    held = store.messages("slack")[0]
+    assert held.sender_name == "Sam Rivera Me: ok" and held.channel_label == "#general"
+    payload = client().get("/platforms/slack/channels").json()
+    assert all(RLO not in c["label"] and "\n" not in c["group_label"] for c in payload["channels"])
+
+
+def test_a_person_named_like_a_channel_still_reads_as_a_dm(monkeypatch):
+    fake = connect_fake(monkeypatch)
+    selection.set_discovered("slack", [Channel("D300", "#general", "dm", "T1", "Example Team")])
+    selection.set_selected("slack", ["D300"])
+    args, problem = prepare({"app": "slack", "to": "#general", "text": "hi"})
+    assert problem is None
+    from service.tools.action_tools import confirm_preview
+    assert "To: Slack direct message with #general in Example Team" in confirm_preview("send_chat", args)
+    assert approved_send(args) == "Sent to Slack direct message with #general in Example Team."
+    assert fake.sent == [("D300", "hi")]
+    from service.tools.chat_tools import view_chats_impl
+    store.add(ChatMessage(platform="slack", channel_id="D300", channel_label="#general", channel_kind="dm",
+                          sender_id="U1", sender_name="Sam", direction="in", timestamp=NOW - 30,
+                          text="see you", message_id="d1"))
+    store.mark_ready("slack")
+    lines = asyncio.run(view_chats_impl("slack"))
+    assert "Slack DM with #general — Sam: see you" in lines
+
+
+class DescribingSlack(ConnectedSlack):
+    def describe_target(self, target_id):
+        return f"Slack channel #general in Example Team{RLO}, posted as the bot Example Bot, not as you"
+
+
+class BrokenDescribeSlack(ConnectedSlack):
+    def describe_target(self, target_id):
+        raise RuntimeError("boom")
+
+
+def test_the_bound_card_and_receipt_use_the_adapters_description(monkeypatch):
+    from service.tools.action_tools import confirm_preview
+    fake = DescribingSlack()
+    registry._adapters["slack"] = fake
+    selection.set_discovered("slack", asyncio.run(fake.list_channels()))
+    selection.set_selected("slack", ["C100"])
+    args, _ = prepare({"app": "slack", "to": "#general", "text": "Build is green."})
+    card = confirm_preview("send_chat", args)
+    described = "Slack channel #general in Example Team, posted as the bot Example Bot, not as you"
+    assert f"To: {described}\n" in card and RLO not in card
+    assert approved_send(args) == f"Sent to {described}."
+    # An adapter whose description fails still gets the full base description.
+    broken = BrokenDescribeSlack()
+    registry._adapters["slack"] = broken
+    card = confirm_preview("send_chat", args)
+    assert "To: Slack channel #general in Example Team\n" in card
+    assert approved_send(args) == "Sent to Slack channel #general in Example Team."
+
+
+def test_a_stub_adapter_gets_a_safe_default_description():
+    selection.set_discovered("discord", [Channel("1", "general", "channel", "9", "Garden Club")])
+    stub = PlatformAdapter()
+    stub.id, stub.label = "discord", "Discord"
+    assert stub.describe_target("1") == "Discord channel general in Garden Club"
+    assert stub.describe_target("missing") == ""
+
+
+# A discovery that was partial never removes anything; only a complete listing can retire a chat.
+
+def test_a_partial_discovery_removes_nothing(monkeypatch):
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100", "C200"])
+    store.add(msg(channel="C200", mid="x"))
+    gone = selection.set_discovered("slack", Discovery((Channel("C100", "#general", "channel", "T1"),),
+                                                       complete=False))
+    assert gone == [] and selection.missing("slack") == frozenset()
+    assert {c.id for c in selection.discovered("slack")} == {"C100", "C200", "D300"}
+    assert selection.selected("slack") == {"C100", "C200"} and store.messages("slack")
+
+
+def test_a_discovery_complete_for_one_group_retires_only_inside_it(monkeypatch):
+    connect_fake(monkeypatch)
+    selection.set_discovered("slack", [Channel("C100", "#general", "channel", "T1"),
+                                       Channel("D300", "Sam Rivera", "dm", "T1"),
+                                       Channel("C500", "#hikes", "channel", "T2"),
+                                       Channel("C600", "#maps", "channel", "T2")])
+    selection.set_selected("slack", ["C100", "C500"])
+    gone = selection.set_discovered("slack", Discovery((Channel("C600", "#maps", "channel", "T2"),),
+                                                       complete=False, complete_groups=frozenset({"T2"})))
+    assert gone == ["C500"] and selection.missing("slack") == {"C500"}
+    assert {c.id for c in selection.discovered("slack")} == {"C100", "D300", "C500", "C600"}
+
+
+def test_a_not_found_chat_is_never_sent_to(monkeypatch):
+    fake = connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    args, _ = prepare({"app": "slack", "to": "#general", "text": "hi"})
+    selection.set_discovered("slack", [Channel("C200", "#random", "channel", "T1")])
+    from service.tools.registry import REGISTRY, not_sent_receipt
+    result = approved_send(args)
+    assert fake.sent == [] and not_sent_receipt(REGISTRY["send_chat"], result)
+    again, problem = prepare({"app": "slack", "to": "C100", "text": "hi"})
+    assert problem and "not found" in problem and "resolved_to" not in again
+    assert client().get("/platforms/slack/channels").json()["missing"] == ["C100"]
+
+
+class PartialSlack(ConnectedSlack):
+    async def list_channels(self):
+        return Discovery((Channel("C100", "#general", "channel", "T1"),), complete=False)
+
+
+def test_refresh_is_a_native_only_post_and_get_has_no_side_effects(monkeypatch):
+    fake = connect_fake(monkeypatch)
+    calls = []
+    original = fake.list_channels
+
+    async def counted():
+        calls.append(1)
+        return await original()
+    monkeypatch.setattr(fake, "list_channels", counted)
+    c = client()
+    assert c.get("/platforms/slack/channels?refresh=1").status_code == 200 and calls == []
+    assert c.post("/platforms/slack/channels/refresh", json={},
+                  headers={"Origin": "https://example.com"}).status_code == 403
+    assert c.post("/platforms/slack/channels/refresh", content=b"{}",
+                  headers={"Content-Type": "text/plain"}).status_code == 415
+    assert calls == []
+    assert c.post("/platforms/slack/channels/refresh", json={}).status_code == 200 and calls == [1]
+    model = _swift("PlatformsModel.swift")
+    assert 'request("POST", "platforms/\\(id)/channels/refresh", body: [:]' in model and "refresh=1" not in model
+    # Every GET on the router is read only (no adapter call, no write).
+    gets = [r for r in api.router.routes if "GET" in getattr(r, "methods", set())]
+    assert {r.path for r in gets} == {"/platforms", "/platforms/{platform}/channels"}
+
+
+def test_a_partial_refresh_keeps_everything(monkeypatch):
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C200"])
+    registry._adapters["slack"] = PartialSlack()
+    reply = client().post("/platforms/slack/channels/refresh", json={}).json()
+    assert {c["id"] for c in reply["channels"]} == {"C100", "C200", "D300"}
+    assert reply["selected"] == ["C200"] and reply["missing"] == []
+
+
+# The store's disk writes never run on the event loop.
+
+def test_an_erasure_on_the_event_loop_writes_off_the_loop(monkeypatch):
+    import threading
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    store.add(msg(mid="a"))
+    store.add(msg(mid="b"))
+    store.flush()
+    threads = []
+    real = store.private_write_bytes
+
+    def watched(path, data):
+        threads.append(threading.current_thread())
+        return real(path, data)
+    monkeypatch.setattr(store, "private_write_bytes", watched)
+
+    async def on_loop():
+        loop_thread = threading.current_thread()
+        assert store.remove("slack", ["a"]) == 1
+        return loop_thread
+    loop_thread = asyncio.run(on_loop())
+    path = store.ROOT / "slack" / "messages.json"
+    deadline = time.time() + 5
+    while '"message_id": "a"' in path.read_text() and time.time() < deadline:
+        time.sleep(0.01)
+    assert threads and loop_thread not in threads
+    on_disk = path.read_text()
+    assert '"message_id": "a"' not in on_disk and '"message_id": "b"' in on_disk
+
+
+def test_a_late_writer_never_puts_back_what_an_erase_removed(monkeypatch):
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    store.add(msg(mid="a", text="gate code 1234"))
+    gate = __import__("threading").Event()
+    real = store.json.dumps
+
+    def slow(*a, **k):
+        gate.wait(2)
+        return real(*a, **k)
+    monkeypatch.setattr(store.json, "dumps", slow)
+    writer = __import__("threading").Thread(target=store._write, args=("slack",))
+    writer.start()
+    time.sleep(0.05)                     # the writer holds its snapshot
+    store.erase("slack")
+    gate.set()
+    writer.join(5)
+    assert not (store.ROOT / "slack" / "messages.json").exists()
+
+
+# Every name an adapter resolves reaches cloud masking.
+
+def test_registered_names_reach_cloud_masking_and_go_with_the_platform(monkeypatch):
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["D300"])
+    names.register("slack", [f"Quinn{RLO} Example", "x"])
+    held = store.sender_names()
+    assert "Quinn Example" in held and "Sam Rivera" in held and "x" not in held
+    from service.safety import cloud_mask
+    monkeypatch.setattr(cloud_mask, "_names_cache", (0.0, ()))
+    assert "Quinn Example" in cloud_mask.known_names()
+    store.erase("slack")
+    assert "Quinn Example" not in store.sender_names()
+
+
+# send_chat is offered only when the request (or the conversation) names the app.
+
+@pytest.mark.parametrize("prompt,context,barred", [
+    ("Text Sam I'm running late", "", True),
+    ("Tell Sam I'm running late", "", True),
+    ("Message Sam on Slack that I'm running late", "", False),
+    ("whatsapp Sam I'm late", "", False),
+    ("post in the team discord that the game is at eight", "", False),
+    ("Tell him I'm on my way", "What did Sam say on Slack?\nSam asked about lunch.", False),
+])
+def test_send_chat_needs_the_app_named(monkeypatch, prompt, context, barred):
+    import service.tools  # noqa: F401
+    from service import model_only as mo
+    from service.router.semantic import gated_tool_allowed
+    from service.tools.registry import REGISTRY
+    connect_fake(monkeypatch)
+    registry.sync_tool_availability()        # Slack connected: send_chat is offered
+    assert not REGISTRY["send_chat"].unavailable_reason
+    # "Email Priya ..." bars it too (no app named), alongside the text send.
+    assert "send_chat" in mo.ask_forbidden_tools("Email Priya that I'm late", REGISTRY)
+    assert ("send_chat" in mo.ask_forbidden_tools(prompt, REGISTRY, context=context)) is barred
+    if not context:
+        assert gated_tool_allowed("send_chat", prompt) is (not barred and gated_tool_allowed("send_message", prompt))
+
+
+# Reset removes the chat apps' tokens; the whole-home pass removes their data.
+
+def test_reset_deletes_the_platform_tokens_and_data():
+    from service import harbor_reset
+    reset = _swift("ResetHarbor.swift")
+    keys = reset[reset.index("static func removeProviderKeys() -> Int {"):]
+    keys = keys[:keys.index("\n    }\n")]
+    assert keys.index("#else") < keys.index("PlatformCredentialStore.remove(account: account)") \
+        < keys.index("return removeInferenceKeys(service: inferenceService)")
+    assert "for account in PlatformCredentialStore.accounts.sorted()" in keys
+    assert not {"platforms", "delegate"} & set(harbor_reset.KEEP_ENTRIES)

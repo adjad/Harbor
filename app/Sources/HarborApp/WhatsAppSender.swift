@@ -16,18 +16,29 @@ import Foundation
 /// Rules:
 /// - IMPORTANT: Return is pressed only after Harbor has seen, through
 ///   Accessibility, a text field in WhatsApp holding exactly this text, only while
-///   WhatsApp is the frontmost app and that field has WhatsApp's keyboard focus, and
+///   WhatsApp is the frontmost app and that field has WhatsApp's keyboard focus,
 ///   only when no field held that text before the link was opened (else the match
-///   can't be tied to the chat the link opened). Otherwise nothing is pressed. The
-///   key goes to WhatsApp's process (postToPid), never to whatever app is in front.
-///   What is left is the instant between the last check and the key.
+///   can't be tied to the chat the link opened), and only when the open
+///   conversation's header names the bound chat (its name as WhatsApp stores it,
+///   or its number: `headerMatches`). A header that can't be read or names another
+///   chat presses nothing. The key goes to WhatsApp's process (postToPid), never to
+///   whatever app is in front. What is left is the instant between the last check
+///   and the key.
+/// - One hard deadline (`Deadline`): the whole send ends within `totalSeconds`,
+///   comfortably under the outbox's 45 s wait, and Return is never pressed after
+///   `pressBySeconds`. Every wait is cut to it.
 /// - One-to-one chats with a phone number only (`<digits>@s.whatsapp.net`). The link
 ///   cannot name a group, and a privacy id (`@lid`) has no number, so those are
 ///   refused before WhatsApp is opened. (The service refuses them first too.)
 /// - What is posted back never claims more than was seen:
 ///   - `delivery: "sent"`: after Return, WhatsApp's own store shows an outgoing row
 ///     with this exact text in this chat, newer than the newest row before the send
-///     (WhatsAppStore.probeSent, the way MessageDeliveryCheck reads chat.db).
+///     (WhatsAppStore.probeSent, the way MessageDeliveryCheck reads chat.db). That
+///     row means WhatsApp ACCEPTED it; it may still be queued while offline, so the
+///     service never calls it delivered.
+///   - `delivery: "wrong_chat"`, with `wrong_chat` (the chat id) and
+///     `wrong_chat_name`: the row appeared in ANOTHER chat. The service reports
+///     plainly that it was sent to the wrong chat, naming it; never "handed over".
 ///   - `delivery: "handed_over"`: the text was seen in WhatsApp, and the row didn't
 ///     show (or Return couldn't be pressed safely). It may sit in WhatsApp unsent.
 ///   - `delivery: "uncertain"`: WhatsApp was opened but the text never appeared in
@@ -85,7 +96,50 @@ enum WhatsAppSender {
         return URL(string: "whatsapp://send?phone=\(phone)&text=\(encoded)")
     }
 
-    static func send(actionId: String, to: String, text: String) {
+    /// One deadline for a whole send (R2): everything ends by `totalSeconds`, and
+    /// Return is never pressed after `pressBySeconds`.
+    struct Deadline {
+        static let totalSeconds: TimeInterval = 30
+        static let pressBySeconds: TimeInterval = 22
+        let start: Date
+        init(start: Date = Date()) { self.start = start }
+        var end: Date { start.addingTimeInterval(Self.totalSeconds) }
+        var pressBy: Date { start.addingTimeInterval(Self.pressBySeconds) }
+        func canPress(at now: Date = Date()) -> Bool { now < pressBy }
+        /// Seconds left before Return may no longer be pressed (never negative).
+        func untilPressBy(_ now: Date = Date()) -> TimeInterval { max(0, pressBy.timeIntervalSince(now)) }
+        func untilEnd(_ now: Date = Date()) -> TimeInterval { max(0, end.timeIntervalSince(now)) }
+    }
+
+    /// A name as compared on the header: format and control characters (bidi
+    /// overrides, zero-width joiners) removed, whitespace collapsed, case folded.
+    static func comparable(_ text: String) -> String {
+        let kept = text.unicodeScalars.filter { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .privateUse, .surrogate, .unassigned: return false
+            default: return true
+            }
+        }
+        return String(String.UnicodeScalarView(kept))
+            .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
+
+    /// Whether the conversation header's texts name the bound chat: one of them
+    /// is exactly its name (as WhatsApp stores it), or carries exactly its number.
+    /// No texts (the header couldn't be read) is never a match.
+    static func headerMatches(_ texts: [String], name: String, phone: String) -> Bool {
+        let wantedName = comparable(name)
+        for text in texts {
+            if !wantedName.isEmpty, comparable(text) == wantedName { return true }
+            let digits = text.filter { $0.isASCII && $0.isNumber }
+            if phone.count >= 6, digits == phone,
+               text.allSatisfy({ ($0.isASCII && $0.isNumber) || " +-().\u{00A0}".contains($0) }) { return true }
+        }
+        return false
+    }
+
+    static func send(actionId: String, to: String, text: String, name: String = "") {
         guard !actionId.isEmpty else { return }
         busyLock.lock()
         if busy {
@@ -97,11 +151,12 @@ enum WhatsAppSender {
         busyLock.unlock()
         queue.async {
             defer { busyLock.lock(); busy = false; busyLock.unlock() }
-            run(actionId: actionId, to: to, text: text)
+            run(actionId: actionId, to: to, text: text, name: name)
         }
     }
 
-    private static func run(actionId: String, to: String, text: String) {
+    private static func run(actionId: String, to: String, text: String, name: String) {
+        let deadline = Deadline()
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let phone = phone(fromChatID: to) else { return refuse(actionId, .badTarget) }
         guard !body.isEmpty, text.count <= maxChars else { return refuse(actionId, .badText) }
@@ -135,7 +190,7 @@ enum WhatsAppSender {
             openError = error
             opened.signal()
         }
-        if opened.wait(timeout: .now() + 15) == .timedOut {
+        if opened.wait(timeout: .now() + min(15, deadline.untilPressBy())) == .timedOut {
             return report(actionId, delivery: "uncertain")
         }
         if openError != nil, launched == nil {
@@ -148,7 +203,7 @@ enum WhatsAppSender {
         else { return report(actionId, delivery: "uncertain") }
 
         // The text must show up in WhatsApp's compose field before anything is pressed.
-        guard let field = waitForCompose(pid: pid, text: body, timeout: 10) else {
+        guard let field = waitForCompose(pid: pid, text: body, timeout: min(10, deadline.untilPressBy())) else {
             return report(actionId, delivery: "uncertain")
         }
         // The same text was already in a field before the link: it can't be told
@@ -157,26 +212,42 @@ enum WhatsAppSender {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
             return report(actionId, delivery: "handed_over")
         }
+        // The open conversation must be the bound chat: its header names it (or
+        // shows its number). Unreadable or another chat: nothing is pressed.
+        guard let header = conversationHeaderTexts(pid: pid, field: field),
+              headerMatches(header, name: name, phone: phone) else {
+            return report(actionId, delivery: "handed_over")
+        }
         AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         // Checked again right before the key: still WhatsApp in front, the field
         // that holds exactly this text is the one with the keyboard (Return goes to
         // WhatsApp's focused element, so a chat clicked in the meantime would get
-        // it), and it still holds exactly this text.
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+        // it), it still holds exactly this text, and the deadline has not passed.
+        guard deadline.canPress(),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
               isFocused(field, pid: pid),
               value(of: field)?.trimmingCharacters(in: .whitespacesAndNewlines) == body else {
             return report(actionId, delivery: "handed_over")
         }
         pressReturn(pid: pid)
 
+        // Looked for in EVERY chat: a row that shows up in another chat is a send
+        // to the wrong chat, reported as that.
         guard let baseline else { return report(actionId, delivery: "handed_over") }
-        let seen = WhatsAppStore.awaitSent(path: storePath, jid: to, text: body, since: since, afterKey: baseline)
-        if case .found(let status) = seen {
+        let seen = WhatsAppStore.awaitSent(path: storePath, jid: to, text: body, since: since, afterKey: baseline,
+                                           window: max(1, min(10, deadline.untilEnd())))
+        switch seen {
+        case .found(let status):
             var extra: [String: Any] = ["delivery": "sent"]
             if let status { extra["delivery_status"] = status }
-            return post(actionId: actionId, ok: true, error: "", extra: extra)
+            post(actionId: actionId, ok: true, error: "", extra: extra)
+        case .wrongChat(let jid, let other):
+            post(actionId: actionId, ok: true, error: "",
+                 extra: ["delivery": "wrong_chat", "wrong_chat": String(jid.prefix(200)),
+                         "wrong_chat_name": String(other.prefix(200))])
+        case .absent, .unreadable:
+            report(actionId, delivery: "handed_over")
         }
-        report(actionId, delivery: "handed_over")
     }
 
     // MARK: Accessibility
@@ -196,6 +267,63 @@ enum WhatsAppSender {
               let focused = out, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return false }
         return CFEqual(focused, field)
     }
+
+    private static func frame(of element: AXUIElement) -> CGRect? {
+        var position: CFTypeRef?
+        var size: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &position) == .success,
+              AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &size) == .success,
+              let position, let size,
+              CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+        var origin = CGPoint.zero
+        var extent = CGSize.zero
+        guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
+        return CGRect(origin: origin, size: extent)
+    }
+
+    private static func strings(of element: AXUIElement) -> [String] {
+        var out: [String] = []
+        for attribute in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute] {
+            var value: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
+               let text = value as? String, !text.isEmpty { out.append(String(text.prefix(200))) }
+        }
+        return out
+    }
+
+    /// The texts of the open conversation's header: elements in WhatsApp's
+    /// focused window that sit over the compose field's column (not the chat list
+    /// beside it) and in the band at the top of the window (not the messages).
+    /// nil when it can't be read (no window, no frames, nothing there).
+    static func conversationHeaderTexts(pid: pid_t, field: AXUIElement) -> [String]? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 1.0)
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &focused) == .success,
+              let windowRef = focused, CFGetTypeID(windowRef) == AXUIElementGetTypeID() else { return nil }
+        let window = windowRef as! AXUIElement
+        guard let windowFrame = frame(of: window), let compose = frame(of: field) else { return nil }
+        let band = CGRect(x: compose.minX, y: windowFrame.minY,
+                          width: compose.width, height: min(headerBand, max(0, compose.minY - windowFrame.minY)))
+        var texts: [String] = []
+        var queue = [window]
+        var visited = 0
+        while !queue.isEmpty && visited < 4000 {
+            let element = queue.removeFirst()
+            visited += 1
+            if let role = role(of: element),
+               role == kAXStaticTextRole as String || role == "AXHeading" || role == kAXButtonRole as String,
+               let box = frame(of: element), band.contains(CGPoint(x: box.midX, y: box.midY)) {
+                texts.append(contentsOf: strings(of: element))
+            }
+            queue.append(contentsOf: children(of: element))
+        }
+        return texts.isEmpty ? nil : texts
+    }
+
+    /// How far down from the window's top the conversation header reaches.
+    static let headerBand: CGFloat = 110
 
     private static func children(of element: AXUIElement) -> [AXUIElement] {
         var out: CFTypeRef?

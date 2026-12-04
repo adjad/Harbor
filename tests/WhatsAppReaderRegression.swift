@@ -1,6 +1,8 @@
 // Synthetic SQLite only: every chat, name, number and message here is invented.
 // Compile with WhatsAppReader.swift, WhatsAppSender.swift and ResultPost.swift and
-// -lsqlite3 (tests/test_platform_whatsapp.py). Never opens WhatsApp or its real store.
+// -lsqlite3: Simulation QA's native/whatsapp-reader-compile and -contract gates
+// (scripts/run_simulation_qa.py), under the heavy-job lock, never inside pytest.
+// Never opens WhatsApp or its real store.
 import Foundation
 import AppKit
 import SQLite3
@@ -146,14 +148,18 @@ enum WhatsAppReaderRegression {
         let since = Date(timeIntervalSince1970: now + 978307200 - 2)
         check(WhatsAppStore.probeSent(path: path, jid: robin, text: "Yes, see you at noon", since: Date(timeIntervalSince1970: 0),
                                       afterKey: baseline!) == .absent, "an older identical row is not this send")
-        message(13, 7, 1, 0, "On my way")                       // same text, another chat
         message(14, 1, 0, 0, "On my way", from: robin)          // same text, not from me
         check(WhatsAppStore.probeSent(path: path, jid: robin, text: "On my way", since: since, afterKey: baseline!)
-              == .absent, "other chat or other sender is not this send")
+              == .absent, "another sender's row is not this send")
+        message(13, 7, 1, 0, "On my way")                       // same text, from me, ANOTHER chat
+        if case .wrongChat(let jid, _) = WhatsAppStore.probeSent(path: path, jid: robin, text: "On my way",
+                                                                since: since, afterKey: baseline!) {
+            check(jid != robin && !jid.isEmpty, "the wrong chat is named: \(jid)")
+        } else { check(false, "a row only in another chat is a send to the wrong chat") }
         // The writer keeps its WAL un-checkpointed: a read-only (not immutable) open still sees it.
         message(15, 1, 1, 0, "On my way")
         check(WhatsAppStore.probeSent(path: path, jid: robin, text: " On my way ", since: since, afterKey: baseline!)
-              == .found(status: 0), "the new row is found, in the WAL")
+              == .found(status: 0), "the new row is found, in the WAL (this chat wins over another)")
         check(WhatsAppStore.probeSent(path: root.appendingPathComponent("none.sqlite").path, jid: robin,
                                       text: "x", since: since, afterKey: 0) == .unreadable, "no store is unreadable")
 
@@ -167,6 +173,53 @@ enum WhatsAppReaderRegression {
               "every reserved character escaped: \(url?.absoluteString ?? "nil")")
         check(URLComponents(url: url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "text" }?.value
               == "Fish & chips + tea? 100%\nyes", "the text round-trips")
+        senderRules()
         print("WhatsAppReaderRegression: ok")
+    }
+
+    /// The sender's decisions that don't need WhatsApp: which chat a row went to,
+    /// whether the header names the bound chat, and the one deadline.
+    static func senderRules() {
+        let robin = "15550100001@s.whatsapp.net"
+        let other = WhatsAppStore.OutgoingRow(jid: "15550100009@s.whatsapp.net", name: "Quinn Sample", status: 1)
+        let mine = WhatsAppStore.OutgoingRow(jid: robin, name: "Robin Example", status: 0)
+        check(WhatsAppStore.classify([], jid: robin) == .absent, "no rows: absent")
+        check(WhatsAppStore.classify([other, mine], jid: robin) == .found(status: 0), "this chat first")
+        check(WhatsAppStore.classify([other], jid: robin) == .wrongChat(jid: other.jid, name: "Quinn Sample"),
+              "only another chat: the wrong chat, named")
+
+        // The header must name the bound chat, by its name or its number.
+        check(WhatsAppSender.headerMatches(["Robin Example", "online"], name: "Robin Example", phone: "15550100001"),
+              "the chat's name matches")
+        check(WhatsAppSender.headerMatches(["  robin\u{00A0}EXAMPLE "], name: "Robin Example", phone: "15550100001"),
+              "case and spacing don't matter")
+        check(WhatsAppSender.headerMatches(["+1 (555) 010-0001"], name: "", phone: "15550100001"),
+              "the number matches")
+        check(!WhatsAppSender.headerMatches([], name: "Robin Example", phone: "15550100001"),
+              "an unreadable header never matches")
+        check(!WhatsAppSender.headerMatches(["Quinn Sample"], name: "Robin Example", phone: "15550100001"),
+              "another chat's header never matches")
+        check(!WhatsAppSender.headerMatches(["Robin Example Two"], name: "Robin Example", phone: "15550100001"),
+              "a longer name is another chat")
+        check(!WhatsAppSender.headerMatches(["Robin\u{202E}elpmaxE"], name: "Robin Example", phone: "15550100001"),
+              "a reordered name is not the name")
+        check(WhatsAppSender.headerMatches(["Robin\u{200B} Example"], name: "Robin Example", phone: "15550100001"),
+              "zero-width characters are ignored")
+        check(!WhatsAppSender.headerMatches(["Call 15550100001 now"], name: "", phone: "15550100001"),
+              "a number inside other words is not the header")
+        check(!WhatsAppSender.headerMatches(["+1 555 010 0001"], name: "", phone: "1555"),
+              "a short number never matches")
+
+        // One deadline: Return never after pressBy, which comes well before the outbox's 45 s.
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let deadline = WhatsAppSender.Deadline(start: start)
+        check(WhatsAppSender.Deadline.totalSeconds < 45 && WhatsAppSender.Deadline.pressBySeconds
+              < WhatsAppSender.Deadline.totalSeconds, "the deadline is under the outbox's wait")
+        check(deadline.canPress(at: start.addingTimeInterval(1)), "early: may press")
+        check(!deadline.canPress(at: start.addingTimeInterval(WhatsAppSender.Deadline.pressBySeconds)),
+              "at pressBy: never")
+        check(!deadline.canPress(at: start.addingTimeInterval(40)), "late: never")
+        check(deadline.untilPressBy(start.addingTimeInterval(100)) == 0
+              && deadline.untilEnd(start.addingTimeInterval(100)) == 0, "no wait is negative")
     }
 }

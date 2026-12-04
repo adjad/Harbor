@@ -1133,6 +1133,7 @@ _NATIVE_GATE_DEPENDENCIES = {
     "native/mail-recache-contract": "native/mail-recache-compile",
     "native/panel-key-contract": "native/panel-key-compile",
     "native/platform-selection-contract": "native/platform-selection-compile",
+    "native/whatsapp-reader-contract": "native/whatsapp-reader-compile",
     "native/model-use-groups-contract": "native/model-use-groups-compile",
     "native/advanced-settings-contract": "native/advanced-settings-compile",
     "native/access-probe-contract": "native/access-probe-compile",
@@ -1434,6 +1435,7 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
     mail_recache = str(build_dir / "mail-recache")
     panel_key = str(build_dir / "panel-key")
     platform_selection = str(build_dir / "platform-selection")
+    whatsapp_reader = str(build_dir / "whatsapp-reader")
     model_use_groups = str(build_dir / "model-use-groups")
     advanced_settings = str(build_dir / "advanced-settings")
     access_probe = str(build_dir / "access-probe")
@@ -1644,6 +1646,21 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
             ],
         ),
         ("native/platform-selection-contract", [platform_selection]),
+        (
+            # WhatsApp's reader and sender on a synthetic SQLite store (invented
+            # chats only; never opens WhatsApp): the store probe, the header match,
+            # the send deadline. Compiled here, under the gate's lock, never in pytest.
+            "native/whatsapp-reader-compile",
+            [
+                TRUSTED_SWIFTC, "-parse-as-library", "-swift-version", "5",
+                "-module-cache-path", module_cache,
+                "app/Sources/HarborApp/WhatsAppReader.swift",
+                "app/Sources/HarborApp/WhatsAppSender.swift",
+                "app/Sources/HarborApp/ResultPost.swift",
+                "tests/WhatsAppReaderRegression.swift", "-lsqlite3", "-o", whatsapp_reader,
+            ],
+        ),
+        ("native/whatsapp-reader-contract", [whatsapp_reader]),
         (
             "native/model-use-groups-compile",
             [

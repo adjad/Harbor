@@ -5,11 +5,7 @@ here is invented. Nothing opens WhatsApp, reads its real store, or sends."""
 from __future__ import annotations
 
 import asyncio
-import os
 import shutil
-import subprocess
-import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -145,7 +141,7 @@ def test_view_chats_reads_the_synced_chat():
         out = asyncio.run(REGISTRY["view_chats"].func(app="whatsapp", channel="Robin"))
     finally:
         sync_status.ensure_sources = original
-    assert "WhatsApp Robin Example" in out and "See you at the north entrance" in out
+    assert "WhatsApp DM with Robin Example" in out and "See you at the north entrance" in out
 
 
 # --- resolving and refusing ---------------------------------------------------------
@@ -235,7 +231,8 @@ def test_send_asks_the_app_with_the_chat_id_and_text(monkeypatch):
         return {"ok": True, "status": "succeeded", "delivery": "sent", "action_id": "a1"}
     monkeypatch.setattr("service.assistant.outbox.request", request)
     result = asyncio.run(adapter().send(ROBIN, "On my way"))
-    assert seen == [("send_whatsapp", {"to": ROBIN, "text": "On my way"})]
+    # `name` is matched on the open conversation's header before Return.
+    assert seen == [("send_whatsapp", {"to": ROBIN, "text": "On my way", "name": "Robin Example"})]
     assert result == SendResult("sent", action_id="a1", display="Robin Example",
                                 extra={"delivery": "sent"})
 
@@ -255,8 +252,11 @@ def test_send_chat_receipts(monkeypatch):
         return asyncio.run(REGISTRY["send_chat"].func(**kw))
     answers.append({"ok": True, "status": "succeeded", "delivery": "sent"})
     sent = run(app="whatsapp", to="Robin Example", text="On my way")
-    assert sent == "Sent to Robin Example on WhatsApp."
-    assert classify_tool_outcome("send_chat", sent).status == "succeeded"
+    # A stored row is WhatsApp accepting it, maybe still queued: said so, and not
+    # recorded as a confirmed delivery.
+    assert sent.startswith("Sent to Robin Example on WhatsApp: WhatsApp accepted it as an outgoing "
+                           "message, but it may still be waiting to go out.")
+    assert "delivered" not in sent.split(".")[0]
     answers.append({"ok": True, "status": "succeeded", "delivery": "handed_over"})
     handed = run(app="whatsapp", to="Robin Example", text="On my way")
     assert handed.startswith("Handed to WhatsApp for Robin Example.")
@@ -269,7 +269,8 @@ def test_send_chat_receipts(monkeypatch):
 
 
 def test_app_refusal_shape_follows_the_outbox_proof_path():
-    """The app's own refusals (a second line of defence: the adapter refuses the
+    """Partly a source check (greps WhatsAppSender.swift for the refusal shape);
+    the outbox side is exercised. The app's own refusals (a second line of defence: the adapter refuses the
     same cases first) carry a fixed code and no status. outbox.py reports them as
     unknown on purpose, never as sent and never as proven not sent."""
     from service.assistant import outbox
@@ -286,7 +287,9 @@ def test_app_refusal_shape_follows_the_outbox_proof_path():
 W_CHECKED = "checked_before_send"
 
 
-def test_reader_reads_nothing_before_whatsapp_is_turned_on_and_only_picked_text():
+def test_source_check_reader_reads_nothing_before_whatsapp_is_turned_on_and_only_picked_text():
+    """Source check only (greps WhatsAppReader.swift). That only picked chats'
+    messages are read is exercised by the native gate's synthetic store."""
     reader = (ROOT / "app/Sources/HarborApp/WhatsAppReader.swift").read_text()
     body = reader[reader.index("private func pass(force: Bool)"):]
     body = body[:body.index("// MARK: local service")]
@@ -298,21 +301,90 @@ def test_reader_reads_nothing_before_whatsapp_is_turned_on_and_only_picked_text(
 
 # --- the native reader on a synthetic store ------------------------------------------
 
-@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"),
-                    reason="the native reader needs macOS and swiftc")
-def test_native_reader_on_a_synthetic_store():
-    with tempfile.TemporaryDirectory(prefix="harbor-whatsapp-") as directory:
-        temp = Path(directory)
-        binary = temp / "whatsapp-regression"
-        env = {**os.environ, "CLANG_MODULE_CACHE_PATH": str(temp / "clang-cache"),
-               "SWIFT_MODULE_CACHE_PATH": str(temp / "swift-cache"),
-               "HARBOR_WHATSAPP_TEST_ROOT": str(temp)}
-        subprocess.run(["swiftc", "app/Sources/HarborApp/WhatsAppReader.swift",
-                        "app/Sources/HarborApp/WhatsAppSender.swift",
-                        "app/Sources/HarborApp/ResultPost.swift",
-                        "tests/WhatsAppReaderRegression.swift", "-lsqlite3", "-o", str(binary)],
-                       cwd=ROOT, env=env, check=True, capture_output=True, text=True, timeout=600)
-        executed = subprocess.run([str(binary)], cwd=ROOT, env=env, capture_output=True,
-                                  text=True, timeout=120)
-        assert executed.returncode == 0, (executed.stdout, executed.stderr)
-        assert "WhatsAppReaderRegression: ok" in executed.stdout
+def test_the_native_reader_regression_runs_as_a_native_gate_not_in_pytest():
+    """Source check only. The Swift regression (tests/WhatsAppReaderRegression.swift:
+    the synthetic store, the any-chat probe, the header match, the deadline) is
+    compiled and run by Simulation QA's native gate, which holds the heavy-job
+    lock; pytest never runs swiftc."""
+    runner = (ROOT / "scripts" / "run_simulation_qa.py").read_text()
+    assert '"native/whatsapp-reader-contract": "native/whatsapp-reader-compile"' in runner
+    compile_step = runner[runner.index('"native/whatsapp-reader-compile",\n'):]
+    compile_step = compile_step[:compile_step.index('("native/whatsapp-reader-contract"')]
+    for source in ("app/Sources/HarborApp/WhatsAppReader.swift", "app/Sources/HarborApp/WhatsAppSender.swift",
+                   "app/Sources/HarborApp/ResultPost.swift", "tests/WhatsAppReaderRegression.swift"):
+        assert source in compile_step, source
+    assert "senderRules()" in (ROOT / "tests" / "WhatsAppReaderRegression.swift").read_text()
+
+
+# --- BLOCK repair: the bound card, wrong chats, honest "sent", partial chat lists ----
+
+def _prepare_and_approve(args, answer, monkeypatch):
+    import service.tools  # noqa: F401
+    from service.tools.action_tools import confirm_preview, human_reviewed_content, prepare_send_recipient
+    from service.tools.registry import REGISTRY, run_tool
+    registry.sync_tool_availability()
+    bound, problem = prepare_send_recipient(REGISTRY["send_chat"], args)
+    assert problem is None
+    card = confirm_preview("send_chat", bound)
+    asked = []
+
+    async def request(event_type, payload, *a, **k):
+        asked.append(payload)
+        return dict(answer)
+    monkeypatch.setattr("service.assistant.outbox.request", request)
+
+    async def go():
+        with human_reviewed_content():
+            return await run_tool(REGISTRY["send_chat"], bound)
+    return card, asyncio.run(go()), asked
+
+
+def test_the_bound_card_and_receipt_name_the_whatsapp_chat_and_number(monkeypatch):
+    turn_on_and_pick(ROBIN)
+    card, result, asked = _prepare_and_approve(
+        {"app": "whatsapp", "to": "Robin Example", "text": "On my way"},
+        {"ok": True, "status": "succeeded", "delivery": "sent", "action_id": "a1"}, monkeypatch)
+    described = "WhatsApp direct message with Robin Example (+15550100001)"
+    assert f"To: {described}\n" in card
+    assert asked == [{"to": ROBIN, "text": "On my way", "name": "Robin Example"}]
+    assert result.startswith(f"Sent to {described}: WhatsApp accepted it")
+
+
+def test_an_accepted_whatsapp_send_is_not_recorded_as_a_confirmed_delivery(monkeypatch):
+    from service.tools import action_tools
+    turn_on_and_pick(ROBIN)
+    states = []
+    real = action_tools._note_verified_send
+    monkeypatch.setattr(action_tools, "_note_verified_send", lambda what: states.append(what) or real(what))
+    _card, result, _ = _prepare_and_approve(
+        {"app": "whatsapp", "to": "Robin Example", "text": "On my way"},
+        {"ok": True, "status": "succeeded", "delivery": "sent", "action_id": "a1"}, monkeypatch)
+    assert states == [] and "may still be waiting to go out" in result
+    assert "Don't tell the user it was delivered" in result
+
+
+def test_a_send_that_landed_in_another_chat_is_reported_as_the_wrong_chat(monkeypatch):
+    from service.tools.registry import _OutboundUnknownResult, classify_tool_outcome
+    turn_on_and_pick(ROBIN)
+    _card, result, _ = _prepare_and_approve(
+        {"app": "whatsapp", "to": "Robin Example", "text": "On my way"},
+        {"ok": True, "status": "succeeded", "delivery": "wrong_chat", "action_id": "a1",
+         "wrong_chat": "15550100009@s.whatsapp.net", "wrong_chat_name": "Quinn‮ Sample"}, monkeypatch)
+    assert type(result) is _OutboundUnknownResult
+    assert result.startswith("WRONG CHAT: the WhatsApp message was sent to WhatsApp chat Quinn Sample "
+                             "+15550100009, NOT to WhatsApp direct message with Robin Example")
+    assert "handed" not in result.lower() and "‮" not in result
+    assert classify_tool_outcome("send_chat", result).status == "unknown"
+    # A picked chat it landed in is named by its full description.
+    result = W.WhatsAppAdapter.result_of({"ok": True, "delivery": "wrong_chat", "wrong_chat": UNNAMED,
+                                          "wrong_chat_name": "x"}, "Robin Example")
+    assert result.status == "unknown" and result.wrong_chat.startswith("WhatsApp direct message with +15550100002")
+
+
+def test_a_sync_without_a_complete_chat_list_marks_nothing_missing():
+    turn_on_and_pick(ROBIN)
+    client().post("/platforms/whatsapp/sync", json={"records": [], "channels": CHANNELS[1:]})
+    assert selection.missing("whatsapp") == frozenset() and selection.selected("whatsapp") == {ROBIN}
+    client().post("/platforms/whatsapp/sync", json={"records": [], "channels": CHANNELS[1:],
+                                                    "channels_complete": True})
+    assert selection.missing("whatsapp") == {ROBIN} and selection.selected("whatsapp") == {ROBIN}

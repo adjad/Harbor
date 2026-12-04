@@ -3,8 +3,9 @@
   GET  /platforms                      every platform: setup, status, store state, counts
   POST /platforms/{id}/connect         "the token is now in the Keychain: go read it"
   POST /platforms/{id}/disconnect      disconnect & erase: messages, selection, Keychain items
-  GET  /platforms/{id}/channels        discovered channels + selection (?refresh=1 rediscovers)
+  GET  /platforms/{id}/channels        discovered channels + selection + not-found ids (read only)
   POST /platforms/{id}/channels        {"selected": [ids], "revision": n}
+  POST /platforms/{id}/channels/refresh  ask the platform for its chats again (native only)
   POST /platforms/{id}/sync            a native reader's push (WhatsApp from Swift)
 
 IMPORTANT rules:
@@ -14,6 +15,8 @@ IMPORTANT rules:
   credential is refused before it is read further, and no response carries one
   (only whether a Keychain item exists).
 - Nothing about a message's text is returned; the API reports counts.
+- Every GET is read only: it changes nothing, starts no request to a platform,
+  and returns no message text (anything with an effect is a native-only POST).
 """
 from __future__ import annotations
 
@@ -24,7 +27,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from service.platforms import credentials, registry, selection, store
-from service.platforms.base import Channel
+from service.platforms.base import Channel, Discovery
 
 router = APIRouter()
 
@@ -138,20 +141,32 @@ def _channels_payload(platform: str, *, current: bool = True) -> dict[str, Any]:
     chosen = selection.selected(platform)
     return {"ok": True, "current": current, "revision": selection.revision(platform),
             "channels": [c.to_dict() for c in selection.discovered(platform)],
-            "selected": sorted(chosen)}
+            "selected": sorted(chosen),
+            # Picked chats the last complete listing no longer showed: kept, shown
+            # as not found, until the owner removes them (selection.set_discovered).
+            "missing": sorted(selection.missing(platform))}
 
 
 @router.get("/platforms/{platform}/channels")
-async def list_channels(platform: str, refresh: int = 0) -> dict[str, Any]:
+async def list_channels(platform: str) -> dict[str, Any]:
+    """What Harbor holds now. Read only: rediscovering is POST .../refresh."""
+    _adapter(platform)
+    return await asyncio.to_thread(_channels_payload, platform)
+
+
+@router.post("/platforms/{platform}/channels/refresh", dependencies=[Depends(_native_only)])
+async def refresh_channels(platform: str) -> dict[str, Any]:
+    """Ask the platform for its chats again (the notch's "Refresh list"). A
+    discovery that says it was partial (base.Discovery) removes nothing it did
+    not list in full."""
     adapter = _adapter(platform)
-    if refresh and registry.status(platform).connected and not adapter.capabilities.native_reader:
+    if registry.status(platform).connected and not adapter.capabilities.native_reader:
         try:
-            found = await adapter.list_channels()
-        except Exception:  # noqa: BLE001
+            found = Discovery.of(await adapter.list_channels())
+        except Exception:  # noqa: BLE001 - a failed listing changes nothing
             found = None
         if found is not None:
-            await asyncio.to_thread(selection.set_discovered, platform,
-                                    [c for c in found if isinstance(c, Channel)])
+            await asyncio.to_thread(selection.set_discovered, platform, found)
     return await asyncio.to_thread(_channels_payload, platform)
 
 
@@ -175,9 +190,11 @@ async def set_channels(platform: str, body: dict[str, Any]) -> dict[str, Any]:
 async def native_sync(platform: str, body: dict[str, Any]) -> dict[str, Any]:
     """A native reader's push (WhatsApp, from WhatsAppReader.swift), shaped like
     MessagesReader's: {"records": [ChatMessage dicts], "channels": [Channel
-    dicts] (optional, what the store can see), "diagnostics": {"available",
-    "reason", "reason_kind"}}. Kept only while the platform is connected and
-    only for selected channels."""
+    dicts] (optional, what the store can see), "channels_complete": bool
+    (optional; true only when the app read the whole chat list, so a chat
+    missing from it is really gone; absent or false never removes anything),
+    "diagnostics": {"available", "reason", "reason_kind"}}. Kept only while
+    the platform is connected and only for selected channels."""
     adapter = _adapter(platform)
     if not adapter.capabilities.native_reader:
         raise HTTPException(409, f"{adapter.label} isn't read by the Harbor app.")
@@ -194,7 +211,8 @@ async def native_sync(platform: str, body: dict[str, Any]) -> dict[str, Any]:
     def apply() -> int:
         if channels is not None:
             selection.set_discovered(platform, [Channel.from_dict(c) for c in channels
-                                                if isinstance(c, dict)])
+                                                if isinstance(c, dict)],
+                                     complete=body.get("channels_complete") is True)
         if diag.get("available", True) is False:
             store.mark_unavailable(platform, str(diag.get("reason") or ""),
                                    str(diag.get("reason_kind") or ""))

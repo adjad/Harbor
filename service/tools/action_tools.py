@@ -1108,9 +1108,33 @@ def _prepare_chat(args: dict) -> tuple[dict, str | None]:
         reason = (f"{to!r} isn't one of the {adapter.label} chats picked for Harbor. "
                   "Pick it in Harbor's notch › Settings › Apps first.")
         return args, _not_sent(f"(NOT sent — {reason})", question=reason)
+    if selection.is_missing(adapter.id, channel_id):
+        reason = (f"{adapter.label} no longer lists {to!r} (shown as not found in Harbor's notch › "
+                  "Settings › Apps), so Harbor won't send to it.")
+        return args, _not_sent(f"(NOT sent — {reason})", question=reason)
     from service.tools.registry import host_bound_arg
     args["resolved_to"] = host_bound_arg(channel_id)
     return args, None
+
+
+def _describe_bound_chat(adapter, channel_id: str) -> str:
+    """The full description of exactly the chat a send_chat card was settled
+    on, for that card and its receipt: the adapter's own describe_target (app,
+    chat kind, workspace or server, the WhatsApp number, who it posts as),
+    cleaned again here; the base description if the adapter's fails or says
+    nothing. Never the bare label alone: a chat's name is somebody else's and
+    must not decide how the row reads (service/platforms/names.py)."""
+    from service.platforms.base import PlatformAdapter
+    from service.platforms.names import clean_name
+    for describe in (getattr(adapter, "describe_target", None),
+                     lambda cid: PlatformAdapter.describe_target(adapter, cid)):
+        try:
+            text = clean_name(describe(channel_id), 240) if callable(describe) else ""
+        except Exception:  # noqa: BLE001 - an adapter's description never breaks the card
+            text = ""
+        if text:
+            return text
+    return f"a {clean_name(adapter.label, 40)} chat Harbor can no longer name"
 
 
 def _bound_chat(resolved_to) -> str:
@@ -2061,6 +2085,10 @@ CHAT_HANDED_OVER = ("Delivery isn't confirmed yet, so don't tell the user it was
                     "delivered; say it was handed to the app and delivery isn't confirmed.")
 
 
+CHAT_ACCEPTED_NOT_CONFIRMED = ("Don't tell the user it was delivered; say the app accepted it and "
+                               "it may still be waiting to go out.")
+
+
 def _chat_preview(args: dict) -> str:
     from service.platforms import registry as platforms
     from service.platforms import selection
@@ -2069,12 +2097,14 @@ def _chat_preview(args: dict) -> str:
     to = str(args.get("to") or "").strip()
     bound = _bound_chat(args.get("resolved_to")) if adapter is not None else ""
     if bound:
-        # Settled for this card: name exactly the chat the send goes to.
-        to = selection.channel_label(adapter.id, bound) or to
+        # Settled for this card: describe exactly the chat the send goes to.
+        to = _describe_bound_chat(adapter, bound)
     elif adapter is not None and to:
         target = adapter.resolve_target(to)
         if isinstance(target, tuple):
             to = target[1] or to
+        from service.platforms.names import clean_name
+        to = clean_name(to, 240)
     text = str(args.get("text", "")).strip() or "(empty)"
     return f"App: {app}\nTo: {to or '(no recipient given)'}\n\n{text}"
 
@@ -2131,7 +2161,10 @@ async def send_chat(app: str, to: str, text: str, resolved_to: str = "") -> str:
         if not selection.is_selected(adapter.id, bound):
             return _not_sent(f"(NOT sent — the {adapter.label} chat you approved is no longer one "
                              "Harbor may use. Nothing was sent.)")
-        channel_id, display = bound, selection.channel_label(adapter.id, bound) or to
+        if selection.is_missing(adapter.id, bound):
+            return _not_sent(f"(NOT sent — {adapter.label} no longer lists the chat you approved. "
+                             "Nothing was sent.)")
+        channel_id, display = bound, _describe_bound_chat(adapter, bound)
     elif not _unreviewed():
         # A card was shown but settled no chat: never pick one now.
         return _not_sent(f"(NOT sent — Harbor couldn't tell which {adapter.label} chat was "
@@ -2141,7 +2174,11 @@ async def send_chat(app: str, to: str, text: str, resolved_to: str = "") -> str:
         if not isinstance(target, tuple):
             return _not_sent(f"(NOT sent — {target})", question=str(target))
         channel_id, display = target
-        display = display or to
+        if selection.is_missing(adapter.id, channel_id):
+            return _not_sent(f"(NOT sent — {adapter.label} no longer lists that chat. Nothing was sent.)")
+        # No card settled it: the adapter's own display for what it matched.
+        from service.platforms.names import clean_name
+        display = clean_name(display, 240) or _describe_bound_chat(adapter, channel_id)
     _dispatching(f"the {adapter.label} message to {display}")
     try:
         res = await adapter.send(channel_id, text)
@@ -2155,6 +2192,14 @@ async def send_chat(app: str, to: str, text: str, resolved_to: str = "") -> str:
             f"{adapter.label} message outcome unknown — sending was not confirmed. Check "
             f"{adapter.label} before trying again; do not retry automatically.",
             operation="send_chat", action_id="")
+    if res.wrong_chat:
+        from service.platforms.names import clean_name
+        other = clean_name(res.wrong_chat, 240)
+        return _OutboundUnknownResult(
+            f"WRONG CHAT: the {adapter.label} message was sent to {other}, NOT to {display}. "
+            f"Tell the user plainly that it went to the wrong chat ({other}) and that {display} "
+            "did not get it, so they can delete it there. Do not retry automatically.",
+            operation="send_chat", action_id=re.sub(r"[^A-Za-z0-9:_-]", "_", res.action_id or "")[:128])
     if res.status == "not_sent" and res.dispatch_started is False:
         return _not_sent(f"(the {adapter.label} message was NOT sent: "
                          f"{res.error or 'unknown error'})")
@@ -2165,9 +2210,17 @@ async def send_chat(app: str, to: str, text: str, resolved_to: str = "") -> str:
         from service.safety.redaction import scrub
         why = scrub(str(res.error or ""))[0][:200].strip() or "it gave no reason"
         return _not_sent(f"(the {adapter.label} message was NOT sent: {adapter.label} refused it: {why})")
+    where = display if display.startswith(adapter.label + " ") else f"{display} on {adapter.label}"
+    if res.status == "sent" and adapter.capabilities.native_reader:
+        # A native app (WhatsApp) wrote it into the chat as the owner's
+        # outgoing message: the app accepted it, but it may still be queued
+        # (this Mac or the phone offline). Said so, and never recorded as a
+        # confirmed delivery.
+        return (f"Sent to {where}: {adapter.label} accepted it as an outgoing message, but it "
+                f"may still be waiting to go out. {CHAT_ACCEPTED_NOT_CONFIRMED}")
     if res.status in {"sent", "delivered"}:
         _note_verified_send(f"the {adapter.label} message to {display}")
-        return (f"Sent to {display} on {adapter.label}."
+        return (f"Sent to {where}."
                 + (f" {adapter.label} shows it as delivered." if res.status == "delivered" else ""))
     if res.status == "handed_over":
         return f"Handed to {adapter.label} for {display}. {CHAT_HANDED_OVER}"

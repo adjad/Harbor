@@ -23,13 +23,15 @@ Privacy rules, enforced here and not left to adapters:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace as _replace
 
 from service.paths import MOE_DIR, private_temp_files, private_write_bytes
-from service.platforms.base import CHANNEL_KINDS, PLATFORM_IDS
+from service.platforms.base import CHANNEL_KINDS, LABEL_LIMIT, PLATFORM_IDS
+from service.platforms.names import clean_name
 
 ROOT = MOE_DIR / "platforms"
 MAX_MESSAGES = 5000
@@ -82,14 +84,24 @@ class ChatMessage:
         if url and not url.startswith(("https://", "whatsapp://", "slack://", "discord://")):
             url = ""
         return cls(platform=platform, channel_id=channel_id,
-                   channel_label=str(raw.get("channel_label") or "")[:200],
+                   channel_label=clean_name(raw.get("channel_label"), LABEL_LIMIT),
                    channel_kind=kind if kind in CHANNEL_KINDS else "channel",
                    sender_id=str(raw.get("sender_id") or "")[:200],
-                   sender_name=str(raw.get("sender_name") or "")[:200],
+                   sender_name=clean_name(raw.get("sender_name"), LABEL_LIMIT),
                    direction="out" if direction == "out" else "in",
                    timestamp=timestamp, text=str(raw.get("text") or "")[:MAX_TEXT_CHARS],
                    message_id=message_id, url=url,
                    unread=unread if isinstance(unread, bool) else None)
+
+
+    def cleaned(self) -> "ChatMessage":
+        """The same record with the platform's names cleaned (names.clean_name),
+        for one an adapter built directly rather than through from_dict."""
+        label = clean_name(self.channel_label, LABEL_LIMIT)
+        sender = clean_name(self.sender_name, LABEL_LIMIT)
+        if label == self.channel_label and sender == self.sender_name:
+            return self
+        return _replace(self, channel_label=label, sender_name=sender)
 
 
 class _Platform:
@@ -144,17 +156,40 @@ def _bound(entry: _Platform) -> None:
     entry.messages = {m.message_id: m for m in kept}
 
 
+# Snapshots are numbered under _lock; the disk takes them in order under
+# _disk_lock and skips any older than one already written (or than an erase),
+# so a slow writer thread can never put back what a newer write or an erase
+# removed. Lock order is always _lock, then _disk_lock; never the reverse.
+_disk_lock = threading.Lock()
+_snapshot_seq = 0
+_written_seq: dict[str, int] = {}
+
+
 def _write(platform: str) -> None:
+    global _snapshot_seq
     with _lock:
         entry = _store(platform)
         entry.timer = None
-        body = json.dumps([m.to_dict() for m in sorted(entry.messages.values(),
-                                                       key=lambda m: m.timestamp)],
-                          ensure_ascii=False).encode("utf-8")
+        rows = sorted(entry.messages.values(), key=lambda m: m.timestamp)
+        _snapshot_seq += 1
+        seq = _snapshot_seq
+    body = json.dumps([m.to_dict() for m in rows], ensure_ascii=False).encode("utf-8")
+    with _disk_lock:
+        if seq <= _written_seq.get(platform, 0):
+            return
+        _written_seq[platform] = seq
+        try:
+            private_write_bytes(_path(platform), body)
+        except OSError:
+            pass  # the in-memory store stays right; the next write retries
+
+
+def _on_event_loop() -> bool:
     try:
-        private_write_bytes(_path(platform), body)
-    except OSError:
-        pass  # the in-memory store stays right; the next write retries
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
 
 
 def _save_soon(entry: _Platform) -> None:
@@ -165,18 +200,27 @@ def _save_soon(entry: _Platform) -> None:
 
 
 def _save_now(entry: _Platform) -> None:
+    """Write at once. Called on the event loop (a listener's delete, a drop
+    from an adapter), the memory is already right and the encode + write run
+    on a writer thread started now, so the loop never waits on the disk."""
     if entry.timer is not None:
         entry.timer.cancel()
         entry.timer = None
+    if _on_event_loop():
+        entry.timer = threading.Timer(0, _write, args=(entry.platform,))
+        entry.timer.daemon = True
+        entry.timer.start()
+        return
     _write(entry.platform)
 
 
 def flush() -> None:
-    """Write every pending store now (shutdown)."""
+    """Write every pending store now (shutdown), on the calling thread."""
     for platform in list(_stores):
         entry = _stores[platform]
         if entry.timer is not None:
-            _save_now(entry)
+            entry.timer.cancel()
+            _write(platform)
 
 
 # -- writing ----------------------------------------------------------------
@@ -190,6 +234,7 @@ def add(message: ChatMessage) -> bool:
         return False
     if message.timestamp < time.time() - MAX_AGE_DAYS * 86400:
         return False
+    message = message.cleaned()
     with _lock:
         entry = _store(message.platform)
         if message.message_id in entry.messages and entry.messages[message.message_id] == message:
@@ -209,7 +254,7 @@ def replace(platform: str, records, *, read_at: float | None = None) -> int:
     chosen = selection.selected(platform)
     kept: dict[str, ChatMessage] = {}
     for item in records or []:
-        msg = item if isinstance(item, ChatMessage) else ChatMessage.from_dict(item)
+        msg = item.cleaned() if isinstance(item, ChatMessage) else ChatMessage.from_dict(item)
         if msg is None or msg.platform != platform or msg.channel_id not in chosen:
             continue
         kept[msg.message_id] = msg
@@ -287,12 +332,19 @@ def remove(platform: str, message_ids) -> int:
 
 def erase(platform: str) -> None:
     """Disconnect & erase: every stored message of the platform, and its file."""
+    from service.platforms import names
+    names.forget(platform)
+    global _snapshot_seq
     with _lock:
         entry = _store(platform)
         if entry.timer is not None:
             entry.timer.cancel()
         _stores[platform] = fresh = _Platform(platform)
         fresh.loaded = True
+        _snapshot_seq += 1
+        seq = _snapshot_seq
+    with _disk_lock:
+        _written_seq[platform] = max(seq, _written_seq.get(platform, 0))
         path = _path(platform)
         for leftover in (path, *private_temp_files(path)):
             try:
@@ -344,13 +396,28 @@ def stale(platform: str) -> dict:
 
 
 def sender_names() -> list[str]:
-    """Display names of people in held chats (for cloud masking only)."""
-    names: set[str] = set()
+    """Display names of people on the connected chat apps, for cloud masking
+    only (safety/cloud_mask._name_sources): senders of held messages, the
+    names of picked one-to-one chats, and every name an adapter registered
+    with names.register (DM partners, members, mention targets)."""
+    from service.platforms import names as registered_names
+    from service.platforms import selection
+    found: set[str] = set()
     with _lock:
         for entry in _stores.values():
-            names.update(m.sender_name for m in entry.messages.values()
+            found.update(m.sender_name for m in entry.messages.values()
                          if m.sender_name and m.direction == "in")
-    return sorted(names)
+            found.update(m.channel_label for m in entry.messages.values()
+                         if m.channel_label and m.channel_kind == "dm")
+    for platform in PLATFORM_IDS:
+        try:
+            chosen = selection.selected(platform)
+            found.update(c.label for c in selection.discovered(platform)
+                         if c.kind == "dm" and c.label and c.id in chosen)
+        except Exception:  # noqa: BLE001 - masking is best-effort
+            pass
+    found.update(registered_names.registered())
+    return sorted(found)
 
 
 def _reset_for_tests() -> None:

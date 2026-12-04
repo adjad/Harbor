@@ -44,6 +44,19 @@ def _channel_matches(message, wanted: str) -> bool:
             or wanted in message.channel_label.casefold().lstrip("#@"))
 
 
+_KIND_SHORT = {"dm": "DM with", "group": "group", "channel": "channel"}
+
+
+def _chat_name(adapter, message) -> str:
+    """"Slack DM with Sam", "WhatsApp group Family", "Discord channel #general":
+    the kind from the platform's field, the name cleaned (names.clean_name), so
+    a person called "#general" still reads as a DM with a person."""
+    from service.platforms.names import clean_name
+    kind = _KIND_SHORT.get(message.channel_kind, "channel")
+    name = clean_name(message.channel_label) or clean_name(message.channel_id, 40)
+    return f"{adapter.label} {kind} {name}"
+
+
 def _day_bounds(day: str) -> tuple[float, float, str]:
     from service.tools.imessage_tools import _day_bounds as messages_day_bounds
     return messages_day_bounds(day)
@@ -79,13 +92,14 @@ async def view_chats_impl(app: str, channel: str | None = None, query: str | Non
     if not selection.selected(adapter.id):
         return (f"(No {adapter.label} chats are picked for Harbor to read. Pick them in "
                 "Harbor's notch › Settings › Apps.)")
+    from service.platforms.names import clean_name
     rows = store.messages(adapter.id)
     label = f"your recent {adapter.label} chats"
     if channel:
         rows = [m for m in rows if _channel_matches(m, channel)]
         if not rows:
             return f"No {adapter.label} chat you picked matches {channel!r}."
-        label = f"{adapter.label} {rows[-1].channel_label or channel}"
+        label = _chat_name(adapter, rows[-1])
     if period:
         try:
             start, end, span = resolve_span(period)
@@ -129,9 +143,8 @@ async def view_chats_impl(app: str, channel: str | None = None, query: str | Non
     lines = []
     for m in rows[-count:]:
         when = datetime.fromtimestamp(m.timestamp).strftime("%a %b %-d, %-I:%M %p")
-        who = "Me" if m.direction == "out" else (m.sender_name or "Someone")
-        lines.append(f"[{when}] {adapter.label} {m.channel_label or m.channel_id} — "
-                     f"{who}: {_clean_text(m.text)}")
+        who = "Me" if m.direction == "out" else (clean_name(m.sender_name) or "Someone")
+        lines.append(f"[{when}] {_chat_name(adapter, m)} — {who}: {_clean_text(m.text)}")
     return note + "\n".join(lines)
 
 

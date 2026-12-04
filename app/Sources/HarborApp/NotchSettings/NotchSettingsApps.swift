@@ -250,11 +250,23 @@ struct NotchSettingsApps: View {
 
     private func channelRow(_ channel: PlatformChannel, platform: String, chosen: Set<String>) -> some View {
         HStack(spacing: 8) {
+            // The kind comes from the platform's field, so a name can't pass a
+            // direct message off as a channel; the name is one line, cut short.
+            Text(channel.kindWord).font(.harbor(.footnote)).foregroundStyle(Theme.textMuted)
+                .lineLimit(1).fixedSize()
+                .accessibilityHidden(true)
             Text(channel.label).font(.harbor(.body)).foregroundStyle(Theme.textPrimary)
                 .lineLimit(1).truncationMode(.middle)
                 .accessibilityHidden(true)
+            if channel.missing {
+                Text("Not found").font(.harbor(.footnote, weight: .semibold)).foregroundStyle(Theme.textMuted)
+                    .lineLimit(1).fixedSize()
+                    .help("\(channel.label) no longer shows up. Harbor kept it and its messages; turn it off to remove it.")
+                    .accessibilityHidden(true)
+            }
             Spacer(minLength: 8)
-            Toggle(channel.label, isOn: Binding(get: { chosen.contains(channel.id) }, set: { on in
+            Toggle("\(channel.kindWord) \(channel.label)" + (channel.missing ? ", not found" : ""),
+                   isOn: Binding(get: { chosen.contains(channel.id) }, set: { on in
                 var next = apps.selected[platform] ?? []
                 if on { next.insert(channel.id) } else { next.remove(channel.id) }
                 apps.setSelected(platform, next)

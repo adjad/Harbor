@@ -2924,7 +2924,10 @@ final class OverlayModel: ObservableObject {
                 to: ev.str("to"), text: ev.str("text"))
         case "send_whatsapp":
             // send_chat with app "whatsapp", approved on its card (WhatsAppSender).
-            WhatsAppSender.send(actionId: ev.str("action_id"), to: ev.str("to"), text: ev.str("text"))
+            // `name` is the chat's name as WhatsApp stores it, matched on the open
+            // conversation's header before Return.
+            WhatsAppSender.send(actionId: ev.str("action_id"), to: ev.str("to"), text: ev.str("text"),
+                                name: ev.str("name"))
         case "scheduled_send_result":
             // A send the user approved earlier just fired on its own. They
             // weren't necessarily watching, so this is a notification rather

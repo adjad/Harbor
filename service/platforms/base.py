@@ -90,11 +90,68 @@ class Channel:
 
     @classmethod
     def from_dict(cls, raw: dict) -> "Channel":
+        """A channel whose names went through names.clean_name (they are the
+        platform's, so attacker-controlled); ids are only bounded."""
+        from service.platforms.names import clean_name
         kind = str(raw.get("kind") or "channel")
-        return cls(id=str(raw.get("id") or "")[:200], label=str(raw.get("label") or "")[:200],
+        return cls(id=str(raw.get("id") or "").strip()[:200],
+                   label=clean_name(raw.get("label"), LABEL_LIMIT),
                    kind=kind if kind in CHANNEL_KINDS else "channel",
-                   group_id=str(raw.get("group_id") or "")[:200],
-                   group_label=str(raw.get("group_label") or "")[:200])
+                   group_id=str(raw.get("group_id") or "").strip()[:200],
+                   group_label=clean_name(raw.get("group_label"), LABEL_LIMIT))
+
+    def cleaned(self) -> "Channel":
+        """The same channel with its names cleaned (for one an adapter built
+        directly rather than through from_dict)."""
+        return Channel.from_dict(self.to_dict())
+
+
+# Chat and group names are cut to this many characters wherever they are kept.
+LABEL_LIMIT = 100
+
+
+@dataclass(frozen=True)
+class Discovery:
+    """What list_channels may return instead of a plain list, to say how much
+    of the account it saw (docs/platforms.md › Partial discovery).
+
+    `complete` True: every chat the account can see is in `channels`, so a chat
+    missing from it is really gone. False: some listing failed or was cut short
+    (a rate limit, a missing scope, one server that did not answer); then only
+    the groups named in `complete_groups` (Slack workspace / Discord server
+    ids) were listed in full. A partial discovery never removes or erases
+    anything outside those groups, and a picked chat that is missing even from
+    a complete listing is kept, marked not found, for the owner to remove.
+    A plain list from list_channels still means a complete listing."""
+    channels: tuple[Channel, ...] = ()
+    complete: bool = True
+    complete_groups: frozenset[str] = frozenset()
+
+    @classmethod
+    def of(cls, found) -> "Discovery | None":
+        """Normalise list_channels' answer; None for anything unusable."""
+        if isinstance(found, Discovery):
+            return Discovery(tuple(c for c in found.channels if isinstance(c, Channel)),
+                             bool(found.complete is True),
+                             frozenset(str(g) for g in (found.complete_groups or ()) if str(g)))
+        if isinstance(found, (list, tuple)):
+            return Discovery(tuple(c for c in found if isinstance(c, Channel)), True)
+        return None
+
+
+_CHAT_APP_WORDS = None
+
+
+def names_chat_app(text: str) -> bool:
+    """Whether `text` names WhatsApp, Slack or Discord. send_chat is offered
+    only then (or when the conversation is already about that app): a plain
+    "text Sam ..." is Messages, never a chat app (model_only.ask_forbidden_tools,
+    router.semantic.gated_tool_allowed)."""
+    global _CHAT_APP_WORDS
+    if _CHAT_APP_WORDS is None:
+        import re
+        _CHAT_APP_WORDS = re.compile(r"\b(?:whats\s?app|slack|discord)\b", re.I)
+    return bool(_CHAT_APP_WORDS.search(str(text or "")))
 
 
 @dataclass(frozen=True)
@@ -133,6 +190,10 @@ class SendResult:
     # unreadable response, or after any earlier attempt for the same send whose
     # outcome is unknown. docs/platforms.md › Send results.
     refused_by_platform: bool = False
+    # The message went out, but to a DIFFERENT chat than the one approved (the
+    # WhatsApp app put it there): how that chat is named to the owner. Only with
+    # status "unknown"; send_chat reports it plainly as sent to the wrong chat.
+    wrong_chat: str = ""
 
 
 class PlatformAdapter:
@@ -188,6 +249,23 @@ class PlatformAdapter:
             return f"More than one {self.label} chat is called {to!r}. Which one?"
         return (f"I can only send to {self.label} chats you picked in Settings › Apps, "
                 f"and none is called {to!r}.")
+
+    def describe_target(self, target_id: str) -> str:
+        """The confirm card's and the receipt's full description of the chat
+        with exactly this id: app, chat kind, name, workspace or server, the
+        number for WhatsApp, and who it posts as when that is not the owner,
+        e.g. "Discord channel #general in Garden Club, posted as the bot
+        Helper Bot, not as you". "" when the id is unknown.
+
+        The default builds it from the discovered Channel (names.describe_channel),
+        so the kind comes from the platform's field and never from the name.
+        An adapter that knows more (the number, the bot it posts as) overrides
+        it; whatever it returns is cleaned again by the caller. Never raises
+        into the card: the caller falls back to this default."""
+        from service.platforms import selection
+        from service.platforms.names import describe_channel
+        channel = selection.channel(self.id, target_id)
+        return describe_channel(self.label, channel) if channel is not None else ""
 
     async def send(self, target: str, text: str) -> SendResult:
         """Send `text` to channel id `target`. Report truthfully (see SendResult)."""

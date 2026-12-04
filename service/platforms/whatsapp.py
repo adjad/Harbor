@@ -186,6 +186,18 @@ class WhatsAppAdapter(PlatformAdapter):
             return f"More than one WhatsApp chat you picked matches {to!r}. Which one?"
         return found
 
+    def describe_target(self, target_id: str) -> str:
+        """"WhatsApp direct message with Sam (+15550100200)": the base
+        description plus the chat's number, which is what WhatsApp itself
+        sends to (a name can be anyone's)."""
+        from service.platforms import selection
+        from service.platforms.names import describe_channel
+        channel = selection.channel(self.id, target_id)
+        if channel is None:
+            return ""
+        number = phone_of(channel.id)
+        return describe_channel(self.label, channel, number=f"+{number}" if number else "")
+
     def check_send(self, target: str, text: str) -> str | None:
         """Why this send can't start, checked before anything leaves Harbor, or None."""
         from service.platforms import selection, store
@@ -223,10 +235,28 @@ class WhatsAppAdapter(PlatformAdapter):
         display = selection.channel_label(self.id, target)
         from service.assistant import outbox
         try:
-            result = await outbox.request("send_whatsapp", {"to": target, "text": text})
+            # `name` lets the app check the open conversation's header names this
+            # chat before it presses Return (WhatsAppSender.headerMatches).
+            result = await outbox.request("send_whatsapp", {"to": target, "text": text, "name": display})
         except Exception:  # noqa: BLE001 - after the request began, nothing is proven
             return SendResult("unknown", "WhatsApp didn't confirm the send.", display=display)
         return self.result_of(result, display)
+
+    @staticmethod
+    def _other_chat(jid, name) -> str:
+        """How the wrong chat is named to the owner: the picked chat's full
+        description if Harbor knows it, else WhatsApp's name and number for it."""
+        from service.platforms import selection
+        from service.platforms.names import clean_name
+        jid = str(jid or "").strip()[:200]
+        if jid and selection.channel("whatsapp", jid) is not None:
+            described = ADAPTER.describe_target(jid)
+            if described:
+                return described
+        number = phone_of(jid)
+        parts = [clean_name(name)] + ([f"+{number}"] if number else [])
+        text = " ".join(p for p in parts if p)
+        return f"WhatsApp chat {text}" if text else "another WhatsApp chat"
 
     @staticmethod
     def result_of(result, display: str = "") -> SendResult:
@@ -248,6 +278,12 @@ class WhatsAppAdapter(PlatformAdapter):
             return SendResult("sent", action_id=action_id, display=display, extra=extra)
         if delivery == "handed_over":
             return SendResult("handed_over", action_id=action_id, display=display, extra=extra)
+        if delivery == "wrong_chat":
+            # The row showed up in ANOTHER chat: it went out, to the wrong one.
+            return SendResult("unknown", "WhatsApp put it in a different chat.", action_id=action_id,
+                              display=display, extra=extra,
+                              wrong_chat=WhatsAppAdapter._other_chat(result.get("wrong_chat"),
+                                                                     result.get("wrong_chat_name")))
         return SendResult("unknown", "WhatsApp didn't confirm the send.",
                           action_id=action_id, display=display, extra=extra)
 

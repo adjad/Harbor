@@ -502,7 +502,10 @@ enum WhatsAppStore {
     static func syncBody(_ outcome: ReadOutcome, installed: Bool, accessibility: Bool) -> [String: Any] {
         switch outcome {
         case .success(let chats, let records):
-            return ["records": records.map(\.wire), "channels": chats.map(\.wire),
+            // readChats lists every chat in the store (no limit), so this list is
+            // complete: a picked chat missing from it is really gone (it is kept,
+            // marked not found, for the owner to remove).
+            return ["records": records.map(\.wire), "channels": chats.map(\.wire), "channels_complete": true,
                     "diagnostics": ["available": true, "count": records.count, "chats": chats.count,
                                     "installed": installed, "accessibility": accessibility]]
         case .failure(let failure):
@@ -532,14 +535,33 @@ enum WhatsAppStore {
         /// An outgoing row with this text in this chat, newer than the baseline.
         /// `status` is WhatsApp's raw ZMESSAGESTATUS, reported but not interpreted.
         case found(status: Int64?)
-        /// The store was read and holds no such row.
+        /// No such row in this chat, but one in ANOTHER chat: the message went to
+        /// the wrong chat. `jid` and `name` (WhatsApp's own name for it) say which.
+        case wrongChat(jid: String, name: String)
+        /// The store was read and holds no such row in any chat.
         case absent
         /// The store could not be opened or queried: nothing is known.
         case unreadable
     }
 
-    /// One look for the message Harbor just sent: from me, in the chat `jid`, the
-    /// exact text (trimmed), dated at or after `since`, and newer than `afterKey`.
+    /// One outgoing row the probe saw: which chat, and WhatsApp's name for it.
+    struct OutgoingRow: Equatable {
+        var jid: String
+        var name: String
+        var status: Int64?
+    }
+
+    /// Which chat the rows say the message went to: this chat first, else the
+    /// first other chat, else none.
+    static func classify(_ rows: [OutgoingRow], jid: String) -> Probe {
+        if let mine = rows.first(where: { $0.jid == jid }) { return .found(status: mine.status) }
+        if let other = rows.first { return .wrongChat(jid: other.jid, name: other.name) }
+        return .absent
+    }
+
+    /// One look for the message Harbor just sent, in ANY chat: from me, the exact
+    /// text (trimmed), dated at or after `since`, and newer than `afterKey`. Found
+    /// in `jid` is this send; found only elsewhere is a send to the wrong chat.
     static func probeSent(path: String, jid: String, text wanted: String, since: Date,
                           afterKey: Int64) -> Probe {
         let (db, failure) = open(path)
@@ -547,25 +569,28 @@ enum WhatsAppStore {
         defer { sqlite3_close(db) }
         guard layoutProblem(db) == nil else { return .unreadable }
         let status = columns(db, "ZWAMESSAGE").contains("ZMESSAGESTATUS") ? "m.ZMESSAGESTATUS" : "NULL"
+        let partner = columns(db, "ZWACHATSESSION").contains("ZPARTNERNAME") ? "s.ZPARTNERNAME" : "NULL"
         let sql = """
-            SELECT m.ZTEXT, \(status) FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK = m.ZCHATSESSION
-            WHERE s.ZCONTACTJID = ? AND m.ZISFROMME = 1 AND m.ZMESSAGEDATE >= ? AND m.Z_PK > ?
-            ORDER BY m.Z_PK DESC LIMIT 20
+            SELECT m.ZTEXT, \(status), s.ZCONTACTJID, \(partner) FROM ZWAMESSAGE m
+            JOIN ZWACHATSESSION s ON s.Z_PK = m.ZCHATSESSION
+            WHERE m.ZISFROMME = 1 AND m.ZMESSAGEDATE >= ? AND m.Z_PK > ?
+            ORDER BY m.Z_PK DESC LIMIT 50
             """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return .unreadable }
         defer { sqlite3_finalize(stmt) }
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        sqlite3_bind_text(stmt, 1, jid, -1, transient)
-        sqlite3_bind_double(stmt, 2, since.timeIntervalSince1970 - appleEpochOffset)
-        sqlite3_bind_int64(stmt, 3, afterKey)
+        sqlite3_bind_double(stmt, 1, since.timeIntervalSince1970 - appleEpochOffset)
+        sqlite3_bind_int64(stmt, 2, afterKey)
         let target = wanted.trimmingCharacters(in: .whitespacesAndNewlines)
+        var rows: [OutgoingRow] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
             guard let body = text(stmt, 0), body.trimmingCharacters(in: .whitespacesAndNewlines) == target
             else { continue }
-            return .found(status: sqlite3_column_type(stmt, 1) == SQLITE_INTEGER ? sqlite3_column_int64(stmt, 1) : nil)
+            rows.append(OutgoingRow(jid: text(stmt, 2) ?? "", name: String((text(stmt, 3) ?? "").prefix(200)),
+                                    status: sqlite3_column_type(stmt, 1) == SQLITE_INTEGER
+                                        ? sqlite3_column_int64(stmt, 1) : nil))
         }
-        return .absent
+        return classify(rows, jid: jid)
     }
 
     /// Watches for the row for a short window after Send was pressed.
@@ -575,7 +600,10 @@ enum WhatsAppStore {
         var last = Probe.unreadable
         while true {
             last = probeSent(path: path, jid: jid, text: text, since: since, afterKey: afterKey)
-            if case .found = last { return last }
+            switch last {
+            case .found, .wrongChat: return last
+            case .absent, .unreadable: break
+            }
             if Date().timeIntervalSince(started) + step > window { return last }
             Thread.sleep(forTimeInterval: step)
         }
