@@ -234,9 +234,9 @@ struct BriefDetail: Equatable {
     /// System Settings > Privacy & Security > Contacts.
     static let contactsAccess = Action(label: "Open Contacts settings ↗",
                                        url: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Contacts")
-    /// Harbor's own Settings > Google, where a Google account is reconnected. Not a
+    /// Harbor's own Settings > Privacy, where a Google account is reconnected. Not a
     /// System Settings page, so the Brief opens it itself (BriefFix.open).
-    static let googleSettings = Action(label: "Reconnect in Settings ▸ Google", url: "harbor-settings:google")
+    static let googleSettings = Action(label: "Reconnect in Settings ▸ Privacy", url: "harbor-settings:google")
 
     /// What a list shows for a source Harbor couldn't read: why, and the setting
     /// that fixes it in place of "Open <app>".
@@ -288,7 +288,7 @@ struct BriefDetail: Equatable {
         let section = written.isEmpty ? summary ?? [] : [written]
         // Partly read (one Google account unchecked): what was read, under a
         // line naming what wasn't, so the list never reads as all the mail. A
-        // sign-in to redo links to Settings > Google in place of "Open Mail".
+        // sign-in to redo links to Settings > Privacy in place of "Open Mail".
         var lines: [Line] = []
         var fix: Action? = nil
         if let access, !access.readable {
@@ -398,7 +398,7 @@ struct BriefSchedule: Equatable {
 
 extension SourceAccess {
     /// The link that fixes it: the System Settings page (`fix`), else Harbor's own
-    /// Settings > Google for a Google account to reconnect, else Contacts.
+    /// Settings > Privacy for a Google account to reconnect, else Contacts.
     var fixLink: BriefDetail.Action? {
         if let fix { return fix }
         guard state == .unavailable else { return nil }

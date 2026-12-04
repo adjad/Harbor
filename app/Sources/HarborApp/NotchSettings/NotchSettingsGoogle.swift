@@ -70,7 +70,7 @@ struct NotchSettingsGoogle: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !google.status.accounts.isEmpty {
-                NotchSettingsChrome.groupTitle("Accounts")
+                NotchSettingsChrome.groupTitle("Google accounts")
                 NotchSettingsChrome.card {
                     ForEach(Array(google.status.accounts.enumerated()), id: \.element.id) { index, account in
                         if index > 0 { NotchSettingsChrome.hairline }

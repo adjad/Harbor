@@ -594,11 +594,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.stepBack() }
         }
-        // The Brief's Gmail reconnect link (BriefFix.open): settings, on Google.
+        // The Brief's Gmail reconnect link (BriefFix.open): settings, on Privacy, where Google accounts are.
         NotificationCenter.default.addObserver(
             forName: .harborOpenSettings, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.showSettingsInNotch(section: .google) }
+            MainActor.assumeIsolated { self?.showSettingsInNotch(section: .privacy) }
         }
         // Settings › Privacy's More Access… and Settings › Advanced's chat debug log.
         NotificationCenter.default.addObserver(
@@ -3675,9 +3675,9 @@ extension AppDelegate {
         model.requestExpand = { expanded += 1 }
         model.collapsed = true
         precondition(!delegate.settingsSetupOnScreen, "A closed panel shows no guide")
-        model.openSettings(section: .google)
+        model.openSettings(section: .privacy)
         NotificationCenter.default.removeObserver(observer)
-        precondition(expanded == 1 && model.showingQuickSettings && QuickSettingsSection.saved() == .google
+        precondition(expanded == 1 && model.showingQuickSettings && QuickSettingsSection.saved() == .privacy
                      && NotchModelsPage.saved() == .setup && moved == 2,
                      "From a closed panel it asks for the open, and a section alone leaves the Models page")
         model.collapsed = false

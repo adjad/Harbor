@@ -116,7 +116,7 @@ enum Theme {
     static var controlFill: Color { Color(white: increaseContrast ? 0.3 : 0.17) }
 
     // MARK: - Text size
-    // "Text size" in the notch's Settings > Voice. Stored as the scale
+    // "Text size" in the notch's Settings > General > Voice. Stored as the scale
     // itself under this key; Font.harbor multiplies every font by it, in the
     // notch and in the Harbor window.
     static let textSizeKey = "HarborTextSize"

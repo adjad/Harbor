@@ -267,7 +267,7 @@ final class OverlayModel: ObservableObject {
     }
 
     @Published private(set) var freeingMemory = false
-    /// Settings › Power's Model memory row: what the engine has resident, nil when unknown.
+    /// Settings › Models's Model memory row: what the engine has resident, nil when unknown.
     @Published private(set) var modelMemory: ModelMemory?
     // First-run setup at the top of Ask. Its readiness lives on the app's one
     // SetupGuideModel, which Settings › Models › Setup shares.
@@ -1299,7 +1299,7 @@ final class OverlayModel: ObservableObject {
         onResize()
     }
 
-    /// Settings › Power's Model memory: unload the models now. Harbor reloads them on
+    /// Settings › Models's Model memory: unload the models now. Harbor reloads them on
     /// the next ask. Not while a reply is being written, which needs its model.
     /// The row is read again either way; "unloaded" is said only when the
     /// service answered that it was done.
@@ -3100,12 +3100,12 @@ final class OverlayModel: ObservableObject {
         case "google_signin_expired":
             // A Testing-mode Google sign-in ended after 7 days
             // (gmail_source._announce_expired): one durable event per expiry,
-            // so one notification. Settings ▸ Google shows Reconnect.
+            // so one notification. Settings ▸ Privacy shows Reconnect.
             let account = ev.str("account")
             guard !account.isEmpty else { return false }
             return await Notifications.deliver(
                 id: "google-signin-expired:\(account):\(ev.payload["expired_at"] as? Int ?? 0)",
-                title: "Google sign-in expired", body: "Reconnect in Settings ▸ Google.",
+                title: "Google sign-in expired", body: "Reconnect in Settings ▸ Privacy.",
                 subtitle: account)
         default:
             return false
