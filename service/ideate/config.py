@@ -1,103 +1,73 @@
-"""Ideate's tunables, in one place. README.md says why each has the value it has.
+"""Ideate's tunables and words, in one place. README.md says why each has the value it has.
 
-The lean profile exists because of the engine's prefill memory guard (docs/ideate/model-eval.md,
-PLAN.md D10): with Inkling 2 Mini oQ3e resident, oMLX refuses a request whose prompt is past
-roughly 1.5-2k tokens. Raising that ceiling is the user's engine setting and Ideate never
-changes it, so the harness runs small: a short system prompt, four tools, short tool results
-and an early compaction.
+Ideate is a creative partner: brainstorming, refining an idea, sketching the rough shape of
+something, and first drafts. It runs on Harbor's own chat model (the one Ask uses), so it
+never loads a second model, never runs a command and never writes a file outside its own
+record of the conversation.
 """
 from __future__ import annotations
 
-# The model (PLAN.md D7). The id is what the engine lists; the label is what the tab shows.
-MODEL_ID = "Inkling-2-Mini-oQ3e-mtp"
-MODEL_LABEL = "Inkling 2 Mini"
-PROVIDER = "omlx"
-# Where the engine expects it: <models folder>/<ORG>/<MODEL_ID> (the Hugging Face id's layout).
-MODEL_ORG = "mlx-community"
-# Places a copy may already be on this Mac, relative to the home folder. Each is searched
-# for <MODEL_ID> at most MODEL_SEARCH_DEPTH folders down. The Hugging Face cache is searched
-# separately (models--<org>--<id>/snapshots/<rev>).
-MODEL_SEARCH_DIRS = ("Desktop/OMLX_Model_Files", "Documents/OMLX_Model_Files", ".omlx/models",
-                     ".lmstudio/models", "Models")
-MODEL_SEARCH_DEPTH = 2
-HF_CACHE_DIR = ".cache/huggingface/hub"
+# The modes. The raw value is shared with the app (IdeateKind.swift) by id, so never rename one.
+KINDS = ("brainstorm", "refine", "sketch", "write")
+DEFAULT_KIND = "brainstorm"
 
-# Pi's tool names. grep/find/ls are left out: bash covers them, and each schema costs prompt tokens.
-TOOLS = ("read", "write", "edit", "bash")
+# Every reply. Short, because Gemma follows short prompts better, and every token here is
+# prefilled on every turn. Harbor's Ask style applies: plain Markdown, never a table.
+SYSTEM_PROMPT = (
+    "You are Ideate, a creative partner inside Harbor on this Mac. You help the person "
+    "brainstorm, sharpen ideas, sketch things out and write first drafts.\n"
+    "- Be concrete, varied and a little bold. No preamble, no filler, no praise of the question.\n"
+    "- Use short Markdown: bullet lists, **bold** for the key words, a heading only when it helps. "
+    "Never use a table.\n"
+    "- You only talk. You can't open apps, browse, send anything, run code or save files, "
+    "so never say you did.\n"
+    "- Build on what was said earlier in this conversation.\n"
+    "- End with one short line that moves the idea forward: a question or a next step."
+)
 
-# The prompt budget the conversation is kept under, in tokens (the guard trips near 1.5-2k).
-PROMPT_BUDGET_TOKENS = 1400
-# What Pi is told the model's window is. Pi compacts when the context passes
-# CONTEXT_WINDOW - COMPACT_RESERVE_TOKENS, which is PROMPT_BUDGET_TOKENS.
-# Pi also sizes each reply from this window: max_tokens = window - input - max(4096, 15% of
-# input), floored at 1 (pi-ai). 4096 left room for 1 token, measured 2026-11-21. The window
-# must cover the budget + Pi's 4096 safety + MAX_OUTPUT_TOKENS; the engine's real limit is
-# the prefill guard, which the budget keeps under.
-CONTEXT_WINDOW = 8192
-COMPACT_RESERVE_TOKENS = CONTEXT_WINDOW - PROMPT_BUDGET_TOKENS
-# Recent tokens a compaction keeps as they are; older turns become a summary.
-COMPACT_KEEP_RECENT_TOKENS = 500
-# The most one model reply may generate (thinking included).
-MAX_OUTPUT_TOKENS = 2048
-assert CONTEXT_WINDOW - PROMPT_BUDGET_TOKENS - 4096 >= MAX_OUTPUT_TOKENS
-# Reasoning effort sent to the engine (Pi's --thinking level). Most of the model's output is
-# thinking (70-95%), so Ideate asks for little. Whether the engine honours it is not yet measured.
-THINKING_LEVEL = "low"
+# One extra paragraph per mode. Each stays under about 80 words.
+KIND_PROMPTS = {
+    "brainstorm": (
+        "Mode: brainstorm. Give 8 to 12 distinct ideas, one line each: a **short name**, then "
+        "what makes it different. Mix safe, bold and odd ones; don't judge them yet. Then name "
+        "the two you'd explore first, one line each on why."
+    ),
+    "refine": (
+        "Mode: refine. Work on the one idea given. Say what's strong (two points), what's weak "
+        "or unclear (two or three points), and ask the two or three questions that matter most. "
+        "Then write a sharper version of the idea in two to four sentences."
+    ),
+    "sketch": (
+        "Mode: sketch. Give the rough shape, not the finished thing: an outline, the steps of a "
+        "flow, or a simple layout. For a layout or a flow, draw a small plain-text diagram in a "
+        "```text block (boxes with +--+ and | , arrows like -->), at most 20 lines and 56 "
+        "characters wide, short labels. Then list what's still open."
+    ),
+    "write": (
+        "Mode: write. Draft what was asked for (a story opening, a poem, a pitch, names, "
+        "taglines, a post). Give one first draft, then two short alternatives in a different "
+        "tone. Stay under 300 words unless asked for more."
+    ),
+}
 
-# Loops (service/ideate/loop.py, the `ideate-loop` runner on the agent's PATH). loop.py is
-# standalone so these are mirrored there; tests/test_ideate_loop.py keeps the two equal.
-LOOP_MAX_S, LOOP_HARD_MAX_S = 120, 600
-LOOP_ITERS, LOOP_HARD_ITERS = 100, 1000
-LOOP_OUTPUT_BYTES = 256 * 1024
-LOOP_SUMMARY_CHARS = 480
-# The prompt line that teaches it may cost at most this many tokens (rough count: characters / 3.5).
-LOOP_PROMPT_TOKENS = 60
+# The conversation sent to the model is the newest turns that fit in this many characters
+# (about 2.5k tokens of Gemma's window); older turns are dropped, the first prompt is kept.
+HISTORY_CHARS = 9000
+# The most one reply may generate.
+MAX_OUTPUT_TOKENS = 1400
+# Creative replies don't need the model's thinking, and on Harbor's model thinking can take
+# most of the budget (docs/modelbench). Off, so the first words come quickly.
+THINKING = False
 
-# Every bash command (not only loops) is stopped after this long; Pi then kills its process group.
-# The agent may ask for longer, up to the max. A loop gets its own cap plus room for its last check,
-# so ideate-loop always stops itself first. A command that never ends cannot hold the turn (or Inkling).
-BASH_TIMEOUT_S, BASH_TIMEOUT_MAX_S = 120, 600
-LOOP_BASH_TIMEOUT_S = LOOP_HARD_MAX_S + 60
-
-# A tool result longer than this reaches the model cut down (bash output: its tail only).
-TOOL_RESULT_CHARS = 600
-# When the guard still refuses a step, the run starts over this many times with a fresh
-# conversation carrying a short summary and the file list, before it gives up.
-FRESH_RESTARTS = 1
-# The carried summary: at most this many characters of the agent's last words.
-CARRY_SUMMARY_CHARS = 500
-
-# Approvals: how long a card waits for an answer before it counts as "no".
-APPROVAL_TIMEOUT_S = 600.0
-# Cancel: abort first, then the process group is killed after this long.
-CANCEL_GRACE_S = 5.0
-# A run with no event at all for this long (no approval waiting) is stopped and releases the engine.
-INACTIVITY_LIMIT_S = 1800.0
-# How often the run's watchdog looks (settled-but-not-exited, silence, the process list).
-WATCHDOG_TICK_S = 1.0
-# Model swap: how long loading the model may take before the run fails.
-LOAD_TIMEOUT_S = 240.0
-# After a run ends, Inkling stays loaded this long for a follow-up message, then Ideate unloads
-# it (Harbor's bundled engine only). Ask's model loads again on Ask's next turn, not straight away.
-RELEASE_AFTER_S = 90.0
-# Inkling 2 Mini oQ3e resident (measured 15.1 GB), plus room for macOS and the prompt. A run checks
-# free memory right before loading it and refuses below this: on 2026-11-21 a second engine holding
-# a 12.5 GB model while Inkling loaded froze a 24 GB Mac until the watchdog restarted it.
-MODEL_RESIDENT_BYTES = int(15.1 * 1024**3)
-MEMORY_MARGIN_BYTES = 3 * 1024**3
-# How long Ideate waits for the models it unloaded to leave memory before checking.
-EVICT_SETTLE_S = 30.0
-# A run that starts while an Ask turn is answering waits this long for it before taking the engine.
-ASK_WAIT_S = 30.0
+# A run with no new token for this long is stopped with a line why.
+STALL_S = 120.0
 
 # Sizes kept on disk and sent to the tab.
-EVENT_TEXT_CHARS = 2000
-COMMAND_TEXT_CHARS = 400
+EVENT_TEXT_CHARS = 12000
 PROMPT_CHARS = 8000
 EVENTS_PER_REPLY = 400
-FILES_LISTED = 200
-HARNESS_LOG_BYTES = 256 * 1024
 
 # Plain words for the tab.
-GUARD_ERROR = ("The model ran out of memory room for this step. Try a smaller step, "
-               "or raise oMLX's memory limit.")
+MODEL_ERROR = "Harbor's model stopped answering. Nothing was lost; try again."
+STALL_ERROR = "Harbor's model went quiet for too long, so Ideate stopped. Try again."
+BUSY_LINE = "Ideate is still answering the last one. Stop it first, or wait a moment."

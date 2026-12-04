@@ -23,15 +23,12 @@ Ideate fixture: `IdeateModel.qaFixture(kind:state:)` shown in `NotchIdeateView(i
 
 Each is `NotchIdeateView(ideate: IdeateModel.qaFixture(kind: K, state: S), cap: room)` under the header with Ideate selected.
 
-- `ideate-general-empty.png`, `ideate-ui-empty.png`, `ideate-debug-empty.png`, `ideate-learn-empty.png`, `ideate-script-empty.png`: the home page for each kind (`.empty`): its prompt, three starters, recent projects.
-- `ideate-ui-running.png`, `ideate-debug-running.png`: `.running`, the timeline and a Stop button.
-- `ideate-ui-approval.png`, `ideate-debug-approval.png`: `.approval`, an inline amber card "Ideate wants to run `npm install`" with Allow once and Don't allow.
-- `ideate-ui-done.png`, `ideate-debug-done.png`: `.done`, the files made and Open folder, Open preview, New idea.
-- `ideate-general-failed.png`: `.failed`, one soft-red line and Try again.
-- `ideate-general-unavailable.png`: `.unavailable`.
-- `ideate-general-model-swap.png`: `.modelSwap`, the note that Ask's model steps aside while Ideate loads its own.
-- `ideate-general-gpu-low.png`, `ideate-general-gpu-command.png`: the GPU-limit row, low and with the command shown (`ideatePages`, `.general`).
-- `ideate-general-needs-link.png`: `.needsLink`, Inkling 2 Mini is on this Mac but not in the engine's folder; "Use the copy on this Mac" clones it in (APFS clone, no extra disk).
+- `ideate-brainstorm-empty.png`, `ideate-refine-empty.png`, `ideate-sketch-empty.png`, `ideate-write-empty.png`: the home page in each mode (`.empty`): the mode chips, the prompt, three starters, Recent and the model line.
+- `ideate-brainstorm-answered.png`, `ideate-refine-answered.png`, `ideate-sketch-answered.png`, `ideate-write-answered.png`: one prompt and its reply (`.answered`), then the follow-up chips (More ideas, Refine it, Sketch it, Draft it, Copy) and the reply field.
+- `ideate-brainstorm-thinking.png`: `.thinking`, the prompt and "Thinking…" with Stop.
+- `ideate-brainstorm-writing.png`: `.writing`, half a reply streaming in, with Stop.
+- `ideate-brainstorm-failed.png`: `.failed`, one soft-red line and Try again.
+- `ideate-brainstorm-unavailable.png`: `.unavailable`, no General model set.
 
 ## Tab strip (`NotchQAIdeate.headerImage`, real `OverlayView` header)
 

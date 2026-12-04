@@ -1073,7 +1073,7 @@ def _credential_roots() -> list[Path]:
              home / ".config" / "gh", home / ".config" / "gcloud", home / "Library" / "Keychains",
              # Package-registry, git, container and cluster tokens, other agents' sign-ins,
              # shell history (commands typed with keys in them) and the engine's API key
-             # (the same places service/ideate/sandbox.py keeps a harness out of).
+             # (the same places service/safety/read_denials.py lists).
              home / ".npmrc", home / ".pypirc", home / ".git-credentials",
              home / ".config" / "git" / "credentials", home / ".docker", home / ".kube",
              home / ".claude", home / ".claude.json", home / ".bash_history", home / ".zsh_history",

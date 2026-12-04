@@ -237,19 +237,8 @@ PROFILE_TESTS = {
         # run_shell's write guard: a Harbor folder and a home in a temp dir. The real-process
         # cases need to apply a sandbox, so they skip inside this profile's own sandbox.
         "tests/test_shell_sandbox.py",
-        # Ideate's bridge: a Python stand-in for Pi over RPC JSONL, tmp_path projects, a stand-in engine;
-        # the real sandbox-exec case skips inside this profile's own sandbox.
+        # Ideate's creative chat: tmp_path ideas and a stand-in model stream (no engine, no network).
         "tests/test_ideate_bridge.py",
-        # Finding Ideate's model on this Mac and cloning it into Harbor's engine folder (tmp trees only).
-        "tests/test_ideate_model_link.py",
-        # Ideate's residency: a recording stand-in engine client (unload, load, hold, release order).
-        "tests/test_ideate_residency.py",
-        # Ideate's GPU-limit row: source checks that it reaches Terminal only through the code card.
-        "tests/test_ideate_gpu_row.py",
-        # Ideate loops and bash caps: real subprocesses on invented commands in tmp_path, gate verdicts,
-        # prompt budget, and the generated extension's time and output limits (run in node).
-        "tests/test_ideate_loop.py",
-        "tests/test_ideate_bash_caps.py",
         # Brief says "Reading Mail…" while Harbor reads a Mail it opened (MailRecache); synthetic state.
         "tests/test_mail_recache_brief.py",
         # The notch panel takes the keyboard on every asked-for open and every press (source checks).
@@ -740,8 +729,6 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_bundled_engine_mode.py",
     # Engine packaging on a synthetic oMLX.app: selection, pruning, pinning, validation.
     "tests/test_engine_packaging.py",
-    # Ideate's harness bundle on a fake Pi release and a fake Node: prune, pin, licences, validate.
-    "tests/test_ideate_harness_bundle.py",
     "tests/test_engine_licenses.py",
     # Pure fake enforcers/tasks, synthetic package bytes and intercepted HTTP.
     # No engine/model/native launch, real provider or host memory probes.
@@ -1586,7 +1573,6 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
                 TRUSTED_SWIFTC, "-parse-as-library", "-swift-version", "5",
                 "-module-cache-path", module_cache,
                 "app/Sources/HarborApp/IdeateKind.swift",
-                "app/Sources/HarborApp/IdeateGPULimit.swift",
                 "tests/IdeateChecks.swift", "-o", ideate,
             ],
         ),
@@ -1596,6 +1582,7 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
             [
                 TRUSTED_SWIFTC, "-parse-as-library", "-swift-version", "5",
                 "-module-cache-path", module_cache,
+                "app/Sources/HarborApp/IdeateKind.swift",
                 "app/Sources/HarborApp/IdeateRouting.swift",
                 "tests/IdeateRoutingChecks.swift", "-o", ideate_routing,
             ],

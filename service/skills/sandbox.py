@@ -68,7 +68,7 @@ def apple_event_destinations(names) -> list[str]:
 # No handing work to a process outside the box (pentest #3): Launch Services
 # (`open`, which can start an app or a .command file), Apple Events (osascript),
 # the pasteboard, privacy grants and the secrets broker, and no new launchd jobs.
-# The same denies the Ideate profile uses (service/ideate/sandbox.py).
+# The document reader child uses the same denies (service/documents.py).
 def _mach_deny(apple_events: bool) -> list[str]:
     # Sending an Apple Event needs the Apple Events service and the privacy
     # service that checks the Automation grant. Both are opened ONLY for a tool

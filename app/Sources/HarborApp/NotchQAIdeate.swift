@@ -17,21 +17,17 @@ enum NotchQAIdeate {
     private static var kept: [AnyObject] = []
     private static let screen = NotchQAPages.layout(1512, 982)
 
-    /// The Ideate pages: every kind empty, ui and debug through their states,
-    /// and the three other states once, on general.
+    /// The Ideate pages: every mode empty and answered, and the other states once, on brainstorm.
     static let ideatePages: [(String, IdeateKind, IdeateQAState)] = {
-        var pages: [(String, IdeateKind, IdeateQAState)] = IdeateKind.allCases.map { ("ideate-\($0.rawValue)-empty", $0, .empty) }
-        for kind in [IdeateKind.ui, .debug] {
-            for (name, state) in [("running", IdeateQAState.running), ("approval", .approval), ("done", .done)] {
-                pages.append(("ideate-\(kind.rawValue)-\(name)", kind, state))
-            }
+        var pages: [(String, IdeateKind, IdeateQAState)] = []
+        for kind in IdeateKind.allCases {
+            pages.append(("ideate-\(kind.rawValue)-empty", kind, .empty))
+            pages.append(("ideate-\(kind.rawValue)-answered", kind, .answered))
         }
-        pages.append(("ideate-general-failed", .general, .failed))
-        pages.append(("ideate-general-unavailable", .general, .unavailable))
-        pages.append(("ideate-general-model-swap", .general, .modelSwap))
-        pages.append(("ideate-general-needs-link", .general, .needsLink))
-        pages.append(("ideate-general-gpu-low", .general, .gpuLow))
-        pages.append(("ideate-general-gpu-command", .general, .gpuCommand))
+        pages.append(("ideate-brainstorm-thinking", .brainstorm, .thinking))
+        pages.append(("ideate-brainstorm-writing", .brainstorm, .writing))
+        pages.append(("ideate-brainstorm-failed", .brainstorm, .failed))
+        pages.append(("ideate-brainstorm-unavailable", .brainstorm, .unavailable))
         return pages
     }()
 
@@ -47,7 +43,7 @@ enum NotchQAIdeate {
         app.run()
     }
 
-    private static func choose(_ tabs: [NotchTab], kind: IdeateKind = .general) {
+    private static func choose(_ tabs: [NotchTab], kind: IdeateKind = .brainstorm) {
         WildcardTabs.set(tabs)
         QuaysidePersonaStore.setIdeateKind(kind)
     }
@@ -78,7 +74,7 @@ enum NotchQAIdeate {
         }
 
         // Settings, General, with Ideate and Study on.
-        choose([.ideate, .study], kind: .ui)
+        choose([.ideate, .study], kind: .sketch)
         let google = NotchGoogleModel()
         let overlay = OverlayModel()
         overlay.qaShow(modelMemory: ModelMemory(models: [.init(id: "gemma-4-e4b", bytes: 11_200_000_000)]))

@@ -243,7 +243,7 @@ def _read_rules(denied_roots: list[Path]) -> list[str]:
     backend folder the child puts on sys.path may be listed (its names, not its files)
     so `import service` finds the package; a denied root that IS one of those paths is
     not denied at all (logged once)."""
-    from service.ideate.sandbox import _subpaths
+    from service.safety.read_denials import subpaths as _subpaths
     from service.safety.shell_sandbox import _spellings
     from service.skills.sandbox import _q
     needed = list(dict.fromkeys(spelled for path in _child_start_paths() for spelled in _spellings(path)))
@@ -279,10 +279,10 @@ def child_profile(workdir: str | None = None) -> str:
     asking another program to act (Launch Services, Apple Events, the pasteboard,
     privacy grants, the secrets broker), no writes except `workdir` (and sips's
     scratch files, _SCRATCH_NAMES), and no reads of
-    the places service/ideate/sandbox.py keeps a harness out of plus every location
+    the places service/safety/read_denials.py lists plus every location
     the safety policy treats as a key or sign-in, except what the child itself must
     read to start (_read_rules)."""
-    from service.ideate.sandbox import _subpaths, denied_read_roots
+    from service.safety.read_denials import denied_read_roots, subpaths as _subpaths
     from service.safety.policy import _credential_roots
     from service.skills.sandbox import _MACH_DENY
     lines = ["(version 1)", "(allow default)", "(deny network*)", *_MACH_DENY]

@@ -123,12 +123,12 @@ struct NotchSettingsGeneral: View {
         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 
-    /// The Ideate variant a new project starts with. Five chips do not fit beside
-    /// the words, so they wrap under them.
+    /// The mode Ideate opens in. Four chips do not fit beside the words, so they
+    /// wrap under them.
     private var ideateKindRow: some View {
         VStack(alignment: .leading, spacing: 0) {
-            NotchSettingsRow("Ideate is set up for",
-                             help: "The kind of project Ideate starts with. You can still ask for anything.") {
+            NotchSettingsRow("Ideate starts in",
+                             help: "The mode Ideate opens in. You can switch modes in the tab at any time.") {
                 Text(ideateKind.title)
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150 * Theme.textScale), spacing: 6, alignment: .leading)],
@@ -143,7 +143,7 @@ struct NotchSettingsGeneral: View {
             }
             .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 11)
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Ideate is set up for")
+            .accessibilityLabel("Ideate starts in")
         }
     }
 

@@ -994,27 +994,27 @@ final class OverlayModel: ObservableObject {
         // Part of a command that could still be one of several ("/re"): keep the
         // list showing rather than sending a fragment to the model.
         if !NotchCommand.suggestions(for: prompt, includeCorpus: debugMode, includeScreen: screenCommandAvailable).isEmpty { return }
-        // A complex coding request goes to Ideate when it is in the strip; a
-        // question, a one-liner or anything with an attachment stays here.
-        // Pure and instant (IdeateRouting.swift); `/ideate x` forces it and
-        // `/ask x` or `ask: x` keeps it in Ask.
+        // A creative ask ("brainstorm …", "sketch out …", "give me ideas for …") goes to
+        // Ideate when it is in the strip; a question, a coding request or anything with an
+        // attachment stays here. Pure and instant (IdeateRouting.swift); `/ideate x` forces
+        // it and `/ask x` or `ask: x` keeps it in Ask.
         let ideateOn = NotchTab.strip.contains(.ideate)
         if ideateOn, NotchCommand.isBareIdeate(prompt) { input = ""; tab = .ideate; return }
         if !researchMode, !hasAttachment {
             let routing = IdeateRoute.classify(prompt, ideateEnabled: ideateOn)
             if case .ideate = routing, !IdeateModel.shared.canStart {
-                // Ideate is busy with another build, or can't run on this Mac yet: answer here
+                // Ideate is answering another idea, or can't answer here yet: answer here
                 // rather than drop it.
                 showTransientNotice(IdeateModel.shared.isActive
-                                    ? "Ideate is busy with another build, so Ask is answering this one."
-                                    : "Ideate can't run here yet, so Ask is answering this one.",
+                                    ? "Ideate is still answering another idea, so Ask is answering this one."
+                                    : "Ideate can't answer here yet, so Ask is answering this one.",
                                     duration: 6, info: true)
-            } else if case .ideate = routing {
+            } else if case .ideate(_, _, let kind) = routing {
                 input = ""
                 let typed = prompt
-                IdeateModel.shared.start(prompt: IdeateRoute.promptBody(prompt), kind: IdeateModel.shared.kind,
+                IdeateModel.shared.start(prompt: IdeateRoute.promptBody(prompt), kind: kind,
                                          onRefused: { [weak self] why in
-                    // Ideate refused it (busy, model missing, not answering): the prompt comes
+                    // Ideate refused it (busy, no model, not answering): the prompt comes
                     // back to Ask's box, so nothing the person typed is lost.
                     guard let self else { return }
                     if self.input.isEmpty { self.input = typed }
