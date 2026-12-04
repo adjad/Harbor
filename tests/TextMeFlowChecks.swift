@@ -50,6 +50,58 @@ func textMeFlowChecks(_ check: (Bool, String) -> Void) {
     check(TextMeFlow.askForNumberLine.contains("Save or Return"), "the wait says how to finish")
     check(TextMeFlow.lostLine.contains("nothing changed"), "a lost reply says nothing changed")
 
+    // A lost reply (or a 500) is judged by a fresh read against what was asked for.
+    let landed = TextMeFlow.afterLostReply(enabled: true, handle: "+1 555 010 0199", kinds: nil,
+                                           reread: (enabled: true, handle: "+15550100199", kinds: [:]))
+    check(landed == .saved, "a lost reply whose write landed (stored form) is saved, not 'nothing changed'")
+    check(TextMeFlow.afterLostReply(enabled: true, handle: "+1 555 010 0199", kinds: nil,
+                                    reread: (enabled: false, handle: "", kinds: [:])) == .unchanged,
+          "a lost reply whose write did not land says nothing changed")
+    check(TextMeFlow.afterLostReply(enabled: true, handle: "+15550100188", kinds: nil,
+                                    reread: (enabled: true, handle: "+15550100199", kinds: [:])) == .unchanged,
+          "an old number still saved is unchanged")
+    check(TextMeFlow.afterLostReply(enabled: true, handle: "+15550100199", kinds: nil, reread: nil) == .unconfirmed,
+          "no reply and no read cannot be confirmed")
+    check(TextMeFlow.unconfirmedLine == "Couldn't confirm the change. Check again.", "the unconfirmed line says to check")
+    check(TextMeFlow.afterLostReply(enabled: true, handle: "+15550100199", kinds: ["events": true],
+                                    reread: (enabled: true, handle: "+15550100199", kinds: ["events": true, "urgent": true]))
+          == .saved, "a kind that landed is saved")
+    check(TextMeFlow.afterLostReply(enabled: true, handle: "+15550100199", kinds: ["events": true],
+                                    reread: (enabled: true, handle: "+15550100199", kinds: ["events": false])) == .unchanged,
+          "a kind that did not land is unchanged")
+    check(TextMeFlow.afterLostReply(enabled: false, handle: "+15550100199", kinds: nil,
+                                    reread: (enabled: false, handle: "+15550100199", kinds: [:])) == .saved,
+          "turning off that landed is saved")
+    check(TextMeFlow.afterLostReply(enabled: true, handle: "Someone@iCloud.com", kinds: nil,
+                                    reread: (enabled: true, handle: "someone@icloud.com", kinds: [:])) == .saved,
+          "an email address matches in any case")
+
+    // Save is offered exactly when it would do something: one trim and one comparison.
+    for draft in ["+15550100199\n", " +15550100199 ", "+1 555 010 0199", "+15550100199\t"] {
+        check(!TextMeFlow.showsSave(draft: draft, saved: "+15550100199", waitingForNumber: false)
+              && TextMeFlow.submit(draft: draft, saved: "+15550100199", enabled: true, waitingForNumber: false) == .none,
+              "the saved number with spaces or a newline shows no Save: \(draft.debugDescription)")
+    }
+    check(TextMeFlow.showsSave(draft: "+15550100188", saved: "+15550100199", waitingForNumber: false),
+          "a different number shows Save")
+    check(TextMeFlow.showsSave(draft: "+15550100199\n", saved: "+15550100199", waitingForNumber: true),
+          "while waiting, the saved number still shows Save and turn on")
+    check(!TextMeFlow.showsSave(draft: " \n", saved: "", waitingForNumber: true), "only spaces show no Save")
+    for (draft, saved, waiting) in [("+15550100188 ", "+15550100199", false), ("555 010 0199", "", true),
+                                    ("+15550100199\n", "+15550100199", false), ("", "", true)] {
+        let shown = TextMeFlow.showsSave(draft: draft, saved: saved, waitingForNumber: waiting)
+        if case .save = TextMeFlow.submit(draft: draft, saved: saved, enabled: true, waitingForNumber: waiting) {
+            check(shown, "a Save that saves is shown: \(draft.debugDescription)")
+        } else {
+            check(!shown, "a Save that does nothing is never shown: \(draft.debugDescription)")
+        }
+    }
+
+    // The saved line shows the stored number, and a half-typed one stands out.
+    check(TextMeFlow.savedLine(handle: "+15550100199") == "Saved. Texts go to +15550100199.", "a full number is just saved")
+    check(TextMeFlow.savedLine(handle: "+1555010").contains("looks short"), "a 7-digit number is flagged")
+    check(!TextMeFlow.savedLine(handle: "someone@icloud.com").contains("short"), "an email address is never short")
+
     // The suggestion is named in words, not left as a grey placeholder that looks filled in.
     check(TextMeFlow.handleLine(saved: "", suggested: "someone@icloud.com") == "Not set. Your Apple ID is someone@icloud.com",
           "an unsaved number says so and names the suggestion")

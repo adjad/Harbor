@@ -81,8 +81,7 @@ struct NotchSettingsTextMe: View {
                                           label: "Phone number or iMessage address for texts", width: 180)
                     .onSubmit { submit(shown) }
                     .disabled(saving)
-                if !handleDraft.trimmingCharacters(in: .whitespaces).isEmpty,
-                   handleDraft != shown.handle || waitingForNumber {
+                if TextMeFlow.showsSave(draft: handleDraft, saved: shown.handle, waitingForNumber: waitingForNumber) {
                     NotchSettingsChrome.pill(TextMeFlow.saveTitle(waitingForNumber: waitingForNumber), primary: true) {
                         submit(shown)
                     }
@@ -157,23 +156,42 @@ struct NotchSettingsTextMe: View {
             let reply = await HarborClient().setTextMe(enabled: enabled, handle: handle, kinds: kinds)
             switch reply {
             case .confirmed(let confirmed):
-                state = confirmed
-                handleDraft = confirmed.handle
-                waitingForNumber = false
+                confirm(confirmed, kinds: kinds)
             case .refused(let reason):
                 message = reason
                 messageIsError = true
             case .lost:
-                // A lost reply may mean the write happened; only a fresh read can tell. An
-                // unreadable read keeps the rows as they were rather than hiding them.
-                if let confirmed = await HarborClient().textMeState() {
-                    state = confirmed
-                    if confirmed.enabled { waitingForNumber = false }
+                // A lost reply may mean the write happened; only a fresh read can tell, by
+                // comparing what it shows with what was asked for.
+                let reread = await HarborClient().textMeState()
+                switch TextMeFlow.afterLostReply(enabled: enabled, handle: handle, kinds: kinds,
+                                                 reread: reread.map { ($0.enabled, $0.handle, $0.kinds) }) {
+                case .saved:
+                    if let reread { confirm(reread, kinds: kinds) }
+                case .unchanged:
+                    state = reread
+                    message = TextMeFlow.lostLine
+                    messageIsError = true
+                case .unconfirmed:
+                    // Neither reply nor read: the rows give way to Check, which reads again.
+                    state = nil
+                    message = TextMeFlow.unconfirmedLine
+                    messageIsError = true
                 }
-                message = TextMeFlow.lostLine
-                messageIsError = true
             }
             saving = false
+        }
+    }
+
+    /// The service confirmed a write. A number or switch change (not a kind) says where
+    /// texts now go, in the stored form, so a half-typed number stands out.
+    private func confirm(_ confirmed: HarborClient.TextMeState, kinds: [String: Bool]?) {
+        state = confirmed
+        handleDraft = confirmed.handle
+        if confirmed.enabled { waitingForNumber = false }
+        if kinds == nil, confirmed.enabled {
+            message = TextMeFlow.savedLine(handle: confirmed.handle)
+            messageIsError = false
         }
     }
 

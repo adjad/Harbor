@@ -34,8 +34,59 @@ enum TextMeFlow {
     static func submit(draft: String, saved: String, enabled: Bool, waitingForNumber: Bool) -> Step {
         let typed = trimmed(draft)
         if typed.isEmpty { return waitingForNumber ? .askForNumber : .none }
-        if typed == saved && !waitingForNumber { return .none }
+        if sameHandle(typed, saved) && !waitingForNumber { return .none }
         return .save(enabled: enabled || waitingForNumber, handle: typed)
+    }
+
+    /// Whether the number row offers Save: the same test `submit` uses, so a Save shown is
+    /// never a Save that does nothing.
+    static func showsSave(draft: String, saved: String, waitingForNumber: Bool) -> Bool {
+        let typed = trimmed(draft)
+        return !typed.isEmpty && (waitingForNumber || !sameHandle(typed, saved))
+    }
+
+    /// A handle as the service stores it (service/text_me.py normalize_handle): an email
+    /// address lower-cased, a phone number without spaces, brackets, dots or dashes.
+    static func normalizedHandle(_ value: String) -> String {
+        let text = trimmed(value)
+        if text.contains("@") { return text.lowercased() }
+        return String(text.filter { !$0.isWhitespace && !"().-".contains($0) })
+    }
+
+    static func sameHandle(_ a: String, _ b: String) -> Bool {
+        normalizedHandle(a) == normalizedHandle(b)
+    }
+
+    /// What a write whose reply was lost (or not a 200) did, told by a fresh read.
+    enum LostOutcome: Equatable {
+        /// The read shows what was asked for: the write landed.
+        case saved
+        /// The read shows something else: nothing changed.
+        case unchanged
+        /// The read failed too: nobody can tell yet.
+        case unconfirmed
+    }
+
+    static func afterLostReply(enabled: Bool, handle: String, kinds: [String: Bool]?,
+                               reread: (enabled: Bool, handle: String, kinds: [String: Bool])?) -> LostOutcome {
+        guard let reread else { return .unconfirmed }
+        let landed = reread.enabled == enabled && sameHandle(reread.handle, handle)
+            && (kinds ?? [:]).allSatisfy { reread.kinds[$0.key] == $0.value }
+        return landed ? .saved : .unchanged
+    }
+
+    static let unconfirmedLine = "Couldn't confirm the change. Check again."
+
+    /// After the number or the switch is saved and on: where texts go, in the form the
+    /// service stored, so a half-typed number stands out.
+    static func savedLine(handle: String) -> String {
+        let line = "Saved. Texts go to \(handle)."
+        return looksShort(handle) ? line + " That number looks short, so check it." : line
+    }
+
+    /// A phone number with fewer than 10 digits (a half-typed one). Email addresses never are.
+    static func looksShort(_ handle: String) -> Bool {
+        !handle.contains("@") && handle.filter(\.isNumber).count < 10
     }
 
     /// The switch as drawn: on when the service says so, or while it waits for a number.
