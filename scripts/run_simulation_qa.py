@@ -623,6 +623,7 @@ ADDITIONAL_FULL_TESTS = {
     # Public-fact web lookups with private context: scripted model, fake web tools.
     "tests/test_public_fact_lookups.py",
     "tests/test_proactive_accounts.py",
+    "tests/test_proactive_announcements.py",
     "tests/test_proactive_auto_add.py",
     "tests/test_autoadd_mail_timing.py",
     # Let Harbor act for me: the gate, the shared record and card. Fake config and store; no model, network or native write.
