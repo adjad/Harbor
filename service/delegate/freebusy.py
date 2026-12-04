@@ -12,8 +12,9 @@ event's title, location, attendees, notes, calendar name or id never reach the d
   record (service/assistant/harbor_events.py), parsed so that only the two time fields are
   kept as the JSON is read; they count as busy like any event. Day plans that were NOT
   added to the calendar are not busy time: the delegate can't see them (docs say so);
-- the sync facts (when the calendar was last read and which days that read covered) are
-  copied out as numbers only.
+- the sync facts (when the calendar was last read and which days that read covered) come
+  from scheduler.calendar_sync_facts(), which reads those five numbers and flags in place
+  and returns nothing else; they are cached for _FACTS_CACHE_S seconds.
 
 Rules:
 - An event without a recorded end counts as busy for DEFAULT_SPAN_S (conservative).
@@ -49,16 +50,27 @@ def _number(value) -> float | None:
     return number if math.isfinite(number) and number > 0 else None
 
 
+_FACTS_CACHE_S = 5.0
+_facts_cache: tuple[float, dict] | None = None
+
+
 def _sync_facts() -> dict:
-    """The last Calendar read, as numbers and flags only."""
+    """The last Calendar read, as numbers and flags only, from the scheduler's narrow
+    accessor (which never copies the status's other fields), cached for a few seconds so one
+    "earliest" question (dozens of busy checks) reads it once."""
+    global _facts_cache
+    tick = time.monotonic()
+    if _facts_cache is not None and 0 <= tick - _facts_cache[0] < _FACTS_CACHE_S:
+        return dict(_facts_cache[1])
     from service.assistant import scheduler
-    raw = scheduler.connectors_status().get("calendar") or {}
-    diagnostics = raw.get("diagnostics") if isinstance(raw.get("diagnostics"), dict) else {}
-    return {"available": raw.get("available") is True,
-            "last_sync": _number(raw.get("last_sync")),
-            "coverage_start": _number(diagnostics.get("coverage_start")),
-            "coverage_end": _number(diagnostics.get("coverage_end")),
-            "complete": diagnostics.get("complete", True) is True and diagnostics.get("partial", False) is False}
+    raw = scheduler.calendar_sync_facts()
+    facts = {"available": raw.get("available") is True,
+             "last_sync": _number(raw.get("last_sync")),
+             "coverage_start": _number(raw.get("coverage_start")),
+             "coverage_end": _number(raw.get("coverage_end")),
+             "complete": raw.get("complete") is True}
+    _facts_cache = (tick, facts)
+    return dict(facts)
 
 
 def _readable(start: float, end: float, now: float) -> bool:

@@ -215,6 +215,8 @@ TOLD_TTL_S = 30 * 86400
 TOLD_MAX = 2000
 OUTBOX_TTL_S = 2 * 86400
 BOOKING_KEEP_S = 86400
+HOLD_TTL_S = 120          # a slot reserved while the calendar call runs (it times out at 45 s)
+CONFIRM_TTL_S = 5 * 60    # "reply yes cancel / yes move within 5 minutes"
 
 
 def clock() -> float:
@@ -227,7 +229,7 @@ class StateDamaged(Exception):
 
 
 _SHAPE = {"people": dict, "asks": dict, "requests": dict, "bookings": dict, "notes": list,
-          "watches": dict, "outbox": list, "told": dict, "counters": dict}
+          "watches": dict, "outbox": list, "told": dict, "counters": dict, "holds": dict, "confirms": dict}
 
 
 def _empty_state() -> dict:
@@ -297,6 +299,10 @@ def prune(state: dict, now: float) -> None:
                        if isinstance(o, dict) and now - float(o.get("ts") or 0) < OUTBOX_TTL_S][-OUTBOX_MAX:]
     state["watches"] = {k: w for k, w in state["watches"].items()
                         if isinstance(w, dict) and float(w.get("until") or 0) > now}
+    state["holds"] = {i: h for i, h in state["holds"].items()
+                      if isinstance(h, dict) and now - float(h.get("created_at") or 0) < HOLD_TTL_S}
+    state["confirms"] = {k: c for k, c in state["confirms"].items()
+                         if isinstance(c, dict) and float(c.get("until") or 0) > now}
     told = {k: t for k, t in state["told"].items()
             if isinstance(t, (int, float)) and now - t < TOLD_TTL_S}
     state["told"] = dict(sorted(told.items(), key=lambda kv: kv[1])[-TOLD_MAX:])
@@ -313,6 +319,8 @@ def purge_person(state: dict, key: str) -> None:
     state["requests"] = {i: r for i, r in state["requests"].items()
                          if not (isinstance(r, dict) and r.get("key") == key)}
     state["asks"] = {i: a for i, a in state["asks"].items() if not (isinstance(a, dict) and a.get("key") == key)}
+    state["confirms"].pop(key, None)
+    state["holds"] = {i: h for i, h in state["holds"].items() if not (isinstance(h, dict) and h.get("key") == key)}
 
 
 def day_counters(state: dict, today: str) -> dict:

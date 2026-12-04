@@ -97,7 +97,7 @@ _CLOCK = re.compile(r"\b(?:at |around |by |from )?(\d{1,2})(?::(\d{2}))? ?(am|pm
                     re.I)
 _CLOCK_24 = re.compile(r"\b(?:at |around |from )?([01]?\d|2[0-3]):([0-5]\d)\b")
 _CLOCK_AT = re.compile(r"\bat (\d{1,2})\b(?!\s*(?:min|minutes|mins|m\b|h\b|hr|hour|/|:))", re.I)
-_NOON = re.compile(r"\b(noon|midday|lunchtime)\b", re.I)
+_NOON = re.compile(r"\b(noon|midday|lunchtime|lunch)\b", re.I)
 _MINUTES = re.compile(r"\b(\d{1,3}) ?-? ?(?:min|mins|minutes|minute|m)\b", re.I)
 _HOURS = re.compile(r"\b(\d(?:\.\d)?|an|one|a|two|half an|half a) ?-? ?(?:h|hr|hrs|hour|hours)\b", re.I)
 _HALF_HOUR = re.compile(r"\bhalf (?:an )?hour\b", re.I)
@@ -221,36 +221,103 @@ _NOTE = re.compile(
     r"(?:a |this |my )?(?:note|message|msg)(?: (?:for|to) [\w.'-]{1,40})?(?: (?:saying|that))?"
     r" ?[:,\-–]? ?(?P<body>.*)$", re.I | re.S)
 _NOTE_SHORT = re.compile(r"^note(?: (?:for|to) [\w.'-]{1,40})? ?[:,\-–] ?(?P<body>.*)$", re.I | re.S)
-# Changing the calendar needs a clear request: a clause that starts with the verb (after
-# "please", "can you", "I'd like to", "let's" and the like), with what to book right after it,
-# and no negation anywhere in the message. A question about time ("when can I get some time",
-# "is it possible to grab a call") is never one; anything unsure is not one.
-_LEAD = (r"^(?:(?:please|pls|ok|okay|hey|hi|so|and|also|then)\b[ ,]*)*"
-         r"(?:(?:can|could|would|will) (?:you|we|i) (?:please )?|i'?d like (?:you )?to |"
-         r"i would like (?:you )?to |i want (?:you )?to |let'?s |go ahead and )?(?:please )?")
-_BOOK = re.compile(_LEAD + r"(?:book|schedule|set up|arrange|put in|pencil in|block(?: out)?)\b(?P<rest>.*)$", re.I)
-_BOOK_OBJECT = re.compile(r"^.{0,40}?\b(?:meeting|call|chat|time|slot|sync|catch ?-?up|1:1|one on one|"
-                          r"\d{1,3} ?(?:min|mins|minutes|h|hr|hrs|hour|hours)|an hour|half an hour)\b", re.I)
-_CANCEL = re.compile(_LEAD + r"(?:cancel|call off|scrap)\b(?P<rest>.*)$", re.I)
-_MOVE = re.compile(_LEAD + r"(?:move|reschedule|re-schedule|push|shift)\b(?P<rest>.*)$", re.I)
-_BOOKING = re.compile(r"^.{0,30}?\b(?:meeting|call|chat|booking|slot|sync|it|our time|my time)\b", re.I)
-_NEGATION = re.compile(r"\b(?:don'?t|do not|doesn'?t|does not|never|no need|not|won'?t|wouldn'?t|"
-                       r"shouldn'?t|without|no meeting|no call|nevermind|never mind)\b", re.I)
+# --- requests that change the calendar: strict by construction ---------------------------------
+#
+# A message books, cancels or moves only when ALL of these hold:
+#   1. no question mark anywhere, and it is one clause: no sentence break (. ! ; : or a new
+#      line) and no comma, "and", "but" or "then" after the opening word;
+#   2. no retraction, hedge or negation word anywhere (_HEDGE);
+#   3. it is exactly: an opening ("please", "ok", "can you", "I'd like to", "let's"...), the
+#      verb, what to book/cancel/move, and then only day words, time words, "for <duration>",
+#      "with <one or two words>", "please"/"thanks" (and "to" for a move). Anything else left
+#      over ("is over", "for my book club") means it is not a request.
+# The day and the time come from that one clause. A message that mentions booking, cancelling
+# or moving but fails any test is MEETING_HOW: the fixed reply with the exact form, and nothing
+# is done. There is no deny list to grow: anything not in the form is not a request.
+
+_HEDGE = re.compile(
+    r"\b(?:jk|j/k|kidding|joking|nah|nope|forget it|forget that|never ?mind|nvm|keep it|wait|hold on|"
+    r"actually|maybe|perhaps|or|unless|if|whether|not sure|unsure|lol|lmao|haha\w*|hmm+|probably|possibly|"
+    r"might|should|shall|idk|i guess|scratch that|ignore that|no worries|"
+    r"don'?t|do not|doesn'?t|does not|never|no need|not|no|won'?t|wouldn'?t|shouldn'?t|without|"
+    r"can'?t|cannot|isn'?t|aren'?t)\b", re.I)
+_OPENING = (r"(?:(?:please|pls|ok|okay|hey|hi|so|also)\b,? )*"
+            r"(?:(?:can|could|would|will) (?:you|we|i) (?:please )?|i'?d like (?:you )?to |"
+            r"i would like (?:you )?to |i want (?:you )?to |let'?s |go ahead and )?(?:please )?")
+_DURATION = (r"(?:\d{1,3} ?-? ?(?:min|mins|minutes|minute)|(?:an|one|1|2|two|1\.5) ?-? ?(?:h|hr|hrs|hour|hours)|"
+             r"half an hour|an hour and a half)")
+_THING = r"(?:meeting|call|chat|sync|catch ?-?up|1:1|one on one|slot|time)"
+_ACT_BOOK = re.compile(
+    r"^" + _OPENING + r"(?:book|schedule|set up|arrange|put in|pencil in|block out|block)"
+    r"(?: (?:us|me))?(?: (?:a|some))?(?: (?:quick|short|brief))?"
+    r"(?: (?P<duration>" + _DURATION + r"))?(?: (?P<thing>" + _THING + r"))?(?P<rest>(?: .*)?)$", re.I)
+_ACT_CANCEL = re.compile(r"^" + _OPENING + r"(?:cancel|call off) (?:my|our|the|that) "
+                         r"(?:meeting|call|chat|booking|sync|1:1|catch ?-?up)(?P<rest>(?: .*)?)$", re.I)
+_ACT_MOVE = re.compile(r"^" + _OPENING + r"(?:move|reschedule|push|shift) (?:my|our|the|that) "
+                       r"(?:meeting|call|chat|booking|sync|1:1|catch ?-?up)(?P<rest>(?: .*)?)$", re.I)
+_TAIL_TOKENS = (
+    re.compile(r"\b(?:please|pls|thanks|thank you|thx)\b", re.I),
+    re.compile(r"\b(?:on |this |next )?(?:day after tomorrow|tomorrow|tmrw|tmr|today|"
+               r"(?:" + "|".join(sorted(_WEEKDAYS, key=len, reverse=True)) + r")\.?)\b", re.I),
+    re.compile(r"\b(?:on )?(?:(?:" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + r")\.? \d{1,2}(?:st|nd|rd|th)?|"
+               r"\d{1,2}(?:st|nd|rd|th)? (?:of )?(?:" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + r")|"
+               r"\d{1,2}/\d{1,2})\b", re.I),
+    re.compile(r"(?:\b(?:at|around|from) )?\b\d{1,2}(?::\d{2})? ?(?:am|pm)(?!\w)", re.I),
+    re.compile(r"(?:\b(?:at|around|from) )?\b(?:[01]?\d|2[0-3]):[0-5]\d\b", re.I),
+    re.compile(r"\bat \d{1,2}\b", re.I),
+    re.compile(r"\b(?:at )?(?:noon|midday)\b", re.I),
+    re.compile(r"\bfor (?:a |an )?(?:quick |short )?" + _DURATION + r"\b", re.I),
+    re.compile(r"\bwith [A-Za-z][\w'.-]*(?: [A-Za-z][\w'.-]*)?$", re.I),
+)
+_MOVE_TO = re.compile(r"^ ?to\b", re.I)
+_BREAK = re.compile(r"[?.!;:\n]|,|\b(?:and|but|then|also)\b", re.I)
+_MENTION_ACT = re.compile(
+    r"\b(?:book(?:ing)?|schedul\w*|set up|arrang\w*|pencil\w* in|block out|put in)\b.{0,40}?\b"
+    + _THING + r"|\b(?:book(?:ing)?|schedul\w*|set up|arrang\w*)\b.{0,40}?\b" + _DURATION + r"|"
+    r"\b(?:cancel\w*|call off|move|moving|reschedul\w*|push|shift)\b.{0,30}?\b"
+    r"(?:meeting|call|chat|booking|sync|1:1|it)\b", re.I)
 
 
-def _clauses(text: str) -> list[str]:
-    return [c.strip() for c in re.split(r"[.!?;\n]+|, (?=(?:and |but |or )?(?:is|are|when|what|can|could))",
-                                        text) if c.strip()]
+def _plain(text: str) -> str:
+    """The message with a.m./p.m. spelled am/pm, one trailing full stop or "!" dropped,
+    and a time's colon kept: only for the one-clause test."""
+    text = re.sub(r"\b([ap])\.m\.?", r"\1m", text, flags=re.I)
+    return re.sub(r"[.!]+$", "", text.strip()).strip()
 
 
-def _clear_request(pattern, obj, text: str) -> bool:
-    if _NEGATION.search(text):
-        return False
-    for clause in _clauses(text):
-        match = pattern.match(clause)
-        if match and obj.match(match.group("rest").strip() + " "):
-            return True
-    return False
+def _tail_ok(rest: str, *, move: bool = False) -> bool:
+    left = rest.strip()
+    if move:
+        left = _MOVE_TO.sub("", left).strip()
+    for token in _TAIL_TOKENS:
+        left = re.sub(r"\s+", " ", token.sub(" ", left)).strip()
+    return not left
+
+
+def acting(text: str) -> str | None:
+    """REQUEST_MEETING, CANCEL_MEETING or MOVE_MEETING when `text` is exactly an acting
+    request (the rules above), else None."""
+    if "?" in text or _HEDGE.search(text):
+        return None
+    plain = _plain(text)
+    opening = re.match(r"^" + _OPENING, plain, re.I)
+    body = plain[opening.end():] if opening else plain
+    if _BREAK.search(re.sub(r"(\d):(\d)", r"\1\2", body)):
+        return None
+    match = _ACT_CANCEL.match(plain)
+    if match:
+        return K.CANCEL_MEETING if _tail_ok(match.group("rest")) else None
+    match = _ACT_MOVE.match(plain)
+    if match:
+        return K.MOVE_MEETING if _tail_ok(match.group("rest"), move=True) else None
+    match = _ACT_BOOK.match(plain)
+    if match and (match.group("duration") or match.group("thing")):
+        return K.REQUEST_MEETING if _tail_ok(match.group("rest")) else None
+    return None
+
+
+def mentions_acting(text: str) -> bool:
+    return bool(_MENTION_ACT.search(text))
 
 
 _NOTIFY = re.compile(r"\b(?:let me know|tell me|ping me|notify me|message me|dm me|alert me|nudge me)\b"
@@ -274,6 +341,16 @@ _FREE = re.compile(r"\b(?:free|available|open|clear|reachable|around)\b", re.I)
 _NOW = re.compile(r"\b(?:now|right now|at the moment|currently|atm|this minute|rn)\b", re.I)
 _STATUS = re.compile(r"\b(?:status|busy|in a meeting|in meetings|tied up|can i (?:call|ping|reach)|good time|"
                      r"is it ok to (?:call|ping)|on a call)\b", re.I)
+
+
+# Honest availability questions in other words (read-only types only).
+_LOOK = re.compile(r"\blooks? like\b|\bhow (?:does|do|is) .{0,40}\blook(?:ing)?\b", re.I)
+_OK_AT = re.compile(r"\b(?:ok|okay|good|work|works|fine|possible|doable|alright|free)\b", re.I)
+_MEET = re.compile(r"\b(?:can|could|may) (?:i|we) (?:meet|talk|chat|catch up|speak|sync|grab|see|get)\b", re.I)
+_HAVE_TIME = re.compile(r"\b(?:does|do|has|have|got|is there|any)\b.{0,25}?\b(?:time|a minute|a min|a sec|"
+                        r"a second|a moment|\d{1,3} ?(?:min|mins|minutes)|minutes|an hour|half an hour)\b|"
+                        r"^(?:got|have you got) (?:a|some) (?:minute|min|sec|second|moment|time)\b", re.I)
+_MOMENT = re.compile(r"\b(?:a minute|a min|a sec|a second|a moment)\b", re.I)
 
 
 def note_body(text: str) -> str | None:
@@ -305,12 +382,15 @@ def classify(text: str, today: date) -> Parsed | None:
     day, week = find_day(clean, today)
     clock = find_clock(clean)
     minutes = find_minutes(clean)
-    if _clear_request(_CANCEL, _BOOKING, clean):
-        return Parsed(K.CANCEL_MEETING, day=day)
-    if _clear_request(_MOVE, _BOOKING, clean):
+    act = acting(clean)
+    if act == K.CANCEL_MEETING:
+        return Parsed(K.CANCEL_MEETING, day=day, minute=clock)
+    if act == K.MOVE_MEETING:
         return Parsed(K.MOVE_MEETING, day=day, minute=clock)
-    if _clear_request(_BOOK, _BOOK_OBJECT, clean):
+    if act == K.REQUEST_MEETING:
         return Parsed(K.REQUEST_MEETING, day=day, minute=clock, minutes=clamp_minutes(minutes))
+    if mentions_acting(clean):
+        return Parsed(K.MEETING_HOW)
     if _NOTIFY.search(clean):
         return Parsed(K.NOTIFY_FREE)
     if _HOURS_Q.search(clean):
@@ -319,6 +399,21 @@ def classify(text: str, today: date) -> Parsed | None:
         return Parsed(K.BUSYNESS, day=day, week=week if day is None else None)
     if _EARLIEST.search(clean):
         return Parsed(K.EARLIEST, day=day, minutes=minutes and clamp_minutes(minutes))
+    if _LOOK.search(clean):
+        # "What does Sam's Thursday look like": free and busy times only, never what is in it.
+        if day is None and week is not None:
+            return Parsed(K.BUSYNESS, week=week)
+        return Parsed(K.FREE_WINDOWS, day=day or today)
+    if clock is not None and _OK_AT.search(clean):
+        return Parsed(K.FREE_WINDOWS, day=day, minute=clock)       # "is 2pm Friday ok?"
+    if _MEET.search(clean) or _HAVE_TIME.search(clean):
+        if clock is not None or day is not None:
+            return Parsed(K.FREE_WINDOWS, day=day, minute=clock)
+        if week is not None:
+            return Parsed(K.BUSYNESS, week=week)
+        if _MOMENT.search(clean) or _NOW.search(clean):
+            return Parsed(K.FREE_NOW)
+        return Parsed(K.EARLIEST, minutes=minutes and clamp_minutes(minutes))
     if _AROUND.search(clean) and not _NOW.search(clean) and clock is None:
         return Parsed(K.AROUND_TODAY, day=day)
     if _WINDOWS.search(clean):
