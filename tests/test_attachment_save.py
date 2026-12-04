@@ -18,6 +18,13 @@ from service import attachment_save as sv, documents, mail_attachments as ma
 from tests.test_documents import pdf_with_text
 from tests.test_mail_attachments import MZ
 
+# The save refuses off macOS: it checks the opened folder with fcntl F_GETPATH and marks the file with
+# the com.apple.quarantine extended attribute, and neither exists elsewhere.
+MAC_ONLY_SAVE = pytest.mark.skipif(
+    sys.platform != "darwin",
+    reason="macOS only: saving an attachment resolves the folder with fcntl F_GETPATH and sets "
+           "the com.apple.quarantine xattr")
+
 NOW = time.time()
 PDF = pdf_with_text("Invoice for March, total 240.00")
 
@@ -301,6 +308,7 @@ async def test_frozen_from_another_process_key_is_refused(world, home, monkeypat
 
 # --- save: the happy path and the file moving -------------------------------------------
 
+@MAC_ONLY_SAVE
 async def test_save_writes_file(world, home):
     frozen = await frozen_of(world, "invoice-march.pdf")
     got = await sv.save(frozen)
@@ -315,6 +323,7 @@ async def test_save_writes_file(world, home):
     assert abs((call["end"] - call["start"]) - 6 * 3600) < 1
 
 
+@MAC_ONLY_SAVE
 async def test_save_to_documents_taxes(world, home):
     world.add("w2.pdf")
     got = await sv.prepare(folder="Documents/Taxes")
@@ -345,6 +354,7 @@ async def test_other_email_same_name_is_not_the_same_file(world, home):
     assert list_dir(home / "Downloads") == []
 
 
+@MAC_ONLY_SAVE
 async def test_matches_by_sender_and_subject_without_message_id(world, home):
     world.add("x.pdf", rfc="")
     frozen = (await sv.prepare())["frozen"]
@@ -386,6 +396,7 @@ async def test_program_named_pdf_is_refused(world, home):
     assert list_dir(home / "Downloads") == [] and world.finder == []
 
 
+@MAC_ONLY_SAVE
 async def test_caution_is_saved_with_take_care(world, home, monkeypatch):
     frozen = await frozen_of(world)
 
@@ -410,6 +421,7 @@ async def test_inspect_failure_refuses(world, home, monkeypatch):
     assert got["ok"] is False and list_dir(home / "Downloads") == []
 
 
+@MAC_ONLY_SAVE
 async def test_real_pdf_passes_the_real_inspect(world, home):
     got = await sv.save(await frozen_of(world))
     assert got["ok"] is True
@@ -417,6 +429,7 @@ async def test_real_pdf_passes_the_real_inspect(world, home):
 
 # --- writing ----------------------------------------------------------------------------
 
+@MAC_ONLY_SAVE
 async def test_collisions_are_numbered_never_overwritten(world, home):
     original = home / "Downloads" / "invoice.pdf"
     original.write_bytes(b"MINE")
@@ -429,6 +442,7 @@ async def test_collisions_are_numbered_never_overwritten(world, home):
     assert list_dir(home / "Downloads") == ["invoice (2).pdf", "invoice (3).pdf", "invoice.pdf"]
 
 
+@MAC_ONLY_SAVE
 async def test_symlink_at_destination_is_not_followed(world, home):
     target = home / "Documents" / "precious.txt"
     target.write_text("KEEP")
@@ -439,6 +453,7 @@ async def test_symlink_at_destination_is_not_followed(world, home):
     assert (home / "Downloads" / "invoice.pdf").is_symlink()
 
 
+@MAC_ONLY_SAVE
 async def test_dangling_symlink_at_destination_is_not_followed(world, home):
     (home / "Downloads" / "invoice.pdf").symlink_to(home / "Documents" / "not-there.txt")
     got = await sv.save(await frozen_of(world))
@@ -493,6 +508,7 @@ def read_xattr(path) -> bytes | None:
     return buffer.raw[:got] if got >= 0 else None
 
 
+@MAC_ONLY_SAVE
 async def test_quarantine_attribute_is_on_the_saved_file(world, home, tmp_path):
     probe = tmp_path / "probe"
     probe.write_bytes(b"x")
@@ -523,6 +539,7 @@ async def test_quarantine_attribute_is_on_the_saved_file(world, home, tmp_path):
             assert out.stdout.strip() == value.decode()
 
 
+@MAC_ONLY_SAVE
 async def test_no_quarantine_means_no_file(world, home, monkeypatch):
     frozen = await frozen_of(world)
     monkeypatch.setattr(sv, "_set_quarantine", lambda fd, value: False)
@@ -532,6 +549,7 @@ async def test_no_quarantine_means_no_file(world, home, monkeypatch):
     assert list_dir(home / "Downloads") == [] and world.finder == []
 
 
+@MAC_ONLY_SAVE
 async def test_quarantine_is_set_before_the_final_mode(world, home, monkeypatch):
     frozen = await frozen_of(world)
     seen = {}
@@ -550,6 +568,7 @@ async def test_quarantine_is_set_before_the_final_mode(world, home, monkeypatch)
 
 # --- Finder, output ---------------------------------------------------------------------
 
+@MAC_ONLY_SAVE
 async def test_finder_failure_keeps_the_save(world, home):
     frozen = await frozen_of(world)
     world.finder_ok = False
@@ -630,6 +649,7 @@ async def test_an_invisible_character_cannot_hide_a_risky_suffix_from_the_save(w
     assert list_dir(home / "Downloads") == [] and world.finder == []
 
 
+@MAC_ONLY_SAVE
 async def test_a_harmless_name_with_an_invisible_character_is_saved_with_a_caution(world, home):
     world.add("Rep\u200bort.pdf")
     got = await sv.save((await sv.prepare())["frozen"])
@@ -657,6 +677,7 @@ async def test_save_inspects_the_name_it_writes_and_the_name_it_was_given(world,
     assert list_dir(home / "Downloads") == []
 
 
+@MAC_ONLY_SAVE
 async def test_a_caution_from_either_name_is_shown(world, home, monkeypatch):
     async def inspect(job, name, data, *, timeout, part=None):
         return {"risk": {"level": "caution" if "\u200b" in name else "", "reasons": ["Its name has odd characters"]}}
@@ -772,6 +793,7 @@ async def test_no_identity_and_a_look_alike_arrives_so_nothing_is_saved(world, h
     assert world.fetches == 0 and list_dir(home / "Downloads") == []
 
 
+@MAC_ONLY_SAVE
 async def test_no_identity_a_look_alike_in_another_second_is_not_a_twin(world, home):
     world.add("x.pdf", rfc="", ts=1_700_000_000.2)
     frozen = (await sv.prepare())["frozen"]
@@ -779,6 +801,7 @@ async def test_no_identity_a_look_alike_in_another_second_is_not_a_twin(world, h
     assert (await sv.save(frozen))["ok"] is True
 
 
+@MAC_ONLY_SAVE
 async def test_no_identity_another_sender_or_subject_is_not_a_twin(world, home):
     world.add("x.pdf", rfc="", ts=1_700_000_000.2)
     frozen = (await sv.prepare())["frozen"]
@@ -809,6 +832,7 @@ async def test_a_forged_twin_with_another_subject_is_not_the_file(world, home):
     assert (await sv.save(frozen))["reason"] == sv._GONE
 
 
+@MAC_ONLY_SAVE
 async def test_the_real_file_is_found_even_when_a_forged_twin_is_listed_first(world, home):
     frozen = await frozen_of(world)
     real = world.emails[0]
@@ -835,6 +859,7 @@ async def test_a_renumbered_row_next_to_a_look_alike_is_refused_as_more_than_one
     assert (await sv.save(frozen))["reason"] == sv._AMBIGUOUS
 
 
+@MAC_ONLY_SAVE
 async def test_a_name_over_300_characters_still_saves(world, home):
     name = "n" * 350 + ".pdf"
     frozen = await frozen_of(world, name)
@@ -843,6 +868,7 @@ async def test_a_name_over_300_characters_still_saves(world, home):
     assert got["ok"] is True, got
 
 
+@MAC_ONLY_SAVE
 async def test_a_message_id_over_100_characters_still_saves(world, home):
     world.add("invoice.pdf", rfc="<" + "i" * 150 + "@x.test>")
     f = world.emails[0].files[0]
@@ -878,6 +904,7 @@ async def test_a_folder_whose_real_path_cannot_be_read_back_is_refused(world, ho
     assert got["ok"] is False and got["wrote"] is False and list_dir(home / "Downloads") == []
 
 
+@MAC_ONLY_SAVE
 async def test_a_cancel_during_the_write_leaves_no_file(world, home, monkeypatch):
     frozen = await frozen_of(world)
     started, release = threading.Event(), threading.Event()
@@ -906,6 +933,7 @@ async def test_a_cancel_during_the_write_leaves_no_file(world, home, monkeypatch
     assert list_dir(home / "Downloads") == []
 
 
+@MAC_ONLY_SAVE
 async def test_a_cancel_after_the_write_but_before_the_report_removes_the_file(world, home, monkeypatch):
     frozen = await frozen_of(world)
     started, release = threading.Event(), threading.Event()

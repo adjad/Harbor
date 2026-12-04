@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import socketserver
 import stat
 import subprocess
 import sys
@@ -22,6 +23,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "linux"))
 from harbor_shell import launcher, paths  # noqa: E402
 from harbor_shell.launcher import LaunchError, Launcher, Settings  # noqa: E402
+
+
+class QuickServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer without HTTPServer.server_bind's reverse lookup of its own
+    address (socket.getfqdn), which can take many seconds on a hosted Mac."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
 
 def _loopback_refusal(spawn: bool = True) -> str | None:
     """Why this process cannot run a real loopback listener (and, with `spawn`, a child
@@ -67,7 +78,13 @@ class Health(BaseHTTPRequestHandler):
         self.wfile.write(b'{"status":"ok"}')
     def log_message(self, *a):
         pass
-server = ThreadingHTTPServer(("127.0.0.1", port), Health)
+import socketserver
+class QuickServer(ThreadingHTTPServer):
+    # No reverse lookup of the server's own address: slow on some hosted Macs.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+server = QuickServer(("127.0.0.1", port), Health)
 def stop(*_):
     with open(os.path.join(record, "events"), "a") as out:
         out.write("engine-stopped\n")
@@ -103,7 +120,13 @@ class Api(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(body).encode())
     def log_message(self, *a):
         pass
-server = ThreadingHTTPServer(("127.0.0.1", port), Api)
+import socketserver
+class QuickServer(ThreadingHTTPServer):
+    # No reverse lookup of the server's own address: slow on some hosted Macs.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+server = QuickServer(("127.0.0.1", port), Api)
 def stop(*_):
     with open(os.path.join(record, "events"), "a") as out:
         out.write("service-stopped\n")
@@ -155,7 +178,7 @@ def setup(tmp_path):
             engine_server=server, model=model, model_id="invented-model-id", context=16384,
             python=Path(sys.executable), backend_root=ROOT, site_packages=None,
             runtime=paths.private_dir(tmp_path / "run"), logs=paths.private_dir(tmp_path / "logs"),
-            service_port=None, environ=environ, threads=2, engine_timeout=20, service_timeout=30,
+            service_port=None, environ=environ, threads=2, engine_timeout=60, service_timeout=60,
             engine_command=engine_command, service_command=service_command)
         values.update(overrides)
         return Settings(**values)
@@ -260,7 +283,7 @@ class _SlowHealthy(BaseHTTPRequestHandler):
 
 def test_dead_engine_with_a_healthy_port_is_refused(setup, monkeypatch):
     make, _, _ = setup
-    stranger = ThreadingHTTPServer(("127.0.0.1", 0), _SlowHealthy)
+    stranger = QuickServer(("127.0.0.1", 0), _SlowHealthy)
     threading.Thread(target=stranger.serve_forever, daemon=True).start()
     try:
         monkeypatch.setattr(launcher, "free_port", lambda *a: stranger.server_address[1])

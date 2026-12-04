@@ -1377,6 +1377,10 @@ class EffectGuard:
             return original_connect_ex(self_, address)
 
         self._patch(sp.Popen, "__init__", popen_init)
+        # Popen has been checked above; keep it on fork_exec, as it is on macOS. On Linux it
+        # would otherwise call os.posix_spawn, which is blocked below for everything else.
+        if hasattr(sp, "_USE_POSIX_SPAWN"):
+            self._patch(sp, "_USE_POSIX_SPAWN", False)
         self._patch(socket.socket, "connect", connect)
         self._patch(socket.socket, "connect_ex", connect_ex)
         for name in ("send", "sendall", "sendto", "sendmsg", "sendfile"):

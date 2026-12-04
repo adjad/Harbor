@@ -269,6 +269,7 @@ def test_child_process_uses_fake_home_and_strips_host_harbor_overrides(
     assert payload["exported_functions"] == []
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only: needs a Mach-O Node binary at /usr/local/bin/node or /opt/homebrew/bin/node")
 def test_child_environment_drops_host_path_plugins_loaders_and_generic_secrets(
         monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("PATH", str(tmp_path / "host-shims"))
@@ -295,6 +296,7 @@ def test_child_environment_drops_host_path_plugins_loaders_and_generic_secrets(
     assert simqa.TRUSTED_GIT == "/usr/bin/git"
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only: needs a Mach-O Node binary at /usr/local/bin/node or /opt/homebrew/bin/node")
 def test_node_runtime_pin_rejects_arbitrary_path(monkeypatch, tmp_path):
     monkeypatch.setenv("QA_NODE_RUNTIME", str(tmp_path / "attacker-node"))
     with pytest.raises(RuntimeError, match="validated selection"):

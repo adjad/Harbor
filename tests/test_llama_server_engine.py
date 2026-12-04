@@ -11,12 +11,23 @@ from __future__ import annotations
 import json
 import os
 import socket
+import socketserver
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 from service import hostplatform
+
+
+class QuickServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer without HTTPServer.server_bind's reverse lookup of its own
+    address (socket.getfqdn), which can take many seconds on a hosted Mac."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
 
 ENGINE_KEY = "fedcba9876543210" * 4        # invented
 MODEL = hostplatform.LINUX_GENERAL_MODEL
@@ -107,7 +118,7 @@ class FakeLlamaServer:
                         "message": {"role": "assistant", "content": outer.answer}}],
                         "usage": {"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16}})
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = QuickServer(("127.0.0.1", 0), Handler)
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()

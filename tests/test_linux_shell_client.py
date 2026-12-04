@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import socket
+import socketserver
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,6 +15,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux"))
 from harbor_shell import client as shell_client  # noqa: E402
 from harbor_shell.client import (EXIT_ANSWER, EXIT_CUT_OFF, EXIT_EMPTY, EXIT_ERROR, Client,  # noqa: E402
                                  TurnState, parse_sse)
+
+
+class QuickServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer without HTTPServer.server_bind's reverse lookup of its own
+    address (socket.getfqdn), which can take many seconds on a hosted Mac."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def _loopback_refusal() -> str | None:
@@ -148,7 +158,7 @@ def agent_server():
     if reason:
         pytest.skip(reason)
     _Agent.seen, _Agent.status = [], 200
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Agent)
+    server = QuickServer(("127.0.0.1", 0), _Agent)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield server
@@ -183,7 +193,7 @@ def test_client_connection_refused_is_cut_off():
     reason = _loopback_refusal()
     if reason:
         pytest.skip(reason)
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Agent)
+    server = QuickServer(("127.0.0.1", 0), _Agent)
     port = server.server_address[1]
     server.server_close()
     state = Client(port, None, timeout=2).ask("hi")

@@ -1283,7 +1283,8 @@ def test_gate_step1_is_byte_identical_on_repeat_and_across_hash_seeds():
         env["PYTHONHASHSEED"] = seed
         proc = subprocess.run(
             [sys.executable, "-c",
-             "import json, sys; sys.path.insert(0, 'tests'); import test_toolbench as T; "
+             "import json, sys; sys.path.insert(0, 'tests'); import reference_platform; reference_platform.pin(); "
+             "import test_toolbench as T; "
              "print('DIGESTS ' + json.dumps(T._gate_step1_digests()))"],
             cwd=ROOT, env=env, capture_output=True, text=True, timeout=1800)
         assert proc.returncode == 0, proc.stderr[-4000:]
