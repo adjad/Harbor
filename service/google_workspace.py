@@ -84,6 +84,20 @@ WORKSPACE_SCOPES = (
     "https://www.googleapis.com/auth/contacts.readonly",
 )
 FULL_SCOPE = WORKSPACE_SCOPES[0]
+# Changing Google Tasks is Harbor's own (service/google_tasks_source.py: the
+# reminder confirm rules and a re-read before every change). Its scope is never
+# written into the server's credential files, so the server's Google client asks
+# only for the scopes listed there when it refreshes; and the server's
+# task-changing tools are never registered (BLOCKED_TOOLS). The refresh token
+# itself still carries the grant, so the tool block is the barrier: the server
+# can only act through tools Harbor calls. Its read-only task tools keep working
+# on tasks.readonly.
+HARBOR_ONLY_SCOPES = ("https://www.googleapis.com/auth/tasks",)
+BLOCKED_TOOLS = frozenset({
+    "manage_task", "manage_task_list", "create_task", "update_task", "delete_task",
+    "move_task", "clear_completed_tasks", "create_task_list", "update_task_list",
+    "delete_task_list",
+})
 _UVX_FALLBACKS = ("~/.local/bin/uvx", "/opt/homebrew/bin/uvx", "/usr/local/bin/uvx")
 # The uvx the app bundle ships (build-support/uv_tool.py writes
 # Contents/Resources/bin/uv and uvx, signed with the app). The backend runs
@@ -464,7 +478,8 @@ def _write_credentials(email: str, item: dict) -> None:
         json.dump({"token": None, "refresh_token": item.get("refresh_token", ""),
                    "token_uri": TOKEN_URI, "client_id": item.get("client_id", ""),
                    "client_secret": item.get("client_secret", ""),
-                   "scopes": list(item.get("scopes") or []), "expiry": None}, handle)
+                   "scopes": [s for s in (item.get("scopes") or []) if s not in HARBOR_ONLY_SCOPES],
+                   "expiry": None}, handle)
     tmp.replace(path)
 
 
@@ -518,7 +533,7 @@ def _collect_server_changes() -> set[str]:
     current = gmail_source.connected_accounts()
     named = gmail_source.named_accounts()
     written = _read_written()
-    consent = set(gmail_source.CONSENT_SCOPES) | set(WORKSPACE_SCOPES)
+    consent = set(gmail_source.CONSENT_SCOPES) | set(WORKSPACE_SCOPES) | set(HARBOR_ONLY_SCOPES)
     updates: dict[str, dict] = {}
     undecided: set[str] = set()
     for path in CREDENTIALS_DIR.glob("*.json"):
