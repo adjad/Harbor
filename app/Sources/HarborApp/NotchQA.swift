@@ -400,6 +400,8 @@ enum NotchQADriver {
             ("settings-models-local", .models, false, NotchSettingsPreset(modelsPage: .local)),
             ("settings-models-advanced", .models, false, NotchSettingsPreset(modelsPage: .advanced)),
             ("settings-google", .google, false, NotchSettingsPreset(google: google)),
+            ("settings-apps", .apps, false, NotchSettingsPreset(apps: PlatformsModel.sample(known: true),
+                                                               appsPicking: "slack")),
             ("settings-privacy", .privacy, false, NotchSettingsPreset()),
             ("settings-power", .power, false, NotchSettingsPreset()),
             ("settings-advanced", .advanced, false, NotchSettingsPreset()),

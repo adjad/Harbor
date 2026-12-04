@@ -83,7 +83,7 @@ struct EncoderResidency: Equatable {
 
 /// Quick settings shows one section at a time. Every setting lives in exactly one.
 enum QuickSettingsSection: String, CaseIterable, Identifiable {
-    case general, brief, voice, models, power, google, privacy, advanced
+    case general, brief, voice, models, power, google, apps, privacy, advanced
 
     var id: String { rawValue }
 
@@ -95,6 +95,7 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
         case .models: return "Models"
         case .power: return "Power"
         case .google: return "Google"
+        case .apps: return "Apps"
         case .privacy: return "Privacy"
         case .advanced: return "Advanced"
         }
@@ -110,14 +111,20 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
         case .models: return "The engine, the model for each kind of work and its sampling, local apps, cloud keys, the setup guide, and model folders and GPU power limits"
         case .power: return "Save power, Save memory, idle unloading and Model memory"
         case .google: return "Your Google accounts: connect, check and disconnect"
+        case .apps: return "WhatsApp, Slack and Discord: connect, pick the chats Harbor reads, and disconnect and erase"
         case .privacy: return "Full access, acting for you, standing rules, what Harbor reads and learns, and Mac permissions"
         case .advanced: return "Reply details, human-sounding replies, the chat debug log and background activity"
         }
     }
 
-    /// The switcher's rows: all on one line where they fit, otherwise two rows of four.
-    static let firstRow: [QuickSettingsSection] = [.general, .brief, .voice, .models]
-    static let secondRow: [QuickSettingsSection] = [.power, .google, .privacy, .advanced]
+    /// The switcher's rows: all on one line where they fit, otherwise two rows
+    /// (five and four), otherwise `thirds`.
+    static let firstRow: [QuickSettingsSection] = [.general, .brief, .voice, .models, .power]
+    static let secondRow: [QuickSettingsSection] = [.google, .apps, .privacy, .advanced]
+    /// The narrowest switcher (the standard panel, large text): rows of three, in order.
+    static var thirds: [[QuickSettingsSection]] {
+        stride(from: 0, to: allCases.count, by: 3).map { Array(allCases[$0..<min($0 + 3, allCases.count)]) }
+    }
 
     /// The section last shown. A Text size change rebuilds the panel, and it must
     /// not throw the person back to General.

@@ -129,11 +129,16 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
           "the summary's times don't claim to set the Brief")
 
     // One section at a time; a Text size change rebuilds the panel and must keep it.
-    // Every setting is in the notch now: eight sections, in two rows of four where one line won't fit.
+    // Every setting is in the notch now: nine sections, in two rows (five and four)
+    // where one line won't fit, and rows of three where two won't.
     check(QuickSettingsSection.allCases.map(\.title)
-          == ["General", "Brief", "Voice", "Models", "Power", "Google", "Privacy", "Advanced"], "the eight sections")
+          == ["General", "Brief", "Voice", "Models", "Power", "Google", "Apps", "Privacy", "Advanced"], "the nine sections")
     check(QuickSettingsSection.firstRow + QuickSettingsSection.secondRow == QuickSettingsSection.allCases,
           "the switcher's two rows hold every section once, in order")
+    check(QuickSettingsSection.thirds.flatMap { $0 } == QuickSettingsSection.allCases
+          && QuickSettingsSection.thirds.allSatisfy { $0.count <= 3 },
+          "the narrowest switcher's rows of three hold every section once, in order")
+    check(QuickSettingsSection.apps.contents.contains("WhatsApp"), "the Apps section says it holds WhatsApp")
     check(QuickSettingsSection.general.contents.contains("Text size"), "the General section says it holds Text size")
     check(QuickSettingsSection.allCases.allSatisfy { !$0.contents.isEmpty }, "every section says what it holds")
     let pageSuite = "harbor.notch-models-page-check"

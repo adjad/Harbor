@@ -88,14 +88,17 @@ struct QuickSettingsView: View {
         min(scrollCap(cap), 300 * Theme.textScale)
     }
 
-    /// One row where all eight fit, two rows of four where they don't (the
-    /// standard panel, large text).
+    /// One row where all nine fit, two rows (five and four) where they don't,
+    /// rows of three on the standard panel at large text.
     private var sectionSwitcher: some View {
         ViewThatFits(in: .horizontal) {
             sectionButtons(QuickSettingsSection.allCases)
             VStack(alignment: .leading, spacing: 4) {
                 sectionButtons(QuickSettingsSection.firstRow)
                 sectionButtons(QuickSettingsSection.secondRow)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(QuickSettingsSection.thirds, id: \.first) { row in sectionButtons(row) }
             }
         }
         .accessibilityElement(children: .contain)
@@ -140,6 +143,8 @@ struct QuickSettingsView: View {
             NotchSettingsPower(model: model, settings: settings, refreshes: refreshes, preset: preset)
         case .google:
             NotchSettingsGoogle(model: model, settings: settings, refreshes: refreshes, preset: preset)
+        case .apps:
+            NotchSettingsApps(model: model, settings: settings, refreshes: refreshes, preset: preset)
         case .privacy:
             NotchSettingsPrivacy(model: model, settings: settings, refreshes: refreshes, preset: preset)
         case .advanced:
@@ -166,4 +171,8 @@ struct NotchSettingsPreset {
     var google: NotchGoogleModel?
     /// Models: the page to open on, in place of the one last left.
     var modelsPage: NotchModelsPage?
+    /// Apps: the platform state to show, in place of the service's.
+    var apps: PlatformsModel?
+    /// Apps: the platform whose chat list is open.
+    var appsPicking: String?
 }

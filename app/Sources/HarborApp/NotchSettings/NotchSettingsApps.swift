@@ -1,0 +1,266 @@
+import AppKit
+import SwiftUI
+
+/// Apps: WhatsApp, Slack and Discord, used the way Messages is. Each platform the
+/// service lists (GET /platforms) gets a card: its status, how to connect it
+/// (tokens typed here go straight to the Keychain, never to the service; for
+/// WhatsApp, Full Disk Access), Disconnect & erase asked in place, and the picker
+/// of chats Harbor may read. Nothing is read until a chat is picked, and turning
+/// one off erases what Harbor kept from it (service/platforms).
+///
+/// Driven entirely by the service's list: a new platform needs no Swift here.
+struct NotchSettingsApps: View {
+    @ObservedObject var model: OverlayModel
+    @ObservedObject var settings: SettingsLoader
+    /// Off only in the render fixtures, which never contact the service.
+    let refreshes: Bool
+    @StateObject private var apps: PlatformsModel
+    /// The platform whose Disconnect & erase is being asked about, in its card.
+    @State private var erasing: String?
+    /// What is typed into each token field, by Keychain account; emptied once saved.
+    @State private var typed: [String: String] = [:]
+    /// The platform whose chat list is open, and its filter text.
+    @State private var picking: String?
+    @State private var filter = ""
+
+    /// A list longer than this gets a filter field.
+    static let filterAbove = 12
+
+    @MainActor
+    init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
+        self.model = model
+        self.settings = settings
+        self.refreshes = refreshes
+        _apps = StateObject(wrappedValue: preset.apps ?? PlatformsModel.shared)
+        _picking = State(initialValue: preset.appsPicking)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !apps.loaded {
+                NotchSettingsChrome.card {
+                    NotchSettingsRow("Apps", help: "Harbor is reading which apps are connected.") {
+                        Text(refreshes ? "Checking your apps…" : "Not checked yet")
+                    } control: {
+                        if refreshes { NotchSettingsChrome.spinner }
+                    }
+                }
+            } else if let problem = apps.problem {
+                NotchSettingsChrome.card {
+                    NotchSettingsRow("Apps", help: "Harbor's service didn't answer.", detailLines: nil) {
+                        Text(problem)
+                    } control: {
+                        NotchSettingsChrome.pill("Check") { Task { await apps.refresh() } }
+                    }
+                }
+            }
+            ForEach(apps.platforms) { platform in
+                NotchSettingsChrome.groupTitle(platform.label)
+                NotchSettingsChrome.card { platformBlock(platform) }
+            }
+            // MARK: Slot — "People can ask Harbor"
+            // The delegate builder's card lives in its own file
+            // (NotchSettings/NotchAppsDelegateSlot.swift) and is shown here, under the apps.
+            NotchAppsDelegateSlot(apps: apps, refreshes: refreshes)
+        }
+        .task {
+            guard refreshes else { return }
+            await apps.refresh()
+            for platform in apps.platforms where platform.connected && platform.hasChannels {
+                await apps.loadChannels(platform.id)
+            }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                guard !Task.isCancelled else { return }
+                await apps.refresh()
+            }
+        }
+    }
+
+    // MARK: One platform
+
+    @ViewBuilder private func platformBlock(_ platform: PlatformInfo) -> some View {
+        if erasing == platform.id {
+            NotchSettingsChrome.confirm(
+                "Disconnect \(platform.label) and erase it from Harbor?",
+                message: "Harbor stops reading \(platform.label), deletes the messages it kept and the chats you "
+                    + "picked, and removes its tokens from your Keychain. \(platform.label) itself is untouched.",
+                confirmTitle: "Erase", destructive: true,
+                confirm: {
+                    erasing = nil
+                    if picking == platform.id { picking = nil }
+                    Task { await apps.disconnectAndErase(platform.id) }
+                },
+                cancel: { erasing = nil })
+        } else {
+            statusRow(platform)
+            if let note = apps.notes[platform.id] { NotchSettingsChrome.note(note) }
+            if platform.setupKind == "full_disk_access" {
+                NotchSettingsChrome.hairline
+                accessRow(platform)
+            } else {
+                ForEach(platform.fields.filter { !platform.connected || !(platform.saved[$0.account] ?? false) }) { field in
+                    NotchSettingsChrome.hairline
+                    tokenRow(field, platform: platform)
+                }
+            }
+            if !platform.connected, !platform.steps.isEmpty {
+                NotchSettingsChrome.note(platform.steps.enumerated()
+                    .map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n"))
+            }
+            if platform.connected && platform.hasChannels {
+                NotchSettingsChrome.hairline
+                chatsRow(platform)
+                if picking == platform.id { picker(platform) }
+            }
+        }
+    }
+
+    private func statusRow(_ platform: PlatformInfo) -> some View {
+        let good = platform.connected && platform.storeState != "unavailable"
+        return NotchSettingsRow(platform.label, help: "Harbor reads only the \(platform.label) chats you pick, "
+                                + "and asks before it sends anything.", detailLines: nil) {
+            NotchSettingsChrome.status(platform.statusLine,
+                                       symbol: good ? "checkmark.circle.fill" : "circle.dashed",
+                                       tone: good ? .good : (platform.connected ? .warn : .plain))
+        } control: {
+            HStack(spacing: 6) {
+                if apps.busy.contains(platform.id) { NotchSettingsChrome.spinner }
+                if platform.connected || platform.anySaved {
+                    NotchSettingsChrome.dangerPill("Disconnect & erase…") { erasing = platform.id }
+                        .help("Stops reading \(platform.label), erases what Harbor kept and removes its tokens. Asks first.")
+                        .accessibilityLabel("Disconnect and erase \(platform.label)")
+                }
+            }
+        }
+    }
+
+    /// One token: typed into a secure field, saved to the Keychain from here.
+    private func tokenRow(_ field: PlatformField, platform: PlatformInfo) -> some View {
+        let text = Binding(get: { typed[field.account] ?? "" }, set: { typed[field.account] = $0 })
+        let saved = platform.saved[field.account] ?? false
+        return NotchSettingsRow(field.label + (field.optional ? " (optional)" : ""), help: field.help, detailLines: nil) {
+            Text(saved ? "Saved in your Keychain." : field.help)
+        } control: {
+            HStack(spacing: 6) {
+                NotchSettingsChrome.field(field.prefix.isEmpty ? "Paste token" : field.prefix + "…", text: text,
+                                          label: "\(platform.label) \(field.label)", width: 170, secure: true,
+                                          monospaced: true)
+                NotchSettingsChrome.pill(saved ? "Replace" : "Save", primary: true) {
+                    let token = typed[field.account] ?? ""
+                    guard !token.isEmpty else { return }
+                    Task {
+                        if await apps.saveToken(token, field: field, platform: platform.id) {
+                            typed[field.account] = ""
+                        }
+                    }
+                }
+                .disabled(text.wrappedValue.isEmpty || apps.busy.contains(platform.id))
+            }
+        }
+    }
+
+    /// A platform read on this Mac (WhatsApp): Full Disk Access instead of tokens.
+    private func accessRow(_ platform: PlatformInfo) -> some View {
+        let blocked = platform.storeReasonKind == "full_disk_access"
+        return NotchSettingsRow("Full Disk Access", help: "Harbor reads \(platform.label)'s own store on this Mac; "
+                                + "macOS asks for Full Disk Access first.", detailLines: nil) {
+            Text(blocked ? "Harbor can't read \(platform.label) yet: turn on Full Disk Access for Harbor."
+                 : platform.connected ? "Harbor reads \(platform.label) on this Mac only."
+                 : "Turn this on to let Harbor read the \(platform.label) chats you pick, on this Mac only.")
+        } control: {
+            HStack(spacing: 6) {
+                if blocked || !platform.connected {
+                    NotchSettingsChrome.pill("Open Privacy Settings") {
+                        if let url = URL(string: "x-apple.systempreferences:" + Permissions.fullDiskAccessPane) {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                }
+                if !platform.connected {
+                    NotchSettingsChrome.pill("Turn on", primary: true) { Task { await apps.connect(platform.id) } }
+                        .disabled(apps.busy.contains(platform.id))
+                }
+            }
+        }
+    }
+
+    // MARK: Chats
+
+    private func chatsRow(_ platform: PlatformInfo) -> some View {
+        let picked = apps.selected[platform.id]?.count ?? platform.selectedCount
+        let known = apps.channels[platform.id]?.count ?? platform.discovered
+        return NotchSettingsRow("Chats Harbor reads", help: "Harbor keeps messages only from these. Turning one "
+                                + "off erases what Harbor kept from it.", detailLines: nil) {
+            Text(apps.pending.contains(platform.id) ? "Saving your choice · Harbor retries until the service confirms."
+                 : picked == 0 ? "None yet. Harbor reads nothing until you pick."
+                 : "\(picked) of \(known) picked")
+        } control: {
+            HStack(spacing: 6) {
+                if picking == platform.id {
+                    NotchSettingsChrome.pill("Refresh list") { Task { await apps.loadChannels(platform.id, rediscover: true) } }
+                }
+                NotchSettingsChrome.pill(picking == platform.id ? "Done" : "Choose…", primary: picking != platform.id) {
+                    if picking == platform.id {
+                        picking = nil
+                    } else {
+                        picking = platform.id
+                        filter = ""
+                        if refreshes { Task { await apps.loadChannels(platform.id) } }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func picker(_ platform: PlatformInfo) -> some View {
+        let all = apps.channels[platform.id] ?? []
+        let chosen = apps.selected[platform.id] ?? []
+        if all.isEmpty {
+            NotchSettingsChrome.note("No chats found yet. Try Refresh list in a moment.")
+        } else {
+            if all.count > Self.filterAbove {
+                NotchSettingsChrome.field("Filter", text: $filter, label: "Filter \(platform.label) chats", width: nil)
+                    .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 8)
+            }
+            let shown = PlatformsParse.filtered(all, filter)
+            ForEach(PlatformsParse.grouped(shown), id: \.title) { group in
+                groupHeader(group.title, ids: Set(group.channels.map(\.id)), platform: platform.id, chosen: chosen)
+                ForEach(group.channels) { channel in
+                    channelRow(channel, platform: platform.id, chosen: chosen)
+                }
+            }
+            if shown.isEmpty { NotchSettingsChrome.note("No chat matches “\(filter)”.") }
+            NotchSettingsChrome.note("Turning a chat off erases the messages Harbor kept from it.")
+        }
+    }
+
+    private func groupHeader(_ title: String, ids: Set<String>, platform: String, chosen: Set<String>) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(.harbor(.footnote, weight: .semibold)).foregroundStyle(Theme.textMuted)
+                .textCase(.uppercase).accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 6)
+            NotchSettingsChrome.pill("All") { apps.setSelected(platform, chosen.union(ids)) }
+                .accessibilityLabel("Pick every chat in \(title)")
+            NotchSettingsChrome.pill("None") { apps.setSelected(platform, chosen.subtracting(ids)) }
+                .accessibilityLabel("Pick no chat in \(title)")
+        }
+        .padding(.horizontal, NotchSettingsChrome.inset).padding(.top, 8).padding(.bottom, 4)
+    }
+
+    private func channelRow(_ channel: PlatformChannel, platform: String, chosen: Set<String>) -> some View {
+        HStack(spacing: 8) {
+            Text(channel.label).font(.harbor(.body)).foregroundStyle(Theme.textPrimary)
+                .lineLimit(1).truncationMode(.middle)
+                .accessibilityHidden(true)
+            Spacer(minLength: 8)
+            Toggle(channel.label, isOn: Binding(get: { chosen.contains(channel.id) }, set: { on in
+                var next = apps.selected[platform] ?? []
+                if on { next.insert(channel.id) } else { next.remove(channel.id) }
+                apps.setSelected(platform, next)
+            }))
+            .toggleStyle(NotchSwitch())
+        }
+        .padding(.horizontal, NotchSettingsChrome.inset).padding(.vertical, 4)
+    }
+}
