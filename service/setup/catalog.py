@@ -95,12 +95,12 @@ GEMMA_E4B_HARBOR = CatalogModel(
 
 
 # Harbor on 8 GB Macs: base Gemma 4 E2B with its MTP head, the same oQ4e recipe and the
-# same chat template as E4B (byte-identical chat_template.jinja), so the same engine
-# profile and thinking rules. 3.9 GB on disk; the engine admits it on 8 GB with about
-# 0.7 GiB to spare (4.31 GiB needed against a 5 GiB ceiling, see fits_memory). Its KV
-# cache is small: 1 KV head, 4 of 5 layers on a 512-token window and 20 of 35 layers
-# sharing KV, about 100 MB at 16k tokens. Not yet measured on Harbor's tool test, so
-# setup shows it as not validated.
+# same chat template as E4B (byte-identical chat_template.jinja), so E4B's thinking rules
+# and engine profile, apart from its own context window (below). 3.9 GB on disk; the
+# engine admits it on 8 GB with about 0.7 GiB to spare (4.31 GiB needed against a 5 GiB
+# ceiling, see fits_memory). Its KV cache is small: 1 KV head, 4 of 5 layers on a
+# 512-token window and 20 of 35 layers sharing KV, about 100 MB at 16k tokens. Not yet
+# measured on Harbor's tool test, so setup shows it as not validated.
 GEMMA_E2B_FILES = (   # sha256 and bytes of Jundot/gemma-4-E2B-it-oQ4e-mtp @ d222b348
     ("chat_template.jinja", "0a2c8073c878ab1da004bee933a998606537bbb62016310352c7285c3f01c5b5", 18569),
     ("config.json", "28e160913c1b53fd8b3210e3bc01744da1eb1dc2adca860e87c85026d1d9f428", 33408),
