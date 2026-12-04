@@ -118,7 +118,10 @@ GEMMA_E2B_MTP = CatalogModel(
     "Jundot/gemma-4-E2B-it-oQ4e-mtp",
     "Harbor's model for 8 GB Macs: smaller and quicker than Gemma Harbor, less accurate on "
     "harder requests.", tested=False,
-    engine_profile=dict(GEMMA_E4B_MTP.engine_profile), pinned_files=GEMMA_E2B_FILES)
+    # E4B's profile with the window pinned: a larger E4B window must not reach 8 GB Macs
+    # unmeasured (16k is what was measured here: 4.8 GB engine peak).
+    engine_profile={**GEMMA_E4B_MTP.engine_profile, "max_context_window": 16384},
+    pinned_files=GEMMA_E2B_FILES)
 
 
 LING_Q6 = CatalogModel(

@@ -22,7 +22,11 @@ def test_fresh_engine_gets_gemma_profile(tmp_path):
     settings, record = tmp_path / "model_settings.json", tmp_path / "seeded.json"
     assert profiles.seed(settings, record) == [TUNED.id, E2B.id, GEMMA.id, PRE.id]
     assert _entries(settings)[TUNED.id] == _entries(settings)[GEMMA.id] == _entries(settings)[PRE.id]
-    assert _entries(settings)[E2B.id] == _entries(settings)[GEMMA.id]     # 8 GB Macs: same template, same profile
+    # 8 GB Macs: same template, so E4B's profile, except the window stays at the measured 16k.
+    e2b, e4b = _entries(settings)[E2B.id], _entries(settings)[GEMMA.id]
+    assert e2b["max_context_window"] == 16384
+    assert {k: v for k, v in e2b.items() if k != "max_context_window"} == \
+        {k: v for k, v in e4b.items() if k != "max_context_window"}
     entry = _entries(settings)[GEMMA.id]
     assert entry["temperature"] == 0.8 and entry["top_p"] == 0.95 and entry["top_k"] == 64
     assert entry["enable_thinking"] is True and entry["mtp_enabled"] is True
