@@ -1,0 +1,59 @@
+// Contract for Settings ▸ Brief ▸ Text me's switch and number field
+// (app/Sources/HarborApp/TextMeFlow.swift). Compiled with NotchTabChecks.swift, which calls
+// textMeFlowChecks. Pure logic: never launches Harbor or contacts its service. The numbers
+// are invented (555-01xx).
+import Foundation
+
+func textMeFlowChecks(_ check: (Bool, String) -> Void) {
+    // The reported failure: on with nothing saved and nothing typed never sends an empty
+    // number (the service refuses it and the switch fell back to off). It waits for one.
+    check(TextMeFlow.toggle(on: true, draft: "", saved: "") == .askForNumber,
+          "on with no number asks for one instead of sending an empty number")
+    check(TextMeFlow.toggle(on: true, draft: "   ", saved: "") == .askForNumber, "spaces are not a number")
+    check(TextMeFlow.switchOn(enabled: false, waitingForNumber: true), "the switch stays on while it waits")
+
+    // A number typed but not saved is saved by turning the switch on.
+    check(TextMeFlow.toggle(on: true, draft: " +1 555 010 0199 ", saved: "")
+          == .save(enabled: true, handle: "+1 555 010 0199"), "on saves a typed, unsaved number")
+    check(TextMeFlow.toggle(on: true, draft: "+1 555 010 0188", saved: "+15550100199")
+          == .save(enabled: true, handle: "+1 555 010 0188"), "a newly typed number wins over the saved one")
+    check(TextMeFlow.toggle(on: true, draft: "", saved: "+15550100199")
+          == .save(enabled: true, handle: "+15550100199"), "on with a saved number uses it")
+
+    // Off keeps the saved number, so turning on again needs no retyping.
+    check(TextMeFlow.toggle(on: false, draft: "+1 555 010 0188", saved: "+15550100199")
+          == .save(enabled: false, handle: "+15550100199"), "off keeps the saved number")
+
+    // Save or Return: a waiting switch is turned on with the number.
+    check(TextMeFlow.submit(draft: "555 010 0199", saved: "", enabled: false, waitingForNumber: true)
+          == .save(enabled: true, handle: "555 010 0199"), "Save while waiting turns it on")
+    check(TextMeFlow.submit(draft: "555 010 0199", saved: "", enabled: false, waitingForNumber: false)
+          == .save(enabled: false, handle: "555 010 0199"), "Save with the switch off only saves the number")
+    check(TextMeFlow.submit(draft: "+15550100188", saved: "+15550100199", enabled: true, waitingForNumber: false)
+          == .save(enabled: true, handle: "+15550100188"), "Save while on changes the number and stays on")
+    check(TextMeFlow.submit(draft: "", saved: "", enabled: false, waitingForNumber: true) == .askForNumber,
+          "Return with nothing typed asks again")
+    check(TextMeFlow.submit(draft: "", saved: "", enabled: false, waitingForNumber: false) == .none,
+          "Return with nothing typed and nothing waiting does nothing")
+    check(TextMeFlow.submit(draft: "+15550100199", saved: "+15550100199", enabled: true, waitingForNumber: false)
+          == .none, "saving the same number again does nothing")
+    check(TextMeFlow.saveTitle(waitingForNumber: true) == "Save and turn on"
+          && TextMeFlow.saveTitle(waitingForNumber: false) == "Save", "the Save pill says it also turns on")
+
+    // Refusals are always words that say what to do, never a silent fall back.
+    check(TextMeFlow.refusal(detail: "That phone number doesn't look right") == "That phone number doesn't look right.",
+          "Harbor's own refusal is shown as a sentence")
+    let list: [[String: Any]] = [["loc": ["body", "handle"], "msg": "Input should be a valid string"]]
+    check(TextMeFlow.refusal(detail: list).contains("Type a phone number"),
+          "a validation list becomes a line that says what to type")
+    check(TextMeFlow.refusal(detail: nil).contains("iMessage email address"), "no detail still says what to type")
+    check(TextMeFlow.askForNumberLine.contains("Save or Return"), "the wait says how to finish")
+    check(TextMeFlow.lostLine.contains("nothing changed"), "a lost reply says nothing changed")
+
+    // The suggestion is named in words, not left as a grey placeholder that looks filled in.
+    check(TextMeFlow.handleLine(saved: "", suggested: "someone@icloud.com") == "Not set. Your Apple ID is someone@icloud.com",
+          "an unsaved number says so and names the suggestion")
+    check(TextMeFlow.handleLine(saved: "+15550100199", suggested: "someone@icloud.com") == "+15550100199",
+          "a saved number is shown as saved")
+    check(TextMeFlow.handleLine(saved: "", suggested: "").hasPrefix("Not set"), "nothing saved says Not set")
+}

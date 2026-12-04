@@ -11,6 +11,9 @@ struct NotchSettingsTextMe: View {
     @State private var handleDraft = ""
     @State private var saving = false
     @State private var checking = false
+    /// The switch was turned on before a number was saved: it stays on here and the next
+    /// Save (or Return) turns Text me on with that number (TextMeFlow).
+    @State private var waitingForNumber = false
     @State private var message: String?
     @State private var messageIsError = false
 
@@ -36,9 +39,7 @@ struct NotchSettingsTextMe: View {
                     NotchSettingsChrome.pill("Check") { Task { await refresh() } }
                         .disabled(checking)
                 }
-            }
-            if let message {
-                NotchSettingsChrome.note(message, tone: messageIsError ? .bad : .plain)
+                note
             }
         }
         .task {
@@ -47,28 +48,43 @@ struct NotchSettingsTextMe: View {
         }
     }
 
+    @ViewBuilder private var note: some View {
+        if let message {
+            NotchSettingsChrome.note(message, tone: messageIsError ? .bad : .plain)
+        }
+    }
+
     @ViewBuilder private func rows(_ shown: HarborClient.TextMeState) -> some View {
         NotchSettingsRow("Text me", help: Self.mainHelp, detailLines: nil) {
             Text(shown.enabled ? "Texts go to \(shown.handle)" : "Get a text on your phone for what you choose below")
         } control: {
-            Toggle("Text me", isOn: Binding(get: { shown.enabled }, set: { on in
-                save(enabled: on, handle: on ? draftOrSaved(shown) : shown.handle, kinds: nil)
-            }))
+            Toggle("Text me", isOn: Binding(
+                get: { TextMeFlow.switchOn(enabled: shown.enabled, waitingForNumber: waitingForNumber) },
+                set: { on in
+                    if !on && !shown.enabled {
+                        // Only waiting here: nothing was written, so nothing to undo.
+                        waitingForNumber = false
+                        message = nil
+                        return
+                    }
+                    apply(TextMeFlow.toggle(on: on, draft: handleDraft, saved: shown.handle))
+                }))
             .toggleStyle(NotchSwitch())
             .disabled(saving)
         }
         NotchSettingsChrome.hairline
         NotchSettingsRow("Send texts to", help: Self.handleHelp, detailLines: nil) {
-            Text(shown.handle.isEmpty ? "Your phone number or iMessage address" : shown.handle)
+            Text(TextMeFlow.handleLine(saved: shown.handle, suggested: shown.suggestedHandle))
         } control: {
             HStack(spacing: 6) {
-                NotchSettingsChrome.field(shown.suggestedHandle.isEmpty ? "+1 555 010 0199" : shown.suggestedHandle,
-                                          text: $handleDraft, label: "Phone number or iMessage address for texts",
-                                          width: 180)
+                NotchSettingsChrome.field("Your phone number", text: $handleDraft,
+                                          label: "Phone number or iMessage address for texts", width: 180)
+                    .onSubmit { submit(shown) }
                     .disabled(saving)
-                if !handleDraft.trimmingCharacters(in: .whitespaces).isEmpty, handleDraft != shown.handle {
-                    NotchSettingsChrome.pill("Save", primary: true) {
-                        save(enabled: shown.enabled, handle: handleDraft, kinds: nil)
+                if !handleDraft.trimmingCharacters(in: .whitespaces).isEmpty,
+                   handleDraft != shown.handle || waitingForNumber {
+                    NotchSettingsChrome.pill(TextMeFlow.saveTitle(waitingForNumber: waitingForNumber), primary: true) {
+                        submit(shown)
                     }
                     .disabled(saving)
                 } else if shown.handle.isEmpty, !shown.suggestedHandle.isEmpty {
@@ -77,6 +93,8 @@ struct NotchSettingsTextMe: View {
                 }
             }
         }
+        // A refusal or the ask for a number sits under the number it is about.
+        note
         if shown.enabled {
             ForEach(Self.kinds, id: \.key) { kind in
                 NotchSettingsChrome.hairline
@@ -102,9 +120,22 @@ struct NotchSettingsTextMe: View {
         }
     }
 
-    private func draftOrSaved(_ shown: HarborClient.TextMeState) -> String {
-        let draft = handleDraft.trimmingCharacters(in: .whitespaces)
-        return draft.isEmpty ? shown.handle : draft
+    private func submit(_ shown: HarborClient.TextMeState) {
+        apply(TextMeFlow.submit(draft: handleDraft, saved: shown.handle, enabled: shown.enabled,
+                                waitingForNumber: waitingForNumber))
+    }
+
+    private func apply(_ step: TextMeFlow.Step) {
+        switch step {
+        case .none:
+            return
+        case .askForNumber:
+            waitingForNumber = true
+            message = TextMeFlow.askForNumberLine
+            messageIsError = false
+        case let .save(enabled, handle):
+            save(enabled: enabled, handle: handle, kinds: nil)
+        }
     }
 
     private func refresh() async {
@@ -116,7 +147,8 @@ struct NotchSettingsTextMe: View {
         if let confirmed, handleDraft.isEmpty { handleDraft = confirmed.handle }
     }
 
-    /// One change at a time; the rows show what the service confirmed.
+    /// One change at a time; the rows show what the service confirmed. A refusal keeps the
+    /// switch where the person put it and says why, under the number.
     private func save(enabled: Bool, handle: String, kinds: [String: Bool]?) {
         guard !saving else { return }
         saving = true
@@ -127,12 +159,19 @@ struct NotchSettingsTextMe: View {
             case .confirmed(let confirmed):
                 state = confirmed
                 handleDraft = confirmed.handle
+                waitingForNumber = false
             case .refused(let reason):
                 message = reason
                 messageIsError = true
             case .lost:
-                // A lost reply may mean the write happened; only a fresh read can tell.
-                state = await HarborClient().textMeState()
+                // A lost reply may mean the write happened; only a fresh read can tell. An
+                // unreadable read keeps the rows as they were rather than hiding them.
+                if let confirmed = await HarborClient().textMeState() {
+                    state = confirmed
+                    if confirmed.enabled { waitingForNumber = false }
+                }
+                message = TextMeFlow.lostLine
+                messageIsError = true
             }
             saving = false
         }
@@ -143,8 +182,7 @@ struct NotchSettingsTextMe: View {
         saving = true
         Task {
             let queued = await HarborClient().sendTextMeTest()
-            message = queued ? "Test text on its way. Check your phone in a minute."
-                             : "Couldn't queue a test text. Is Text me on with a number saved?"
+            message = queued ? TextMeFlow.testQueuedLine : TextMeFlow.testRefusedLine
             messageIsError = !queued
             saving = false
         }
@@ -188,8 +226,8 @@ extension HarborClient {
               let status = (response as? HTTPURLResponse)?.statusCode else { return .lost }
         if status == 200, let state = Self.textMeState(data) { return .confirmed(state) }
         if status == 422 {
-            let detail = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["detail"] as? String
-            return .refused(detail ?? "That number or address doesn't look right.")
+            let detail = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["detail"]
+            return .refused(TextMeFlow.refusal(detail: detail))
         }
         return .lost
     }

@@ -380,6 +380,34 @@ def test_settings_row_is_in_the_brief_section_and_talks_to_the_api():
     assert ".toggleStyle(NotchSwitch())" in view
 
 
+def test_turning_on_without_a_number_waits_for_one_instead_of_snapping_back(client):
+    """Reported on 0.1.10 build 169: the switch did nothing. With no number saved the card sent
+    an empty number, the service refused it, and the switch fell back to off; the grey Apple ID
+    in the field was only a placeholder. The card now keeps the switch on and asks for the
+    number (tests/TextMeFlowChecks.swift checks every case), and Save or Return finishes."""
+    view = (ROOT / "app/Sources/HarborApp/NotchSettings/NotchSettingsTextMe.swift").read_text()
+    flow = (ROOT / "app/Sources/HarborApp/TextMeFlow.swift").read_text()
+    assert "TextMeFlow.toggle(on: on, draft: handleDraft, saved: shown.handle)" in view
+    assert "draftOrSaved" not in view                     # the old path that sent ""
+    assert ".onSubmit { submit(shown) }" in view           # Return saves, like the pill
+    assert "case .askForNumber:" in view and "waitingForNumber = true" in view
+    assert "TextMeFlow.refusal(detail: detail)" in view     # a refusal is always words
+    assert 'NotchSettingsChrome.field("Your phone number"' in view   # no look-alike placeholder
+    assert "case askForNumber" in flow
+    # The pure checks run in Simulation QA's notch-tab gate.
+    qa = (ROOT / "scripts/run_simulation_qa.py").read_text()
+    assert '"app/Sources/HarborApp/TextMeFlow.swift"' in qa and '"tests/TextMeFlowChecks.swift"' in qa
+    assert "textMeFlowChecks(check)" in (ROOT / "tests/NotchTabChecks.swift").read_text()
+    # What the card relies on from the service: an empty number is refused with one sentence
+    # (shown as is), and a typed number in any common shape turns Text me on.
+    refused = client.put("/assistant/text-me", json={"enabled": True, "handle": ""})
+    assert refused.status_code == 422 and isinstance(refused.json()["detail"], str)
+    for typed in ("+1 (555) 010-0199", "555 010 0199", "someone@icloud.com"):
+        reply = client.put("/assistant/text-me", json={"enabled": True, "handle": typed})
+        assert reply.status_code == 200 and reply.json()["enabled"] is True, typed
+    assert client.post("/assistant/text-me/test", json={}).status_code == 200
+
+
 def test_a_held_back_lead_time_text_says_how_long_is_left_when_it_goes(home):
     on(events=True)
     text_me.offer_reminder(note(kind="meeting", when_ts=NOW + 1800, stage="T-30m", when_label="in 30 min",
