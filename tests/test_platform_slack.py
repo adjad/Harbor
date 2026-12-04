@@ -43,7 +43,7 @@ PEOPLE = {"U0SAM1": ("Sam Rivera", "sam"), "U0SAM2": ("Sam Okafor", "sammy"),
           "U0ALEX": ("Alex Kim", "alex"), OWNER: ("Robin Test", "robin")}
 
 
-GENERAL, ALEX = "#general (Example Team)", "Alex Kim (DM, Example Team)"
+GENERAL, ALEX = "#general", "Alex Kim"
 
 
 def out(**body) -> dict:
@@ -232,6 +232,36 @@ def tokens(monkeypatch):
     return saved
 
 
+def bound_send(adapter, to: str, text: str):
+    """prepare (the card's binding) -> confirm_preview (the card) -> the approved send."""
+    import service.tools  # noqa: F401
+    from service.tools.action_tools import (confirm_preview, human_reviewed_content,
+                                            prepare_send_recipient)
+    from service.tools.registry import REGISTRY, run_tool
+    registry._adapters["slack"] = adapter
+    registry.sync_tool_availability()
+    args, problem = prepare_send_recipient(REGISTRY["send_chat"], {"app": "slack", "to": to,
+                                                                   "text": text})
+    if problem is not None:
+        return problem, None, None
+    card = confirm_preview("send_chat", args)
+
+    async def go():
+        with human_reviewed_content():
+            return await run_tool(REGISTRY["send_chat"], args)
+    return None, card, asyncio.run(go())
+
+
+@pytest.fixture
+def slack_in_registry():
+    registry.adapters()
+    original = dict(registry._adapters)
+    yield
+    registry._adapters.clear()
+    registry._adapters.update(original)
+    registry.sync_tool_availability()
+
+
 def make(fake: FakeSlack, sessions=None) -> tuple[SlackAdapter, list[float]]:
     adapter = SlackAdapter()
     slept: list[float] = []
@@ -257,7 +287,7 @@ async def connect_and_discover(adapter: SlackAdapter, picked=()) -> list[Channel
     found = await adapter.list_channels()
     selection.set_discovered("slack", found)
     selection.set_selected("slack", list(picked))
-    return found
+    return list(found.channels)
 
 
 async def until(condition, seconds: float = 3.0) -> None:
@@ -349,15 +379,16 @@ def test_list_channels_paginates_groups_and_names_people(tokens):
     async def run():
         await adapter.connect()
         return await adapter.list_channels()
-    found = asyncio.run(run())
+    discovery = asyncio.run(run())
+    assert discovery.complete and discovery.complete_groups == frozenset({TEAM})
+    found = list(discovery.channels)
     by_id = {c.id: c for c in found}
     assert set(by_id) == {"C0GEN", "C0RND", "G0SEC", "G0MP", "D0SAM1", "D0SAM2", "D0ALEX"}
-    assert by_id["C0RND"].label == "#random (Example Team)"     # from the second page
-    assert by_id["G0SEC"].label == "#launch-plans (private, Example Team)"
-    assert by_id["G0SEC"].kind == "channel"
-    assert by_id["G0MP"].label == "Group: robin, sam, alex (Example Team)"
-    assert by_id["G0MP"].kind == "group"
-    assert by_id["D0SAM1"].label == "Sam Rivera (DM, Example Team)" and by_id["D0SAM1"].kind == "dm"
+    # Bare names: kind and workspace live in Channel.kind / group_label.
+    assert by_id["C0RND"].label == "#random"                    # from the second page
+    assert by_id["G0SEC"].label == "#launch-plans" and by_id["G0SEC"].kind == "channel"
+    assert by_id["G0MP"].label == "robin, sam, alex" and by_id["G0MP"].kind == "group"
+    assert by_id["D0SAM1"].label == "Sam Rivera" and by_id["D0SAM1"].kind == "dm"
     assert all(c.group_id == TEAM and c.group_label == "Example Team" for c in found)
     assert [c.kind for c in found] == sorted((c.kind for c in found),
                                              key={"channel": 0, "group": 1, "dm": 2}.get)
@@ -367,8 +398,14 @@ def test_list_channels_paginates_groups_and_names_people(tokens):
     assert not fake.called("conversations.history")             # listing reads no messages
 
 
-def test_list_channels_names_a_missing_scope_and_never_returns_a_partial_list(tokens):
+def test_a_skipped_type_is_a_partial_discovery_that_retires_nothing(tokens):
     fake = FakeSlack()
+    adapter, _ = make(fake)
+    asyncio.run(connected(adapter, picked=("C0GEN", "G0SEC")))
+    store.add(store.ChatMessage(platform="slack", channel_id="G0SEC", channel_label="#launch-plans",
+                                channel_kind="channel", sender_id="U0SAM1", sender_name="Sam Rivera",
+                                direction="in", timestamp=NOW - 30, text="plan b",
+                                message_id="G0SEC:1"))
     base = fake.r_users_conversations
 
     def no_private(params, kind, request):
@@ -376,15 +413,20 @@ def test_list_channels_names_a_missing_scope_and_never_returns_a_partial_list(to
             return {"ok": False, "error": "missing_scope", "needed": "groups:read"}
         return base(params, kind, request)
     fake.routes["users.conversations"] = no_private
-    adapter, _ = make(fake)
 
     async def run():
         await adapter.connect()
-        found = await adapter.list_channels()
-        return found, adapter.status()
-    found, status = asyncio.run(run())
-    assert "G0SEC" not in {c.id for c in found}
+        discovery = await adapter.list_channels()
+        selection.set_discovered("slack", discovery)
+        return discovery, adapter.status()
+    discovery, status = asyncio.run(run())
+    assert discovery.complete is False and discovery.complete_groups == frozenset()
+    assert "G0SEC" not in {c.id for c in discovery.channels}
     assert "groups:read" in status.detail
+    # Nothing outside what was listed in full is retired, marked or erased.
+    assert selection.selected("slack") == frozenset({"C0GEN", "G0SEC"})
+    assert not selection.missing("slack")
+    assert [m.text for m in store.messages("slack", "G0SEC")] == ["plan b"]
 
     def broken(params, kind, request):
         if params["types"] == "im":
@@ -394,8 +436,11 @@ def test_list_channels_names_a_missing_scope_and_never_returns_a_partial_list(to
 
     async def again():
         await adapter.connect()
-        await adapter.list_channels()
-    with pytest.raises(Exception):
+        return await adapter.list_channels()
+    assert asyncio.run(again()).complete is False
+
+    fake.routes["users.conversations"] = {"ok": False, "error": "token_revoked"}
+    with pytest.raises(Exception):       # a bad token: the old list stays as it is
         asyncio.run(again())
 
 
@@ -744,8 +789,8 @@ def test_resolve_target_returns_picked_chats_only_and_never_guesses(tokens):
     asyncio.run(connected(adapter, picked=("C0GEN", "D0SAM1", "D0SAM2")))
     assert adapter.resolve_target("#general") == ("C0GEN", GENERAL)
     assert adapter.resolve_target("general") == ("C0GEN", GENERAL)
-    assert adapter.resolve_target("Sam Rivera") == ("D0SAM1", "Sam Rivera (DM, Example Team)")
-    assert adapter.resolve_target("sammy") == ("D0SAM2", "Sam Okafor (DM, Example Team)")  # handle
+    assert adapter.resolve_target("Sam Rivera") == ("D0SAM1", "Sam Rivera")
+    assert adapter.resolve_target("sammy") == ("D0SAM2", "Sam Okafor")      # their handle
     ambiguous = adapter.resolve_target("Sam")
     assert isinstance(ambiguous, str) and "More than one" in ambiguous
     for unpicked in ("#random", "Alex Kim", "alex"):                         # known, not picked
@@ -1103,35 +1148,37 @@ def test_a_delegate_reply_cannot_ping_the_channel(tokens):
     assert posted["text"] == "&lt;!channel&gt; look"
 
 
-def test_a_picked_chat_missing_from_the_listing_is_kept(tokens, monkeypatch):
+def test_a_picked_chat_missing_from_the_listing_is_kept(tokens, slack_in_registry):
+    """A complete listing that no longer shows a picked chat never erases it:
+    it stays picked with its messages, marked not found, and the card refuses it."""
     fake = FakeSlack()
     adapter, _ = make(fake)
-    asyncio.run(connected(adapter, picked=("C0GEN", "D0ALEX", "G0SEC")))
+    asyncio.run(connected(adapter, picked=("C0GEN", "D0ALEX")))
+    store.add(store.ChatMessage(platform="slack", channel_id="D0ALEX", channel_label="Alex Kim",
+                                channel_kind="dm", sender_id="U0ALEX", sender_name="Alex Kim",
+                                direction="in", timestamp=NOW - 30, text="see you at 3",
+                                message_id="D0ALEX:1"))
     base = fake.r_users_conversations
 
-    def short(params, kind, request):            # the listing now leaves out C0GEN and D0ALEX
+    def short(params, kind, request):            # the listing now leaves out D0ALEX
         page = base(params, kind, request)
-        page["channels"] = [c for c in page["channels"] if c["id"] not in {"C0GEN", "D0ALEX", "G0SEC"}]
+        page["channels"] = [c for c in page["channels"] if c["id"] != "D0ALEX"]
         return page
     fake.routes["users.conversations"] = short
 
-    def info(params, kind, request):
-        if params["channel"] == "C0GEN":
-            return {"ok": True, "channel": {"id": "C0GEN", "name": "general", "is_member": True}}
-        if params["channel"] == "G0SEC":
-            return {"ok": False, "error": "channel_not_found"}     # really gone
-        return httpx.ConnectError("offline", request=request)     # unknown: keep what we had
-    fake.routes["conversations.info"] = info
-
     async def run():
         await adapter.connect()
-        found = await adapter.list_channels()
-        selection.set_discovered("slack", found)
-        return found
-    found = asyncio.run(run())
-    ids = {c.id for c in found}
-    assert {"C0GEN", "D0ALEX"} <= ids and "G0SEC" not in ids
+        discovery = await adapter.list_channels()
+        selection.set_discovered("slack", discovery)
+        return discovery
+    discovery = asyncio.run(run())
+    assert discovery.complete is True
     assert selection.selected("slack") == frozenset({"C0GEN", "D0ALEX"})
+    assert selection.missing("slack") == frozenset({"D0ALEX"})
+    assert [m.text for m in store.messages("slack", "D0ALEX")] == ["see you at 3"]
+    problem, card, _receipt = bound_send(adapter, "Alex Kim", "hi")
+    assert problem is not None and "not found" in str(problem) and card is None
+    assert not fake.called("chat.postMessage")
 
 
 def test_truncation_keeps_every_picked_chat_and_says_so(tokens, monkeypatch):
@@ -1145,20 +1192,67 @@ def test_truncation_keeps_every_picked_chat_and_says_so(tokens, monkeypatch):
         found = await adapter.list_channels()
         return found, adapter.status()
     found, status = asyncio.run(run())
-    assert len(found) == 3 and "D0SAM2" in {c.id for c in found}
+    assert found.complete is False                         # cut short: retires nothing
+    assert len(found.channels) == 3 and "D0SAM2" in {c.id for c in found.channels}
     assert "aren't shown" in status.detail and "4 aren't" in status.detail
 
 
-def test_a_person_named_like_a_channel_never_looks_like_one(tokens):
-    PEOPLE["U0ALEX"] = ("#general\u202e", "#general")
+def test_a_person_named_like_a_channel_never_looks_like_one(tokens, slack_in_registry):
+    PEOPLE["U0ALEX"] = ("#general‮", "#general")
     try:
         fake = FakeSlack()
         adapter, _ = make(fake)
         asyncio.run(connected(adapter, picked=("C0GEN", "D0ALEX")))
-        label = {c.id: c.label for c in selection.discovered("slack")}["D0ALEX"]
-        assert label == "general (DM, Example Team)"
-        assert all(not c.label.startswith("#") for c in selection.discovered("slack") if c.kind == "dm")
-        refused = adapter.resolve_target("#general")
+        dm = selection.channel("slack", "D0ALEX")
+        assert dm.kind == "dm" and "‮" not in dm.label
+        # The kind comes from the platform's field, never from the name.
+        assert adapter.describe_target("D0ALEX") == "Slack direct message with #general in Example Team"
+        refused = adapter.resolve_target("#general")         # a channel and a person: ambiguous
         assert isinstance(refused, str) and "More than one" in refused
+        problem, card, _ = bound_send(adapter, "#general", "hi")
+        assert problem is not None and card is None and not fake.called("chat.postMessage")
+        selection.set_selected("slack", ["D0ALEX"])          # only the person is picked
+        problem, card, receipt = bound_send(adapter, "#general", "hi")
+        assert problem is None
+        assert "To: Slack direct message with #general in Example Team" in card
+        assert str(receipt).startswith("Sent to Slack direct message with #general in Example Team")
+        assert [p["channel"] for p in fake.called("chat.postMessage")] == ["D0ALEX"]
     finally:
         PEOPLE["U0ALEX"] = ("Alex Kim", "alex")
+
+
+def test_the_card_and_receipt_name_app_kind_chat_and_workspace(tokens, slack_in_registry):
+    fake = FakeSlack()
+    adapter, _ = make(fake)
+    asyncio.run(connected(adapter, picked=("C0GEN", "D0SAM1")))
+    assert adapter.describe_target("C0GEN") == "Slack channel #general in Example Team"
+    assert adapter.describe_target("D0SAM1") == "Slack direct message with Sam Rivera in Example Team"
+    assert adapter.describe_target("nope") == ""
+    problem, card, receipt = bound_send(adapter, "Sam Rivera", "Running late")
+    assert problem is None
+    assert card == "App: Slack\nTo: Slack direct message with Sam Rivera in Example Team\n\nRunning late"
+    assert str(receipt).startswith("Sent to Slack direct message with Sam Rivera in Example Team")
+    assert [p["channel"] for p in fake.called("chat.postMessage")] == ["D0SAM1"]
+
+
+def test_every_resolved_name_is_registered_for_masking_and_the_owner_is_known(tokens):
+    from service.platforms import names
+    names.forget("slack")
+    frames = [{"type": "hello"},
+              envelope(msg("C0GEN", 30, "<@U0SAM2> and <@U0OWNER> can you look?"), 1)]
+    fake, adapter, sessions, _ = socket_setup(tokens, [frames])
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN"])
+        await adapter.start_listener(store.add)
+        await until(lambda: store.messages("slack") and adapter.owner_names())
+        await adapter.stop_listener()
+    asyncio.run(run())
+    held = names.registered()
+    for name in ("Sam Rivera", "Sam Okafor", "sammy", "Alex Kim", "Robin Test"):
+        assert name in held, name
+    (stored_msg,) = store.messages("slack")
+    assert stored_msg.text == "@Sam Okafor and @Robin Test can you look?"
+    assert adapter.owner_user_id() == OWNER
+    assert adapter.owner_names()[0] == "Robin Test" and "robin" in adapter.owner_names()
+    names.forget("slack")
