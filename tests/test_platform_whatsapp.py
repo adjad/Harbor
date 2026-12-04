@@ -17,6 +17,12 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tests.platform_test_home import require_isolated_harbor_home
+
+# Refuses to run, before anything is created or deleted, unless Harbor's data
+# folder is a temporary one (never the real ~/.moe).
+require_isolated_harbor_home()
+
 from service.paths import MOE_DIR
 from service.platforms import api, registry, selection, store
 from service.platforms import whatsapp as W
