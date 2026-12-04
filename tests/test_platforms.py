@@ -1065,6 +1065,16 @@ def test_the_brief_reads_the_chat_apps_once_per_render(monkeypatch):
     assert len(calls) == 2
 
 
+def test_the_day_imports_the_chat_apps_only_once_a_selection_exists():
+    from service.assistant import daily_workspace
+    assert selection.PATH == MOE_DIR / "platforms" / "selection.json"
+    if selection.PATH.exists():
+        selection.PATH.unlink()
+    assert not daily_workspace._chat_selection_exists()
+    selection.set_selected("slack", ["C100"])
+    assert daily_workspace._chat_selection_exists()
+
+
 def test_a_stub_adapter_gets_a_safe_default_description():
     selection.set_discovered("discord", [Channel("1", "general", "channel", "9", "Garden Club")])
     stub = PlatformAdapter()

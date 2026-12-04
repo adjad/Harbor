@@ -552,6 +552,18 @@ def _junk(title):
 _CHAT_SOURCES = ("chats",)
 
 
+def _chat_selection_exists() -> bool:
+    """Whether a chat app has ever had chats picked: its selection file
+    (service/platforms/selection.PATH, kept in step by tests/test_platforms.py)
+    exists. A cheap file check, so the Day's planning path never imports the
+    chat apps (adapters, store, Keychain) on a Mac that has none."""
+    from service.paths import MOE_DIR
+    try:
+        return (MOE_DIR / "platforms" / "selection.json").is_file()
+    except OSError:
+        return False
+
+
 def _chat_fields(item, record):
     """The app, the chat and the link that opens it, on a chat item."""
     from service.assistant.chat_attention import safe_url
@@ -1236,6 +1248,9 @@ def collect_evidence(store, state, day, timezone, *, now):
         result["messages"] = dict(ready=False, records=[], detail="Messages could not be assessed.")
     try:
         # Picked WhatsApp/Slack/Discord chats, only while one is connected and read.
+        # Nothing of the chat apps is even imported until a selection exists.
+        if not _chat_selection_exists():
+            raise LookupError("no chat app picked")
         from service.assistant.chat_attention import day_evidence
         chats = day_evidence(now)
         if chats is not None:

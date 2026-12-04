@@ -158,10 +158,8 @@ async def view_chats_impl(app: str, channel: str | None = None, query: str | Non
 
 @register(
     "view_chats",
-    "Read the user's WhatsApp, Slack or Discord chats they picked for Harbor: exact text, newest "
-    "last. `app` is required. `channel` one chat or channel by name; `query` searches text, "
-    "sender and chat; `period` a date RANGE, `day` one day; `unread` unread-only (unknown read "
-    "state is disclosed). iMessage/SMS is view_messages, not this.",
+    "Read the WhatsApp, Slack or Discord chats the user picked: exact text, newest last. `app` "
+    "required. iMessage/SMS is view_messages, not this.",
     {"type": "object",
      "properties": {
          "app": APP_ARG,
@@ -170,7 +168,7 @@ async def view_chats_impl(app: str, channel: str | None = None, query: str | Non
          "period": PERIOD_ARG,
          "day": {"type": "string", "description": "'today', 'yesterday', or 'YYYY-MM-DD'"},
          "count": {"type": "integer", "description": "max messages (default 20)"},
-         "unread": {"type": "boolean", "description": "only verified unread messages"},
+         "unread": {"type": "boolean", "description": "only verified unread (unknown read state is said)"},
      },
      "required": ["app"]},
     category="chats_read",

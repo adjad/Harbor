@@ -2111,14 +2111,13 @@ def _chat_preview(args: dict) -> str:
 
 @register(
     "send_chat",
-    "Send a WhatsApp, Slack or Discord message NOW, to a chat the user picked for Harbor. `app` "
-    "required; `to` a chat, channel or person's name as the user said it. Full text once in "
-    "`text`, short, in the user's voice; the confirmation card shows it. iMessage/SMS is "
+    "Send a WhatsApp, Slack or Discord message to a chat the user picked; always confirmed first. "
+    "`app` required. Full text once in `text`, short, in the user's voice. iMessage/SMS is "
     "send_message, not this.",
     {"type": "object",
      "properties": {
          "app": {"type": "string", "enum": ["whatsapp", "slack", "discord"]},
-         "to": {"type": "string", "description": "chat, channel or person"},
+         "to": {"type": "string", "description": "chat, channel or person, as the user said it"},
          "text": {"type": "string", "description": "the message to send"},
      },
      "required": ["app", "to", "text"]},
