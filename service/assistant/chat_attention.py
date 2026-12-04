@@ -113,6 +113,18 @@ def _owner_names() -> list[str]:
     return [n.strip() for n in names if n and n.strip()]
 
 
+def _platform_owner_names(adapter) -> list[str]:
+    """The owner's own names on that app (Slack real name, display name, handle),
+    when the adapter knows them: a workspace name can differ from the Mac's."""
+    names = getattr(adapter, "owner_names", None)
+    if not callable(names):
+        return []
+    try:
+        return [str(n).strip() for n in names() if n and str(n).strip()][:6]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _mentions_owner(body: str, owners: list[str]) -> bool:
     """An @mention of the owner by name (full or first name). @here, @channel
     and @everyone address everybody: never the owner in particular."""
@@ -191,7 +203,7 @@ def items(now: float | None = None) -> list[ChatItem]:
         # The store keeps picked chats only; checked again so no slip can show another.
         picked = selection.selected(pid)
         held = [m for m in store.messages(pid) if m.channel_id in picked]
-        for m, reason, low in _candidates(held, owners, now, window):
+        for m, reason, low in _candidates(held, owners + _platform_owner_names(adapter), now, window):
             chat = " ".join(str(m.channel_label or "").split())[:60] or _sender(m) or app
             context = f"{app} · {chat}"
             line = f"{_sender(m) or 'Someone'}: {' '.join(str(m.text).split())}"

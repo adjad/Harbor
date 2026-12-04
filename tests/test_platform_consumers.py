@@ -294,3 +294,15 @@ def test_chat_items_never_reach_the_acting_path(monkeypatch):
     for item in workspace["attention"]:
         plan, why = autoadd.plan_for(item, {"sensitive": False}, now=NOW, tz=ZONE)
         assert plan is None and why == "not mail or texts"
+
+
+def test_a_mention_by_the_owners_name_on_that_app_counts():
+    # The owner's workspace name can differ from the Mac's: the adapter supplies it.
+    class Named(Connected):
+        def owner_names(self):
+            return ["Ro Quill", "rq"]
+
+    connect_slack([msg("C100", "@Ro Quill could you sign off on the mockups?", sender="Lee Fox", ago=300)])
+    assert contexts() == []                      # not the Mac name, and no adapter name yet
+    registry._adapters["slack"] = Named()
+    assert contexts() == ["Slack · #design"]
