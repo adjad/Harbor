@@ -17,7 +17,7 @@
     <td width="50%"><img src="docs/screenshots/day.png" alt="Day: a week row, the current standup as a card, then the day's agenda with classes, meetings, a call and two suggested work blocks"></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/ideate.png" alt="Ideate building a habit tracker: a one-line plan, then files edited and a check script run, each marked passed"></td>
+    <td width="50%"><img src="docs/screenshots/ideate.png" alt="Ideate brainstorming names for a plant shop: four names with a line on each, which two to explore first, then buttons for more ideas, refining, sketching or drafting it"></td>
     <td width="50%"><img src="docs/screenshots/brief.png" alt="Brief: Ready for you, with a drafted reply waiting for your tap, then Your lists with to-dos and Needs attention"></td>
   </tr>
 </table>
