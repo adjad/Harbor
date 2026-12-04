@@ -2,7 +2,9 @@
 
 All notable changes to Harbor are documented here.
 
-## [Unreleased]
+## [0.1.9] - 2026-12-04
+
+See [docs/releases/0.1.9.md](docs/releases/0.1.9.md) for the release notes.
 
 ### Changed
 - The notch waits 5 seconds instead of 2 before closing on its own after the pointer or focus leaves it.

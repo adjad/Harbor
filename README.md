@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adjad/Harbor/releases/latest"><b>Download Harbor 0.1.8</b></a>
-  · <a href="docs/releases/0.1.8.md">What's new</a>
+  <a href="https://github.com/adjad/Harbor/releases/latest"><b>Download Harbor 0.1.9</b></a>
+  · <a href="docs/releases/0.1.9.md">What's new</a>
 </p>
 
 <p align="center">
@@ -76,19 +76,21 @@ Also in the app: meeting notes, reading files attached to email, and an optional
 adds events and reminders by itself from trusted sources (off until you say yes, with an Undo on
 each action). See [CHANGELOG.md](CHANGELOG.md).
 
-## What's new in 0.1.8
+## What's new in 0.1.9
 
-- **Ideate,** the new tab above, and a "You" step in setup that suggests extra tabs to suit you.
-- **Permissions asked when they are needed.** Setup asks for Calendar, Reminders and Contacts; the
-  rest are asked the first time a task needs them.
-- **A more accurate Brief.** Things you answered yourself leave it, reply drafts read more of the
-  conversation, and a reply card says what it answers.
-- **Faster Day and relaunch,** safer sends, cloud requests that mask personal details, and a round of
-  security fixes.
-- **The built-in engine follows oMLX 0.8.4.**
+- **All settings are in the notch,** in five sections (General, Brief, Models, Privacy, Advanced) with
+  the rarely used ones under Advanced. Model menus replace the chips, and the settings that need a
+  restart have a Restart now button.
+- **Brief's "Ready for you" has Ready and Emails pages.** Emails shows every flagged email as its own
+  card, most important first. Announcements sent to a crowd are never marked as needing a reply.
+- **Mail and texts that matter are filtered out less,** and Day stops re-arming calendar alerts.
+- **Smoother notch,** with no ghost of the old page when you switch tabs, and 5 seconds, not 2,
+  before it closes on its own.
+- **An optional encrypted vault** for Harbor's data, off by default.
+- **The built-in engine follows oMLX 0.8.5,** and Mac mini bundles are signed with ML-DSA-65.
 
 The full list, and what was and was not tried by hand, is in the
-[0.1.8 release notes](docs/releases/0.1.8.md).
+[0.1.9 release notes](docs/releases/0.1.9.md). Everything in [0.1.8](docs/releases/0.1.8.md) still applies.
 
 ## How it uses Gemini and Google APIs
 
@@ -179,9 +181,8 @@ Setup is one window with seven steps you can skip or jump between: Model (it dow
 background), Permissions (Calendar, Reminders and Contacts, each optional and asked only when you
 click it), Google (optional), About you (optional), You (which extra tabs suit you), How to use (a
 picture of the open notch), and Get more (Full Disk Access and automation, all optional, plus a few
-questions to try). The first launch of 0.1.8 also does a one-time fresh start of Harbor's own
-settings; they are backed up first, and your chats, memory and sign-ins stay. See the
-[release notes](docs/releases/0.1.8.md). Harbor then lives in the notch and menu bar. Option-Space
+questions to try). Updating from 0.1.8 keeps your settings; 0.1.8's one-time fresh start does not
+run again. See the [release notes](docs/releases/0.1.9.md). Harbor then lives in the notch and menu bar. Option-Space
 opens Ask, Option-Shift-Space asks by voice, Command-5 opens Study. To quit, right-click the
 menu-bar icon.
 
