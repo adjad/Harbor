@@ -4,6 +4,10 @@ All notable changes to Harbor are documented here.
 
 ## [Unreleased]
 
+### Added
+- **Skins**: Settings › General › Look colours what is selected or switched on, the orb and raised cards. Classic is Harbor as it was; Daybreak, Tide and Dusk are new. The panel stays black and warnings keep their red and amber.
+- **Decal**: optional faint water drifting across the whole panel, behind every tab and settings page, in the skin's colours. It moves slowly and stays still when your Mac reduces motion. Off until you switch it on.
+
 ### Changed
 - The notch waits 5 seconds instead of 2 before closing on its own after the pointer or focus leaves it.
 - **Settings** all live in the notch now: the gear, ⌘, and the menu bar's Settings… open them there, one section at a time: General, Brief, Voice, Models, Power, Google, Privacy and Advanced. Models holds the engine, cloud keys, local apps and the setup guide. Questions such as Disconnect & erase are asked in the row itself. The Harbor window no longer has a Settings section; its Settings row opens the notch's.
