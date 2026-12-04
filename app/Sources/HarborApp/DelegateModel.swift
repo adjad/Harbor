@@ -21,6 +21,7 @@ struct DelegatePerson: Identifiable, Equatable {
     var id: String          // the service's key: app, workspace and the person's user id
     var app: String
     var askerID: String
+    var whereLabel: String  // "workspace “…” (T1)", "server 123" or "direct messages"
     var name: String
     var status: String      // approved | blocked | once
     var autoAccept: Bool
@@ -31,6 +32,7 @@ struct DelegateAsk: Identifiable, Equatable {
     var app: String
     var name: String
     var askerID: String
+    var whereLabel: String
     var kind: String
     var when: String
 }
@@ -40,6 +42,7 @@ struct DelegateMeetingRequest: Identifiable, Equatable {
     var app: String
     var name: String
     var askerID: String
+    var whereLabel: String
     var move: Bool
     var when: String
     var minutes: Int
@@ -49,6 +52,8 @@ struct DelegateNote: Identifiable, Equatable {
     var id: String
     var app: String
     var name: String
+    var askerID: String
+    var whereLabel: String
     var text: String
     var when: String
 }
@@ -70,7 +75,7 @@ struct DelegateState: Equatable {
     var enabled = false
     var ownerName = ""
     var horizonDays = 14
-    var modelFallback = true
+    var modelFallback = false
     var awayToday = false
     var platforms: [DelegatePlatform] = []
     var kinds: [DelegateKind] = []
@@ -80,6 +85,8 @@ struct DelegateState: Equatable {
     var requests: [DelegateMeetingRequest] = []
     var notes: [DelegateNote] = []
     var log: [DelegateLogLine] = []
+    /// Set when the service's saved list is damaged: the bot answers nobody until Start over.
+    var stateProblem = ""
 
     var meetingsOn: Bool { kinds.first(where: { $0.id == "request_meeting" })?.on ?? false }
 }
@@ -91,9 +98,10 @@ enum DelegateParse {
         s.enabled = enabled
         s.ownerName = root["owner_name"] as? String ?? ""
         s.horizonDays = root["horizon_days"] as? Int ?? 14
-        s.modelFallback = root["model_fallback"] as? Bool ?? true
+        s.modelFallback = root["model_fallback"] as? Bool ?? false
         s.awayToday = root["away_today"] as? Bool ?? false
         s.sharingText = root["sharing_text"] as? String ?? ""
+        s.stateProblem = root["state_problem"] as? String ?? ""
         s.platforms = (root["platforms"] as? [[String: Any]] ?? []).compactMap { row in
             guard let id = row["id"] as? String else { return nil }
             return DelegatePlatform(id: id, label: row["label"] as? String ?? id,
@@ -108,25 +116,28 @@ enum DelegateParse {
         s.people = (root["people"] as? [[String: Any]] ?? []).compactMap { row in
             guard let key = row["key"] as? String else { return nil }
             return DelegatePerson(id: key, app: row["app"] as? String ?? "", askerID: row["asker_id"] as? String ?? "",
-                                  name: row["name"] as? String ?? "", status: row["status"] as? String ?? "",
+                                  whereLabel: row["where"] as? String ?? "", name: row["name"] as? String ?? "", status: row["status"] as? String ?? "",
                                   autoAccept: row["auto_accept"] as? Bool ?? false)
         }
         s.asks = (root["asks"] as? [[String: Any]] ?? []).compactMap { row in
             guard let id = row["id"] as? String else { return nil }
             return DelegateAsk(id: id, app: row["app"] as? String ?? "", name: row["name"] as? String ?? "",
-                               askerID: row["asker_id"] as? String ?? "", kind: row["kind"] as? String ?? "",
+                               askerID: row["asker_id"] as? String ?? "",
+                               whereLabel: row["where"] as? String ?? "", kind: row["kind"] as? String ?? "",
                                when: row["when"] as? String ?? "")
         }
         s.requests = (root["requests"] as? [[String: Any]] ?? []).compactMap { row in
             guard let id = row["id"] as? String else { return nil }
             return DelegateMeetingRequest(id: id, app: row["app"] as? String ?? "", name: row["name"] as? String ?? "",
-                                   askerID: row["asker_id"] as? String ?? "", move: row["move"] as? Bool ?? false,
+                                   askerID: row["asker_id"] as? String ?? "",
+                                   whereLabel: row["where"] as? String ?? "", move: row["move"] as? Bool ?? false,
                                    when: row["when"] as? String ?? "", minutes: row["minutes"] as? Int ?? 0)
         }
         s.notes = (root["notes"] as? [[String: Any]] ?? []).compactMap { row in
             guard let id = row["id"] as? String else { return nil }
             return DelegateNote(id: id, app: row["app"] as? String ?? "", name: row["name"] as? String ?? "",
-                                text: row["text"] as? String ?? "", when: row["when"] as? String ?? "")
+                                askerID: row["asker_id"] as? String ?? "",
+                                whereLabel: row["where"] as? String ?? "", text: row["text"] as? String ?? "", when: row["when"] as? String ?? "")
         }
         s.log = (root["log"] as? [[String: Any]] ?? []).enumerated().map { index, row in
             DelegateLogLine(id: index, when: row["when"] as? String ?? "", app: row["app"] as? String ?? "",
@@ -138,10 +149,14 @@ enum DelegateParse {
         return s
     }
 
-    /// Who someone is, for the owner: their display name (data, not identity) and their id.
-    static func who(_ name: String, _ askerID: String) -> String {
+    /// Who someone is, for the owner: fixed words first, then the stable user id and where,
+    /// then the display name in quotes (it is whatever they typed, never their identity).
+    static func who(_ app: String, _ askerID: String, _ whereLabel: String, _ name: String) -> String {
+        var line = "\(app) user \(askerID)"
+        if !whereLabel.isEmpty { line += " in \(whereLabel)" }
         let shown = name.trimmingCharacters(in: .whitespaces)
-        return shown.isEmpty ? askerID : "\(shown) (\(askerID))"
+        if !shown.isEmpty { line += ", shown as “\(shown)”" }
+        return line
     }
 }
 
@@ -177,13 +192,17 @@ final class DelegateModel: ObservableObject {
         if known {
             s.enabled = true
             s.ownerName = "Sam"
-            s.people = [DelegatePerson(id: "slack|T1|U100", app: "Slack", askerID: "U100", name: "Robin Example",
+            s.people = [DelegatePerson(id: "slack|T1|U100", app: "Slack", askerID: "U100",
+                                       whereLabel: "workspace “Example Team” (T1)", name: "Robin Example",
                                        status: "approved", autoAccept: false)]
             s.asks = [DelegateAsk(id: "a1", app: "Slack", name: "Jo Sample", askerID: "U200",
+                                  whereLabel: "workspace “Example Team” (T1)",
                                   kind: "Free times today or on a day", when: "Wed Dec 9, 10:02 AM")]
             s.requests = [DelegateMeetingRequest(id: "r1", app: "Slack", name: "Robin Example", askerID: "U100",
+                                          whereLabel: "workspace “Example Team” (T1)",
                                           move: false, when: "Thu Dec 10, 12:00 PM", minutes: 30)]
-            s.notes = [DelegateNote(id: "n1", app: "Slack", name: "Robin Example", text: "Running a few minutes late.",
+            s.notes = [DelegateNote(id: "n1", app: "Slack", name: "Robin Example", askerID: "U100",
+                                    whereLabel: "workspace “Example Team” (T1)", text: "Running a few minutes late.",
                                     when: "Wed Dec 9, 9:40 AM")]
             s.log = [DelegateLogLine(id: 0, when: "Wed Dec 9, 10:01 AM", app: "Slack", name: "Robin Example",
                                      askerID: "U100", kind: "Is free right now", outcome: "Answered",
@@ -272,4 +291,7 @@ final class DelegateModel: ObservableObject {
     }
 
     func clearLog() async { await send("delegate/log/clear", [:]) }
+
+    /// Start over after damage: the service keeps the damaged file aside and begins empty.
+    func startOver() async { await send("delegate/state/reset", [:]) }
 }

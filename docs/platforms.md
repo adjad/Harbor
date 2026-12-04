@@ -316,7 +316,9 @@ post nothing.
 - Later replies: `await service.delegate.drain(platform)` returns
   `Delivery(platform, workspace_id, channel_id, asker_id, thread_id, text, follow_up)` items
   and removes them. Post each one privately to the asker (a DM); drop one that can't be. Call it
-  about once a minute. An adapter that never calls it leaves the asker to ask again.
+  about once a minute. An adapter that never calls it leaves the asker to ask again. Each one
+  is checked again as it is handed out (the feature, the app, the question type and the person
+  still allowed); one that no longer is is dropped.
 
 ## People can ask Harbor (the delegate)
 
@@ -333,14 +335,28 @@ time may be posted in the channel (off: only the asker sees them). There is one 
 
 ### Who may ask
 
-Nobody, until the owner allows them. A person is the platform's user id in that workspace
-(`slack|T…|U…`); the display name is only shown to the owner. The first time someone asks a
-recognised question, the owner gets a notification and a row in Settings › Apps with Once,
-Always and Never, and the asker is told privately that the owner was asked ("…will see it later"
-in quiet hours, when the notification waits). Always answers the waiting question through
-`drain()` if it is still current; Once answers it and nothing more; Never is silent from then on.
-The owner can also add, ignore and remove people by id in the card.
+Nobody, until the owner allows them. A person is the platform's user id in one scope: the
+Slack workspace (`slack|T…|U…`), the Discord server (`discord|G…|…`), or `dm` for a Discord
+direct message to the bot (`discord|dm|…`). A direct message carries no server, so it needs its
+own approval: allowing someone in a server doesn't allow their DMs. The display name is never an
+identity; the owner sees it only in quotes after the user id and the workspace or server (its
+name when Harbor knows it, else its id).
 
+Someone not allowed yet gets exactly one sentence, privately, the first time:
+
+> I can only answer people my owner has allowed.
+
+It is the same whatever they asked, whatever is switched on, in quiet hours or not, and whether
+or not the owner was asked; it names nobody. Then silence until the owner allows them. If their
+question was a recognised one, the owner gets a notification and a row in Settings › Apps with
+Once, Always and Never (one per person a day and 20 a day in all, kept in `state.json` so a
+restart doesn't refill them; 5 an hour in all). Always answers the waiting question through
+`drain()` if it is still current. Once is used up by the first question handled after it, of any
+type (the waiting one, if it was still current). Never blocks them: nothing is answered or
+delivered to them again, and whatever was waiting for them is dropped. The owner can also add,
+ignore and remove people by id in the card; ignoring or removing drops their waiting questions,
+meeting requests, "tell me when free" and queued replies. Turning the feature, an app or a type
+off drops what was waiting for it.
 ### Question types and replies
 
 | Type | Default | Reply (fixed template) |
@@ -353,7 +369,7 @@ The owner can also add, ignore and remove people by id in the card.
 | Around today | on | "Yes, Sam is working today." · "Sam isn't working today." · "Sam is away today." |
 | Tell me when free | on | "I'll tell you when Sam is free today." then, through `drain()`, "Sam is free now." One per asker, gone at the end of the working day. |
 | Leave a note | on | "I'll pass your note to Sam." Kept as their words (500 characters at most, 3 a day), shown to the owner as data, never acted on. |
-| Ask for a meeting | **off** | "I've asked Sam about 30 minutes tomorrow at 12:00 PM (EST). I'll let you know." then "Sam accepted: …" or "Sam can't make …". |
+| Ask for a meeting | **off** | "I've asked Sam about 30 minutes tomorrow at 12:00 PM (EST). I'll let you know." then "Sam accepted: …" or "Sam can't make …". Without a time: "Sam is free tomorrow at 12:00 PM (EST). To ask for it, say “book 30 minutes tomorrow at 12:00 PM”." or "Say a day and a time, for example “book 30 minutes on Friday at 2 PM”." Past the caps: "You can't ask Sam for more meetings right now." |
 | Cancel or move a meeting they booked | **off** | "I've cancelled your meeting with Sam tomorrow at 12:15 PM." · "I've asked Sam to move your meeting to …" |
 | Help | always | "I can help with … I only share free or busy times, never what's on Sam's calendar." |
 | Anything else | | "I can only help with …" |
@@ -368,32 +384,59 @@ by code. No model writes reply text.
   reads the calendar. Its query selects the start, end and all-day flag of active Calendar
   events, and `busy_intervals()` returns `(start, end)` numbers. A test fails if any other
   delegate module imports the calendar store. All-day events never count as busy (Harbor's copy
-  of the calendar doesn't know whether one is marked busy); the owner uses "Away today". An
-  unread calendar is "I can't check", never "free".
+  of the calendar doesn't know whether one is marked busy); the owner uses "Away today". The
+  calendar is "I can't check", never "free", when Harbor hasn't read it, when the last complete
+  read is more than 10 minutes old, or when the time asked about is outside the days that read
+  covered. Day blocks Harbor wrote to the calendar are busy: they are read from their record
+  (`harbor_events`), keeping only the start and end while parsing. Day plans that were not added
+  to the calendar are not seen and don't count as busy. The delegate's own bookings and waiting
+  meeting requests count as busy too.
 - **Free time** is reported only inside working hours (`service/user_hours.py`), never before
   now and never past the horizon ("I can only help with the next two weeks."). Days are built in
   the owner's zone, so daylight-saving days get their real hours.
 - **Outsider text** is read only by `service/delegate/parse.py`: patterns and date arithmetic
   give a type and slots (day, week, time, duration). Text asking what, who or where, for a list or
   details, or talking to the bot about its rules is refused with the fixed line whatever else it
-  says. Only a note keeps the asker's words. If no pattern fits, an approved asker's text may go
-  to `model_fallback.py`: the `fast` role, only when it is Harbor-managed on this Mac's loopback,
-  already loaded, no cloud-only profile is set and no Ask turn is running. The prompt is a fixed
+  says. Only a note keeps the asker's words. If no pattern fits and the owner turned on
+  "Understand other wording" (off by default), an approved asker's text may go to
+  `model_fallback.py`: the `fast` role, only when it is Harbor-managed on this Mac's loopback,
+  already loaded, no cloud-only profile is set and no Ask turn is running. The call is cancelled
+  after 3 seconds or as soon as an Ask turn starts. The prompt is a fixed
   instruction plus the text; the answer must match the JSON schema in `parse.from_model` (read-only
   types only) or it is dropped. Unknown askers never reach the model.
+- **Booking rules.** A meeting is requested only by a clear request: a booking verb ("book",
+  "schedule", "set up", "arrange", "put in", "pencil in", "block") at the start of a clause, alone
+  or after "please", "can you/we", "could we", "I'd like to", "let's" and the like, followed within
+  a few words by a meeting word (meeting, call, chat, time, slot, sync, catch up, 1:1, a duration).
+  Questions about availability stay availability questions; a clause with a negation ("don't",
+  "never", "not", "no need", "never mind") never books; "should I book…", "Sam said to book…"
+  and anything else unsure is not a booking. Cancel and move follow the same rule. A request also
+  needs a time: with a day but no time the bot proposes a free time back; with neither it asks
+  for a day and a time. Nothing is booked at "now". Auto-accept uses exactly the same bar.
+  Per person: at most 2 meetings waiting or booked ahead and 2 new a day; in all: at most 10
+  waiting and 10 new a day (counted in `state.json`). One lock covers the free-time check and the
+  saved request or booking, so two people can't get the same slot.
 - **Changes.** A meeting is created through Harbor's verified calendar path
   (`attention_calendar.create_calendar`) only after Approve in Settings › Apps, or for a person the
-  owner let book without asking, inside the owner's free working hours. Cancel and move work only
+  owner let book without asking, inside the owner's free working hours. The event title is fixed
+  words, the app and the asker's user id ("Meeting via Slack (user U100)"); no display name or
+  asker text goes into the event. Cancel and move work only
   on events in the delegate's own record of what it booked for that same asker, and the app
   checks the event's id, title and start before changing it. The owner is told of each.
 - **Limits.** Per asker, 8 answers per 10 minutes, then one "Please try again in a few minutes."
-  and silence; 120 answers an hour in all. New people asking the owner: one per person a day, 5
-  an hour and 20 a day in all; past that, nothing is posted. The same question within two minutes
+  and silence; 120 answers an hour in all. People not allowed yet have their own budget (3 per
+  10 minutes each, 60 an hour in all) and never use the allowed people's. New people asking the
+  owner: one per person a day, 5 an hour and 20 a day in all; past that, nothing is posted. The same question within two minutes
   is answered from the same computation.
 - **Record.** `~/.moe/delegate/` (0600, inside the vault): `settings.json`, `state.json` (people,
   waiting questions and requests, bookings, notes, "tell me when free", later replies) and
   `log.json` (the last 300 questions: when, app, user id and name, type, what was shared or why
-  not; the asker's text only for a note). Settings › Apps shows the last 20 with Clear all. Each
+  not; the asker's text only for a note). Waiting rows expire: questions to the owner after 7
+  days (50 at most), meeting requests when their time comes (20 at most), notes after 30 days
+  (100 at most), queued replies after 2 days, bookings a day after they start. If `state.json`
+  can't be read, the delegate fails closed: it answers and delivers nothing, writes nothing over
+  the file, and the card shows the problem with Start over, which moves the damaged file aside
+  (`state.damaged-<time>.json`) and starts an empty list. Settings › Apps shows the last 20 with Clear all. Each
   question also writes a `delegate` line (app, type, outcome) to `audit.jsonl`.
 
 ### HTTP API (native-only, as `/settings/advanced`)
@@ -406,6 +449,7 @@ by code. No model writes reply text.
 | `POST /delegate/asks/{id}` | `{"decision": "once"\|"always"\|"never"}` |
 | `POST /delegate/requests/{id}` | `{"decision": "approve"\|"decline"}` |
 | `POST /delegate/notes/clear`, `POST /delegate/log/clear` | Clear one note (`{"id"}`) or all; clear the log |
+| `POST /delegate/state/reset` | Only when `state.json` is damaged (`state_problem` in `GET`): keep it aside and start empty |
 
 The owner's notifications reuse the `urgent_notice` event ("Needs your attention"), which quiet
 hours already hold; the card in Settings › Apps (`NotchAppsDelegateSlot.swift`,
