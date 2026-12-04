@@ -980,6 +980,8 @@ def _harbor_only_reminder(item: dict) -> bool:
 
 def _reminder_title(item: dict, limit: int) -> str:
     title = _clean(item["title"], limit)
+    if item.get("source") == "google_tasks":
+        return title + " (Google Tasks)"
     if _harbor_only_reminder(item):
         return title + " [Harbor-only; Apple status unverified]"
     return title
@@ -1030,6 +1032,13 @@ def _agenda(now: float) -> dict:
             item.pop("duplicate_ids", None)
         today_items.append(item)
     items = _without_holiday_calendars(today_items, include_holidays=False)
+    # The owner's Google Tasks due today or overdue (a week or more overdue stays
+    # out, as for reminders): the same to-do list, from Harbor's cached Google read.
+    try:
+        from service import google_tasks_source
+        items += google_tasks_source.brief_items(day_end, now)
+    except Exception:  # noqa: BLE001 — the rest of the agenda still shows
+        pass
     items.sort(key=lambda item: item["when_ts"])
     return {
         "events": [item for item in items if not _is_reminder(item)],

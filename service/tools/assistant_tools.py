@@ -359,6 +359,8 @@ def _agenda_item(item: dict, *, now: float | None = None,
         suffix += f" · {day_agenda.note(item)}"
     if _is_harbor_only(item):
         suffix += " [Harbor-only; Apple status unverified]"
+    if item.get("source") == "google_tasks":
+        suffix += " · Google Tasks"
     continued = ""
     if started_before_day:
         display_date = datetime.fromtimestamp(display_day_start).date()
@@ -414,7 +416,7 @@ def _format_forward_agenda(items: list[dict], *, now: float, window_label: str,
         blocks.append("\n".join(lines))
     # Day's planned blocks are on the schedule beside the calendar's events, so they count with them.
     calendar_count = sum(bool(_schedule_sources(item) & {"calendar", "day"}) for item in items)
-    reminder_count = sum(bool(_schedule_sources(item) & {"manual", "reminders"})
+    reminder_count = sum(bool(_schedule_sources(item) & {"manual", "reminders", "google_tasks"})
                          for item in items)
     counts = [_agenda_count(calendar_count, "event")]
     if reminder_count or reminders_read:
@@ -645,6 +647,14 @@ async def get_upcoming(days: int = 7, account: str | None = None,
         if query:
             day_rows = _match_schedule_query(day_rows, query)
         items = day_agenda.merge(items, day_rows)
+    # The owner's Google Tasks with a due date in the window: reminders from the second
+    # back end of the one to-do list (service/google_tasks_source.py).
+    if not calendar_only and boundary != "end" and not account:
+        from service import google_tasks_source
+        lo = ((start if today_period else forward_start) if period else now)
+        google = [row for row in google_tasks_source.rows()
+                  if row["when_ts"] is not None and lo <= row["when_ts"] < end]
+        items += _match_schedule_query(google, query) if query else google
     # `upcoming()` normally makes this redundant, but the tool must not
     # describe a just-elapsed entry as "upcoming" when a source returns one.
     # A Calendar event already under way (started, not yet over) is still on the schedule:
@@ -796,11 +806,17 @@ def _reminder_due_time(when_iso: str) -> tuple[float, str]:
                   "enum": ["reminder", "assignment", "exam", "meeting", "event"],
                   "description": "defaults to reminder"},
          "all_day": {"type": "boolean", "description": "Explicit date-only reminder; when_iso must be YYYY-MM-DD. No clock alert."},
+         "task_list": {"type": "string",
+                       "description": "Only when the user names Google Tasks: 'Google' or a Google Tasks list name. Omit for Apple Reminders."},
+         "notes": {"type": "string", "description": "Google Tasks only: the task's notes."},
      },
      "required": ["title", "when_iso"]},
     category="assistant_write",
 )
-async def add_reminder(title: str, when_iso: str, kind: str = "reminder", all_day: bool = False) -> str:
+async def add_reminder(title: str, when_iso: str, kind: str = "reminder", all_day: bool = False,
+                       task_list: str = "", notes: str = "") -> str:
+    if isinstance(task_list, str) and task_list.strip():
+        return await _add_google_task(title, when_iso, task_list, notes if isinstance(notes, str) else "")
     from service.assistant.verified_reminders import valid_due_date, due_timestamp
     if type(all_day) is not bool or (all_day and not valid_due_date(when_iso)):
         return not_done('(error: all-day reminders require an explicit YYYY-MM-DD date; nothing was added.)',
@@ -864,6 +880,34 @@ async def add_reminder(title: str, when_iso: str, kind: str = "reminder", all_da
     return f"Reminder set: “{clean_title}” — {when_str} in Apple Reminders and Harbor."
 
 
+async def _add_google_task(title: str, when_iso: str, task_list: str, notes: str) -> str:
+    """add_reminder into Google Tasks. Google keeps a date, never a time: a timed
+    when_iso keeps its date, an empty one makes an undated task."""
+    from service import google_tasks_source as T
+    clean_title = title.strip() if isinstance(title, str) else ""
+    if not clean_title:
+        return not_done("(error: a task title is required; nothing was added.)",
+                        question="What should the task say?")
+    due_date = None
+    if isinstance(when_iso, str) and when_iso.strip():
+        try:
+            due = datetime.fromisoformat(when_iso.strip())
+        except ValueError:
+            return not_done(f"(bad when_iso {when_iso!r} — use a date such as 2026-07-13; nothing was added.)",
+                            question="I couldn't read that date, so I didn't add the task. What date should I use?")
+        if due.tzinfo is not None:
+            due = due.astimezone()
+        if due.date() < datetime.now().date():
+            return not_done(f"({when_iso} is in the past — not added)",
+                            question="That date has already passed, so I didn't add the task. What date should I use?")
+        due_date = due.date().isoformat()
+    target = T.resolve_list(task_list)
+    if isinstance(target, str):
+        return not_done(f"(error: {target} Nothing was added.)", question=target)
+    ok, message = await T.create(clean_title, due_date, notes or "", target)
+    return message
+
+
 async def _add_local_reminder(title: str, ts: float, kind: str, when_str: str,
                               reason: str, *, all_day: bool = False, due_date: str | None = None) -> str:
     from service.assistant.hub import hub
@@ -878,7 +922,7 @@ async def _add_local_reminder(title: str, ts: float, kind: str, when_str: str,
 
 @register(
     "update_reminder",
-    "Reschedule or rename an existing Harbor/Apple reminder, matched by part of "
+    "Reschedule or rename an existing Harbor/Apple reminder or Google task, matched by part of "
     "its current title (no search_reminders first; a calendar event is "
     "update_event). For an immediate correction such as 'I mean today' right "
     "after creating one, omit title and the latest reminder is updated. Give "
@@ -895,6 +939,7 @@ async def _add_local_reminder(title: str, ts: float, kind: str, when_str: str,
          "new_title": {"type": "string", "description": "Optional replacement title."},
          "expected_id": {"type": "string",
                          "description": "optional typed-plan guard: exact visible reminder id selected before execution"},
+         "notes": {"type": "string", "description": "Google Tasks only: replacement notes."},
      },
      "required": []},
     category="assistant_write",
@@ -903,7 +948,11 @@ async def _add_local_reminder(title: str, ts: float, kind: str, when_str: str,
              "reschedule my reminder"],
 )
 async def update_reminder(title: str = "", when_iso: str = "", day: str = "",
-                          new_title: str = "", expected_id: str = "") -> str:
+                          new_title: str = "", expected_id: str = "", notes: str = "") -> str:
+    google = await _update_google_task(title, when_iso, day, new_title, expected_id,
+                                       notes if isinstance(notes, str) else "")
+    if google is not None:
+        return google
     # A rename alone keeps the reminder's time (toolbench 2026-10-31: "rename
     # water the plants to water the garden" was refused as missing a time).
     rename_only = not when_iso and day not in {"today", "tomorrow"} and bool(new_title.strip())
@@ -1036,6 +1085,61 @@ async def update_reminder(title: str = "", when_iso: str = "", day: str = "",
     await hub.publish({"type": "changed"})
 
     return f"Reminder updated: “{final_title}” — {when_label}."
+
+
+def _choice_line(row: dict) -> str:
+    if row.get("source") == "google_tasks":
+        from service import google_tasks_source as T
+        return f"{row['title']} ({T.due_label(row)}, {T.where(row)})"
+    if row.get("when_ts") is None:
+        return f"{row['title']} (no due date)"
+    return f"{row['title']} ({datetime.fromtimestamp(float(row['when_ts'])).strftime('%a %-I:%M %p')})"
+
+
+async def _update_google_task(title: str, when_iso: str, day: str, new_title: str,
+                              expected_id: str, notes: str) -> str | None:
+    """update_reminder for a Google task, or None when the call is about an Apple or
+    Harbor reminder (or matches nothing in Google Tasks). A title that matches both
+    back ends asks which one; an exact title beats a partial one."""
+    from service import google_tasks_source as T
+    if not (title or "").strip() and not expected_id:
+        return None
+    hits = T.find(title, expected_id)
+    if not hits:
+        return None
+    if not expected_id:
+        apple = reminders_matching("all", title, include_stale=True)
+        apple += _undated_targets(title, "", apple)
+        wanted = " ".join(title.split()).casefold()
+        exact_apple = [r for r in apple if " ".join(r["title"].split()).casefold() == wanted]
+        exact_google = [r for r in hits if " ".join(r["title"].split()).casefold() == wanted]
+        if exact_apple and not exact_google:
+            return None
+        if exact_google and not exact_apple:
+            apple = []
+        if apple or len(hits) > 1:
+            choices = "; ".join(_choice_line(r) for r in (apple[:5] + hits[:5]))
+            return not_done(f"Several reminders match “{title}”: {choices}. Which one?")
+    row = hits[0]
+    due = ...  # Ellipsis: keep the current date
+    if when_iso:
+        try:
+            target = datetime.fromisoformat(when_iso)
+        except ValueError:
+            return not_done(f"(error: bad when_iso {when_iso!r} — use e.g. 2026-08-27)")
+        if target.tzinfo is not None:
+            target = target.astimezone()
+        due = target.date().isoformat()
+    elif day in {"today", "tomorrow"}:
+        due = (datetime.now() + timedelta(days=1 if day == "tomorrow" else 0)).date().isoformat()
+    if due is not ... and due < datetime.now().date().isoformat():
+        return not_done("(error: that date has passed; the task was not changed.)")
+    if due is ... and not (new_title or "").strip() and not notes.strip():
+        return not_done("(error: pass when_iso, or day='today'/'tomorrow', or new_title or notes; "
+                        "the task was not changed.)")
+    ok, message = await T.update(row, title=new_title or None, due_date=due,
+                                 notes=notes if notes.strip() else None)
+    return message
 
 
 def _undated_targets(title: str, expected_id: str, dated: list[dict]) -> list[dict]:
@@ -1406,6 +1510,11 @@ def cancel_plan(title: str, when_iso: str = "", *, now: float | None = None) -> 
     if problem:
         return {"error": problem, "needs_input": True}
     if not matches:
+        # The owner's Google Tasks: the same one-item delete, on the same card.
+        from service import google_tasks_source as T
+        google = T.cancel_plan(title)
+        if google is not None:
+            return google
         from service.tools.title_match import near_miss_note
         at = " at that time" if (when_iso or "").strip() else ""
         return {"error": f"Nothing upcoming or past matches “{title}”{at}." + near_miss_note(
@@ -1520,6 +1629,10 @@ async def cancel_event(title: str, when_iso: str = "") -> str:
             or (c.get("when_ts") is not None and abs(float(binding["when_ts"]) - float(c["when_ts"])) >= 1)):
         return not_done(f"(couldn't cancel “{binding.get('title')}”: it changed after you confirmed. "
                         "Nothing was cancelled.)")
+    if plan["native"] == "google_tasks":
+        from service import google_tasks_source as T
+        _, message = await T.delete(c)
+        return message
     from service.assistant.hub import hub
     error = await _retire(c)
     if error:
@@ -1908,7 +2021,7 @@ def _reminder_query_scope(query: str, scope: str) -> tuple[str, str, int | None]
     "search_reminders",
     "The user's to-dos, tasks and reminders: open, pending, overdue, due soon. Leave query "
     "empty to list them; set it only to words from a reminder's title (never 'due', 'tasks' "
-    "or a date; 'urgent' lists overdue/due). Searches Apple Reminders and retained Harbor-only records by title, overdue "
+    "or a date; 'urgent' lists overdue/due). Searches Apple Reminders, Google Tasks and retained Harbor-only records by title, overdue "
     "included; calendar events are excluded. A Harbor-only record may mirror a deleted Apple "
     "item: show it separately, never as a current Apple item. Source labels do not say who "
     "created a reminder. Brief to-dos from email, texts and notes are listed apart; they are not "
@@ -1928,8 +2041,25 @@ def _reminder_query_scope(query: str, scope: str) -> tuple[str, str, int | None]
 )
 async def search_reminders(query: str = "", scope: str = "all") -> str:
     text = await _search_reminders(query, scope)
+    google = await _google_tasks_section(query, scope)
     brief = _reminders_brief(query, scope)
-    return text + ("\n\n" + brief if brief else "")
+    return text + ("\n\n" + google if google else "") + ("\n\n" + brief if brief else "")
+
+
+async def _google_tasks_section(query: str, scope: str) -> str:
+    """The owner's Google Tasks in the same scope: the second back end of one to-do
+    list (service/google_tasks_source.py). A bounded refresh first; the cached copy
+    answers when Google is slow."""
+    from service import google_tasks_source as T
+    try:
+        await T.refresh_if_stale()
+        words, normalized, horizon = _reminder_query_scope(query, scope)
+        if (words or "").strip().lower() in _LISTING_WORDS:
+            words = ""
+        normalized = (normalized or "all").strip().lower()
+        return T.search_section(words, normalized if normalized in _REMINDER_SCOPES else "all", horizon)
+    except Exception as exc:  # noqa: BLE001 — never hide the Apple answer behind it
+        return f"Google Tasks couldn't be read just now ({type(exc).__name__}); none are listed."
 
 
 def _reminders_brief(query: str, scope: str) -> str:
