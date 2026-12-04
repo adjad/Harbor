@@ -1143,6 +1143,22 @@ class SessionStore:
                 "ORDER BY idx DESC LIMIT ?", (sid, max(1, int(limit)))).fetchall()
         return [row["content"] for row in reversed(rows)]
 
+    def recent_exchanges(self, sid: str, limit: int = 5) -> list[tuple[str, str]]:
+        """The last `limit` (user, assistant) pairs, oldest first. An assistant
+        turn with no user turn before it is skipped; a user turn with no reply
+        yet pairs with ""."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT role, content FROM turns WHERE session_id=? AND role IN ('user','assistant') "
+                "ORDER BY idx DESC LIMIT ?", (sid, max(2, 2 * int(limit) + 1))).fetchall()
+        pairs: list[list[str]] = []
+        for row in reversed(rows):
+            if row["role"] == "user":
+                pairs.append([row["content"] or "", ""])
+            elif pairs and not pairs[-1][1]:
+                pairs[-1][1] = row["content"] or ""
+        return [(u, a) for u, a in pairs][-max(1, int(limit)):]
+
     def last_assistant_tools(self, sid: str) -> str | None:
         """The tool_digest of the most recent assistant turn (a comma-joined
         list of the tools it called, e.g. "summarize_emails" or
