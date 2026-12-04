@@ -145,7 +145,7 @@ KEEP_PARAMETER_PROSE: dict[str, frozenset[str]] = {
     "plan_meeting": frozenset({"when_iso", "event_period", "offset_minutes"}),
     "route_to_arrive": frozenset({"origin"}),
     "find_place": frozenset({"near"}),
-    "add_reminder": frozenset({"when_iso"}),
+    "add_reminder": frozenset({"when_iso", "task_list"}),
     "add_calendar_event": frozenset({"when_iso"}),
     "update_reminder": frozenset({"when_iso"}),
     "schedule_send": frozenset({"when"}),
