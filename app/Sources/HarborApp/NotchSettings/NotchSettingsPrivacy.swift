@@ -56,6 +56,8 @@ struct NotchSettingsPrivacy: View {
             NotchSettingsChrome.groupTitle("This Mac")
             NotchSettingsChrome.card {
                 macPermissionsRows
+                NotchSettingsChrome.hairline
+                NotchSettingsVault()
             }
         }
         .task {

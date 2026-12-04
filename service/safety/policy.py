@@ -1078,6 +1078,12 @@ def _credential_roots() -> list[Path]:
              home / ".config" / "git" / "credentials", home / ".docker", home / ".kube",
              home / ".claude", home / ".claude.json", home / ".bash_history", home / ".zsh_history",
              home / ".omlx" / "settings.json"]
+    from service.engine.mode import engine_data_dir
+    roots.append(engine_data_dir() / "base" / "settings.json")  # outside ~/.moe with the vault on
+    # The vault's record (service/vault.py): rewriting it could point the engine elsewhere
+    # or mark a locked vault as open.
+    from service.vault import support_dir
+    roots.append(support_dir(home))
     for moe in dict.fromkeys((MOE_DIR, home / ".moe")):
         roots += [moe / "engine" / "base" / "settings.json",
                   moe / "gmail.json", moe / "mcp.json", moe / "google_workspace",

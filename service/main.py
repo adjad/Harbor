@@ -19,6 +19,10 @@ from __future__ import annotations
 # tool importing the service with the real HOME never erases anything. While a
 # reset is unrecorded or unfinished this exits instead of starting the service.
 import os as _reset_os
+# The encrypted vault (service/vault.py) first: while it is on but locked, ~/.moe is an
+# empty mount point, and nothing may be written into it in plain text.
+from service.vault import require_unlocked_or_exit as _require_vault
+_require_vault()
 if _reset_os.environ.get("HARBOR_LAUNCH_NONCE"):
     from service.harbor_reset import resume_or_exit as _resume_or_exit
     _resume_or_exit()
