@@ -65,6 +65,7 @@ from pathlib import Path, PurePath
 from service import document_extract as extract
 from service import idle, large_document
 from service import vision
+from service.inference import throughput
 
 log = logging.getLogger(__name__)
 
@@ -76,12 +77,20 @@ _TIMEOUT_S = 75.0                           # extraction + waiting for the model
 _EXTRACT_TIMEOUT_S = 45.0
 _LARGE_TIMEOUT_S = 150.0                    # a long document: extraction + notes passes + the answer
 _ANSWER_RESERVE_S = 30.0                    # kept back from the notes passes for the final answer
+# On a slower Mac the answer's reserve grows to what the answer needs there
+# (service/inference/throughput.py), and the whole budget grows with it, so the
+# notes passes keep their time. Never past this.
+_LARGE_MAX_S = 420.0
+_PROMPT_OVERHEAD_CHARS = 2500               # instructions, question and quoting around the text
 # Cloud-everything mode: the cloud model's window holds a whole document.
 CLOUD_TEXT_CHARS = 400_000                  # about 100k tokens in one call
 _CLOUD_PROMPT_RESERVE_TOKENS = 2000         # system prompt, question and quoting around the text
 
 TRUNCATED = "\n\n(This document is long, so I read only its first part.)"
 TOO_SLOW = "That document took too long to read. Try a shorter one."
+# The model's own work ran past its budget on this Mac (not a busy engine).
+TOO_SLOW_TO_ANSWER = ("That document was more than this Mac could read in time. "
+                      "Try a shorter document, or ask about one part of it (for example pages 1 to 10).")
 
 _ROOT = str(Path(__file__).resolve().parents[1])
 # The child: isolated (-I: no user site, no PYTHONPATH) and -B: it must never
@@ -553,8 +562,9 @@ def _scan_limit() -> int:
 async def local_chat(client, model: str, messages: list[dict], max_tokens: int, deadline: float) -> str:
     """One no-tools, thinking-off call on the local model; the reply text, think blocks removed.
 
-    Waits behind a busy engine until `deadline` (a time.monotonic() value) and raises
-    TimeoutError if it never frees up or the call runs past it. Holds the foreground gate
+    Waits behind a busy engine until `deadline` (a time.monotonic() value): EngineBusy if
+    it never frees up, LocalTooSlow if the call itself runs past it (both TimeoutErrors).
+    Holds the foreground gate
     and the chat power tier for the call, and never records the messages' text for debugging.
     """
     idle.begin_foreground()
@@ -563,9 +573,8 @@ async def local_chat(client, model: str, messages: list[dict], max_tokens: int, 
         await vision.wait_for_engine(client, model, deadline)
         from service.inference.power_tier import CHAT, power_tier
         with power_tier(CHAT):
-            response = await asyncio.wait_for(
-                client.chat(model, messages, **vision.chat_options(client, max_tokens)),
-                timeout=max(0.5, deadline - time.monotonic()))
+            response = await vision.timed_call(
+                client.chat(model, messages, **vision.chat_options(client, max_tokens)), deadline)
         debug_capture.record("model_call", model=model, request=_redacted(messages), response=response)
     finally:
         idle.end_foreground()
@@ -629,30 +638,44 @@ async def answer_request(prompt: str, document: dict, *, client=None, model: str
     text = large_document.without_header(text)
     limit = _text_limit(client)
     if len(text) <= MAX_TEXT_CHARS:
+        # The one call keeps its fixed time, or what this Mac needs to read the text and answer.
+        need = throughput.local_timeout(0.0, prompt_chars=len(text) + _PROMPT_OVERHEAD_CHARS,
+                                        out_tokens=_MAX_TOKENS, cap_s=_LARGE_TIMEOUT_S)
         return await answer_text(prompt, name, text, truncated=cut, client=client, model=model,
-                                 deadline=deadline)
+                                 deadline=max(deadline, time.monotonic() + need))
     if len(text) <= limit:
         # Cloud-everything mode: the whole text in one call, with the long-document time.
         return await answer_text(prompt, name, text, truncated=cut, client=client, model=model,
                                  deadline=started + _LARGE_TIMEOUT_S)
     # Longer than the model's window: bring it down to size first, saying how much that covered.
-    deadline = started + _LARGE_TIMEOUT_S
-    passes = large_document.PassBudget(deadline=deadline - _ANSWER_RESERVE_S)
-
-    async def chat(messages: list[dict], max_tokens: int) -> str:
-        return await local_chat(client, model, messages, max_tokens, deadline)
     # On the cloud model the budget is far larger than a few notes passes could fill,
     # so it is searched or sampled to size instead, in the one answer call.
     cloud = limit > MAX_TEXT_CHARS
+    reserve = _ANSWER_RESERVE_S if cloud else answer_reserve_s(limit)
+    deadline = started + min(_LARGE_MAX_S, max(_LARGE_TIMEOUT_S, _LARGE_TIMEOUT_S - _ANSWER_RESERVE_S + reserve))
+    passes = large_document.PassBudget(deadline=deadline - reserve)
+
+    async def chat(messages: list[dict], max_tokens: int) -> str:
+        # A notes pass ends by the passes' own deadline, so it can never eat the answer's reserve.
+        return await local_chat(client, model, messages, max_tokens, passes.deadline)
     idle.begin_foreground()               # one gate across the notes and the answer
     try:
         condensed = await large_document.condense(
             text, name=name, kind=extract._kind(name), question=prompt, budget=limit,
             chat=None if cloud else chat, passes=None if cloud else passes, extraction_cut=cut)
-        return await answer_text(prompt, name, condensed.text, client=client, model=model, deadline=deadline,
+        # The answer always gets its reserve, even if extraction or a pass ran late.
+        answer_by = max(deadline, time.monotonic() + reserve)
+        return await answer_text(prompt, name, condensed.text, client=client, model=model, deadline=answer_by,
                                  coverage=condensed.note or None)
     finally:
         idle.end_foreground()
+
+
+def answer_reserve_s(text_chars: int) -> float:
+    """Seconds kept for the final answer from `text_chars` of notes or text: the fixed
+    reserve, or what this Mac needs to read that much and write a full answer."""
+    return throughput.local_timeout(_ANSWER_RESERVE_S, prompt_chars=text_chars + _PROMPT_OVERHEAD_CHARS,
+                                    out_tokens=_MAX_TOKENS, cap_s=_LARGE_MAX_S / 2)
 
 
 async def run_turn(prompt: str, *, document: dict, emit, approver, test_mode: bool = False) -> str:
@@ -663,8 +686,8 @@ async def run_turn(prompt: str, *, document: dict, emit, approver, test_mode: bo
         message = str(error) or "Harbor couldn't read that document."
         await emit({"type": "text", "text": message})
         return message
-    except (TimeoutError, asyncio.TimeoutError):
-        message = "Harbor is busy finishing something else. Try again in a moment."
+    except (TimeoutError, asyncio.TimeoutError) as error:
+        message = vision.timeout_message(error, TOO_SLOW_TO_ANSWER)
         await emit({"type": "text", "text": message})
         return message
     except Exception:  # noqa: BLE001 — an engine failure is a plain answer, never a 500

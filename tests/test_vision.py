@@ -822,3 +822,76 @@ def test_a_real_screen_goes_through_the_real_child_into_one_call(checkpoint):
     assert len(client.calls) == 1 and 3 <= len(images) <= 9 and "first image is the whole picture" in text
     for part in images:
         V.decode_image(part["image_url"]["url"])
+
+
+# --- time budgets on slower Macs (M1-M4) --------------------------------------------
+# A stand-in engine takes as long as the Mac would, on a clock scaled by tests/slow_engine.SCALE.
+
+import time
+
+from service.inference import throughput as TP
+from tests.slow_engine import M1, SCALE, SlowEngine, scaled_budgets
+
+NINE = [url()] * V.MAX_READ_IMAGES          # an overview and eight sections
+
+
+@pytest.fixture
+def slow_vision(monkeypatch):
+    for name in ("_TIMEOUT_S", "_SECTION_SECONDS", "_MAX_CALL_S"):
+        monkeypatch.setattr(V, name, getattr(V, name) * SCALE)
+
+    async def sees(client, model):
+        return None
+    monkeypatch.setattr(V, "_require_vision", sees)
+    yield
+    TP._reset_for_tests()
+
+
+def test_a_nine_image_read_fits_a_base_m1(slow_vision, monkeypatch):
+    scaled_budgets(monkeypatch, "m1")
+    # Writing a dense screen near the 1,400-token cap a little slower than the M1 estimate.
+    engine = SlowEngine((280.0, 18.0), reply=lambda messages: "TEXT:\nTotal $12\nDESCRIPTION:\nA receipt.")
+    reading = run(V.read_images("?", NINE, what="a screen", sections=True, client=engine, model=MODEL))
+    assert reading.startswith("TEXT:") and engine.calls[0]["max_tokens"] == V.READ_SECTIONS_MAX_TOKENS
+    old_budget = 45.0 + 5.0 * (len(NINE) - 1)                   # the fixed 85 s it used to have
+    assert engine.simulated[0] > old_budget
+    assert V.call_budget(V._TIMEOUT_S + V._SECTION_SECONDS * 8, images=9,
+                         out_tokens=V.READ_SECTIONS_MAX_TOKENS) / SCALE > engine.simulated[0]
+
+
+def test_the_m5_pro_keeps_its_fixed_picture_budgets(monkeypatch):
+    monkeypatch.setenv("HARBOR_PERF_CLASS", "m5_pro")
+    TP._reset_for_tests()
+    assert V.call_budget(85.0, images=9, out_tokens=V.READ_SECTIONS_MAX_TOKENS) == 85.0
+    assert V.call_budget(45.0, images=1, out_tokens=V._MAX_TOKENS) == 45.0
+    TP._reset_for_tests()
+
+
+def test_a_shared_limit_still_caps_a_read(slow_vision, monkeypatch):
+    scaled_budgets(monkeypatch, "m1")
+    engine = SlowEngine(M1, reply=lambda messages: "TEXT:\n(none)")
+    with pytest.raises(TP.LocalTooSlow):
+        run(V.read_images("?", NINE, what="a screen", sections=True, client=engine, model=MODEL,
+                          deadline=time.monotonic() + 0.6))
+
+
+def test_too_slow_and_busy_get_different_words(slow_vision, monkeypatch):
+    scaled_budgets(monkeypatch, "m1")
+    said = []
+
+    async def emit(event):
+        said.append(event["text"])
+    crawling = SlowEngine(M1, reply=lambda messages: "TEXT:\n(none)", slow_after=0, stall=30.0)
+    monkeypatch.setattr(V, "_resolve", lambda need="image": (crawling, MODEL))
+    assert run(V.read_turn("add this", image=url(), label=None, emit=emit)) is None
+    assert said[-1] == V.TOO_SLOW_MESSAGE and "busy" not in said[-1]
+    run(V.run_turn("what is this", image=url(), video=None, emit=emit, approver=None))
+    assert said[-1] == V.TOO_SLOW_MESSAGE
+
+    monkeypatch.setattr(idle, "in_flight", lambda key: 1)       # something else holds the model
+    steady = SlowEngine(M1, reply=lambda messages: "TEXT:\n(none)")
+    monkeypatch.setattr(V, "_resolve", lambda need="image": (steady, MODEL))
+    assert run(V.read_turn("add this", image=url(), label=None, emit=emit)) is None
+    assert said[-1] == TP.BUSY_MESSAGE and not steady.calls
+    run(V.run_turn("what is this", image=url(), video=None, emit=emit, approver=None))
+    assert said[-1] == TP.BUSY_MESSAGE and not steady.calls

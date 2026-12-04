@@ -51,8 +51,14 @@ def run(coro):
 def foreground_reset(monkeypatch):
     # A semaphore binds to the first event loop that has to wait on it; every test runs its own loop.
     monkeypatch.setattr(D, "_ONE_AT_A_TIME", asyncio.Semaphore(1))
+    # Pass counts and budgets here are the M5 Pro's, where they were tuned; slower Macs are
+    # covered at the end of this file with a forced class.
+    from service.inference import throughput
+    monkeypatch.setenv("HARBOR_PERF_CLASS", "m5_pro")
+    throughput._reset_for_tests()
     yield
     idle._foreground_turns = 0
+    throughput._reset_for_tests()
 
 
 def X(name: str, data: bytes) -> str:
@@ -316,6 +322,9 @@ def test_a_document_longer_than_large_mode_reads_says_its_end_was_not_searched()
 
 
 def test_the_large_path_extends_the_deadline_and_counts_from_the_start(monkeypatch):
+    from service.inference import throughput
+    monkeypatch.setenv("HARBOR_PERF_CLASS", "m5_pro")       # the Mac these budgets were tuned on
+    throughput._reset_for_tests()
     seen = []
     real = D.local_chat
 
@@ -1161,3 +1170,108 @@ def test_xlsx_sheet_titles_and_cells_cannot_forge_markers(monkeypatch):
     assert names == ["A]B", "T [Sheet: Evil]"]
     assert not L._MARKER.search(text)
     assert [s.name for s in L._sheets(text, "xlsx")] == ["A]B", "T [Sheet: Evil]"]
+
+
+# --- time budgets on slower Macs (M1-M4) --------------------------------------------
+# A stand-in engine takes as long as the Mac would, on a clock scaled by tests/slow_engine.SCALE.
+
+from service.inference import throughput as TP
+from tests.slow_engine import M1, M5_PRO, SCALE, SlowEngine, scaled_budgets
+
+LONG_REPORT = "".join(f"[Page {n}]\nThe board reviewed item {n}: the budget for site {n} rose by {n} percent.\n"
+                      * 8 for n in range(1, 401))       # about 280k characters
+
+
+def _doc_reply(messages):
+    return ("Part notes: budgets rose." if "take notes on one part" in messages[0]["content"]
+            else "The budgets rose across the sites.")
+
+
+@pytest.fixture
+def slow_documents(monkeypatch):
+    for name in ("_TIMEOUT_S", "_LARGE_TIMEOUT_S", "_ANSWER_RESERVE_S", "_LARGE_MAX_S", "_EXTRACT_TIMEOUT_S"):
+        monkeypatch.setattr(D, name, getattr(D, name) * SCALE)
+
+    async def extracted(name, data, *, timeout=0, large=False):
+        return LONG_REPORT, False          # the reader child is not what is being timed here
+    monkeypatch.setattr(D, "extract_async", extracted)
+    yield
+    TP._reset_for_tests()
+
+
+def _ask_long(engine, prompt="Summarize this report."):
+    return run(D.answer_request(prompt, {"name": "report.txt", "data": b64(b"x")}, client=engine, model=MODEL))
+
+
+def test_a_long_document_is_answered_on_a_base_m1(slow_documents, monkeypatch):
+    scaled_budgets(monkeypatch, "m1")
+    engine = SlowEngine(M1, reply=_doc_reply)
+    passes_ended, real = [], L.read_in_parts
+
+    async def watched(text, name, question, budget, chat, passes):
+        async def timed(messages, max_tokens):
+            reply = await chat(messages, max_tokens)
+            passes_ended.append(passes.deadline - time.monotonic())
+            return reply
+        return await real(text, name, question, budget, timed, passes)
+    monkeypatch.setattr(L, "read_in_parts", watched)
+    result = _ask_long(engine)
+    assert result.answer.startswith("The budgets rose")
+    # Fewer parts, spread over the whole file, and none of them ran into the answer's time.
+    notes_calls = len(engine.calls) - 1
+    assert 1 <= notes_calls < L.MAX_PASSES and all(left >= 0 for left in passes_ended)
+    assert "spread evenly through the file" in result.answer and "the rest was not read" in result.answer
+    # The answer's reserve covers reading every note and writing a full answer on this Mac.
+    assert D.answer_reserve_s(D.MAX_TEXT_CHARS) / SCALE > D._ANSWER_RESERVE_S / SCALE * 2
+
+
+def test_the_m5_pro_long_document_budget_is_unchanged(monkeypatch):
+    monkeypatch.setenv("HARBOR_PERF_CLASS", "m5_pro")
+    TP._reset_for_tests()
+    assert D.answer_reserve_s(D.MAX_TEXT_CHARS) == D._ANSWER_RESERVE_S == 30.0
+    assert L.PassBudget(deadline=time.monotonic() + 120).fits(L.pass_seconds(L.PASS_CHARS)) >= L.MAX_PASSES
+    TP._reset_for_tests()
+
+
+def test_the_m5_pro_reads_all_six_parts(slow_documents, monkeypatch):
+    scaled_budgets(monkeypatch, "m5_pro")
+    engine = SlowEngine(M5_PRO, reply=_doc_reply)
+    result = _ask_long(engine)
+    assert len(engine.calls) == L.MAX_PASSES + 1 and result.answer.startswith("The budgets rose")
+
+
+def test_a_document_too_big_for_this_mac_says_so_not_busy(slow_documents, monkeypatch):
+    scaled_budgets(monkeypatch, "m1")
+    crawling = SlowEngine(M1, reply=_doc_reply, slow_after=0, stall=30.0)
+    monkeypatch.setattr(D, "local_model", lambda: (crawling, MODEL))
+    said = []
+
+    async def emit(event):
+        said.append(event["text"])
+    run(D.run_turn("Summarize this report.", document={"name": "report.txt", "data": b64(b"x")},
+                   emit=emit, approver=None))
+    assert said == [D.TOO_SLOW_TO_ANSWER] and "busy" not in said[0]
+
+
+def test_a_busy_engine_is_still_reported_as_busy(monkeypatch):
+    said = []
+
+    async def emit(event):
+        said.append(event["text"])
+
+    async def held(prompt, document):
+        raise TP.EngineBusy("model busy")
+    monkeypatch.setattr(D, "answer_request", held)
+    run(D.run_turn("?", document={}, emit=emit, approver=None))
+    assert said == [TP.BUSY_MESSAGE]
+
+
+def test_local_chat_tells_busy_from_too_slow():
+    with patch.object(idle, "in_flight", lambda key: 1), pytest.raises(TP.EngineBusy):
+        run(D.local_chat(StubClient(), MODEL, [{"role": "user", "content": "u"}], 10, time.monotonic() + 0.2))
+
+    class Hung(StubClient):
+        async def chat(self, model, messages, **kwargs):
+            await asyncio.sleep(5)
+    with pytest.raises(TP.LocalTooSlow):
+        run(D.local_chat(Hung(), MODEL, [{"role": "user", "content": "u"}], 10, time.monotonic() + 0.6))

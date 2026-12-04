@@ -42,6 +42,9 @@ from service.search.lexical import BM25
 PASS_CHARS = 20_000
 MAX_PASSES = 6
 NOTE_TOKENS = 380
+# A pass starts only when its expected time (the last pass's measured time, or this
+# Mac's estimate for the first) times this margin still fits before the deadline.
+PASS_FIT_MARGIN = 1.2
 MAX_TABLE_ROWS = 40_000
 MAX_SHEETS_SHOWN = 8
 _MIN_NUMERIC_SHARE = 0.8
@@ -109,12 +112,44 @@ class Condensed:
 
 @dataclass
 class PassBudget:
-    """Model passes left for one request, shared by every document in it."""
+    """Model passes left for one request, shared by every document in it.
+
+    `deadline` is when the passes must be done (a caller keeps the answer's own time
+    after it). `pass_s` is the measured time of the last pass, so later passes, in this
+    document or the next, are planned from how fast this Mac really is."""
     left: int = MAX_PASSES
     deadline: float = field(default_factory=lambda: time.monotonic() + 120.0)
+    pass_s: float | None = None
 
     def available(self) -> bool:
         return self.left > 0 and time.monotonic() < self.deadline
+
+    def fits(self, seconds: float) -> int:
+        """How many passes of about `seconds` each still fit before the deadline (at most `left`)."""
+        if self.left <= 0:
+            return 0
+        room = self.deadline - time.monotonic()
+        if room <= 0:
+            return 0
+        return min(self.left, int(room // max(seconds, 1e-3)))
+
+
+def pass_seconds(chars: int, passes: PassBudget | None = None) -> float:
+    """Expected seconds for one notes pass over `chars` characters, with PASS_FIT_MARGIN.
+
+    The last measured pass when there is one; otherwise this Mac's estimate
+    (service/inference/throughput.py). On the cloud model the deadline alone decides."""
+    if passes is not None and passes.pass_s is not None:
+        return passes.pass_s * PASS_FIT_MARGIN
+    try:
+        from service.inference import remote_policy, throughput
+        if remote_policy.cloud_everything_active():
+            return 0.0
+        estimate = throughput.estimate_seconds(prompt_chars=chars + len(_NOTES_SYSTEM) + 600,
+                                               out_tokens=NOTE_TOKENS)
+    except Exception:  # noqa: BLE001 - an estimate must never stop a reading
+        return 0.0
+    return estimate * PASS_FIT_MARGIN
 
 
 def is_specific(question: str | None) -> bool:
@@ -638,21 +673,30 @@ def _notes_request(question: str | None, name: str, part: str, index: int, total
 
 async def read_in_parts(text: str, name: str, question: str | None, budget: int, chat: ChatFn,
                         passes: PassBudget) -> Condensed | None:
-    """Notes from up to `passes.left` parts. None when no part could be read."""
+    """Notes from up to `passes.left` parts. None when no part could be read.
+
+    Only as many parts are planned as this Mac can read before `passes.deadline`, so a
+    slower Mac reads fewer parts spread over the whole file rather than the first few of
+    many; and a part starts only if its expected time still fits."""
     text = _without_header(text)
-    plan = plan_parts(text, passes=min(MAX_PASSES, max(1, passes.left)))
+    fit = passes.fits(pass_seconds(min(len(text), PASS_CHARS), passes))
+    if fit < 1:
+        return None
+    plan = plan_parts(text, passes=min(MAX_PASSES, fit))
     notes: list[str] = []
     done = 0
     done_chars = 0
     for index, (start, end) in enumerate(plan, 1):
-        if not passes.available():
+        if not passes.available() or passes.fits(pass_seconds(end - start, passes)) < 1:
             break
         passes.left -= 1
+        began = time.monotonic()
         try:
             reply = await chat(_notes_request(question, name, text[start:end], index, len(plan),
                                               _where(text, start, end)), NOTE_TOKENS)
         except (TimeoutError, asyncio.TimeoutError):
             break
+        passes.pass_s = time.monotonic() - began
         if reply.strip():
             notes.append(f"[Part {index} of {len(plan)}]\n{reply.strip()}")
             done += 1
