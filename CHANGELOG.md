@@ -7,6 +7,9 @@ All notable changes to Harbor are documented here.
 ### Added
 - **8 GB Macs**: Harbor now runs on Macs with 8 GB of memory. Setup offers Gemma 4 E2B there (a 3.9 GB download), the smaller sibling of Harbor's usual model, with the same settings; replies are quicker but less accurate on harder requests, and it is marked not validated until it has been through Harbor's tool test. On 16 GB and up it is listed as a lighter choice, and Gemma Harbor stays the recommendation.
 
+### Fixed
+- **Text me now turns on.** Turning it on before saving a number sent an empty number, Harbor refused it and the switch flipped back off, so it looked like nothing happened. Now the switch stays on and asks for your number; Save or Return finishes. A number typed but not saved is saved when you turn it on. Your Apple ID is named as a suggestion instead of sitting grey in the field, where it looked filled in, and any refusal is shown in words under the number.
+
 ## [0.1.10] - 2026-12-04
 
 See [docs/releases/0.1.10.md](docs/releases/0.1.10.md) for the release notes.

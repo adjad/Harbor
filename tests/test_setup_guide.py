@@ -121,7 +121,7 @@ def test_gemma_repo_name_is_the_model_id_and_its_profile_is_set():
     assert (p["temperature"], p["top_p"], p["top_k"]) == (0.8, 0.95, 64)
     # Thinking off returns zero tokens after a tool result on this model.
     assert p["enable_thinking"] is True
-    assert p["mtp_enabled"] is True and p["max_context_window"] == 16384
+    assert p["mtp_enabled"] is True and p["max_context_window"] == 32000
     # TurboQuant KV was briefly the default and was withdrawn (user decision).
     assert not any(key.startswith("turboquant_") for key in p)
 

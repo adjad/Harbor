@@ -54,7 +54,7 @@ GEMMA_E4B_MTP = CatalogModel(
         "temperature": 0.8, "top_p": 0.95, "top_k": 64,
         "enable_thinking": True,
         "mtp_enabled": True, "mtp_adaptive_max_depth": 4,
-        "max_context_window": 16384,
+        "max_context_window": 32000,
         "trust_remote_code": True,
         # No gpu_power_limit_w here, ever: a model-level cap throttles the
         # whole Mac's GPU on every request, replies included. Harbor caps only
