@@ -182,6 +182,88 @@ chat, belongs in the adapter's `send` or `resolve_target`. Return
 `SendResult("not_sent", reason, dispatch_started=False)` there, before
 `outbox.request`.
 
+## WhatsApp
+
+WhatsApp has no API for a person's own account, so Harbor reads the WhatsApp
+Mac app's own store and sends through the app. Nothing goes to a network.
+
+**Turning it on.** No token: `POST /platforms/whatsapp/connect` writes a flag
+file (`~/.moe/platforms/whatsapp/enabled`, 0600). Disconnect & erase removes it.
+
+**Reading** (`WhatsAppReader.swift`, Full Disk Access):
+
+- Nothing is read until `GET /platforms` says WhatsApp is connected.
+- The store is opened with `SQLITE_OPEN_READONLY`, like `chat.db`. It is not
+  opened `immutable`, because the store runs in WAL mode and an immutable open
+  would miss the newest messages.
+- Every needed table and column is probed first. A store with a different
+  layout is `unreadable`, and the reason names what is missing.
+- Each read posts the chat list (ids, names, kinds, no text). It posts message
+  text only for the chats you picked: the others are never queried.
+- A failed read posts no chat list, so it can never wipe the selection.
+- Failure kinds are the same as Messages': `full_disk_access`, `missing` (not
+  installed or never signed in), `transient` (retried once) and `unreadable`.
+- It checks every 60 s, but opens the database only when the store files or
+  the selection changed, every 5 minutes otherwise, or when the service asks.
+- Window: 90 days, 5,000 messages, 4,000 characters each.
+- Diagnostics also carry `installed` and `accessibility`.
+
+**Records.**
+
+- `channel_id` is the chat's JID: `<number>@s.whatsapp.net`, `<id>@lid` or
+  `<id>@g.us`. `message_id` is `wa-<Z_PK>`.
+- A message without text becomes a marker such as `[photo]`. System notices,
+  missed calls and group events are left out. Status updates and broadcast
+  lists are not chats.
+- Read state comes from the chat's unread count. 0 means all read. N means the
+  newest N incoming messages are unread. A negative count leaves it unknown.
+
+**Sending** (`WhatsAppSender.swift`, Accessibility):
+
+- The adapter refuses before anything leaves Harbor (`not_sent`,
+  `dispatch_started=False`) when:
+  - the chat isn't picked;
+  - the chat is a group, since WhatsApp's link can't open one exact group;
+  - the chat has no number (`@lid`);
+  - the text is empty or over 4,000 characters;
+  - the last read says WhatsApp is missing, or Full Disk Access is off;
+  - the app reported no Accessibility.
+- When none of those applies, the app opens
+  `whatsapp://send?phone=<digits>&text=<text>` in WhatsApp itself.
+- It presses Return only after it has seen, through Accessibility, a WhatsApp
+  text field holding exactly the text, with WhatsApp frontmost.
+- It then waits up to 10 s for an outgoing row with that text in that chat,
+  newer than the newest row before the send. It answers with one of these:
+  - `delivery: "sent"`: the row is there;
+  - `delivery: "handed_over"`: the text was in WhatsApp, but no row appeared;
+  - `delivery: "uncertain"` (reported as unknown): the text never appeared,
+    and nothing was pressed.
+- `delivered` is never claimed, because WhatsApp's status numbers are not
+  known for certain.
+- The app repeats the adapter's checks as `refusal: "checked_before_send"`
+  with a `check` code and no `status`. As the section above says, the outbox
+  treats these as unknown on purpose.
+
+**Assumed, not verified on a real install.** WhatsApp wasn't installed where
+this was built. The following comes from public forensic write-ups of the Mac
+and iOS store (both Core Data `ChatStorage.sqlite`):
+
+- The path `~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite`.
+- The tables `ZWACHATSESSION` (`Z_PK`, `ZCONTACTJID`, `ZPARTNERNAME`,
+  `ZSESSIONTYPE` 0 = one-to-one and 1 = group, `ZUNREADCOUNT`,
+  `ZLASTMESSAGEDATE`), `ZWAMESSAGE` (`ZCHATSESSION`, `ZISFROMME`,
+  `ZMESSAGEDATE`, `ZTEXT`, `ZMESSAGETYPE`, `ZFROMJID`, `ZGROUPMEMBER`,
+  `ZGROUPEVENTTYPE`, `ZMESSAGESTATUS`), `ZWAGROUPMEMBER` and
+  `ZWAPROFILEPUSHNAME`.
+- Dates in seconds since 2001.
+- The media type numbers.
+- That the app handles the `whatsapp://send` link this way.
+- That its compose field shows its text to Accessibility and sends on Return.
+- That a row in the store means WhatsApp took the message. It may still be
+  queued, waiting for the network.
+
+Check all of these on a real install before shipping.
+
 ## Delegate contract
 
 `await service.delegate.handle(DelegateRequest(platform, workspace_id, channel_id, asker_id,

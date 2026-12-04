@@ -919,6 +919,9 @@ ADDITIONAL_FULL_TESTS = {
     # test's HARBOR_HOME, fake adapters, a stubbed Keychain reader and an in-process
     # TestClient; no Keychain, network, WhatsApp, Slack or Discord.
     "tests/test_platforms.py",
+    # WhatsApp adapter and native reader: invented records, a synthetic ChatStorage
+    # SQLite built by tests/WhatsAppReaderRegression.swift in a temp dir; no WhatsApp.
+    "tests/test_platform_whatsapp.py",
     "tests/test_study_generate.py",
     "tests/test_study_canvas_parse.py",
     "tests/test_study_plan.py",
