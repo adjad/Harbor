@@ -747,3 +747,52 @@ def test_the_estimate_learns_nothing_from_other_calls(monkeypatch, case):
     else:
         seen = _observed_chat(monkeypatch, usage=usage, other_engine_work=True)
     assert seen == []
+
+
+def test_a_busy_engine_inside_the_client_stays_busy_and_counts_toward_the_pause(monkeypatch):
+    # The client's own engine wait raising EngineBusy (a TimeoutError) is a busy
+    # engine, not a call too slow for this Mac.
+    from service.inference import throughput
+    _fixed_budget(monkeypatch, 20.0)
+    reasons = []
+    monkeypatch.setattr("service.debug_capture.record",
+                        lambda kind, **kw: reasons.append(kw.get("reason")) if kind == "summary_status" else None)
+    out = asyncio.run(D.digest_body(_row(0), model=MODEL,
+                                    client=StubClient(error=throughput.EngineBusy("engine busy"))))
+    assert out.startswith("[A digest of this long email was unavailable")
+    assert reasons == ["EngineBusy"] and D._timeouts_in_a_row == 1
+
+
+def test_a_timeout_inside_the_client_before_the_budget_is_not_called_too_slow(monkeypatch):
+    _fixed_budget(monkeypatch, 20.0)
+    reasons = []
+    monkeypatch.setattr("service.debug_capture.record",
+                        lambda kind, **kw: reasons.append(kw.get("reason")) if kind == "summary_status" else None)
+    asyncio.run(D.digest_body(_row(0), model=MODEL, client=StubClient(error=TimeoutError("read"))))
+    assert reasons == ["TimeoutError"]
+    _fixed_budget(monkeypatch, 0.6)
+    asyncio.run(D.digest_body(_row(1), model=MODEL, client=StubClient(delay=2.0)))
+    assert reasons == ["TimeoutError", "LocalTooSlow"]                 # our own budget ran out
+
+
+def test_cached_prompt_tokens_are_not_counted_as_read(monkeypatch):
+    seen = _observed_chat(monkeypatch, usage={"prompt_tokens": 900, "completion_tokens": 120,
+                                              "prompt_tokens_details": {"cached_tokens": 800}})
+    assert len(seen) == 1 and seen[0][:2] == (100, 120)
+    seen = _observed_chat(monkeypatch, usage={"prompt_tokens": 900, "completion_tokens": 120,
+                                              "prompt_tokens_details": {"cached_tokens": "800"}})
+    assert seen == []                                                  # unreadable cache count: learn nothing
+
+
+def test_a_fast_mostly_cached_call_does_not_lower_a_base_m1s_budgets(monkeypatch):
+    from service.inference import omlx_client, throughput
+    _m1(monkeypatch)
+    usage = {"prompt_tokens": 6000, "completion_tokens": 20,
+             "prompt_tokens_details": {"cached_tokens": 5980}}
+    for _ in range(20):                 # fast only because the engine reused the prefix
+        omlx_client._observe_local_call([{"role": "user", "content": "x"}], {"usage": usage}, 0.8)
+    assert throughput.slowdown() == 1.0
+    # Without the cache field the same timings read as a fast Mac (the bug's shape).
+    plain = {"prompt_tokens": 6000, "completion_tokens": 20}
+    omlx_client._observe_local_call([{"role": "user", "content": "x"}], {"usage": plain}, 0.8)
+    assert throughput.slowdown() < 1.0

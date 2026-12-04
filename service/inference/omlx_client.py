@@ -576,10 +576,20 @@ def _observe_local_call(messages, data, elapsed: float) -> None:
         prompt, out = usage.get("prompt_tokens"), usage.get("completion_tokens")
         if type(prompt) is not int or type(out) is not int:
             return
+        # oMLX's prefix cache serves a repeated prefix without reading it again and
+        # reports those tokens here. Counting them as read would make a cached call
+        # look fast and pull every later budget on M1-M4 Macs below their estimate.
+        details = usage.get("prompt_tokens_details")
+        cached = details.get("cached_tokens") if isinstance(details, dict) else None
+        if cached is not None and type(cached) is not int:
+            return
+        cached = max(0, cached or 0)
         from service.inference import throughput
         images = _image_count(messages)
+        if cached and images:
+            return          # which picture tokens came from the cache is unknown
         # The engine's prompt count already includes each picture's tokens.
-        throughput.observe(max(0, prompt - throughput.IMAGE_TOKENS * images), out, elapsed,
+        throughput.observe(max(0, prompt - cached - throughput.IMAGE_TOKENS * images), out, elapsed,
                            images=images)
     except Exception:  # noqa: BLE001 - an estimate never fails a request
         pass

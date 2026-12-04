@@ -614,14 +614,18 @@ async def _call(client, model: str, row: dict, body: str, query: str | None,
         # The cloud model reasons before it writes, inside the same max_tokens.
         from service.inference.remote_policy import cloud_media_budget
         budget = cloud_media_budget(_MAX_TOKENS)
+    budget_left = asyncio.timeout(remaining)
     try:
-        response = await asyncio.wait_for(
-            client.chat(model, request, max_tokens=budget,
-                        **thinking_kwargs(model, on=False)),
-            timeout=remaining)
-    except (TimeoutError, asyncio.TimeoutError):
-        # Our own call was running and did not finish: not a busy engine.
-        raise throughput.LocalTooSlow("digest ran past its budget") from None
+        async with budget_left:
+            response = await client.chat(model, request, max_tokens=budget,
+                                         **thinking_kwargs(model, on=False))
+    except throughput.EngineBusy:
+        raise                   # the client waited on a busy engine: kept as busy
+    except TimeoutError:
+        if budget_left.expired():
+            # Our own call was running and did not finish: not a busy engine.
+            raise throughput.LocalTooSlow("digest ran past its budget") from None
+        raise                   # some other timeout inside the client: unchanged
     debug_capture.record("model_call", model=model, request=request, response=response)
     choice = response["choices"][0]
     text = choice["message"].get("content")
