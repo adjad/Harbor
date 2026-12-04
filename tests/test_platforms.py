@@ -1150,3 +1150,20 @@ def test_reset_deletes_the_platform_tokens_and_data():
         < keys.index("return removeInferenceKeys(service: inferenceService)")
     assert "for account in PlatformCredentialStore.accounts.sorted()" in keys
     assert not {"platforms", "delegate"} & set(harbor_reset.KEEP_ENTRIES)
+
+
+def test_view_chats_names_the_server_or_workspace_of_a_channel(monkeypatch):
+    # Two servers can each have a "#general": the line says which one. A DM does not.
+    connect_fake(monkeypatch)
+    selection.set_discovered("slack", [Channel("C100", "#general", "channel", "T1", "Example Team"),
+                                       Channel("D300", "Sam Rivera", "dm", "T1", "Example Team")])
+    selection.set_selected("slack", ["C100", "D300"])
+    for cid, label, kind, mid in (("C100", "#general", "channel", "g1"), ("D300", "Sam Rivera", "dm", "g2")):
+        store.add(ChatMessage(platform="slack", channel_id=cid, channel_label=label, channel_kind=kind,
+                              sender_id="U1", sender_name="Sam", direction="in", timestamp=NOW - 30,
+                              text="see you", message_id=mid))
+    store.mark_ready("slack")
+    from service.tools.chat_tools import view_chats_impl
+    lines = asyncio.run(view_chats_impl("slack"))
+    assert "Slack channel #general in Example Team — Sam: see you" in lines
+    assert "Slack DM with Sam Rivera — Sam: see you" in lines

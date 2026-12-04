@@ -54,7 +54,15 @@ def _chat_name(adapter, message) -> str:
     from service.platforms.names import clean_name
     kind = _KIND_SHORT.get(message.channel_kind, "channel")
     name = clean_name(message.channel_label) or clean_name(message.channel_id, 40)
-    return f"{adapter.label} {kind} {name}"
+    line = f"{adapter.label} {kind} {name}"
+    # Two servers or workspaces can each have a "#general": name which one,
+    # from the discovered chat, when the label does not already say it.
+    from service.platforms import selection
+    known = selection.channel(adapter.id, message.channel_id)
+    group = clean_name(getattr(known, "group_label", "") or "", 60)
+    if group and message.channel_kind != "dm" and group.casefold() not in name.casefold():
+        line += f" in {group}"
+    return line
 
 
 def _day_bounds(day: str) -> tuple[float, float, str]:
