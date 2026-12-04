@@ -319,13 +319,17 @@ def test_intel_build_on_apple_silicon_is_told_to_get_the_apple_silicon_version(m
     for host in (26, 15):
         monkeypatch.setattr(guide, "host_macos_major", lambda host=host: host)
         check = _check(_status(installed=(), running=False, is_installed=False), "engine")
-        assert check["state"] == "todo" and check["action"] == "wrong_architecture" and "url" not in check
+        # The Intel action, so the setup views show Other options and the remote-only hint.
+        assert check["state"] == "todo" and check["action"] == "unsupported_macos" and "url" not in check
         assert check["title"] == "This is the Intel version of Harbor"
         assert "Download the Apple silicon version" in check["detail"]
+        assert "cloud model" in check["detail"] and "OpenRouter" in check["detail"]
         assert "needs a Mac with Apple silicon" not in check["detail"]
     # A native Apple silicon process never sees it, translated or not (the key is Rosetta's own).
     monkeypatch.setattr(guide.platform, "machine", lambda: "arm64")
-    assert _check(_status(installed=(), running=False, is_installed=False), "engine")["action"] != "wrong_architecture"
+    monkeypatch.setattr(guide, "host_macos_major", lambda: 26)
+    check = _check(_status(installed=(), running=False, is_installed=False), "engine")
+    assert check["title"] != "This is the Intel version of Harbor" and check["action"] != "unsupported_macos"
 
 
 def test_translated_reads_rosetta_and_a_missing_key_is_native(monkeypatch):
