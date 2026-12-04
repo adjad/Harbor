@@ -49,26 +49,42 @@ class FakeTasks:
         self.calls: list[tuple[str, str]] = []
         self.status_override: dict[str, tuple[int, dict]] = {}
         self.next_id = 0
+        self.page_size = 0                    # >0: list results come in pages of this size
+        self.gate: asyncio.Event | None = None  # set: a task listing waits for it
+        self.unreachable = False
 
     def account(self, token, lists, tasks):
         self.data[token] = {"lists": lists, "tasks": tasks}
 
-    def __call__(self, request: httpx.Request) -> httpx.Response:
+    def _page(self, request, items):
+        if not self.page_size:
+            return {"items": items}
+        start = int(request.url.params.get("pageToken") or 0)
+        body = {"items": items[start:start + self.page_size]}
+        if start + self.page_size < len(items):
+            body["nextPageToken"] = str(start + self.page_size)
+        return body
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
         token = request.headers["Authorization"].removeprefix("Bearer ")
         path = unquote(request.url.path.removeprefix("/tasks/v1/"))
         self.calls.append((request.method, path))
+        if self.unreachable:
+            raise httpx.ConnectError("offline", request=request)
+        if self.gate is not None and request.method == "GET" and path.endswith("/tasks"):
+            await self.gate.wait()
         if token in self.status_override:
             code, body = self.status_override[token]
             return httpx.Response(code, json=body)
         world = self.data[token]
         if path == "users/@me/lists":
-            return httpx.Response(200, json={"items": world["lists"]})
+            return httpx.Response(200, json=self._page(request, world["lists"]))
         parts = path.split("/")
         list_id = parts[1]
         tasks = world["tasks"].setdefault(list_id, [])
         if len(parts) == 3 and request.method == "GET":
             assert request.url.params["showCompleted"] == "false"
-            return httpx.Response(200, json={"items": tasks})
+            return httpx.Response(200, json=self._page(request, tasks))
         if len(parts) == 3 and request.method == "POST":
             body = json.loads(request.content)
             self.next_id += 1
@@ -141,7 +157,8 @@ def test_refresh_reads_open_tasks_of_every_list_into_a_private_cache(world):
     assert set(titles) == {"Return the library atlas", "Water the fern", "Pay the plumber",
                            "Ancient overdue", "Sketch the logo draft"}
     atlas = next(r for r in T.rows([PAT]) if r["task_id"] == "t1")
-    assert atlas["source"] == "google_tasks" and atlas["id"] == f"gtask:{PAT}:home:t1"
+    assert atlas["source"] == "google_tasks" and atlas["id"] == f"gtask:{T.account_key(PAT)}:home:t1"
+    assert PAT not in atlas["id"], "no row id names the account"
     assert atlas["due_date"] == iso(0) and atlas["all_day"] and atlas["list_title"] == "Errands"
     assert atlas["notes"] == "Blue tote by the door"
     water = next(r for r in T.rows([PAT]) if r["task_id"] == "t2")
@@ -177,6 +194,8 @@ def test_a_sign_in_without_any_tasks_scope_says_reconnect_and_reads_nothing(worl
     status = T.account_status(PAT)
     assert status["tasks"] == "needs_reconnect" and status["tasks_message"].startswith(T.RECONNECT)
     section = T.search_section("", "all")
+    assert T.RECONNECT not in section, "a declined scope is said in Settings, not in every answer"
+    section = T.search_section("", "all", asked_google=True)
     assert T.RECONNECT in section and PAT in section and "not listed" in section
 
 
@@ -442,3 +461,306 @@ def test_google_task_writes_keep_the_reminder_safety_categories():
     assert {"add_reminder", "update_reminder", "complete_reminder"} <= policy.UNTRUSTED_GATED_TOOLS
     decision = policy.decide("calendar_write", {"title": "plumber"}, tool="cancel_event")
     assert decision.tier != policy.Tier.ALLOW
+
+
+# --- the Workspace MCP server never changes tasks ---------------------------------------------------
+
+@pytest.fixture()
+def workspace_files(tmp_path, monkeypatch):
+    from service import google_workspace as W
+    monkeypatch.setattr(W, "CREDENTIALS_DIR", tmp_path / "google_workspace" / "credentials")
+    accounts = {PAT: {"client_id": "synthetic", "client_secret": "synthetic-secret",
+                      "refresh_token": "fake-refresh-pat", "workspace": True,
+                      "scopes": [G.SCOPE, G.CALENDAR_SCOPE, *W.WORKSPACE_SCOPES, T.TASKS_SCOPE]}}
+    monkeypatch.setattr(G, "connected_accounts", lambda cfg=None: json.loads(json.dumps(accounts)))
+    adopted = []
+
+    def adopt(updates):
+        adopted.append(updates)
+        for email, item in updates.items():
+            accounts[email].update(item)
+        return len(updates)
+    monkeypatch.setattr(G, "adopt_workspace_updates", adopt)
+    monkeypatch.setattr(G, "named_accounts", lambda: set(accounts))
+    monkeypatch.setattr(W, "_server_live", lambda: False)
+    yield W, accounts, adopted
+    W.stop_server_credentials()
+
+
+def test_the_workspace_server_files_never_carry_the_tasks_write_scope(workspace_files):
+    W, accounts, _ = workspace_files
+    assert W.HARBOR_ONLY_SCOPES == (T.TASKS_SCOPE,)
+    W.start_server_credentials()
+    data = json.loads((W.CREDENTIALS_DIR / f"{PAT}.json").read_text())
+    assert T.TASKS_SCOPE not in data["scopes"], "the server's Google client never asks for Tasks writes"
+    assert T.READ_SCOPE in data["scopes"], "its read-only task tools keep working"
+    W.stop_server_credentials()
+    assert T.TASKS_SCOPE in accounts[PAT]["scopes"], "Harbor's own grant is kept"
+
+
+def test_a_server_file_with_the_tasks_scope_the_owner_unticked_is_not_adopted(workspace_files):
+    W, accounts, adopted = workspace_files
+    accounts[PAT]["scopes"] = [s for s in accounts[PAT]["scopes"] if s != T.TASKS_SCOPE]
+    W.start_server_credentials()
+    path = W.CREDENTIALS_DIR / f"{PAT}.json"
+    data = json.loads(path.read_text())
+    data.update(refresh_token="fake-refresh-from-server", scopes=[*data["scopes"], T.TASKS_SCOPE])
+    path.write_text(json.dumps(data))
+    W.stop_server_credentials()
+    assert adopted == [] and accounts[PAT]["refresh_token"] == "fake-refresh-pat"
+    assert T.TASKS_SCOPE not in accounts[PAT]["scopes"]
+
+
+def test_the_mcp_client_never_registers_or_runs_task_changing_workspace_tools(monkeypatch):
+    from service import mcp
+    from service.tools.registry import REGISTRY
+
+    class Server:
+        name = "google_workspace"
+        config = {}
+        running = True
+        tools = [{"name": "list_tasks", "inputSchema": {"type": "object", "properties": {}},
+                  "annotations": {"readOnlyHint": True}},
+                 {"name": "manage_task", "inputSchema": {"type": "object", "properties": {}}},
+                 {"name": "manage_task_list", "inputSchema": {"type": "object", "properties": {}}}]
+        called: list = []
+
+        async def call_tool(self, name, args):
+            self.called.append(name)
+            return "done"
+    manager = mcp.MCPManager()
+    server = Server()
+    manager._register(server)
+    try:
+        assert "mcp_google_workspace_list_tasks" in REGISTRY
+        assert "mcp_google_workspace_manage_task" not in REGISTRY
+        assert "mcp_google_workspace_manage_task_list" not in REGISTRY
+        caller = mcp._make_caller(server, "manage_task", {}, "mcp_google_workspace_manage_task")
+        text = asyncio.run(caller(task_list_id="x", action="delete"))
+        assert "isn't available" in text and server.called == []
+    finally:
+        for name in list(manager._registered):
+            REGISTRY.pop(name, None)
+            mcp.TOOL_PARTS.pop(name, None)
+
+
+# --- corrections, cancels and races ----------------------------------------------------------------
+
+def _apple_store(monkeypatch, tmp_path):
+    from service.assistant.store import AssistantStore
+    from service.tools import assistant_tools
+    store = AssistantStore(tmp_path / "assistant.db")
+    monkeypatch.setattr(assistant_tools, "assistant_store", store)
+    return store
+
+
+def test_a_title_less_correction_moves_the_google_task_just_added(world, monkeypatch, tmp_path):
+    from service.tools import assistant_tools
+    store = _apple_store(monkeypatch, tmp_path)
+    store.add_manual("Older Harbor reminder", time.time() + 7200, kind="reminder")
+    refresh(PAT, SAM)
+    text = asyncio.run(assistant_tools.add_reminder("Collect the dry cleaning", iso(2), task_list="Errands"))
+    assert text.startswith("Reminder set:"), text
+    before = [dict(r) for r in store.active_between(time.time() - 60, None)]
+    text = asyncio.run(assistant_tools.update_reminder(day="today"))
+    assert text.startswith("Reminder updated: “Collect the dry cleaning”"), text
+    assert T.find("Collect the dry cleaning")[0]["due_date"] == iso(0)
+    after = [dict(r) for r in store.active_between(time.time() - 60, None)]
+    assert [(r["title"], r["when_ts"]) for r in after] == [(r["title"], r["when_ts"]) for r in before], \
+        "the unrelated Harbor reminder is untouched"
+    store._db.close()
+
+
+def test_a_title_less_correction_after_a_newer_harbor_reminder_leaves_google_alone(world, monkeypatch, tmp_path):
+    from service.tools import assistant_tools
+    store = _apple_store(monkeypatch, tmp_path)
+    refresh(PAT, SAM)
+    asyncio.run(assistant_tools.add_reminder("Collect the dry cleaning", iso(2), task_list="Errands"))
+    T._last_created["at"] = time.time() - 600          # added ten minutes ago
+    store.add_manual("Fresh Harbor reminder", time.time() + 7200, kind="reminder")
+    asyncio.run(assistant_tools.update_reminder(day="tomorrow"))
+    assert T.find("Collect the dry cleaning")[0]["due_date"] == iso(2)
+    assert not [c for c in world["fake"].calls if c[0] == "PATCH"]
+    store._db.close()
+
+
+def test_cancel_respects_the_date_and_exact_titles_and_asks_when_unsure(world, monkeypatch, tmp_path):
+    from service.tools import assistant_tools
+    store = _apple_store(monkeypatch, tmp_path)
+    home = world["fake"].data["access-pat"]["tasks"]["home"]
+    home += [{"id": "d1", "title": "Call the vet", "status": "needsAction", "due": due(1)},
+             {"id": "d2", "title": "Call the vet", "status": "needsAction", "due": due(4)},
+             {"id": "d3", "title": "Call the vet about the cat", "status": "needsAction", "due": due(2)}]
+    refresh(PAT)
+    plan = assistant_tools.cancel_plan("Call the vet")
+    assert plan.get("needs_input") and "Which one?" in plan["error"], plan
+    plan = assistant_tools.cancel_plan("Call the vet", iso(4) + "T09:00")
+    assert plan["row"]["task_id"] == "d2", plan
+    assert assistant_tools.cancel_plan("Call the vet", iso(3) + "T09:00").get("needs_input"), \
+        "a date no task has matches nothing"
+    # An exact Harbor title beats a partial Google one; an exact Google title beats a partial Harbor one.
+    store.add_manual("Water the fern", time.time() + 7200, kind="reminder")
+    store.add_manual("Pay the plumber invoice", time.time() + 7200, kind="reminder")
+    assert assistant_tools.cancel_plan("Water the fern").get("native") != "google_tasks"
+    assert assistant_tools.cancel_plan("Pay the plumber").get("native") == "google_tasks"
+    store.add_manual("Return the library atlas", time.time() + 7200, kind="reminder")
+    both = assistant_tools.cancel_plan("Return the library atlas")
+    assert both.get("needs_input") and "Google Tasks" in both["error"], both
+    store._db.close()
+
+
+def test_a_read_that_began_before_a_change_never_writes_the_old_state_back(world):
+    async def scenario():
+        await T.refresh_account(PAT)
+        atlas = T.find("library atlas")[0]
+        T._status[PAT]["attempted"] = 0
+        world["fake"].gate = gate = asyncio.Event()
+        reading = asyncio.create_task(T.refresh_account(PAT))
+        await asyncio.sleep(0.05)
+        completing = asyncio.create_task(T.complete(atlas))
+        await asyncio.sleep(0.05)
+        assert not [c for c in world["fake"].calls if c[0] == "PATCH"], "the write waits for the read"
+        gate.set()
+        await reading
+        return await completing
+    ok, message = asyncio.run(scenario())
+    assert ok, message
+    assert not T.find("library atlas"), "the completed task does not come back"
+
+
+def test_a_write_landing_after_disconnect_erase_does_not_recreate_the_copy(world):
+    refresh(PAT)
+    atlas = T.find("library atlas")[0]
+    fake = world["fake"]
+    original = fake.__call__
+
+    async def erase_mid_write(request):
+        if request.method == "PATCH":
+            T.erase(PAT)                    # Disconnect & erase while Google takes the write
+        return await original(request)
+    T._transport = httpx.MockTransport(erase_mid_write)
+    ok, _ = asyncio.run(T.complete(atlas))
+    assert PAT not in json.loads(T.CACHE_PATH.read_text())["accounts"]
+    assert T.rows([PAT]) == []
+
+
+# --- partial and old copies ---------------------------------------------------------------------------
+
+def test_lists_and_tasks_are_read_page_by_page(world):
+    world["fake"].page_size = 1
+    refresh(PAT)
+    assert {r["task_id"] for r in T.rows([PAT])} == {"t1", "t2", "t5", "t6", "w1"}
+    assert not T.coverage()["partial"]
+
+
+def test_a_capped_list_is_said_to_be_incomplete(world, monkeypatch):
+    world["fake"].page_size = 2
+    monkeypatch.setattr(T, "MAX_TASKS_PER_LIST", 2)
+    monkeypatch.setattr(T, "MAX_LISTS", 1)
+    refresh(PAT)
+    partial = T.coverage()["partial"][PAT]
+    assert "first 1 lists" in partial and "“Errands”" in partial and "not complete" in partial
+    assert "not complete" in T.search_section("", "all")
+
+
+def test_google_unreachable_keeps_the_copy_says_so_and_does_not_hold_ask(world):
+    refresh(PAT, SAM)
+    world["fake"].unreachable = True
+    T._status[PAT]["attempted"] = 0
+    refresh(PAT)
+    assert T.rows([PAT]), "the last copy still answers"
+    section = T.search_section("", "all")
+    assert "couldn't be reached" in section and "may be out of date" in section
+    # A search right after: the account that just failed is not waited on again.
+    T._load()["accounts"][PAT]["synced_at"] = time.time() - 3600
+    calls = len(world["fake"].calls)
+    started = time.monotonic()
+    asyncio.run(T.refresh_if_stale())
+    assert time.monotonic() - started < 1.0
+    assert world["fake"].calls[calls:] == [], "no Google call while the last one just failed"
+
+
+def test_get_upcoming_says_when_the_google_copy_is_old(world, monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+    from service.tools import assistant_tools
+    store = _apple_store(monkeypatch, tmp_path)
+    monkeypatch.setattr("service.assistant.sync_status.ensure_sources", AsyncMock(return_value={"sources": [
+        {"id": "calendar", "label": "Calendar", "state": "ready"},
+        {"id": "reminders", "label": "Reminders", "state": "ready"}]}))
+    refresh(PAT, SAM)
+    world["fake"].unreachable = True
+    T._status[PAT]["attempted"] = 0
+    refresh(PAT)
+    text = asyncio.run(assistant_tools.get_upcoming(days=7))
+    assert "may be out of date" in text, text
+    store._db.close()
+
+
+def test_search_reminders_names_a_missing_scope_only_when_google_is_asked_about(world, monkeypatch):
+    from service.tools import assistant_tools
+    from service.tools.self_send import mark_turn
+    world["accounts"][PAT]["scopes"] = [G.SCOPE, G.CALENDAR_SCOPE]
+
+    async def apple(query, scope):
+        return "A current Reminders read found no active match for ''."
+    monkeypatch.setattr(assistant_tools, "_search_reminders", apple)
+    monkeypatch.setattr(assistant_tools, "_reminders_brief", lambda q, s: "")
+    mark_turn("what reminders do I have today")
+    assert T.RECONNECT not in asyncio.run(assistant_tools.search_reminders("", "today"))
+    mark_turn("what's on my Google Tasks list")
+    text = asyncio.run(assistant_tools.search_reminders("google tasks", "all"))
+    assert T.RECONNECT in text and "Book the tuner" in text
+    mark_turn("")
+
+
+# --- the Day's rows -------------------------------------------------------------------------------------
+
+def _day_client(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    import service.main as main
+    from service.assistant import store as store_module
+    from service.assistant.store import AssistantStore
+    from service.tools import schedule_extras
+    store = AssistantStore(tmp_path / "assistant.db")
+    monkeypatch.setattr(store_module, "assistant_store", store)
+    monkeypatch.setattr(schedule_extras, "_store", store)
+    return TestClient(main.app), store
+
+
+def test_day_ids_and_references_never_name_the_account(world, monkeypatch, tmp_path):
+    from service.assistant import daily_workspace as dw
+    _, store = _day_client(monkeypatch, tmp_path)
+    refresh(PAT)
+    now = time.time()
+    records = T.day_records(now - 86400, now + 86400, now)
+    assert records and not [r for r in records if PAT in json.dumps(r)]
+    store._db.close()
+
+
+def test_needs_you_cancel_deletes_a_dated_google_task(world, monkeypatch, tmp_path):
+    from service.assistant.daily_workspace import key
+    client, store = _day_client(monkeypatch, tmp_path)
+    refresh(PAT)
+    plumber = T.find("plumber")[0]
+    response = client.post(f"/assistant/needs_you/{key('reminders', plumber['id'])}/cancel",
+                           json={"title": plumber["title"], "due_ts": plumber["when_ts"]})
+    assert response.status_code == 200, response.text
+    assert all(t["id"] != "t5" for t in world["fake"].data["access-pat"]["tasks"]["home"])
+    assert not T.find("plumber")
+    store._db.close()
+
+
+def test_an_undated_google_task_is_done_from_the_day_and_never_called_gone(world, monkeypatch, tmp_path):
+    from service.assistant.daily_workspace import key, needs_you_fingerprint, clean
+    client, store = _day_client(monkeypatch, tmp_path)
+    refresh(PAT)
+    fern = T.find("Water the fern")[0]
+    item = key("reminders", fern["id"])
+    response = client.post(f"/assistant/needs_you/{item}/cancel", json={"title": fern["title"], "due_ts": 0})
+    assert response.status_code == 409 and "no due date" in response.json()["detail"]
+    assert "no longer in your list" not in response.text
+    response = client.post(f"/assistant/needs_you/{item}/done",
+                           json={"fingerprint": needs_you_fingerprint(clean(fern["title"]), None)})
+    assert response.status_code == 200, response.text
+    assert not T.find("Water the fern")
+    store._db.close()
