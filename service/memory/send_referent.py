@@ -44,7 +44,10 @@ SEND_TOOLS = {"send_message": ("text",), "draft_message": ("text",),
               "send_email": ("body",), "draft_email": ("body",),
               "schedule_send": ("body", "text")}
 
-_VERB = r"(?:send|text|forward|fwd|share|message|msg|email|e-mail|mail|pass|shoot|drop|imessage)"
+_VERB = r"(?:send|text|forward|fwd|share|message|msg|email|e-mail|mail|shoot|imessage)"
+# "pass" and "drop" also decline ("I'll pass on that", "drop it"): they point
+# only when a destination follows ("pass this along to Sam", "drop this in the chat").
+_PASS_DROP = r"(?:pass|drop)"
 _THING = (r"(?:this|that|these|those|the\s+above|all\s+(?:of\s+)?(?:this|that)|"
           r"(?:this|that|the|your)\s+(?:list|plan|schedule|summary|answer|reply|rundown|breakdown|recap|info|agenda)|"
           r"what\s+you\s+(?:just\s+)?(?:said|wrote|sent|told\s+me|gave\s+me))")
@@ -54,6 +57,9 @@ _THING = (r"(?:this|that|these|those|the\s+above|all\s+(?:of\s+)?(?:this|that)|"
 _POINTER_THEN_DEST = re.compile(
     rf"\b{_VERB}(?:\s+(?:it\s+)?(?:over|along|on))?\s+{_THING}"
     rf"(?:\s+(?:over|along|on))?(?=\s*(?:to|with|over\s+to|via|by|through|on|please|[.!?]|$))", re.I)
+_PASS_DROP_THEN_DEST = re.compile(
+    rf"\b{_PASS_DROP}(?:\s+(?:it\s+)?(?:over|along|on))?\s+{_THING}"
+    rf"(?:\s+(?:over|along|on))?(?=\s+(?:to|over\s+to|in|into|via)\b)", re.I)
 # "text Trishy this", "send mom the above": verb, one or two name words, pointer, end.
 _DEST_THEN_POINTER = re.compile(
     rf"\b{_VERB}\s+(?!me\b)[\w'’.-]+(?:\s+[\w'’.-]+)?\s+{_THING}\s*[.!?]*\s*$", re.I)
@@ -124,7 +130,8 @@ def points_at_answer(prompt: str) -> bool:
     text = (prompt or "").strip()
     if not text or _OWN_BODY.search(text) or len(text.split()) > _MAX_POINTER_WORDS:
         return False
-    return bool(_POINTER_THEN_DEST.search(text) or _DEST_THEN_POINTER.search(text))
+    return bool(_POINTER_THEN_DEST.search(text) or _DEST_THEN_POINTER.search(text)
+                or _PASS_DROP_THEN_DEST.search(text))
 
 
 def _short_answer(prompt: str) -> bool:

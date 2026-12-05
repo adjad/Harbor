@@ -87,6 +87,25 @@ def test_an_answer_that_only_mentions_texting_is_still_bound(answer):
     assert sr.referent([("what's tomorrow", answer)], "send this to mom") == sr.for_text(answer)
 
 
+YOGA = ("There's a beginner yoga class at 6 PM at the community center, about ten minutes away.\n\n"
+        "Would you like me to add it to your calendar?")
+
+
+@pytest.mark.parametrize("prompt", [
+    "I'll pass on that", "pass on that.", "drop that", "let's drop this.", "pass on this please",
+    "I'll pass", "drop it", "I think I'll pass on that one"])
+def test_passing_on_or_dropping_an_answer_is_a_decline_not_a_send(prompt):
+    assert not sr.points_at_answer(prompt), prompt
+    assert sr.referent([("anything fun tonight?", YOGA)], prompt) is None, prompt
+
+
+@pytest.mark.parametrize("prompt", [
+    "pass this along to Sam", "pass that on to mom", "drop this in the family chat",
+    "can you pass this to Robin?"])
+def test_passing_or_dropping_it_somewhere_still_sends_it(prompt):
+    assert "beginner yoga class" in sr.referent([("anything fun tonight?", YOGA)], prompt), prompt
+
+
 def test_the_chain_is_short_lived():
     history = [("what's tomorrow", PLAN), ("send this to robn", ASK_WHO),
                ("robin", "Text or email?"), ("text", "Which number?"), ("the mobile", "Home or work?")]
