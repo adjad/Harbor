@@ -39,7 +39,12 @@ everything under `~/.moe` except the engine's models.
   removed. A key item already there under this service and account is reused as it is,
   and its access list isn't checked: a program running as the person could plant one
   beforehand that trusts every app. Such a program can already read `~/.moe` while
-  Harbor runs.
+  Harbor runs. When Harbor saves the key where an item already is (the recovery key
+  over one that couldn't be read, say), it deletes that item and adds a new one, so the
+  new item has the access list above, not the old one's. If the new one can't be added
+  after that, the save fails as any other does: turning on rolls back before anything is
+  encrypted, and a recovery key opens the vault for this run only, so the next launch
+  asks for it again.
 
   The login keychain is a file, `~/Library/Keychains/login.keychain-db`, protected by
   the login password. Time Machine, Migration Assistant and any copy of the disk carry

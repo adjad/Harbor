@@ -326,13 +326,24 @@ enum HarborVault {
             return access
         }
 
+        /// An item already there (one the recovery key replaces, say) is deleted and added again,
+        /// never updated: an update keeps that item's access list, which may trust an earlier
+        /// build or, if planted, every app. Every caller still holds the key it saves, so an add
+        /// that fails after the delete throws like any other failed save: enable rolls back
+        /// before anything is encrypted (it reads a new key back first), the recovery key keeps
+        /// the vault open for this run only, and a copy from the old place leaves that one there.
         func save(_ key: Data) throws {
             var fields = Self.item(key)
             fields[kSecAttrAccess as String] = try Self.access()
             var status = SecItemAdd(fields as CFDictionary, nil)
             if status == errSecDuplicateItem {
-                status = SecItemUpdate(Self.query(.login) as CFDictionary,
-                                       [kSecValueData as String: key] as CFDictionary)
+                var replacement = Self.item(key)
+                replacement[kSecAttrAccess as String] = try Self.access()   // made before anything is deleted
+                let removed = SecItemDelete(Self.query(.login) as CFDictionary)
+                guard removed == errSecSuccess || removed == errSecItemNotFound else {
+                    throw Failure.unavailable("Harbor couldn't replace its vault key in the Keychain (\(removed)).")
+                }
+                status = SecItemAdd(replacement as CFDictionary, nil)
             }
             guard status == errSecSuccess else {
                 throw Failure.unavailable("Harbor couldn't save its vault key in the Keychain (\(status)).")

@@ -426,6 +426,26 @@ def test_a_key_that_cant_be_read_still_offers_the_recovery_key():
     assert "key: the recovery key is offered when the key can't be read" in checks
 
 
+def test_a_key_saved_where_an_item_already_is_replaces_it_with_harbors_own_access_list():
+    """SecItemUpdate keeps the old item's access list (an earlier build's, or a planted one
+    that trusts every app), so save deletes that item and adds the key again with Harbor's
+    own. The replacement's access list is made before anything is deleted, and an add that
+    fails after the delete throws like any other failed save: every caller still holds the
+    key, and enable reads a new key back before anything is encrypted with it."""
+    swift = _swift("HarborVault.swift")
+    save = _body(swift, "        func save(_ key: Data) throws {", "\n        }\n")
+    assert "SecItemUpdate" not in swift
+    duplicate = save[save.index("if status == errSecDuplicateItem {"):]
+    made = duplicate.index("replacement[kSecAttrAccess as String] = try Self.access()")
+    deleted = duplicate.index("SecItemDelete(Self.query(.login) as CFDictionary)")
+    refused = duplicate.index("throw Failure.unavailable", deleted)
+    added = duplicate.index("status = SecItemAdd(replacement as CFDictionary, nil)")
+    assert made < deleted < refused < added < duplicate.index("guard status == errSecSuccess else {")
+    enable = _body(swift, "static func enable(", "static func eraseLeftoverPlainCopy(")
+    assert enable.index("try keys.save(key)") < enable.index("guard try keys.load() == key else {") \
+        < enable.index("try createImage(layout, key: key)")
+
+
 def test_a_vault_opened_at_launch_is_never_left_open_when_harbor_does_not_start():
     """A recovery key that opened the vault but couldn't be saved (the login keychain's
     update denied, or the keychain locked) keeps it open for this run, as docs/vault.md
