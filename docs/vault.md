@@ -169,13 +169,26 @@ outside again, but the engine's entries there are erased only once they are prov
 stale copy:
 
 - `~/.moe/engine` carries the mark of a move (an older Harbor ran after this one moved
-  the state in, say, and wrote it all outside again); or
-- `~/.moe/engine` holds every folder, link and file of those entries, at the same place,
-  a link with the same target and a file with the same size and SHA-256, as the move
-  compares them. A file only in `~/.moe/engine` doesn't count against it, since the
-  engine goes on writing there; one missing there, or different, does. The mark is
-  written before anything is erased, so an erase cut short finishes at a later start
-  even after the engine has written over its copy.
+  the state in, say, and wrote it all outside again). The mark is never checked again,
+  and `rm -rf ~/.moe/engine/*` leaves it in place, so while the folder outside holds
+  `base/settings.json` and `~/.moe/engine` has no `base/settings.json` of its own, the
+  mark proves nothing: the file outside may be the only copy of the engine's settings
+  and key, and the outcome names it as missing there. The engine writes its own at its
+  next start, and from then on the mark counts again; or
+- `~/.moe/engine` holds every folder and file of those entries, at the same place, a
+  file with the same size and SHA-256, as the move compares them. A link outside is
+  never matched this way, so only the mark proves such a copy stale: it could only be
+  matched by a link in `~/.moe/engine`, and any link there stops every erase (below).
+  A file only in `~/.moe/engine` doesn't count against it, since the engine goes on
+  writing there; one missing there, or different, does. Kinds and sizes are compared
+  first, the log, pid file and records before `base/`, `home/` and `tmp/`, and a file
+  is read for its SHA-256 only once every size matches, so the comparison that repeats
+  at every start while the state stays outside usually stops at a log or pid file the
+  engine has rewritten without reading the prompt cache. The mark is written before
+  anything is erased, so an erase cut short finishes at a later start even after the
+  engine has written over its copy. Since comparing can take a while, whether an engine
+  may run from the folder outside is asked again once the mark is written; if one may,
+  nothing is erased until a later start.
 
 Otherwise `~/.moe/engine` was made some other way (by hand, by a script, or by an engine
 that started on an empty folder there), and the folder outside may hold the only copy of

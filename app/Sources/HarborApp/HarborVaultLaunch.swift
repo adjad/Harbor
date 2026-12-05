@@ -31,9 +31,9 @@ enum HarborVaultLaunch {
                     HarborVault.eraseLeftoverPlainCopy(.standard)
                     return true
                 } catch let error where HarborVault.isUnlocked(.standard) {
-                    // The key opened the vault but couldn't be saved in the login keychain (its
-                    // update denied, or the keychain locked): it stays open for this run, and the
-                    // next launch reads the Keychain again (docs/vault.md, Recovery).
+                    // The key opened the vault but couldn't be saved in the login keychain (the
+                    // old item couldn't be replaced, or the keychain is locked): it stays open for
+                    // this run, and the next launch reads the Keychain again (docs/vault.md, Recovery).
                     NSLog("%@", "Harbor vault: opened with the recovery key, which couldn't be saved: \(error)")
                     HarborVault.eraseLeftoverPlainCopy(.standard)
                     return true

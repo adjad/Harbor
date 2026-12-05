@@ -447,8 +447,8 @@ def test_a_key_saved_where_an_item_already_is_replaces_it_with_harbors_own_acces
 
 
 def test_a_vault_opened_at_launch_is_never_left_open_when_harbor_does_not_start():
-    """A recovery key that opened the vault but couldn't be saved (the login keychain's
-    update denied, or the keychain locked) keeps it open for this run, as docs/vault.md
+    """A recovery key that opened the vault but couldn't be saved (the old item couldn't be
+    replaced, or the keychain is locked) keeps it open for this run, as docs/vault.md
     says, instead of an alert whose Quit left it open. Every way launch refuses to start
     Harbor locks the vault first: AppDelegate then exits without the quit path, which is
     where the vault is otherwise locked."""
@@ -941,9 +941,10 @@ def test_an_engine_folder_made_without_the_move_never_costs_the_state_outside(
     """~/.moe/engine can exist before the move ran: a folder made by hand or by a script, or
     one an engine started on. With no note and no mark from a move, the state outside is the
     only copy of the engine's settings and key, per-model settings, prompt cache and log, so it
-    is never erased until ~/.moe/engine holds every one of its files, links and folders as they
-    are. Until then it stays where it is, nothing is merged into the folder in the vault, and
-    every start says so in the log as a warning."""
+    is never erased until ~/.moe/engine holds every one of its files and folders as they are
+    (state outside that holds a link never matches: a link in ~/.moe/engine stops the erase).
+    Until then it stays where it is, nothing is merged into the folder in the vault, and every
+    start says so in the log as a warning."""
     import logging
     outside, state = older_vault(user_home)
     inside = unlocked / "engine"
@@ -985,8 +986,8 @@ def test_an_engine_folder_made_without_the_move_never_costs_the_state_outside(
 
 
 def test_an_engine_folder_holding_the_same_state_lets_the_copy_outside_go(user_home, unlocked):
-    """With no note and no mark, a ~/.moe/engine that holds every folder, link and file of the
-    state outside as it is (by the move's own SHA-256 check) proves it a stale copy. What is
+    """With no note and no mark, a ~/.moe/engine that holds every folder and file of the state
+    outside as it is (by the move's own SHA-256 check) proves it a stale copy. What is
     only in the vault never stops that: the engine writes on there once it uses the folder.
     The mark is written before anything is erased, and what is only inside stays."""
     outside, state = older_vault(user_home)
