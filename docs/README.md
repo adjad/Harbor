@@ -55,6 +55,7 @@ Start with the root [README](../README.md) for what Harbor is and how to run it.
 ## Audits and backlog
 
 - [OPTIMIZATION_BACKLOG.md](OPTIMIZATION_BACKLOG.md)
+- [PERFORMANCE.md](PERFORMANCE.md) — UI/backend speed: the perf harness, before/after numbers.
 - [STABILITY_PLAN.md](STABILITY_PLAN.md)
 
 ## Working in this repo
