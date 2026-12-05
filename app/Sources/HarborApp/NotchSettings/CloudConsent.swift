@@ -21,6 +21,12 @@ enum CloudConsent {
     static let defaultsKey = "HarborCloudConsents"
     static let superModel = "super_model"
 
+    /// The waits, in seconds, before Harbor looks again at the saved cloud settings when the
+    /// launch question couldn't be decided: a cloud save was running, or the settings
+    /// couldn't be read. About a minute and a half in all, then it waits for the service
+    /// to come up again.
+    static let lookAgainAfter: [Double] = [3, 6, 12, 24, 45]
+
     /// Said under the provider when OpenRouter is chosen: it passes requests on to
     /// the model's own provider, whose rules differ.
     static let openRouterNote = "OpenRouter passes what Harbor sends to the provider of the model you pick. "
