@@ -392,7 +392,8 @@ def test_turning_on_without_a_number_waits_for_one_instead_of_snapping_back(clie
     assert ".onSubmit { submit(shown) }" in view           # Return saves, like the pill
     assert "case .askForNumber:" in view and "waitingForNumber = true" in view
     assert "TextMeFlow.refusal(detail: detail)" in view     # a refusal is always words
-    assert "TextMeFlow.afterLostReply(" in view and "TextMeFlow.lostLine" in view   # judged by a re-read
+    assert "TextMeFlow.afterLostReply(" in view and "TextMeFlow.lostReplyLine(outcome)" in view  # judged by a re-read
+    assert "Couldn't reach Harbor's service" not in flow   # the re-read answered, so never "couldn't reach"
     assert "TextMeFlow.showsSave(" in view and "trimmingCharacters(in: .whitespaces)" not in view
     assert "TextMeFlow.savedLine(handle: confirmed.handle)" in view
     assert 'NotchSettingsChrome.field("Your phone number"' in view   # no look-alike placeholder
