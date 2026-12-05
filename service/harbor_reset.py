@@ -97,6 +97,11 @@ KEEP_ENTRIES = frozenset({
     ".helper-transaction.json",        # an in-flight keychain-helper transaction (recovery marker)
     "omlx-runtime-authorization.json", # attestation pin for the person's own oMLX runtime
     ".provisioning.lock", ".config.lock", ".engine-mode.lock",   # empty lock files other processes may hold
+    # With the encrypted vault on, ~/.moe is the vault volume's root (service/vault.py).
+    ".harbor-vault",                   # vault.MARKER: without it the vault won't open again
+    ".metadata_never_index",           # keeps Spotlight from indexing the volume
+    # The volume's own housekeeping, owned by macOS (HarborVault.volumeHousekeeping).
+    ".fseventsd", ".Spotlight-V100", ".Trashes", ".TemporaryItems", ".DocumentRevisions-V100",
 })
 # Inside engine/: deleted even though the engine is kept (its log can hold request text).
 # engine.log.1 is the log a start set aside when it had grown large (engine.manager._rotate_log).

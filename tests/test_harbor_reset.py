@@ -57,6 +57,10 @@ DELETED = {
 }
 KEPT = {"engine", "config.yaml", "provisioning", ".credential-generation", ".helper-transaction.json",
         "omlx-runtime-authorization.json", ".provisioning.lock", ".config.lock", ".engine-mode.lock"}
+# With the encrypted vault on, ~/.moe is the vault volume's root: its marker and the
+# volume's own housekeeping (HarborVault.volumeHousekeeping) stay.
+VAULT_KEPT = {".harbor-vault", ".metadata_never_index", ".fseventsd", ".Spotlight-V100", ".Trashes",
+              ".TemporaryItems", ".DocumentRevisions-V100"}
 MODEL = "engine/models/Jundot/gemma-4-E4B-it-oQ4e-mtp/model.safetensors"
 CONFIG = {
     "engine": {"mode": "bundled", "port": 8791},
@@ -165,11 +169,28 @@ def test_config_keeps_only_the_engine_and_model_choice(world):
 
 
 def test_the_keep_list_is_explicit():
-    assert R.KEEP_ENTRIES == frozenset(KEPT | {R.MARKER, R.APP_DONE})
+    assert R.KEEP_ENTRIES == frozenset(KEPT | VAULT_KEPT | {R.MARKER, R.APP_DONE})
     assert R.MARKER == ".reset-pending" and R.APP_DONE == ".reset-pending.app" and R.MAX_ATTEMPTS == 3
     assert R.ENGINE_DELETE == frozenset({"engine.log", "engine.log.1"})
     assert R.ENGINE_CACHES == ("base/cache", "base/logs")
     assert R.trimmed_config(None) == {} and R.trimmed_config(["x"]) == {}
+
+
+def test_reset_inside_the_vault_keeps_its_marker_and_volume_files(world):
+    """With the vault on, ~/.moe is the vault's volume: without its marker the app
+    can't open the vault again and the service won't start."""
+    home, user = world["home"], world["user"]
+    from service import vault
+    _write(home / vault.MARKER, "")
+    _write(home / ".metadata_never_index", "")
+    _write(home / ".fseventsd" / "fseventsd-uuid", "")
+    result = R.erase_home(home, user)
+    assert (home / vault.MARKER).is_file()
+    assert (home / ".metadata_never_index").is_file(), "Spotlight stays off for the volume"
+    assert (home / ".fseventsd" / "fseventsd-uuid").exists()
+    assert {vault.MARKER, ".metadata_never_index", ".fseventsd"} <= set(result["kept"])
+    assert not (home / "sessions.db").exists() and result["failed"] == []
+    assert R.leftover_entries(home) == []
 
 
 def test_a_linked_config_is_dropped_not_followed(world):
