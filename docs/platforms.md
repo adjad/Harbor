@@ -908,6 +908,8 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
     by a backfill of the picked chats. It covers 2 days or the time since the
     last read, up to 100 messages a chat, plus the new replies in up to 5
     threads.
+  - Chats picked while the listener runs are read at once the same way
+    (`on_selection_changed`), not at the next `hello` or poll.
   - Only one read of the picked chats runs at a time. A `hello` during a
     backfill asks for one more pass afterwards, not a second one alongside.
   - History reads (`conversations.history` and `conversations.replies`) are

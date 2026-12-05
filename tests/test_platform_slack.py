@@ -626,6 +626,28 @@ def test_reconnects_after_refresh_and_backfills_each_time(tokens):
     assert len(sessions[1].sent) == 1
 
 
+def test_a_chat_picked_after_hello_gets_its_history_now(tokens, slack_in_registry):
+    # The usual order: connect (hello, a backfill of nothing picked), then pick.
+    from service.platforms import api
+    fake, adapter, sessions, _ = socket_setup(tokens, [[{"type": "hello"}]])
+    fake.history = {"C0GEN": [msg("C0GEN", 20 * 3600, "sam sent this this morning")]}
+    registry._adapters["slack"] = adapter
+
+    async def run():
+        await connect_and_discover(adapter, picked=[])
+        await adapter.start_listener(store.add)
+        await until(lambda: store.sync_state("slack") == "ready")
+        assert fake.called("conversations.history") == []
+        await api.set_channels("slack", {"selected": ["C0GEN"]})
+        await until(lambda: store.messages("slack"))
+        status = adapter.status()
+        await adapter.stop_listener()
+        return status
+    status = asyncio.run(run())
+    assert [m.text for m in store.messages("slack")] == ["sam sent this this morning"]
+    assert "live" in status.detail and fake.sessions_opened == 1
+
+
 def test_socket_failures_back_off_then_fall_back_to_polling(tokens):
     fake, adapter, sessions, slept = socket_setup(tokens, [])
     fake.history = {"C0GEN": [msg("C0GEN", 60, "polled in")]}

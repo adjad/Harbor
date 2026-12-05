@@ -555,7 +555,8 @@ class SlackAdapter(PlatformAdapter):
     def on_selection_changed(self, added: list[str]) -> None:
         """Chats just picked: a chat picked again had its messages erased when
         it was unpicked, so what was read of it is forgotten and its next read
-        takes its whole window again."""
+        takes its whole window again. While listening, that read starts now
+        (with Socket Mode up, the next one would wait for the next hello)."""
         rt = self.__dict__.get("_runtime")
         if rt is None:
             return
@@ -563,6 +564,9 @@ class SlackAdapter(PlatformAdapter):
             rt.last_ts.pop(channel_id, None)
             rt.rescanned.pop(channel_id, None)
             rt.threads.pop(channel_id, None)
+        if (added and rt.conn is not None and rt.sink is not None and rt.mode
+                and rt.task is not None and not rt.task.done()):
+            self._request_backfill()
 
     def _spend_history(self) -> None:
         rt = self._rt
