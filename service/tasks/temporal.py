@@ -163,11 +163,8 @@ def resolve_named_time(text: str, *, now: datetime | None = None,
         try:
             # resolve_when's bare-clock path expects a naive local datetime.
             # Attach the caller's zone only after it resolves the clock on
-            # the explicitly selected date. It resolves the next such clock
-            # after "now", so start just before the date: 12am and midnight
-            # are then that date's 00:00, not the next day's.
-            resolved, _ = resolve_when(
-                clock_phrase, now=day.replace(tzinfo=None) - timedelta(microseconds=1))
+            # the explicitly selected date.
+            resolved, _ = resolve_when(clock_phrase, now=day.replace(tzinfo=None))
         except BadWhen:
             return None, ""
         chosen = resolved.replace(second=0, microsecond=0, tzinfo=now.tzinfo)
