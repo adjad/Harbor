@@ -440,7 +440,9 @@ final class ChatStore: ObservableObject {
         // Cloud settings can change in another window; re-read them as the turn starts.
         Task { await refreshCloudUse() }
         do {
-            guard let selection = try AssistantTaskCorpusCommand.resolve(text) else {
+            // The corpus runner is a developer tool, offered only in Debug Mode, as in
+            // the notch; otherwise /corpus … is an ordinary prompt.
+            guard debugMode, let selection = try AssistantTaskCorpusCommand.resolve(text) else {
                 send(text, attachmentName: attachmentName, image: image)
                 return
             }

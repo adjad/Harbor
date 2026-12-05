@@ -158,7 +158,7 @@ struct ChatStoreChecks {
             let backend = ScriptedBackend()
             let data = Data(#"{"id":"LIVE-001","split":"live","mode":"live","category":"messages","difficulty":"basic","target":"Example Person","token":"t1","conversation":[{"role":"user","content":"Read my recent messages with Example Person."}],"setup":"local","expected":{"tools":["view_messages"],"behavior":["Verify the source quote."]},"risk":"read_only"}"#.utf8)
             backend.liveCases = [try! JSONDecoder().decode(AssistantTaskCorpusCase.self, from: data)]
-            let catalogStore = ChatStore(backend: backend)
+            let catalogStore = ChatStore(backend: backend, debug: { true })
             catalogStore.submit("/corpus list")
             await settle(200)
             check(catalogStore.selected?.messages.count == 3, "catalog uses separate header, case and command entries")
@@ -171,7 +171,7 @@ struct ChatStoreChecks {
                 ev("tool_result", ["id": "read1", "result": "Example Person: source quotation"]),
                 ev("text", ["text": "An answer grounded in the source."]), ev("done")
             ] }
-            let store = ChatStore(backend: backend)
+            let store = ChatStore(backend: backend, debug: { true })
             store.submit("/corpus smoke")
             await settle(500)
             let conversation = store.selected!
@@ -183,6 +183,23 @@ struct ChatStoreChecks {
             check(reply.tools.first?.result.contains("source quotation") == true, "real source output stays inspectable")
             check(conversation.sessionId.isEmpty, "corpus does not reuse a saved session")
             check(conversation.messages.last!.text.contains("1/1"), "summary counts verified model completions")
+        }
+        // With Debug Mode off the window's composer runs no corpus: /corpus … is an
+        // ordinary prompt there, as it is in the notch.
+        do {
+            let backend = ScriptedBackend()
+            let data = Data(#"{"id":"LIVE-001","split":"live","mode":"live","category":"messages","difficulty":"basic","target":"Example Person","token":"t1","conversation":[{"role":"user","content":"Read my recent messages with Example Person."}],"setup":"local","expected":{"tools":["view_messages"],"behavior":["Verify the source quote."]},"risk":"read_only"}"#.utf8)
+            backend.liveCases = [try! JSONDecoder().decode(AssistantTaskCorpusCase.self, from: data)]
+            backend.script = { _ in [ev("delta", ["text": "An ordinary answer."]), ev("done")] }
+            let store = ChatStore(backend: backend)
+            for command in ["/corpus smoke", "/corpus all normal", "/corpus list"] {
+                store.submit(command)
+                await settle(300)
+            }
+            check(backend.liveRuns.isEmpty && backend.normalRuns.isEmpty
+                    && backend.runs.map(\.prompt) == ["/corpus smoke", "/corpus all normal", "/corpus list"]
+                    && !store.conversations.contains { $0.corpusRunning || $0.corpusTotal > 0 },
+                  "without Debug Mode the window starts no corpus run: \(backend.runs.map(\.prompt))")
         }
         // /corpus export: parsing, help, and the files it writes.
         do {
@@ -202,7 +219,7 @@ struct ChatStoreChecks {
                 ev("tool_result", ["id": "read1", "result": "Example Person: source quotation"]),
                 ev("text", ["text": "Line one\nLine two, \"quoted\""]), ev("done")
             ] }
-            let store = ChatStore(backend: backend)
+            let store = ChatStore(backend: backend, debug: { true })
             // TMPDIR, not FileManager's temporaryDirectory: Foundation ignores TMPDIR, and
             // the runner's per-gate directory is the one place a fixture may write.
             let scratch = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(),
@@ -294,7 +311,7 @@ struct ChatStoreChecks {
             backend.promptsStatuses = [running, running, finished]
             backend.promptResults = [result]
             backend.promptsExport = ("# prompts run", "case_id\r\n")
-            let store = ChatStore(backend: backend)
+            let store = ChatStore(backend: backend, debug: { true })
             let scratch = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(),
                               isDirectory: true).appendingPathComponent("prompts-export-\(UUID().uuidString)")
             store.exportDirectory = { scratch }
@@ -343,7 +360,7 @@ struct ChatStoreChecks {
                 ev("tool_result", ["id": "w", "result": "User denied add_reminder."]),
                 ev("text", ["text": "The full answer, as Harbor says it."]), ev("done")
             ] }
-            let store = ChatStore(backend: backend)
+            let store = ChatStore(backend: backend, debug: { true })
             store.submit("/corpus smoke normal")
             await settle(500)
             let run = store.selected!
@@ -759,7 +776,7 @@ struct ChatStoreChecks {
                 ev("delta", ["text": "You have "]), ev("delta", ["text": "**4** "]), ev("delta", ["text": "messages."]),
                 ev("done"),
             ] }
-            let store = ChatStore(backend: backend)
+            let store = ChatStore(backend: backend, debug: { true })
             let heard = SpokenLines()
             store.announce = { heard.lines.append($0) }
             store.spokenText = { $0.replacingOccurrences(of: "**", with: "") }
