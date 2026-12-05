@@ -894,7 +894,7 @@ async def _book(key: str, platform: str, asker_id: str, start: float, minutes: i
     title = actions.event_title(platform, asker_id)
     try:
         result = await actions.create_event(key=key, title=title, start_ts=start, minutes=minutes,
-                                            zone=ctx.zone_id, still_ok=still_ok)
+                                            zone=ctx.zone_id, still_ok=still_ok, attempt=store.new_id())
     except Exception:  # noqa: BLE001
         result = None
     source_id = result.get("source_id") if isinstance(result, dict) else None

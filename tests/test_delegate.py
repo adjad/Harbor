@@ -24,6 +24,7 @@ from service.delegate import (actions, avail, engine, freebusy, kinds as K, limi
                               model_fallback, parse, store)
 from service.user_hours import ALL_DAYS, WEEKDAYS, Hours  # noqa: E402
 
+_REAL_CREATE_EVENT = actions.create_event
 _REAL_ROWS = freebusy._interval_rows
 _REAL_DAY_BLOCKS = freebusy._day_block_rows
 _REAL_SYNC_FACTS = freebusy._sync_facts
@@ -1167,6 +1168,32 @@ def test_na_cancel_and_move_wait_for_the_exact_confirm_word(world):
         "To move your meeting with Sam to Friday, Dec 11 at 4:00 PM (EST), reply “yes move” within 5 minutes.")
     assert world.moved == []
     assert say("yes move").startswith("Moved:") and world.moved[0][1] == at(11, 16)
+
+
+def test_booking_a_slot_again_is_a_new_calendar_write(world, monkeypatch):
+    # The real create_event, up to the calendar module: a cancelled slot booked again must
+    # not reuse the first write's identity (the outbox would replay its old result).
+    from service.assistant import attention_calendar
+    plans = []
+
+    async def create_calendar(plan, *, approval, source_current):
+        assert source_current() is True and approval is not None
+        plans.append(plan)
+        return {"ok": True, "status": "succeeded", "source_id": f"native-{len(plans)}"}
+    monkeypatch.setattr(attention_calendar, "create_calendar", create_calendar)
+    monkeypatch.setattr(actions, "create_event", _REAL_CREATE_EVENT)
+    turn_on(kinds={K.REQUEST_MEETING: True, K.CANCEL_MEETING: True})
+    approve(auto_accept=True)
+    assert say("book 30 minutes with Sam tomorrow at 12pm").startswith("Done:")
+    assert say("cancel my meeting").startswith("To cancel")
+    assert say("yes cancel").startswith("I've cancelled")
+    assert say("book 30 minutes with Sam tomorrow at 12pm").startswith("Done:")
+    first, second = plans
+    assert first["start_ts"] == second["start_ts"] == at(10, 12)
+    assert first["capture_key"] != second["capture_key"]
+    assert first["source_id"] != second["source_id"]
+    (booking,) = store.load_state()["bookings"].values()
+    assert booking["source_id"] == "native-2"
 
 
 HONEST = {

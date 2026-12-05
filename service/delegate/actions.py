@@ -29,10 +29,13 @@ def event_title(platform: str, asker_id: str) -> str:
 
 
 async def create_event(*, key: str, title: str, start_ts: float, minutes: int, zone: str,
-                       still_ok) -> dict:
+                       still_ok, attempt: str) -> dict:
+    """`attempt` is new for every booking attempt: the outbox keeps a capture's result for
+    good, so a slot booked again (after a cancel, a failure or a timeout) is a new write,
+    never a replay of the first one."""
     from service.assistant.attention_calendar import approve_capture, create_calendar
     day = datetime.fromtimestamp(start_ts, ZoneInfo(zone)).date().isoformat()
-    digest = hashlib.sha256(f"{key}|{start_ts}|{minutes}".encode()).hexdigest()[:32]
+    digest = hashlib.sha256(f"{key}|{attempt}|{start_ts}|{minutes}".encode()).hexdigest()[:32]
     plan = {"capture_key": "capture:delegate:" + digest, "source_id": "delegate:" + digest,
             "title": title, "day": day, "timezone": zone, "start_ts": float(start_ts),
             "duration_min": int(minutes), "all_day": False, "automatic": False}
