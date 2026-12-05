@@ -250,3 +250,23 @@ def test_new_chat_keeps_a_summary_being_composed():
     assert through.index("delegate.model.runDailySummary()") < through.index("delegate.model.newChat()") \
         < through.index('"New chat keeps a summary being composed"')
     assert 'delegate.model.brief?.sessionId == "fixture"' in through
+
+
+def test_a_not_ready_retry_never_takes_an_attachment_added_meanwhile():
+    """The one automatic retry after "still starting" checked only the box's
+    text, so a picture, file or capture added during the wait went out with the
+    earlier question, and a file still being read was cancelled by the send."""
+    model = swift("OverlayModel.swift")
+    error = model[model.index('        case "error":'):model.index('        case "done":')]
+    assert "if willRetry { scheduleNotReadyRetry(back) }" in error
+    retry = body(model, "private func scheduleNotReadyRetry(_ back: QueuedPrompt) {")
+    after = retry[retry.index("try? await Task.sleep(nanoseconds: AskNotReady.retryDelay)"):]
+    same = after[after.index("guard self.attachmentReadTask == nil,"):after.index("self.submit()")]
+    # The box still holds the question's own attachment, or none, as it was put back.
+    for field in ("self.attachedImage == back.image", "self.attachedVideo == back.video",
+                  "self.attachedDocument == back.document", "self.attachedSource == back.imageSource"):
+        assert field in same, field
+    # Never silent: Ask says the question was not sent again and still waits in the box.
+    assert same.index("else {") < same.index("self.showTransientNotice(") < same.index("return")
+    assert after.index("self.input == text") < after.index("guard self.attachmentReadTask == nil,") \
+        < after.index("self.submit()")

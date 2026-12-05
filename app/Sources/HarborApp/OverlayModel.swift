@@ -2421,7 +2421,7 @@ final class OverlayModel: ObservableObject {
                 syncQueue()
                 let willRetry = notReady == .starting && !notReadyRetried.contains(back.text)
                 if notReady == .setup { setupCard = .open }
-                if willRetry { scheduleNotReadyRetry(back.text) }
+                if willRetry { scheduleNotReadyRetry(back) }
                 showTransientNotice(notReady.notice(willRetry: willRetry), duration: 10, info: true)
             } else if ev.bool("dropped") && gotNothing {
                 lastDroppedReport = ["surface": "chat", "client_outcome": "connection_dropped", "journal_available": false]
@@ -2522,16 +2522,27 @@ final class OverlayModel: ObservableObject {
     private var notReadyRetried: Set<String> = []
     private var notReadyRetry: Task<Void, Never>?
 
-    /// Send `text` again once, after a short wait, if it is still the only thing
-    /// in the box and nothing else is running. Typing or sending anything first
-    /// cancels it.
-    private func scheduleNotReadyRetry(_ text: String) {
+    /// Send the question put back in the box again once, after a short wait, if
+    /// the box still holds just it (its text and its own attachment, or none) and
+    /// nothing else is running. Typing or sending anything first cancels it. An
+    /// attachment added, removed or still being read meanwhile is the person's:
+    /// it is never sent with this question, which stays in the box, and Ask says so.
+    private func scheduleNotReadyRetry(_ back: QueuedPrompt) {
+        let text = back.text
         notReadyRetried.insert(text)
         notReadyRetry?.cancel()
         notReadyRetry = Task { [weak self] in
             try? await Task.sleep(nanoseconds: AskNotReady.retryDelay)
             guard !Task.isCancelled, let self, self.input == text, self.conversationSettled,
                   !self.submissionState.isActive, !self.serviceDown else { return }
+            guard self.attachmentReadTask == nil, self.attachedImage == back.image,
+                  self.attachedVideo == back.video, self.attachedDocument == back.document,
+                  self.attachedSource == back.imageSource else {
+                self.showTransientNotice("The attachment changed, so your question wasn't sent again. "
+                                         + "It's still in the box: press Return when you're ready.",
+                                         duration: 10, info: true)
+                return
+            }
             self.submit()
         }
     }
