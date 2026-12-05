@@ -606,8 +606,11 @@ def _clear_backend_log(fd: int = 1) -> None:
     and remove the older copy it rotates to (.1). Emptied in place, so the service
     keeps logging to it. Only a regular file of exactly that name is touched."""
     with contextlib.suppress(AttributeError, OSError, ValueError):
-        raw = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
-        path = Path(os.fsdecode(raw.split(b"\0", 1)[0]))
+        if hasattr(fcntl, "F_GETPATH"):                 # macOS
+            raw = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+            path = Path(os.fsdecode(raw.split(b"\0", 1)[0]))
+        else:                                           # Linux
+            path = Path(os.readlink(f"/proc/self/fd/{fd}"))
         if path.name != BACKEND_LOG or not stat.S_ISREG(os.fstat(fd).st_mode):
             return
         os.ftruncate(fd, 0)

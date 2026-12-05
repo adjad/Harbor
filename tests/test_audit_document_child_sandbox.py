@@ -32,8 +32,10 @@ SANDBOX = pytest.mark.skipif(not shell_sandbox.usable(), reason="a sandbox can't
 
 
 @pytest.fixture(autouse=True)
-def fresh_self_test(monkeypatch):
-    """Each test decides afresh whether this process's readers are sandboxed."""
+def fresh_self_test(monkeypatch, _reader_children_unsandboxed_off_macos):
+    """Each test decides afresh whether this process's readers are sandboxed. The sandbox
+    logic is on here on every host (the root conftest switches it off off macOS)."""
+    monkeypatch.setattr(D, "CHILD_SANDBOX", True)
     monkeypatch.setattr(D, "_sandbox_ok", None)
     monkeypatch.setattr(D, "_skipped_roots_logged", set())
 
