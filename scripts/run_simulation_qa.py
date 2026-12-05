@@ -613,6 +613,7 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_ask_eval_tool_wording.py",
     "tests/test_ask_text_tool_calls.py",
     "tests/test_loop_announced_tool_call.py",
+    "tests/test_calculator_required.py",
     "tests/test_timeranges_spoken_days.py",
     # Ask chat routing: the personal-data guard and stalls (pure regex checks),
     # and standing answer styles saved to an isolated profile file.
@@ -1778,6 +1779,8 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
                 "app/Sources/HarborApp/QuickSettingsText.swift",
                 "app/Sources/HarborApp/StaleReminders.swift",
                 "app/Sources/HarborApp/NeedsYouActions.swift",
+                "app/Sources/HarborApp/NeedsYouSnooze.swift",
+                "app/Sources/HarborApp/UserHours.swift",
                 "app/Sources/HarborApp/Study.swift",
                 "app/Sources/HarborApp/WildcardTabs.swift", "app/Sources/HarborApp/IdeateKind.swift",
                 "app/Sources/HarborApp/TextMeFlow.swift",
