@@ -759,8 +759,9 @@ def typed_reminder_hint(args: dict) -> str:
 # ("Reply to Dana"), and the answer was that nothing was found. The sender's
 # name is the search; the newest email from them is the one to answer.
 _REPLY_VERB = r"(?:reply|respond|write\s+back|answer)"
-_REPLY_WHO = (r"((?-i:[A-Z][\w.-]*(?:\s+[A-Z][\w.-]*)?)|(?:my\s+)?(?:mom|mum|dad|mother|father|sister|brother|"
-              r"boss|manager|professor|prof|teacher|landlord|roommate|wife|husband|partner|girlfriend|boyfriend))")
+_REPLY_RELATION = (r"(?:mom|mum|dad|mother|father|sister|brother|"
+                   r"boss|manager|professor|prof|teacher|landlord|roommate|wife|husband|partner|girlfriend|boyfriend)")
+_REPLY_WHO = rf"((?-i:[A-Z][\w.-]*(?:\s+[A-Z][\w.-]*)?)|(?:my\s+)?{_REPLY_RELATION})"
 _REPLY_NEWEST = r"(?:(?:last|latest|most\s+recent|recent|newest)\s+)?"
 _EMAIL_REPLY = re.compile(
     rf"\b{_REPLY_VERB}\s+(?:to\s+)?{_REPLY_WHO}'s\s+{_REPLY_NEWEST}e-?mail\b"
@@ -819,20 +820,47 @@ EMAILS_TO_ANSWER_HINT = (
 )
 
 
+_EMAIL_ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def _found_person(query: str) -> bool:
+    """The search names one person exactly: an email address, or a saved
+    contact's whole name (what lookup_contact gives for "Mom")."""
+    query = query.strip()
+    if _EMAIL_ADDRESS.fullmatch(query):
+        return True
+    try:
+        from service.tools.imessage_tools import find_contacts
+        return any(str(m.get("name") or "").casefold() == query.casefold() for m in find_contacts(query))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def reply_search_args(args: dict, sender: str) -> dict:
     """view_emails arguments for a reply turn: the search is the sender's name
-    when the model searched for the instruction's words or for nothing."""
+    when the model searched for the instruction's words or for nothing. "My
+    boss" is no name the mail shows, so a search by the person the model found
+    (their email address or saved contact name) stays."""
     query = str((args or {}).get("query") or "")
     if query and sender.casefold() in query.casefold() and not _REPLY_WORDS.search(query):
+        return args
+    if query and re.fullmatch(_REPLY_RELATION, sender, re.I) and _found_person(query):
         return args
     return {**(args or {}), "query": sender}
 
 
 def email_reply_hint(sender: str) -> str:
+    answer = ("take its Message-ID and call reply_to_email with that message_id and the reply text in `body`, "
+              "written as the user would send it.")
+    if re.fullmatch(_REPLY_RELATION, sender, re.I):
+        return (f"REPLY TO AN EMAIL: \"{sender}\" is who they are to the user, not the name their mail shows. "
+                f"First call lookup_contact with name=\"{sender}\", then call view_emails with query set to the "
+                "full name or the email address it gives. Only if no contact matches, call view_emails with "
+                f"query=\"{sender}\". The newest email from that person is the one to answer: {answer} "
+                "Never say nothing was found before searching.")
     return (f"REPLY TO AN EMAIL: first call view_emails with query=\"{sender}\" (the sender's name only, "
             f"never the words of the instruction). The newest email from {sender} is the one to answer: "
-            "take its Message-ID and call reply_to_email with that message_id and the reply text in `body`, "
-            "written as the user would send it. Never say nothing was found before searching by the name.")
+            f"{answer} Never say nothing was found before searching by the name.")
 
 
 # --- A tool call written as plain text in an answer -------------------------
