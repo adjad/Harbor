@@ -39,6 +39,10 @@ REFUSED = [
     "mkfs.ext4 /dev/disk2s1",
     "diskutil eraseDisk APFS Empty disk2",
     "diskutil apfs deleteContainer disk3",
+    # The same verbs after diskutil's `quiet`, under `ap`, and by the older name.
+    "diskutil quiet eraseDisk APFS Empty disk2",
+    "diskutil ap deleteVolume disk3s1",
+    "diskutil destroyRAID disk6",
     "echo hi > /dev/disk2",
     # Whole-tree permission and ownership changes.
     "chmod -R 777 /",
@@ -177,6 +181,8 @@ ORDINARY = [
     ("tmutil status", "CONFIRM", "ALLOW"),
     ("csrutil status", "CONFIRM", "ALLOW"),
     ("diskutil list", "CONFIRM", "ALLOW"),
+    ("diskutil quiet list", "CONFIRM", "ALLOW"),
+    ("diskutil ap list", "CONFIRM", "ALLOW"),
     ("launchctl list", "CONFIRM", "ALLOW"),
     ("defaults read com.apple.dock", "CONFIRM", "ALLOW"),
     ("python3 -c 'print(1)'", "CONFIRM", "ALLOW"),

@@ -174,11 +174,11 @@ def test_plain_programs_stay_grantable(cmd):
 
 
 # diskutil under full access: (command, a permanent delete, tier). The erasing
-# verbs are refused outright (tests/test_rc3_dangerous_commands.py); the rest
-# that lose data (a volume, volume group, snapshot or RAID set deleted,
-# partitions split or merged, a container or RAID set made over the disks
-# named) and every spelling the refusal misses (`quiet`, the `ap` short name)
-# ask every time; reads, mounts and the non-destructive resizes run.
+# verbs are refused outright (tests/test_rc3_dangerous_commands.py), also after
+# `quiet` and under the `ap` short name; the rest that lose data (a volume
+# group or snapshot deleted, partitions split or merged, a container or RAID
+# set made over the disks named) ask every time; reads, mounts and the
+# non-destructive resizes run.
 _DISKUTIL = [
     ("diskutil list", False, "ALLOW"),
     ("diskutil list -plist external physical", False, "ALLOW"),
@@ -216,14 +216,10 @@ _DISKUTIL = [
     ("diskutil apfs deleteVolumeGroup 11111111-2222-3333-4444-555555555555", True, "CONFIRM"),
     ("diskutil splitPartition disk4s2 2 APFS A 1G APFS B R", True, "CONFIRM"),
     ("diskutil mergePartitions APFS Joined disk4s2 disk4s3", True, "CONFIRM"),
-    ("diskutil ap deleteVolume disk4s1", True, "CONFIRM"),
-    ("/usr/sbin/diskutil ap eraseVolume APFS Blank disk4s1", True, "CONFIRM"),
-    ("diskutil quiet eraseDisk APFS Blank disk4", True, "CONFIRM"),
-    ("diskutil quiet secureErase 0 disk4", True, "CONFIRM"),
-    ("diskutil quiet apfs deleteContainer disk4", True, "CONFIRM"),
-    # A RAID set destroyed by its older name, and a container or RAID set made
-    # over the disks named, which erases what they held.
-    ("diskutil destroyRAID disk6", True, "CONFIRM"),
+    ("diskutil quiet apfs deleteSnapshot disk4s1 -name nightly", True, "CONFIRM"),
+    ("diskutil ap deleteVolumeGroup 11111111-2222-3333-4444-555555555555", True, "CONFIRM"),
+    # A container or RAID set made over the disks named, which erases what
+    # they held.
     ("diskutil apfs createContainer disk4s2", True, "CONFIRM"),
     ("diskutil ap createContainer disk4s2", True, "CONFIRM"),
     ("diskutil apfs create disk4 Blank", True, "CONFIRM"),
@@ -246,6 +242,19 @@ _DISKUTIL = [
     ("diskutil ar delete disk6", True, "DENY"),
     ("diskutil coreStorage delete 11111111-2222-3333-4444-555555555555", True, "DENY"),
     ("diskutil cs deleteLVG 11111111-2222-3333-4444-555555555555", True, "DENY"),
+    # The same verbs after diskutil's `quiet`, under the `ap` short name, and
+    # destroyRAID, the older name of `appleRAID delete`: refused the same way.
+    ("diskutil ap deleteVolume disk4s1", True, "DENY"),
+    ("/usr/sbin/diskutil ap eraseVolume APFS Blank disk4s1", True, "DENY"),
+    ("diskutil AP DELETECONTAINER disk4", True, "DENY"),
+    ("diskutil quiet eraseDisk APFS Blank disk4", True, "DENY"),
+    ("diskutil quiet secureErase 0 disk4", True, "DENY"),
+    ("diskutil QUIET reformat disk4s1", True, "DENY"),
+    ("diskutil quiet apfs deleteContainer disk4", True, "DENY"),
+    ("diskutil quiet ap deleteVolume disk4s1", True, "DENY"),
+    ("diskutil quiet ar delete disk6", True, "DENY"),
+    ("diskutil destroyRAID disk6", True, "DENY"),
+    ("diskutil quiet destroyRAID /Volumes/Fixture", True, "DENY"),
 ]
 
 

@@ -183,7 +183,7 @@ _SHELL_DENY = [
     r"\brm\s+(-[a-zA-Z]*\s+)*(-rf|-fr|-r\s+-f|-f\s+-r)\b.*\s+(/|~|\$HOME)\s*$",
     _SHELL_BROAD_RM,
     r"\bsudo\b", r"\bsu\b\s", r"\bdoas\b",
-    r"\bmkfs\b", r"\bdd\b\s+if=", r"\bfdisk\b", r"\bdiskutil\s+(erase|reformat)",
+    r"\bmkfs\b", r"\bdd\b\s+if=", r"\bfdisk\b", r"\bdiskutil\s+(quiet\s+)?(erase|reformat)",
     r"curl[^|]*\|\s*(sudo\s+)?(sh|bash|zsh)", r"wget[^|]*\|\s*(sh|bash|zsh)",
     r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;",        # fork bomb
     r">\s*/dev/(disk|sd|rdisk)", r"\bchmod\s+-R\s+777\s+/",
@@ -914,8 +914,7 @@ _DESTRUCTIVE_SHELL = [
     # volume group, container, RAID set (destroyRAID too) or snapshot, and
     # creating an APFS container or a RAID set (apfs create, createContainer,
     # appleRAID create, createRAID), which takes over the disks named. It also
-    # reads them after `quiet` and under `ap`, two spellings the outright
-    # refusal misses.
+    # reads them after `quiet` and under `ap`.
     r"\bdiskutil\s+(?:quiet\s+)?(?:(?:apfs|ap|appleRAID|ar|coreStorage|cs)\s+(?:delete|erase)\w*"
     r"|(?:apfs|ap)\s+create(?:Container)?|(?:appleRAID|ar)\s+create"
     r"|erase\w*|reformat|secureErase|partitionDisk|splitPartition|mergePartitions|zeroDisk|randomDisk"
@@ -2239,9 +2238,10 @@ _NR_ROOTS = frozenset({"/", "/users", "/system", "/library", "/usr", "/etc", "/p
 _NR_CRITICAL_PROCESSES = frozenset({"loginwindow", "windowserver", "launchd", "kernel_task"})
 _NR_READERS = frozenset({"cat", "less", "more", "head", "tail", "grep", "egrep", "fgrep", "ls",
                          "stat", "wc", "file", "diff", "cmp", "md5", "shasum", "echo"})
+# destroyRAID is the older name of `appleRAID delete`; `ap` is short for `apfs`.
 _NR_DISKUTIL = frozenset({"erasedisk", "erasevolume", "reformat", "partitiondisk", "zerodisk",
-                          "randomdisk", "secureerase", "erasecd", "erasedvd"})
-_NR_DISKUTIL_GROUPS = frozenset({"apfs", "cs", "corestorage", "ar", "appleraid"})
+                          "randomdisk", "secureerase", "erasecd", "erasedvd", "destroyraid"})
+_NR_DISKUTIL_GROUPS = frozenset({"apfs", "ap", "cs", "corestorage", "ar", "appleraid"})
 _NR_DISKUTIL_SUB = frozenset({"deletecontainer", "deletevolume", "erasevolume", "delete",
                               "deletelvg", "deletelv"})
 _NR_TMUTIL = frozenset({"delete", "disable", "disablelocal", "deletelocalsnapshots",
@@ -3494,6 +3494,8 @@ def _nr_judge_words(words: list[str], ctx: _NrContext) -> str | None:
         return _DISK_ERASE
     if name == "diskutil":
         sub = [a for a in low if not a.startswith("-")]
+        if sub[:1] == ["quiet"]:        # `diskutil [quiet] verb`: the verb follows it
+            sub = sub[1:]
         if sub and (sub[0] in _NR_DISKUTIL or (sub[0] in _NR_DISKUTIL_GROUPS and len(sub) > 1
                                                 and sub[1] in _NR_DISKUTIL_SUB)):
             return _DISK_ERASE
