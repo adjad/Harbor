@@ -1397,10 +1397,22 @@ PERSONAL_SOURCE_TOOLS = frozenset({
 })
 
 
+# What a local engine's 400 body says when the prompt is too big: oMLX's prefill
+# memory guard, oMLX's context overflow (0.7.3 and earlier wording), and
+# llama-server's (the Linux build).
+_SIZE_REFUSAL = re.compile(
+    r"prefill_memory_(?:exceeded|aborted)|context_length_exceeded|maximum context length"
+    r"|exceeds max context window|exceed_context_size|exceeds the available context size", re.I)
+
+
 def guard_rejection(exc: BaseException) -> bool:
     """A local-engine refusal of the prompt's SIZE: oMLX answers its prefill
-    memory guard and context overflows with HTTP 400. The streamed body is not
-    readable here, so any 400 from the managed engine counts."""
+    memory guard and context overflows, and llama-server its context overflow,
+    with HTTP 400. The client reads a streamed error body before raising
+    (OMLXClient._check_stream_response), so a 400 whose body gives another
+    reason (a request the engine could not parse) is an ordinary error. A
+    cloud 400 has no body (SanitizedHTTPStatusError), nor does one whose body
+    could not be read: the status is all there is, and it counts."""
     try:
         import httpx
     except Exception:  # noqa: BLE001
@@ -1408,9 +1420,15 @@ def guard_rejection(exc: BaseException) -> bool:
     if not isinstance(exc, httpx.HTTPStatusError):
         return False
     try:
-        return exc.response.status_code == 400
+        if exc.response.status_code != 400:
+            return False
     except Exception:  # noqa: BLE001
         return False
+    try:
+        body = exc.response.text
+    except Exception:  # noqa: BLE001 - an unread body says nothing either way
+        return True
+    return not body.strip() or bool(_SIZE_REFUSAL.search(body))
 
 
 # --- text clean-up -----------------------------------------------------------

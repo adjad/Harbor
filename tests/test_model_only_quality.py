@@ -215,6 +215,62 @@ def test_guard_rejection_is_a_400_only():
     assert not mo.guard_rejection(ValueError("400"))
 
 
+def _engine_400(body, provider="omlx"):
+    """The exception a streamed 400 from the local engine raises on its way to the
+    loop, through the real client (which reads the engine's short error body)."""
+    from service.inference.omlx_client import OMLXClient
+    from service.inference.providers import PROVIDERS
+
+    async def run():
+        client = OMLXClient(base_url="http://127.0.0.1:8000", api_key="test")
+        client.provider = PROVIDERS[provider]
+        client._client = httpx.AsyncClient(base_url=client.base_url, transport=httpx.MockTransport(
+            lambda request: httpx.Response(400, json=body)))
+        try:
+            async for _ in client.stream_events("some-model", [{"role": "user", "content": "hello"}], max_tokens=64):
+                pass
+        except Exception as exc:  # noqa: BLE001 - the exception is the result
+            return exc
+        finally:
+            await client._client.aclose()
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("provider,body,size", [
+    # oMLX's prefill memory guard (the Mac's real guard rejection) and its context overflow.
+    ("omlx", {"type": "error", "error": {"message": "Request rejected by the prefill memory guard: x",
+                                         "type": "invalid_request_error", "code": "prefill_memory_exceeded",
+                                         "omlx_code": "prefill_memory_exceeded"}}, True),
+    ("omlx", {"error": {"message": "stopped", "omlx_code": "prefill_memory_aborted"}}, True),
+    ("omlx", {"error": {"message": "Prompt is too long: 20000 tokens > 16384 maximum context length",
+                        "type": "invalid_request_error", "code": "context_length_exceeded"}}, True),
+    ("omlx", {"error": {"message": "Prompt too long: exceeds max context window of 16000"}}, True),
+    # llama-server's prompt past its context: also a size a smaller retry gets past.
+    ("llama-server", {"error": {"code": 400, "type": "exceed_context_size_error",
+                                "message": "request (9000 tokens) exceeds the available context size (8192 tokens), "
+                                           "try increasing it"}}, True),
+    # A request the engine could not read is not short on anything.
+    ("llama-server", {"error": {"code": 400, "type": "invalid_request_error",
+                                "message": "Failed to parse messages: missing 'content'"}}, False),
+    ("llama-server", {"error": {"code": 400, "type": "invalid_request_error",
+                                "message": "Unsupported param: tool_choice"}}, False),
+    ("omlx", {"error": {"message": "Invalid value for tool_choice", "type": "invalid_request_error"}}, False),
+])
+def test_guard_rejection_is_only_a_refusal_of_the_prompts_size(provider, body, size):
+    exc = _engine_400(body, provider)
+    assert isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 400
+    assert mo.guard_rejection(exc) is size
+
+
+def test_a_400_with_no_reason_or_from_the_cloud_still_counts():
+    from service.inference.omlx_client import SanitizedHTTPStatusError
+    request = httpx.Request("POST", "https://inference.invalid/request")
+    assert mo.guard_rejection(SanitizedHTTPStatusError(
+        "x", request=request, response=httpx.Response(400, request=request)))
+    assert mo.guard_rejection(httpx.HTTPStatusError(
+        "x", request=request, response=httpx.Response(400, stream=httpx.ByteStream(b"unread"), request=request)))
+
+
 def test_narration_thinking_flag(monkeypatch):
     monkeypatch.setattr("service.config.models_config", lambda: {})
     assert mo.narration_thinking_enabled() is False
