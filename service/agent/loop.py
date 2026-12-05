@@ -807,20 +807,44 @@ _REMINDER_CLAIM = re.compile(
     # "Reminder set for 8 PM.", "Your reminder is set.", "The reminder to pack is now set."
     r"|\breminders?\s+(?:(?:is|was|are|has\s+been|have\s+been)\s+)?(?:now\s+|all\s+)?"
     r"(?:set|created|added|scheduled|saved)\b"
-    r"|\breminders?\b[^.!?]{1,60}?\b(?:is|are|has\s+been|have\s+been)\s+(?:now\s+|all\s+)?"
-    r"(?:set|created|added|scheduled|saved)\b"
     # "Set a reminder for 8 PM.", "…and added the reminder."
     r"|\b(?:set|created|added|scheduled|saved)\s+(?:up\s+)?(?:a|an|the|your|that|this|another)\s+"
     r"(?:\w+\s+)?reminders?\b"
     # "You'll be reminded at 8.", "You'll get a reminder…", "It's in Apple Reminders."
     r"|\byou(?:'ll|\s+will)\s+(?:be\s+reminded|(?:get|receive|see)\s+(?:a|the|your|that)\s+reminder)"
     r"|\bapple\s+reminders\b", re.I)
+# "The reminder to pack is now set." claims the new one, but "Your reminder to
+# pay rent is set for 9 AM." may report one the read returned: without "now",
+# "all" or "has been", it is a claim only if it names the new reminder.
+_REMINDER_NAMED_CLAIM = re.compile(
+    r"\breminders?\b([^.!?]{1,60}?)\b(?:is|are|(has|have)\s+been)\s+(now\s+|all\s+)?"
+    r"(?:set|created|added|scheduled|saved)\b", re.I)
+_TITLE_FILLER = frozenset({"the", "and", "for", "you", "your", "our", "with", "from", "that",
+                           "this", "about", "reminder", "reminders"})
 
 
-def _answer_beside_reminder(text: str) -> str:
+def _title_words(text: str) -> set[str]:
+    return {word for word in re.findall(r"[a-z0-9]+", text.lower())
+            if len(word) >= 3 and word not in _TITLE_FILLER}
+
+
+def _new_reminder_claim(sentence: str, titles: tuple[str, ...]) -> bool:
+    if _REMINDER_CLAIM.search(sentence):
+        return True
+    named = _REMINDER_NAMED_CLAIM.search(sentence)
+    if named is None:
+        return False
+    if named.group(2) or named.group(3) or not titles:
+        return True
+    return bool(_title_words(named.group(1)) & set().union(*map(_title_words, titles)))
+
+
+def _answer_beside_reminder(text: str, *, titles: tuple[str, ...] = ()) -> str:
     """The part of a reply that answers the question asked alongside a reminder
     ("What's on tomorrow? Also remind me to pack."). Sentences about what
-    happened to the reminder are dropped: only the tool's receipt says that."""
+    happened to the reminder are dropped: only the tool's receipt says that.
+    `titles`: the reminders made this turn; with none, any "is set" sentence
+    is dropped."""
     kept: list[str] = []
     for line in (text or "").splitlines():
         if not line.strip():
@@ -830,7 +854,7 @@ def _answer_beside_reminder(text: str) -> str:
         indent = line[:len(line) - len(line.lstrip())]
         rest = " ".join(
             sentence for sentence in re.split(r"(?<=[.!?])\s+", line.strip())
-            if not _REMINDER_CLAIM.search(sentence.replace("\u2019", "'")))
+            if not _new_reminder_claim(sentence.replace("\u2019", "'"), titles))
         if re.search(r"\w", rest):
             kept.append(indent + rest)
     return "\n".join(kept).strip()
@@ -3668,7 +3692,9 @@ async def run_agent(
                   and all(outcome.status == "succeeded" for _, outcome in actions)
                   and any(outcome.effect == "read" and outcome.status in {"succeeded", "no_match"}
                           for _, outcome in tool_outcomes)
-                  and (beside := _answer_beside_reminder(text))):
+                  and (beside := _answer_beside_reminder(text, titles=tuple(
+                      title for _, outcome in actions
+                      for title in re.findall(r"\u201c([^\u201d]+)\u201d", outcome.text))))):
                 # "What's on my calendar tomorrow? Also remind me to pack." read
                 # the calendar too, and the receipt alone dropped that answer.
                 # The receipt stays first, and nothing the model says about the
