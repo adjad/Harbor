@@ -132,8 +132,9 @@ enum MailHistoryChecks {
               "An H2 row's epoch moves to Unix time and every other field is kept: \(convertedRow)")
         check(HistoryMerge.epoch(of: convertedRow) == 1_783_008_000, "The converted row reads as 9:00 PDT")
         let marker = ["C2", "Work", "UUID-W", "3", "0", "0"].joined(separator: "\u{01}")
-        check(HistoryMerge.unixEpochLines(printedRow + "\n" + marker + "\n", timeZone: losAngeles)
-              == convertedRow + "\n" + marker + "\n",
+        let printedText: String = [printedRow, marker, ""].joined(separator: "\n")
+        let convertedText: String = [convertedRow, marker, ""].joined(separator: "\n")
+        check(HistoryMerge.unixEpochLines(printedText, timeZone: losAngeles) == convertedText,
               "Markers and line breaks are kept as the script printed them")
         let undated = ["H2", "", "U", "Work"].joined(separator: "\u{01}")
         check(HistoryMerge.unixEpochLine(undated, timeZone: losAngeles) == undated,
