@@ -158,8 +158,8 @@ async def view_chats_impl(app: str, channel: str | None = None, query: str | Non
 
 @register(
     "view_chats",
-    "Read the WhatsApp, Slack or Discord chats the user picked: exact text, newest last. `app` "
-    "required. iMessage/SMS is view_messages, not this.",
+    "Read the user's picked WhatsApp, Slack or Discord chats, newest last. `app` required. "
+    "iMessage/SMS: view_messages.",
     {"type": "object",
      "properties": {
          "app": APP_ARG,
@@ -173,6 +173,11 @@ async def view_chats_impl(app: str, channel: str | None = None, query: str | Non
      "required": ["app"]},
     category="chats_read",
     unavailable_reason=platforms.NOT_CONNECTED_REASON,
+    # Retrieval keeps the text routing was validated on (PR #39), so trimming
+    # what the model reads moves no lexical rank or embedding.
+    retrieval_description=(
+        "Read the WhatsApp, Slack or Discord chats the user picked: exact text, newest last. `app` "
+        "required. iMessage/SMS is view_messages, not this."),
     aliases=["what did Priya say on whatsapp", "what did Dana post in the design slack channel",
              "read the discord server's game night channel"],
 )

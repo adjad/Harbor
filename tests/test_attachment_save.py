@@ -16,7 +16,7 @@ import pytest
 
 from service import attachment_save as sv, documents, mail_attachments as ma
 from tests.test_documents import pdf_with_text
-from tests.test_mail_attachments import MZ
+from tests.test_mail_attachments import MZ, row
 
 # The save refuses off macOS: it checks the opened folder with fcntl F_GETPATH and marks the file with
 # the com.apple.quarantine extended attribute, and neither exists elsewhere.
@@ -140,6 +140,16 @@ async def test_name_matching_two_still_asks(world):
     world.add("INVOICE.pdf", subject="Again")
     got = await sv.prepare(name="invoice.pdf")
     assert got["ok"] is False and got["question"]
+
+
+async def test_a_file_mailed_to_yourself_is_one_candidate(world):
+    # Mail lists a message sent to yourself twice, in Sent and in the Inbox, under one Message-ID.
+    sent = dict(row(rowid=10, name="lease.pdf", rfc="self@x.test", attachment_id="2"), box="sent")
+    inbox = row(rowid=11, name="lease.pdf", rfc="self@x.test", attachment_id="2")
+    world.emails = ma._merge([sent, inbox], [])
+    got = await sv.prepare(name="lease.pdf", folder="Downloads")
+    assert got["ok"] is True, got
+    assert got["frozen"]["name"] == "lease.pdf"
 
 
 async def test_nothing_found(world):

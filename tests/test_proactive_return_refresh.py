@@ -343,6 +343,26 @@ def test_a_rules_only_cycle_while_parked_still_owes_the_catch_up(tmp_path):
     assert not R.arm("opened", now=E.NOW + 60, store=s)
 
 
+def test_a_cycle_that_yields_during_the_judge_still_owes_the_catch_up(tmp_path):
+    from tests import test_proactive_engine as E
+    R._reset_for_tests()
+    s = ProactiveStore(tmp_path / "p")
+    s.save_state(as_of=E.NOW - 3 * 3600, model_as_of=E.NOW - 3 * 3600, timezone=E.TZ)
+    turn = {"on": False}
+    model = E.FakeModel()
+
+    async def reply(system, material, abort, tokens):
+        if "You pick what the user should act on next" in system:
+            turn["on"] = True           # the user asks something while the judge runs
+            return None                 # resident_reply stands down for the turn
+        return await model(system, material, abort, tokens)
+
+    result = asyncio.run(_engine_cycle(reply, store=s, abort=lambda: turn["on"])(force=False))
+    assert result["status"] == "yielded"
+    assert s.state()["model_as_of"] == E.NOW - 3 * 3600      # triaged, but never judged or drafted
+    assert R.arm("opened", now=E.NOW + 60, store=s)
+
+
 def test_a_catch_up_that_meets_a_live_turn_yields_and_stays_owed(store, monkeypatch):
     from tests import test_proactive_engine as E
     turn = {"on": False}

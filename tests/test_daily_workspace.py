@@ -367,6 +367,27 @@ def test_communication_items_carry_who_and_when_never_more(cached_sources, monke
     assert sam["replied"] is True
 
 
+def test_the_users_own_texts_are_never_a_text_waiting_on_them(cached_sources, monkeypatch):
+    """A 'Me:' update the cache kept (a moved plan, a deadline) is the user's own
+    words: never 'a text from <contact>' or 'Me in <group>', and never a review."""
+    from service.assistant.daily_workspace import collect_evidence, needs_you
+    store, _, _, messages, _ = cached_sources
+    monkeypatch.setattr(messages, "messages_sync_state", lambda: "ready")
+    monkeypatch.setattr(messages, "summary_message_rows", lambda: [
+        (NOW - 600, "Jordan Vale", "Me: Dinner is moved to Friday at 7pm"),
+        (NOW - 900, 'Group "Trail Club"', "Me: trailhead meeting moved to 8am Saturday"),
+        (NOW - 1200, "Robin", "Robin: Can you send the form?")])
+    monkeypatch.setattr(messages, "latest_outgoing_by_context",
+                        lambda: {"Jordan Vale": NOW - 600, 'Group "Trail Club"': NOW - 900})
+    records = collect_evidence(store, state(), DAY, ZONE, now=NOW)["messages"]
+    assert [r["sender"] for r in records["records"]] == ["Robin"]
+    result = run(e={"messages": records})
+    listed = [i["text"] for i in needs_you(result["attention"], now=NOW, day_end=at(23, 59))["items"]]
+    assert listed == ["a text from Robin"]
+    assert not any("Jordan Vale" in str(b) or "Trail Club" in str(b)
+                   for b in result["proposed_plan"]["blocks"])
+
+
 def test_a_reply_from_apple_mail_marks_a_non_google_email_answered(cached_sources, monkeypatch):
     """Apple Mail's Sent rows carry Mail's own account id and no reply header: a later one
     under the same subject to the person who wrote answers the email; one to anyone else does not."""

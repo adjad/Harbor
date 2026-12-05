@@ -324,13 +324,18 @@ def condense_table(text: str, kind: str, question: str | None, budget: int) -> C
     specific = is_specific(question)
     total_rows = sum(len(sheet.rows) - 1 for sheet in profiled)
     shown = matched = 0
+    searched = False
     for sheet in profiled:
         header = _line(sheet.rows[0])
         rows: list[str] = []
-        if specific:
+        # A sheet that fits whole is shown whole: a question about its values ("which month was
+        # highest?") names no row, and a search would hide the rows it has to compare.
+        whole = len(header) + sum(len(_line(row)) + 1 for row in sheet.rows[1:]) <= each
+        if specific and not whole:
             rows, hits = _matching_rows(sheet, question or "", max(0, each - len(header)))
             matched += hits
-        if not rows and not specific:
+            searched = True
+        if not rows and (whole or not specific):
             used = len(header)
             for row in sheet.rows[1:]:
                 line = _line(row)
@@ -343,7 +348,9 @@ def condense_table(text: str, kind: str, question: str | None, budget: int) -> C
             parts.append(((f'Rows from "{sheet.name}":\n' if sheet.name else "Rows:\n") + header + "\n"
                           + "\n".join(rows)))
     joined = "\n\n".join(parts)[:budget]
-    if specific and shown:
+    if specific and not searched:
+        note = f"Showing all {total_rows:,} rows. {_TOTALS_NOTE}"
+    elif specific and shown:
         note = f"Searched all {total_rows:,} rows; showing the {shown:,} that best match. {_TOTALS_NOTE}"
     elif specific:
         note = f"Searched all {total_rows:,} rows and none matched the question. {_TOTALS_NOTE}"

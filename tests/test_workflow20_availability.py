@@ -445,3 +445,28 @@ def test_one_malformed_row_blocks_an_hour_and_does_not_hide_other_days(source):
     # bad row starts 10:30 (end before start): 10:30-11:30 blocked; the valid 10-12 event blocks too
     assert '12:00 PM–' in result and '10:00 AM–11:00 AM' not in result and '11:30 AM–' not in result
     assert 'today (2026-10-10)' in result                                 # the other day is listed
+
+
+def test_the_real_store_reports_a_read_only_holiday_calendar_so_its_day_stays_free(source, tmp_path, monkeypatch):
+    """The guard above reads calendar_writable from the day snapshot. The real store keeps
+    that flag in its own table, so the snapshot must carry it, or a subscribed holidays
+    calendar blocks the whole day again."""
+    from service.assistant.store import AssistantStore
+    store = AssistantStore(tmp_path / 'assistant.db')
+    def day_of(context, writable):
+        return dict(source_id='native.' + context, kind='event', title='All day', context=context,
+                    when_ts=stamp('2026-10-11T00:00'), end_ts=stamp('2026-10-12T00:00'),
+                    all_day=True, calendar_writable=writable)
+    def snapshot(day, zone):
+        result = store.today_snapshot(day, zone)
+        result['sources'] = {'calendar': source.sync}
+        return result
+    monkeypatch.setattr(S, '_store', SimpleNamespace(today_snapshot=snapshot))
+    store.sync_source('calendar', [day_of('US Holidays', False)])
+    assert [c['calendar_writable'] for c in store.today_snapshot('2026-10-11', ZONE)['commitments']] == [False]
+    assert 'No gaps' not in invoke()
+    store.sync_source('calendar', [day_of('Family Holidays', True)])
+    assert 'No gaps' in invoke()
+    store.sync_source('calendar', [day_of('US Holidays', None)])
+    assert [c['calendar_writable'] for c in store.today_snapshot('2026-10-11', ZONE)['commitments']] == [None]
+    assert 'No gaps' in invoke()

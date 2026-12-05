@@ -399,6 +399,18 @@ final class ProactiveActions: ObservableObject {
 
 // MARK: - The Brief's proactive section
 
+/// The row a Brief to-do's or thread's controls act on, and the one its lists
+/// check for hiding: `actionRow` with Later tied to the id and the row's own
+/// time rather than its model-written title (NeedsYouRow.laterTied). Clear
+/// and Mark done read only its id, route and fingerprint, as before.
+extension ProactiveTodo {
+    var briefRow: NeedsYouRow { actionRow.laterTied(to: dueTs) }
+}
+
+extension ProactiveThread {
+    var briefRow: NeedsYouRow { actionRow.laterTied(to: receivedTs) }
+}
+
 /// The proactive Brief in two zones: READY FOR YOU, what Harbor got ready before
 /// you asked (the "Before you ask" card large, then one compact row for each
 /// other card, what Study got ready and each thing found in mail, then the
@@ -728,7 +740,7 @@ struct ProactiveBriefSection: View, Equatable {
         let asks: [ProactiveCard] = live.filter { !BriefReady.isEmailCard($0) }
         let messages: [ProactiveTodo] = BriefReady.messageTodos(
             shown.todos, cardIDs: Set(live.map(\.id)),
-            isOpen: { !actions.isDone($0) && !itemActions.isHidden($0.actionRow) })
+            isOpen: { !actions.isDone($0) && !itemActions.isHidden($0.briefRow) })
         let mail: [ProactiveTodo] = BriefReady.otherTodos(messages)
         // Every email lands on the Emails tab: drafted-reply cards first, then threads, then to-dos.
         let emails: [ProactiveThread] = BriefReady.emailThreads(listedThreads(shown, cards: cards))
@@ -1828,7 +1840,7 @@ struct ProactiveBriefSection: View, Equatable {
         let now: Double = today.now.timeIntervalSince1970
         let busy: Bool = actions.todoBusy.contains(todo.id)
         let added: Bool = actions.addedToDay.contains(todo.id)
-        let clearing: Bool = itemActions.busy[todo.actionRow.id] != nil
+        let clearing: Bool = itemActions.busy[todo.briefRow.id] != nil
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 8) {
                 readyTag(BriefReady.todoTag(todo, now: now))
@@ -1839,9 +1851,9 @@ struct ProactiveBriefSection: View, Equatable {
                 if pages.count > 1 { pager(position: position, of: pages) }
                 if clearing {
                     ProgressView().controlSize(.mini)
-                } else if todo.actionRow.fingerprint != nil {
+                } else if todo.briefRow.fingerprint != nil {
                     glyphButton("xmark", help: "Clear: take it off your to-dos", spoken: "Clear") {
-                        Task { await itemActions.perform(.clear, on: todo.actionRow); model.onResize() }
+                        Task { await itemActions.perform(.clear, on: todo.briefRow); model.onResize() }
                     }
                 }
             }
@@ -1883,7 +1895,7 @@ struct ProactiveBriefSection: View, Equatable {
                 Spacer(minLength: 4)
             }
             .padding(.top, 3)
-            if let failure = itemActions.failures[todo.actionRow.id] {
+            if let failure = itemActions.failures[todo.briefRow.id] {
                 Text(failure).font(.harbor(size: 11)).foregroundStyle(Theme.bad)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1902,7 +1914,7 @@ struct ProactiveBriefSection: View, Equatable {
     /// when it came, the subject, who sent it, Harbor's summary, what Harbor
     /// did, then Reply (or Open), Ask about this and Done, which clears it.
     private func emailCard(_ thread: ProactiveThread, position: Int, of pages: [String]) -> some View {
-        let clearing: Bool = itemActions.busy[thread.actionRow.id] != nil
+        let clearing: Bool = itemActions.busy[thread.briefRow.id] != nil
         let replying: Bool = actions.replying == thread.id
         let who: String = thread.shownWho.isEmpty ? "Someone" : thread.shownWho
         let title: String = BriefReady.emailTitle(thread)
@@ -1950,15 +1962,15 @@ struct ProactiveBriefSection: View, Equatable {
                 Spacer(minLength: 4)
                 if clearing {
                     ProgressView().controlSize(.small)
-                } else if thread.actionRow.fingerprint != nil {
-                    secondary("Done") { Task { await itemActions.perform(.clear, on: thread.actionRow); model.onResize() } }
+                } else if thread.briefRow.fingerprint != nil {
+                    secondary("Done") { Task { await itemActions.perform(.clear, on: thread.briefRow); model.onResize() } }
                         .help("Taken care of: Harbor won't show this email again")
                         .accessibilityLabel("Done with \(title)")
                 }
             }
             .padding(.top, 3)
             if replying { replyArea(thread).revealInPanel("reply-\(thread.id)") }
-            if let failure = itemActions.failures[thread.id] ?? itemActions.failures[thread.actionRow.id] {
+            if let failure = itemActions.failures[thread.id] ?? itemActions.failures[thread.briefRow.id] {
                 Text(failure).font(.harbor(size: 11)).foregroundStyle(Theme.bad)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -2267,9 +2279,9 @@ struct ProactiveBriefSection: View, Equatable {
         // What the Needs you section above already shows isn't also a to-do.
         let inNeedsYou = needsYouShown
         let nameKeys = Set(inNeedsYou.map { DayTimeline.todoKey($0.text) })
-        let todos = shown.todos.filter { !itemActions.isHidden($0.actionRow) && !nameKeys.contains(DayTimeline.todoKey($0.title))
+        let todos = shown.todos.filter { !itemActions.isHidden($0.briefRow) && !nameKeys.contains(DayTimeline.todoKey($0.title))
             && !DayTimeline.isMessageSource($0.source) }
-            + dayTodos(besides: shown.todos).filter { !itemActions.isHidden($0.actionRow) }
+            + dayTodos(besides: shown.todos).filter { !itemActions.isHidden($0.briefRow) }
         let bounds = today.dayInterval
         let tomorrow = schoolCalendar.date(byAdding: .day, value: 1, to: bounds.end) ?? bounds.end.addingTimeInterval(86_400)
         let items: [PlateItem] = ProactiveState.plate(todos: todos, school: [], isDone: { actions.isDone($0) },
@@ -2477,7 +2489,7 @@ struct ProactiveBriefSection: View, Equatable {
     /// that keep their places from row to row.
     private func todoRow(_ todo: ProactiveTodo) -> some View {
         let done = actions.isDone(todo)
-        let busy = actions.todoBusy.contains(todo.id) || (todo.needID != nil && itemActions.busy[todo.actionRow.id] != nil)
+        let busy = actions.todoBusy.contains(todo.id) || (todo.needID != nil && itemActions.busy[todo.briefRow.id] != nil)
         return VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .center, spacing: 8) {
                 checkButton(todo, done: done, busy: busy)
@@ -2488,7 +2500,7 @@ struct ProactiveBriefSection: View, Equatable {
             if let error = actions.todoErrors[todo.id] {
                 Text(error).font(.harbor(size: 11)).foregroundStyle(Theme.bad).padding(.leading, Self.listInset)
             }
-            if let failure = itemActions.failures[todo.actionRow.id] {
+            if let failure = itemActions.failures[todo.briefRow.id] {
                 Text(failure).font(.harbor(size: 11)).foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true).padding(.leading, Self.listInset)
             }
@@ -2502,7 +2514,7 @@ struct ProactiveBriefSection: View, Equatable {
         if let taskID = todo.planTaskID {
             await actions.completePlanTask(taskID, key: todo.id, today: today)
         } else if todo.needID != nil {
-            if await itemActions.perform(.markDone, on: todo.actionRow) { await today.refresh(afterMutation: true) }
+            if await itemActions.perform(.markDone, on: todo.briefRow) { await today.refresh(afterMutation: true) }
         } else {
             await actions.toggleDone(todo, today: today)
         }
@@ -2574,7 +2586,7 @@ struct ProactiveBriefSection: View, Equatable {
         } else {
             HStack(spacing: 0) {
                 addToDayIcon(todo, done: done)
-                rowControls(todo.actionRow, slots: true)
+                rowControls(todo.briefRow, slots: true)
             }
             .fixedSize()
         }
@@ -2709,7 +2721,7 @@ struct ProactiveBriefSection: View, Equatable {
     /// Mail and texts as listed: none just cleared, none a reply card holds.
     private func listedThreads(_ shown: ProactiveState, cards: [ProactiveCard]) -> [ProactiveThread] {
         let open = shown.orderedThreads.filter {
-            !itemActions.isHidden($0.actionRow)
+            !itemActions.isHidden($0.briefRow)
                 && BriefReplied.listed(id: $0.id, receivedTs: $0.receivedTs, replied: actions.repliedThreads,
                                     replying: actions.replying)
         }
@@ -2737,7 +2749,7 @@ struct ProactiveBriefSection: View, Equatable {
                 .accessibilityValue(open ? "Expanded" : "Collapsed")
                 // Beside the row, not in it: a button inside the row's button
                 // would open the thread instead.
-                rowControls(thread.actionRow)
+                rowControls(thread.briefRow)
             }
             if let failure = itemActions.failures[thread.id] {
                 Text(failure).font(.harbor(size: 11)).foregroundStyle(Theme.textSecondary)

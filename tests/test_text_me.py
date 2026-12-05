@@ -272,6 +272,33 @@ def test_not_attempted_with_the_app_there_is_not_sent(home):
     assert entry["state"] == "not_sent" and "control Messages" in entry["reason"]
 
 
+@pytest.mark.parametrize("delivery, state, words", [
+    ("failed", "not_sent", "Not Delivered"),
+    ("no_sms_account", "not_sent", "can't send SMS"),
+    ("uncertain", "unknown", "not confirmed"),
+])
+def test_what_messages_says_about_delivery_decides_sent(home, delivery, state, words):
+    on()
+    text_me.offer_reminder(note(), now=NOW)
+    bridge = Bridge({"ok": True, "status": "succeeded", "delivery": delivery})
+    sent = run(text_me.flush(NOW + 5, bridge=bridge, connected=connected()))
+    entry = next(iter(queue(home).values()))
+    assert sent == [] and entry["state"] == state and words in entry["reason"]
+    assert text_me.status(now=NOW + 10)["sent_today"] == 0
+    # Never sent again.
+    run(text_me.flush(NOW + 10, bridge=bridge, connected=connected()))
+    assert len(bridge.calls) == 1
+
+
+@pytest.mark.parametrize("delivery", ["delivered", "sent", None])
+def test_a_delivered_or_older_app_answer_is_sent(home, delivery):
+    on()
+    text_me.offer_reminder(note(), now=NOW)
+    answer = {"ok": True, "status": "succeeded"} | ({"delivery": delivery} if delivery else {})
+    sent = run(text_me.flush(NOW + 5, bridge=Bridge(answer), connected=connected()))
+    assert len(sent) == 1 and next(iter(queue(home).values()))["state"] == "sent"
+
+
 def test_a_crash_mid_send_becomes_unknown(home):
     on()
     text_me.offer_reminder(note(), now=NOW)

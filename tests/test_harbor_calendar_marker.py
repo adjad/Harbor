@@ -77,6 +77,34 @@ def test_the_app_lists_its_own_events_apart_and_they_are_remembered(store):
     assert harbor_events.recorded_keys() == set()
 
 
+def test_a_partial_read_replaces_only_the_calendars_it_reported(store):
+    # After wake the app may load only some calendars: the blocks it wrote to the others
+    # must stay remembered, or their Google copies come back as meetings.
+    now = time.time() + 7200
+    def block(block_id, title, calendar):
+        return {"block_id": block_id, "title": title, "when_ts": now, "end_ts": now + 3600, "calendar": calendar}
+    def keys(*pairs):
+        return {(*harbor_events.key(t, now), int(round((now + 3600) / 60.0)), c) for t, c in pairs}
+    both = [block("task:t1", "Homework 3", "Sam"), block("task:t2", "Lab report", "Work")]
+    assert sync([], harbor_events=both).status_code == 200
+    assert harbor_events.recorded_keys() == keys(("homework 3", "sam"), ("lab report", "work"))
+
+    def partial(reported, own):
+        return sync([], harbor_events=own, diagnostics={"partial": True, "reported_calendars": reported})
+    # Only Work loaded, and its block was removed: Sam's block stays, Work's goes.
+    assert partial([{"context": "Work", "account": "iCloud"}], []).status_code == 200
+    assert harbor_events.recorded_keys() == keys(("homework 3", "sam"))
+    # Only Work loaded, with a new block in it: both are remembered.
+    assert partial([{"context": "Work", "account": "iCloud"}], [block("task:t3", "Essay", "Work")]).status_code == 200
+    assert harbor_events.recorded_keys() == keys(("homework 3", "sam"), ("essay", "work"))
+    # A partial read with no calendar list covers nothing, so it forgets nothing.
+    assert partial(None, []).status_code == 200
+    assert harbor_events.recorded_keys() == keys(("homework 3", "sam"), ("essay", "work"))
+    # A full read is still a whole replacement.
+    assert sync([], harbor_events=[]).status_code == 200
+    assert harbor_events.recorded_keys() == set()
+
+
 def google(title, when, *, end=None, calendar="Sam", sid="g1"):
     return {"source_id": "gcal:sam@example.com:" + sid, "kind": "meeting", "title": title, "when_ts": when,
             "end_ts": when + 3600 if end is None else end, "context": calendar, "account": "sam@example.com"}

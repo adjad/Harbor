@@ -51,12 +51,21 @@ class FakeNotes:
                     if n["fid"] == fid and n["title"].lower() == title.lower()]
             return ok("LEFT:" + "".join(t + "\n" for t in left))
         if '"HITS:"' in script:
-            title = self._quoted(script, 'whose name is "')
-            if 'exists folder "' in script:
-                folder = self._quoted(script, 'exists folder "')
+            title = self._quoted(script, 'note whose name is "' if 'every note whose' in script
+                                 else 'note of f whose name is "')
+            if 'every folder whose name is "' in script:
+                # Every folder of that name, in every account.
+                folder = self._quoted(script, 'every folder whose name is "')
                 if not any(n["folder"] == folder for n in self.notes):
                     return ok("NOFOLDER\n")
                 pool = [n for n in self.notes if n["folder"] == folder]
+            elif 'exists folder "' in script:
+                # `folder "<name>"` asked of the app is the first account's.
+                folder = self._quoted(script, 'exists folder "')
+                first = next((n["fid"] for n in self.notes if n["folder"] == folder), None)
+                if first is None:
+                    return ok("NOFOLDER\n")
+                pool = [n for n in self.notes if n["fid"] == first]
             else:
                 pool = [n for n in self.notes if n["folder"] != "Recently Deleted"]
             # Notes' `is` compares without case, like AppleScript.
@@ -181,6 +190,30 @@ def test_the_card_names_the_note_and_its_folder(fake):
                       "in Recently Deleted for 30 days — always confirmed")
     assert notes_write.delete_note_card({"title": "Ideas"}) is None
     assert notes_write.delete_note_card({"title": "Groceries"}) is None
+
+
+def test_the_card_bound_to_a_folder_name_reaches_a_second_accounts_folder(fake):
+    # Two accounts each have a folder called "Notes"; the note is only in the second.
+    f = fake([
+        {"id": "n1", "fid": "icloud-notes", "folder": "Notes", "title": "Packing list"},
+        {"id": "n2", "fid": "mail-notes", "folder": "Notes", "title": "Trip ideas"},
+    ])
+    bound, reason = notes_write.delete_note_card({"title": "Trip ideas"})
+    assert bound == {"title": "Trip ideas", "folder": "Notes"}
+    out = notes_write.delete_note(**bound)
+    assert out.startswith("Deleted the note “Trip ideas” from Notes.")
+    assert [n["id"] for n in f.notes if n["folder"] == "Recently Deleted"] == ["n2"]
+
+
+def test_one_title_in_two_same_named_folders_is_refused(fake):
+    f = fake([
+        {"id": "n1", "fid": "icloud-notes", "folder": "Notes", "title": "Trip ideas"},
+        {"id": "n2", "fid": "mail-notes", "folder": "Notes", "title": "Trip ideas"},
+    ])
+    assert notes_write.delete_note_card({"title": "Trip ideas", "folder": "Notes"}) is None
+    out = notes_write.delete_note("Trip ideas", folder="Notes")
+    assert type(out).__name__ == "_NotDoneResult" and "nothing was deleted" in out
+    assert not any("delete note id" in s for s in f.scripts)
 
 
 # ------------------------------------------------------- confirm and grants
@@ -460,3 +493,51 @@ def test_appended_lines_outside_a_list_are_not_wrapped_twice(fake):
     assert "<div><div>" not in script and "<div><ul>" not in script
     # create_note's body is unchanged: plain lines are not put in a <div>.
     assert notes_write._body_html("a\n- b") == "a<ul><li>b</li></ul>"
+
+
+# ------------------------- append_note: an exact title wins over longer ones
+
+def _contains_notes(titles, scripts):
+    """A fake that runs append_note's lookup the way Notes does: `contains`
+    is a case-insensitive substring test, and `is` compares without case. The
+    exact-title preference is applied only when the script carries it."""
+    def answer(script):
+        scripts.append(script)
+        start = script.index('whose name contains "') + len('whose name contains "')
+        wanted = script[start:script.index('"', start)]
+        hits = [t for t in titles if wanted.lower() in t.lower()]
+        exact_branch = (f'if (name of n) is "{wanted}" then set end of exact to contents of n' in script
+                        and "if (count of exact) is 1 then set hits to exact" in script)
+        if len(hits) > 1 and exact_branch:
+            exact = [t for t in hits if t.lower() == wanted.lower()]
+            if len(exact) == 1:
+                hits = exact
+        if not hits:
+            out = "NONE\n"
+        elif len(hits) > 1:
+            out = "MANY:" + "".join(t + "\n" for t in hits)
+        else:
+            out = f"OK:{hits[0]}\n"
+        return subprocess.CompletedProcess(["osascript"], 0, out, "")
+    return answer
+
+
+def test_append_note_reaches_a_note_whose_title_is_inside_another(fake):
+    fake()
+    scripts = []
+    notes_write._osa = _contains_notes(["Groceries", "Groceries 2025"], scripts)
+    # The exact title (any case) picks the shorter note instead of asking again.
+    assert notes_write.append_note("Groceries", "milk") == "Added it to \"Groceries\"."
+    assert notes_write.append_note("groceries", "milk") == "Added it to \"Groceries\"."
+    assert notes_write.append_note("Groceries 2025", "milk") == "Added it to \"Groceries 2025\"."
+    # The exact-title pick happens before the MANY check and the write.
+    script = scripts[-1]
+    assert (script.index("if (count of exact) is 1 then set hits to exact")
+            < script.index('return "MANY:"') < script.index("set target to item 1 of hits"))
+    # Part of a title still asks which one, and nothing is written.
+    out = notes_write.append_note("Groc", "milk")
+    assert type(out).__name__ == "_NotDoneResult" and "which one?" in out
+    # Two notes with the same exact title still ask rather than guess.
+    notes_write._osa = _contains_notes(["Groceries", "groceries", "Groceries 2025"], scripts)
+    out = notes_write.append_note("Groceries", "milk")
+    assert type(out).__name__ == "_NotDoneResult" and "which one?" in out

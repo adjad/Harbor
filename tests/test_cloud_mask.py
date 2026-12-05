@@ -277,6 +277,26 @@ def test_names_are_masked_only_when_a_helper_supplies_them():
     assert m.unmask(out) == "Ask Ada Lovelace and Alan; Ada Lovelace's note"
 
 
+def test_a_name_on_its_own_is_masked_however_short():
+    """A reply that is only a first name, or a tool argument that is only one,
+    is masked like the same name inside a sentence."""
+    m = Masker()
+    m.add_names(["Wren Halloway", "Wren", "Ivo"])
+    out = m.mask_messages([{"role": "user", "content": "Wren"},
+                           {"role": "user", "content": [{"type": "text", "text": "Ivo"}]},
+                           {"role": "assistant", "content": "", "tool_calls": [
+                               {"id": "1", "type": "function",
+                                "function": {"name": "lookup_contact", "arguments": json.dumps({"name": "Ivo"})}}]}])
+    assert out[0]["content"] == "[NAME_1]"
+    assert out[1]["content"][0]["text"] == "[NAME_2]"
+    arguments = out[2]["tool_calls"][0]["function"]["arguments"]
+    assert json.loads(arguments) == {"name": "[NAME_2]"}
+    assert json.loads(m.unmask_arguments(arguments)) == {"name": "Ivo"}
+    masked = m.mask_arguments(json.dumps({"to": "Wren"}))
+    assert "Wren" not in masked and json.loads(m.unmask_arguments(masked)) == {"to": "Wren"}
+    assert m.mask("Ok") == "Ok" and m.mask("yes") == "yes"
+
+
 # 7. no mapping in logs
 def test_mapping_never_reaches_logs_or_serialization(caplog):
     caplog.set_level(logging.DEBUG)

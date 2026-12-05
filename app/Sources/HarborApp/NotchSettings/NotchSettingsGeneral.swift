@@ -1,8 +1,10 @@
+import AppKit
+import Carbon.HIToolbox
 import ServiceManagement
 import SwiftUI
 
 /// General settings, the ones most people change: opening at login, Text size,
-/// the skin and its decal (Look), reading answers aloud (Voice), and the extra
+/// the Ask shortcut, the skin and its decal (Look), reading answers aloud (Voice), and the extra
 /// tabs and Ideate's kind. Setup again and the way to Memory and Research are under Advanced
 /// (NotchSettingsSetupLinks).
 struct NotchSettingsGeneral: View {
@@ -23,6 +25,11 @@ struct NotchSettingsGeneral: View {
     /// Set when a third tab is pressed at the cap; cleared by the next change.
     @State private var tabsBlockedNote: String?
     @State private var ideateKind = QuaysidePersonaStore.ideateKind()
+    /// The Ask shortcut Harbor holds, and the recorder that changes it.
+    @ObservedObject private var askKeys = AskShortcutCenter.shared
+    @StateObject private var recorder = AskShortcutRecorder()
+    /// Why the last press or Reset didn't become the shortcut; cleared by the next try.
+    @State private var askKeyNote: String?
 
     /// Passed on to the Voice card.
     private let preset: NotchSettingsPreset
@@ -41,6 +48,8 @@ struct NotchSettingsGeneral: View {
                 launchAtLoginRow
                 NotchSettingsChrome.hairline
                 textSizeRow
+                NotchSettingsChrome.hairline
+                askShortcutRow
             }
             NotchSettingsChrome.groupTitle("Look")
             NotchSettingsChrome.card {
@@ -87,6 +96,84 @@ struct NotchSettingsGeneral: View {
                 .toggleStyle(NotchSwitch())
         }
         .onAppear { launchAtLogin.read() }
+    }
+
+    /// The key that opens Ask from anywhere. Change, then press the combination:
+    /// it is registered at once. Esc (or Cancel) stops recording; Reset goes back
+    /// to ⌥ Space. Voice is the same key with ⇧, when that is free.
+    private var askShortcutRow: some View {
+        let current = askKeys.current
+        return NotchSettingsRow("Ask shortcut",
+                                help: "Opens Ask from any app. The same keys with \u{21E7} ask by voice. "
+                                    + "Pick another if a different app already uses \(AskShortcut.standard.display).",
+                                detailLines: nil) {
+            VStack(alignment: .leading, spacing: 2) {
+                if recorder.recording {
+                    Text("Press the new shortcut. Esc cancels.").foregroundStyle(Theme.textPrimary)
+                } else {
+                    Text(askShortcutLine(current))
+                    if let note = askKeyNote {
+                        Text(note).foregroundStyle(Theme.warn)
+                    } else if !askKeys.askRegistered {
+                        Text("Another app uses \(current.display), so it doesn't open Harbor. Pick another.")
+                            .foregroundStyle(Theme.warn)
+                    }
+                    if let voiceNote = askVoiceNote(current) {
+                        Text(voiceNote).foregroundStyle(Theme.textMuted)
+                    }
+                }
+            }
+        } control: {
+            HStack(spacing: 6) {
+                if recorder.recording {
+                    NotchSettingsChrome.pill("Cancel") { recorder.stop() }
+                        .accessibilityHint("Stops recording and keeps \(current.display)")
+                } else {
+                    NotchSettingsChrome.pill("Change") { recordAskShortcut() }
+                        .accessibilityLabel("Change Ask shortcut")
+                        .accessibilityHint("Then press the new shortcut")
+                    if !current.isStandard {
+                        NotchSettingsChrome.pill("Reset") { applyAskShortcut(.standard) }
+                            .accessibilityHint("Back to \(AskShortcut.standard.display)")
+                    }
+                }
+            }
+        }
+        .onDisappear { recorder.stop() }
+    }
+
+    private func askShortcutLine(_ current: AskShortcut) -> String {
+        guard let voice = current.voice, askKeys.voiceRegistered else { return "\(current.display) opens Ask" }
+        return "\(current.display) opens Ask \u{00B7} \(voice.display) asks by voice"
+    }
+
+    /// One line when voice has no key: the Ask key holds ⇧ or lands on Look or
+    /// Search with it, or another app owns the voice combination.
+    private func askVoiceNote(_ current: AskShortcut) -> String? {
+        if let note = current.voiceNote { return note }
+        guard let voice = current.voice, !askKeys.voiceRegistered, askKeys.askRegistered else { return nil }
+        return "Another app uses \(voice.display), so ask by voice with the mic in Ask."
+    }
+
+    private func recordAskShortcut() {
+        askKeyNote = nil
+        recorder.start { keyCode, modifiers, label in
+            switch AskShortcut.validate(keyCode: keyCode, modifiers: modifiers, label: label) {
+            case .failure(let refusal): askKeyNote = refusal.note
+            case .success(let shortcut): applyAskShortcut(shortcut)
+            }
+        }
+    }
+
+    private func applyAskShortcut(_ shortcut: AskShortcut) {
+        switch askKeys.change(to: shortcut) {
+        case .applied: askKeyNote = nil
+        case .taken:
+            // The previous key is registered again; say so when that failed too.
+            askKeyNote = askKeys.askRegistered ? "That shortcut is taken by another app."
+                : "That shortcut is taken by another app, and so is \(askKeys.current.display) now. Pick another."
+        case .unavailable: askKeyNote = nil
+        }
     }
 
     /// Study, Meet and Ideate as chips, two at most. A picked chip is filled with a
@@ -207,6 +294,111 @@ struct NotchSettingsGeneral: View {
         } control: {
             Toggle("Decal", isOn: $showsDecal).toggleStyle(NotchSwitch())
         }
+    }
+}
+
+/// Records one key combination for the Ask shortcut: the next key down in
+/// Harbor, with its modifiers, is the answer; Esc alone cancels. Harbor's own
+/// hot keys let go meanwhile (AskShortcutCenter.pause), so ⌥ Space is recorded
+/// rather than opening Ask. Recording also stops, giving the keys back, when
+/// Harbor or the panel loses focus, the row goes away, or no key comes within
+/// `idleLimit`: Harbor is never left without its keys.
+@MainActor
+final class AskShortcutRecorder: ObservableObject {
+    @Published private(set) var recording = false
+    private var monitor: Any?
+    private var onKey: ((UInt32, UInt32, String?) -> Void)?
+    private var observers: [NSObjectProtocol] = []
+    private var idleTimer: Timer?
+
+    /// How long recording waits for a key before giving up.
+    static let idleLimit: TimeInterval = 10
+
+    func start(onKey: @escaping (_ keyCode: UInt32, _ carbonModifiers: UInt32, _ label: String?) -> Void) {
+        guard !recording else { return }
+        self.onKey = onKey
+        recording = true
+        AskShortcutCenter.shared.pause?(true)
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.recording else { return event }
+            let keyCode = UInt32(event.keyCode)
+            let modifiers = Self.carbonModifiers(event.modifierFlags)
+            let label = Self.layoutLabel(keyCode: keyCode)
+            let callback = self.onKey
+            // Hot keys come back before the new one is applied, so the old pair is
+            // there to let go of (or to keep, when the new one is refused).
+            self.stop()
+            if keyCode != AskShortcut.escapeKey || modifiers != 0 {
+                callback?(keyCode, modifiers, label)
+            }
+            return nil
+        }
+        // Harbor losing focus ends it, and so does the panel losing key: it takes
+        // keys without making Harbor the active app.
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification,
+                                            object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stop() }
+        })
+        if let window = NSApp.keyWindow {
+            observers.append(center.addObserver(forName: NSWindow.didResignKeyNotification,
+                                                object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.stop() }
+            })
+        }
+        idleTimer = Timer.scheduledTimer(withTimeInterval: Self.idleLimit, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stop() }
+        }
+    }
+
+    /// Ends recording and gives the hot keys back. Safe to call any number of
+    /// times: only the call that ends a recording restores them.
+    func stop() {
+        guard recording else { return }
+        recording = false
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        onKey = nil
+        idleTimer?.invalidate()
+        idleTimer = nil
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers = []
+        AskShortcutCenter.shared.pause?(false)
+    }
+
+    /// The key's name on the keyboard layout in use ("Q" for the key a US keyboard
+    /// calls A, on AZERTY), for keys that type a character; nil for the rest, or
+    /// when the layout can't say, so the US name stands (AskShortcut.cleanLabel).
+    static func layoutLabel(keyCode: UInt32) -> String? {
+        guard AskShortcut.characterKeyNames[keyCode] != nil else { return nil }
+        // The layout in use, then the ASCII-capable one an input method (Kana, Pinyin…) types with.
+        let sources = [TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+                       TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue()]
+        for case let source? in sources {
+            guard let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { continue }
+            let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue()
+            guard let bytes = CFDataGetBytePtr(data) else { continue }
+            let layout = UnsafeRawPointer(bytes).assumingMemoryBound(to: UCKeyboardLayout.self)
+            var deadKeys: UInt32 = 0
+            var length = 0
+            var chars = [UniChar](repeating: 0, count: 4)
+            let status = UCKeyTranslate(layout, UInt16(keyCode), UInt16(kUCKeyActionDisplay), 0,
+                                        UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysMask),
+                                        &deadKeys, chars.count, &length, &chars)
+            guard status == noErr, length > 0 else { continue }
+            // The US name, or nothing usable, comes back as nil: the US name stands.
+            return AskShortcut.cleanLabel(String(utf16CodeUnits: chars, count: length), keyCode: keyCode)
+        }
+        return nil
+    }
+
+    static func carbonModifiers(_ flags: NSEvent.ModifierFlags) -> UInt32 {
+        var out: UInt32 = 0
+        if flags.contains(.command) { out |= AskShortcut.command }
+        if flags.contains(.option) { out |= AskShortcut.option }
+        if flags.contains(.control) { out |= AskShortcut.control }
+        if flags.contains(.shift) { out |= AskShortcut.shift }
+        return out
     }
 }
 

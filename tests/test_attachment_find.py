@@ -180,10 +180,20 @@ async def test_name_date_and_account_narrowing(world, monkeypatch):
     assert "office-contract.pdf" in named and "flat-lease.pdf" not in named and "garage.pdf" not in named
     recent = await ma.run(inside="rent", start=NOW - 5 * DAY, end=NOW)
     assert "flat-lease.pdf" not in recent and "office-contract.pdf" in recent and "garage.pdf" in recent
+    # Mail's readings are labelled with its own account id, never the person's words, so an account
+    # narrows Gmail only, as a normal search does; Mail's saved copies are always searched.
     gmail_only = await ma.run(inside="rent", account="me@gmail")
-    assert "garage.pdf" in gmail_only and "flat-lease.pdf" not in gmail_only
+    assert "garage.pdf" in gmail_only and "flat-lease.pdf" in gmail_only
     apple_only = await ma.run(inside="rent", account="ACCT")
     assert "flat-lease.pdf" in apple_only and "office-contract.pdf" in apple_only and "garage.pdf" not in apple_only
+
+
+async def test_an_account_named_in_words_still_finds_what_mail_read(world, monkeypatch):
+    no_bytes(world, monkeypatch)
+    world.gmail = {"me@gmail.com": []}
+    keep("purchase order PO 4471 for desks", "invoice.pdf", account="0d6f1c2a-5b7e-4c3d-9a8b-1e2f3a4b5c6d")
+    out = await ma.run(inside="PO 4471", account="work")
+    assert "invoice.pdf" in out and "No file Harbor has read" not in out
 
 
 async def test_a_file_with_no_seen_details(world, monkeypatch):

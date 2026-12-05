@@ -1313,11 +1313,17 @@ class AssistantStore:
             # Rows with an unknown end stay in (even all-day ones that started
             # earlier) so the planner sees them and refuses to call that time free.
             commitments = [dict(r) for r in self._db.execute(
-                f"SELECT c.*, e.end_ts FROM {relation} c LEFT JOIN calendar_event_ends e ON e.commitment_id=c.id "
+                f"SELECT c.*, e.end_ts, w.writable AS calendar_writable FROM {relation} c "
+                "LEFT JOIN calendar_event_ends e ON e.commitment_id=c.id "
+                "LEFT JOIN calendar_event_writable w ON w.commitment_id=c.id "
                 "WHERE status='active' AND when_ts < ? AND "
                 "((source='calendar' AND (end_ts > ? OR (end_ts=when_ts AND when_ts >= ?) OR end_ts IS NULL)) "
                 "OR (source IN ('reminders','manual') AND when_ts >= ?))",
                 (hi, lo, lo, lo))]
+        for c in commitments:
+            # False = a read-only (e.g. subscribed) calendar, None = not said.
+            if c["calendar_writable"] is not None:
+                c["calendar_writable"] = bool(c["calendar_writable"])
         fixed = [c for c in commitments if c["source"] == "calendar" or
                  (c["source"] == "manual" and c["kind"] in {"event", "meeting"})]
         deadlines = [c for c in commitments if c not in fixed]
@@ -2159,18 +2165,45 @@ class AssistantStore:
                 elif kind == "update_reminder":
                     from service.assistant.verified_reminders import due_timestamp, expected_matches
                     receipt_at = reminder_receipt_at
-                    minute_start = int(payload["expected_due_ts"] // 60) * 60
-                    minute_end = minute_start + 60
-                    native_ids = [item["id"] for item in self._db.execute(
-                        "SELECT id FROM scheduled_commitments WHERE source='reminders' AND source_id=? "
-                        "AND title=? AND when_ts>=? AND when_ts<? AND all_day=? AND (due_date IS ? OR due_date=?)",
-                        (payload["source_id"], payload["expected_title"], minute_start, minute_end,
-                         int(bool(payload.get('expected_due_date'))), payload.get('expected_due_date'), payload.get('expected_due_date'))).fetchall()]
-                    self._db.execute(
-                        "UPDATE commitments SET title=?,when_ts=?,all_day=?,due_date=?,updated_at=? "
-                        "WHERE source='reminders' AND source_id=? AND title=? AND id IN (" + ','.join('?' for _ in native_ids) + ")",
-                        (payload["title"], due_timestamp(result), int(result.get('all_day') is True), result.get('due_date'), receipt_at,
-                         payload["source_id"], payload["expected_title"], *native_ids))
+                    if payload["expected_due_ts"] is None:
+                        # An undated reminder was given its first due date: it has no
+                        # dated row to move. It leaves the undated list and is recorded
+                        # as dated, as a creation receipt is. A Keep decision follows it.
+                        undated = self._db.execute(
+                            "SELECT context FROM assistant_undated_reminders WHERE source_id=?",
+                            (payload["source_id"],)).fetchone()
+                        self._db.execute(
+                            "INSERT INTO commitments (id,source,source_id,kind,title,context,when_ts,all_day,"
+                            "due_date,status,confidence,created_at,updated_at) "
+                            "VALUES (?,?,?,'reminder',?,?,?,?,?,'active',1,?,?) "
+                            "ON CONFLICT(source,source_id,when_ts) DO UPDATE SET "
+                            "title=excluded.title,all_day=excluded.all_day,due_date=excluded.due_date,"
+                            "status='active',updated_at=excluded.updated_at",
+                            (uuid.uuid4().hex, "reminders", payload["source_id"], payload["title"],
+                             undated["context"] if undated else None, due_timestamp(result),
+                             int(result.get('all_day') is True), result.get('due_date'),
+                             receipt_at, receipt_at))
+                        if undated:
+                            self._db.execute(
+                                "DELETE FROM assistant_undated_reminders WHERE source_id=?",
+                                (payload["source_id"],))
+                            self._db.execute(
+                                "UPDATE assistant_undated_state SET stored=MAX(stored-1,0),"
+                                "total=MAX(total-1,0) WHERE id=1")
+                        native_ids = []
+                    else:
+                        minute_start = int(payload["expected_due_ts"] // 60) * 60
+                        minute_end = minute_start + 60
+                        native_ids = [item["id"] for item in self._db.execute(
+                            "SELECT id FROM scheduled_commitments WHERE source='reminders' AND source_id=? "
+                            "AND title=? AND when_ts>=? AND when_ts<? AND all_day=? AND (due_date IS ? OR due_date=?)",
+                            (payload["source_id"], payload["expected_title"], minute_start, minute_end,
+                             int(bool(payload.get('expected_due_date'))), payload.get('expected_due_date'), payload.get('expected_due_date'))).fetchall()]
+                        self._db.execute(
+                            "UPDATE commitments SET title=?,when_ts=?,all_day=?,due_date=?,updated_at=? "
+                            "WHERE source='reminders' AND source_id=? AND title=? AND id IN (" + ','.join('?' for _ in native_ids) + ")",
+                            (payload["title"], due_timestamp(result), int(result.get('all_day') is True), result.get('due_date'), receipt_at,
+                             payload["source_id"], payload["expected_title"], *native_ids))
                     for native_id in native_ids:
                         # A verified reschedule gives this item a new due stage.
                         # Keep the reset in the receipt transaction so an

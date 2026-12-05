@@ -492,9 +492,32 @@ def main() -> int:
     test_the_button_never_raises()
     test_daily_summary_reports_launch_sync_instead_of_stale_mail()
     test_summary_request_is_bounded_and_rejects_truncation()
+    test_message_times_name_the_real_day()
     _run_with_fixtures(test_brief_clock_follows_the_macs_24_hour_setting)
     print(f"\n{PASS} passed, {FAIL} failed")
     return 1 if FAIL else 0
+
+
+def test_message_times_name_the_real_day() -> None:
+    """The Messages section reaches back a week for unanswered texts, so a text
+    from five days ago must not read as "Yesterday"."""
+    print("\nmessage times name the day they were sent")
+    import time
+    from datetime import datetime, timedelta
+    real = B._clock_pref
+    B._clock_pref = (time.monotonic(), False)
+    try:
+        now = datetime(2026, 10, 18, 9, 0)
+        sent = lambda days: (now.replace(hour=18, minute=30) - timedelta(days=days)).timestamp()
+        got = {days: B._clock(sent(days) if days else now.replace(hour=8).timestamp(), now.timestamp())
+               for days in (0, 1, 3, 6, 8)}
+    finally:
+        B._clock_pref = real
+    check("today is the bare time", got[0] == "8:00 AM", got[0])
+    check("one day back is Yesterday", got[1] == "Yesterday 6:30 PM", got[1])
+    check("three days back is the weekday", got[3] == "Thursday 6:30 PM", got[3])
+    check("six days back is the weekday", got[6] == "Monday 6:30 PM", got[6])
+    check("over a week back is the date", got[8] == "Oct 10 6:30 PM", got[8])
 
 
 def _run_with_fixtures(test) -> None:

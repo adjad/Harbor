@@ -116,7 +116,7 @@ def test_answers_are_current_and_plain(topic):
 def test_overview_names_the_real_surfaces(monkeypatch):
     monkeypatch.setattr(harbor_about, "_google_sign_in", lambda: True)
     text = harbor_capabilities("what can you do", "overview")
-    for needle in ("Ask", "Brief and Day", "⌥ Space", "/about", "Settings → Google",
+    for needle in ("Ask", "Brief and Day", "⌥ Space", "/about", "Settings › Privacy",
                    "wait for your OK", "**Right now**"):
         assert needle in text, needle
     # Three try-it prompts, fitted to what is connected.
@@ -156,9 +156,9 @@ def test_overview_says_when_google_is_connected(monkeypatch):
 def test_overview_offers_google_only_when_this_build_can_sign_in(monkeypatch):
     monkeypatch.setattr(harbor_about, "_google_connected", lambda: False)
     monkeypatch.setattr(harbor_about, "_google_sign_in", lambda: False)
-    assert "Settings → Google" not in harbor_about.overview()
+    assert "connect a Google account" not in harbor_about.overview()
     monkeypatch.setattr(harbor_about, "_google_sign_in", lambda: True)
-    assert "connect a Google account in **Settings → Google**" in harbor_about.overview()
+    assert "connect a Google account in **Settings › Privacy**" in harbor_about.overview()
 
 
 def test_google_sign_in_follows_the_oauth_client(monkeypatch):
@@ -187,7 +187,7 @@ def test_privacy_is_local_by_default(monkeypatch):
     assert text.startswith("**Your data stays on this Mac.**")
     assert "No cloud AI is used unless you turn one on" in text
     assert "web searches" in text  # what does go online is said, not hidden
-    assert "Before anything is sent, I show it to you and wait for your OK" in text
+    assert "Before I send anything to someone else, I show it to you and wait for your OK" in text
 
 
 def test_privacy_never_claims_local_when_a_cloud_model_runs_everything(monkeypatch):
@@ -262,19 +262,21 @@ def test_identity_uses_the_name_the_user_gave(monkeypatch):
 def test_specific_howto_answers_only_that_step(monkeypatch):
     monkeypatch.setattr(harbor_about, "_google_sign_in", lambda: True)
     text = harbor_about.howto("How do I connect Google?")
-    assert "Settings → Google" in text and "Research" not in text
+    assert "Settings › Privacy" in text and "Research" not in text
     full = harbor_about.howto("How do I use Harbor?")
     assert full.startswith("**Getting started with Harbor**") and "⌥Space" in full
 
 
 def test_howto_points_at_settings_google_only_when_it_can_be_used(monkeypatch):
     # A build with no Google sign-in and no account: the guide never sends
-    # anyone to Settings → Google, and a direct question gets a plain answer.
+    # anyone to connect Google in Settings, and a direct question gets a plain answer.
     monkeypatch.setattr(harbor_about, "_google_connected", lambda: False)
     monkeypatch.setattr(harbor_about, "_google_sign_in", lambda: False)
     for query in ("How do I use Harbor?", "How do I connect Google?", "how do I sign in to Harbor?",
                   "how do I sign out of harbor"):
-        assert "Settings → Google" not in harbor_about.howto(query), query
+        text = harbor_about.howto(query)
+        assert "then sign in" not in text and "connect it in" not in text, query
+        assert "Disconnect & erase" not in text, query
     full = harbor_about.howto("How do I use Harbor?")
     assert "Connect Google" not in full and "can't sign in to Google" not in full
     assert "**Signing in**" in full and "**Signing out**" in full
@@ -299,9 +301,57 @@ def test_privacy_still_names_research_while_it_reads_the_web(monkeypatch):
     text = harbor_about.privacy()
     assert "Research also sends the web pages it read" in text and "A document search" not in text
 
+def test_howto_voice_says_where_the_recording_goes(monkeypatch):
+    # Cloud "Everything" answering: voice._resolve sends the clip to the cloud model.
+    _patch_cloud(monkeypatch, "everything", "api.example.com")
+    for text in (harbor_about.howto("how do I use voice in Harbor"), harbor_about.howto("How do I use Harbor?"),
+                 harbor_about.answer("howto", "how do I ask out loud?")):
+        assert "never leaves your Mac" not in text and "my model on this Mac" not in text
+        assert "sent to api.example.com to be turned into text" in text and "keeps no recording" in text
+        assert "Gemini 3.8 Flash" in text
+    # A setting that couldn't be read is never said to be local.
+    _patch_cloud(monkeypatch, "everything", "your cloud provider", known=False)
+    text = harbor_about.howto("how do I ask out loud?")
+    assert "never leaves your Mac" not in text and "your cloud provider" in text
+    # On this Mac (also while Everything waits for a restart, and with an
+    # optional cloud model, which never hears voice): the local wording.
+    for mode, pending in (("", False), ("everything", True), ("super", False)):
+        _patch_cloud(monkeypatch, mode, "api.example.com", pending=pending)
+        text = harbor_about.howto("how do I ask out loud?")
+        assert "by my model on this Mac; I keep no recording and it never leaves your Mac" in text, mode
+
+
+def test_howto_mail_suggestions_says_which_promotions_are_still_read():
+    # mail_memory/extract.tier: a promotion naming a bill or deadline is read
+    # last, and so is Gmail's Forums tab; only spam, trash and archive never are.
+    text = harbor_about.howto("what do mail suggestions read?")
+    assert "Mail's Promotions." not in text
+    assert "I never read spam, trash or archive" in text
+    assert "Promotions" in text and "unless the subject or sender names a bill" in text
+    assert "Forums" in text
+
+
+def test_answers_name_only_settings_sections_that_exist(monkeypatch):
+    # The notch's settings have General, Brief, Models, Apps, Privacy and
+    # Advanced (QuickSettingsSection): Google lives in Privacy, Mail
+    # suggestions in Advanced › Privacy and data. No "Google" or "Privacy & Access".
+    monkeypatch.setattr(harbor_about, "_google_connected", lambda: False)
+    monkeypatch.setattr(harbor_about, "_google_sign_in", lambda: True)
+    texts = [harbor_about.overview(), harbor_about.howto("How do I use Harbor?")]
+    texts += [harbor_about.howto(q) for q in ("How do I connect Google?", "how do I sign in to Harbor?",
+                                              "how do I sign out of harbor", "how do I turn off mail suggestions",
+                                              "How do I give Harbor calendar access?")]
+    for text in texts:
+        assert "Settings → Google" not in text and "Privacy & Access" not in text, text[:120]
+    assert "**Settings › Privacy**" in harbor_about.howto("How do I connect Google?")
+    assert "Disconnect & erase" in harbor_about.howto("how do I sign out of harbor")
+    assert "**Settings › Privacy**" in harbor_about.howto("how do I sign out of harbor")
+    assert "Settings › Advanced › Privacy and data" in harbor_about.howto("how do I turn off mail suggestions")
+
+
 def test_howto_permissions_points_at_the_settings_permissions_buttons():
     text = harbor_about.howto("How do I give Harbor calendar access?")
-    assert "Settings → Privacy & Access" in text and "Permissions…" in text and "Allow" in text
+    assert "Settings › Privacy" in text and "**Review**" in text and "Allow" in text
     assert "More Access…" in text and "menu bar" not in text
 
 
@@ -401,13 +451,104 @@ def test_full_access_after_the_routine_hold(monkeypatch):
 
 def test_auto_add_combines_with_routine_actions(monkeypatch):
     _access(monkeypatch, full=True, held=False)
-    monkeypatch.setattr(harbor_about, "_auto_add_on", lambda: True)
+    _gate(monkeypatch, "add")   # an older yes, before "add_more" was named
     text = harbor_about.privacy()
     assert ("On my own I may add a time-sensitive event or deadline from an iMessage to your Calendar or Reminders, a reminder to reply to an email in a Google account you linked, and a held hour on my own Day plan "
             "(you let me act for you); and reminders or Tentative holds in Harbor's own schedule, from your routine, "
             "and tell you "
             "each time.") in text
     assert CALENDAR_PROMISE not in text
+
+
+def _gate(monkeypatch, *covers):
+    """"Let Harbor act for me" as a yes naming exactly `covers` (acting.enabled)."""
+    from service.proactive import acting
+    monkeypatch.setattr(acting, "enabled", lambda action=None: bool(covers) and (action is None or action in covers))
+    monkeypatch.setattr(harbor_about, "_auto_add_on", lambda: bool(covers))
+
+
+def test_a_yes_to_add_more_says_texts_group_chats_and_verified_email_are_added(monkeypatch):
+    # Every yes given today covers "add_more" (acting.KIND_KEYS["add"]): autoadd
+    # then adds from SMS/RCS, group chats and, with MAIL_ACTS, a verified email.
+    from service.proactive import autoadd
+    _access(monkeypatch, full=True, learning=False)
+    _gate(monkeypatch, "add", "add_more")
+    assert autoadd.MAIL_ACTS is True
+    for text in (harbor_about.privacy(), harbor_about.overview(), harbor_about.leaves()):
+        assert "For a date in an email I show a card" not in text
+        assert "SMS or RCS" in text and "group chat" in text
+        assert "an email from someone you know that Google verified" in text
+        assert "For any other date in an email I show a card and wait for your tap." in text
+    # Combined with routine actions, the fragment names them too.
+    _access(monkeypatch, full=True, held=False)
+    text = harbor_about.privacy()
+    assert ("On my own I may add a time-sensitive event or deadline from an iMessage, a text, a group chat "
+            "or a verified email to your Calendar or Reminders") in text
+    # Email switched off in autoadd: texts are still added, email waits for a tap.
+    monkeypatch.setattr(autoadd, "MAIL_ACTS", False)
+    _access(monkeypatch, full=True, learning=False)
+    text = harbor_about.privacy()
+    assert "SMS or RCS" in text and "Google verified" not in text
+    assert "For a date in an email I show a card and wait for your tap." in text
+
+
+def test_an_older_yes_to_add_only_keeps_the_imessage_wording(monkeypatch):
+    _access(monkeypatch, full=True, learning=False)
+    _gate(monkeypatch, "add")
+    text = harbor_about.privacy()
+    assert "from an iMessage with a saved contact" in text
+    assert "For a date in an email I show a card and wait for your tap." in text
+    assert "SMS or RCS" not in text and "Google verified" not in text
+    # Unreadable: the wider claim, never "email always waits".
+    from service.proactive import acting
+
+    def broken(action=None):
+        raise RuntimeError("gate unreadable")
+    monkeypatch.setattr(acting, "enabled", broken)
+    text = harbor_about.privacy()
+    assert "SMS or RCS" in text and "For a date in an email I show a card" not in text
+
+
+def _text_me(monkeypatch, enabled, **kinds):
+    from service import text_me
+    state = {"enabled": enabled, "handle": "+15550100" if enabled else "",
+             "kinds": {**text_me.DEFAULT_KINDS, **kinds}}
+    monkeypatch.setattr(text_me, "settings", lambda: state)
+
+
+def test_text_me_on_says_what_is_texted_without_asking(monkeypatch):
+    # service/text_me.py texts the person's own phone with no card each time.
+    _access(monkeypatch, full=True, learning=False)
+    monkeypatch.setattr(harbor_about, "_auto_add_on", lambda: False)
+    _text_me(monkeypatch, True)
+    for text in (harbor_about.privacy(), harbor_about.overview(), harbor_about.leaves()):
+        assert "Before anything is sent" not in text
+        assert "Before I send anything to someone else" in text
+        assert ("Text me is on, so I text your reminders when they're due, exams and assignments 3 hours "
+                "before and urgent mail and texts to your own phone without asking each time") in text
+        assert "meetings" not in text
+    _text_me(monkeypatch, True, events=True, urgent=False)
+    text = harbor_about.privacy()
+    assert "meetings and events before they start" in text and "urgent mail" not in text
+    # Off, or on with every kind off: nothing is texted, nothing is said.
+    for enabled, kinds in ((False, {}), (True, {k: False for k in ("reminders", "deadlines", "events", "urgent")})):
+        _text_me(monkeypatch, enabled, **kinds)
+        assert "Text me" not in harbor_about.privacy()
+    # View Only: text_me's own gate refuses every text.
+    _access(monkeypatch, view_only=True, learning=False)
+    _text_me(monkeypatch, True)
+    assert "Text me" not in harbor_about.privacy()
+
+
+def test_text_me_unreadable_says_the_cautious_version(monkeypatch):
+    from service import text_me
+    _access(monkeypatch, full=True, learning=False)
+    monkeypatch.setattr(harbor_about, "_auto_add_on", lambda: False)
+
+    def broken():
+        raise RuntimeError("settings unreadable")
+    monkeypatch.setattr(text_me, "settings", broken)
+    assert "Depending on your Text me settings, I may text" in harbor_about.privacy()
 
 
 def test_cant_tell_says_the_cautious_version(monkeypatch):
@@ -561,7 +702,7 @@ def test_pending_everything_names_roles_still_bound_to_the_cloud(monkeypatch):
 def test_signing_in_and_feedback_have_their_own_steps(monkeypatch):
     monkeypatch.setattr(harbor_about, "_google_sign_in", lambda: True)
     signin = harbor_about.howto("how do I log in to harbor")
-    assert "no account of its own" in signin and "Settings → Google" in signin
+    assert "no account of its own" in signin and "Settings › Privacy" in signin
     assert "/report" in harbor_about.howto("how do I give feedback on harbor")
 
 

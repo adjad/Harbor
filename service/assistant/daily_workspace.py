@@ -1225,6 +1225,10 @@ def collect_evidence(store, state, day, timezone, *, now):
                 continue
             matches = native.get((round(stamp, 3), clean(text.partition(":")[2], 10000)), [])
             speaker = split_sender(text)[0]
+            if speaker == "Me":
+                # The user's own update (a moved plan, a deadline) is nobody
+                # waiting on them: never "a text from <contact>" or a review.
+                continue
             label = context[len("Group "):].strip().strip('"') if context.startswith("Group ") else context
             record = dict(id=key("messages", (stamp, context, text)), title=redact_summary_codes(text),
                 quote=redact_summary_codes(text), reference="messages-cache:" + key("message", (stamp, context, text)),

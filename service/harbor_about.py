@@ -68,7 +68,7 @@ def _google_connected() -> bool:
 
 def _google_sign_in() -> bool:
     """Whether this build can sign in to Google at all (gmail_source.can_connect),
-    so "connect a Google account" is offered only where Settings → Google can do it."""
+    so "connect a Google account" is offered only where Settings › Privacy can do it."""
     try:
         from service.gmail_source import can_connect
         return can_connect()
@@ -334,12 +334,18 @@ def _attention_state() -> tuple[str, bool] | None:
     return settings.mode, settings.capture_events
 
 
-_SEND_OK = "Before anything is sent, I show it to you and wait for your OK."
-_CALENDAR_OK = "Before anything is sent, or your calendar changes, I show it to you and wait for your OK."
-_AUTO_ADD = ("Because you let me act for you, I may add a time-sensitive event or deadline from an iMessage with a "
-             "saved contact to your Calendar or Reminders on my own, add a reminder to reply when someone you email "
+_SEND_OK = "Before I send anything to someone else, I show it to you and wait for your OK."
+_CALENDAR_OK = ("Before I send anything to someone else, or your calendar changes, I show it to you and wait "
+                "for your OK.")
+# Text me (service/text_me.py): its switches, in its words, for what reaches the person's own phone.
+_TEXT_ME_KINDS = (("reminders", "your reminders when they're due"),
+                  ("deadlines", "exams and assignments 3 hours before"),
+                  ("events", "meetings and events before they start"),
+                  ("urgent", "urgent mail and texts"))
+_AUTO_ADD = ("Because you let me act for you, I may add a time-sensitive event or deadline from {source} "
+             "to your Calendar or Reminders on my own, add a reminder to reply when someone you email "
              "asked you something by email over a day ago, in a Google account you linked, and hold a free hour on my own Day plan (never on your calendar) "
-             "for work due soon, then tell you, with Undo. For a date in an email I show a card and wait for your tap.")
+             "for work due soon, then tell you, with Undo. {email}")
 _ROUTINE = {
     "held": ("For your first few days I only suggest reminders from your routine. After that I may "
              "add a reminder or a Tentative hold in Harbor's own schedule on my own and tell you, with Undo."),
@@ -353,6 +359,40 @@ _ROUTINE = {
 _CAUGHT = "what Caught for you finds in your mail and messages"
 
 
+def _auto_add_more() -> tuple[bool, bool]:
+    """(texts, email): whether the yes also names "add_more" (acting.ACTIONS),
+    so autoadd adds from a green-bubble text or a group-chat line from a saved
+    contact, and, while autoadd.MAIL_ACTS is on, from an email that passes its
+    mail proof. Every yes given now names it (acting.KIND_KEYS["add"]); an
+    older yes named only "add". Unreadable: say it may (claim no more waiting)."""
+    try:
+        from service.proactive import acting, autoadd
+        more = acting.enabled("add_more")
+        return more, more and autoadd.MAIL_ACTS is True
+    except Exception:  # noqa: BLE001
+        return True, True
+
+
+def _auto_add_lines() -> tuple[str, str]:
+    """(full sentence, fragment) for proactive auto-add, by what the yes names."""
+    texts, email = _auto_add_more()
+    if not texts:
+        source, short = "an iMessage with a saved contact", "an iMessage"
+    elif not email:
+        source = "an iMessage, a text (SMS or RCS) or a group chat message from a saved contact"
+        short = "an iMessage, a text or a group chat"
+    else:
+        source = ("an iMessage, a text (SMS or RCS) or a group chat message from a saved contact, or from "
+                  "an email from someone you know that Google verified")
+        short = "an iMessage, a text, a group chat or a verified email"
+    tail = ("For any other date in an email I show a card and wait for your tap." if email else
+            "For a date in an email I show a card and wait for your tap.")
+    return (_AUTO_ADD.format(source=source, email=tail),
+            f"a time-sensitive event or deadline from {short} to your "
+            "Calendar or Reminders, a reminder to reply to an email in a Google account you linked, and a held hour on my "
+            "own Day plan (you let me act for you)")
+
+
 def _automatic_adds() -> tuple[str, list[tuple[str, str, bool]]]:
     """(write mode, the automatic Calendar/Reminders writers that may act now)
     as (full sentence, fragment for a combined sentence, cautious). Every
@@ -363,9 +403,7 @@ def _automatic_adds() -> tuple[str, list[tuple[str, str, bool]]]:
     mode = _write_mode()
     adds: list[tuple[str, str, bool]] = []
     if _auto_add_on():
-        adds.append((_AUTO_ADD, "a time-sensitive event or deadline from an iMessage to your "
-                                "Calendar or Reminders, a reminder to reply to an email in a Google account you linked, and a held hour on my "
-                                "own Day plan (you let me act for you)", False))
+        adds.append((*_auto_add_lines(), False))
     routine = _routine_state()
     if mode == "unknown" and routine != "off":
         routine = "unknown"
@@ -392,12 +430,34 @@ def _automatic_adds() -> tuple[str, list[tuple[str, str, bool]]]:
     return mode, adds
 
 
+def _text_me_line() -> str:
+    """Text me sends to the person's own phone without a card each time
+    (service/text_me.py). Said only while it is on with a kind on; not in View
+    Only, where its own gate refuses every text. Unreadable: the cautious version."""
+    try:
+        from service import text_me
+        state = text_me.settings()
+    except Exception:  # noqa: BLE001 - say it may rather than that it doesn't
+        return (" Depending on your Text me settings, I may text short reminders and alerts to your own "
+                "phone without asking each time.")
+    what = [label for kind, label in _TEXT_ME_KINDS if state["kinds"].get(kind) is True]
+    if state["enabled"] is not True or not what:
+        return ""
+    return (f" Text me is on, so I text {_join(what)} to your own phone without asking each time, "
+            "never to anyone else.")
+
+
 def _confirm_line() -> str:
-    """What Harbor asks before it acts, true in each state. Sending always waits
-    for an OK. "Your calendar changes only with your OK" is said only when every
+    """What Harbor asks before it acts, true in each state. Sending to anyone
+    else always waits for an OK; Text me, to the person's own phone, does not,
+    and is said while it is on. "Your calendar changes only with your OK" is said only when every
     automatic writer is confirmed off or blocked: View Only, or none of them
     can add on its own. Anything that can't be read gets the cautious wording."""
     mode, adds = _automatic_adds()
+    return _adds_line(mode, adds) + ("" if mode == "view_only" else _text_me_line())
+
+
+def _adds_line(mode: str, adds: list[tuple[str, str, bool]]) -> str:
     if mode == "view_only":
         # View Only blocks every automatic add: assistant_write is refused, and
         # autoadd.py checks view-only and the calendar policy itself.
@@ -547,7 +607,7 @@ def overview() -> str:
     if _google_connected():
         out.append("- Google: your account is connected, so I read its Gmail and Calendar too.")
     elif _google_sign_in():
-        out.append("- Google: connect a Google account in **Settings → Google** and I'll read its "
+        out.append("- Google: connect a Google account in **Settings › Privacy** and I'll read its "
                    "Gmail and Calendar too.")
     rhythm = _rhythm()
     if rhythm:
@@ -787,23 +847,10 @@ def leaves() -> str:
 
 
 def whats_new() -> str:
-    state = _acting_state()
-    switch = ("on" if state["enabled"] else "off until you say yes") if state else "off until you say yes"
-    return "\n".join([
-        "**New in Harbor:**", "",
-        f"- **Acting for you**: a new switch, \"Let Harbor act for me\" ({switch}). With it on I add a dated "
-        "text from a saved contact, or a dated email from someone you know, to Calendar, hold an hour for a "
-        "deadline and remind you to reply to email, each with an Undo. Harbor never sends anything by itself.",
-        "- **Gemma Harbor**: a model tuned on Harbor's own tools is the default for new installs.",
-        "- **Demo mode**: a switch in the menu-bar icon's menu that keeps the model loaded and warm for the "
-        "fastest answers.",
-        "- **Web privacy**: a web lookup sends only its search words, and a question about someone in your "
-        "life stays off the web.",
-        "- **Study**: study guides, practice quizzes, lessons and flash cards from your Canvas pages and "
-        "Google Drive files, written by a cloud model you connect with a key used for Study only.",
-        "- **Find materials**: Harbor opens a course's own Canvas pages in your browser, read-only, and lists "
-        "the notebooks, files and articles they link to. Tests, quizzes and graded work are never opened, and "
-        "nothing is added until you tick it."])
+    """This build's own release notes, else the changelog (misc_t1.whats_new,
+    harbor_status topic='whats_new'): never a fixed list that goes stale."""
+    from service.tools.misc_t1 import whats_new as release_notes
+    return release_notes()
 
 
 OWN_ANSWERS = {"acting": acting, "replies": replies, "leaves": leaves, "whats_new": whats_new}
@@ -818,6 +865,14 @@ def own_answer(kind: str) -> str:
         return ""
 
 
+# Where a spoken question is turned into text (service/voice.py's _resolve):
+# Harbor's model on this Mac, or the cloud model while cloud "Everything" answers.
+_VOICE_LOCAL = ("Your voice is turned into text by my model on this Mac; I keep no recording and it never "
+                "leaves your Mac. It needs a model that can hear, like Gemma 4 E4B.")
+_VOICE_CLOUD = ("Your recording is sent to {host} to be turned into text, and Harbor keeps no recording. "
+                "It needs a cloud model that can hear, like Gemini 3.8 Flash.")
+
+
 # How-to entries: (keywords that pick it, the step). A specific question
 # ("how do I connect Google?") gets only its matching entries; anything else
 # gets the whole guide.
@@ -827,9 +882,7 @@ _HOWTO = (
     (r"voice|speak|talk|dictat|microphone|\bmic\b|siri|out loud|aloud|hands.free|say it",
      "**Ask by voice**: press **⌥⇧Space** from any app, or click the mic in Ask (or in Brief and "
      "Day to ask about your day). Harbor sends your question when you pause and reads the answer "
-     "aloud; choose when in Settings (the gear) → **Read answers aloud**. Your voice is turned "
-     "into text on this Mac, or by the cloud model you chose if you set Harbor to use one for "
-     "everything; I keep no recording. On this Mac it needs a model that can hear, like Gemma 4 E4B."),
+     "aloud; choose when in Settings (the gear) → **Read answers aloud**. " + _VOICE_LOCAL),
     (r"ask|talk|chat|use|question|type",
      "**Ask**: type your question and press Return. Type **/** to see shortcuts. "
      "**⌘N** starts a new chat; **⌘O** continues it in the Harbor window."),
@@ -844,16 +897,18 @@ _HOWTO = (
      "Primary, Transactions and Updates from the last 90 days, on this Mac, and find dates you "
      "might forget. The Brief shows only the important ones (yours to keep, from a person, about "
      "money, an account or an appointment) due within 30 days: **Add** puts one in Reminders. "
-     "I never read spam, trash, archive or Mail's Promotions. Turn it off or to Record only in "
-     "Settings → Privacy & Access → **Mail suggestions**."),
+     "I never read spam, trash or archive. Promotions (Mail's, and Gmail's Promotions and Social tabs) "
+     "are skipped unless the subject or sender names a bill, renewal, appointment or similar deadline; "
+     "those, and Gmail's Forums tab, are read last. Turn it off or to Record only in "
+     "Settings › Advanced › Privacy and data → **Mail suggestions**."),
     (r"remember|memory|forget",
      "**Memory**: say \"remember that…\" and I'll keep it. Type **/memory** to see or delete "
      "what I've saved."),
     (r"google|gmail|workspace|drive",
-     "**Connect Google**: open **Settings → Google**, then click **Sign in with Google**. I'll read "
-     "that account's Gmail and Calendar too."),
+     "**Connect Google**: open **Settings › Privacy**, then sign in. I'll read that account's "
+     "Gmail and Calendar too."),
     (r"permission|access|allow|grant|privacy|calendar access|full disk",
-     "**Let Harbor read more**: open **Settings → Privacy & Access**, choose **Permissions…**, "
+     "**Let Harbor read more**: open **Settings › Privacy**, choose **Review** next to Mac permissions, "
      "and click **Allow** next to what you want. Screen Recording and Accessibility (named Device Control and Data Access on macOS 27.0 to 27.2) are under "
      "**More Access…** next to it."),
     (r"problem|bug|broken|wrong|report|feedback",
@@ -861,10 +916,10 @@ _HOWTO = (
      "**Report a Problem…**."),
     (r"log ?in|sign ?in|login|signin|password",
      "**Signing in**: Harbor has no account of its own, so there's nothing to sign in to. "
-     "To read a Google account's Gmail and Calendar, connect it in **Settings → Google**."),
+     "To read a Google account's Gmail and Calendar, connect it in **Settings › Privacy**."),
     (r"log ?out|sign ?out|logout|signout",
      "**Signing out**: Harbor has no account to sign out of. To stop reading a Google account, "
-     "choose **Disconnect & erase** in **Settings → Google**. That also removes the mail, "
+     "choose **Disconnect & erase** in **Settings › Privacy**. That also removes the mail, "
      "events and to-dos Harbor kept from it."),
     (r"update (?:harbor|the app|this app|you)|upgrade|new version|latest version",
      "**Updating Harbor**: Harbor doesn't update itself. To move to a new version, quit Harbor (right-click "
@@ -878,7 +933,7 @@ _GENERIC_HOWTO = re.compile(
     r"\b(?:use|get(?:ting)? started|work|works|set ?up|begin|help)\b", re.I)
 
 
-# The steps that point at Settings → Google, for a build that can't sign in
+# The steps that point at Google in Settings › Privacy, for a build that can't sign in
 # to Google and has no account connected: (answer to a direct question, step
 # in the whole guide, or None to leave it out).
 _HOWTO_WITHOUT_GOOGLE = {
@@ -894,13 +949,27 @@ _HOWTO_WITHOUT_GOOGLE = {
 }
 
 
+def _voice_step(step: str) -> str:
+    """The voice step as it stands now: while cloud "Everything" answers (or
+    that can't be checked), the recording goes to the cloud model. Pending
+    Everything and an optional cloud model leave voice on this Mac."""
+    detail = cloud_detail()
+    if detail["mode"] != "everything" or detail["pending"]:
+        return step
+    cloud = _VOICE_CLOUD.format(host=detail["host"])
+    if not detail["known"]:
+        cloud = "I couldn't check whether a cloud model is on. If one is, y" + cloud[1:]
+    return step.replace(_VOICE_LOCAL, cloud)
+
+
 def _howto_steps(guide: bool) -> list[tuple[str, str]]:
     """The how-to entries this build can follow: without Google sign-in or a
     connected account, the Google steps change (or drop out of the guide)."""
+    howto = [(keys, _voice_step(step) if _VOICE_LOCAL in step else step) for keys, step in _HOWTO]
     if _google_connected() or _google_sign_in():
-        return list(_HOWTO)
+        return howto
     steps = []
-    for keys, step in _HOWTO:
+    for keys, step in howto:
         if keys in _HOWTO_WITHOUT_GOOGLE:
             step = _HOWTO_WITHOUT_GOOGLE[keys][1 if guide else 0]
         if step:

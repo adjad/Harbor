@@ -1497,6 +1497,10 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
             [TRUSTED_BASH, "scripts/test_markdown_contract.sh"],
         ),
         (
+            "native/answer-copy-contract",
+            [TRUSTED_BASH, "scripts/test_answer_copy_contract.sh"],
+        ),
+        (
             "native/research-library-contract",
             [TRUSTED_BASH, "scripts/test_research_library_contract.sh"],
         ),
@@ -1771,6 +1775,8 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
                 "app/Sources/HarborApp/QuickSettingsText.swift",
                 "app/Sources/HarborApp/StaleReminders.swift",
                 "app/Sources/HarborApp/NeedsYouActions.swift",
+                "app/Sources/HarborApp/NeedsYouSnooze.swift",
+                "app/Sources/HarborApp/UserHours.swift",
                 "app/Sources/HarborApp/Study.swift",
                 "app/Sources/HarborApp/WildcardTabs.swift", "app/Sources/HarborApp/IdeateKind.swift",
                 "app/Sources/HarborApp/TextMeFlow.swift",

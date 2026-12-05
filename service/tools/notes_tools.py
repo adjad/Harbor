@@ -375,6 +375,9 @@ def _tokens(text: str) -> list[tuple[str, bool]]:
     return out
 
 
+_HYPHENS = ("-", "\u2010", "\u2011")
+
+
 def _terms(query: str, drop: frozenset[str]) -> list[str]:
     """Topic words. A single letter counts when it stands on its own next to
     a topic word ("Vitamin D", "Project X", "plan B"); elsewhere a one-letter
@@ -383,13 +386,26 @@ def _terms(query: str, drop: frozenset[str]) -> list[str]:
 
     def word(w: str) -> bool:
         return len(w) > 1 and w not in _STOP and w not in drop and w not in _IMPORTANCE
-    out = []
+    kept = []
     for i, (w, alone) in enumerate(tokens):
-        if w.isdigit() or word(w):
-            out.append(w)
-        elif (len(w) == 1 and w.isalpha() and alone and w not in _STOP
-              and any(0 <= j < len(tokens) and tokens[j][1] and word(tokens[j][0]) for j in (i - 1, i + 1))):
-            out.append(w)
+        kept.append(bool(w.isdigit() or word(w) or (
+            len(w) == 1 and w.isalpha() and alone and w not in _STOP
+            and any(0 <= j < len(tokens) and tokens[j][1] and word(tokens[j][0]) for j in (i - 1, i + 1)))))
+    # A hyphenated word whose parts all count stays one term, "wi-fi", which
+    # all_terms_match meets as "wifi" or as every part ("Wi-Fi" vs "wifi").
+    text = (query or "").casefold()
+    spans = [m.span() for m in re.finditer(r"\w+", text)]
+    out = []
+    i = 0
+    while i < len(tokens):
+        j = i
+        while j + 1 < len(tokens) and text[spans[j][1]:spans[j + 1][0]] in _HYPHENS:
+            j += 1
+        if j > i and all(kept[i:j + 1]):
+            out.append("-".join(w for w, _ in tokens[i:j + 1]))
+        else:
+            out.extend(w for (w, _), k in zip(tokens[i:j + 1], kept[i:j + 1]) if k)
+        i = j + 1
     return list(dict.fromkeys(out))
 
 
@@ -522,7 +538,16 @@ def all_terms_match(terms: list[str], *texts: str) -> bool:
             keys = set()
             for w in re.findall(r"\w+", hay):
                 keys |= stem_keys(w)
-        if not (stem_keys(term) & keys):
+            # "Wi-Fi" in a note is also the word "wifi".
+            for m in re.finditer(r"\w+(?:[-\u2010\u2011]\w+)+", hay):
+                keys |= stem_keys(re.sub(r"[-\u2010\u2011]", "", m.group()))
+        parts = re.split(r"[-\u2010\u2011]", term)
+        if len(parts) > 1:
+            # A hyphenated query word: its joined spelling, or every part.
+            if not (stem_keys("".join(parts)) & keys
+                    or all(stem_keys(p) & keys for p in parts if p)):
+                return False
+        elif not (stem_keys(term) & keys):
             return False
     return True
 

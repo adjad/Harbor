@@ -741,9 +741,12 @@ struct NotchDayView: View {
             dayClock: { NotchChrome.dayClock($0, zone: today.timezone, locale: today.clockLocale) })
     }
 
-    /// The open emails and texts the Brief shows as cards instead (BriefReady.messageTodos).
+    /// The open emails and texts the Brief shows as cards instead (BriefReady.messageTodos):
+    /// none the Brief has hidden, cleared or put off with Later, so the count
+    /// matches what opening the Brief shows.
     private func messagesWaiting(_ plan: TodayPlan) -> Int {
-        dayTodos(plan).filter { !$0.done && DayTimeline.isMessageSource($0.source) }.count
+        let away = Set((plan.workspace?.proactive?.todos ?? []).filter { needActions.isHidden($0.briefRow) }.map(\.id))
+        return dayTodos(plan).filter { !$0.done && DayTimeline.isMessageSource($0.source) && !away.contains($0.id) }.count
     }
 
     private func proactiveTodo(_ id: String?) -> ProactiveTodo? {
@@ -1807,7 +1810,9 @@ struct NotchDayView: View {
               let fingerprint = entry.fingerprint, !fingerprint.isEmpty else { return nil }
         let row = NeedsYouRow(id: id, label: nil, text: item.title, overdue: item.style == .overdue,
                               fingerprint: fingerprint, canComplete: true)
-        return needActions.actions(for: row).contains(.markDone) && !needActions.isHidden(row) ? row : nil
+        // Only a confirmed Clear or Mark done takes Done away: a reminder put off
+        // with Later in the Brief is still due, and still on the Day.
+        return needActions.actions(for: row).contains(.markDone) && !needActions.wasCleared(row) ? row : nil
     }
 
     private func need(for item: DayItem) -> DailyAttentionItem? {

@@ -522,7 +522,8 @@ def test_explicit_full_access_floor_override_is_unchanged(organize_policy_paths,
 # archive_files, convert_file and encrypt_file were retired, and their
 # output-naming branches left policy.py with them (no registered schema drove them).
 _DERIVED_CASES = [
-    "document", "document_upper", "sheet", "sheet_upper", "move_directory", "move_slash",
+    "document", "document_upper", "document_dotted", "sheet", "sheet_upper", "sheet_dotted",
+    "move_directory", "move_slash",
     "organize_relative", "organize_absolute", "organize_glob",
 ]
 
@@ -531,6 +532,13 @@ def _derived_fixture(source, case):
     """Pure transcription of reviewed output naming; never invoke an action."""
     path = source / "input.txt"
     path.touch()
+    if case.endswith("dotted"):
+        # A dot inside a name without an extension is not where the extension starts.
+        path = source / "Notes for Dr. Kim"
+        tool, ext = ("write_document", ".docx") if case.startswith("document") else ("spreadsheet_ops", ".xlsx")
+        args = {"path": str(path), "title": "Synthetic"} if tool == "write_document" else {
+            "path": str(path), "headers": ["Synthetic"]}
+        return tool, args, source / ("Notes for Dr. Kim" + ext)
     if case.startswith("document"):
         path = source / ("new.DOCX" if case.endswith("upper") else "new.raw")
         return "write_document", {"path": str(path), "title": "Synthetic"}, path if case.endswith("upper") else path.with_suffix(".docx")
@@ -732,3 +740,43 @@ def test_a_standing_speech_grant_never_covers_a_save(monkeypatch, tmp_path):
     saved = policy.decide("app_control", {"text": "hi", "save_to": str(tmp_path / "m.aiff")},
                           "text_to_speech")
     assert saved.tier == policy.Tier.CONFIRM
+
+
+# ------------------------------- macOS's /System/Volumes/Data spelling of a path
+
+# /System/Volumes/Data/Users/<me>/... is a firmlink to the same files as
+# /Users/<me>/..., and resolving it keeps the long spelling, so every check
+# that compares a path with home must also see it without that prefix.
+_DATA_PREFIXES = ["/System/Volumes/Data", "/system/volumes/data"]
+_SECRET_READS = [".ssh/id_ed25519", ".moe/gmail.json", "Library/Mail/V10/inbox.emlx"]
+
+
+@pytest.mark.parametrize("prefix", _DATA_PREFIXES)
+@pytest.mark.parametrize("relative", _SECRET_READS)
+@pytest.mark.parametrize("full_access,read_only", [(False, False), (True, False), (False, True)])
+def test_the_data_volume_spelling_of_a_private_file_is_judged_like_home(
+        monkeypatch, tmp_path, prefix, relative, full_access, read_only):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    _mode(monkeypatch, full_access=full_access, read_only=read_only)
+    usual = policy.decide("fs_read", {"path": str(home / relative)}, "read_file")
+    if not (full_access and relative.startswith("Library/")):   # full access reads ~/Library
+        assert usual.tier != policy.Tier.ALLOW, usual.reason
+    data = policy.decide("fs_read", {"path": prefix + str(home / relative)}, "read_file")
+    assert data.tier == usual.tier, data.reason
+    if read_only:
+        assert data.tier == policy.Tier.DENY
+
+
+@pytest.mark.parametrize("prefix", _DATA_PREFIXES)
+def test_the_data_volume_spelling_of_harbor_settings_is_still_guarded(monkeypatch, tmp_path, prefix):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    _mode(monkeypatch, full_access=True, keep_floor=False)
+    target = prefix + str(home / ".moe" / "grants.json")
+    assert policy.credential_path_hit({"path": target}, "write_file", mutating=True) == target
+    decision = policy.decide("fs_write", {"path": target, "content": "x"}, "write_file")
+    assert decision.tier != policy.Tier.ALLOW, decision.reason
+    assert policy.private_read_path_hit({"path": prefix + str(home / ".ssh")}) is not None

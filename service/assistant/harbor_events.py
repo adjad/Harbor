@@ -64,9 +64,15 @@ def key(title, when_ts) -> tuple[str, int]:
     return (re.sub(r"\s+", " ", str(title or "")).strip().casefold(), int(round(float(when_ts or 0) / 60.0)))
 
 
-def record(events) -> None:
-    """Remember the events Harbor wrote, as the app last reported them (a whole replacement)."""
+def record(events, reported_calendars: set[str] | None = None) -> None:
+    """Remember the events Harbor wrote, as the app last reported them (a whole replacement).
+
+    `reported_calendars` names the calendars a partial read covered: only their events are
+    replaced, and those of every other calendar are kept. A partial read with no valid list
+    of events changes nothing."""
     now = time.time()
+    if reported_calendars is not None and not isinstance(events, list):
+        return
     rows = []
     for event in events if isinstance(events, list) else []:
         if not isinstance(event, dict) or not isinstance(event.get("block_id"), str):
@@ -79,6 +85,13 @@ def record(events) -> None:
         rows.append({"block_id": event["block_id"][:400], "title": str(event.get("title") or "")[:300],
                      "when_ts": float(when), "end_ts": _num(end),
                      "calendar": str(event.get("calendar") or "")[:300]})
+    if reported_calendars is not None:
+        covered = {_calendar_key(name) for name in reported_calendars}
+        for row in recorded():
+            end = _num(row.get("end_ts"))
+            if _calendar_key(row.get("calendar")) in covered or (end is not None and end < now - KEEP_S):
+                continue
+            rows.append(row)
     rows = rows[:MAX_KEPT]
     try:
         # Titles and times of the person's day: owner-only from the first byte.
