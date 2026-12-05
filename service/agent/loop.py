@@ -3620,7 +3620,10 @@ async def run_agent(
             return "I couldn't do that: a safety rule stopped it."
         from service.agent.verification import verify_delivery_claims
         text = verify_delivery_claims(text, tool_outcomes)
-        if (require_fresh_personal or fresh_personal_scope) and not fresh_personal_evidence and not test_mode:
+        if ((require_fresh_personal or fresh_personal_scope) and not fresh_personal_evidence
+                and not test_mode and not _host.IS_LINUX):
+            # Linux has no personal source to check, so its plain "isn't available in the
+            # Linux build yet" stands instead of a question about which source to use.
             # Preserve reference history, but refuse to promote an old answer,
             # memory or unrelated public search into a current personal fact.
             if ask_quality and (_ask_capability_prompt or _ask_personal_source_ran()
