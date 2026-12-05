@@ -497,9 +497,22 @@ def test_smoke_tool_question_needs_the_calculator_call_and_the_product():
     from harbor_shell import cli
     from harbor_shell.client import TurnState
     from service.tools import registry
-    lines = _step_lines(_smoke_job(), "Tool question")
+    import re
+    from harbor_shell import launcher
+    job = _smoke_job()
+    lines = _step_lines(job, "Tool question")
     # stderr of each attempt is kept apart from the answer, and is what the check reads.
-    assert any('> "$answer" 2> "$answer.err"' in line and "bin/harbor" in line for line in lines)
+    ask, = [line for line in lines if '> "$answer" 2> "$answer.err"' in line and "bin/harbor" in line]
+    # The question names the tool and gives the two numbers whose product is expected.
+    question = re.search(r' ask "([^"]+)"', ask).group(1)
+    left, right = (int(number) for number in re.findall(r"\d+", question))
+    assert "calculate tool" in question and f"expected={left * right}" in lines
+    # Temperature 0 for this step only: the other steps run as a person's Harbor does.
+    step, = [step for step in job["steps"] if step.get("name") == "Tool question"]
+    assert launcher.engine_temperature({"HARBOR_ENGINE_TEMPERATURE": step["env"]["HARBOR_ENGINE_TEMPERATURE"]}) == 0
+    assert "HARBOR_ENGINE_TEMPERATURE" not in job.get("env", {})
+    assert not any("HARBOR_ENGINE_TEMPERATURE" in str(other.get("env", {})) + str(other.get("run", ""))
+                   for other in job["steps"] if other is not step)
     at = lines.index(_TOOL_TRACE_CHECK)
     passes = lines[at + 2]
     assert passes == 'if [ "$status" = 0 ] && [ "$used" = 1 ] && [ "${hits:-0}" -ge 1 ]; then'

@@ -261,19 +261,22 @@ jobs:
       # A product no small model works out in its head. An attempt passes when harbor ask
       # reported the calculator being called (its "[Using calculate…]" status line) and
       # the answer holds the exact product: the tool was offered, called, and its result
-      # used. The model samples its words, so a miss gets two more tries; three misses
-      # fail the job.
+      # used. This checks that path, not whether the model chooses a tool unprompted, so
+      # the question names the tool and the engine runs at temperature 0 (its most likely
+      # word each time, not a draw). The prompt still differs a little from launch to
+      # launch, so a miss gets two more tries; three misses fail the job.
       - name: Tool question
         timeout-minutes: 20
         env:
           MATRIX_ARCH: ${{ matrix.arch }}
+          HARBOR_ENGINE_TEMPERATURE: "0"
         run: |
           expected=442789883
           passed=0
           for attempt in 1 2 3; do
             answer="$RUNNER_TEMP/tool-answer-$attempt.txt"
             status=0
-            "$HARBOR_PKG/bin/harbor" ask "What is 48271 times 9173? Use the calculator." > "$answer" 2> "$answer.err" || status=$?
+            "$HARBOR_PKG/bin/harbor" ask "Use the calculate tool to work out 48271 * 9173, then tell me the result." > "$answer" 2> "$answer.err" || status=$?
             echo "Attempt $attempt: exit code $status"
             tail -n 20 "$answer.err"
             tail -n 20 "$answer"
