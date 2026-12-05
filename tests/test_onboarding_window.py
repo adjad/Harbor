@@ -925,3 +925,59 @@ def test_brief_and_day_ask_for_what_setup_no_longer_does():
     # Setup's step no longer lists them.
     step = _body(_sources()["FirstRunSetupView.swift"], "private var permissionsStep: some View")
     assert "Mail & Notes" not in step and "Full Disk Access\"" not in step
+
+
+def test_day_calendar_sync_follows_its_long_lived_store():
+    """Day's calendar sync waits while a new event store holds fewer calendars than its long-lived
+    one (just after wake). That store is followed as CalendarReader and RemindersWriter follow theirs:
+    EventKit keeps it in step with Calendar and posts .EKEventStoreChanged on it, so after a calendar
+    or account is removed, or the chosen calendar deleted, a run goes through (the chosen one then
+    falls back to the default calendar). It is never made again: a new store just after wake is the
+    partial one.
+
+    A run that held back is tried again when Calendar announces a change on that store
+    (DayCalendarSync.retriesAfterChange), including a change heard while the run was under way
+    (counted, and looked at when the run ends). A run that went through is not, so Harbor's own
+    writes, which EventKit announces too, start nothing. The retry is paced as
+    CalendarReader.scheduleChangeSync paces its reads (NativeSyncPace.changeDelay), and one already
+    waiting is never pushed back, so a busy store can neither make a store per change nor starve it.
+    Every run starts with nothing waiting, so one that stops early leaves no wait behind."""
+    writer = _sources()["DayCalendarWriter.swift"]
+    made = _body(writer, "private func makeReferenceStore() -> EKEventStore")
+    assert "referenceStore = store" in made
+    assert "forName: .EKEventStoreChanged, object: store, queue: .main" in made
+    assert "self?.storeChanged()" in made
+    assert "referenceStore ?? makeReferenceStore()" in _body(writer, "private func expectedLoad(")
+    assert writer.count("makeReferenceStore()") == 2 and writer.count("referenceStore = ") == 1
+    # A change is counted; only a held-back run is retried, and only through the paced retry.
+    changed = _body(writer, "private func storeChanged()")
+    assert "storeChanges += 1" in changed
+    assert "DayCalendarSync.retriesAfterChange(waited: waitingForLoad, changedSinceRead: true)" in changed
+    assert "scheduleRetry()" in changed and "start()" not in changed
+    # Every run starts with nothing waiting; each read of the long-lived store notes the count first,
+    # and the run records its hold, and any change heard since that read, when it ends.
+    run = _body(writer, "private func run() async")
+    assert run.lstrip("{ \n").startswith("waitingForLoad = false")
+    assert len(re.findall(r"let seen = storeChanges\n\s*let \(expectedCalendars, chosenExpected\) = "
+                          r"expectedLoad\(chosen: chosen\)", run)) == 2
+    assert run.count("expectedLoad(") == 2 and run.count("noteHold(result, changesAtRead: seen)") == 2
+    assert run.count("waitingForLoad = ") == 1 and not re.search(r"\bagain\s*=", run)
+    hold = _body(writer, "private func noteHold(_ result: Result, changesAtRead seen: Int)")
+    assert "waitingForLoad = result.waitedForLoad" in hold
+    assert ("DayCalendarSync.retriesAfterChange(waited: result.waitedForLoad, "
+            "changedSinceRead: storeChanges != seen)") in hold
+    assert "scheduleRetry()" in hold and "start()" not in hold and not re.search(r"\bagain\s*=", hold)
+    # Paced as CalendarReader paces its change-driven reads; a waiting retry is never pushed back.
+    retry = _body(writer, "private func scheduleRetry()")
+    assert retry.lstrip("{ \n").startswith("guard !retryPending else { return }")
+    assert ("NativeSyncPace.changeDelay(lastSyncStartedAt: lastRetryStartedAt, "
+            "now: Date().timeIntervalSince1970)") in retry
+    assert "cancel" not in retry
+    fire = retry[retry.index("Task.sleep("):]
+    assert (fire.index("self.retryPending = false") < fire.index("guard self.waitingForLoad else { return }")
+            < fire.index("self.lastRetryStartedAt = ") < fire.index("self.start()"))
+    assert writer.count("lastRetryStartedAt = ") == 1 and writer.count("retryPending = true") == 1
+    assert writer.count("scheduleRetry()") == 3   # its declaration, a change, a run that held back
+    apply = _body(writer, "nonisolated static func apply(")
+    held = apply[apply.index("guard DayCalendarSync.storeIsWhole("):apply.index("let from = ")]
+    assert "waitedForLoad: true" in held and "waitedForLoad" not in apply.replace(held, "")

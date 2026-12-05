@@ -221,6 +221,11 @@ All notable changes to Harbor are documented here.
 - Text me's daily count in Settings now includes texts Messages didn't confirm, and it says when the daily limit is reached.
 - After Check reconnects in Text me settings, the red "Couldn't confirm the change" line goes away.
 - Send a test text now says whether the test went, or why not (View-only, the daily limit, Messages), instead of always "on its way".
+- After a calendar or account is removed, or after wake, Day's blocks now reach your calendar as soon as Calendar reports the change, instead of always waiting for Day's next refresh.
+- Always allow is no longer offered for diskutil, and an Always allow already saved for it no longer applies. diskutil commands that delete an APFS volume group or snapshot, split or merge partitions, make a container or RAID set over a disk, or add a disk to a RAID set now always ask first, even with Full access.
+- Harbor now also refuses diskutil's erasing and deleting commands when they are written after `quiet`, under the `ap` short name, or as `destroyRAID`, as it already did for their usual spellings.
+- Slack: a chat unpicked and picked again while Harbor was still reading it now gets its full recent history back, and a message read just as its chat was unpicked is no longer kept after the erase.
+- Linux: a Mac-only route that can't tell which app a request needs now refuses with a plain sentence instead of failing with a server error.
 - If Messages can't confirm a text you sent from a draft card, the card now says it may have gone out and won't let you send the same text twice.
 - If you ask something new or start a new chat while a drafted text is still sending, Harbor now tells you whether it went.
 - Answering a confirmation card for a request that has already ended now says nothing was done, instead of leaving Ask stuck on Working.

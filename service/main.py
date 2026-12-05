@@ -776,16 +776,27 @@ class _LinuxHiddenRoutes:
         await self.app(scope, receive, send)
 
 
+_HIDDEN_ROUTE_UNCHECKED = ("Harbor couldn't check whether this needs an app the Linux build "
+                           "doesn't have yet, so nothing was done.")
+
+
 def _hidden_route_detail(method: str, path: str) -> str | dict:
     """The refusal's detail for a request to a route in _LINUX_HIDDEN_ROUTES whose tool
     is hidden: the tool's reason, in the route's own detail shape. Else "". Paths are
-    matched as the router matches them (starlette's compile_path)."""
+    matched as the router matches them (starlette's compile_path). A route whose tool
+    can't be told (its function raised) is refused too, and the error logged."""
     from starlette.routing import compile_path
     from service import hostplatform
     for route, tool in _LINUX_HIDDEN_ROUTES.items():
         found = compile_path(route[1])[0].match(path) if method == route[0] else None
         if found:
-            reason = hostplatform.mac_only_reason(tool(found.groupdict()) if callable(tool) else tool)
+            try:
+                reason = hostplatform.mac_only_reason(tool(found.groupdict()) if callable(tool) else tool)
+            except Exception:  # noqa: BLE001 - not knowing the tool is no proof it stays in Harbor
+                import logging
+                logging.getLogger(__name__).warning("refused %s %s: couldn't tell which tool it needs",
+                                                    *route, exc_info=True)
+                reason = _HIDDEN_ROUTE_UNCHECKED
             if reason and route in _OUTCOME_DETAIL_ROUTES:
                 return {"outcome": "not_allowed", "message": reason}
             return reason

@@ -401,6 +401,31 @@ def test_the_gate_runs_after_every_other_guard():
     assert main.app.user_middleware[-1].cls is main._LinuxHiddenRoutes
 
 
+FIRE_ROUTE = ("POST", "/assistant/proactive/cards/{card_id}/fire")
+
+
+def _unreadable(_params):
+    raise OSError("fixture: the card store can't be read")
+
+
+def test_linux_refuses_when_the_route_cant_tell_which_tool_it_needs(as_linux, cards, client,
+                                                                     monkeypatch, caplog):
+    # Not knowing which tool the request would use is no proof it stays in Harbor.
+    monkeypatch.setitem(main._LINUX_HIDDEN_ROUTES, FIRE_ROUTE, _unreadable)
+    with caplog.at_level("WARNING"):
+        answer = _post(client, "/assistant/proactive/cards/card-text/fire", {"draft": "On my way"})
+    assert answer.status_code == 409
+    assert answer.json() == {"detail": main._HIDDEN_ROUTE_UNCHECKED}
+    assert cards == []
+    assert any(r.exc_info and r.exc_info[0] is OSError for r in caplog.records)
+
+
+def test_macos_never_asks_which_tool_a_route_needs(as_macos, cards, client, monkeypatch):
+    monkeypatch.setitem(main._LINUX_HIDDEN_ROUTES, FIRE_ROUTE, _unreadable)
+    assert _post(client, "/assistant/proactive/cards/card-text/fire", {"draft": "On my way"}).status_code == 200
+    assert cards == ["card-text"]
+
+
 # --- Mark done and Cancel on a reminder row: gated only when Reminders is written -------
 
 DUE = time.time() + 3 * 86400

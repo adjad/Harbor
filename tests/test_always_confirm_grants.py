@@ -118,7 +118,7 @@ _GRANT_TABLE = [
     ("du -sh Documents/fixture", True, True), ("ps aux", True, True), ("uptime", True, True),
     ("/usr/bin/uptime", True, True), ("sw_vers", True, True), ("pmset -g batt", True, True),
     ("pbpaste", True, True), ("afplay chime.aiff", True, True), ("mdfind -name notes", True, True),
-    ("diskutil list", True, True), ("system_profiler SPHardwareDataType", True, True),
+    ("system_profiler SPHardwareDataType", True, True),
     ("kill 4242", True, True), ("unzip -l archive.zip", True, True),
     ("xattr -l notes.md", True, True), ("jq .name data.json", True, True),
     ("diff a.txt b.txt", True, True), ("tree Documents/fixture", True, True),
@@ -138,6 +138,14 @@ _GRANT_TABLE = [
     ("networksetup -setwebproxy Wi-Fi proxy.example.com 8080", True, False),
     ("networksetup -setdnsservers Wi-Fi 192.0.2.53", True, False),
     ("scutil --get ComputerName", True, False), ("scutil --proxy", True, False),
+    # Disk tools: a grant from `diskutil list` covers every later verb, and
+    # some delete a volume or a snapshot, split or merge partitions, or erase.
+    ("diskutil list", True, False), ("diskutil info disk4", True, False),
+    ("/usr/sbin/diskutil apfs list", True, False),
+    ("diskutil apfs deleteSnapshot disk4s1 -name nightly", True, False),
+    ("diskutil ap deleteVolume disk4s1", True, False),
+    ("diskutil quiet eraseDisk APFS Blank disk4", True, False),
+    ("diskutil mergePartitions APFS Joined disk4s2 disk4s3", True, False),
     # A space the shell does not split on: Python's split() reads the first
     # word as ls, while the shell runs the program ./ls<space>/x.
     ("ls /x -c whoami", True, False), ("ls /x", True, False),
@@ -188,6 +196,8 @@ def test_only_a_plain_program_can_be_always_allowed(cmd, before, after):
     ("networksetup", "networksetup -setwebproxy Wi-Fi proxy.example.com 8080"),
     ("networksetup", "networksetup -setdnsservers Wi-Fi 192.0.2.53"),
     ("scutil", "scutil --set HostName fixture"),
+    ("diskutil", "diskutil list"), ("diskutil", "diskutil apfs deleteSnapshot disk4s1 -name nightly"),
+    ("diskutil", "diskutil splitPartition disk4s2 2 APFS A 1G APFS B R"),
     # The stored word is a plain program, but the shell reads the first word
     # as ls<space>/x, a program in a folder the person never saw.
     ("ls", "ls /x -c whoami"), ("ls", "ls /x"), ("ls", "ls\x85/x"),

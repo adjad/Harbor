@@ -183,7 +183,7 @@ _SHELL_DENY = [
     r"\brm\s+(-[a-zA-Z]*\s+)*(-rf|-fr|-r\s+-f|-f\s+-r)\b.*\s+(/|~|\$HOME)\s*$",
     _SHELL_BROAD_RM,
     r"\bsudo\b", r"\bsu\b\s", r"\bdoas\b",
-    r"\bmkfs\b", r"\bdd\b\s+if=", r"\bfdisk\b", r"\bdiskutil\s+(erase|reformat)",
+    r"\bmkfs\b", r"\bdd\b\s+if=", r"\bfdisk\b", r"\bdiskutil\s+(quiet\s+)?(erase|reformat)",
     r"curl[^|]*\|\s*(sudo\s+)?(sh|bash|zsh)", r"wget[^|]*\|\s*(sh|bash|zsh)",
     r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;",        # fork bomb
     r">\s*/dev/(disk|sd|rdisk)", r"\bchmod\s+-R\s+777\s+/",
@@ -869,6 +869,14 @@ def _any(patterns: list[str], text: str) -> str | None:
 # action left to gate.)
 _ALWAYS_CONFIRM = {"network_active"}
 
+# Kept as a name so the card can say what matched in words: this pattern is far
+# too long to show (or to have VoiceOver read) as the others are.
+_DISKUTIL_LOSES_DATA = (
+    r"\bdiskutil\s+(?:quiet\s+)?(?:(?:apfs|ap|appleRAID|ar|coreStorage|cs)\s+(?:delete|erase)\w*"
+    r"|(?:apfs|ap)\s+create(?:Container)?|(?:appleRAID|ar)\s+(?:create|add|repairMirror)"
+    r"|erase\w*|reformat|secureErase|partitionDisk|splitPartition|mergePartitions|zeroDisk|randomDisk"
+    r"|destroyRAID|createRAID|addToRAID|repairMirror)\b")
+
 # Shell commands that DESTROY data irreversibly. Confirmed no matter what access
 # mode is set, and not liftable by a standing grant — the same treatment
 # outbound sends get, for the same reason: full_access is meant to speed up
@@ -909,6 +917,14 @@ _DESTRUCTIVE_SHELL = [
     # Removes untracked files, including ignored ones with -x. Not recoverable
     # from git precisely because the files were never tracked.
     r"\bgit\s+clean\s+-[a-zA-Z]*[dx]",
+    # diskutil verbs that lose data (man diskutil): erasing a disk or volume,
+    # repartitioning, splitting or merging partitions, deleting a volume,
+    # volume group, container, RAID set (destroyRAID too) or snapshot, and
+    # creating an APFS container or a RAID set, or adding a disk to one (apfs
+    # create, createContainer, appleRAID create/add/repairMirror, createRAID,
+    # addToRAID, repairMirror), which takes over the disks named. It also
+    # reads them after `quiet` and under `ap`.
+    _DISKUTIL_LOSES_DATA,
 ]
 
 
@@ -1710,8 +1726,9 @@ _UNGRANTABLE_SHELL_PROGRAMS = frozenset({
 # not listed here is confirmed every time instead. So do settings tools:
 # `defaults write com.apple.Terminal Shell` names the program Terminal starts,
 # and networksetup or scutil can send all traffic through another proxy or DNS
-# server. A program missing from this list only asks again; a launcher on it
-# would be a blanket grant.
+# server. So does diskutil: a grant from `diskutil list` would cover every later
+# verb, deleting a volume or a snapshot included. A program missing from this
+# list only asks again; a launcher on it would be a blanket grant.
 _GRANTABLE_SHELL_PROGRAMS = frozenset({
     "ls", "cat", "head", "tail", "wc", "pwd", "echo", "printf", "stat", "file", "tree",
     "grep", "egrep", "fgrep", "diff", "cmp", "comm", "cut", "tr", "uniq", "nl", "fold", "fmt",
@@ -1724,7 +1741,7 @@ _GRANTABLE_SHELL_PROGRAMS = frozenset({
     "whoami", "id", "groups", "hostname", "uname", "uptime", "sw_vers", "printenv", "locale",
     "df", "du", "ps", "top", "pgrep", "pkill", "kill", "lsof", "vm_stat", "sysctl", "ioreg",
     "system_profiler", "pmset", "ifconfig", "netstat",
-    "diskutil", "log", "mdfind", "mdls", "xattr", "plutil", "pbcopy", "pbpaste", "afplay",
+    "log", "mdfind", "mdls", "xattr", "plutil", "pbcopy", "pbpaste", "afplay",
 })
 # A listed program named by its path counts only in a folder its bare name is
 # found in (the system and Homebrew bin folders): a file called `ls` in
@@ -2227,9 +2244,10 @@ _NR_ROOTS = frozenset({"/", "/users", "/system", "/library", "/usr", "/etc", "/p
 _NR_CRITICAL_PROCESSES = frozenset({"loginwindow", "windowserver", "launchd", "kernel_task"})
 _NR_READERS = frozenset({"cat", "less", "more", "head", "tail", "grep", "egrep", "fgrep", "ls",
                          "stat", "wc", "file", "diff", "cmp", "md5", "shasum", "echo"})
+# destroyRAID is the older name of `appleRAID delete`; `ap` is short for `apfs`.
 _NR_DISKUTIL = frozenset({"erasedisk", "erasevolume", "reformat", "partitiondisk", "zerodisk",
-                          "randomdisk", "secureerase", "erasecd", "erasedvd"})
-_NR_DISKUTIL_GROUPS = frozenset({"apfs", "cs", "corestorage", "ar", "appleraid"})
+                          "randomdisk", "secureerase", "erasecd", "erasedvd", "destroyraid"})
+_NR_DISKUTIL_GROUPS = frozenset({"apfs", "ap", "cs", "corestorage", "ar", "appleraid"})
 _NR_DISKUTIL_SUB = frozenset({"deletecontainer", "deletevolume", "erasevolume", "delete",
                               "deletelvg", "deletelv"})
 _NR_TMUTIL = frozenset({"delete", "disable", "disablelocal", "deletelocalsnapshots",
@@ -3482,6 +3500,8 @@ def _nr_judge_words(words: list[str], ctx: _NrContext) -> str | None:
         return _DISK_ERASE
     if name == "diskutil":
         sub = [a for a in low if not a.startswith("-")]
+        if sub[:1] == ["quiet"]:        # `diskutil [quiet] verb`: the verb follows it
+            sub = sub[1:]
         if sub and (sub[0] in _NR_DISKUTIL or (sub[0] in _NR_DISKUTIL_GROUPS and len(sub) > 1
                                                 and sub[1] in _NR_DISKUTIL_SUB)):
             return _DISK_ERASE
@@ -4433,9 +4453,11 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
     if destructive:
         if read_only():
             return Decision(Tier.DENY, "view-only mode: deleting is disabled")
+        shown = ("a diskutil verb that erases, deletes or takes over a disk, volume or snapshot"
+                 if destructive == _DISKUTIL_LOSES_DATA else destructive)
         return Decision(Tier.CONFIRM,
                         f"⚠ This permanently deletes files and cannot be undone "
-                        f"(matched {destructive}). It does NOT go to the Trash. "
+                        f"(matched {shown}). It does NOT go to the Trash. "
                         f"Check the command before allowing it.")
 
     if category in _ALWAYS_CONFIRM:

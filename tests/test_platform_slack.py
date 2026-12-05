@@ -585,6 +585,61 @@ def test_a_chat_unpicked_and_picked_again_gets_its_history_back(tokens, slack_in
     assert sorted(m.text for m in store.messages("slack")) == ["lunch at 1", "yesterday-ish plan"]
 
 
+def test_a_read_in_flight_when_a_chat_is_picked_again_leaves_no_stale_cursor(tokens,
+                                                                            slack_in_registry):
+    # A read already waiting on Slack when the chat is unpicked and picked again
+    # finishes afterwards. Its cursor (and its threads' cursors) belong to the
+    # erased messages: storing them would keep the chat's history from being
+    # read again.
+    from service.platforms import api
+    from service.platforms import slack as slack_module
+    fake = FakeSlack()
+    parent = msg("C0GEN", 7200, "thread start", reply_count=1, latest_reply=ts(7100))
+    fake.history = {"C0GEN": [msg("C0GEN", 86400, "yesterday-ish plan"), parent,
+                              msg("C0GEN", 600, "lunch at 1")]}
+    fake.replies = {("C0GEN", ts(7200)): [parent, msg("C0GEN", 7100, "a reply",
+                                                      thread_ts=ts(7200))]}
+    # As Slack does: the parent, and only the replies newer than `oldest`.
+    fake.routes["conversations.replies"] = lambda params, kind, request: {
+        "ok": True, "messages": [m for m in fake.replies[(params["channel"], params["ts"])]
+                                 if m["ts"] == params["ts"]
+                                 or float(m["ts"]) > float(params["oldest"])]}
+    adapter, _ = make(fake)
+    clock = [1000.0]
+    adapter.clock = lambda: clock[0]
+    registry._adapters["slack"] = adapter
+    everything = ["a reply", "late reply", "lunch at 1", "thread start", "yesterday-ish plan"]
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN"])
+        await adapter._read_picked(store.add)
+        assert len(store.messages("slack")) == 4
+        # A new reply in the older thread, read by the next whole-window pass.
+        parent.update(reply_count=2, latest_reply=ts(300))
+        fake.replies[("C0GEN", ts(7200))].append(msg("C0GEN", 300, "late reply",
+                                                     thread_ts=ts(7200)))
+        clock[0] += slack_module.THREAD_RESCAN_S
+        entered, release = asyncio.Event(), asyncio.Event()
+        call = adapter._call
+
+        async def held(method, token, params=None, **kw):
+            if method == "conversations.history" and not entered.is_set():
+                entered.set()
+                await release.wait()
+            return await call(method, token, params, **kw)
+        adapter._call = held
+        in_flight = asyncio.create_task(adapter._read_channel("C0GEN", store.add))
+        await entered.wait()
+        await api.set_channels("slack", {"selected": []})
+        assert store.messages("slack") == []
+        await api.set_channels("slack", {"selected": ["C0GEN"]})
+        release.set()
+        await in_flight
+        await adapter._read_picked(store.add)
+    asyncio.run(run())
+    assert sorted(m.text for m in store.messages("slack")) == everything
+
+
 def test_a_mention_of_the_owner_is_marked_by_account_id_never_by_name(tokens):
     """mentions_owner comes from Slack's own <@id> markup naming the owner's account. A typed
     "@Robin Test" (a lookalike, or anyone writing the name) is not a mention of the owner."""
