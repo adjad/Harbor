@@ -48,6 +48,26 @@ def test_native_manifest_automates_the_privacy_revocation_contract(tmp_path: Pat
     )
 
 
+def test_simulation_wrapper_compiles_and_runs_the_proactive_contract() -> None:
+    # workspace.proactive decoding and the Emails board's columns and reply marks are
+    # checked only in tests/ProactiveChecks.swift, so a gate must compile and run it
+    # with at least the sources its standalone script compiles.
+    import re
+    from scripts import qa_affected
+    table = qa_affected.wrapper_gate_table(
+        (simqa.ROOT / "build-support/simulation.py").read_text(encoding="utf-8"))
+    gates = {name: (sources, contract) for name, sources, contract in table}
+    script = (simqa.ROOT / "scripts/test_proactive_contract.sh").read_text(encoding="utf-8")
+    script_sources = re.findall(r"app/Sources/HarborApp/(\w+\.swift)", script)
+
+    assert "proactive" in gates
+    sources, contract = gates["proactive"]
+    assert contract == "ProactiveChecks.swift"
+    assert script_sources and set(script_sources) <= set(sources)
+    assert all((simqa.ROOT / "app/Sources/HarborApp" / name).is_file() for name in sources)
+    assert (simqa.ROOT / "tests" / contract).is_file()
+
+
 def test_source_text_cannot_reclassify_an_ordinary_pytest_module(
         monkeypatch, tmp_path: Path) -> None:
     path = tmp_path / "tests" / "test_adversarial.py"
