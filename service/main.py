@@ -1280,10 +1280,21 @@ async def _cloud_model_answers(probe, model_id: str, available: list[str]) -> bo
     listed_proves_key = getattr(getattr(probe, "provider", None), "name", None) != "openrouter"
     if listed_proves_key and (model_id in available or f"models/{model_id}" in available):
         return True
+    import httpx
     try:
         response = await probe.chat(model_id, [{"role": "user", "content": "Reply with OK."}], max_tokens=16)
-    except Exception:  # noqa: BLE001 — any failure means "not served"
-        return False
+    except httpx.HTTPStatusError as error:
+        # The same mapping as _remote_only_switch_probe: only the status, never the body.
+        status = getattr(error.response, "status_code", None)
+        if status in (401, 403):
+            raise HTTPException(status_code=400, detail="The provider rejected that key.") from None
+        if status in (400, 404):
+            return False
+        raise HTTPException(status_code=400,
+                            detail="The provider could not be reached or rejected the credential.") from None
+    except Exception:  # noqa: BLE001 — never echo a provider error
+        raise HTTPException(status_code=400,
+                            detail="The provider could not be reached or rejected the credential.") from None
     return bool((response or {}).get("choices"))
 
 

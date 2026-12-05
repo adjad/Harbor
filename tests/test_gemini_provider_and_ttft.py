@@ -161,13 +161,13 @@ class GeminiProfile(RemoteFixture):
 
     def test_connect_accepts_gemini_and_its_listing_proves_the_key(self):
         from service import main
-        from tests.test_cloud_probe_openrouter import Probe
+        from tests.test_cloud_probe_openrouter import Probe, status_error
         probe = Probe("gemini")
         self.assertTrue(asyncio.run(main._cloud_model_answers(probe, "gemini-3.8-flash",
                                                               ["models/gemini-3.8-flash"])))
         self.assertTrue(asyncio.run(main._cloud_model_answers(probe, "gemini-3.8-flash", ["gemini-3.8-flash"])))
         self.assertEqual(probe.chats, 0)
-        bad = Probe("gemini", answer=False)
+        bad = Probe("gemini", answer=status_error(404))      # an unlisted id it does not serve
         self.assertFalse(asyncio.run(main._cloud_model_answers(bad, "gemini-3.8-flash", [])))
         from fastapi import HTTPException
         body = {"provider": "gemini", "base_url": "https://evil.example", "api_prefix": GEMINI_API_PREFIX,
