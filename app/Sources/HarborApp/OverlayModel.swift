@@ -1791,9 +1791,14 @@ final class OverlayModel: ObservableObject {
     private func look(accepted: ScreenLook.Verdict? = nil,
                       _ attempt: @escaping @Sendable (ScreenLook.Verdict?) -> ScreenLook.Outcome) {
         lookWarning = nil; lookWarningAction = nil
-        Task { [weak self] in
+        // A capture belongs to this composer generation, as a file read does: New
+        // chat, Remove or another attachment while it runs leaves it unused.
+        cancelAttachmentRead()
+        let id = attachmentReadID
+        attachmentReadTask = Task { [weak self] in
             let outcome = await Task.detached(priority: .userInitiated) { attempt(accepted) }.value
-            guard let self else { return }
+            guard let self, self.attachmentReadID == id else { return }
+            self.attachmentReadTask = nil
             switch outcome {
             case .captured(let jpeg, let label, let leftOut):
                 self.setAttachment(.image(jpeg: jpeg, source: .screen), name: "Screen", screenLabel: label)
@@ -1850,11 +1855,12 @@ final class OverlayModel: ObservableObject {
             break
         }
         cancelAttachmentRead()
+        let id = attachmentReadID
         Task { [weak self] in
             let number = await Task.detached(priority: .userInitiated) {
                 ScreenSnapshot.frontWindow(frontPID: frontPID)?.number
             }.value
-            guard let self else { return }
+            guard let self, self.attachmentReadID == id else { return }
             guard let number else {
                 self.showTransientNotice("Harbor couldn't find a window to look at.")
                 return
@@ -1869,9 +1875,11 @@ final class OverlayModel: ObservableObject {
     private func lookWithPicker() {
         cancelAttachmentRead()
         lookWarning = nil; lookWarningAction = nil
-        Task { [weak self] in
+        let id = attachmentReadID
+        attachmentReadTask = Task { [weak self] in
             let result = await LookPicker.pickAndCapture()
-            guard let self else { return }
+            guard let self, self.attachmentReadID == id else { return }
+            self.attachmentReadTask = nil
             switch result {
             case .captured(let jpeg, let label):
                 self.setAttachment(.image(jpeg: jpeg, source: .screen), name: "Screen", screenLabel: label)

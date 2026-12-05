@@ -190,3 +190,29 @@ def test_a_dropped_turn_never_takes_the_place_of_an_attachment_added_meanwhile()
     assert restore.index("restoreAttachment(from: retry)") < restore.index("syncQueue()")
     assert dropped.index("if typed && unsent {") < dropped.index("} else if typed {") \
         < dropped.index("} else if let retry = submissionState.dropForRetry(dispatchID) {")
+
+
+def test_a_screen_capture_that_lands_late_is_dropped_like_a_late_file_read():
+    """A Look capture was applied whenever it returned, so one finishing after New
+    chat, Remove or another attachment came back as the pending attachment. It
+    now belongs to the composer generation it started in, as file reads do, and
+    counts as a read in flight while it runs."""
+    model = swift("OverlayModel.swift")
+    look = body(model, "private func look(accepted: ScreenLook.Verdict? = nil,")
+    assert look.index("cancelAttachmentRead()") < look.index("let id = attachmentReadID") \
+        < look.index("attachmentReadTask = Task {")
+    after = look[look.index("let outcome = await Task.detached("):]
+    assert after.index("guard let self, self.attachmentReadID == id else { return }") \
+        < after.index("self.attachmentReadTask = nil") < after.index("switch outcome {")
+    # Look anyway runs look() again, which takes a fresh generation of its own.
+    assert "self?.look(accepted: .confirm(message), attempt)" in look
+    picker = body(model, "private func lookWithPicker() {")
+    assert picker.index("cancelAttachmentRead()") < picker.index("let id = attachmentReadID") \
+        < picker.index("attachmentReadTask = Task {")
+    after = picker[picker.index("let result = await LookPicker.pickAndCapture()"):]
+    assert after.index("guard let self, self.attachmentReadID == id else { return }") \
+        < after.index("self.attachmentReadTask = nil") < after.index("switch result {")
+    front = body(model, "func lookAtFrontWindow(")
+    legacy = front[front.index("cancelAttachmentRead()"):]
+    assert legacy.index("let id = attachmentReadID") < legacy.index(
+        "guard let self, self.attachmentReadID == id else { return }") < legacy.index("self.look {")
