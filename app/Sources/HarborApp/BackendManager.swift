@@ -723,7 +723,9 @@ final class BackendManager {
     /// sources adds unsealed files to Harbor.app and invalidates its code signature, and a
     /// cache outside the bundle (the old ~/.moe/cache/pycache) is a folder any program
     /// of this user can write, so a planted .pyc would run inside the service with Harbor's
-    /// permissions. The sources are compiled in memory at each start instead.
+    /// permissions. The bytecode Python reads is the checked-hash .pyc the build put inside
+    /// the signed bundle (build-support/pipeline.py compile_bytecode); anything else is
+    /// compiled in memory at each start.
     /// Inherited variables that choose where Python loads code from. Never passed on.
     nonisolated static let inheritedPythonPathKeys: Set<String> = [
         "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONEXECUTABLE",
