@@ -215,7 +215,10 @@ final class OnDeviceModel {
             guard pinned.isValid else { throw DownloadError.badManifest }
             try await install(id: pinned.id, kind: pinned.kind, files: pinned.files, source: "the expected copy") { file in
                 guard let url = pinned.url(for: file.name) else { throw DownloadError.badManifest }
-                return try await VerifiedFileDownloader.download(maxBytes: file.size, progress: { [weak self] received, _ in
+                // Wi-Fi only, and redirects only to Hugging Face's own hosts.
+                return try await VerifiedFileDownloader.download(
+                    maxBytes: file.size, configuration: VerifiedFileDownloader.webConfiguration(),
+                    allowedHosts: PinnedModel.downloadHosts, progress: { [weak self] received, _ in
                     Task { @MainActor in
                         self?.state = .downloading(file: file.name, received: received, total: file.size)
                     }
@@ -288,7 +291,10 @@ final class OnDeviceModel {
                 throw DownloadError.checksum(file.name, source)
             }
             try? FileManager.default.removeItem(at: target)
-            try FileManager.default.moveItem(at: temporary, to: target)
+            do { try FileManager.default.moveItem(at: temporary, to: target) } catch {
+                try? FileManager.default.removeItem(at: temporary)
+                throw error
+            }
             hashes[file.name] = digest
         }
         #if canImport(HarborLing)

@@ -254,7 +254,7 @@ struct OnDeviceSettingsView: View {
                 } label: {
                     Label("Download \(pinned.kind.displayName)", systemImage: "arrow.down.circle")
                 }
-                .disabled(onDevice.isBusy)
+                .disabled(onDevice.isBusy || !pinnedFits)
             } header: {
                 Text("Get a model")
             } footer: {
@@ -276,12 +276,17 @@ struct OnDeviceSettingsView: View {
         .onAppear { if !onDevice.isBusy { onDevice.refresh() } }
     }
 
+    private var pinnedFits: Bool { pinned.kind.fits(physicalMemory: OnDeviceModel.physicalMemory) }
+
     private var downloadFooter: String {
         let size = OnDeviceModel.format(pinned.totalBytes)
-        let fit = recommended == .gemma
+        guard pinnedFits else {
+            return "Needs an iPhone with \(pinned.kind.minimumMemoryName) of memory (iPhone 15 Pro or later); this one has less, so it can't load it."
+        }
+        let fit = recommended == pinned.kind
             ? "Recommended for this iPhone."
-            : "Works on any recent iPhone. Ling, copied from your Mac, is stronger on this one."
-        return "\(fit) About \(size) from Hugging Face, checked file by file. Only the download uses the internet; your chats never do."
+            : "Ling, copied from your Mac, is stronger on this iPhone."
+        return "\(fit) About \(size) from Hugging Face over Wi-Fi, checked file by file. Only the download uses the internet; your chats never do."
     }
 
     @ViewBuilder private func installedRow(_ item: OnDeviceModel.Installed, inUse: Bool) -> some View {
@@ -309,7 +314,7 @@ struct OnDeviceSettingsView: View {
         let size = OnDeviceModel.format(item.bytes)
         guard let kind = item.kind else { return "\(size). Harbor can't run this one." }
         if !kind.fits(physicalMemory: OnDeviceModel.physicalMemory) {
-            return "\(size). Needs an iPhone with 12 GB of memory."
+            return "\(size). Needs an iPhone with \(kind.minimumMemoryName) of memory."
         }
         return size
     }

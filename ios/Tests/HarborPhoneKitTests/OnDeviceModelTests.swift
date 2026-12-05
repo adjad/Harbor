@@ -104,6 +104,11 @@ import Testing
     #expect(OnDeviceModelKind.recommended(physicalMemory: 6 * gib) == .gemma)
     #expect(OnDeviceModelKind.recommended(physicalMemory: 11 * gib + gib / 4) == .ling)  // 12 GB iPhone
     #expect(OnDeviceModelKind.gemma.fits(physicalMemory: 7 * gib))
+    #expect(OnDeviceModelKind.gemma.fits(physicalMemory: 7 * gib + gib / 2))  // 8 GB iPhone
+    #expect(!OnDeviceModelKind.gemma.fits(physicalMemory: 5 * gib + gib / 2))  // 6 GB iPhone
+    #expect(!OnDeviceModelKind.gemma.fits(physicalMemory: 6 * gib))
+    #expect(OnDeviceModelKind.gemma.minimumMemoryName == "8 GB")
+    #expect(OnDeviceModelKind.ling.minimumMemoryName == "12 GB")
     #expect(!OnDeviceModelKind.ling.fits(physicalMemory: 7 * gib + gib / 2))
     #expect(OnDeviceModelKind.ling.fits(physicalMemory: 11 * gib + gib / 4))
 }
@@ -164,11 +169,12 @@ private func macBundle(_ names: [String], type: String) -> ModelBundle {
     #expect(VerifiedFileDownloader.Failure.refused(404) != .refused(500))
 }
 
-private func webDownload(port: Int, maxBytes: Int64 = 11, reply: @escaping StubProtocol.ReplyHandler) async throws -> String {
+private func webDownload(port: Int, maxBytes: Int64 = 11, allowedHosts: [String]? = nil,
+                         reply: @escaping StubProtocol.ReplyHandler) async throws -> String {
     let url = URL(string: "https://huggingface.test:\(port)/owner/repo/resolve/abc/model.safetensors")!
     let file = try await VerifiedFileDownloader.download(
         maxBytes: maxBytes, configuration: StubProtocol.configuration(port: port, reply: reply),
-        backoff: { _ in }, progress: { _, _ in }, request: { URLRequest(url: url) })
+        allowedHosts: allowedHosts, backoff: { _ in }, progress: { _, _ in }, request: { URLRequest(url: url) })
     defer { try? FileManager.default.removeItem(at: file) }
     return try String(contentsOf: file, encoding: .utf8)
 }
@@ -200,4 +206,58 @@ private func webDownload(port: Int, maxBytes: Int64 = 11, reply: @escaping StubP
     await #expect(throws: VerifiedFileDownloader.Failure.oversized) {
         _ = try await webDownload(port: 18_902) { _ in StubReply(status: 200, body: Data("hello world, and more".utf8)) }
     }
+}
+
+// MARK: Wi-Fi only, Hugging Face only
+
+@Test func webDownloadsAreWiFiOnly() {
+    let configuration = VerifiedFileDownloader.webConfiguration()
+    #expect(!configuration.allowsExpensiveNetworkAccess)
+    #expect(!configuration.allowsConstrainedNetworkAccess)
+    #expect(VerifiedFileDownloader.Failure.needsWiFi.errorDescription?.contains("Wi-Fi") == true)
+}
+
+@Test func cellularRefusalSaysWiFiAndIsNotRetried() async throws {
+    let port = 18_903
+    let refused = URLError(.notConnectedToInternet, userInfo: [
+        NSURLErrorNetworkUnavailableReasonKey: URLError.NetworkUnavailableReason.expensive.rawValue,
+    ])
+    await #expect(throws: VerifiedFileDownloader.Failure.needsWiFi) {
+        _ = try await webDownload(port: port) { _ in StubReply(status: 0, failWith: refused) }
+    }
+    #expect(StubProtocol.requests(port: port).count == 1)
+}
+
+@Test func redirectsStayOnAllowedHosts() async throws {
+    #expect(VerifiedFileDownloader.hostAllowed("huggingface.co", in: PinnedModel.downloadHosts))
+    #expect(VerifiedFileDownloader.hostAllowed("cdn-lfs.huggingface.co", in: PinnedModel.downloadHosts))
+    #expect(VerifiedFileDownloader.hostAllowed("cas-bridge.xethub.hf.co", in: PinnedModel.downloadHosts))
+    #expect(VerifiedFileDownloader.hostAllowed("CDN-LFS-US-1.HF.CO", in: PinnedModel.downloadHosts))
+    #expect(!VerifiedFileDownloader.hostAllowed("evilhuggingface.co", in: PinnedModel.downloadHosts))
+    #expect(!VerifiedFileDownloader.hostAllowed("huggingface.co.example.net", in: PinnedModel.downloadHosts))
+    #expect(!VerifiedFileDownloader.hostAllowed(nil, in: PinnedModel.downloadHosts))
+    let first = PinnedModel.gemma4E2B.files[0].name
+    #expect(VerifiedFileDownloader.hostAllowed(PinnedModel.gemma4E2B.url(for: first)?.host, in: PinnedModel.downloadHosts))
+}
+
+@Test func redirectToAnotherHostIsRefused() async throws {
+    let port = 18_904
+    await #expect(throws: VerifiedFileDownloader.Failure.redirectRefused("elsewhere.test")) {
+        _ = try await webDownload(port: port, allowedHosts: ["huggingface.test"]) { request in
+            request.url?.host == "huggingface.test"
+                ? StubReply(status: 302, redirectTo: URL(string: "https://elsewhere.test:\(port)/file")!)
+                : StubReply(status: 200, body: Data("hello world".utf8))
+        }
+    }
+    #expect(StubProtocol.requests(port: port).allSatisfy { $0.url?.host == "huggingface.test" })
+}
+
+@Test func redirectToAnAllowedCDNIsFollowed() async throws {
+    let port = 18_905
+    let text = try await webDownload(port: port, allowedHosts: ["huggingface.test"]) { request in
+        request.url?.host == "huggingface.test"
+            ? StubReply(status: 302, redirectTo: URL(string: "https://cdn-lfs.huggingface.test:\(port)/file")!)
+            : StubReply(status: 200, body: Data("hello world".utf8))
+    }
+    #expect(text == "hello world")
 }

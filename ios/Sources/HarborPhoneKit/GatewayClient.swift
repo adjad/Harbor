@@ -364,14 +364,35 @@ public enum VerifiedFileDownloader {
         case badRange
         /// A web server (not the paired Mac) answered with this HTTP status.
         case refused(Int)
+        /// The only network was cellular, a personal hotspot or Low Data Mode (`webConfiguration`).
+        case needsWiFi
+        /// A web download was redirected to a host outside its allowlist.
+        case redirectRefused(String)
 
         public var errorDescription: String? {
             switch self {
             case .oversized: "More than the file's listed size arrived, so the download was stopped."
             case .badRange: "The download resumed at the wrong place. Try the download again."
             case .refused(let status): "The download server answered \(status). Try again later."
+            case .needsWiFi: "Connect to Wi-Fi to download. Harbor doesn't download models over cellular, a personal hotspot or Low Data Mode."
+            case .redirectRefused(let host): "The download was sent to \(host), not Hugging Face, so it was stopped."
             }
         }
+    }
+
+    /// For model downloads from the web: Wi-Fi only. Cellular, personal hotspots and Low Data
+    /// Mode are refused at once (`Failure.needsWiFi`), so a multi-GB model never uses a data plan.
+    public static func webConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.default
+        configuration.allowsExpensiveNetworkAccess = false
+        configuration.allowsConstrainedNetworkAccess = false
+        return configuration
+    }
+
+    /// Whether `host` is one of `allowed` or a subdomain of one.
+    public static func hostAllowed(_ host: String?, in allowed: [String]) -> Bool {
+        guard let host = host?.lowercased(), !host.isEmpty else { return false }
+        return allowed.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
     /// Stops as soon as more than `maxBytes` arrive, so a bad listing can't fill the disk.
@@ -390,18 +411,21 @@ public enum VerifiedFileDownloader {
     /// The same download from any HTTPS source, such as a Hugging Face file at a pinned commit.
     /// `makeRequest` is called before every attempt; a retry resumes with `Range` when the
     /// request's origin is unchanged and starts over otherwise. The caller still checks the
-    /// file's SHA-256: nothing here trusts the server.
+    /// file's SHA-256: nothing here trusts the server. With `allowedHosts`, a redirect is
+    /// followed only to HTTPS on one of those hosts or their subdomains.
     public static func download(
         maxBytes: Int64, attempts: Int = 4,
         configuration: URLSessionConfiguration = .default,
         fromMac: Bool = false,
+        allowedHosts: [String]? = nil,
         backoff: @escaping @Sendable (Int) async throws -> Void = { try await Task.sleep(for: .seconds(2 * $0)) },
         progress: @escaping Progress,
         request makeRequest: @escaping @Sendable () async throws -> URLRequest
     ) async throws -> URL {
         let partial = FileManager.default.temporaryDirectory.appendingPathComponent("harbor-download-\(UUID().uuidString)")
         guard FileManager.default.createFile(atPath: partial.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
-        let transfer = Transfer(file: partial, maxBytes: maxBytes, fromMac: fromMac, progress: progress)
+        let transfer = Transfer(file: partial, maxBytes: maxBytes, fromMac: fromMac, allowedHosts: allowedHosts,
+                                progress: progress)
         let session = URLSession(configuration: configuration, delegate: transfer, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         do {
@@ -422,6 +446,9 @@ public enum VerifiedFileDownloader {
                 } catch GatewayError.unreachable {
                     // No proof, so nothing was sent; Tailscale may be reconnecting.
                     lastError = GatewayError.unreachable
+                } catch let error as URLError where error.networkUnavailableReason != nil {
+                    // Only cellular, a hotspot or Low Data Mode is up: retrying won't help.
+                    throw Failure.needsWiFi
                 } catch let error as URLError where error.code != .cancelled && error.code != .userAuthenticationRequired {
                     lastError = error
                 }
@@ -441,6 +468,8 @@ public enum VerifiedFileDownloader {
         private let maxBytes: Int64
         /// The paired Mac's errors (401 = pairing revoked) mean something different from a web server's.
         private let fromMac: Bool
+        /// Hosts a redirect may lead to; nil follows redirects as URLSession does.
+        private let allowedHosts: [String]?
         private let progress: Progress
         private let lock = NSLock()
         private var handle: FileHandle?
@@ -456,10 +485,12 @@ public enum VerifiedFileDownloader {
         /// cancel inside that window.
         var beforeStart: (@Sendable () -> Void)?
 
-        init(file: URL, maxBytes: Int64, fromMac: Bool = true, progress: @escaping Progress) {
+        init(file: URL, maxBytes: Int64, fromMac: Bool = true, allowedHosts: [String]? = nil,
+             progress: @escaping Progress) {
             self.file = file
             self.maxBytes = maxBytes
             self.fromMac = fromMac
+            self.allowedHosts = allowedHosts
             self.progress = progress
         }
 
@@ -512,9 +543,22 @@ public enum VerifiedFileDownloader {
             lock.withLock { task === self.task }
         }
 
+        /// The first failure of an attempt is the one reported.
         private func fail(_ error: Error, _ task: URLSessionTask) {
-            lock.withLock { failure = error }
+            lock.withLock { if failure == nil { failure = error } }
             task.cancel()
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            guard isCurrent(task) else { return completionHandler(nil) }
+            guard let allowedHosts else { return completionHandler(request) }
+            guard request.url?.scheme?.lowercased() == "https",
+                  VerifiedFileDownloader.hostAllowed(request.url?.host, in: allowedHosts) else {
+                fail(Failure.redirectRefused(request.url?.host ?? "an unknown server"), task)
+                return completionHandler(nil)
+            }
+            completionHandler(request)
         }
 
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,

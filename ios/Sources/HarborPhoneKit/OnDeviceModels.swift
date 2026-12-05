@@ -71,11 +71,23 @@ public enum OnDeviceModelKind: String, Codable, CaseIterable, Sendable, Identifi
         physicalMemory < largeMemoryThreshold ? .gemma : .ling
     }
 
+    /// Below this, Gemma won't load (8 GB iPhones report about 7.5 GB; 6 GB ones about 5.6 GB,
+    /// where iOS never grants the 4.0 GB `OnDeviceMemory.gemmaRequired`).
+    public static let gemmaMinimumPhysicalMemory: UInt64 = 7_000_000_000
+
     /// Whether this kind is expected to fit a phone with `physicalMemory` bytes of RAM.
     public func fits(physicalMemory: UInt64) -> Bool {
         switch self {
-        case .gemma: true
+        case .gemma: physicalMemory >= Self.gemmaMinimumPhysicalMemory
         case .ling: physicalMemory >= Self.largeMemoryThreshold
+        }
+    }
+
+    /// The iPhone memory this kind needs, for "Needs an iPhone with … of memory".
+    public var minimumMemoryName: String {
+        switch self {
+        case .gemma: "8 GB"
+        case .ling: "12 GB"
         }
     }
 
@@ -162,6 +174,10 @@ public struct PinnedModel: Equatable, Sendable {
     public var bundle: ModelBundle {
         ModelBundle(id: id, modelType: kind.modelType, totalBytes: totalBytes, files: files)
     }
+
+    /// Hosts a pinned download may be redirected to: Hugging Face and its CDNs
+    /// (cdn-lfs.huggingface.co, cdn-lfs-us-1.hf.co, cas-bridge.xethub.hf.co).
+    public static let downloadHosts = ["huggingface.co", "hf.co"]
 
     /// `https://huggingface.co/<repo>/resolve/<commit>/<file>`, or nil for a name not in the list.
     public func url(for name: String) -> URL? {
