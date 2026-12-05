@@ -261,6 +261,16 @@ def append_note(title: str, text: str, bullet: bool = False) -> str:
         f'    if (name of container of n) is not "Recently Deleted" then set end of hits to contents of n\n'
         f'  end repeat\n'
         f'  if (count of hits) is 0 then return "NONE"\n'
+        # One note titled exactly this wins over longer titles that contain
+        # it: otherwise "Groceries" beside "Groceries 2025" could never be
+        # picked, since its own exact title matched both again.
+        f'  if (count of hits) > 1 then\n'
+        f'    set exact to {{}}\n'
+        f'    repeat with n in hits\n'
+        f'      if (name of n) is "{_esc(title)}" then set end of exact to contents of n\n'
+        f'    end repeat\n'
+        f'    if (count of exact) is 1 then set hits to exact\n'
+        f'  end if\n'
         f'  if (count of hits) > 1 then\n'
         f'    set out to ""\n'
         f'    repeat with n in hits\n'
