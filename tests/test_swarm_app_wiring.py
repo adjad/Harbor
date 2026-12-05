@@ -43,11 +43,21 @@ def test_backend_restarts_after_a_crash_and_restart_waits_for_a_start_in_flight(
 def test_a_lost_approval_brings_the_card_back_and_results_are_retried():
     overlay = (APP / "OverlayModel.swift").read_text()
     resolve = _body(overlay, "func resolve(_ approved: Bool, scope: String = \"once\")")
-    assert "let delivered = await client.approve(" in resolve
+    assert "let delivery = await client.approve(" in resolve
     assert "self.pending = p" in resolve and "self.phase = .confirming" in resolve
+    # A 200 {"ok": false}: the request that raised the card is gone. The card
+    # doesn't come back (no answer can reach it) and Ask isn't left working.
+    ended = resolve[resolve.index("if delivery == .ended {"):]
+    ended = ended[:ended.index("return\n")]
+    assert "self.showTransientNotice(" in ended and "self.phase = .idle" in ended
+    assert "self.pending = p" not in ended
+    assert resolve.index("if delivery == .ended {") < resolve.index("self.pending = p")
     client = (APP / "HarborClient.swift").read_text()
     approve = _body(client, "func approve(sessionId: String")
-    assert "Self.postWithOneRetry" in approve and "_ = try? await URLSession.shared.data(for: req)" not in approve
+    assert "Self.readWithOneRetry" in approve and "_ = try? await URLSession.shared.data(for: req)" not in approve
+    assert "Self.approvalDelivery(status:" in approve and "body: data" in approve
+    post = _body(client, "nonisolated static func postWithOneRetry(")
+    assert "readWithOneRetry(" in post
     sender = (APP / "OutboundSender.swift").read_text()
     post = _body(sender, "private static func post(actionId: String")
     assert "ResultPost.deliver" in post and "dataTask(with: req).resume()" not in post

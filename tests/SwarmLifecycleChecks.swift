@@ -1,5 +1,6 @@
 // Contract for swarm #4, #5, #11 (BackendRestartPolicy in BackendManager.swift), #10
-// (HarborClient.postWithOneRetry), #32 (ResultPost.swift) and the draft card's
+// (HarborClient.postWithOneRetry, readWithOneRetry and approvalDelivery), #32
+// (ResultPost.swift) and the draft card's
 // send answer (HarborClient.draftSendOutcome/draftSendLost). Pure: no service,
 // no network, no process.
 import Foundation
@@ -51,6 +52,29 @@ struct SwarmLifecycleChecks {
         calls = 0
         check(!(await HarborClient.postWithOneRetry(pause: 0) { calls += 1; return 409 }) && calls == 1,
               "a refusal is the service's answer: not retried")
+
+        // A 2xx is not always taken: `"ok": false` says no running request holds
+        // that action (its turn ended, or the service restarted).
+        func answer(_ object: [String: Any]) -> Data { try! JSONSerialization.data(withJSONObject: object) }
+        check(HarborClient.approvalDelivery(status: 200, body: answer(["ok": true, "scope": "once"])) == .delivered,
+              "an answer the request took is delivered")
+        check(HarborClient.approvalDelivery(status: 200, body: answer(["ok": false, "error": "no pending action for that id"]))
+              == .ended, "a 200 with ok false: the request is gone, not delivered")
+        check(HarborClient.approvalDelivery(status: 200, body: Data()) == .delivered, "a bare 2xx keeps its old meaning")
+        check(HarborClient.approvalDelivery(status: 409, body: answer(["ok": false])) == .lost
+              && HarborClient.approvalDelivery(status: 503, body: Data()) == .lost, "a refusal can be answered again")
+        calls = 0
+        let ended: HarborClient.ApprovalDelivery? = await HarborClient.readWithOneRetry(pause: 0) {
+            calls += 1
+            return HarborClient.approvalDelivery(status: 200, body: answer(["ok": false]))
+        }
+        check(ended == .ended && calls == 1, "the service's own no is not tried again")
+        calls = 0
+        let lostTwice: HarborClient.ApprovalDelivery? = await HarborClient.readWithOneRetry(pause: 0) {
+            calls += 1
+            throw Down()
+        }
+        check(lostTwice == nil && calls == 2, "two transport errors: no answer")
 
         // #32: the result post is checked and retried on transport errors and 5xx.
         var slept: [TimeInterval] = []

@@ -673,12 +673,32 @@ final class HarborClient {
     // the same tool+target stops asking), or "never" (record a standing block).
     // See service/safety/grants.py — some tools, notably sending mail and
     // messages, refuse a standing grant and always re-ask regardless.
-    /// True once the service took the answer (2xx). A transport error is tried once
-    /// more; a refusal is not (swarm #10: the answer used to be fire-and-forget, so a
-    /// lost POST left the turn waiting out the service's 300 s confirm timeout).
+    /// What became of an approval answer.
+    enum ApprovalDelivery: Equatable {
+        /// The request that raised the card took it.
+        case delivered
+        /// The service answered that no running request holds that action (its
+        /// turn ended, or the service restarted): no answer can reach it now.
+        case ended
+        /// It never arrived, or was refused: the card can be answered again.
+        case lost
+    }
+
+    /// The service's reply to an approval. A 2xx is delivered unless its body says
+    /// `"ok": false` (service/main.py approve: "no pending action for that id").
+    nonisolated static func approvalDelivery(status: Int, body: Data) -> ApprovalDelivery {
+        guard (200..<300).contains(status) else { return .lost }
+        let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+        return (obj?["ok"] as? Bool) == false ? .ended : .delivered
+    }
+
+    /// `.delivered` once the request that raised the card took the answer. A
+    /// transport error is tried once more; a refusal is not (swarm #10: the answer
+    /// used to be fire-and-forget, so a lost POST left the turn waiting out the
+    /// service's 300 s confirm timeout).
     @discardableResult
     func approve(sessionId: String, actionId: String, approved: Bool,
-                 scope: String = "once", requestId: String = "") async -> Bool {
+                 scope: String = "once", requestId: String = "") async -> ApprovalDelivery {
         var req = URLRequest(url: Self.baseURL.appendingPathComponent("agent/approve"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -690,25 +710,34 @@ final class HarborClient {
         if !requestId.isEmpty { body["request_id"] = requestId }
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         req.timeoutInterval = 10
-        return await Self.postWithOneRetry {
-            let (_, response) = try await URLSession.shared.data(for: req)
-            return (response as? HTTPURLResponse)?.statusCode ?? 0
+        let delivery: ApprovalDelivery? = await Self.readWithOneRetry {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            return Self.approvalDelivery(status: (response as? HTTPURLResponse)?.statusCode ?? 0, body: data)
         }
+        return delivery ?? .lost
     }
 
     /// Runs `send` and reports a 2xx; a thrown (transport) error is tried once more
-    /// after `pause`. Used by the approval answer.
+    /// after `pause`.
     nonisolated static func postWithOneRetry(pause: TimeInterval = 0.5,
                                              _ send: () async throws -> Int) async -> Bool {
+        guard let status = await readWithOneRetry(pause: pause, send) else { return false }
+        return (200..<300).contains(status)
+    }
+
+    /// Runs `send` and returns what it read; a thrown (transport) error is tried
+    /// once more after `pause`, and nil means both tries threw. Used by the
+    /// approval answer, whose reply body counts as well as its status.
+    nonisolated static func readWithOneRetry<Reply>(pause: TimeInterval = 0.5,
+                                                    _ send: () async throws -> Reply) async -> Reply? {
         for attempt in 0..<2 {
             do {
-                let status = try await send()
-                return (200..<300).contains(status)
+                return try await send()
             } catch {
                 if attempt == 0 { try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000)) }
             }
         }
-        return false
+        return nil
     }
 
     // Send the exact text the user reviewed in Harbor's editable draft card.

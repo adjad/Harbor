@@ -1458,11 +1458,19 @@ final class OverlayModel: ObservableObject {
         pending = nil
         phase = .working
         Task { [weak self] in
-            let delivered = await client.approve(sessionId: p.sessionId, actionId: p.actionId,
-                                                 approved: approved, scope: scope, requestId: p.requestId)
+            let delivery = await client.approve(sessionId: p.sessionId, actionId: p.actionId,
+                                                approved: approved, scope: scope, requestId: p.requestId)
+            guard delivery != .delivered, let self, self.pending == nil, self.phase == .working else { return }
+            if delivery == .ended {
+                // No running request holds this card any more (its turn ended, or
+                // the service restarted): another answer can't reach it, and the
+                // action never ran. A turn still streaming settles Ask itself.
+                if !self.submissionState.isActive { self.phase = .idle }
+                self.showTransientNotice("That request had already ended, so nothing was done.", duration: 8)
+                return
+            }
             // Not delivered: the card comes back so the answer can be given again,
             // unless something else has taken its place meanwhile.
-            guard !delivered, let self, self.pending == nil, self.phase == .working else { return }
             self.pending = p
             self.phase = .confirming
             self.showTransientNotice("Harbor didn't get that answer. Try again.", duration: 6)
