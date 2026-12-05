@@ -5,7 +5,8 @@ import unittest
 
 import httpx
 
-from service.inference.inference_errors import EngineGuardUnavailableError, ModelMemoryLimitError
+from service.inference.inference_errors import (
+    EngineGuardUnavailableError, ModelLoadError, ModelMemoryLimitError)
 from service.inference.omlx_client import OMLXClient
 
 
@@ -90,6 +91,30 @@ class GuardClientTests(unittest.TestCase):
         client._client = SimpleNamespace(post=post)
         asyncio.run(client.ensure_only("primary", settle_timeout=0.1))
         self.assertEqual(calls, ["/v1/models/optional/load"])
+
+    def test_managed_load_that_never_finishes_gives_the_plain_message(self):
+        loads = []
+        client = OMLXClient.__new__(OMLXClient)
+        client.managed = True
+        client._keep_warm = set()
+        client._plain_engine = lambda: False
+        client.endpoint_name = "local"
+        async def loaded():
+            return []
+        async def load(model):
+            loads.append(model)
+        async def models():
+            return ["primary"]
+        client.loaded_models = loaded
+        client.load = load
+        client.models = models
+        with self.assertRaises(ModelLoadError) as raised:
+            asyncio.run(client.ensure_only("primary", settle_timeout=0.2))
+        self.assertEqual(loads, ["primary"])
+        message = str(raised.exception)
+        self.assertIn("didn't finish loading", message)
+        self.assertIn("Try again in a moment", message)
+        self.assertNotIn("readiness timed out", message)
 
 
 if __name__ == "__main__":

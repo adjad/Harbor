@@ -1191,6 +1191,11 @@ class OMLXClient:
                     missing = False
                 if missing:
                     raise ModelNotDownloadedError(await _download_progress(model)) from exc
+                # The overall budget also covers the steps before the load poll,
+                # so it runs out first; the poll's own plain message never shows.
+                raise ModelLoadError(f"Harbor's model ({_model_label(model)}) didn't finish "
+                                     f"loading within {settle_timeout:.0f} seconds. "
+                                     "Try again in a moment.") from exc
             raise ModelLoadError(f"Inference readiness timed out on {self.endpoint_name}") from exc
 
     async def _ensure_managed(self, model: str, *, settle_timeout: float = 60.0,
