@@ -175,7 +175,8 @@ struct IdeateEvent: Equatable {
 struct IdeateMessage: Equatable, Identifiable {
     enum Role: Equatable { case user, ideate, note }
 
-    /// The seq of the event it came from, so a message keeps its identity; -1 for the draft.
+    /// The seq of the event it came from, so a message keeps its identity; -1 for the draft,
+    /// -2 for the tab's own note.
     var id: Int
     var role: Role
     var text: String
@@ -204,8 +205,10 @@ enum IdeateTranscript {
     /// A person's message is shown at most this long.
     static let longestPrompt = 600
 
-    static func reduce(_ events: [IdeateEvent], draft: String = "", keep: Int = IdeateTranscript.keep)
-        -> IdeateConversation {
+    /// `note` is a failure line of the tab's own (the turn was lost), shown last. It is not an
+    /// event, so it never takes a seq that would sort after, or poll past, the service's own.
+    static func reduce(_ events: [IdeateEvent], draft: String = "", note: String = "",
+                       keep: Int = IdeateTranscript.keep) -> IdeateConversation {
         // Dedupe by seq (the first copy wins), then put them in order.
         var seen = Set<Int>()
         let ordered = events.filter { seen.insert($0.seq).inserted }.sorted { $0.seq < $1.seq }
@@ -233,6 +236,10 @@ enum IdeateTranscript {
         let partial = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if !partial.isEmpty {
             messages.append(IdeateMessage(id: -1, role: .ideate, text: draft))
+        }
+        let ownNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !ownNote.isEmpty {
+            messages.append(IdeateMessage(id: -2, role: .note, text: ownNote, isError: true))
         }
         let cap = max(keep, 1)
         guard messages.count > cap else { return IdeateConversation(messages: messages, earlier: 0) }

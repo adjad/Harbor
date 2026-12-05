@@ -81,6 +81,18 @@ struct IdeateChecks {
         check(IdeateTranscript.reduce([E(seq: 1, kind: .user, text: "x")], draft: "  \n").messages.count == 1,
               "a blank draft shows nothing yet")
 
+        // A note the tab adds itself (the turn was lost) stays after every event, including
+        // later turns, and never takes a seq of its own.
+        let lost = IdeateTranscript.reduce([E(seq: 1, kind: .user, text: "x"), E(seq: 2, kind: .text, text: "y"),
+                                            E(seq: 3, kind: .user, text: "again"), E(seq: 4, kind: .text, text: "z")],
+                                           note: IdeatePoll.lostLine)
+        check(lost.messages.map(\.id) == [1, 2, 3, 4, -2], "the tab's own note is last, after later turns")
+        check(lost.messages.last == IdeateMessage(id: -2, role: .note, text: IdeatePoll.lostLine, isError: true),
+              "the tab's own note reads as a failure")
+        check(lost.lastReply == "z", "the note is not a reply to copy")
+        check(IdeateTranscript.reduce([E(seq: 1, kind: .user, text: "x")], note: "  ").messages.count == 1,
+              "no note, no row")
+
         let many = (1...30).map { E(seq: $0, kind: $0 % 2 == 1 ? .user : .text, text: "m\($0)") }
         let capped = IdeateTranscript.reduce(many, keep: 6)
         check(capped.messages.count == 6 && capped.earlier == 24 && capped.messages.first?.id == 25, "the newest six, the rest counted")
