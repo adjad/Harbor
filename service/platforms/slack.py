@@ -552,6 +552,18 @@ class SlackAdapter(PlatformAdapter):
         rt.last_ts[channel_id] = newest
         return kept
 
+    def on_selection_changed(self, added: list[str]) -> None:
+        """Chats just picked: a chat picked again had its messages erased when
+        it was unpicked, so what was read of it is forgotten and its next read
+        takes its whole window again."""
+        rt = self.__dict__.get("_runtime")
+        if rt is None:
+            return
+        for channel_id in added:
+            rt.last_ts.pop(channel_id, None)
+            rt.rescanned.pop(channel_id, None)
+            rt.threads.pop(channel_id, None)
+
     def _spend_history(self) -> None:
         rt = self._rt
         now = self._now()

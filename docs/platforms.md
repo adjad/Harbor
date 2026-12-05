@@ -61,10 +61,12 @@ class PlatformAdapter:
   number, short string or null) get through. Treat them as status only, never
   as a credential or an instruction.
 - `on_selection_changed(added: list[str])`: after `POST /platforms/{id}/channels`
-  picks new chats while the adapter is connected (not a native reader), the
-  API passes their ids. An adapter that reads for itself starts reading their
-  recent history now, in a task, instead of at its next reconnect. The default
-  does nothing, and a failure there never changes the selection.
+  picks new chats, the API passes their ids to an adapter that isn't a native
+  reader, connected or not. A chat picked again had its messages erased when
+  it was unpicked, so the adapter forgets what it had read of it, and if it is
+  listening starts reading its recent history now, in a task, instead of at its
+  next reconnect. The default does nothing, and a failure there never changes
+  the selection.
 - The default `resolve_target` matches a selected channel by its id or label.
   The default `send` refuses and sends nothing.
 
@@ -924,7 +926,8 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
     (and at the first read) it reads the chat's whole 2-day window again, the
     newest 100 top-level messages: `conversations.history` holds no replies,
     so that is how a new reply in an older thread, or an edit of an older
-    message, is found.
+    message, is found. A chat unpicked and picked again (unpicking erased its
+    messages) is read afresh over its whole window.
   - Thread replies count as messages in their channel. Edits replace the
     stored text. Deletes that arrive over Socket Mode remove the message
     (`store.remove`). Polling can't see a delete, so a message deleted while

@@ -194,10 +194,12 @@ async def set_channels(platform: str, body: dict[str, Any]) -> dict[str, Any]:
 
 
 def _picked(adapter, platform: str, added: list[str]) -> None:
-    """Tell a connected adapter that reads for itself which chats were just
-    picked, so it fetches their recent history now. Advisory: a failure there
-    changes nothing about the selection."""
-    if adapter.capabilities.native_reader or not registry.status(platform).connected:
+    """Tell an adapter that reads for itself which chats were just picked, so
+    it reads their history afresh (now, if it is listening). Told whether or
+    not it is connected: a chat picked again had its messages erased when it
+    was unpicked. Advisory: a failure there changes nothing about the
+    selection."""
+    if adapter.capabilities.native_reader:
         return
     try:
         adapter.on_selection_changed(added)

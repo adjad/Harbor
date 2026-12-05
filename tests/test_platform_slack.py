@@ -511,6 +511,35 @@ def test_polling_reads_new_replies_and_edits_in_older_threads(tokens):
         "first reply", "late reply", "thread start (edited)"]
 
 
+@pytest.mark.parametrize("while_connected", [True, False])
+def test_a_chat_unpicked_and_picked_again_gets_its_history_back(tokens, slack_in_registry,
+                                                                while_connected):
+    # Unpicking erases a chat's messages; picking it again must read its
+    # window afresh, not only what is newer than the earlier read.
+    from service.platforms import api
+    fake = FakeSlack()
+    fake.history = {"C0GEN": [msg("C0GEN", 86400, "yesterday-ish plan"),
+                              msg("C0GEN", 600, "lunch at 1")]}
+    adapter, _ = make(fake)
+    registry._adapters["slack"] = adapter
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN"])
+        await adapter._read_picked(store.add)
+        assert sorted(m.text for m in store.messages("slack")) == ["lunch at 1",
+                                                                   "yesterday-ish plan"]
+        conn = adapter._rt.conn
+        if not while_connected:
+            adapter._rt.conn = None            # e.g. a reconnect that failed meanwhile
+        await api.set_channels("slack", {"selected": []})
+        assert store.messages("slack") == []
+        await api.set_channels("slack", {"selected": ["C0GEN"]})
+        adapter._rt.conn = conn
+        await adapter._read_picked(store.add)
+    asyncio.run(run())
+    assert sorted(m.text for m in store.messages("slack")) == ["lunch at 1", "yesterday-ish plan"]
+
+
 def test_quiet_mac_polls_less_often(tokens, monkeypatch):
     from service.platforms import slack as slack_module
     fake = FakeSlack()

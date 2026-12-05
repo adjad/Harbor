@@ -233,10 +233,11 @@ class PlatformAdapter:
 
     def on_selection_changed(self, added: list[str]) -> None:
         """The owner just picked these chats (POST /platforms/<id>/channels),
-        while connected. An adapter that reads for itself may fetch their
-        recent history now instead of at its next reconnect. Advisory: it
-        must return at once (start a task for any reading); the default does
-        nothing."""
+        connected or not. A chat picked again had its messages erased when it
+        was unpicked, so an adapter that reads for itself forgets what it had
+        read of them, and if it is listening fetches their recent history now
+        instead of at its next reconnect. Advisory: it must return at once
+        (start a task for any reading); the default does nothing."""
 
     # -- sending ---------------------------------------------------------
     def resolve_target(self, to: str) -> tuple[str, str] | str:
