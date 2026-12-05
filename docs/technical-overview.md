@@ -143,8 +143,8 @@ On 16 GB or more, fresh installs use **Gemma Harbor** (Gemma 4 E4B tuned for Har
 `Neo-Arid/Gemma-Wisp`, about 5.6 GB); on 8 to 15 GB they use Gemma 4 E2B (below). It is the model the first-run window downloads on 16 GB or more, and the engine's per-model
 settings for it (sampling, thinking, a 32,000-token context window by default) are written by Harbor itself;
 Gemma 4 E2B on 8 GB Macs stays at 16,384 tokens. The
-Ling 3.0 tiny builds below remain available in the detailed setup guide
-(**Settings → Models → Setup guide...**).
+Ling 3.0 tiny builds below stay usable in the detailed setup guide
+(**Settings → Models → Setup guide...**) when they are already installed; setup does not offer them for download.
 Existing role overrides and working models are preserved: a Mac that already has base Gemma 4 E4B
 (`gemma-4-E4B-it-oQ4e-mtp`) keeps using it, but Harbor no longer offers, downloads or repairs it. Mellum remains an optional choice,
 marked validation pending. The guide ranks memory fit separately from test status:
@@ -152,7 +152,7 @@ marked validation pending. The guide ranks memory fit separately from test statu
 | Memory | Recommended | Download | Notes |
 | --- | --- | --- | --- |
 | 16 GB or more | `Gemma-Wisp` | 5.6 GB from Hugging Face | The default. On 24 GB or more, `Ling-3.0-tiny-oQ6e` (6.6 GB) is the best-quality alternative; on 16 GB, `Ling-3.0-tiny-oQ4e` (4.6 GB) is the smaller one. Tool selection measured 10/10 at 4, 5 and 6 bits (on a 24 GB Mac; not yet re-measured on 16 GB hardware). |
-| 8 to 15 GB | `gemma-4-E2B-it-oQ4e-mtp` | 3.9 GB from Hugging Face (`Jundot/gemma-4-E2B-it-oQ4e-mtp`, pinned) | Gemma 4 E2B with its MTP head: the same recipe and template; its engine profile matches base E4B except the context window, pinned at 16,384. Fits the engine's 8 GB admission check with about 0.7 GiB to spare; its KV cache is about 100 MB at 16k tokens. Shown as not validated: not yet measured on Harbor's tool test. Ideate runs on it like Ask. On 16 GB or more it is listed last, as a lighter choice. |
+| 8 to 15 GB | `gemma-4-E2B-it-oQ4e-mtp` | 3.9 GB from Hugging Face (`Jundot/gemma-4-E2B-it-oQ4e-mtp`, pinned) | Gemma 4 E2B with its MTP head: the same recipe and template; its engine profile matches base E4B except the context window, pinned at 16,384. Fits the engine's 8 GB admission check with about 0.7 GiB to spare; its KV cache is about 100 MB at 16k tokens. Shown as not validated: not yet measured on Harbor's tool test. Ideate runs on it like Ask. On 16 GB or more it is ranked last: it stays usable if it is already installed, but setup does not list it or offer it for download there. |
 | Under 8 GB | not supported | | Setup doesn't offer a model. If you already run a smaller model in another app, such as Ollama or LM Studio, you can connect it in the detailed setup. |
 
 Sizes are the published files' sizes on Hugging Face
