@@ -1914,13 +1914,18 @@ struct NotchDayView: View {
         guard cancelBusy == nil, let due = reminder.due_ts else { return }
         cancelBusy = reminder.id
         Task {
-            let failure = await DayReminderCancel.send(id: reminder.id, title: reminder.title, due: due)
+            let failure = await DayReminderCancel.send(id: reminder.id, title: reminder.title, due: due,
+                                                       store: DayReminderCancel.store(reason: reminder.reason))
             cancelBusy = nil
             cancelAsking = nil
             if let failure {
-                cancelFailed[reminder.id] = failure
+                cancelFailed[reminder.id] = failure.message
+                let spoken = failure.uncertain ? "Delete of \(reminder.title) unconfirmed. \(failure.message)"
+                    : "Not cancelled: \(failure.message)"
                 NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
-                                     userInfo: [.announcement: "Not cancelled: \(failure)"])
+                                     userInfo: [.announcement: spoken])
+                // It may be gone: read the day again, so a deleted reminder leaves.
+                if failure.uncertain { await today.refresh(afterMutation: true) }
             } else {
                 await today.refresh(afterMutation: true)
             }
@@ -2703,8 +2708,9 @@ enum NotchChrome {
 
 
 extension DayReminderCancel {
-    /// Nil once Reminders confirmed the delete, else what to say.
-    static func send(id: String, title: String, due: Double) async -> String? {
+    /// Nil once Reminders confirmed the delete, else what to say and whether
+    /// the delete may still have gone through (no reply once the request left).
+    static func send(id: String, title: String, due: Double, store: String) async -> (message: String, uncertain: Bool)? {
         var request = URLRequest(url: HarborClient.baseURL.appendingPathComponent("assistant/needs_you")
             .appendingPathComponent(id).appendingPathComponent("cancel"))
         request.httpMethod = "POST"
@@ -2714,9 +2720,12 @@ extension DayReminderCancel {
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            return failure(status: status, body: data)
+            guard let message = failure(status: status, body: data) else { return nil }
+            return (message, false)
+        } catch let error as URLError {
+            return noReply(transport: error.code, store: store)
         } catch {
-            return "Harbor couldn't reach its service. Nothing was deleted."
+            return noReply(transport: nil, store: store)
         }
     }
 }

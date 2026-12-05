@@ -3163,6 +3163,27 @@ enum DayReminderCancel {
         let detail = ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])?["detail"] as? String
         return detail ?? "Reminders didn't confirm the delete (\(status))."
     }
+
+    /// Where a row's item is deleted from, for the words: a Google task's reason
+    /// starts "Google Tasks." (daily_workspace.assess).
+    static func store(reason: String) -> String {
+        reason.hasPrefix("Google Tasks.") ? "Google Tasks" : "Reminders"
+    }
+
+    /// Transport errors that prove the request never reached the service.
+    static let notSent: Set<URLError.Code> = [.cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+                                              .notConnectedToInternet]
+
+    /// Pure: what no reply means, and whether the delete may have gone through.
+    /// Only a request that never left deleted nothing for sure; a timeout or a
+    /// dropped connection may have come after the service deleted it (its wait
+    /// for the app is longer than this request's).
+    static func noReply(transport: URLError.Code?, store: String) -> (message: String, uncertain: Bool) {
+        if let transport, notSent.contains(transport) {
+            return ("Harbor couldn't reach its service. Nothing was deleted.", false)
+        }
+        return ("Harbor didn't hear back, so it may or may not be deleted. Check \(store).", true)
+    }
 }
 
 /// While a newly picked day loads, what the Day keeps on screen: that day's

@@ -989,6 +989,22 @@ struct TodayPlanChecks {
               && DayReminderCancel.failure(status: 409, body: refused) == "That reminder changed; nothing was cancelled."
               && DayReminderCancel.failure(status: 500, body: Data()) == "Reminders didn't confirm the delete (500).",
               "A confirmed delete is quiet; anything else says why")
+        // No reply: only a request that never left deleted nothing for sure. A timeout or a
+        // dropped connection may have come after the service deleted it (its bridge waits 45 s).
+        let down = DayReminderCancel.noReply(transport: .cannotConnectToHost, store: "Reminders")
+        check(down.message == "Harbor couldn't reach its service. Nothing was deleted." && !down.uncertain
+              && !DayReminderCancel.noReply(transport: .notConnectedToInternet, store: "Reminders").uncertain
+              && !DayReminderCancel.noReply(transport: .cannotFindHost, store: "Reminders").uncertain,
+              "a request that never reached the service deleted nothing")
+        let afterSending: [URLError.Code] = [.timedOut, .networkConnectionLost, .badServerResponse]
+        for code in afterSending {
+            let late = DayReminderCancel.noReply(transport: code, store: "Reminders")
+            check(late.uncertain && !late.message.contains("Nothing was deleted") && late.message.hasSuffix("Check Reminders."),
+                  "no answer after the request left may have come after the delete: \(late.message)")
+        }
+        let unknown = DayReminderCancel.noReply(transport: nil, store: "Google Tasks")
+        check(unknown.uncertain && unknown.message.hasSuffix("Check Google Tasks."),
+              "an error that isn't a URL error is no proof either, and names where to check")
     }
 
     /// A Day row whose own Done, Plan time or Cancel failed says why in one red line;
