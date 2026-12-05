@@ -20,6 +20,10 @@ struct SkinDecal: View {
     static let rowPattern: [(length: CGFloat, gap: CGFloat)] = [(46, 58), (28, 74), (62, 50), (36, 66)]
     /// A swell's drift, in points a second.
     static let driftSpeed: Double = 2
+    /// The clock wraps here to keep the sums small: a whole number of drift cycles (a
+    /// 420-point row at 2 points a second, 210 s) and of the ten-second brightening, so
+    /// nothing jumps when it wraps.
+    static let wrapSeconds: Double = 2100
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 15, paused: !animated)) { timeline in
@@ -38,7 +42,7 @@ struct SkinDecal: View {
         let inks = skin.decal
         let colors = [skin.color(inks.light), skin.color(inks.deep)]
         let span = rowPattern.reduce(CGFloat(0)) { $0 + $1.length + $1.gap }
-        let seconds = time.map { $0.truncatingRemainder(dividingBy: 3600) } ?? 0
+        let seconds = time.map { $0.truncatingRemainder(dividingBy: wrapSeconds) } ?? 0
         var row = 0
         var y = rowGap
         while y < size.height - swellHeight {
