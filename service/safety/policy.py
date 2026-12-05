@@ -520,6 +520,9 @@ def _path_forms(raw: str) -> list[str]:
     directory because tools resolve them against the latter). macOS's /etc, /var
     and /tmp are links into /private, so a resolved path also gets its /private
     prefix removed, which is the spelling the rules are written in.
+    /System/Volumes/Data/... is a firmlink to the same file as /..., in any
+    letter case, and resolving keeps it as written, so it is also judged
+    without that prefix.
     """
     forms = {raw}
     expanded = os.path.expanduser(raw)
@@ -533,6 +536,12 @@ def _path_forms(raw: str) -> list[str]:
         forms.add(resolved)
         if resolved.startswith("/private/"):
             forms.add(resolved[len("/private"):])
+    for form in list(forms):
+        if form.casefold().startswith("/system/volumes/data/"):
+            bare = form[len("/System/Volumes/Data"):]
+            forms.add(bare)
+            if bare.casefold().startswith("/private/"):
+                forms.add(bare[len("/private"):])
     return sorted(forms)
 
 
