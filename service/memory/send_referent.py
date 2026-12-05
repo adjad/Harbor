@@ -16,7 +16,8 @@ confirmation card, which now shows the real text.
 Rules:
 - Deterministic: built from the stored turns only, never by a model.
 - Only Harbor's own answer: "this" is never bound to an answer that was itself
-  offering a draft ("Want me to send it?"); the model handles that draft.
+  offering or presenting a draft ("Want me to send it?", 'You could say: "..."');
+  the model handles that draft.
 - Only a pointer, never a new body: a request that says what to write or adds
   to it ("send this to mom: running late", "... with a note", "..., she'll love
   it", quotes, more than a dozen words) is left alone.
@@ -102,6 +103,15 @@ _OFFERED_AFTER = re.compile(r"^\s+to\s+who(?:m)?\b", re.I)
 _DRAFT_OFFER = re.compile(
     r"\b(?:want\s+me\s+to|should\s+i|shall\s+i|would\s+you\s+like\s+me\s+to|ready\s+to\s+send|"
     r"here(?:'s|’s|\s+is)\s+(?:a|the|your)\s+draft)\b[^?]*\b(?:send|text|email|draft)\b", re.I)
+# Harbor's answer that opens by presenting a message for the user to send, with
+# no closing offer: 'You could say: "..."', "Here's a message you could send Sam:".
+_DRAFT_LEAD = re.compile(
+    r"(?:\byou\s+(?:could|can|might|may)\s+(?:say|send|write|text|reply|tell|put|try|use)\b"
+    r"|\bhere(?:'s|’s|\s+is)\s+(?:a|an|the|your|one|some)\s+(?:\w+\s+){0,2}?"
+    r"(?:draft|message|text|note|reply|response|version|wording)\b"
+    r"|\bsomething\s+like\b)[^\n.!?]*?[:\"“]", re.I)
+# One quoted span that is most of the answer is a message to send, not the answer.
+_QUOTED = re.compile(r"[\"“]([^\"“”\n]{20,})[\"”]")
 # Closing lines that speak to the user, not to whoever gets the message.
 _CLOSING_OFFER = re.compile(
     r"^\s*(?:i\s+hope\b|let\s+me\s+know\b|would\s+you\s+like\b|want\s+me\s+to\b|"
@@ -240,7 +250,9 @@ def referent(exchanges: list[tuple[str, str]], prompt: str) -> str | None:
     if start == 0 or len(exchanges) - start + 1 > MAX_CHAIN:
         return None
     answer = exchanges[start - 1][1]
-    if _DRAFT_OFFER.search(answer[-400:]):
+    if _DRAFT_OFFER.search(answer[-400:]) or _DRAFT_LEAD.search(answer[:300]):
+        return None
+    if any(len(q.group(1)) * 2 >= len(answer.strip()) for q in _QUOTED.finditer(answer)):
         return None
     text = for_text(answer)
     if text.endswith("?"):

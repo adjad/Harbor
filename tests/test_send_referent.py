@@ -63,6 +63,30 @@ def test_harbors_own_draft_offer_is_left_to_the_model():
     assert sr.referent([("draft a text to robin", draft)], "send that to Robin") is None
 
 
+LONG_BODY = " ".join(["Running about ten minutes late, the bus broke down near the library."] * 8)
+
+
+@pytest.mark.parametrize("answer", [
+    'You could say: "Hey Robin, running about 10 minutes late, sorry! Save me a seat."',
+    "Sure! Here's a message you could send Robin:\n\nHey Robin! Running about 10 minutes "
+    "late, sorry. Save me a seat?\n\nSee you soon!",
+    f"Here's a draft text for Sam:\n\n{LONG_BODY}\n\nSee you soon, Robin",
+    "Something like this works:\n\n“Hey Robin, running about 10 minutes late. Save me a seat!”",
+    '"Hey Robin, running about 10 minutes late, sorry! Save me a seat." Short and friendly.',
+])
+def test_a_suggested_message_without_an_offer_is_left_to_the_model(answer):
+    assert sr.referent([("what should I text Robin to say I'm late?", answer)], "send that to Robin") is None
+
+
+@pytest.mark.parametrize("answer", [
+    "You have a free hour at 2 PM tomorrow, so you could text Robin about lunch then. "
+    "The rest of the day is meetings.",
+    'Your next class is "Intro to Ceramics" at 10 AM in room 4, then lunch with Robin at noon.',
+])
+def test_an_answer_that_only_mentions_texting_is_still_bound(answer):
+    assert sr.referent([("what's tomorrow", answer)], "send this to mom") == sr.for_text(answer)
+
+
 def test_the_chain_is_short_lived():
     history = [("what's tomorrow", PLAN), ("send this to robn", ASK_WHO),
                ("robin", "Text or email?"), ("text", "Which number?"), ("the mobile", "Home or work?")]
