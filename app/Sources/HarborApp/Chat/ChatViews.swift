@@ -1102,8 +1102,8 @@ struct ChatDraftCard: View {
             .padding(14)
             if !draft.status.isEmpty {
                 Text(draft.status).font(.harbor(.footnote, on: .window))
-                    .foregroundStyle(draft.sent || draft.isSending
-                                     ? ChatTheme.text2 : ChatTheme.danger)
+                    .foregroundStyle(draft.mayHaveSent && !draft.sent && !draft.isSending ? ChatTheme.amber
+                                     : draft.sent || draft.isSending ? ChatTheme.text2 : ChatTheme.danger)
                     .padding(.horizontal, 14).padding(.bottom, 10)
             }
             if !draft.sent && !draft.discarded {
@@ -1112,11 +1112,14 @@ struct ChatDraftCard: View {
                     ChatCardButton(title: "Discard", enabled: !draft.isSending) {
                         store.updateDraft(conversation, messageID: message.id) { $0.discarded = true; $0.status = "Discarded" }
                     }
-                    ChatCardButton(title: draft.isEditing ? "Done" : "Edit", enabled: !draft.isSending) {
+                    ChatCardButton(title: draft.isEditing ? "Done" : "Edit",
+                                   enabled: !draft.isSending && !draft.mayHaveSent) {
                         store.updateDraft(conversation, messageID: message.id) { $0.isEditing.toggle() }
                     }
+                    // A send that may have gone out is never offered again.
                     ChatCardButton(title: draft.isSending ? "Sending…" : "Send", primary: true,
-                                   enabled: !draft.isSending && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                                   enabled: !draft.isSending && !draft.mayHaveSent
+                                       && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                         store.sendDraft(conversation, messageID: message.id)
                     }
                 }

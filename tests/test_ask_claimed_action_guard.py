@@ -441,3 +441,24 @@ def test_a_draft_send_whose_card_went_away_mid_send_still_says_what_happened():
     done = done[:done.index("default: break")]
     record = done[done.index("} else if let draft = messageDraft {"):]
     assert record.index("turns.append(t)") < record.index("messageDraft?.turnID = t.id")
+
+
+def test_the_chat_window_draft_card_never_offers_a_text_that_may_have_gone_out_again():
+    # As on the notch's card: when Messages couldn't confirm the text, Edit and Send
+    # are closed (the store refuses a second send; a button that looked usable did
+    # nothing and said nothing) and the status shows in the warning colour.
+    source = (Path(__file__).resolve().parents[1]
+              / "app/Sources/HarborApp/Chat/ChatViews.swift").read_text()
+    card = source[source.index("struct ChatDraftCard: View {"):]
+    card = card[:card.index("\n}\n")]
+    edit = card[card.index('ChatCardButton(title: draft.isEditing ? "Done" : "Edit"'):]
+    assert "!draft.mayHaveSent" in edit[:edit.index(") {\n")]
+    send = card[card.index('ChatCardButton(title: draft.isSending ? "Sending…" : "Send"'):]
+    assert "!draft.mayHaveSent" in send[:send.index(") {\n")]
+    status = card[card.index("Text(draft.status)"):card.index("if !draft.sent && !draft.discarded {")]
+    assert "draft.mayHaveSent && !draft.sent && !draft.isSending ? ChatTheme.amber" in status
+    # Sent or sending still reads quiet; any other failure still reads red.
+    assert "draft.sent || draft.isSending ? ChatTheme.text2 : ChatTheme.danger)" in status
+    # Discard stays open, as on the notch.
+    discard = card[card.index('ChatCardButton(title: "Discard"'):]
+    assert "mayHaveSent" not in discard[:discard.index(") {\n")]
