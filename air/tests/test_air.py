@@ -391,6 +391,18 @@ def test_mail_reader_scans_each_account() -> None:
           and src.find("every account") < fallback, f"{fallback} {unified}")
 
 
+def test_messages_reader_decodes_safely() -> None:
+    print("\nmessages reader reads typedstream bodies without an insecure unarchiver")
+    src = _swift_source("MessagesReader.swift")
+    # Most NULL-text rows carry an NSArchiver typedstream, which no keyed
+    # unarchiver can read; those rows used to be dropped.
+    check("falls back to the typedstream scan", "TypedStreamText.decode(data)" in src)
+    check("never turns secure coding off", "requiresSecureCoding = false" not in src)
+    check("never hands the blob to NSUnarchiver", "NSUnarchiver(" not in src)
+    check("the keyed NSString read names its class",
+          'decodeObject(of: NSString.self, forKey: "NSString")' in src)
+
+
 def main() -> int:
     print(f"state dir: {SCRATCH}")
     test_email_parsing()
@@ -405,6 +417,7 @@ def main() -> int:
     test_bind_hosts()
     test_key_and_errors_stay_private()
     test_mail_reader_scans_each_account()
+    test_messages_reader_decodes_safely()
     print(f"\n{PASS} passed, {FAIL} failed")
     shutil.rmtree(SCRATCH, ignore_errors=True)
     return 1 if FAIL else 0
