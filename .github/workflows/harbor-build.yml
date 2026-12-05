@@ -506,6 +506,21 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     steps:
+      # release() starts the engine on the signed app, and the engine needs macOS 26.2 or
+      # later (docs/build-release.md). Stop here, before the rebuild or any secret, on an
+      # older runner instead of failing after a full rebuild.
+      - name: Require macOS 26.2 or later for the engine smoke
+        run: |
+          version="$(sw_vers -productVersion)"
+          IFS=. read -r major minor _ <<< "$version"
+          minor="${minor:-0}"
+          case "${major}:${minor}" in
+            :*|*[!0-9:]*) major=0; minor=0 ;;
+          esac
+          if [ "$major" -lt 26 ] || { [ "$major" -eq 26 ] && [ "$minor" -lt 2 ]; }; then
+            echo "::error::This runner has macOS ${version}, but a signed release starts the engine on the signed app and the engine needs macOS 26.2 or later; run this job on a macOS 26.2 host with Xcode 16.4 (see docs/build-release.md)."
+            exit 1
+          fi
       # GitHub creates a missing environment with no protection and runs the job at
       # once. This fails the job before any build or credential step unless the
       # environment really names reviewers.

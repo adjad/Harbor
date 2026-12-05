@@ -4,9 +4,12 @@
 # so routine version-update pull requests stay off (open-pull-requests-limit: 0). Security
 # updates still open a pull request for a vulnerable pin in requirements-runtime.txt or
 # requirements-dev.txt once "Dependabot security updates" is on in the repository settings.
-# Such a pull request fails "Dependency lock drift" until someone runs `harbor-build lock` on
-# its branch and commits the regenerated locks; that is intended. The OSV scan in
-# security-scans.yml checks the locks themselves on every pull request.
+# A change to requirements-runtime.txt fails "Dependency lock drift" until someone runs
+# `harbor-build lock` on its branch and commits the regenerated locks; that is intended.
+# requirements-dev.txt is not in locks.json and CI does not install from it, so a bump there
+# passes and changes nothing CI tests with: fix a test-tool advisory in
+# build-support/requirements-test.in and relock instead. The OSV scan in security-scans.yml
+# checks the locks themselves on every pull request.
 version: 2
 updates:
   - package-ecosystem: github-actions

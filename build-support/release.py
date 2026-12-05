@@ -1,6 +1,8 @@
-"""Explicit, protected-CI-only Apple signing, notarization and publication hook.
+"""Explicit Apple signing, notarization and publication hook.
 
-Never called by `all`, branch pushes or tag pushes. Credentials are never logged.
+Publishing (`release`, `release-ad-hoc`) runs only in protected CI. `notarize-dry-run` may also be
+run by hand on a maintainer's Mac: it signs, notarizes and staples but never tags, uploads or
+publishes. Never called by `all`, branch pushes or tag pushes. Credentials are never logged.
 """
 from __future__ import annotations
 
@@ -144,12 +146,16 @@ AD_HOC_FIRST_LAUNCH_NOTE = (
 
 # A Developer ID build is notarized and stapled, so it opens like any other app. Moving from an
 # ad-hoc build changes the app's code requirement, which macOS ties every privacy grant and
-# Keychain approval to, so they are asked for once more.
+# Keychain approval to. macOS asks again for the grants it prompts for; Full Disk Access,
+# Accessibility and Screen Recording are never prompted for, and an old switch there can look on
+# without applying to the new signature, so the user turns each one off and on again.
 NOTARIZED_FIRST_LAUNCH_NOTE = (
     "Signed with a Developer ID and notarized by Apple: open it like any other app.\n"
-    "If you used an earlier Harbor that was not notarized, macOS asks once more for Calendar, "
-    "Reminders, Contacts, Full Disk Access, Accessibility, Screen Recording and Automation, and may "
-    "ask you to allow Keychain access. Later updates keep them.\n\n")
+    "If you used an earlier Harbor that was not notarized, allow Calendar, Reminders, Contacts, "
+    "Microphone, Automation and your Desktop, Documents and Downloads folders again when macOS asks. "
+    "Also turn Harbor off and on again under Full Disk Access, Accessibility and Screen Recording in "
+    "System Settings > Privacy & Security. macOS may also ask you to allow Keychain access. "
+    "Later updates keep them.\n\n")
 
 
 def first_launch_note(*, notarized, sha256, repository):
@@ -616,7 +622,9 @@ def sign_notarize_and_staple(runner, private, prepared, bundle, expected_invento
     """Developer ID signing, verification, engine smoke, notarization and stapling of the private
     copy, with the identity in an ephemeral keychain. Shared by release() and notarize_dry_run().
     Publishes nothing; returns the sanitized notarization receipt."""
-    # Ephemeral keychain only. Never change default keychain or global search list.
+    # Ephemeral keychain only. Never change the default keychain. `create-keychain` puts it on the
+    # user's keychain search list for the length of the run; `delete-keychain` in the finally block
+    # takes it off again.
     keychain = private / "release.keychain-db"
     p12 = private / "identity.p12"
     api_key = private / "AuthKey.p8"

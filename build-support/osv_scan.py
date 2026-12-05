@@ -9,9 +9,10 @@ actually ships: the service runtime (backend/.venv) and the bundled oMLX engine 
 packages come from the pinned oMLX release and are in no lock file.
 
 The run fails (exit 1) on any advisory rated HIGH or CRITICAL that build-support/osv-allowlist.json
-does not list with a reason and a review date that has not passed. Lower ratings and advisories
-with no rating are printed and do not fail. Exit 2 means the database could not be asked: the
-check never passes without an answer.
+does not list with a reason and a review date that has not passed, and on any malicious-package
+record (an OSV MAL-* id, or an advisory with a MAL-* alias), which the allowlist cannot excuse.
+Lower ratings and advisories with no rating are printed and do not fail. Exit 2 means the
+database could not be asked: the check never passes without an answer.
 
 Stdlib only. It sends package names and versions, nothing else, to api.osv.dev through
 /usr/bin/curl (the system trust store, as the build's other downloads). CI only; never at runtime.
@@ -35,6 +36,9 @@ import engine_licenses  # noqa: E402  (stdlib only; reads dist-info metadata)
 ALLOWLIST = SUPPORT / "osv-allowlist.json"
 API = "https://api.osv.dev/v1"
 FAILING = ("HIGH", "CRITICAL")
+# OSV's malicious-package records (https://github.com/ossf/malicious-packages). Never allowlisted:
+# a package version reported as malware must not ship, whatever its rating.
+MALICIOUS = "MALICIOUS"
 _RANK = {"LOW": 1, "MODERATE": 2, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
 _PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s;\\]+)", re.MULTILINE)
 
@@ -118,7 +122,8 @@ def _rating(record: dict) -> str | None:
 
 
 def severity(advisory_id: str, get=_post, cache: dict | None = None) -> str:
-    """The advisory's rating, or that of a GHSA alias when it has none of its own. "UNRATED" if neither does."""
+    """The advisory's rating, or that of a GHSA alias when it has none of its own. "UNRATED" if neither does.
+    "MALICIOUS" for a malicious-package record: a MAL-* id, or an advisory that names one as an alias."""
     cache = {} if cache is None else cache
 
     def record(identifier):
@@ -126,7 +131,11 @@ def severity(advisory_id: str, get=_post, cache: dict | None = None) -> str:
             cache[identifier] = get(f"{API}/vulns/{identifier}")
         return cache[identifier]
 
+    if advisory_id.startswith("MAL-"):
+        return MALICIOUS
     main = record(advisory_id)
+    if any(str(alias).startswith("MAL-") for alias in main.get("aliases", []) or []):
+        return MALICIOUS
     rating = _rating(main)
     if rating is None:
         for alias in main.get("aliases", []) or []:
@@ -173,7 +182,9 @@ def scan(groups: dict[str, list[tuple[str, str]]], allowlist: dict[str, dict], p
                 rating = severity(advisory, get=post, cache=cache)
                 line = f"{group}: {name} {version}: {advisory} ({rating})"
                 allowed = allowlist.get(advisory)
-                if rating in FAILING and not (allowed and name in allowed["packages"]):
+                if rating == MALICIOUS:
+                    failures.append(line + ": reported as a malicious package; remove it")
+                elif rating in FAILING and not (allowed and name in allowed["packages"]):
                     failures.append(line)
                 elif rating in FAILING:
                     notes.append(line + f" allowed until {allowed['review_by']}: {allowed['reason']}")
@@ -206,7 +217,7 @@ def main(argv=None) -> int:
     for line in failures:
         print(("::error::" if os.environ.get("GITHUB_ACTIONS") == "true" else "FAIL: ") + line)
     print(f"Checked {total} package versions in {len(groups)} sets: "
-          f"{len(failures)} HIGH or CRITICAL advisories not allowed, {len(notes)} other notes.")
+          f"{len(failures)} malicious-package or HIGH or CRITICAL advisories not allowed, {len(notes)} other notes.")
     return 1 if failures else 0
 
 

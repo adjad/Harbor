@@ -2,8 +2,8 @@
 blank_issues_enabled: true
 contact_links:
   - name: Report a security problem privately
-    url: https://github.com/adjad/Harbor/security/advisories/new
-    about: Do not open a public issue for a security problem. See SECURITY.md.
+    url: https://github.com/adjad/Harbor/blob/main/SECURITY.md
+    about: Do not open a public issue for a security problem. SECURITY.md says how to report it privately.
   - name: Getting help
     url: https://github.com/adjad/Harbor/blob/main/SUPPORT.md
     about: Where to look first, and what to include. Issues are public, so never paste personal data.

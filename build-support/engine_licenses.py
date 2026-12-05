@@ -212,8 +212,14 @@ def site_packages(sp: Path) -> list[dict]:
 
 
 def load_reviewed(path: Path = REVIEWED, *, engine: bool = True) -> dict:
-    doc = json.loads(path.read_text())
-    if (doc.get("schema") != 1 or not isinstance(doc.get("packages"), dict)
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except OSError as error:
+        raise LicenseError(f"build-support/{Path(path).name} is missing or unreadable ({error.strerror or error}); "
+                           "it must be committed with the build files") from error
+    except ValueError as error:
+        raise LicenseError(f"{Path(path).name} is not valid JSON: {error}") from error
+    if not isinstance(doc, dict) or (doc.get("schema") != 1 or not isinstance(doc.get("packages"), dict)
             or (engine and not isinstance(doc.get("omlx"), dict))):
         raise LicenseError(f"{Path(path).name} is malformed")
     for component in doc.get("components", []):

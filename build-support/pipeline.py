@@ -536,8 +536,9 @@ CALENDAR_PURPOSE = ("Harbor reads your calendar to plan your day, and adds, move
                     "then tells you and lets you undo them.")
 REMINDERS_PURPOSE = ("Harbor reads your reminders to show what is due, and adds, completes or removes ones you ask for. "
                      "If you turn on Let Harbor act for me, it also adds deadlines it finds in your mail and messages, "
-                     "then tells you and lets you undo them.")
-FOLDER_PURPOSE = "When you ask, Harbor saves attachments to {folder} and finds, reads or tidies files there."
+                     "and reminders to reply to emails still waiting on you, then tells you and lets you undo them.")
+FOLDER_PURPOSE = ("When you ask, Harbor saves attachments and files it makes for you to {folder}, "
+                  "and finds, reads or tidies files there.")
 
 
 def plist(meta: dict) -> dict:
@@ -555,13 +556,12 @@ def plist(meta: dict) -> dict:
         "NSRemindersFullAccessUsageDescription": REMINDERS_PURPOSE,
         "NSRemindersUsageDescription": REMINDERS_PURPOSE,
         "NSAppleEventsUsageDescription": (
-            "Harbor reads Mail and Notes to find what needs your attention. When you ask, it drafts, archives "
-            "or marks mail as read, adds or changes notes, arranges windows and changes settings through "
-            "System Events and Finder, pauses Music or Spotify, and quits apps you name. It sends emails and "
-            "messages to other people, changes your contacts or runs an AppleScript only after you approve "
-            "each one, and texts your own phone only if you turn on Text me. When Study finds course "
-            "materials, it also closes the browser tabs it opened itself. Scripts you choose to run open in "
-            "Terminal as a file, so Harbor never needs to control Terminal."),
+            "Harbor reads Mail and Notes to find what needs your attention. When you ask, it drafts, archives, "
+            "flags or marks mail as read or unread, adds or changes notes, arranges windows, locks the screen "
+            "and changes settings through System Events and Finder, plays, pauses or skips music in Music or "
+            "Spotify, quits apps you name, and closes browser tabs it opened to find Study materials. It sends "
+            "emails and messages to other people, changes your contacts or runs an AppleScript only after you "
+            "approve each one, and texts your own phone only if you turn on Text me."),
         "NSContactsUsageDescription": (
             "Harbor reads your contacts to show names instead of phone numbers in messages, and to know "
             "who people are, including their birthdays. It adds or changes a contact only when you approve."),
