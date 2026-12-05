@@ -1,19 +1,23 @@
 """Settings › Models › Advanced: saving, validation and folder listing. Invented data only;
 no engine is started and no port is used."""
+import asyncio
 import json
 import stat
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from service import advanced_settings as A
 from service import advanced_settings_api as api
+from service import hostplatform
 from service.engine import manager as engine_manager
 from service.inference import power_tier as P
 from service.inference import omlx_client
+from service.inference import providers
 
 
 @pytest.fixture(autouse=True)
@@ -110,6 +114,113 @@ def test_unset_sampling_sends_nothing():
     local = SimpleNamespace(managed=True)
     assert omlx_client._sampling_fields(local) == {}
     assert omlx_client._default_temperature(local, None) is None
+
+
+# --- the whole request body each engine gets ----------------------------------------
+
+_HI = [{"role": "user", "content": "hi"}]
+_GEMMA_LINUX = hostplatform.LINUX_GENERAL_MODEL
+_BASE = [("model", "Invented-Model"), ("messages", _HI), ("max_tokens", 64)]
+
+# Each kind of client: (provider, managed, endpoint name). The Mac's engine, two cloud
+# providers and a person's own local provider; the Linux build's llama-server is last.
+_MAC = ("omlx", True, "local")
+_ELSEWHERE = [("openrouter", False, "remote"), ("gemini", False, "remote"),
+              ("openai-compatible", False, "local_provider")]
+_LINUX = ("llama-server", True, "local")
+
+
+def _sent_bodies(kind, model="Invented-Model", **call):
+    """The exact request bodies a client of `kind` sends for one plain call and one
+    streamed call, recorded in process (no engine, no port)."""
+    provider_name, managed, endpoint_name = kind
+    sent = []
+
+    def reply(request):
+        sent.append(request.content)
+        if json.loads(request.content).get("stream"):
+            chunks = [{"choices": [{"index": 0, "delta": {"content": "ok"}}]},
+                      {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
+            text = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+            return httpx.Response(200, content=text.encode(),
+                                  headers={"content-type": "text/event-stream"})
+        return httpx.Response(200, json={"choices": [{"index": 0, "finish_reason": "stop",
+                                                      "message": {"role": "assistant", "content": "ok"}}]})
+
+    client = omlx_client.OMLXClient.__new__(omlx_client.OMLXClient)
+    client.provider = providers.provider(provider_name)
+    client.managed, client.endpoint_name, client.target = managed, endpoint_name, None
+    client.api_prefix, client.wire = client.provider.api_prefix, provider_name
+    client.base_url = "http://127.0.0.1:9" if managed else "https://provider.invalid"
+    client._client = httpx.AsyncClient(base_url=client.base_url, transport=httpx.MockTransport(reply))
+
+    async def run():
+        try:
+            await client._chat(model, _HI, max_tokens=64, **call)
+            [event async for event in client._stream_events(model, _HI, max_tokens=64, **call)]
+        finally:
+            await client._client.aclose()
+    asyncio.run(run())
+    assert len(sent) == 2
+    return [json.loads(body) for body in sent]
+
+
+def _items(body):
+    """A body as its ordered items: equal items mean the same bytes on the wire."""
+    return list(body.items())
+
+
+@pytest.mark.parametrize("kind", [_MAC, *_ELSEWHERE])
+def test_unset_sampling_leaves_every_other_engines_body_as_it_was(kind):
+    bodies = _sent_bodies(kind)
+    assert [_items(b) for b in bodies] == [[*_BASE, ("stream", False)], [*_BASE, ("stream", True)]]
+    # Gemma on any of them gets nothing added either: only the Linux engine needs it.
+    bodies = _sent_bodies(kind, model=_GEMMA_LINUX)
+    assert all(not {"temperature", "top_p", "top_k"} & set(b) for b in bodies)
+
+
+def test_a_persons_sampling_reaches_the_macs_engine_only_as_before():
+    A.save({"sampling": {"temperature": 0.6, "top_p": 0.9, "top_k": 32}})
+    bodies = _sent_bodies(_MAC)
+    assert [_items(b) for b in bodies] == [
+        [*_BASE, ("stream", stream), ("temperature", 0.6), ("top_p", 0.9), ("top_k", 32)]
+        for stream in (False, True)]
+    for kind in _ELSEWHERE:
+        bodies = _sent_bodies(kind)
+        assert [_items(b) for b in bodies] == [[*_BASE, ("stream", False)], [*_BASE, ("stream", True)]]
+
+
+def test_the_linux_engine_gets_gemmas_sampling_not_llama_servers_defaults():
+    # llama-server has no per-model settings Harbor can seed, so without these it would
+    # sample at its own defaults (top-k 40) instead of the profile the Mac's engine uses.
+    from service.setup.catalog import GEMMA_E2B_MTP
+    profile = GEMMA_E2B_MTP.engine_profile
+    bodies = _sent_bodies(_LINUX, model=_GEMMA_LINUX)
+    assert [_items(b) for b in bodies] == [
+        [("model", _GEMMA_LINUX), ("messages", _HI), ("max_tokens", 64), ("stream", stream),
+         ("temperature", 0.8), ("top_p", 0.95), ("top_k", 64)]
+        for stream in (False, True)]
+    assert (profile["temperature"], profile["top_p"], profile["top_k"]) == (0.8, 0.95, 64)
+
+
+def test_on_the_linux_engine_a_calls_own_value_and_then_the_persons_still_win():
+    bodies = _sent_bodies(_LINUX, model=_GEMMA_LINUX, temperature=0.0, top_p=0.5)
+    assert all((b["temperature"], b["top_p"], b["top_k"]) == (0.0, 0.5, 64) for b in bodies)
+    A.save({"sampling": {"temperature": 0.6, "top_k": 32}})
+    bodies = _sent_bodies(_LINUX, model=_GEMMA_LINUX)
+    assert all((b["temperature"], b["top_p"], b["top_k"]) == (0.6, 0.95, 32) for b in bodies)
+    bodies = _sent_bodies(_LINUX, model=_GEMMA_LINUX, temperature=0.2)
+    assert all((b["temperature"], b["top_p"], b["top_k"]) == (0.2, 0.95, 32) for b in bodies)
+
+
+def test_another_model_on_the_linux_engine_gets_no_gemma_profile():
+    # A model set by hand with HARBOR_ENGINE_MODEL: Harbor knows no profile for it, so
+    # only the person's own settings are sent and llama-server's defaults do the rest.
+    bodies = _sent_bodies(_LINUX)
+    assert [_items(b) for b in bodies] == [[*_BASE, ("stream", False)], [*_BASE, ("stream", True)]]
+    A.save({"sampling": {"top_k": 32}})
+    bodies = _sent_bodies(_LINUX)
+    assert all(b["top_k"] == 32 and "temperature" not in b and "top_p" not in b for b in bodies)
 
 
 # --- GPU power caps (the existing Save power caps) ----------------------------------

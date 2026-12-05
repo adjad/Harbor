@@ -32,7 +32,8 @@ class QuickServer(ThreadingHTTPServer):
 ENGINE_KEY = "fedcba9876543210" * 4        # invented
 MODEL = hostplatform.LINUX_GENERAL_MODEL
 LLAMA_ROUTES = {("GET", "/health"), ("GET", "/v1/models"), ("POST", "/v1/chat/completions")}
-OMLX_ONLY_FIELDS = {"gpu_power_limit_w", "top_p", "top_k", "min_p", "repetition_penalty"}
+# top_p and top_k are llama-server request fields too: Gemma's sampling is sent with each request.
+OMLX_ONLY_FIELDS = {"gpu_power_limit_w", "min_p", "repetition_penalty"}
 
 
 def _loopback_refusal() -> str | None:
