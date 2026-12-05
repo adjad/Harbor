@@ -39,19 +39,34 @@ public enum PhonePrompt {
 }
 
 /// Saves conversations as one JSON file in the app's protected Application Support directory.
-/// The folder is kept out of iCloud and computer backups, so chats stay on this iPhone only.
+/// The folder is kept out of iCloud and computer backups. Mac-mode chats are also kept by
+/// Harbor on the Mac, so this is the iPhone's copy, not the only one.
 public struct ConversationStore: Sendable {
     public let fileURL: URL
+    /// False when the folder couldn't be marked as left out of backups. Chats are still saved,
+    /// Settings doesn't claim they're left out, and the next launch tries again.
+    public let isExcludedFromBackup: Bool
 
-    public init(fileURL: URL) { self.fileURL = fileURL }
+    public init(fileURL: URL, isExcludedFromBackup: Bool = false) {
+        self.fileURL = fileURL
+        self.isExcludedFromBackup = isExcludedFromBackup
+    }
 
     public static func standard() throws -> ConversationStore {
         let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                     appropriateFor: nil, create: true)
             .appendingPathComponent("Harbor", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try excludeFromBackup(directory)
-        return ConversationStore(fileURL: directory.appendingPathComponent("conversations.json"))
+        var excluded = true
+        do {
+            try excludeFromBackup(directory)
+        } catch {
+            // Losing chat saving would be worse than a backup copy; keep saving and say less.
+            NSLog("Harbor: couldn't leave the chats folder out of backups: %@", error.localizedDescription)
+            excluded = false
+        }
+        return ConversationStore(fileURL: directory.appendingPathComponent("conversations.json"),
+                                 isExcludedFromBackup: excluded)
     }
 
     /// Marks a folder (and so everything in it, including files replaced by atomic saves) as

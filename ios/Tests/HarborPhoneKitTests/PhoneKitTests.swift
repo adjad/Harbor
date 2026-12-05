@@ -154,6 +154,14 @@ private let token = String(repeating: "A", count: 43)
     #expect(openRouter.failure(status: 500, detail: "boom") == .http(500, "boom"))
     let openAI = CloudClient(settings: CloudSettings(provider: .openAI), apiKey: "k")
     #expect(openAI.failure(status: 404, detail: "No endpoints found") == .http(404, "No endpoints found"))
+    // The request did reach OpenRouter, so the message never says nothing was sent.
+    #expect(CloudError.noPrivateProvider.errorDescription
+            == "OpenRouter found no provider for this model that meets Harbor's request not to keep your data, or the model isn't available. Pick another model.")
+}
+@Test func consentLinksOnlyKnownPrivacyPolicies() {
+    #expect(CloudSettings.privacyPolicy(forHost: "openrouter.ai")?.url.absoluteString == "https://openrouter.ai/privacy")
+    #expect(CloudSettings.privacyPolicy(forHost: "API.OpenAI.com")?.name == "OpenAI")
+    #expect(CloudSettings.privacyPolicy(forHost: "llm.example.org") == nil)
 }
 @Test func cloudDestinationNamesTheHost() {
     #expect(CloudSettings(provider: .openRouter).destinationName == "OpenRouter (openrouter.ai)")
@@ -191,6 +199,8 @@ private let token = String(repeating: "A", count: 43)
     defer { try? FileManager.default.removeItem(at: url) }
     let store = ConversationStore(fileURL: url)
     #expect(store.load().isEmpty)
+    // Only a store that marked its folder may be described as left out of backups.
+    #expect(!store.isExcludedFromBackup)
     let conversation = Conversation(engine: .mac, title: "T", messages: [ChatMessage(role: .user, text: "hi")],
                                     remoteSessionId: "s1", updatedAt: Date(timeIntervalSince1970: 1_000))
     try store.save([conversation])

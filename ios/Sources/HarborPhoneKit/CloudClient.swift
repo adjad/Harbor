@@ -73,6 +73,19 @@ public struct CloudSettings: Codable, Equatable, Sendable {
         }
     }
 
+    /// The privacy policy of a preset's host, for the permission prompt. Nil for any other host:
+    /// Harbor doesn't know whose policy applies there.
+    public static func privacyPolicy(forHost host: String) -> (name: String, url: URL)? {
+        switch host.lowercased() {
+        case "openrouter.ai":
+            return (name: "OpenRouter", url: URL(string: "https://openrouter.ai/privacy")!)
+        case "api.openai.com":
+            return (name: "OpenAI", url: URL(string: "https://openai.com/policies/privacy-policy/")!)
+        default:
+            return nil
+        }
+    }
+
     /// OpenRouter routes each request to one of several companies; this is when Harbor asks it
     /// to use only those that don't keep or train on what they're sent.
     public var isOpenRouter: Bool {
@@ -97,7 +110,8 @@ public struct CloudSettings: Codable, Equatable, Sendable {
 public enum CloudError: Error, Equatable, LocalizedError {
     case http(Int, String)
     case provider(String)
-    /// OpenRouter has no provider for this model that agrees not to keep or train on the request.
+    /// OpenRouter has no provider for this model that agrees not to keep the request, or no such
+    /// model. OpenRouter received the request; it didn't pass it to a model provider.
     case noPrivateProvider
 
     public var errorDescription: String? {
@@ -106,7 +120,7 @@ public enum CloudError: Error, Equatable, LocalizedError {
         case .http(let code, let detail): detail.isEmpty ? "The provider answered with an error (\(code))." : detail
         case .provider(let message): message
         case .noPrivateProvider:
-            "No provider for this model promises not to keep or train on your messages, so nothing was sent. Pick another model in Settings → Cloud."
+            "OpenRouter found no provider for this model that meets Harbor's request not to keep your data, or the model isn't available. Pick another model."
         }
     }
 

@@ -15,7 +15,7 @@ struct SettingsView: View {
                     .pickerStyle(.segmented)
                     Text(model.engine.privacyLine(cloud: model.cloudSettings)).font(.footnote).foregroundStyle(.secondary)
                 } header: { Text("Where Harbor runs") } footer: {
-                    Text("Chats are saved on this iPhone only and left out of iCloud and computer backups. Swipe a chat in Chats to delete it.")
+                    Text(chatSavingFooter)
                 }
 
                 Section {
@@ -52,6 +52,19 @@ struct SettingsView: View {
             Label(title, systemImage: symbol)
             Spacer()
             Text(detail).foregroundStyle(.secondary).lineLimit(1)
+        }
+    }
+
+    /// Where chats are kept, saying only what this install can stand behind.
+    private var chatSavingFooter: String {
+        let mac = "Mac-mode chats are also kept by Harbor on your Mac."
+        switch model.chatSaving {
+        case .savedOutOfBackups:
+            return "Chats are saved on this iPhone and left out of iCloud and computer backups. \(mac) Swipe a chat in Chats to delete it from this iPhone."
+        case .saved:
+            return "Chats are saved on this iPhone. \(mac) Swipe a chat in Chats to delete it from this iPhone."
+        case .off:
+            return "Harbor couldn't set up chat saving on this iPhone, so chats here are gone when Harbor closes. Mac-mode chats are kept by Harbor on your Mac."
         }
     }
 
@@ -201,6 +214,17 @@ struct CloudSettingsView: View {
             } header: { Text("API key") } footer: {
                 Text("Stored only in this iPhone's Keychain. It never syncs to iCloud or your other devices.")
             }
+            if !model.cloudConsentHosts.isEmpty {
+                Section {
+                    ForEach(model.cloudConsentHosts.sorted(), id: \.self) { host in
+                        Button("Stop sending Cloud chats to \(host)", role: .destructive) {
+                            model.withdrawCloudConsent(host)
+                        }
+                    }
+                } header: { Text("Allowed hosts") } footer: {
+                    Text("Harbor asks again before the next Cloud chat goes to a host you stop. If Cloud chats were going there, Harbor leaves Cloud mode. What a provider already received stays under its terms.")
+                }
+            }
             Section {
                 Button {
                     testing = true
@@ -286,7 +310,7 @@ struct OnDeviceSettingsView: View {
                             Link("Where it comes from: \(pinned.repository)", destination: page)
                         }
                         if let license = pinned.licenseURL {
-                            Link("\(pinned.kind.displayName) licence", destination: license)
+                            Link("\(pinned.kind.displayName) licence (Apache 2.0)", destination: license)
                         }
                     }
                 }

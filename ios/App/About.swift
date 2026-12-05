@@ -64,10 +64,10 @@ struct AcknowledgementsView: View {
             }
             Section {
                 if let license = PinnedModel.gemma4E2B.licenseURL {
-                    Link("Gemma 4 licence", destination: license)
+                    Link("Gemma 4 licence (Apache 2.0)", destination: license)
                 }
             } header: { Text("Models") } footer: {
-                Text("Models aren't part of the app. Gemma 4 E2B is downloaded separately and comes under its own licence.")
+                Text("Models aren't part of the app. Gemma 4 E2B is downloaded separately and comes under its own licence, Apache 2.0.")
             }
             Section {
                 Link("Harbor's source code", destination: HarborLinks.source)

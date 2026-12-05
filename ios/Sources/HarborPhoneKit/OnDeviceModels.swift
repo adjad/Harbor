@@ -220,7 +220,7 @@ public struct PinnedModel: Equatable, Sendable {
     /// The licence the model weights come under, shown before a download.
     public var licenseURL: URL? {
         switch kind {
-        case .gemma: URL(string: "https://ai.google.dev/gemma/docs/gemma_4_license")
+        case .gemma: URL(string: "https://gemma.ai/resources/apache-2/")
         case .ling: nil
         }
     }

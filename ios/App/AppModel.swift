@@ -36,8 +36,12 @@ final class AppModel {
     private(set) var showFirstRun: Bool
     /// A cloud host waiting for the person's yes before any Cloud chat is sent to it.
     var cloudConsentHost: String?
-    /// Hosts the person has agreed to send Cloud chats to. Changing the base URL asks again.
+    /// Hosts the person has agreed to send Cloud chats to. Changing the base URL asks again,
+    /// and Settings → Cloud can take a yes back.
     private(set) var cloudConsentHosts: Set<String>
+    /// A pairing link opened while the first-run screen was up, held until that screen has gone
+    /// so the pairing question can appear over the chat.
+    @ObservationIgnored private var heldPairingOffer: MacPairing?
 
     private let defaults = UserDefaults.standard
     private let store: ConversationStore?
@@ -93,6 +97,15 @@ final class AppModel {
         OnDeviceModel.isSupportedHere && OnDeviceModelKind.gemma.fits(physicalMemory: OnDeviceModel.physicalMemory)
             ? .onDevice : .cloud
     }
+
+    /// Whether chats are kept on this iPhone at all, and whether their folder is left out of
+    /// iCloud and computer backups, so Settings says only what is true.
+    var chatSaving: ChatSaving {
+        guard let store else { return .off }
+        return store.isExcludedFromBackup ? .savedOutOfBackups : .saved
+    }
+
+    enum ChatSaving { case off, saved, savedOutOfBackups }
 
     /// The first-run screen's choice. Cloud still asks before the first chat is sent.
     func finishFirstRun(choosing kind: EngineKind) {
@@ -329,8 +342,23 @@ final class AppModel {
 
     // MARK: Mac
 
+    /// Asks before pairing; never pairs on its own. A link opened during first run (scanning the
+    /// Mac's code with Camera on a fresh install) is a choice of Mac mode, so it ends first run and
+    /// the question is held until that screen has gone (`showHeldPairingOffer`): an alert asked
+    /// for while the screen is still coming up or going away may never appear.
     func offerPairing(from text: String) throws {
-        pairingOffer = try MacPairing.parse(text)
+        let offer = try MacPairing.parse(text)
+        guard showFirstRun else { pairingOffer = offer; return }
+        heldPairingOffer = offer
+        finishFirstRun(choosing: .mac)
+    }
+
+    /// Called when the first-run screen has gone. Shows a held pairing question; true if it did.
+    func showHeldPairingOffer() -> Bool {
+        guard let offer = heldPairingOffer else { return false }
+        heldPairingOffer = nil
+        pairingOffer = offer
+        return true
     }
 
     func confirmPairing() {
@@ -385,6 +413,22 @@ final class AppModel {
         cloudConsentHosts.insert(host)
         defaults.set(cloudConsentHosts.sorted(), forKey: Keys.cloudConsent)
         if engine != .cloud, host == cloudSettings.host { select(.cloud) }
+    }
+
+    /// Takes back the yes for `host`: nothing more goes there until the person agrees again.
+    /// If Cloud chats were going there, a running answer stops and Harbor leaves Cloud mode.
+    func withdrawCloudConsent(_ host: String) {
+        cloudConsentHosts.remove(host)
+        defaults.set(cloudConsentHosts.sorted(), forKey: Keys.cloudConsent)
+        guard engine == .cloud, host == cloudSettings.host else { return }
+        stop()
+        // A mode that's ready if there is one: a model on this iPhone, then a paired Mac.
+        let modelHere = OnDeviceModel.isSupportedHere && onDevice.installedDirectory != nil
+        if modelHere || (pairing == nil && OnDeviceModel.isSupportedHere) {
+            select(.onDevice)
+        } else {
+            select(.mac)
+        }
     }
 
     func saveCloudKey(_ key: String) {

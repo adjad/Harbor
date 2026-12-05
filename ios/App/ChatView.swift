@@ -45,10 +45,23 @@ struct ChatView: View {
             .sheet(isPresented: $showConversations) { ConversationsView() }
             .sheet(isPresented: $showSettings) { SettingsView() }
             .cloudConsentDialog()
-            // A fresh install picks where Harbor runs first, then sets that up in Settings.
+            // A fresh install picks where Harbor runs first, then sets that up in Settings. A pairing
+            // link opened meanwhile ends first run; its question appears once the cover has gone.
             .fullScreenCover(isPresented: Binding(get: { model.showFirstRun }, set: { _ in }),
-                             onDismiss: { if model.readiness != nil { showSettings = true } }) {
+                             onDismiss: {
+                                 if model.showHeldPairingOffer() || model.pairingOffer != nil { return }
+                                 if model.readiness != nil { showSettings = true }
+                             }) {
                 FirstRunView { kind in model.finishFirstRun(choosing: kind) }
+            }
+            // A link opened as the app launches can end first run before its screen is ever on
+            // screen, and then nothing is dismissed: show the held question a moment later.
+            .onChange(of: model.showFirstRun) { _, showing in
+                guard !showing else { return }
+                Task {
+                    try? await Task.sleep(for: .seconds(1))
+                    _ = model.showHeldPairingOffer()
+                }
             }
         }
     }
