@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from datetime import datetime
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -77,3 +78,47 @@ def test_an_email_from_today_gets_no_note_and_may_say_today(mail, monkeypatch):
     out, model = draft(mail, monkeypatch, 0, STALE)
     assert out["draft"] == STALE and len(model.prompts) == 1
     assert "The message to answer was sent on" not in model.prompts[0]
+
+
+def test_a_stale_draft_with_no_time_left_is_not_asked_again(mail, monkeypatch):
+    """The composer stops waiting for a draft at 90 s. A cold model and a slow Mail
+    read can use most of that on the first draft; a second try would answer nobody,
+    and the composer would show neither Send nor Open in Mail."""
+    clock = [1000.0]
+    monkeypatch.setattr(api, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock[0]))
+
+    class Slow(Model):
+        async def __call__(self, system, material):
+            clock[0] += 75.0
+            return await super().__call__(system, material)
+
+    mail.append(_row(3))
+    model = Slow(STALE, NAMED)
+    monkeypatch.setattr(api, "_model_reply", model)
+    out = asyncio.run(api.draft_reply({"message_id": "m1@example.org", "account": "Home", "account_id": ""}))
+    assert len(model.prompts) == 1
+    assert out["draft"] == "" and out["draft_error"] and out["ok"]
+
+
+def test_the_second_try_gets_only_the_time_that_is_left(mail, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(api, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock[0]))
+    waits = []
+    real_wait_for = asyncio.wait_for
+
+    async def wait_for(awaitable, timeout):
+        waits.append(timeout)
+        return await real_wait_for(awaitable, timeout)
+    monkeypatch.setattr(api.asyncio, "wait_for", wait_for)
+
+    class Slow(Model):
+        async def __call__(self, system, material):
+            clock[0] += 50.0
+            return await super().__call__(system, material)
+
+    mail.append(_row(3))
+    model = Slow(STALE, NAMED)
+    monkeypatch.setattr(api, "_model_reply", model)
+    out = asyncio.run(api.draft_reply({"message_id": "m1@example.org", "account": "Home", "account_id": ""}))
+    assert out["draft"] == NAMED and len(model.prompts) == 2
+    assert waits == [api._DRAFT_REPLY_S - 50.0]
