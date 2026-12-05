@@ -44,10 +44,7 @@ SEND_TOOLS = {"send_message": ("text",), "draft_message": ("text",),
               "send_email": ("body",), "draft_email": ("body",),
               "schedule_send": ("body", "text")}
 
-_VERB = r"(?:send|text|forward|fwd|share|message|msg|email|e-mail|mail|shoot|imessage)"
-# "pass" and "drop" also decline ("I'll pass on that", "drop it"): they point
-# only when a destination follows ("pass this along to Sam", "drop this in the chat").
-_PASS_DROP = r"(?:pass|drop)"
+_VERB = r"(?:send|text|forward|fwd|share|message|msg|email|e-mail|mail|pass|shoot|drop|imessage)"
 _THING = (r"(?:this|that|these|those|the\s+above|all\s+(?:of\s+)?(?:this|that)|"
           r"(?:this|that|the|your)\s+(?:list|plan|schedule|summary|answer|reply|rundown|breakdown|recap|info|agenda)|"
           r"what\s+you\s+(?:just\s+)?(?:said|wrote|sent|told\s+me|gave\s+me))")
@@ -57,9 +54,15 @@ _THING = (r"(?:this|that|these|those|the\s+above|all\s+(?:of\s+)?(?:this|that)|"
 _POINTER_THEN_DEST = re.compile(
     rf"\b{_VERB}(?:\s+(?:it\s+)?(?:over|along|on))?\s+{_THING}"
     rf"(?:\s+(?:over|along|on))?(?=\s*(?:to|with|over\s+to|via|by|through|on|please|[.!?]|$))", re.I)
-_PASS_DROP_THEN_DEST = re.compile(
-    rf"\b{_PASS_DROP}(?:\s+(?:it\s+)?(?:over|along|on))?\s+{_THING}"
-    rf"(?:\s+(?:over|along|on))?(?=\s+(?:to|over\s+to|in|into|via)\b)", re.I)
+# A decline: "I'll pass on that", "pass on that.", "drop that", "let's drop
+# this." The request is the whole prompt, or follows "I'll", "we'd", "let's"
+# and the like, and nothing comes after the pointer but "one" or "please", so
+# "pass on this to Robin", "pass this on" and "can you pass on this?" read as before.
+_DECLINE = re.compile(
+    r"(?:^(?:(?:ok(?:ay)?|nah|no|actually|then|maybe|hmm)\s+)?"
+    r"|\b(?:(?:i|we)(?:['’]ll|['’]d|\s+will|\s+would)|i['’]m\s+(?:gonna|going\s+to)|let['’]?s)\s+)"
+    rf"(?:just\s+)?(?:pass\s+on\s+(?:this|that|these|those)|drop\s+{_THING})"
+    r"(?:\s+one)?(?:\s+to\s+be\s+honest)?(?:[\s,]+please)?\s*[.!]*$", re.I)
 # "text Trishy this", "send mom the above": verb, one or two name words, pointer, end.
 _DEST_THEN_POINTER = re.compile(
     rf"\b{_VERB}\s+(?!me\b)[\w'’.-]+(?:\s+[\w'’.-]+)?\s+{_THING}\s*[.!?]*\s*$", re.I)
@@ -99,25 +102,49 @@ _RELATIONS = {"mom", "mum", "mother", "dad", "father", "mama", "papa", "sister",
 _ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\+?[\d(][\d ()./-]{6,}\d")
 # Harbor already reported the send's outcome: the chain is over.
 _SEND_OUTCOME = re.compile(r"\b(?:sent|didn['’]?t\s+send|did\s+not\s+send|not\s+sent|scheduled|cancel(?:l)?ed)\b", re.I)
-# Inside Harbor's question the bare participle may only offer the send ("Should
-# this be sent to ...?", "Who would you like this sent to?"): no outcome then.
-_OFFERED_BEFORE = re.compile(
-    r"\b(?:be|get|it|this|that|them|these|those|want|like|or)\s+(?:\w+\s+)?$", re.I)
-_OFFERED_AFTER = re.compile(r"^\s+to\s+who(?:m)?\b", re.I)
+# A "sent" or "scheduled" that only offers the send, inside a closing question
+# put as one: "Should this be sent to Robin or the family group?", "Do you want
+# it sent to Sam?", "Who would you like this sent to?", "... or sent now?". A
+# send told in any other order ("It was sent to Robin, anyone else?", "I have it
+# scheduled for 9, who else?") is still an outcome.
+_QUESTION_OPENS = re.compile(r"[\s*_]*(?:should|shall|would|could|can|do|did|who|whom)\b", re.I)
+_OFFERED = re.compile(
+    r"\b(?:should|shall|would|could|can)\s+(?:it|this|that|these|those|they|(?:the|your)\s+\w+)"
+    r"\s+be\s+(?:sent|scheduled)\b"
+    r"|\byou\s+(?:want|like)\s+(?:it|this|that|these|those|them)\s+(?:sent|scheduled)\b", re.I)
+_OFFERED_ALTERNATIVE = re.compile(r"\bor\s+(?:sent|scheduled)\b", re.I)
 
 # Harbor's answer that offers a draft of its own ("Want me to send it?").
 _DRAFT_OFFER = re.compile(
     r"\b(?:want\s+me\s+to|should\s+i|shall\s+i|would\s+you\s+like\s+me\s+to|ready\s+to\s+send|"
     r"here(?:'s|’s|\s+is)\s+(?:a|the|your)\s+draft)\b[^?]*\b(?:send|text|email|draft)\b", re.I)
-# Harbor's answer that opens by presenting a message for the user to send, with
-# no closing offer: 'You could say: "..."', "Here's a message you could send Sam:".
-_DRAFT_LEAD = re.compile(
-    r"(?:\byou\s+(?:could|can|might|may)\s+(?:say|send|write|text|reply|tell|put|try|use)\b"
-    r"|\bhere(?:'s|’s|\s+is)\s+(?:a|an|the|your|one|some)\s+(?:\w+\s+){0,2}?"
-    r"(?:draft|message|text|note|reply|response|version|wording)\b"
-    r"|\bsomething\s+like\b)[^\n.!?]*?[:\"“]", re.I)
-# One quoted span that is most of the answer is a message to send, not the answer.
-_QUOTED = re.compile(r"[\"“]([^\"“”\n]{20,})[\"”]")
+# The same "Here's a draft text for Sam" in the first line of a draft too long
+# for its lead to fall in the last 400 characters.
+_DRAFT_TITLE = re.compile(
+    r"\bhere(?:'s|’s|\s+is)\s+(?:a|the|your)\s+draft\b[^?\n]*\b(?:send|text|email|draft)\b", re.I)
+# The user asked Harbor for a message to send: "what should I text Robin to
+# say I'm late?", "how should I reply to Sam?", "help me write a text to Robin".
+# Not "what do I say to Siri", "what should I write in my cover letter" or
+# "what should I send Robin for her birthday": that answer is shared as it is.
+_ASKS_FOR_WORDS = re.compile(
+    r"\bwhat\s+(?:should|could|would|shall)\s+i\s+(?:text|message|email|reply|respond)\b"
+    r"|\bhow\s+(?:should|would|shall)\s+i\s+(?:reply|respond)\b"
+    r"|\b(?:write|draft|compose)\s+(?:me\s+)?(?:a|an)\s+(?:\w+\s+)?(?:text|message|reply|email)\b", re.I)
+# ...and Harbor's answer opens by handing that message over, with no closing
+# offer: 'You could say: "..."', "Sure! Here's a message you could send Robin:"
+# and the message below, 'Something like this works:' and nothing but the
+# quoted message. The lead ends its line with a colon or with one quoted span,
+# so "You can text "READY" to 55501 to confirm", "You could try leaving by
+# 8:15" and "Here's the latest message from Robin:" stay answers.
+_HANDS_OVER = re.compile(
+    r"[\s*_]*(?:[^\s.!?:,]+(?:[ \t]+[^\s.!?:,]+){0,2}[.!,]\s+)?(?:"
+    r"(?:you\s+(?:could|can|might)\s+(?:say|write|send|text)(?:\s+something\s+like)?"
+    r"(?:\s+(?:her|him|them|(?-i:[A-Z])[\w'’-]*))?"
+    r"|here(?:'s|’s|\s+is)\s+(?:a|an|one)\s+(?:\w+\s+){0,2}?(?:message|text|reply|email|note)"
+    r"\s+you\s+(?:could|can|might)\s+send(?:\s+to)?(?:\s+(?:her|him|them|(?-i:[A-Z])[\w'’-]*))?)"
+    r"[*_]*(?:[ \t]*:[*_]*[ \t]*\n|[ \t]*:?[*_]*[ \t]*[\"“][^\"“”\n]{8,}[\"”][.!]?[ \t]*(?:\n|$))"
+    r"|something\s+like(?:\s+this)?(?:\s+(?:works|would\s+work|could\s+work|might\s+work))?[*_]*"
+    r"[ \t]*:\s*[\"“][^\"“”]{8,}[\"”][.!]?\s*$)", re.I)
 # Closing lines that speak to the user, not to whoever gets the message.
 _CLOSING_OFFER = re.compile(
     r"^\s*(?:i\s+hope\b|let\s+me\s+know\b|would\s+you\s+like\b|want\s+me\s+to\b|"
@@ -130,8 +157,12 @@ def points_at_answer(prompt: str) -> bool:
     text = (prompt or "").strip()
     if not text or _OWN_BODY.search(text) or len(text.split()) > _MAX_POINTER_WORDS:
         return False
-    return bool(_POINTER_THEN_DEST.search(text) or _DEST_THEN_POINTER.search(text)
-                or _PASS_DROP_THEN_DEST.search(text))
+    # A decline after a send request ("Send this to Sam. I'll pass on that.")
+    # turns down something else, so the send stands.
+    decline = _DECLINE.search(text)
+    if decline and not points_at_answer(text[:decline.start()]):
+        return False
+    return bool(_POINTER_THEN_DEST.search(text) or _DEST_THEN_POINTER.search(text))
 
 
 def _short_answer(prompt: str) -> bool:
@@ -147,18 +178,16 @@ def _asks(reply: str) -> bool:
     end = reply.rfind("?")
     if not (end >= len(reply) - 300 and end >= 0):
         return False
-    # The final question: after the last sentence end before its "?".
+    # Every send word must sit in the final question (after the last sentence
+    # end before its "?"), and only offer the send there.
     start = max(reply.rfind(c, 0, end) for c in ".!?\n") + 1
-    if _SEND_OUTCOME.search(reply[:start]) or _SEND_OUTCOME.search(reply[end + 1:]):
-        return False
     question = reply[start:end]
-    for found in _SEND_OUTCOME.finditer(question):
-        offered = (found.group().lower() in {"sent", "scheduled", "canceled", "cancelled"}
-                   and (_OFFERED_BEFORE.search(question[:found.start()])
-                        or _OFFERED_AFTER.match(question[found.end():])))
-        if not offered:
-            return False
-    return True
+    offers = ([m.span() for m in _OFFERED.finditer(question)]
+              if _QUESTION_OPENS.match(question) else [])
+    if offers:
+        offers += [m.span() for m in _OFFERED_ALTERNATIVE.finditer(question)]
+    return all(any(a <= m.start() - start and m.end() - start <= b for a, b in offers)
+               for m in _SEND_OUTCOME.finditer(reply))
 
 
 def _names_recipient(prompt: str, question: str) -> bool:
@@ -256,10 +285,9 @@ def referent(exchanges: list[tuple[str, str]], prompt: str) -> str | None:
         start -= 1
     if start == 0 or len(exchanges) - start + 1 > MAX_CHAIN:
         return None
-    answer = exchanges[start - 1][1]
-    if _DRAFT_OFFER.search(answer[-400:]) or _DRAFT_LEAD.search(answer[:300]):
-        return None
-    if any(len(q.group(1)) * 2 >= len(answer.strip()) for q in _QUOTED.finditer(answer)):
+    asked, answer = exchanges[start - 1]
+    if (_DRAFT_OFFER.search(answer[-400:]) or _DRAFT_TITLE.search(answer.lstrip().split("\n", 1)[0])
+            or (_ASKS_FOR_WORDS.search(asked) and _HANDS_OVER.match(answer))):
         return None
     text = for_text(answer)
     if text.endswith("?"):
