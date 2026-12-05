@@ -607,6 +607,9 @@ final class StudyModel: ObservableObject {
         // Every visit to the tab reads the state again; an unchanged one
         // redraws nothing.
         if next != state { state = next }
+        // A deck Find materials added (or one still reading when the tab
+        // opened) is watched until its read ends; a no-op otherwise.
+        watchDecks()
     }
 
     private static func pathComponent(_ id: String) -> String {
