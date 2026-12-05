@@ -129,7 +129,8 @@ def _stranded_roles(config: dict, overlay: dict) -> dict:
     the person's own (a fresh or lost overlay) on a built-in-engine Mac where base is
     missing but Harbor's tuned Gemma is on disk, the roles that name base move to it, so
     the Mac isn't pointed at a model it doesn't have. On an 8 GB Mac that holds only
-    Gemma 4 E2B, they move to E2B the same way (the tuned Gemma wins when both are there).
+    Gemma 4 E2B, they move to E2B the same way. The tuned Gemma wins when both are there,
+    unless this Mac's memory can't hold it and E2B fits.
     Nothing is written."""
     if "roles" in overlay:
         return config
@@ -150,6 +151,10 @@ def _stranded_roles(config: dict, overlay: dict) -> dict:
         # Setup refuses a pinned download whose files differ from the tested ones, so the
         # roles must not move onto it either (cached_only: never hash a multi-GB file here).
         found = [m for m in found if not check_failed(m, cached_only=True)]
+        from service.setup.hardware import current_hardware
+        ram = current_hardware().ram_gb
+        if ram > 0:   # unreadable memory keeps the order above; a model that fits this Mac goes first
+            tuned = tuple(sorted(tuned, key=lambda m: not catalog.fits_memory(catalog.by_id(m), ram)))
         use = next((m for m in tuned if m in found), None)
         if base in found or use is None:
             return config
