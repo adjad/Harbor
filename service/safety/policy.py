@@ -1098,7 +1098,12 @@ def _credential_roots() -> list[Path]:
              home / ".npmrc", home / ".pypirc", home / ".git-credentials",
              home / ".config" / "git" / "credentials", home / ".docker", home / ".kube",
              home / ".claude", home / ".claude.json", home / ".bash_history", home / ".zsh_history",
-             home / ".omlx" / "settings.json"]
+             home / ".omlx" / "settings.json",
+             # Where a Linux desktop keeps secrets: browser profiles (saved logins, cookies),
+             # the desktop keyring and the pass store. Listed on every platform, like
+             # ~/Library/Keychains is; where they don't exist nothing changes.
+             home / ".mozilla", home / ".config" / "google-chrome", home / ".config" / "chromium",
+             home / ".local" / "share" / "keyrings", home / ".password-store"]
     from service.engine.mode import engine_data_dir
     roots.append(engine_data_dir() / "base" / "settings.json")  # outside ~/.moe with the vault on
     # The vault's record (service/vault.py): rewriting it could point the engine elsewhere
@@ -1130,6 +1135,9 @@ _SHELL_SECRET = [
     r"(?<![\w-])\.(?:npmrc|pypirc|git-credentials|bash_history|zsh_history)(?![\w-])",
     r"(?<![\w-])\.(?:docker/config\.json|kube/config)\b", r"\.omlx/settings\.json\b",
     r"\bengine/base/settings\.json\b",
+    # The Linux secret stores _credential_roots lists.
+    r"(?<![\w-])\.(?:mozilla|password-store)(?![\w-])", r"\.config/(?:google-chrome|chromium)(?![\w-])",
+    r"\.local/share/keyrings(?![\w-])",
 ]
 # The ~/.moe folder itself (not a file in it): moving or replacing it swaps
 # grants.json and access_mode.json without naming them (#409 audit). Any run
