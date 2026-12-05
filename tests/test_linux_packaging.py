@@ -283,5 +283,102 @@ def test_uninstall_removes_only_links_into_a_harbor_package(tmp_path):
     assert link.is_symlink()
 
 
+def _fake_package(parent: Path, name: str) -> Path:
+    package = parent / name
+    (package / "lib" / "harbor" / "shell" / "harbor_shell").mkdir(parents=True)
+    (package / "bin").mkdir()
+    (package / "bin" / "harbor").write_text("#!/bin/sh\n")
+    (package / "bin" / "harbor").chmod(0o755)
+    (package / "share" / "applications").mkdir(parents=True)
+    (package / "share" / "applications" / "harbor.desktop").write_text(
+        "[Desktop Entry]\nExec=@EXEC@\nIcon=@ICON@\nX-Harbor-Linux=true\n")
+    shutil.copy(ROOT / "linux" / "packaging" / "install.sh", package / "install.sh")
+    return package
+
+
+def _install(package: Path, home: Path) -> subprocess.CompletedProcess:
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home)}
+    return subprocess.run(["sh", str(package / "install.sh")], capture_output=True, text=True,
+                          env=env, timeout=30)
+
+
+@pytest.fixture
+def install_home(tmp_path):
+    reason = _shell_tools_refusal(tmp_path)
+    if reason:
+        pytest.skip(reason)
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    return home
+
+
+def test_first_install_links_the_command_and_writes_the_menu_entry(install_home, tmp_path):
+    package = _fake_package(tmp_path / "My Apps", "harbor-linux-2.0-x86_64")
+    result = _install(package, install_home)
+    assert result.returncode == 0, result.stderr
+    link = install_home / ".local" / "bin" / "harbor"
+    assert link.resolve() == (package / "bin" / "harbor").resolve()
+    assert (install_home / ".local" / "share" / "applications" / "harbor.desktop").is_file()
+
+
+def test_install_refuses_a_link_to_an_unrelated_program(install_home, tmp_path):
+    package = _fake_package(tmp_path, "harbor-linux-2.0-x86_64")
+    other = tmp_path / "elsewhere" / "bin"
+    other.mkdir(parents=True)
+    (other / "harbor").write_text("#!/bin/sh\n")
+    link = install_home / ".local" / "bin" / "harbor"
+    link.symlink_to(other / "harbor")
+    result = _install(package, install_home)
+    assert result.returncode != 0
+    assert str(link) in result.stderr and str(other / "harbor") in result.stderr
+    assert os.readlink(link) == str(other / "harbor")
+    assert not (install_home / ".local" / "share" / "applications" / "harbor.desktop").exists()
+
+
+def test_install_replaces_a_link_to_a_previous_harbor_package(install_home, tmp_path):
+    old = _fake_package(tmp_path / "old", "harbor-linux-1.0-x86_64")
+    new = _fake_package(tmp_path / "new", "harbor-linux-2.0-x86_64")
+    link = install_home / ".local" / "bin" / "harbor"
+    link.symlink_to(old / "bin" / "harbor")
+    result = _install(new, install_home)
+    assert result.returncode == 0, result.stderr
+    assert link.resolve() == (new / "bin" / "harbor").resolve()
+
+
+def test_install_replaces_a_dangling_link_left_by_a_deleted_package(install_home, tmp_path):
+    package = _fake_package(tmp_path, "harbor-linux-2.0-x86_64")
+    link = install_home / ".local" / "bin" / "harbor"
+    link.symlink_to(tmp_path / "gone" / "harbor-linux-1.0-x86_64" / "bin" / "harbor")
+    result = _install(package, install_home)
+    assert result.returncode == 0, result.stderr
+    assert link.resolve() == (package / "bin" / "harbor").resolve()
+
+
+def test_install_leaves_a_dangling_link_to_something_else_alone(install_home, tmp_path):
+    package = _fake_package(tmp_path, "harbor-linux-2.0-x86_64")
+    link = install_home / ".local" / "bin" / "harbor"
+    stray = tmp_path / "gone" / "elsewhere" / "bin" / "harbor"
+    link.symlink_to(stray)
+    result = _install(package, install_home)
+    assert result.returncode != 0
+    assert os.readlink(link) == str(stray)
+    assert not (install_home / ".local" / "share" / "applications" / "harbor.desktop").exists()
+
+
+def test_a_dangling_link_must_name_a_harbor_package_folder_exactly(install_home, tmp_path):
+    """A folder whose name only contains harbor-linux- is someone else's."""
+    package = _fake_package(tmp_path, "harbor-linux-2.0-x86_64")
+    link = install_home / ".local" / "bin" / "harbor"
+    stray = tmp_path / "gone" / "my-harbor-linux-tool" / "bin" / "harbor"
+    link.symlink_to(stray)
+    result = _install(package, install_home)
+    assert result.returncode != 0 and "not a Harbor package" in result.stderr
+    assert os.readlink(link) == str(stray)
+    removed = subprocess.run(["sh", str(package / "install.sh"), "--uninstall"], text=True,
+                             capture_output=True, env={**os.environ, "HOME": str(install_home),
+                                                       "XDG_DATA_HOME": str(install_home / ".local" / "share")})
+    assert removed.returncode == 0 and os.readlink(link) == str(stray)
+
+
 def test_repo_version_comes_from_the_toolchain():
     assert build_tarball.repo_version() == json.loads((ROOT / "build-support" / "toolchain.json").read_text())["version"]

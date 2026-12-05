@@ -11,21 +11,35 @@ apps_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 link="$bin_dir/harbor"
 desktop="$apps_dir/harbor.desktop"
 
+# Succeeds when the link at $1 belongs to a Harbor package: it resolves to <pkg>/bin/harbor
+# with the shell package beside it, or it is dangling (an old package was deleted) and its
+# text names bin/harbor in a folder whose name starts with harbor-linux-. Someone else's
+# program called harbor fails.
+is_harbor_link() {
+    candidate=$1
+    [ -L "$candidate" ] || return 1
+    target=$(readlink -- "$candidate" || true)
+    resolved=$(readlink -f -- "$candidate" 2>/dev/null || true)
+    case "$resolved" in
+        */bin/harbor)
+            pkg=$(dirname -- "$(dirname -- "$resolved")")
+            [ -d "$pkg/lib/harbor/shell/harbor_shell" ] && return 0 ;;
+    esac
+    if [ ! -e "$candidate" ]; then
+        case "$target" in
+            */harbor-linux-*/bin/harbor | harbor-linux-*/bin/harbor) return 0 ;;
+        esac
+    fi
+    return 1
+}
+
 uninstall() {
     if [ -L "$link" ]; then
         # Only a link into a Harbor package: someone else's ~/.local/bin/harbor stays.
-        target=$(readlink -- "$link" || true)
-        resolved=$(readlink -f -- "$link" 2>/dev/null || true)
-        ours=0
-        case "$resolved" in
-            */bin/harbor)
-                pkg=$(dirname -- "$(dirname -- "$resolved")")
-                [ -d "$pkg/lib/harbor/shell/harbor_shell" ] && ours=1 ;;
-        esac
-        if [ "$ours" = 0 ] && [ ! -e "$link" ]; then
-            case "$target" in
-                *harbor-linux-*/bin/harbor) ours=1 ;;
-            esac
+        if is_harbor_link "$link"; then
+            ours=1
+        else
+            ours=0
         fi
         if [ "$ours" = 1 ]; then
             rm -f -- "$link"
@@ -61,6 +75,10 @@ esac
 mkdir -p -- "$bin_dir" "$apps_dir"
 if [ -e "$link" ] && [ ! -L "$link" ]; then
     echo "install.sh: $link exists and is not a link; leaving it alone" >&2
+    exit 1
+fi
+if [ -L "$link" ] && ! is_harbor_link "$link"; then
+    echo "install.sh: $link points at $(readlink -- "$link" || true), which is not a Harbor package; leaving it alone" >&2
     exit 1
 fi
 ln -sfn -- "$root/bin/harbor" "$link"
