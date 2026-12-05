@@ -157,6 +157,24 @@ final class ProactiveActions: ObservableObject {
         if let kept = replyModels[id], kept.phase != .sending { replyModels[id] = nil }
     }
 
+    /// Reply on an email's own card (Ready's large card, the Emails board): no
+    /// row opens for it, so the card counts as the open row and an unfinished
+    /// reply holds the panel while the card shows (replyInProgress).
+    func openReply(_ id: String) {
+        expanded.insert(id)
+        replying = id
+    }
+
+    /// The page in view became `page` (a page turned, the Emails board's Close
+    /// or another email opened, the other tab chosen): a reply whose email left
+    /// view closes and stops holding the panel. What was typed, or a send still
+    /// out, is kept for Reply to show again.
+    func showingPage(_ page: String?) {
+        guard let id = replying, page != BriefReady.emailPageID(id) else { return }
+        expanded.remove(id)
+        replying = nil
+    }
+
     /// Whether the open reply is unfinished: being drafted, holding text that
     /// hasn't been sent, or sending. The panel stays open for it. False when no
     /// reply is open, its row is closed, or it is sent.
@@ -963,6 +981,7 @@ struct ProactiveBriefSection: View, Equatable {
     private func toggleEmail(_ id: String) {
         withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) {
             actions.emailHeroID = actions.emailHeroID == id ? nil : id
+            actions.showingPage(actions.emailHeroID)
         }
         model.onResize()
     }
@@ -1092,6 +1111,7 @@ struct ProactiveBriefSection: View, Equatable {
         ReadyTabButton(title: title, count: count, on: tab == chosen,
                        help: tab == .emails ? "Every email Harbor flagged, sorted by what it needs" : "What Harbor got ready") {
             withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) { actions.readyTab = tab.rawValue }
+            if tab != chosen { actions.showingPage(tab == .emails ? actions.emailHeroID : actions.heroID) }
             model.onResize()
         }
     }
@@ -1861,6 +1881,7 @@ struct ProactiveBriefSection: View, Equatable {
         let next: String = pages[((at + step) % pages.count + pages.count) % pages.count]
         withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) {
             if emails { actions.emailHeroID = next } else { actions.heroID = next }
+            actions.showingPage(next)
         }
         model.onResize()
     }
@@ -1979,7 +2000,7 @@ struct ProactiveBriefSection: View, Equatable {
                 if thread.canReply {
                     todoPrimary(replying ? "Close reply" : "Reply") {
                         if replying { actions.closeReply(thread.id) } else {
-                            actions.replying = thread.id
+                            actions.openReply(thread.id)
                             onReply?(thread)
                         }
                         model.onResize()

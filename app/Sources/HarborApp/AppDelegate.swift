@@ -3625,6 +3625,21 @@ extension AppDelegate {
         replies.pruneReplies(keeping: ["t-other"])
         precondition(replies.replying == nil && replies.replyModels.isEmpty && !model.holdsOpen,
                      "A reply to a thread that left the Brief is dropped and holds nothing")
+        // Reply on an email's own card (Ready's large card, the Emails board):
+        // no row is opened, and the reply still holds the panel.
+        replies.expanded = []
+        let carded = replies.replyModel(for: thread, transport: transport)
+        replies.openReply(thread.id)
+        precondition(carded.phase == .drafting && model.holdsOpen, "Reply on an email card holds the panel while drafting")
+        replies.showingPage(BriefReady.emailPageID(thread.id))
+        precondition(model.holdsOpen, "The same email still in view keeps its reply")
+        // The board's Close (or a page turn) takes the email out of view.
+        replies.showingPage(nil)
+        precondition(replies.replying == nil && !model.holdsOpen,
+                     "An email card that left view closes its reply and holds nothing")
+        precondition(replies.replyModel(for: thread, transport: transport) === carded,
+                     "The reply is kept for Reply to show again")
+        replies.closeReply(thread.id)
         replies.expanded = []
         print("PASS: AppDelegate a Brief reply holds the panel while unfinished and survives collapse (one draft, one send)")
     }

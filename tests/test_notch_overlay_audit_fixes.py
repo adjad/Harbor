@@ -270,3 +270,42 @@ def test_a_not_ready_retry_never_takes_an_attachment_added_meanwhile():
     assert same.index("else {") < same.index("self.showTransientNotice(") < same.index("return")
     assert after.index("self.input == text") < after.index("guard self.attachmentReadTask == nil,") \
         < after.index("self.submit()")
+
+
+def test_a_reply_on_an_email_card_holds_the_panel_while_its_card_shows():
+    """Mail left NEEDS ATTENTION for the Ready card and the Emails board, whose
+    Reply set only `replying`. The hold still asked for an open row, so the
+    panel tucked away over a reply being written or sent. The card now counts
+    as the open row, and only while it is the one in view."""
+    cards = swift("ProactiveCards.swift")
+    hold = body(cards, "var replyInProgress: Bool {")
+    assert "guard let id = replying, expanded.contains(id) else { return false }" in hold
+    opened = body(cards, "func openReply(_ id: String) {")
+    assert "expanded.insert(id)" in opened and "replying = id" in opened
+    shown = body(cards, "func showingPage(_ page: String?) {")
+    assert "guard let id = replying, page != BriefReady.emailPageID(id) else { return }" in shown
+    # Out of view: the composer closes and holds nothing; the reply itself is
+    # kept (no closeReply), so Reply shows what was typed or how a send went.
+    assert "expanded.remove(id)" in shown and "replying = nil" in shown
+    assert "replyModels" not in shown and "closeReply" not in shown
+    card = body(cards, "private func emailCard(_ thread: ProactiveThread, position: Int, of pages: [String]) -> some View {")
+    assert "actions.openReply(thread.id)" in card
+    assert "actions.replying = thread.id" not in card
+    # Every way the email in view changes says which page shows now.
+    turn = body(cards, "private func turnPage(by step: Int, of pages: [String]) {")
+    assert turn.index("if emails { actions.emailHeroID = next } else { actions.heroID = next }") \
+        < turn.index("actions.showingPage(next)")
+    toggle = body(cards, "private func toggleEmail(_ id: String) {")
+    assert toggle.index("actions.emailHeroID = actions.emailHeroID == id ? nil : id") \
+        < toggle.index("actions.showingPage(actions.emailHeroID)")
+    tab = body(cards, "private func readyTabButton(_ tab: BriefReady.Tab, title: String, count: Int, chosen: BriefReady.Tab) -> some View {")
+    assert "if tab != chosen { actions.showingPage(tab == .emails ? actions.emailHeroID : actions.heroID) }" in tab
+    # The native check replies from a card with no row opened by hand, then
+    # closes the board's email.
+    delegate = swift("AppDelegate.swift")
+    check = body(delegate, "static func checkBriefReplyHoldsAndSurvives() async {")
+    carded = check[check.index("// Reply on an email's own card"):]
+    assert carded.index("replies.expanded = []") < carded.index("replies.openReply(thread.id)") \
+        < carded.index('"Reply on an email card holds the panel while drafting"') \
+        < carded.index("replies.showingPage(nil)") \
+        < carded.index('"An email card that left view closes its reply and holds nothing"')
