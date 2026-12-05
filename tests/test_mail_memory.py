@@ -1503,7 +1503,7 @@ def test_wiring():
 def test_about_explains_mail_suggestions():
     from service import harbor_about
     got = harbor_about.howto("how do I turn off mail suggestions")
-    assert got.startswith("- **Mail suggestions**") and "Privacy & Access" in got and "Promotions" in got
+    assert got.startswith("- **Mail suggestions**") and "Settings › Advanced" in got and "Promotions" in got
 
 
 @pytest.mark.parametrize("filler", [b"\n" * 250_000, b" \n" * 125_000, b"<td> </td>\n" * 20_000,

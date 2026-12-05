@@ -68,7 +68,7 @@ def _google_connected() -> bool:
 
 def _google_sign_in() -> bool:
     """Whether this build can sign in to Google at all (gmail_source.can_connect),
-    so "connect a Google account" is offered only where Settings → Google can do it."""
+    so "connect a Google account" is offered only where Settings › Privacy can do it."""
     try:
         from service.gmail_source import can_connect
         return can_connect()
@@ -579,7 +579,7 @@ def overview() -> str:
     if _google_connected():
         out.append("- Google: your account is connected, so I read its Gmail and Calendar too.")
     elif _google_sign_in():
-        out.append("- Google: connect a Google account in **Settings → Google** and I'll read its "
+        out.append("- Google: connect a Google account in **Settings › Privacy** and I'll read its "
                    "Gmail and Calendar too.")
     rhythm = _rhythm()
     if rhythm:
@@ -872,15 +872,15 @@ _HOWTO = (
      "I never read spam, trash or archive. Promotions (Mail's, and Gmail's Promotions and Social tabs) "
      "are skipped unless the subject or sender names a bill, renewal, appointment or similar deadline; "
      "those, and Gmail's Forums tab, are read last. Turn it off or to Record only in "
-     "Settings → Privacy & Access → **Mail suggestions**."),
+     "Settings › Advanced › Privacy and data → **Mail suggestions**."),
     (r"remember|memory|forget",
      "**Memory**: say \"remember that…\" and I'll keep it. Type **/memory** to see or delete "
      "what I've saved."),
     (r"google|gmail|workspace|drive",
-     "**Connect Google**: open **Settings → Google**, then sign in. I'll read that account's "
+     "**Connect Google**: open **Settings › Privacy**, then sign in. I'll read that account's "
      "Gmail and Calendar too."),
     (r"permission|access|allow|grant|privacy|calendar access|full disk",
-     "**Let Harbor read more**: open **Settings → Privacy & Access**, choose **Permissions…**, "
+     "**Let Harbor read more**: open **Settings › Privacy**, choose **Review** next to Mac permissions, "
      "and click **Allow** next to what you want. Screen Recording and Accessibility (named Device Control and Data Access on macOS 27.0 to 27.2) are under "
      "**More Access…** next to it."),
     (r"problem|bug|broken|wrong|report|feedback",
@@ -888,10 +888,10 @@ _HOWTO = (
      "**Report a Problem…**."),
     (r"log ?in|sign ?in|login|signin|password",
      "**Signing in**: Harbor has no account of its own, so there's nothing to sign in to. "
-     "To read a Google account's Gmail and Calendar, connect it in **Settings → Google**."),
+     "To read a Google account's Gmail and Calendar, connect it in **Settings › Privacy**."),
     (r"log ?out|sign ?out|logout|signout",
      "**Signing out**: Harbor has no account to sign out of. To stop reading a Google account, "
-     "choose **Disconnect & erase** in **Settings → Google**. That also removes the mail, "
+     "choose **Disconnect & erase** in **Settings › Privacy**. That also removes the mail, "
      "events and to-dos Harbor kept from it."),
     (r"update (?:harbor|the app|this app|you)|upgrade|new version|latest version",
      "**Updating Harbor**: Harbor doesn't update itself. To move to a new version, quit Harbor (right-click "
@@ -905,7 +905,7 @@ _GENERIC_HOWTO = re.compile(
     r"\b(?:use|get(?:ting)? started|work|works|set ?up|begin|help)\b", re.I)
 
 
-# The steps that point at Settings → Google, for a build that can't sign in
+# The steps that point at Google in Settings › Privacy, for a build that can't sign in
 # to Google and has no account connected: (answer to a direct question, step
 # in the whole guide, or None to leave it out).
 _HOWTO_WITHOUT_GOOGLE = {

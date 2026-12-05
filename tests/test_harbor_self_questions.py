@@ -116,7 +116,7 @@ def test_answers_are_current_and_plain(topic):
 def test_overview_names_the_real_surfaces(monkeypatch):
     monkeypatch.setattr(harbor_about, "_google_sign_in", lambda: True)
     text = harbor_capabilities("what can you do", "overview")
-    for needle in ("Ask", "Brief and Day", "⌥ Space", "/about", "Settings → Google",
+    for needle in ("Ask", "Brief and Day", "⌥ Space", "/about", "Settings › Privacy",
                    "wait for your OK", "**Right now**"):
         assert needle in text, needle
     # Three try-it prompts, fitted to what is connected.
@@ -156,9 +156,9 @@ def test_overview_says_when_google_is_connected(monkeypatch):
 def test_overview_offers_google_only_when_this_build_can_sign_in(monkeypatch):
     monkeypatch.setattr(harbor_about, "_google_connected", lambda: False)
     monkeypatch.setattr(harbor_about, "_google_sign_in", lambda: False)
-    assert "Settings → Google" not in harbor_about.overview()
+    assert "connect a Google account" not in harbor_about.overview()
     monkeypatch.setattr(harbor_about, "_google_sign_in", lambda: True)
-    assert "connect a Google account in **Settings → Google**" in harbor_about.overview()
+    assert "connect a Google account in **Settings › Privacy**" in harbor_about.overview()
 
 
 def test_google_sign_in_follows_the_oauth_client(monkeypatch):
@@ -262,19 +262,21 @@ def test_identity_uses_the_name_the_user_gave(monkeypatch):
 def test_specific_howto_answers_only_that_step(monkeypatch):
     monkeypatch.setattr(harbor_about, "_google_sign_in", lambda: True)
     text = harbor_about.howto("How do I connect Google?")
-    assert "Settings → Google" in text and "Research" not in text
+    assert "Settings › Privacy" in text and "Research" not in text
     full = harbor_about.howto("How do I use Harbor?")
     assert full.startswith("**Getting started with Harbor**") and "⌥Space" in full
 
 
 def test_howto_points_at_settings_google_only_when_it_can_be_used(monkeypatch):
     # A build with no Google sign-in and no account: the guide never sends
-    # anyone to Settings → Google, and a direct question gets a plain answer.
+    # anyone to connect Google in Settings, and a direct question gets a plain answer.
     monkeypatch.setattr(harbor_about, "_google_connected", lambda: False)
     monkeypatch.setattr(harbor_about, "_google_sign_in", lambda: False)
     for query in ("How do I use Harbor?", "How do I connect Google?", "how do I sign in to Harbor?",
                   "how do I sign out of harbor"):
-        assert "Settings → Google" not in harbor_about.howto(query), query
+        text = harbor_about.howto(query)
+        assert "then sign in" not in text and "connect it in" not in text, query
+        assert "Disconnect & erase" not in text, query
     full = harbor_about.howto("How do I use Harbor?")
     assert "Connect Google" not in full and "can't sign in to Google" not in full
     assert "**Signing in**" in full and "**Signing out**" in full
@@ -329,9 +331,27 @@ def test_howto_mail_suggestions_says_which_promotions_are_still_read():
     assert "Forums" in text
 
 
+def test_answers_name_only_settings_sections_that_exist(monkeypatch):
+    # The notch's settings have General, Brief, Models, Apps, Privacy and
+    # Advanced (QuickSettingsSection): Google lives in Privacy, Mail
+    # suggestions in Advanced › Privacy and data. No "Google" or "Privacy & Access".
+    monkeypatch.setattr(harbor_about, "_google_connected", lambda: False)
+    monkeypatch.setattr(harbor_about, "_google_sign_in", lambda: True)
+    texts = [harbor_about.overview(), harbor_about.howto("How do I use Harbor?")]
+    texts += [harbor_about.howto(q) for q in ("How do I connect Google?", "how do I sign in to Harbor?",
+                                              "how do I sign out of harbor", "how do I turn off mail suggestions",
+                                              "How do I give Harbor calendar access?")]
+    for text in texts:
+        assert "Settings → Google" not in text and "Privacy & Access" not in text, text[:120]
+    assert "**Settings › Privacy**" in harbor_about.howto("How do I connect Google?")
+    assert "Disconnect & erase" in harbor_about.howto("how do I sign out of harbor")
+    assert "**Settings › Privacy**" in harbor_about.howto("how do I sign out of harbor")
+    assert "Settings › Advanced › Privacy and data" in harbor_about.howto("how do I turn off mail suggestions")
+
+
 def test_howto_permissions_points_at_the_settings_permissions_buttons():
     text = harbor_about.howto("How do I give Harbor calendar access?")
-    assert "Settings → Privacy & Access" in text and "Permissions…" in text and "Allow" in text
+    assert "Settings › Privacy" in text and "**Review**" in text and "Allow" in text
     assert "More Access…" in text and "menu bar" not in text
 
 
@@ -640,7 +660,7 @@ def test_pending_everything_names_roles_still_bound_to_the_cloud(monkeypatch):
 def test_signing_in_and_feedback_have_their_own_steps(monkeypatch):
     monkeypatch.setattr(harbor_about, "_google_sign_in", lambda: True)
     signin = harbor_about.howto("how do I log in to harbor")
-    assert "no account of its own" in signin and "Settings → Google" in signin
+    assert "no account of its own" in signin and "Settings › Privacy" in signin
     assert "/report" in harbor_about.howto("how do I give feedback on harbor")
 
 
