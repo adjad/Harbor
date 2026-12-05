@@ -755,6 +755,24 @@ def test_source_check_whatsapp_hooks_and_the_order_of_checks_before_return():
     assert WhatsAppAdapter.result_of({"ok": True, "delivery": "delivered"}).status == "unknown"
 
 
+def test_a_saved_token_can_be_connected_again_from_settings():
+    """A failed connect or start-up reconnect leaves the token saved and the platform not
+    connected, and the service's text says to connect again. Settings offers Connect for
+    that saved token, so nobody has to reset and re-paste it or restart Harbor."""
+    view = _swift("NotchSettings/NotchSettingsApps.swift")
+    status = view[view.index("private func statusRow("):view.index("/// One token: typed into a secure field")]
+    assert "await apps.connect(platform.id)" in status
+    assert 'accessibilityLabel("Connect \\(platform.label)")' in status
+    assert ".disabled(apps.busy.contains(platform.id))" in status
+    ready = view[view.index("static func canConnectSaved("):]
+    ready = ready[:ready.index("\n    }\n")]
+    assert '!platform.connected, platform.setupKind != "full_disk_access"' in ready
+    assert "let required = platform.fields.filter { !$0.optional }" in ready
+    assert "!required.isEmpty" in ready
+    assert "required.allSatisfy { platform.saved[$0.account] ?? false }" in ready
+    assert "Self.canConnectSaved(platform)" in status
+
+
 def test_apps_section_is_in_the_switcher_with_a_slot_for_the_delegate_card():
     text = _swift("QuickSettingsText.swift")
     assert "case .apps: return \"Apps\"" in text

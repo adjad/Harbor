@@ -126,6 +126,12 @@ struct NotchSettingsApps: View {
         } control: {
             HStack(spacing: 6) {
                 if apps.busy.contains(platform.id) { NotchSettingsChrome.spinner }
+                if Self.canConnectSaved(platform) {
+                    NotchSettingsChrome.pill("Connect", primary: true) { Task { await apps.connect(platform.id) } }
+                        .disabled(apps.busy.contains(platform.id))
+                        .help("Connects \(platform.label) again with the token saved in your Keychain.")
+                        .accessibilityLabel("Connect \(platform.label)")
+                }
                 if platform.connected || platform.anySaved {
                     NotchSettingsChrome.dangerPill("Disconnect & erase…") { erasing = platform.id }
                         .help("Stops reading \(platform.label), erases what Harbor kept and removes its tokens. Asks first.")
@@ -133,6 +139,15 @@ struct NotchSettingsApps: View {
                 }
             }
         }
+    }
+
+    /// Every required token is saved but the platform isn't connected (a failed connect, or a
+    /// reconnect at start that the service doesn't retry): Connect tries again with them.
+    static func canConnectSaved(_ platform: PlatformInfo) -> Bool {
+        guard !platform.connected, platform.setupKind != "full_disk_access",
+              platform.state != "connecting" else { return false }
+        let required = platform.fields.filter { !$0.optional }
+        return !required.isEmpty && required.allSatisfy { platform.saved[$0.account] ?? false }
     }
 
     /// One token: typed into a secure field, saved to the Keychain from here.
