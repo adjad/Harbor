@@ -920,6 +920,33 @@ struct ChatStoreChecks {
             check(!store.reachable, "an unreachable service is flagged")
         }
 
+        // A saved chat whose messages fail to load says so, and a send into it waits
+        // for them instead of hiding them behind the new exchange.
+        do {
+            let backend = ScriptedBackend()
+            backend.chats = [ChatSummary(id: "d", title: "Delta budget", preview: "under", lastUsed: Date(), turnCount: 2)]
+            let store = ChatStore(backend: backend)
+            await store.refresh()
+            let delta = store.conversations.first { $0.sessionId == "d" }!
+            store.select(delta)
+            await settle()
+            check(!delta.loaded && delta.messages.isEmpty && delta.notice == ChatStore.historyFailedNotice,
+                  "a failed load is said, not shown as a blank new chat: \(delta.notice ?? "nil")")
+            backend.history["d"] = [ChatMessage(role: .user, text: "Budget?"), ChatMessage(role: .assistant, text: "Under by ten.")]
+            backend.script = { _ in [ev("delta", ["text": "Yes."]), ev("done")] }
+            store.send("Still under?")
+            check(delta.messages.isEmpty && !delta.busy && delta.restoredInput == "Still under?"
+                    && delta.notice == ChatStore.notLoadedSendNotice,
+                  "a send before the history is in hands the words back: \(delta.notice ?? "nil")")
+            await settle()
+            check(delta.loaded && delta.messages.map(\.text) == ["Budget?", "Under by ten."] && backend.runs.isEmpty,
+                  "the send loads the history again: \(delta.messages.map(\.text))")
+            store.send("Still under?")
+            await settle()
+            check(delta.messages.map(\.text) == ["Budget?", "Under by ten.", "Still under?", "Yes."] && delta.notice == nil,
+                  "the next send follows the history: \(delta.messages.map(\.text))")
+        }
+
         // What is typed but not sent stays with its chat while the reader looks at
         // another one, and an unsent new chat that holds words can be reached again.
         do {

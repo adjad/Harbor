@@ -359,12 +359,20 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    static let historyFailedNotice = "Couldn't load this chat's messages. Click it in the list to try again."
+    static let notLoadedSendNotice = "This chat's earlier messages haven't loaded, so it wasn't sent. Your message is back in the box. Press Return to send it again."
+
     func loadHistoryIfNeeded(_ conversation: ChatConversation) async {
         guard !conversation.loaded, !conversation.loading, !conversation.sessionId.isEmpty else { return }
         conversation.loading = true
         let messages = await backend.loadChat(id: conversation.sessionId)
         conversation.loading = false
-        guard let messages else { return }
+        guard let messages else {
+            // Never a blank saved chat that looks new: say its messages didn't come.
+            conversation.notice = Self.historyFailedNotice
+            return
+        }
+        if conversation.notice == Self.historyFailedNotice { conversation.notice = nil }
         if conversation.stale {
             // The copy shown is behind the service. A reply streaming into it
             // keeps it until the list after that reply asks again.
@@ -594,6 +602,14 @@ final class ChatStore: ObservableObject {
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
         guard !conversation.busy, !conversation.loading else { return }
+        // A saved chat whose messages haven't arrived (the load failed): a send now
+        // would sit where its history belongs. Hand the words back and load again.
+        if !conversation.sessionId.isEmpty && !conversation.loaded {
+            conversation.restoredInput = prompt
+            conversation.notice = Self.notLoadedSendNotice
+            Task { await loadHistoryIfNeeded(conversation) }
+            return
+        }
         conversation.notice = nil
         if conversation.messages.isEmpty && corpusCase == nil { conversation.title = ChatTitle.make(from: prompt) }
         var user = ChatMessage(role: .user, text: prompt)
