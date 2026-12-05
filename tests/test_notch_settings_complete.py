@@ -304,3 +304,43 @@ def test_act_for_me_says_its_actions_briefly_and_shows_three_recent():
         assert f'short("{key}", {full})' in model, key
     # An older service without short lines, or a mismatched list, falls back to the full ones.
     assert "return lines.count == full.count ? lines : full" in model
+
+
+def _swift_string(text: str, declaration: str) -> str:
+    """The value of a `static let` built from string literals joined with `+`."""
+    lines = text[text.index(declaration):].splitlines()
+    kept = [lines[0]]
+    for line in lines[1:]:
+        if not line.lstrip().startswith("+ "):
+            break
+        kept.append(line)
+    return "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', "\n".join(kept)))
+
+
+def test_the_free_gemini_key_sentence_is_the_same_in_study_and_settings():
+    # Study.swift is compiled on its own, so it keeps a literal copy: word for word.
+    settings = _swift_string(_section_sources()["CloudConsent.swift"], "static let freeTier =")
+    study = _swift_string(_read("Study.swift"), "static let geminiFreeKey =")
+    assert settings == study
+    assert "outside the EEA, Switzerland and the UK" in settings
+
+
+def test_cloud_kinds_already_on_are_asked_about_when_the_page_opens():
+    cloud = _section_sources()["NotchSettingsModelConnections.swift"]
+    ask = _body(cloud, "private func askAboutExisting()")
+    assert "settings.cloudConnected" in ask and "CloudConsent.missing(" in ask
+    assert ".onAppear(perform: askAboutExisting)" in cloud
+    assert "existing: true" in cloud and "turnOffExisting(kinds)" in cloud
+    consent = _section_sources()["CloudConsent.swift"]
+    assert "Harbor Research also uses it unless " in consent and "Research has its own model" in consent
+
+
+def test_full_access_from_the_chat_window_asks_first_in_the_settings_words():
+    views = _read("Chat/ChatViews.swift")
+    composer = _body(views, "struct ChatComposer: View")
+    assert "store.setFullAccess(true)" not in composer.split(".confirmationDialog(")[0]
+    dialog = composer[composer.index(".confirmationDialog(QuickSettingsText.fullAccessConfirmTitle"):][:400]
+    assert 'Button("Turn on") { store.setFullAccess(true) }' in dialog
+    assert "Text(QuickSettingsText.fullAccessConfirm)" in dialog
+    # Turning it off never asks.
+    assert "Button { store.setFullAccess(false) }" in composer

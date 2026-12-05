@@ -42,12 +42,17 @@ def _pin(doc: dict, section: str, arch: str, archive: Path) -> None:
     doc[section]["assets"][arch].update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
 
 
+# Longer than the 4000 characters an earlier notice kept, ending in a line that must survive.
+PYTHON_LICENSE = b"Invented PSF licence text.\n" + b"x" * 5000 + b"\nInvented last licence line.\n"
+JSON_LICENSE = b"Invented JSON for Modern C++ licence.\n"
+
+
 @pytest.fixture
-def inputs(tmp_path):
+def inputs(tmp_path, monkeypatch):
     python = _tar(tmp_path / "python.tar.gz", [
         ("python/bin/python3.13", b"#!/bin/sh\necho invented interpreter\n", 0o755),
         ("python/bin/python3", None, "python3.13"),
-        ("python/lib/python3.13/LICENSE.txt", b"Invented PSF licence text.\n", 0o644),
+        ("python/lib/python3.13/LICENSE.txt", PYTHON_LICENSE, 0o644),
     ])
     engine = _tar(tmp_path / "engine.tar.gz", [
         ("llama-b12977/llama-server", b"\x7fELF invented\n", 0o755),
@@ -65,8 +70,13 @@ def inputs(tmp_path):
         (repo / name).write_text(text)
     requirements = tmp_path / "requirements.lock"
     requirements.write_text("invented==1.0 \\\n    --hash=sha256:" + "0" * 64 + "\n")
+    llama_licenses = tmp_path / "llama.cpp-licenses"
+    llama_licenses.mkdir()
+    (llama_licenses / "LICENSE-jsonhpp").write_bytes(JSON_LICENSE)
+    monkeypatch.setitem(build_tarball.LLAMA_VENDORED_LICENSES, "b12977",
+                        {"LICENSE-jsonhpp": build_tarball._git_blob_id(JSON_LICENSE)})
     return {"python": python, "engine": engine, "lock": shell_lock.validate(doc), "repo": repo,
-            "requirements": requirements, "doc": doc}
+            "requirements": requirements, "doc": doc, "llama_licenses": llama_licenses}
 
 
 def _fake_wheels(*, python_dir, arch, requirements, target, wheel_dir):
@@ -79,7 +89,8 @@ def _build(inputs, out: Path, **overrides):
     values = dict(arch="x86_64", version="9.8.7", commit="a" * 40, build_time=BUILD_TIME, out=out,
                   python_archive=inputs["python"], engine_archive=inputs["engine"], lock=inputs["lock"],
                   sources=["service/config/models.yaml", "service/main.py"], repo=inputs["repo"],
-                  requirements=inputs["requirements"], wheel_installer=_fake_wheels)
+                  requirements=inputs["requirements"], wheel_installer=_fake_wheels,
+                  llama_licenses=inputs["llama_licenses"])
     values.update(overrides)
     return build_tarball.build(**values)
 
@@ -118,6 +129,71 @@ def test_layout_and_metadata(inputs, tmp_path):
                     "model": "gemma-4-E2B-it-qat-q4_0"}
     assert "Copyright (c) invented" in notices and "Invented PSF licence" in notices
     assert "Apache" in notices
+
+
+def test_notices_ship_every_bundled_licence_in_full(inputs, tmp_path):
+    tarball, _ = _build(inputs, tmp_path / "dist")
+    top = "harbor-linux-9.8.7-x86_64/share/doc/harbor"
+    components = [name for name in build_tarball.engine_licenses.PYTHON_LICENSES if name != "LICENSE.cpython.txt"]
+    assert "LICENSE.openssl-3.txt" in components and "LICENSE.sqlite.txt" in components
+    with tarfile.open(tarball) as tar:
+        names = set(tar.getnames())
+        notices = tar.extractfile(f"{top}/THIRD-PARTY-NOTICES.md").read().decode()
+        # The whole CPython licence, not its first 4000 characters.
+        assert PYTHON_LICENSE.decode().strip() in notices
+        # llama.cpp's own licence and the licences of the code built into it.
+        assert tar.extractfile(f"{top}/llama.cpp/LICENSE").read() == b"MIT License\n\nCopyright (c) invented\n"
+        assert tar.extractfile(f"{top}/llama.cpp/LICENSE-jsonhpp").read() == JSON_LICENSE
+        assert JSON_LICENSE.decode().strip() in notices
+        # The licences of the libraries python-build-standalone links into CPython, unchanged.
+        for name in components:
+            shipped = tar.extractfile(f"{top}/python-licenses/{name}").read()
+            assert shipped == (build_tarball.engine_licenses.PYTHON_LICENSE_SOURCE / name).read_bytes(), name
+            assert f"python-licenses/{name}" in notices
+        assert f"{top}/python-licenses/LICENSE.cpython.txt" not in names
+
+
+def test_a_missing_or_changed_licence_stops_the_build(inputs, tmp_path):
+    (inputs["llama_licenses"] / "LICENSE-jsonhpp").write_bytes(b"changed\n")
+    with pytest.raises(build_tarball.BuildError, match="LICENSE-jsonhpp"):
+        _build(inputs, tmp_path / "changed")
+    (inputs["llama_licenses"] / "LICENSE-jsonhpp").write_bytes(JSON_LICENSE)
+    with pytest.raises(build_tarball.BuildError, match="pins b99999"):
+        build_tarball.llama_vendored_licences("b99999", inputs["llama_licenses"])
+    with pytest.raises(build_tarball.BuildError, match="LICENSE.bzip2.txt"):
+        build_tarball.python_component_licences(tmp_path / "empty")
+    engine = _tar(tmp_path / "engine-no-licence.tar.gz", [
+        ("llama-b12977/llama-server", b"\x7fELF invented\n", 0o755)])
+    doc = copy.deepcopy(inputs["doc"])
+    _pin(doc, "engine", "x86_64", engine)
+    with pytest.raises(build_tarball.BuildError, match="no LICENSE"):
+        _build(inputs, tmp_path / "no-licence", engine_archive=engine, lock=shell_lock.validate(doc))
+
+
+def test_the_pinned_engine_has_its_licence_pins_and_any_vendored_file_matches():
+    """The real pins, for the engine tag engine.lock.json pins. A vendored file that differs from
+    its pin raises here; one not in the repository yet is None and is named in the notices."""
+    tag = json.loads((ROOT / "linux" / "engine.lock.json").read_text())["engine"]["tag"]
+    found = build_tarball.llama_vendored_licences(tag)
+    assert set(found) == set(build_tarball.LLAMA_VENDORED_LICENSES[tag])
+    notices = build_tarball.third_party_notices(
+        shell_lock.validate(json.loads((ROOT / "linux" / "engine.lock.json").read_text())),
+        "engine licence", "python licence", found, [])
+    for name, text in found.items():
+        assert (text.strip() if text is not None else build_tarball.llama_licence_url(tag, name)) in notices
+
+
+def test_a_pinned_licence_that_is_not_vendored_is_named_with_its_address(inputs, tmp_path, capsys):
+    (inputs["llama_licenses"] / "LICENSE-jsonhpp").unlink()
+    archive, _ = _build(inputs, tmp_path / "absent")
+    assert "LICENSE-jsonhpp is not in the repository" in capsys.readouterr().err
+    with tarfile.open(archive) as tar:
+        names = tar.getnames()
+        top = names[0].split("/")[0]
+        assert not any(n.endswith("llama.cpp/LICENSE-jsonhpp") for n in names)
+        notices = tar.extractfile(f"{top}/share/doc/harbor/THIRD-PARTY-NOTICES.md").read().decode()
+    assert build_tarball.llama_licence_url("b12977", "LICENSE-jsonhpp") in notices
+    assert "not carried in this package" in notices
 
 
 def test_build_is_reproducible(inputs, tmp_path):

@@ -943,3 +943,22 @@ def test_switch_probe_refuses_a_bad_key_or_model(monkeypatch):
         with pytest.raises(HTTPException) as caught:
             asyncio.run(main_module._remote_only_switch_probe(checked, "gemini-3.8-flash", "k"))
         assert words in caught.value.detail and "secret echo" not in caught.value.detail
+
+
+def test_switch_probe_to_openrouter_carries_the_data_policy_and_names_its_404(monkeypatch):
+    """The probe asks OpenRouter for the same private providers every later request does,
+    so a model none of them serves fails at Connect, in the shared words."""
+    import asyncio, json
+    from fastapi import HTTPException
+    from service.inference.remote_policy import OPENROUTER_NO_PRIVATE_PROVIDER, OPENROUTER_PROVIDER_ROUTING
+    main_module, checked, seen = _switch_probe(monkeypatch, 200, {"choices": [{"message": {"content": "OK"}}]})
+    checked.base_url, checked.api_prefix, checked.provider = "https://openrouter.ai", "/api/v1", "openrouter"
+    asyncio.run(main_module._remote_only_switch_probe(checked, "vendor/model", "k"))
+    sent = json.loads(seen[0].content)
+    assert sent["provider"] == OPENROUTER_PROVIDER_ROUTING and sent["provider"]["data_collection"] == "deny"
+    assert "reasoning_effort" not in sent
+    main_module, checked, _ = _switch_probe(monkeypatch, 404, {"error": {"message": "secret echo"}})
+    checked.base_url, checked.api_prefix, checked.provider = "https://openrouter.ai", "/api/v1", "openrouter"
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(main_module._remote_only_switch_probe(checked, "vendor/model", "k"))
+    assert caught.value.detail == OPENROUTER_NO_PRIVATE_PROVIDER

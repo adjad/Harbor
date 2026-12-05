@@ -250,7 +250,9 @@ def test_openrouter_404_says_no_private_provider_and_does_not_retry():
     with pytest.raises(C.StudyConnectorError) as err:
         call(server)
     assert err.value.code == "no_private_provider" and len(server.requests) == 1
-    assert "promises not to keep your data" in err.value.message
+    assert err.value.message == ("OpenRouter found no provider for this model that meets Harbor's "
+                                 "request not to keep your data, or the model isn't available. "
+                                 "Pick another model.")
 
 
 def test_gemini_provider_url():

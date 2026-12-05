@@ -449,7 +449,7 @@ def test_remote_http_failure_retains_no_provider_data(
 @pytest.mark.parametrize("stream", [False, True])
 def test_openrouter_requests_deny_data_collection_and_404_is_plain(configured, provider, stream):
     """Every OpenRouter request asks for providers that do not keep or train on inputs;
-    its 404 (no provider meets that) is said plainly. Other providers: unchanged."""
+    its 404 (no provider meets that, or no such model) is said plainly. Other providers: unchanged."""
     from service.inference.remote_policy import (OPENROUTER_NO_PRIVATE_PROVIDER,
                                                  OPENROUTER_PROVIDER_ROUTING)
     async def run():
@@ -469,7 +469,9 @@ def test_openrouter_requests_deny_data_collection_and_404_is_plain(configured, p
             if provider == "openrouter":
                 assert bodies[0]["provider"] == OPENROUTER_PROVIDER_ROUTING
                 assert bodies[0]["provider"]["data_collection"] == "deny"
-                assert message == OPENROUTER_NO_PRIVATE_PROVIDER
+                assert message == OPENROUTER_NO_PRIVATE_PROVIDER == (
+                    "OpenRouter found no provider for this model that meets Harbor's request not "
+                    "to keep your data, or the model isn't available. Pick another model.")
             else:
                 assert "provider" not in bodies[0]
                 assert message != OPENROUTER_NO_PRIVATE_PROVIDER

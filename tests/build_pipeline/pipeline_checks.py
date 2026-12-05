@@ -1345,7 +1345,9 @@ print('external venv readable; private home and writes denied')
         self.assertIn("xattr -dr com.apple.quarantine", ad_hoc)
         notarized = release.first_launch_note(notarized=True, sha256="", repository="adjad/Harbor")
         self.assertIn("notarized by Apple", notarized)
-        self.assertIn("asks once more", notarized)
+        self.assertIn("again when macOS asks", notarized)
+        self.assertIn("turn Harbor off and on again under Full Disk Access", notarized)
+        self.assertNotIn("asks once more for Calendar, Reminders, Contacts, Full Disk Access", notarized)
         for text in ("Open Anyway", "quarantine", "will block it"):
             self.assertNotIn(text, notarized)
         with self.assertRaisesRegex(p.BuildError, "SHA-256"):
@@ -1378,6 +1380,10 @@ print('external venv readable; private home and writes denied')
             self.assertTrue(info[key])
         self.assertIn("Let Harbor act for me", info["NSCalendarsFullAccessUsageDescription"])
         self.assertIn("Contacts", info["NSAppleEventsUsageDescription"].replace("contacts", "Contacts"))
+        self.assertIn("reminders to reply to emails", info["NSRemindersUsageDescription"])
+        self.assertIn("files it makes for you", info["NSDesktopFolderUsageDescription"])
+        for action in ("flags or marks mail as read or unread", "locks the screen", "skips music"):
+            self.assertIn(action, info["NSAppleEventsUsageDescription"])
 
     def test_licence_files_are_required_in_release_and_recorded_in_previews(self):
         bundle = self.fixture()
@@ -2552,6 +2558,13 @@ print('external venv readable; private home and writes denied')
         self.assertNotIn("*.zip", diagnostics)
         # Each publishing job waits on its own environment's reviewers.
         self.assertEqual(workflow.count("environment: release\n"), 1)
+        # The signed job needs macOS 26.2 for the engine smoke: it stops first, before any
+        # rebuild or secret, on an older runner.
+        host = self.workflow_step(signed, "Require macOS 26.2 or later for the engine smoke")
+        self.assertIn("sw_vers -productVersion", host)
+        self.assertNotIn("secrets.", host)
+        first_step = signed.index("      - ")
+        self.assertEqual(signed.index("      - name: Require macOS 26.2 or later for the engine smoke"), first_step)
         self.assertEqual(workflow.count("environment: release-ad-hoc\n"), 1)
         self.assertIn("    environment: release-ad-hoc\n", adhoc)
         # GitHub runs a job at once when its environment names no reviewers, so each

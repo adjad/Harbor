@@ -341,10 +341,20 @@ func studyChecks(_ check: (Bool, String) -> Void) {
           "the connector names who receives what Study reads")
     check(sendsGemini.contains("sent to the Gemini API ") && sendsGemini.hasSuffix("under Google's terms."),
           "the Gemini connector names the Gemini API and Google's terms")
-    check(StudyText.geminiFreeKey.hasPrefix("On a free Gemini API key (outside the EU, UK and Switzerland)")
-          && StudyText.geminiFreeKey.hasSuffix("Use a key with billing turned on to avoid this.")
+    // Word for word GeminiKeyTerms.freeTier in NotchSettings/CloudConsent.swift.
+    check(StudyText.geminiFreeKey == "On a free Gemini API key, outside the EEA, Switzerland and the UK, Google may use "
+            + "what Harbor sends, including other people's mail and messages, to improve its products, and "
+            + "people at Google may read it. Use a key from a project with billing turned on."
           && StudyText.providerAge.contains("18"),
           "the free-key and minimum-age lines")
+    check(StudyText.problem(code: "no_private_provider")
+            == "OpenRouter found no provider for this model that meets Harbor's request not to keep your data, "
+            + "or the model isn't available. Pick another model.",
+          "the OpenRouter no-provider line is the shared sentence")
+    check(StudyText.connectorSendsMacCloud.contains("Settings \u{203A} Models \u{203A} Cloud")
+          && !StudyText.connectorSendsMacCloud.contains("OpenRouter")
+          && StudyText.connectorSendsAfterKey(providerID: "gemini", label: "Gemini API").hasSuffix("under Google's terms."),
+          "with this Mac's cloud connection, the connector names no provider it can't know")
     check(StudyText.aiMadeNote == "AI-made from your course pages. Check it against your materials.",
           "study material says it was made by AI")
     let copy = problems + [StudyText.geminiFreeKey, StudyText.providerAge, StudyText.aiMadeNote,

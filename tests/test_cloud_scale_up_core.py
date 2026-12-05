@@ -411,3 +411,46 @@ def test_research_reads_twice_the_chunks_in_one_call_per_source(gate):
     gate(True)
     calls, chunks = run()
     assert len(chunks) == 4 and len(calls) == 1         # twice the chunks, one call
+
+
+def test_switching_cloud_kinds_off_is_saved_without_testing_the_provider(monkeypatch):
+    """Saying no to a kind that was already on must not depend on the provider answering:
+    the same provider, model and key with fewer kinds is saved at once."""
+    from service import main
+    saved_now = {"enabled": True, "everything": False, "provider": "openrouter", "base_url": URL,
+                 "api_prefix": "/api/v1", "model_id": GEMINI, "context_window": 200_000,
+                 "credential_name": "cloud-0123456789abcdef0123456789abcdef",
+                 "roles": ["reasoning", "coding"], "super_model_enabled": False}
+    monkeypatch.setattr(main, "cloud_provider_settings", lambda: dict(saved_now))
+    probes, saves = [], []
+
+    class Probe:
+        def __init__(self, *a, **k):
+            probes.append(1)
+
+        async def models(self):
+            raise RuntimeError("the provider is down")
+
+        async def aclose(self):
+            return None
+    monkeypatch.setattr(main, "OMLXClient", Probe)
+    monkeypatch.setattr(main, "set_cloud_provider", lambda *a, **k: saves.append((a, k)))
+    monkeypatch.setattr(main, "start_laya_warmup", lambda: None)
+
+    async def settings():
+        return {"enabled": True}
+    monkeypatch.setattr(main, "get_cloud_inference", settings)
+    body = {"provider": "openrouter", "base_url": URL, "api_prefix": "/api/v1", "model_id": GEMINI,
+            "context_window": 200_000, "roles": ["reasoning"], "super_model_enabled": False,
+            "credential_name": "cloud-0123456789abcdef0123456789abcdef"}
+    asyncio.run(main.connect_cloud_inference(body))
+    assert not probes and len(saves) == 1
+    assert saves[0][0][3] == ["reasoning"] and saves[0][1] == {"super_model_enabled": False}
+    # Anything that could send something new is still tested first, and a failed test saves nothing:
+    # a kind switched on, another model, another key, or the same settings sent again.
+    for changed in ({"roles": ["reasoning", "coding", "research"]}, {"super_model_enabled": True},
+                    {"model_id": "another/model"}, {"credential_name": "cloud-ffffffffffffffffffffffffffffffff"},
+                    {"roles": ["reasoning", "coding"]}):
+        with pytest.raises(main.HTTPException):
+            asyncio.run(main.connect_cloud_inference({**body, **changed}))
+    assert len(probes) == 5 and len(saves) == 1

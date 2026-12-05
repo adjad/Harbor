@@ -391,6 +391,13 @@ def test_runtime_notices() -> None:
         except lic.LicenseError as exc:
             check("the runtime gate refuses strong copyleft", "strong-copyleft" in str(exc))
 
+    with tempfile.TemporaryDirectory() as raw:
+        try:
+            lic.load_reviewed(Path(raw) / "runtime-licenses.json", engine=False)
+            check("a missing licence review file is a licence error, not a crash", False)
+        except lic.LicenseError as exc:
+            check("a missing licence review file is a licence error, not a crash", "missing" in str(exc))
+
     reviewed_file = lic.load_reviewed(lic.RUNTIME_REVIEWED, engine=False)
     check("runtime-licenses.json loads and every entry has a note",
           all(isinstance(entry.get("note"), str) and entry["note"] for entry in reviewed_file["packages"].values()))
@@ -440,6 +447,25 @@ def test_osv_scan() -> None:
         except osv_scan.ScanError:
             check("an expired allowlist entry fails the scan", True)
     check("the committed allowlist loads", isinstance(osv_scan.load_allowlist(), dict))
+
+    malicious = {"PYSEC-mal": {"id": "PYSEC-mal", "aliases": ["MAL-2026-1"]},
+                 "GHSA-low": {"id": "GHSA-low", "database_specific": {"severity": "LOW"}}}
+
+    def post_malicious(url, body=None):
+        if url.endswith("/querybatch"):
+            answers = {"alpha": ["MAL-2026-2"], "beta-pkg": ["PYSEC-mal"], "gamma": ["GHSA-low"]}
+            return {"results": [{"vulns": [{"id": i} for i in answers.get(q["package"]["name"], [])]}
+                                for q in body["queries"]]}
+        identifier = url.rsplit("/", 1)[1]
+        if identifier.startswith("MAL-"):
+            raise AssertionError("a MAL- id needs no record fetch")
+        return malicious[identifier]
+
+    allow_mal = {"MAL-2026-2": {"packages": {"alpha"}, "reason": "r", "review_by": "2999-01-01"}}
+    failures, notes = osv_scan.scan(groups, allow_mal, post=post_malicious)
+    check("a malicious-package record fails, by id or alias, even when allowlisted",
+          len(failures) == 2 and any("MAL-2026-2 (MALICIOUS)" in f for f in failures)
+          and any("PYSEC-mal (MALICIOUS)" in f for f in failures) and len(notes) == 1)
 
     def short(url, body=None):
         return {"results": []}
