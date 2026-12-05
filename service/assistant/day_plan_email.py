@@ -287,7 +287,8 @@ async def deliver_due(store, *, identity, compose, sender, policy_allows, now=No
         return store.note("connected_accounts_changed_review_settings", now)
     if not policy_allows(config["recipient"]):
         return store.note("blocked_by_policy", now)
-    plan = compose(day, config["timezone"], now)
+    # The workspace build is synchronous work over the cached mail and texts: off the loop.
+    plan = await asyncio.to_thread(compose, day, config["timezone"], now)
     if plan.get("ready") is not True:
         return store.note("waiting_for_sources", now)
     subject, body = plan["subject"], plan["body"]
