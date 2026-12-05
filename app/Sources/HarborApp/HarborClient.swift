@@ -787,6 +787,20 @@ final class HarborClient {
     /// A decline runs nothing, whichever try took it.
     static let approvalDeclineSlow = "Harbor's service was slow to answer, but nothing was done."
 
+    /// A later answer on a card whose earlier Allow got no reply, when the service
+    /// then says nothing is waiting: the earlier Allow is the one that may have
+    /// been taken, not this answer.
+    static let approvalEarlierAllowMayHaveRun = "Your earlier Allow may already have gone through, so the action may have run. Check before asking again."
+
+    /// An Allow that got no reply at all: the service may still take it and run the
+    /// action, so the card that comes back never says the answer didn't arrive.
+    static let approvalNoReply = "Harbor's service didn't answer. Your Allow may still go through, so the action may run. Check before answering again."
+
+    /// What Ask says when the card comes back to be answered again.
+    nonisolated static func approvalBackNotice(_ delivery: ApprovalDelivery, allowMayHaveLanded: Bool) -> String {
+        delivery == .noReply && allowMayHaveLanded ? approvalNoReply : "Harbor didn't get that answer. Try again."
+    }
+
     /// `.delivered` once the request that raised the card took the answer. A
     /// transport error is tried once more; a refusal is not (swarm #10: the answer
     /// used to be fire-and-forget, so a lost POST left the turn waiting out the

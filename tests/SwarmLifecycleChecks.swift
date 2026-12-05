@@ -260,6 +260,18 @@ struct SwarmLifecycleChecks {
               && HarborClient.approvalGoneNotice(.noReply, approved: false) == nil,
               "delivered, lost or no reply: no gone notice, the card can be answered again")
 
+        // The card that comes back after an Allow nobody answered never says the
+        // answer didn't arrive; a refusal, or a Deny nobody answered, still does.
+        let back = HarborClient.approvalBackNotice(.noReply, allowMayHaveLanded: true)
+        check(back == HarborClient.approvalNoReply && !back.contains("didn't get") && !back.contains("nothing was done"),
+              "an Allow with no reply: the card comes back saying it may still go through")
+        check(HarborClient.approvalBackNotice(.noReply, allowMayHaveLanded: false) == "Harbor didn't get that answer. Try again.",
+              "a Deny with no reply on an unmarked card: the plain try-again line")
+        check(HarborClient.approvalBackNotice(.lost, allowMayHaveLanded: true) == "Harbor didn't get that answer. Try again.",
+              "a refusal the service answered: the plain try-again line")
+        check(!HarborClient.approvalEarlierAllowMayHaveRun.contains("nothing was done"),
+              "a later Deny on a marked card names the earlier Allow, never that nothing was done")
+
         // #32: the result post is checked and retried on transport errors and 5xx.
         var slept: [TimeInterval] = []
         calls = 0

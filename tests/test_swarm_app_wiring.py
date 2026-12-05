@@ -50,10 +50,17 @@ def test_a_lost_approval_brings_the_card_back_and_results_are_retried():
     # Ask says comes from HarborClient.approvalGoneNotice, for `.ended` and for
     # `.unconfirmed` alike.
     gone_at = resolve.index(
-        "if let gone = HarborClient.approvalGoneNotice(delivery, approved: approved || p.allowMayHaveLanded) {")
+        "if let said = HarborClient.approvalGoneNotice(delivery, approved: approved || p.allowMayHaveLanded) {")
     gone = resolve[gone_at:]
     gone = gone[:gone.index("return\n")]
     assert "self.showTransientNotice(gone" in gone and "self.phase = .idle" in gone
+    # A Deny on a card whose earlier Allow went unanswered names that Allow, and the card
+    # that comes back after an unanswered Allow never says the answer didn't arrive.
+    assert "? HarborClient.approvalEarlierAllowMayHaveRun : said" in gone
+    assert ("self.showTransientNotice(HarborClient.approvalBackNotice(delivery, "
+            "allowMayHaveLanded: again.allowMayHaveLanded)") in resolve
+    assert 'delivery == .noReply && allowMayHaveLanded ? approvalNoReply : "Harbor didn\'t get that answer. Try again."' \
+        in (APP / "HarborClient.swift").read_text()
     assert "self.pending = " not in gone and "self.phase = .confirming" not in gone
     assert gone_at < resolve.index("self.pending = again")
     assert "if delivery == .ended {" not in resolve, "an ok false on the retry is not the service's own no"

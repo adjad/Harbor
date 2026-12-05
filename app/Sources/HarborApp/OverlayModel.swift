@@ -1482,7 +1482,11 @@ final class OverlayModel: ObservableObject {
             // nothing ran, whichever answer this tap gave.
             let delivery = HarborClient.approvalDelivery(reply, earlierAllowUnanswered: p.allowMayHaveLanded)
             guard delivery != .delivered, let self, self.pending == nil, self.phase == .working else { return }
-            if let gone = HarborClient.approvalGoneNotice(delivery, approved: approved || p.allowMayHaveLanded) {
+            if let said = HarborClient.approvalGoneNotice(delivery, approved: approved || p.allowMayHaveLanded) {
+                // A Deny on a card whose earlier Allow went unanswered: say which
+                // answer may have been taken.
+                let gone = delivery == .unconfirmed && p.allowMayHaveLanded && !approved
+                    ? HarborClient.approvalEarlierAllowMayHaveRun : said
                 // No running request is waiting on this card any more, so another
                 // answer can't reach it and the card stays down. `.ended`: the
                 // service said so with no earlier try of this tap that could have
@@ -1507,7 +1511,8 @@ final class OverlayModel: ObservableObject {
                                                                        approved: approved, after: delivery)
             self.pending = again
             self.phase = .confirming
-            self.showTransientNotice("Harbor didn't get that answer. Try again.", duration: 6)
+            self.showTransientNotice(HarborClient.approvalBackNotice(delivery, allowMayHaveLanded: again.allowMayHaveLanded),
+                                     duration: delivery == .noReply ? 10 : 6)
         }
     }
 
