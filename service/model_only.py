@@ -1575,14 +1575,20 @@ def calendar_first(prompt: str) -> bool:
 # request. It names no owner, but nobody asks the web when "the meeting" is:
 # it is the user's own event (0.5.0-rc2 known issue). The whole request must
 # be this shape; anything more keeps its existing route.
-_OWN_EVENT_KIND = (r"(?:(?:team|staff|work|office|birthday|dinner|holiday|surprise|family)\s+)?"
+_OWN_EVENT_KIND = (r"(?:(?:team|staff|work|office|birthday|dinner|holiday|surprise|family|dentist|dental|"
+                   r"doctor(?:'s)?|vet)\s+)?"
                    r"(?:meeting|party|appointment|class|call|dinner|lunch|brunch|interview|"
                    r"stand-?up|shift|practice|rehearsal|check-?up|event)")
 _OWN_EVENT_DAY = (r"(?:today|tomorrow|tonight|this\s+(?:week|weekend|morning|afternoon|evening)|next\s+week|"
                   r"(?:(?:on|this|next)\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))")
+# Who the event is with: a name ("with Dana", "with Professor Lee") or one of
+# the user's own people ("with the recruiter"). "with the Lakers" is not.
+_OWN_EVENT_WITH = (r"with\s+(?:the\s+(?:recruiter|landlord|dentist|doctor|team|client|manager|boss|coach|tutor|"
+                   r"advisor|professor|teacher|therapist)|(?!(?:the|a|an)\b)[\w'-]+(?:\s+[\w'-]+)?)")
 _OWN_EVENT = re.compile(
     r"^(?:(?:when|what\s+time)\s+is\s+|when'?s\s+)?the\s+(?:next\s+)?" + _OWN_EVENT_KIND
-    + r"(?:\s+" + _OWN_EVENT_DAY + r")?\s*[?.!]?$", re.I)
+    + r"(?:\s+" + _OWN_EVENT_WITH + r")?(?:\s+" + _OWN_EVENT_DAY + r")?(?:\s+" + _OWN_EVENT_WITH + r")?\s*[?.!]?$",
+    re.I)
 
 
 def personal_event_question(prompt: str) -> bool:

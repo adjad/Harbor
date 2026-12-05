@@ -17,7 +17,12 @@ from tests.test_workflow20_knowledge import knowledge_entrypoint, storage  # noq
 # Named-time envelopes the typed parser cannot finish: before this fix they
 # forbade every tool on a model-led turn.
 OWN_EVENTS = ["When is the next meeting?", "when is the next meeting", "When is the party on Saturday?",
-              "When is the dinner on Friday?", "When is the next class?", "When is the next team meeting?"]
+              "When is the dinner on Friday?", "When is the next class?", "When is the next team meeting?",
+              # With the person it is with, and an appointment of the user's own.
+              "When is the meeting with Dana tomorrow?", "What time is the meeting with Priya?",
+              "When is the dentist appointment on Friday?", "When is the next meeting with Dana?",
+              "When is the call with the recruiter?", "When is the dinner with Sam on Friday?",
+              "When is the meeting tomorrow with Dana?", "When is the class with Professor Lee?"]
 # Same shape, other owners: "When's ..." is no named-time envelope (ordinary
 # routing), and a fully parsed "the meeting tomorrow" keeps its existing route.
 OWN_EVENTS_ELSEWHERE = ["When's the next team meeting?", "What time is the meeting tomorrow?",
@@ -27,8 +32,11 @@ NOT_OWN_EVENTS = [
     "When is the next lunar eclipse?", "When is the next train to Boston?", "When is the solar eclipse?",
     "When is the next review of my notes?", "When is the next Jordan's thing?",
     "When is the next game?", "When is a meeting?", "When is the meeting with the Lakers?",
+    "When is the meeting with the lakers?", "When is the meeting with the board?", "When is the game with the Lakers?",
+    "When is the meeting with Dana and Sam?", "When is the party with a DJ?", "When is the dentist?",
     # Compound or a second request.
     "When is the next meeting and email Mom?", "When is the party on Saturday? Also text Sam.",
+    "When is the next meeting with Dana and email Mom?",
     # Non-ASCII lookalikes ("Сlass" with a Cyrillic С).
     "When is the next Сlass?",
 ]
@@ -71,6 +79,7 @@ def test_rules_route_envelope_is_unchanged(prompt):
 
 @pytest.mark.parametrize("prompt", [
     "When is the next meeting? Do not use Calendar.", "When is the party on Saturday? Don't read my calendar.",
+    "When is the meeting with Dana tomorrow? Don't read my calendar.",
 ])
 def test_a_calendar_denial_still_closes_every_source(prompt):
     from service.router.router import routing_guard_contract
