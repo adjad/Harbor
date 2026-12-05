@@ -165,6 +165,14 @@ def _sent_bodies(kind, model="Invented-Model", **call):
     return [json.loads(body) for body in sent]
 
 
+def _as_before(kind):
+    """What a client of `kind` sends when sampling adds nothing: the base fields, and for
+    OpenRouter its standing provider routing, which every OpenRouter request carries."""
+    from service.inference.remote_policy import OPENROUTER_PROVIDER_ROUTING
+    extra = [("provider", dict(OPENROUTER_PROVIDER_ROUTING))] if kind[0] == "openrouter" else []
+    return [[*_BASE, ("stream", False), *extra], [*_BASE, ("stream", True), *extra]]
+
+
 def _items(body):
     """A body as its ordered items: equal items mean the same bytes on the wire."""
     return list(body.items())
@@ -173,7 +181,7 @@ def _items(body):
 @pytest.mark.parametrize("kind", [_MAC, *_ELSEWHERE])
 def test_unset_sampling_leaves_every_other_engines_body_as_it_was(kind):
     bodies = _sent_bodies(kind)
-    assert [_items(b) for b in bodies] == [[*_BASE, ("stream", False)], [*_BASE, ("stream", True)]]
+    assert [_items(b) for b in bodies] == _as_before(kind)
     # Gemma on any of them gets nothing added either: only the Linux engine needs it.
     bodies = _sent_bodies(kind, model=_GEMMA_LINUX)
     assert all(not {"temperature", "top_p", "top_k"} & set(b) for b in bodies)
@@ -187,7 +195,7 @@ def test_a_persons_sampling_reaches_the_macs_engine_only_as_before():
         for stream in (False, True)]
     for kind in _ELSEWHERE:
         bodies = _sent_bodies(kind)
-        assert [_items(b) for b in bodies] == [[*_BASE, ("stream", False)], [*_BASE, ("stream", True)]]
+        assert [_items(b) for b in bodies] == _as_before(kind)
 
 
 def test_the_linux_engine_gets_gemmas_sampling_not_llama_servers_defaults():
