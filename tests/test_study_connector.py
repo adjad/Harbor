@@ -237,12 +237,37 @@ def test_request_shape_and_headers():
     assert 0 <= body["temperature"] <= 1
 
 
+def test_openrouter_requests_deny_data_collection():
+    from service.inference.remote_policy import OPENROUTER_PROVIDER_ROUTING
+    server = Server(reply('{"a": 1}'))
+    call(server)
+    assert server.body()["provider"] == OPENROUTER_PROVIDER_ROUTING
+    assert server.body()["provider"]["data_collection"] == "deny"
+
+
+def test_openrouter_404_says_no_private_provider_and_does_not_retry():
+    server = Server(httpx.Response(404, json={"error": {"message": "No endpoints found"}}))
+    with pytest.raises(C.StudyConnectorError) as err:
+        call(server)
+    assert err.value.code == "no_private_provider" and len(server.requests) == 1
+    assert err.value.message == ("OpenRouter found no provider for this model that meets Harbor's "
+                                 "request not to keep your data, or the model isn't available. "
+                                 "Pick another model.")
+
+
 def test_gemini_provider_url():
     C.set_choice("gemini", "gemini-3.8-flash")
     server = Server(reply('{"a": 1}'))
     call(server)
     assert str(server.requests[0].url) == "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
     assert "x-title" not in server.requests[0].headers
+    assert "provider" not in server.body()
+    # A Gemini API 404 is not about OpenRouter's data policy.
+    C.set_choice("gemini", "gemini-3.8-flash")
+    server = Server(httpx.Response(404))
+    with pytest.raises(C.StudyConnectorError) as err:
+        call(server)
+    assert err.value.code == "bad_reply"
 
 
 def test_origin_pinning_refuses_other_urls(monkeypatch):
@@ -289,7 +314,8 @@ def test_retry_once_on_5xx_and_timeout():
     assert err.value.code == "unreachable"
 
 
-@pytest.mark.parametrize("status,code", [(401, "rejected"), (403, "rejected"), (429, "busy"), (404, "bad_reply")])
+@pytest.mark.parametrize("status,code", [(401, "rejected"), (403, "rejected"), (429, "busy"),
+                                         (404, "no_private_provider")])
 def test_error_mapping(status, code):
     server = Server(httpx.Response(status, json={"error": {"message": f"bad key {KEY}"}}))
     with pytest.raises(C.StudyConnectorError) as err:

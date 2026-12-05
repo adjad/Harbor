@@ -1,5 +1,9 @@
 # Harbor optimization backlog
 
+> **Working notes.** This page was written while Harbor was being built. It records plans,
+> measurements or decisions from that time and is not a statement of what Harbor does today.
+> For that, see the [README](../README.md) and the [privacy policy](../PRIVACY.md).
+
 Generated 2026-08-09/10 from a six-lens sweep of the codebase in which every finding was
 then adversarially verified against the source by an independent pass. 47 candidates →
 **23 REAL, 12 REFUTED, 5 UNCERTAIN**. The verdicts and the win estimates below are the

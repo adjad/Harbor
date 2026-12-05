@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import UIKit
 #if canImport(HarborLing)
 import HarborLing
 #endif
@@ -15,6 +16,13 @@ final class OnDeviceModel {
         case verifying(file: String)
         case installed(id: String, bytes: Int64)
         case failed(String)
+
+        var isTransferring: Bool {
+            switch self {
+            case .downloading, .verifying: true
+            default: false
+            }
+        }
     }
 
     struct Installed: Equatable, Identifiable {
@@ -27,7 +35,14 @@ final class OnDeviceModel {
     }
 
     /// The current activity, or the model in use when idle.
-    private(set) var state: State = .notInstalled
+    private(set) var state: State = .notInstalled {
+        // Auto-Lock would pause a multi-gigabyte download, so the screen stays on until it ends.
+        didSet {
+            if state.isTransferring != oldValue.isTransferring {
+                UIApplication.shared.isIdleTimerDisabled = state.isTransferring
+            }
+        }
+    }
     /// Every verified model on the phone.
     private(set) var installed: [Installed] = []
     /// Model folders a stopped download left without a valid receipt: downloading again resumes

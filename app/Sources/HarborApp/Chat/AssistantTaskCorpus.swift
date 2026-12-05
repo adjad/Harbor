@@ -46,6 +46,18 @@ struct AssistantTaskCorpusCase: Decodable, Identifiable {
 }
 
 enum AssistantTaskCorpusCommand {
+    /// The corpus runner is a developer test tool. Only QA builds (HARBOR_NOTCH_QA) and
+    /// preview builds (HarborPreviewBuild in the signed Info.plist) offer it; in a release
+    /// build "/corpus" is ordinary text in the chat window and in the notch. Read once,
+    /// from the build itself, never from the environment. Contract checks set it.
+    nonisolated(unsafe) static var availableInThisBuild: Bool = {
+        #if HARBOR_NOTCH_QA
+        return true
+        #else
+        return Bundle.main.object(forInfoDictionaryKey: "HarborPreviewBuild") as? Bool == true
+        #endif
+    }()
+
     enum Selection {
         case help
         case profile

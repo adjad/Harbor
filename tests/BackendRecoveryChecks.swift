@@ -178,6 +178,15 @@ enum BackendRecoveryChecks {
             )["HARBOR_BROWSER_BRIDGE_CONTROL"] == nil,
             "an inherited browser bridge endpoint must never reach the backend; the app sets it per launch"
         )
+        let loader = BackendManager.backendEnvironment(base: [
+            "DYLD_INSERT_LIBRARIES": "/tmp/planted.dylib", "DYLD_LIBRARY_PATH": "/tmp/planted",
+            "DYLD_FRAMEWORK_PATH": "/tmp/planted", "dyld_fallback_library_path": "/tmp/planted",
+            "HARBOR_HOME": "/tmp/harbor-home-fixture", "PATH": "/usr/bin",
+        ])
+        precondition(!loader.keys.contains { $0.uppercased().hasPrefix("DYLD_") },
+                     "no inherited dynamic-loader variable reaches the backend")
+        precondition(loader["HARBOR_HOME"] == "/tmp/harbor-home-fixture" && loader["PATH"] == "/usr/bin",
+                     "the QA harnesses' HARBOR_* variables still pass")
 
         let offset = BackendManager.fileSize(at: logURL)
         let handle = try FileHandle(forWritingTo: logURL)

@@ -13,8 +13,10 @@ struct SettingsView: View {
                         ForEach(EngineKind.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
                     }
                     .pickerStyle(.segmented)
-                    Text(model.engine.privacyLine).font(.footnote).foregroundStyle(.secondary)
-                } header: { Text("Where Harbor runs") }
+                    Text(model.engine.privacyLine(cloud: model.cloudSettings)).font(.footnote).foregroundStyle(.secondary)
+                } header: { Text("Where Harbor runs") } footer: {
+                    Text(chatSavingFooter)
+                }
 
                 Section {
                     NavigationLink { MacSettingsView() } label: {
@@ -29,12 +31,20 @@ struct SettingsView: View {
                 } header: { Text("Engines") }
 
                 Section {
-                    LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–")
+                    LabeledContent("Version", value: HarborLinks.versionText)
+                    Link("Privacy policy", destination: HarborLinks.privacy)
+                    Link("Terms of use", destination: HarborLinks.terms)
+                    Link("Get help", destination: HarborLinks.support)
+                    Link("Report a problem", destination: HarborLinks.reportProblem)
+                    NavigationLink("Acknowledgements") { AcknowledgementsView() }
+                } header: { Text("About") } footer: {
+                    Text("Links open in your browser. Harbor never sends a report on its own; you choose what to write.")
                 }
             }
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
+        .cloudConsentDialog()
     }
 
     private func row(_ title: String, symbol: String, detail: String) -> some View {
@@ -42,6 +52,19 @@ struct SettingsView: View {
             Label(title, systemImage: symbol)
             Spacer()
             Text(detail).foregroundStyle(.secondary).lineLimit(1)
+        }
+    }
+
+    /// Where chats are kept, saying only what this install can stand behind.
+    private var chatSavingFooter: String {
+        let mac = "Mac-mode chats are also kept by Harbor on your Mac."
+        switch model.chatSaving {
+        case .savedOutOfBackups:
+            return "Chats are saved on this iPhone and left out of iCloud and computer backups. \(mac) Swipe a chat in Chats to delete it from this iPhone."
+        case .saved:
+            return "Chats are saved on this iPhone. \(mac) Swipe a chat in Chats to delete it from this iPhone."
+        case .off:
+            return "Harbor couldn't set up chat saving on this iPhone, so chats here are gone when Harbor closes. Mac-mode chats are kept by Harbor on your Mac."
         }
     }
 
@@ -72,6 +95,7 @@ struct MacSettingsView: View {
     @State private var link = ""
     @State private var linkError: String?
     @State private var showScanner = false
+    @State private var confirmUnpair = false
 
     var body: some View {
         @Bindable var model = model
@@ -82,7 +106,7 @@ struct MacSettingsView: View {
                     LabeledContent("Address", value: pairing.host ?? pairing.ip ?? "–")
                     LabeledContent("Status") { statusView }
                     Button("Check connection") { Task { await model.refreshMac() } }
-                    Button("Unpair this iPhone", role: .destructive) { model.unpair() }
+                    Button("Unpair this iPhone", role: .destructive) { confirmUnpair = true }
                 }
             }
             Section {
@@ -101,15 +125,18 @@ struct MacSettingsView: View {
             } header: {
                 Text(model.pairing == nil ? "Pair your Mac" : "Pair again")
             } footer: {
-                Text("""
-                1. Install Tailscale on your Mac and this iPhone, signed in to the same account.
-                2. On the Mac, in the Harbor project folder: python -m service.phone_gateway pair
-                3. Scan the code it shows, or open it with the Camera app.
-                4. Keep the gateway running: python -m service.phone_gateway serve
-                """)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Mac mode needs Harbor running on your Mac and Tailscale on your Mac and this iPhone, signed in to the same account. Making the pairing code still takes a command-line step on the Mac; the setup guide has it.")
+                    Link("Open the setup guide", destination: HarborLinks.macSetupGuide)
+                }
             }
         }
         .navigationTitle("Mac")
+        .confirmationDialog("Unpair this iPhone?", isPresented: $confirmUnpair, titleVisibility: .visible) {
+            Button("Unpair", role: .destructive) { model.unpair() }
+        } message: {
+            Text("Mac mode stops working until you pair again with a new code from your Mac.")
+        }
         .sheet(isPresented: $showScanner) {
             QRScannerView { code in
                 showScanner = false
@@ -148,6 +175,7 @@ struct CloudSettingsView: View {
     @State private var key = ""
     @State private var testResult: String?
     @State private var testing = false
+    @State private var confirmRemoveKey = false
 
     var body: some View {
         @Bindable var model = model
@@ -169,7 +197,7 @@ struct CloudSettingsView: View {
                 Stepper("Max reply: \(model.cloudSettings.maxTokens) tokens",
                         value: $model.cloudSettings.maxTokens, in: 256...8192, step: 256)
             } header: { Text("Provider") } footer: {
-                Text("Any OpenAI-compatible chat completions API. Cloud mode has no access to your mail, calendar or files.")
+                Text("Any OpenAI-compatible chat completions API. Cloud chats go to \(model.cloudSettings.destinationName), under its terms. Harbor asks before the first one goes to a new host. Cloud mode has no access to your mail, calendar or files.")
             }
             Section {
                 SecureField(model.hasCloudKey ? "Saved. Type to replace" : "API key", text: $key)
@@ -181,10 +209,21 @@ struct CloudSettingsView: View {
                 }
                 .disabled(key.isEmpty)
                 if model.hasCloudKey {
-                    Button("Remove key", role: .destructive) { model.saveCloudKey("") }
+                    Button("Remove key", role: .destructive) { confirmRemoveKey = true }
                 }
             } header: { Text("API key") } footer: {
                 Text("Stored only in this iPhone's Keychain. It never syncs to iCloud or your other devices.")
+            }
+            if !model.cloudConsentHosts.isEmpty {
+                Section {
+                    ForEach(model.cloudConsentHosts.sorted(), id: \.self) { host in
+                        Button("Stop sending Cloud chats to \(host)", role: .destructive) {
+                            model.withdrawCloudConsent(host)
+                        }
+                    }
+                } header: { Text("Allowed hosts") } footer: {
+                    Text("Harbor asks again before the next Cloud chat goes to a host you stop. If Cloud chats were going there, Harbor leaves Cloud mode. What a provider already received stays under its terms.")
+                }
             }
             Section {
                 Button {
@@ -201,6 +240,11 @@ struct CloudSettingsView: View {
             }
         }
         .navigationTitle("Cloud")
+        .confirmationDialog("Remove the API key?", isPresented: $confirmRemoveKey, titleVisibility: .visible) {
+            Button("Remove key", role: .destructive) { model.saveCloudKey("") }
+        } message: {
+            Text("The key is deleted from this iPhone's Keychain. Cloud mode stops until you add a key again.")
+        }
     }
 }
 
@@ -208,6 +252,7 @@ struct CloudSettingsView: View {
 
 struct OnDeviceSettingsView: View {
     @Environment(AppModel.self) private var model
+    @State private var pendingDelete: OnDeviceModel.Installed?
 
     private var recommended: OnDeviceModelKind { OnDeviceModel.recommendedKind }
     private var pinned: PinnedModel { .gemma4E2B }
@@ -233,7 +278,7 @@ struct OnDeviceSettingsView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Downloading \(file)")
                         ProgressView(value: total > 0 ? Double(received) / Double(total) : 0)
-                        Text("\(OnDeviceModel.format(received)) of \(OnDeviceModel.format(total)). Keep Harbor open.")
+                        Text("\(OnDeviceModel.format(received)) of \(OnDeviceModel.format(total)). Keep Harbor open; the screen stays on until it's done.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Button("Cancel", role: .destructive) { onDevice.cancelDownload() }
@@ -264,7 +309,17 @@ struct OnDeviceSettingsView: View {
             } header: {
                 Text("Get a model")
             } footer: {
-                Text(downloadFooter)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(downloadFooter)
+                    if pinnedFits {
+                        if let page = pinned.pageURL {
+                            Link("Where it comes from: \(pinned.repository)", destination: page)
+                        }
+                        if let license = pinned.licenseURL {
+                            Link("\(pinned.kind.displayName) licence (Apache 2.0)", destination: license)
+                        }
+                    }
+                }
             }
 
             Section {
@@ -282,6 +337,13 @@ struct OnDeviceSettingsView: View {
         }
         .navigationTitle("iPhone")
         .onAppear { if !onDevice.isBusy { onDevice.refresh() } }
+        .confirmationDialog("Delete \(pendingDelete?.title ?? "this model")?",
+                            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+                            titleVisibility: .visible, presenting: pendingDelete) { item in
+            Button("Delete", role: .destructive) { model.onDevice.delete(item.id) }
+        } message: { item in
+            Text("This frees \(OnDeviceModel.format(item.bytes)). To use it again you'll have to download or copy all \(OnDeviceModel.format(item.bytes)) again.")
+        }
     }
 
     private var pinnedFits: Bool { pinned.kind.fits(physicalMemory: OnDeviceModel.physicalMemory) }
@@ -297,7 +359,7 @@ struct OnDeviceSettingsView: View {
         let fit = recommended == pinned.kind
             ? "Recommended for this iPhone."
             : "Ling, copied from your Mac, is stronger on this iPhone."
-        return "\(fit) About \(size) from Hugging Face over Wi-Fi, checked file by file. Only the download uses the internet; your chats never do."
+        return "\(fit) About \(size) from Hugging Face over Wi-Fi: a 4-bit build of Google's \(pinned.kind.displayName), checked file by file. Only the download uses the internet; your chats never do."
     }
 
     @ViewBuilder private func installedRow(_ item: OnDeviceModel.Installed, inUse: Bool) -> some View {
@@ -316,7 +378,7 @@ struct OnDeviceSettingsView: View {
             }
         }
         .swipeActions {
-            Button("Delete", role: .destructive) { model.onDevice.delete(item.id) }
+            Button("Delete", role: .destructive) { pendingDelete = item }
                 .disabled(model.onDevice.isBusy || model.isSending)
         }
     }

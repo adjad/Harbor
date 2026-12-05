@@ -49,6 +49,7 @@ struct StudyConnectorCard: View {
             if connector?.usesCloudFallback == true { cloudLine }
             if providers.count > 1 { providerSwitcher }
             if let provider {
+                disclosure(provider)
                 keyArea(provider)
                 modelRow(provider)
             }
@@ -84,6 +85,24 @@ struct StudyConnectorCard: View {
                 .font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// What goes to the chosen provider, under whose terms, and the age those terms set.
+    /// While Study uses this Mac's cloud connection, that connection's provider isn't
+    /// known here, so the line names where it is set instead of a provider.
+    private func disclosure(_ provider: StudyProvider) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if connector?.usesCloudFallback == true {
+                Text(StudyText.connectorSendsMacCloud)
+                Text(StudyText.connectorSendsAfterKey(providerID: provider.id, label: provider.label))
+            } else {
+                Text(StudyText.connectorSends(providerID: provider.id, label: provider.label))
+            }
+            if provider.id == "gemini" { Text(StudyText.geminiFreeKey) }
+            Text(StudyText.providerAge)
+        }
+        .font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var providerSwitcher: some View {

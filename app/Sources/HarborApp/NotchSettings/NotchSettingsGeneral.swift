@@ -67,6 +67,8 @@ struct NotchSettingsGeneral: View {
                     ideateKindRow
                 }
             }
+            NotchSettingsChrome.groupTitle("About Harbor")
+            NotchSettingsAbout()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onReceive(NotificationCenter.default.publisher(for: .harborWildcardTabsChanged)) { _ in

@@ -63,8 +63,10 @@ _RETIRED_DIR = ".retired"
 # body changes (tests/test_conversational_skills.py checks the current ones).
 _SHIPPED_BODIES: dict[str, frozenset[str]] = {
     "humanizer": frozenset({"d6763c18aeb53e0ff94678b9261c63a84777febb668783807d545c67cfa704a1"}),
-    "idea-refine": frozenset({"df143c8dc07f7c2b8cb62c069a9b3af8aa1d2d21871829ec40016c7be9cc89c5"}),
-    "interview-me": frozenset({"b73e94b8ac73a65bf61b8068b1a4cbbce13cb062f3879c730346dacc000f580a"}),
+    "idea-refine": frozenset({"df143c8dc07f7c2b8cb62c069a9b3af8aa1d2d21871829ec40016c7be9cc89c5",
+                              "d699bb87c09e4cfaca65b691862e8cf0276f87ca16cc5df14e46f5acbb773fd5"}),
+    "interview-me": frozenset({"b73e94b8ac73a65bf61b8068b1a4cbbce13cb062f3879c730346dacc000f580a",
+                               "533c3a268ac0bb99a4b604e662570d7dd212aaa48b566934aa2b153975d66e37"}),
     "inbox-cleanup": frozenset({"c4ea8745c3485352fd38fc7536136164655528f881f647f564d4be7fdaf59fd3",
                                 "65a3bb6f61f144d9b0ec284dba1bc04afb99e84934f174cf80b446854682a6eb",
                                 "26be6534c2dea60777e76ed7f31aebb62a1925a080c3d3c4f8c2f6f66c8ae6d4"}),

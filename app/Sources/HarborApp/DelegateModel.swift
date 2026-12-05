@@ -187,7 +187,7 @@ final class DelegateModel: ObservableObject {
             DelegateKind(id: "free_now", label: "Is free right now", on: true, acts: false),
             DelegateKind(id: "free_windows", label: "Free times today or on a day", on: true, acts: false),
             DelegateKind(id: "leave_note", label: "Leave you a note", on: true, acts: false),
-            DelegateKind(id: "request_meeting", label: "Ask for a meeting (you approve each one)", on: known, acts: true),
+            DelegateKind(id: "request_meeting", label: "Ask for a meeting (you approve each one unless you let that person book without asking)", on: known, acts: true),
         ]
         if known {
             s.enabled = true

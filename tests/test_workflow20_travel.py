@@ -254,3 +254,4 @@ def test_osrm_estimate_remains_explicitly_without_live_traffic(monkeypatch):
     monkeypatch.setattr(travel, "_get", get)
     result = asyncio.run(travel.travel_time(HOME, "SFO"))
     assert "free-flow estimate" in result and "live traffic not included" in result
+    assert result.endswith("© OpenStreetMap contributors.")

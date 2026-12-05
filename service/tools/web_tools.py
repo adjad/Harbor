@@ -1763,6 +1763,9 @@ async def _get_weather_impl(location: str, period: str = "", include: list[str] 
     if extras:
         out.extend(await _weather_extras(extras, area, resolved or place,
                                          _first(area, "country")))
+    if geo_label:
+        from service.tools.web_extras import OPEN_METEO_PLACE_ATTRIBUTION
+        out.append(f"  {OPEN_METEO_PLACE_ATTRIBUTION}.")   # the place came from its geocoder
     return "\n".join(out)
 
 

@@ -110,7 +110,9 @@ class DiscordAdapter(PlatformAdapter):
                              "reads and posts as this bot, never as you."),
     ), steps=(
         "In the Discord Developer Portal, create an application; on its Bot page, turn on the "
-        "Message Content intent.",
+        "Message Content intent, then turn off Public Bot (so only you can add the bot to a "
+        "server) and Requires OAuth2 Code Grant. You are the bot's developer, under Discord's "
+        "Developer Terms of Service and Developer Policy.",
         "Invite the bot to your servers (OAuth2 › URL Generator: scopes bot and "
         "applications.commands; permissions View Channels, Send Messages, Send Messages in "
         "Threads, Read Message History).",

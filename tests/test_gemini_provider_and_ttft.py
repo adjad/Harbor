@@ -7,8 +7,9 @@ is read. Every transport is a fake. Covers:
 - thought signatures (`extra_content` on each tool call) captured, streamed and whole,
   and sent back unchanged on the next request of the turn, and nowhere else;
 - the shared keep-alive pool, the warm-up endpoint, the readiness proof, no-tools
-  streaming, OpenRouter's provider routing and prompt-cache mark, all only under
-  cloud-everything; everything else unchanged.
+  streaming and OpenRouter's prompt-cache mark, all only under cloud-everything;
+  OpenRouter's provider routing (latency first, no data collection) on every request;
+  everything else unchanged.
 """
 import asyncio
 import contextlib
@@ -228,9 +229,12 @@ class GeminiPayload(CloudBase):
         with self.assertRaises(EndpointConfigurationError):
             router.validate_payload({**rbody, "reasoning": {"effort": "low"}})
         self.everything(True)
-        router.validate_payload({**rbody, "provider": {"sort": "latency"}, "reasoning": {"effort": "low"}})
+        routing = {"sort": "latency", "data_collection": "deny"}
+        router.validate_payload({**rbody, "provider": routing, "reasoning": {"effort": "low"}})
         for bad in ({"reasoning_effort": "low"}, {"provider": {"sort": "price"}},
-                    {"provider": {"sort": "latency", "only": ["x"]}}):
+                    {"provider": {"sort": "latency"}},
+                    {"provider": {"sort": "latency", "data_collection": "allow"}},
+                    {"provider": {**routing, "only": ["x"]}}):
             with self.subTest(bad=bad), self.assertRaises(EndpointConfigurationError):
                 router.validate_payload({**rbody, **bad})
         other = policy.profile_from_config({**self.profile, "base_url": "https://inference.example",
@@ -845,15 +849,17 @@ class OpenRouterTTFT(CloudBase):
         self.events_for([answer("ok")], None)
         self.assertFalse(self.bodies[0]["stream"])
 
-    def test_provider_routing_only_under_the_gate(self):
+    def test_provider_routing_on_every_request(self):
+        routing = {"sort": "latency", "data_collection": "deny"}
+        self.assertEqual(policy.OPENROUTER_PROVIDER_ROUTING, routing)
         self.everything(True)
         self.events_for([answer("ok")], [TOOL])
-        self.assertEqual(self.bodies[0]["provider"], {"sort": "latency"})
+        self.assertEqual(self.bodies[0]["provider"], routing)
         self.assertEqual(self.bodies[0]["reasoning"], {"effort": "low"})
         self.everything(False)
         policy.remote_only_profile.cache_clear()
         self.events_for([answer("ok")], [TOOL])
-        self.assertNotIn("provider", self.bodies[0])
+        self.assertEqual(self.bodies[0]["provider"], routing)
 
     def test_anthropic_system_prompt_cache_mark_only_under_the_gate(self):
         self.use({"model_id": "anthropic/claude-haiku-5.5"})
@@ -937,6 +943,25 @@ def test_switch_probe_refuses_a_bad_key_or_model(monkeypatch):
         with pytest.raises(HTTPException) as caught:
             asyncio.run(main_module._remote_only_switch_probe(checked, "gemini-3.8-flash", "k"))
         assert words in caught.value.detail and "secret echo" not in caught.value.detail
+
+
+def test_switch_probe_to_openrouter_carries_the_data_policy_and_names_its_404(monkeypatch):
+    """The probe asks OpenRouter for the same private providers every later request does,
+    so a model none of them serves fails at Connect, in the shared words."""
+    import asyncio, json
+    from fastapi import HTTPException
+    from service.inference.remote_policy import OPENROUTER_NO_PRIVATE_PROVIDER, OPENROUTER_PROVIDER_ROUTING
+    main_module, checked, seen = _switch_probe(monkeypatch, 200, {"choices": [{"message": {"content": "OK"}}]})
+    checked.base_url, checked.api_prefix, checked.provider = "https://openrouter.ai", "/api/v1", "openrouter"
+    asyncio.run(main_module._remote_only_switch_probe(checked, "vendor/model", "k"))
+    sent = json.loads(seen[0].content)
+    assert sent["provider"] == OPENROUTER_PROVIDER_ROUTING and sent["provider"]["data_collection"] == "deny"
+    assert "reasoning_effort" not in sent
+    main_module, checked, _ = _switch_probe(monkeypatch, 404, {"error": {"message": "secret echo"}})
+    checked.base_url, checked.api_prefix, checked.provider = "https://openrouter.ai", "/api/v1", "openrouter"
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(main_module._remote_only_switch_probe(checked, "vendor/model", "k"))
+    assert caught.value.detail == OPENROUTER_NO_PRIVATE_PROVIDER
 
 
 def test_switch_probe_reads_gemini_s_400_for_an_invalid_or_expired_key_as_the_key(monkeypatch):

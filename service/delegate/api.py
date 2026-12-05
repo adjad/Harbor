@@ -41,7 +41,8 @@ _OUTCOME_WORDS = {"answered": "Answered", "refused": "Not answered", "asked_owne
                   "owner_once": "You allowed once", "owner_always": "You allowed always",
                   "owner_never": "You said never", "owner_approved": "You approved",
                   "owner_declined": "You declined"}
-_KIND_WORDS = {**K.LABELS, K.MOVE_MEETING: "Move a meeting", K.CANCEL_MEETING: "Cancel a meeting",
+_KIND_WORDS = {**K.LABELS, K.REQUEST_MEETING: "Ask for a meeting",
+               K.MOVE_MEETING: "Move a meeting", K.CANCEL_MEETING: "Cancel a meeting",
                K.HELP: "What can you do", K.OTHER: "Something Harbor doesn't answer",
                "delivery": "Later reply", "": "Question"}
 

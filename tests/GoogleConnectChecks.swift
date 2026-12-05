@@ -18,7 +18,7 @@ struct GoogleConnectChecks {
     }
 
     static func main() {
-        let builtinNoAccounts = status(#"{"accounts":[],"client_id":"","client_source":"builtin","consent_notice":"Google will warn that Harbor isn't verified yet. Choose Continue."}"#)
+        let builtinNoAccounts = status(#"{"accounts":[],"client_id":"","client_source":"builtin","consent_notice":"Google may warn that Harbor isn't verified yet."}"#)
         let builtinOneAccount = status(#"{"accounts":[\#(row("me@gmail.com", "connected", "Connected"))],"client_source":"builtin"}"#)
         let noClient = status(#"{"accounts":[],"client_id":"","client_source":"none"}"#)
         let userClient = status(#"{"accounts":[],"client_id":"mine.apps.googleusercontent.com","has_secret":true,"client_source":"user"}"#)
@@ -48,7 +48,7 @@ struct GoogleConnectChecks {
         check(status(#"{"accounts":[],"client_id":"legacy"}"#).clientSource == "user", "older backend: a saved id is the user's")
 
         // The unverified-app notice before the browser opens.
-        check(GoogleConsentCopy.notice(builtinNoAccounts) == "Google will warn that Harbor isn't verified yet. Choose Continue.",
+        check(GoogleConsentCopy.notice(builtinNoAccounts) == "Google may warn that Harbor isn't verified yet.",
               "built-in sign-in shows the unverified notice")
         check(GoogleConsentCopy.notice(status(#"{"accounts":[],"client_source":"builtin"}"#)) == GoogleConsentCopy.unverified,
               "the notice is shown even if the backend omits it")

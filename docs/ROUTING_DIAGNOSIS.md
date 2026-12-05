@@ -1,5 +1,9 @@
 # Harbor tool-routing diagnosis (Phase 1, 2026-10-05)
 
+> **Working notes.** This page was written while Harbor was being built. It records plans,
+> measurements or decisions from that time and is not a statement of what Harbor does today.
+> For that, see the [README](../README.md) and the [privacy policy](../PRIVACY.md).
+
 Base: `origin/main` fa66cb3 (1.2.0 RC). Router-only measurement: no model, no
 embedding server, no network (sockets disabled), no user data. Every number
 below is reproducible with:

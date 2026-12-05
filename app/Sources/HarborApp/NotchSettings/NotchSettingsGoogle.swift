@@ -238,14 +238,18 @@ struct NotchSettingsGoogle: View {
             }
         } else {
             NotchSettingsRow(first ? "Google account" : "Add another account",
-                             help: "Brief reads your mail and calendar; Ask can use Google tools and asks before anything that changes.",
+                             help: "Brief reads your mail and calendar, and Ask can read your Google files, chats and contacts. "
+                                 + "Harbor can change Google Tasks the way it changes reminders. Sending mail or editing "
+                                 + "Drive files would need another Google sign-in and your yes on a card.",
                              detailLines: nil) {
                 Text(NotchGoogleModel.consentText)
             } control: {
-                pill(google.authorizing ? "Waiting for Google…" : first ? "Connect Google account" : "Connect another account",
+                pill(google.authorizing ? "Waiting for Google…" : OnboardingGoogleCopy.signInTitle,
                      primary: true, disabled: google.authorizing || !google.canConnect) {
                     if refreshes { google.connect() }
                 }
+                .accessibilityHint(first ? "Opens Google's sign-in page in your browser"
+                                         : "Adds another Google account. Opens Google's sign-in page in your browser")
             }
             if !google.consentNotice.isEmpty && !google.authorizing {
                 NotchSettingsChrome.note(google.consentNotice)

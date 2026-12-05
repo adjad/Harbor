@@ -125,8 +125,16 @@ REPLAY_TOOL_EXTRA_KEY = "_replay_tool_call_extra"
 # (one Harbor synthesizes, or one whose signature was lost): it tells the API to skip
 # validating that step instead of refusing the whole request.
 GEMINI_SKIP_SIGNATURE = "skip_thought_signature_validator"
-# OpenRouter's provider routing under cloud-everything: the fastest-answering host.
-OPENROUTER_PROVIDER_ROUTING = {"sort": "latency"}
+# OpenRouter's provider routing, on every OpenRouter request: the fastest-answering host
+# among those that do not keep or train on what they are sent ("data_collection": "deny";
+# OpenRouter's default, "allow", also admits providers that store inputs and may train
+# on them). The payload guard below accepts exactly this object.
+OPENROUTER_PROVIDER_ROUTING = {"sort": "latency", "data_collection": "deny"}
+# What the person reads when OpenRouter answers 404: no provider for the model meets that
+# policy ("No endpoints found ..."), or the model is unknown or delisted. The body is never
+# read, so the sentence must be true for every 404 cause.
+OPENROUTER_NO_PRIVATE_PROVIDER = ("OpenRouter found no provider for this model that meets Harbor's request not to keep your "
+                                  "data, or the model isn't available. Pick another model.")
 REASONING_REPLAY_TOO_LARGE = ("This model's reasoning is too large to continue the answer; "
                               "try a shorter request or another model")
 

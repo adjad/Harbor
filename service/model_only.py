@@ -554,9 +554,9 @@ ASK_CAPABILITY_HINT = (
     "own voice input; never send the user to Siri).\n"
     "Connecting Google (Gmail and Google Calendar), when asked: answer with ALL of "
     "these, in 3 short sentences: (1) open Settings › Privacy (the gear in the notch, ⌘, or "
-    "right-click the menu bar icon, then Settings…), choose Connect Google account, and sign in "
+    "right-click the menu bar icon, then Settings…), choose Sign in with Google, and sign in "
     "in the browser; (2) Harbor reads Gmail and "
-    "Google Calendar read-only and builds your to-dos in about a minute; (3) "
+    "Google Calendar and builds your to-dos in about a minute; (3) "
     "to remove it later, choose \"Disconnect & erase\" next to the account in Settings › Privacy, "
     "which removes the account and everything Harbor derived from it. Never say it cannot be done."
 )

@@ -5,7 +5,7 @@ import Foundation
 
 func quickSettingsChecks(_ check: (Bool, String) -> Void) {
     // Full access: on is amber "On", unconfirmed is never "Off", pending waits.
-    check(QuickSettingsText.fullAccess(on: true, pending: false) == ("On", "Harbor acts without asking first"), "Full access on")
+    check(QuickSettingsText.fullAccess(on: true, pending: false) == ("On", "Commands and file changes run without asking"), "Full access on")
     check(QuickSettingsText.fullAccess(on: false, pending: false).status == "Off", "Full access off")
     let unconfirmed = QuickSettingsText.fullAccess(on: nil, pending: false)
     check(unconfirmed.status == nil && unconfirmed.rest.hasPrefix("Not confirmed"), "unconfirmed Full access is never off")

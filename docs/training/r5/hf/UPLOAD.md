@@ -1,5 +1,10 @@
 # Hugging Face upload: r5 step 1800 (prepared 2026-11-12, NOT uploaded)
 
+> **Update:** the model was published as `Neo-Arid/Gemma-Wisp`, not under the repo name proposed below
+> (`service/setup/catalog.py` `GEMMA_E4B_HARBOR`). The card in this folder carries that id. Still to do on Hugging
+> Face (owner): add a `LICENSE` file (Apache-2.0) next to the card's `license: apache-2.0`, and link
+> [docs/training/AB2013.md](../../AB2013.md) from the live card.
+
 **Proposed repo:** `Neo-Arid/gemma-4-E4B-it-r5-step-01800-oQ4e-mtp`. It must be public, because Harbor's setup downloads it.
 - The owner is confirmed by the user (2026-11-12, relayed by the coordinator): "use my account name for HF is Neo-Arid".
 - The repo name must stay equal to the model id: oMLX serves a download under its folder name, and Harbor's roles name that id.

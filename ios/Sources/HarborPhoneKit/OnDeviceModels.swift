@@ -254,6 +254,20 @@ public struct PinnedModel: Equatable, Sendable {
     /// (cdn-lfs.huggingface.co, cdn-lfs-us-1.hf.co, cas-bridge.xethub.hf.co).
     public static let downloadHosts = ["huggingface.co", "hf.co"]
 
+    /// The repository's page on Hugging Face, shown before a download so people can see the source.
+    public var pageURL: URL? {
+        guard isValid else { return nil }
+        return URL(string: "https://huggingface.co/\(repository)")
+    }
+
+    /// The licence the model weights come under, shown before a download.
+    public var licenseURL: URL? {
+        switch kind {
+        case .gemma: URL(string: "https://gemma.ai/resources/apache-2/")
+        case .ling: nil
+        }
+    }
+
     /// `https://huggingface.co/<repo>/resolve/<commit>/<file>`, or nil for a name not in the list.
     public func url(for name: String) -> URL? {
         guard isValid, files.contains(where: { $0.name == name }) else { return nil }

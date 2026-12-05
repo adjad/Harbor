@@ -1331,6 +1331,13 @@ async def test_the_bound_card_and_receipt_name_the_server_and_the_bot(adapter, f
     assert path == f"/channels/{G2_GENERAL}/messages"
 
 
+def test_setup_steps_say_to_keep_the_bot_private():
+    """A public bot can be added to any server by anyone with its id; strangers there would
+    use up the delegate's shared limits. The setup steps say to turn that off."""
+    first = DiscordAdapter.setup.steps[0]
+    assert "turn off Public Bot" in first and "Requires OAuth2 Code Grant" in first
+
+
 # --- the interaction token never leaves the request -------------------------------
 # An interaction's token is part of the callback and follow-up URL paths. A
 # failed request on those paths (unreachable, timeout, 4xx, 5xx) must not put it

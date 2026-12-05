@@ -5,11 +5,14 @@ All notable changes to Harbor are documented here.
 ## [Unreleased]
 
 ### Added
-- **Settings › Apps**, the groundwork for WhatsApp, Slack and Discord as connected apps used the way Messages is: each app's status, its tokens (typed in the notch and kept only in your Keychain), Full Disk Access for WhatsApp, a picker for the chats Harbor may read (none until you pick; turning one off erases what Harbor kept from it), and Disconnect & erase. Ask gains `view_chats` and `send_chat`, which appear only once an app is connected, and every send is shown on a card and waits for your yes. The apps themselves aren't connected in this build yet. See [docs/platforms.md](docs/platforms.md).
+- **Settings › Apps**, WhatsApp, Slack and Discord as connected apps used the way Messages is: each app's status, its tokens (typed in the notch and kept only in your Keychain), Full Disk Access for WhatsApp, a picker for the chats Harbor may read (none until you pick; turning one off erases what Harbor kept from it), and Disconnect & erase. Ask gains `view_chats` and `send_chat`, which appear only once an app is connected, and every send is shown on a card and waits for your yes. Slack posts as you with your own user token, Discord through a bot you create, and WhatsApp is read from the app's own store on this Mac and sent through the app. "People can ask Harbor" lets people you allow on Slack and Discord ask a bot when you are free; it answers in fixed sentences and keeps a record on this Mac of who asked. See [docs/platforms.md](docs/platforms.md).
 - **8 GB Macs**: Harbor now runs on Macs with 8 GB of memory. Setup offers Gemma 4 E2B there (a 3.9 GB download), the smaller sibling of Harbor's usual model, with the same settings and a 16k-token context window; replies are quicker but less accurate on harder requests, and it is marked not validated until it has been through Harbor's tool test. On 16 GB and up it is listed as a lighter choice, and Gemma Harbor stays the recommendation.
 - **Gemma 4 E2B on iPhone**: the iPhone app can run Gemma 4 E2B on the phone itself, so iPhones with 8 GB of memory (iPhone 15 Pro and later) can chat with no Mac nearby. Download it in Settings straight from Hugging Face (3.8 GB, every file checked) or copy it from your Mac as before. Ling stays available on 12 GB iPhones.
+- **Harbor for Linux**, a minimum build: Harbor's service with a local model on the CPU, asked from a terminal or a small window. See [linux/README.md](linux/README.md).
+- **Privacy policy, terms and third-party notices**: [PRIVACY.md](PRIVACY.md), [TERMS.md](TERMS.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), plus a NOTICE file, [SUPPORT.md](SUPPORT.md) and a code of conduct. Records of where Harbor stands under the EU AI Act and export rules are in [docs/ai-act.md](docs/ai-act.md) and [docs/export-compliance.md](docs/export-compliance.md).
 
 ### Fixed
+- **Google sign-in is not read-only.** Since 0.1.9 it includes read and write access to Google Tasks, so Harbor can add and complete your tasks. The README still called it read-only; it now says so.
 - Harbor now asks before reading a key, token or private file even when the path is written with the /System/Volumes/Data prefix.
 - With a cloud model on, a short first name sent on its own (for example a one-word reply) is now hidden from the provider like any other known name.
 - Always allow is no longer offered for launcher commands such as caffeinate or timeout, which could otherwise start any other program without asking.
@@ -267,7 +270,7 @@ See [docs/releases/0.1.9.md](docs/releases/0.1.9.md) for the release notes.
 - Attachments and documents are read in a sandbox with no network access. A model-written web page opens with scripts off. A phone that hasn't been used for 90 days must pair again.
 - Publishing a release now stops unless its GitHub environment names reviewers, so a release can't go out without an approval.
 
-## [0.1.8] - 2026-11-20
+## [0.1.8] - 2026-11-27
 
 See [docs/releases/0.1.8.md](docs/releases/0.1.8.md) for the release notes.
 
@@ -275,7 +278,7 @@ See [docs/releases/0.1.8.md](docs/releases/0.1.8.md) for the release notes.
 - **Setup** asks only for Calendar, Reminders, Mail & Notes, and Full Disk Access. Harbor asks for each of the others when a task first needs it: Messages at the first approved text, Contacts from a row in Brief once texts show numbers, and Notifications at the first alert. The microphone, Screen Recording and Accessibility were already asked at first use. Settings › Privacy still lists every permission.
 - **Day**'s row of days starts on today: today is the first card, followed by the next six days.
 
-## [0.1.7] - 2026-11-18
+## [0.1.7] - 2026-11-19
 
 See [docs/releases/0.1.7.md](docs/releases/0.1.7.md) for the release notes.
 
@@ -340,3 +343,12 @@ First public release. See [docs/releases/0.1.0.md](docs/releases/0.1.0.md) for t
 
 ### Fixed
 - **Study's Coming up list no longer flashes when a row expands.**
+
+[Unreleased]: https://github.com/adjad/Harbor/compare/v0.1.10...HEAD
+[0.1.10]: https://github.com/adjad/Harbor/compare/v0.1.9...v0.1.10
+[0.1.9]: https://github.com/adjad/Harbor/compare/v0.1.8...v0.1.9
+[0.1.8]: https://github.com/adjad/Harbor/compare/v0.1.7...v0.1.8
+[0.1.7]: https://github.com/adjad/Harbor/compare/v0.1.6...v0.1.7
+[0.1.6]: https://github.com/adjad/Harbor/compare/v0.1.5...v0.1.6
+[0.1.5]: https://github.com/adjad/Harbor/compare/v0.1.0...v0.1.5
+[0.1.0]: https://github.com/adjad/Harbor/releases/tag/v0.1.0

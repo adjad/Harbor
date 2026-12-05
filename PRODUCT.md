@@ -20,7 +20,11 @@ an app, and the user trusts that nothing happens without their consent.
 Local first. Inference, memory, private stores and embeddings run on the Mac
 through the bundled oMLX engine by default. Cloud providers are an explicit
 opt-in for some generation tasks: never the default, never silent. Web
-search and fetch are the one routine outbound path.
+lookups (search, fetch, weather, maps, news, stocks) are the one routine
+outbound path: they have no switch and send search terms, places and page
+addresses to public services, never mail or messages. Google sign-in, model
+downloads and the connected apps are the other outbound paths, each started
+by the user. PRIVACY.md is the full list.
 
 ## Operating Context
 Notch panel (⌥Space or hover) with the tabs Ask · Brief · Day · Meet · Study, a hidden
@@ -33,7 +37,7 @@ show sheets or alerts.
 
 ## Capabilities and Constraints
 - macOS 14+ on Apple silicon; the bundled engine needs macOS 26.2+.
-- Full access is on by default, so most actions run without a card. Sending mail or messages, calendar changes, AppleScript, installing a tool, permanent deletes and shell commands that can send data off the Mac always ask. With Full access off, risky actions ask too: Deny / Always allow (limited to a folder or site) / Allow once.
+- Full access is on by default, so most actions run without a card, including commands, file changes and single-file deletes. Sending mail or messages, calendar and contact changes from Ask, deleting a folder or many files at once, AppleScript, skill and MCP tools, installing a tool, keys and saved sign-ins, and shell commands that can send data off the Mac always ask. With Full access off, risky actions ask too: Deny / Always allow (limited to a folder or site) / Allow once.
 - Pictures, video clips up to 30 s and documents are read by the local model in one call with no tools.
 - Notch panel is 640 pt wide; the notch itself is 185 × 32 pt.
 - Undecided: whether the iPhone app joins this design context (out of scope for now).
