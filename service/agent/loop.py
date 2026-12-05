@@ -4472,6 +4472,12 @@ async def run_agent(
     ask_send_text_nudged = False
     # A final that only announced a tool call got its one nudge (any path).
     announce_nudged = False
+    # The sum the person asked the calculator for ("What is 48271 times 9173?
+    # Use the calculator."; common_claims.explicit_calculation), and whether
+    # the host has run it for them this turn (see the final-answer branch).
+    from service.router.common_claims import explicit_calculation
+    calc_expression = "" if test_mode else explicit_calculation(memory_query)
+    calc_host_ran = False
     ask_scale = 1.0
     ask_tool_calls: Counter = Counter()
     ask_blocked: set[str] = set()
@@ -5092,6 +5098,42 @@ async def run_agent(
             await emit({"type": "clear_answer"})
 
         if not tool_calls:
+            # The person named the calculator and gave one sum it reads, and
+            # the model answered without it: Gemma 4 E2B said 442,617,083 for
+            # 48271 × 9173 (442,789,883). Its reply is dropped; the host runs
+            # the calculator once on the sum as written, and the next step (or
+            # the step-limit fallback) answers from that result.
+            calc_tool = get_tool("calculate") if calc_expression and not calc_host_ran else None
+            calc_args = {"expression": calc_expression}
+            if (calc_tool is not None and not calc_tool.unavailable_reason
+                    and "calculate" not in attempted_tools and "calculate" not in forbidden_tools
+                    and not _skill_boundary("calculate")
+                    and ("calculate" in turn_tool_names or (capability_catalog is not None
+                                                            and "calculate" in capability_catalog.tools))
+                    and (calc_dec := tool_policy(calc_tool, calc_args)).tier is Tier.ALLOW):
+                calc_host_ran = True
+                audit("explicit_calculation_host_call", step=_step)
+                if content_streamed:
+                    await emit({"type": "clear_answer"})
+                await emit({"type": "tool_call", "id": "host_calculate", "name": "calculate",
+                            "args": calc_args, "decision": calc_dec.tier.value, "reason": calc_dec.reason})
+                calc_result = await execute_tool(calc_tool, calc_args)
+                await emit({"type": "tool_result", "id": "host_calculate", "result": calc_result[:20000]})
+                calc_outcome = _record_outcome("calculate", calc_result, args=calc_args)
+                msgs.append({"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "host_calculate", "type": "function",
+                     "function": {"name": "calculate", "arguments": json.dumps(calc_args)}}]})
+                msgs.append({"role": "tool", "tool_call_id": "host_calculate",
+                             "content": _fit_tool_result(calc_result, "calculate")})
+                if calc_result.strip():
+                    last_tool_result, last_tier = calc_result, calc_dec.tier
+                    if not is_tool_error(calc_result):
+                        clean_results.append(("calculate", calc_result))
+                if calc_outcome.status == "succeeded":
+                    tools_answered.add("calculate")
+                else:
+                    failed_tools.add("calculate")
+                continue
             text = msg.get("content") or ""
             # The reply before a call written in it is removed: "Let me call
             # `calculate(expression='0.15*80')`." still names what it announces.

@@ -8558,7 +8558,7 @@ def _common_prompt_claim(text: str, *, last_user: str | None, recent_users: list
     if last_tools and re.match(r"\s*(?:yes|yeah|yep|sure|ok|okay|no|nope)\b", text, re.I):
         return None
     from service.router import common_claims
-    claim = common_claims.claim(text)
+    claim = common_claims.claim(text) or common_claims.explicit_calculation_claim(text)
     if claim is None:
         return None
     decision = _mk_scoped(list(claim.subset), claim.reason, force=claim.force,
