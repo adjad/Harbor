@@ -64,3 +64,13 @@ def test_a_lost_approval_brings_the_card_back_and_results_are_retried():
     delivery = (APP / "AssistantDelivery.swift").read_text()
     init = _body(delivery, "    init(path: URL")
     assert "readable = Self.setAside(path)" in init and "readable = false" not in init
+
+
+def test_a_turn_that_ends_in_an_error_takes_its_approval_card_with_it():
+    # The stream that raised the card is gone, so no request can take an answer:
+    # a card left up would put Ask back to working with nothing to finish it.
+    overlay = (APP / "OverlayModel.swift").read_text()
+    error = overlay[overlay.index('        case "error":'):overlay.index('        case "done":')]
+    first_branch = error.index("if let notReady,")
+    assert "pending = nil" in error[:first_branch], "cleared before any branch, so every error path drops it"
+    assert "messageDraft = nil" not in error

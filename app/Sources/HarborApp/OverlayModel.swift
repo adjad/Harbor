@@ -2375,6 +2375,9 @@ final class OverlayModel: ObservableObject {
             // never ran ("unsent"); a tool command ("delete …") may already have
             // run when the stream had begun.
             flushPendingDelta()
+            // The request that raised a confirmation card is over, so no answer can
+            // reach it; a card left up would put Ask back to working for good.
+            pending = nil
             let gotNothing = answer.isEmpty && activity.isEmpty && role.isEmpty
             let notReady = AskNotReady.classify(code: ev.str("code"), message: ev.str("message"))
             if let notReady, answer.isEmpty, activity.isEmpty,
