@@ -77,6 +77,20 @@ enum TextMeFlow {
 
     static let unconfirmedLine = "Couldn't confirm the change. Check again."
 
+    /// The service answered the re-read and it shows the old setting: the write didn't land.
+    /// Not "couldn't reach": the read itself got through.
+    static let notSavedLine = "That change didn't save. Nothing changed."
+
+    /// What the card says after a lost reply, by what the re-read showed (nil: it saved, and
+    /// the saved line says so).
+    static func lostReplyLine(_ outcome: LostOutcome) -> String? {
+        switch outcome {
+        case .saved: return nil
+        case .unchanged: return notSavedLine
+        case .unconfirmed: return unconfirmedLine
+        }
+    }
+
     /// After the number or the switch is saved and on: where texts go, in the form the
     /// service stored, so a half-typed number stands out.
     static func savedLine(handle: String) -> String {
@@ -101,8 +115,6 @@ enum TextMeFlow {
 
     static let askForNumberLine = "Type the phone number texts should go to, then press Save or Return "
         + "to finish turning on Text me."
-
-    static let lostLine = "Couldn't reach Harbor's service, so nothing changed. Try again in a moment."
 
     static let testQueuedLine = "Test text on its way. Check your phone in a minute."
 
