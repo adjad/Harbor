@@ -123,3 +123,26 @@ def test_theme_keeps_text_size_and_contrast():
     assert "NSWorkspace.shared.notificationCenter.addObserver(" in cache
     # Same clamp as before.
     assert "return CGFloat(min(max(raw, 1.0), 1.3))" in theme
+
+
+def test_study_hints_name_the_shortcut_study_has():
+    """The digit is the tab's place in the strip (Ask, Brief, Day, then the
+    chosen wildcards), so Study is ⌘4 for a student who picked only Study and
+    ⌘5 opens Meet when Study comes first. The hints once said ⌘5 regardless."""
+    tab = _swift("NotchTab.swift")
+    hint = _between(tab, "func shortcutHint(in strip: [NotchTab] = NotchTab.strip) -> String {", "\n    }")
+    assert 'strip.firstIndex(of: self).map { " (⌘\\($0 + 1))" } ?? ""' in hint
+    sites = {
+        "NotchBriefView.swift": 1,
+        "NotchDayView.swift": 1,
+        "ProactiveCards.swift": 5,
+    }
+    for name, count in sites.items():
+        src = _swift(name)
+        assert "(⌘5)" not in src, name
+        assert src.count("NotchTab.study.shortcutHint()") == count, name
+    assert '.help("Your school work" + NotchTab.study.shortcutHint())' in _swift("NotchBriefView.swift")
+    assert '.help("Your school work" + NotchTab.study.shortcutHint())' in _swift("NotchDayView.swift")
+    readme = (ROOT / "README.md").read_text()
+    assert "Command-5 opens Study" not in readme
+    assert "in the order they sit" in readme

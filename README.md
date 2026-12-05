@@ -183,8 +183,9 @@ click it), Google (optional), About you (optional), You (which extra tabs suit y
 picture of the open notch), and Get more (Full Disk Access and automation, all optional, plus a few
 questions to try). Updating from 0.1.8 keeps your settings; 0.1.8's one-time fresh start does not
 run again. See the [release notes](docs/releases/0.1.10.md). Harbor then lives in the notch and menu bar. Option-Space
-opens Ask, Option-Shift-Space asks by voice, Command-5 opens Study. To quit, right-click the
-menu-bar icon.
+opens Ask, Option-Shift-Space asks by voice, and in the open notch Command-1, Command-2 and so on
+open its tabs in the order they sit, so Study's number depends on the tabs you chose. To quit,
+right-click the menu-bar icon.
 
 ## Build from source
 

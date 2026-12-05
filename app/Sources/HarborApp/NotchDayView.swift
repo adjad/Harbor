@@ -830,7 +830,7 @@ struct NotchDayView: View {
         }
         .buttonStyle(.plain)
         .padding(.top, 2)
-        .help("Your school work (⌘5)")
+        .help("Your school work" + NotchTab.study.shortcutHint())
         .accessibilityLabel("School this week: " + StudyText.upcomingSpoken(rows, now: today.now, calendar: calendar))
         .accessibilityHint("Opens Study")
     }

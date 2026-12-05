@@ -1417,7 +1417,7 @@ struct ProactiveBriefSection: View, Equatable {
                 if let study {
                     Button(study) { model.tab = .study }
                         .buttonStyle(StudyRowButtonStyle())
-                        .help("Your school work (⌘5)")
+                        .help("Your school work" + NotchTab.study.shortcutHint())
                 }
             }
             .font(.harbor(size: 11.5, weight: .medium)).foregroundStyle(Theme.textSecondary)
@@ -2482,7 +2482,7 @@ struct ProactiveBriefSection: View, Equatable {
             VStack(alignment: .leading, spacing: 1) {
                 listHeading(BriefLists.schoolHeading(dueToday: dueToday, total: total),
                             spoken: BriefLists.schoolHeading(dueToday: dueToday, total: total).capitalized,
-                            link: "Study", help: "Your school work (⌘5)") { model.tab = .study }
+                            link: "Study", help: "Your school work" + NotchTab.study.shortcutHint()) { model.tab = .study }
                 let linked: Bool = visible.contains { $0.url != nil }
                 ForEach(Array(visible.enumerated()), id: \.offset) { _, item in schoolRow(item, linked: linked) }
             }
@@ -2531,7 +2531,7 @@ struct ProactiveBriefSection: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(StudyRowButtonStyle())
-        .help(assignment.title + (item.course.isEmpty ? "" : " · " + item.course) + " · " + due + "\nOpen it in Study (⌘5)")
+        .help(assignment.title + (item.course.isEmpty ? "" : " · " + item.course) + " · " + due + "\nOpen it in Study" + NotchTab.study.shortcutHint())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
         .accessibilityHint("Opens Study")
@@ -3457,8 +3457,8 @@ struct StudyBriefCardsView: View {
 private extension StudyBriefCard.Action {
     var help: String {
         switch self {
-        case .open: return "Open it in Study (⌘5)"
-        case .review: return "Make flash cards from these slides, in Study (⌘5)"
+        case .open: return "Open it in Study" + NotchTab.study.shortcutHint()
+        case .review: return "Make flash cards from these slides, in Study" + NotchTab.study.shortcutHint()
         }
     }
 }

@@ -526,7 +526,7 @@ struct NotchBriefView: View {
         }
         .buttonStyle(.plain)
         .textSelection(.disabled)
-        .help("Your school work (⌘5)")
+        .help("Your school work" + NotchTab.study.shortcutHint())
         .accessibilityLabel("School: " + line.text
             + (rows.isEmpty ? "" : ". " + StudyText.upcomingSpoken(rows, now: today.now, calendar: calendar)))
         .accessibilityHint("Opens Study")
