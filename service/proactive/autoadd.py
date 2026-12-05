@@ -49,6 +49,12 @@ IMPORTANT rules:
   green-bubble text (SMS or RCS) and a line in a group chat are the action
   "add_more" (acting.ACTIONS): a yes given before they were named does not cover
   them, and they stay cards to tap until the person says yes to them too.
+- A picked WhatsApp, Slack or Discord chat (source "chats", built only by
+  sources.chat_items) is the action "add_chats", its own yes. Its lines are only
+  those written to the owner in a chat the owner picked: a DM's, or a group line
+  that @mentions them. The sender is the platform's own field, never Contacts:
+  picking the chat is the owner's trust in it. Never a tap card (cycle._chat_candidates
+  passes them add_only), never triaged, never a follow-up.
 - "Arrived after the yes" is judged per sentence: a mail subject by the first
   in-view message that carried it without a Re:/Fwd: prefix (sources._subject_ts),
   a mail body sentence by its own message, or by an EARLIER message in view that
@@ -91,7 +97,7 @@ MAX_ATTEMPTS = 2
 # or that sender's domain. Setting this False puts every dated email back on a card.
 MAIL_ACTS = True
 # The action (acting.ACTIONS) a plan needs the person's yes to. See _action_of.
-ACTION, ACTION_MORE = "add", "add_more"
+ACTION, ACTION_MORE, ACTION_CHATS = "add", "add_more", "add_chats"
 # A body sentence counts as already said in an earlier message when at least this share
 # of its word 3-grams appear in that message (sources.quote_grams).
 QUOTED_SHARE = 0.5
@@ -496,10 +502,23 @@ def _group_sender(item: dict, line_ts) -> str:
     return name if name and not _own_name(name) else ""
 
 
+def _chat_sender(item: dict, line_ts) -> str:
+    """Who wrote the picked group's or channel's line that arrived at `line_ts`: the
+    platform's sender field (sources.chat_items' line_who), or "" when that is not one line."""
+    stamps, names = list(item.get("line_ts") or []), list(item.get("line_who") or [])
+    if type(line_ts) not in (int, float) or len(stamps) != len(names):
+        return ""
+    found = {str(n).strip() for t, n in zip(stamps, names) if t == line_ts}
+    return next(iter(found)) if len(found) == 1 and next(iter(found)) else ""
+
+
 def _action_of(item: dict, plan: dict) -> str:
     """Which yes a plan needs. "add" is exactly what the first yes named: a one-to-one
     iMessage. Everything added since (email, a green-bubble text, a group-chat line, or a
-    text whose delivery is not known) is "add_more", so an older yes never reaches it."""
+    text whose delivery is not known) is "add_more", so an older yes never reaches it. A
+    picked WhatsApp, Slack or Discord chat is "add_chats", its own yes."""
+    if plan.get("source") == "chats":
+        return ACTION_CHATS
     if plan.get("source") == "messages" and not item.get("group") and _text_service(item) == "iMessage":
         return ACTION
     return ACTION_MORE
@@ -704,8 +723,11 @@ def plan_for(item: dict, result: dict | None, *, now: float, tz: str,
     NEXT dated sentence when its first one is already dealt with (step's _choose)."""
     from service.proactive import triage
     source = item.get("source")
-    if source not in ("mail", "messages"):
-        return None, "not mail or texts"
+    if source not in ("mail", "messages", "chats"):
+        return None, "not mail, texts or picked chats"
+    if source == "chats" and not (str(item.get("id") or "").startswith("chats:") and isinstance(item.get("ref"), dict)
+                                  and item["ref"].get("kind") == "chat" and isinstance(item.get("text"), str)):
+        return None, "not a picked chat"         # only sources.chat_items builds one
     if item.get("critical"):
         return None, "account alert"
     if item.get("junk"):
@@ -762,7 +784,14 @@ def plan_for(item: dict, result: dict | None, *, now: float, tz: str,
         # plan keeps line_ts None: a tap card.
         known = type(line_ts) in (int, float)
         writer = ""
-        if group:
+        if source == "chats" and item.get("group"):
+            # A picked group or channel: only lines written to the owner reach here
+            # (sources.chat_items), and who wrote one is the platform's own sender field.
+            writer = _chat_sender(item, line_ts)
+            if not writer:
+                reason = "sender not known"
+                continue
+        elif group:
             writer = _group_sender(item, line_ts)
             if not writer:
                 reason = "not a saved contact: tap to add"
@@ -802,6 +831,7 @@ def plan_for(item: dict, result: dict | None, *, now: float, tz: str,
                 "fingerprint": fingerprint(item, kind, at), "item_id": item.get("id"), "source": source,
                 "who": f"{writer} in {item.get('title') or 'a group chat'}" if writer else item.get("who", ""),
                 "account": item.get("account", ""), "received_ts": float(arrival),
+                **({"app": str(item.get("app") or "")} if source == "chats" else {}),
                 # When the sentence this plan was read from arrived (None: not known).
                 "line_ts": line_ts,
                 "has_clock": bool(got.has_clock), "timezone": tz,
@@ -1004,11 +1034,30 @@ def _alert_words(times: list[float], tz: str) -> str:
     return " and ".join(out)
 
 
+def _app_word(plan: dict) -> str:
+    from service.platforms.names import clean_name
+    return clean_name(str(plan.get("app") or ""), 16) or "chat"
+
+
+def _origin(plan: dict, first: str) -> str:
+    """"Maya's text", "an email", "Jo's Slack message", "a WhatsApp message"."""
+    if plan.get("source") == "chats":
+        noun = f"{_app_word(plan)} message"
+        return f"{first}'s {noun}" if first else f"a {noun}"
+    noun = "email" if plan.get("source") == "mail" else "text"
+    return f"{first}'s {noun}" if first else f"an {noun}" if noun == "email" else "a text"
+
+
+def _meta_source(plan: dict) -> str:
+    if plan.get("source") == "chats":
+        return _app_word(plan).upper()
+    return "MAIL" if plan.get("source") == "mail" else "TEXTS"
+
+
 def done_card(record: dict, now: float) -> dict:
     tz = record.get("timezone") or "UTC"
     first = _first_name(record.get("who", ""))
-    noun = "email" if record.get("source") == "mail" else "text"
-    origin = f"{first}'s {noun}" if first else f"an {noun}" if noun == "email" else "a text"
+    origin = _origin(record, first)
     quote = record.get("quote") or ""
     when = when_words(record, tz)
     if record["kind"] == "calendar":
@@ -1054,8 +1103,7 @@ def tap_card(plan: dict, now: float) -> dict:
     from service.proactive.prepare import card_id
     when = when_words(plan, plan["timezone"])
     first = _first_name(plan.get("who", ""))
-    noun = "email" if plan["source"] == "mail" else "text"
-    origin = f"{first}'s {noun}" if first else f"an {noun}" if noun == "email" else "a text"
+    origin = _origin(plan, first)
     if plan["kind"] == "calendar":
         method = "calendar_event"
         event = {"title": plan["title"], "start_ts": plan["start_ts"], "duration_min": plan["duration_min"],
@@ -1070,7 +1118,7 @@ def tap_card(plan: dict, now: float) -> dict:
     at = plan.get("start_ts") or plan.get("due_ts")
     return {
         "id": card_id(plan["item_fingerprint"], method),
-        "meta": f"{datetime.fromtimestamp(at, zone):%a}".upper() + (" · MAIL" if plan["source"] == "mail" else " · TEXTS"),
+        "meta": f"{datetime.fromtimestamp(at, zone):%a}".upper() + " · " + _meta_source(plan),
         "title": guard.clean_title(plan["title"]),
         "body": f"From {origin} {_received_words(plan['received_ts'], now, plan['timezone'])}: “{plan['quote']}” {did}",
         "why": "Time-sensitive and still waiting on you.",
@@ -1515,7 +1563,7 @@ def _allowed(allows, line_ts, action: str) -> bool:
 
 
 def _record(plan: dict, now: float) -> dict:
-    keep = ("kind", "title", "quote", "item_id", "source", "who", "account", "received_ts", "timezone",
+    keep = ("kind", "title", "quote", "item_id", "source", "app", "who", "account", "received_ts", "timezone",
             "start_ts", "duration_min", "day", "due_ts", "fingerprint", "item_fingerprint")
     return {**{k: plan[k] for k in keep if k in plan}, "at": now}
 

@@ -1,5 +1,9 @@
 # Harbor — System Reference
 
+> **Working notes.** This page was written while Harbor was being built. It records plans,
+> measurements or decisions from that time and is not a statement of what Harbor does today.
+> For that, see the [README](../README.md) and the [privacy policy](../PRIVACY.md).
+
 *What it does, how it works, what's broken, and how it got here.*
 Compiled 2026-08-23 from the project history (2026-06-29 → 2026-08-23) and the codebase.
 Harness behaviour in §0 scale, §1.3, §2.3–§2.5 and §3.1–§3.4 was re-verified
@@ -12,13 +16,14 @@ History (§4) is left as it was written, apart from one cross-reference.
 
 ## 0. Orientation
 
-Harbor is a strictly-local, privacy-first Siri-style assistant for macOS. No
-prompt, email, message, or file leaves the machine — all inference runs on
-device through **oMLX**, a local MLX-based model server.
+Harbor is a local-first, privacy-first voice and text assistant for macOS. By
+default all inference runs on device through **oMLX**, a local MLX-based model
+server. What can leave the Mac (web lookups, model downloads, cloud models and
+Google once the user turns them on) is listed in [PRIVACY.md](../PRIVACY.md).
 
 | | |
 |---|---|
-| **Repo** | `~/Desktop/Harbor_Project` |
+| **Repo** | this repository, checked out anywhere |
 | **Hardware** | MacBook Pro, M5 Pro, 24 GB unified memory. Optional MacBook Air (M4 / 16 GB) side node. |
 | **Processes** | `Harbor.app` (Swift, menu bar) → Python FastAPI backend on `:8765` → oMLX on `:8000` |
 | **Installed app** | `/Applications/Harbor.app` — bundles its own copy of `service/` and a slim `.venv`, and launches the backend itself |
@@ -217,7 +222,7 @@ not data — see §3.5.
 
 > **`/Applications/Harbor.app/Contents/Resources/backend/service` is a plain
 > `cp -R` copy, not a symlink.** The running app reads only from that copy.
-> Edits to `~/Desktop/Harbor_Project/service/` do not exist for the user until
+> Edits to the checkout's `service/` do not exist for the user until
 > `bash scripts/package_app.sh` runs and the app is relaunched. This has burned
 > the project repeatedly — a fix verified from source while the app runs stale
 > code reads as "still broken". The standing rule is: **repackage and relaunch
@@ -541,10 +546,10 @@ Ten are **REFUTED**; §5 lists the ones worth not re-proposing.
 ## 4. History
 
 ### 2026-06-29 — Genesis
-The ask: *"an AI assistant similar to Siri for my MacBook… full access… run
-locally… determine which model it should use for each use case… like Siri so
-not an app per se but like an extension."* Voice was cut immediately; quality
-over speed, especially for coding.
+The ask: an AI assistant for the MacBook with full access, running locally,
+that picks which model to use for each use case and feels like part of the
+system rather than a separate app. Voice was cut immediately; quality over
+speed, especially for coding.
 
 oMLX chosen as the inference layer, so no hand-built model-pool manager. A/B on
 five coding tasks under the real 18 GB cap: **gpt-oss-20b won decisively** —

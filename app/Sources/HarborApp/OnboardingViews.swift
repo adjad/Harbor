@@ -111,8 +111,7 @@ struct OnboardingGoogleStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             OnboardingHeading(title: "Connect Google",
-                              subtitle: "Optional. Brief reads your Gmail and Google Calendar, read-only, and Ask can look "
-                                  + "in Drive, Docs and Sheets. Harbor builds your to-dos on this Mac and asks before anything changes.")
+                              subtitle: OnboardingGoogleCopy.subtitle)
             ForEach(model.status.accounts) { account in accountCard(account) }
             if model.authorizing {
                 OnboardingCard(icon: "globe", title: "Waiting for Google…",
@@ -156,9 +155,13 @@ struct OnboardingGoogleStep: View {
             OnboardingCard(icon: first ? "person.crop.circle.badge.plus" : "plus.circle",
                            title: first ? "Google account" : "Add another account",
                            detail: OnboardingGoogleCopy.connectDetail(model.status)) {
-                Button(first ? "Connect Google" : "Add account") { model.connect() }
+                // Google's sign-in branding: the button says "Sign in with Google", for a
+                // first account and another one alike.
+                Button(OnboardingGoogleCopy.signInTitle) { model.connect() }
                     .buttonStyle(FirstRunButtonStyle(primary: first))
                     .disabled(!model.loaded || model.authorizing)
+                    .accessibilityHint(first ? "Opens Google's sign-in page in your browser"
+                                             : "Adds another Google account. Opens Google's sign-in page in your browser")
             }
         }
     }
@@ -224,6 +227,16 @@ struct OnboardingGoogleStep: View {
 /// What the Google step says under its rows. Pure.
 enum OnboardingGoogleCopy {
     static let serviceDown = "Harbor didn't answer just now, so this can't show your accounts yet."
+
+    /// The sign-in button's words, here and in Settings › Privacy: Google's
+    /// sign-in branding asks for "Sign in with Google" and no other wording.
+    static let signInTitle = "Sign in with Google"
+
+    /// The step's heading line: what the sign-in lets Harbor do, as the scopes it
+    /// asks for allow (NotchGoogleModel.consentText says the same in Settings).
+    static let subtitle = "Optional. Brief reads your Gmail and Google Calendar, and Ask can read Drive files, "
+        + "Docs, Sheets, Slides, Google Chat and Contacts. Harbor can also add, complete, edit and delete "
+        + "your Google Tasks, the same way it changes your reminders."
 
     /// Harbor's built-in Google sign-in is still in Google's testing stage (README,
     /// Connect Google): only accounts on its tester list get in, and a sign-in lasts
@@ -305,7 +318,9 @@ struct NotchLocationIllustration: View {
 
     private var menuBarRow: some View {
         HStack(spacing: 12) {
-            Image(systemName: "apple.logo").font(.system(size: 11, weight: .semibold)).foregroundStyle(ink)
+            // A plain mark where the system menu sits: no trademarked logo.
+            RoundedRectangle(cornerRadius: 2.5).fill(ink).frame(width: 9, height: 10)
+                .accessibilityHidden(true)
             Text("Finder").font(.system(size: 11, weight: .bold)).foregroundStyle(ink)
             ForEach(["File", "Edit", "View"], id: \.self) { Text($0).font(.system(size: 11)).foregroundStyle(ink) }
             Spacer()

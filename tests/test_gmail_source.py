@@ -3478,7 +3478,7 @@ class BuiltInGoogleClient(unittest.TestCase):
         self.assertTrue(info["builtin_client"])
         self.assertEqual(info["client_id"], "")          # only the user's own id is ever shown
         self.assertFalse(info["has_secret"])
-        self.assertEqual(info["consent_notice"], "Google will warn that Harbor isn't verified yet. Choose Continue.")
+        self.assertEqual(info["consent_notice"], "Google may warn that Harbor isn't verified yet.")
         text = json.dumps(info)
         self.assertNotIn(FAKE_BUILTIN["client_secret"], text)
         self.assertNotIn(FAKE_BUILTIN["client_id"], text)

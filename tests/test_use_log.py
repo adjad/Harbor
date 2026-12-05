@@ -208,6 +208,39 @@ def test_age_cap_drops_old_files(log, monkeypatch):
     assert not old.exists() and recent.exists()
 
 
+def test_age_cap_applies_without_a_write(log, monkeypatch):
+    """Old days go at service start, when the setting is read and when it is switched,
+    even while nothing new is recorded (the log off, or no local Ask)."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from service import main
+    from service.use_log_api import router
+    import inspect
+
+    monkeypatch.setattr(use_log, "_enabled", False)
+    old, recent = _seed(log, 100, 10), _seed(log, 2, 10)
+    use_log.prune_now()                                   # what startup runs
+    assert not old.exists() and recent.exists()
+    assert "use_log.prune_now" in inspect.getsource(main.lifespan)
+
+    app = FastAPI()
+    app.include_router(router)
+    api = TestClient(app)
+    old = _seed(log, 95, 10)
+    assert api.get("/use_log").json()["files"] == 1       # read: pruned before counting
+    assert not old.exists()
+
+    old = _seed(log, 91, 10)
+    monkeypatch.setattr("service.config.set_learn_from_use_enabled", lambda on: None)
+    use_log.set_enabled(False)                            # switched off
+    assert not old.exists() and recent.exists()
+
+
+def test_prune_now_never_creates_the_folder_or_raises(log):
+    use_log.prune_now()
+    assert not log.exists()
+
+
 def test_size_cap_drops_oldest_first(log, monkeypatch):
     _fake_engine(monkeypatch)
     a, b, c = _seed(log, 30, 400), _seed(log, 20, 400), _seed(log, 10, 400)

@@ -685,13 +685,16 @@ final class OverlayModel: ObservableObject {
         return "New chat"
     }
 
+    /// The developer corpus runner: Debug Mode, in a build that has it (QA or preview).
+    private var corpusAvailable: Bool { debugMode && AssistantTaskCorpusCommand.availableInThisBuild }
+
     /// Slash commands the Ask field's text could still become. /corpus only in Debug Mode.
     var commandSuggestions: [NotchCommand] {
         // Nothing typed starts with "/" on almost every update: answer that
         // without asking macOS about Screen Recording (screenCommandAvailable),
         // a privacy-service call the panel made on every redraw.
         guard input.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") else { return [] }
-        return NotchCommand.suggestions(for: input, includeCorpus: debugMode, includeScreen: screenCommandAvailable)
+        return NotchCommand.suggestions(for: input, includeCorpus: corpusAvailable, includeScreen: screenCommandAvailable)
     }
 
     /// Sources Harbor can't read right now ("calendar", "email"), refreshed each
@@ -998,18 +1001,18 @@ final class OverlayModel: ObservableObject {
             return
         }
         cancelAttachmentRead()
-        if debugMode, NotchCommand.isCorpusRequest(prompt) {
+        if corpusAvailable, NotchCommand.isCorpusRequest(prompt) {
             startCorpusCommand(prompt)
             return
         }
-        if let command = NotchCommand.match(prompt, includeCorpus: debugMode, includeScreen: screenCommandAvailable) {
+        if let command = NotchCommand.match(prompt, includeCorpus: corpusAvailable, includeScreen: screenCommandAvailable) {
             input = ""
             run(command)
             return
         }
         // Part of a command that could still be one of several ("/re"): keep the
         // list showing rather than sending a fragment to the model.
-        if !NotchCommand.suggestions(for: prompt, includeCorpus: debugMode, includeScreen: screenCommandAvailable).isEmpty { return }
+        if !NotchCommand.suggestions(for: prompt, includeCorpus: corpusAvailable, includeScreen: screenCommandAvailable).isEmpty { return }
         // A creative ask ("brainstorm …", "sketch out …", "give me ideas for …") goes to
         // Ideate when it is in the strip; a question, a coding request or anything with an
         // attachment stays here. Pure and instant (IdeateRouting.swift); `/ideate x` forces

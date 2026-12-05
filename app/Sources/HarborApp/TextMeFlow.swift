@@ -91,6 +91,13 @@ enum TextMeFlow {
         }
     }
 
+    /// The card's line after Check read the service again. Once a read gets through, the rows
+    /// show what the service confirmed, so "couldn't confirm" no longer applies; a failed read
+    /// keeps it, and any other line stays.
+    static func lineAfterCheck(_ line: String?, readOK: Bool) -> String? {
+        readOK && line == unconfirmedLine ? nil : line
+    }
+
     /// After the number or the switch is saved and on: where texts go, in the form the
     /// service stored, so a half-typed number stands out.
     static func savedLine(handle: String) -> String {
@@ -120,6 +127,33 @@ enum TextMeFlow {
 
     static let testRefusedLine = "Couldn't queue a test text. Turn on Text me and save a number first."
 
+    static let testSentLine = "Test text sent. Check your phone."
+
+    static let testUnconfirmedLine = "Messages didn't confirm the test text. Check your phone."
+
+    /// The test hadn't gone by the end of the wait (the app not connected yet, a slow tick).
+    static let testWaitingLine = "The test text hasn't gone yet. Check your phone in a few minutes."
+
+    /// What became of the test, from GET /assistant/text-me's last_test (service/text_me.py
+    /// flush): sent, or why not. nil while it is still waiting to go.
+    static func testOutcome(state: String, reason: String) -> (line: String, isError: Bool)? {
+        switch state {
+        case "pending", "sending":
+            return nil
+        case "sent":
+            return (testSentLine, false)
+        case "unknown":
+            return (testUnconfirmedLine, true)
+        default:
+            var why = trimmed(reason)
+            while why.hasSuffix(".") { why.removeLast() }
+            if why == "Not allowed now" {
+                why = "Harbor is in View-only mode or its safety settings don't allow texts now"
+            }
+            return (why.isEmpty ? "The test text wasn't sent." : "The test text wasn't sent: \(why).", true)
+        }
+    }
+
     /// A refusal (HTTP 422) in words. Harbor's own refusals are a sentence in `detail`;
     /// anything else (a validation list, nothing) gets a plain line that says what to type.
     static func refusal(detail: Any?) -> String {
@@ -129,6 +163,16 @@ enum TextMeFlow {
         }
         return "That number or address doesn't look right. Type a phone number, like +1 555 010 0199, "
             + "or an iMessage email address."
+    }
+
+    /// The test row's count: the texts the daily limit counts (sent, or possibly sent, in the
+    /// last 24 hours; service/text_me.py _recent). At the limit later texts are held back, so
+    /// the row says so rather than only "12 of 12".
+    static func countLine(sentToday: Int, dailyCap: Int) -> String {
+        if dailyCap > 0, sentToday >= dailyCap {
+            return "Daily limit of \(dailyCap) texts reached. Reminders come only as Mac notifications for now."
+        }
+        return "\(sentToday) of \(dailyCap) texts in the last day"
     }
 
     /// The number row's line: what is saved, or what to type.

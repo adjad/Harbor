@@ -79,6 +79,9 @@ def test_the_service_never_loads_python_code_from_outside_the_bundle():
     body = source[start:source.index("nonisolated static func fileSize", start)]
     assert re.search(r'"PYTHONNOUSERSITE":\s*"1"', body), "the service must start with PYTHONNOUSERSITE=1"
     assert "!inheritedPythonPathKeys.contains($0.key)" in body
+    # Nor any DYLD_* variable, in any build (no allowlist: QA launches pass HARBOR_HOME).
+    assert "&& !isDynamicLoaderKey($0.key)" in body
+    assert 'key.uppercased().hasPrefix("DYLD_")' in source
     keys = re.search(r"inheritedPythonPathKeys: Set<String> = \[(?P<keys>[^\]]*)\]", source)
     assert keys and {"PYTHONPATH", "PYTHONHOME"} <= set(re.findall(r'"([A-Z]+)"', keys.group("keys")))
     # The app sets none of them on purpose anywhere (the one place it starts Python is the launch above).

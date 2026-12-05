@@ -1,5 +1,9 @@
 # Harbor demo test prompts
 
+> **Working notes.** This page was written while Harbor was being built. It records plans,
+> measurements or decisions from that time and is not a statement of what Harbor does today.
+> For that, see the [README](../README.md) and the [privacy policy](../PRIVACY.md).
+
 Run these after installing the freshly built app (not `./scripts/run.sh` — the
 packaged app is what you will demo). Turn on **Reply details** (type `/settings`
 in the notch, under Advanced) so each reply shows model, route, tok/s and tool calls.

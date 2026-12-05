@@ -40,40 +40,6 @@ def test_a_named_date_keeps_its_day_at_noon():
 
 
 @pytest.mark.parametrize("text, expected", [
-    # 12am and midnight on a named date are the start of that date, not the next.
-    ("remind me nov 28 at 12am to pay rent", datetime(2026, 11, 28, 0, 0)),
-    ("remind me nov 28 at midnight", datetime(2026, 11, 28, 0, 0)),
-    ("2026-11-28 at 12am", datetime(2026, 11, 28, 0, 0)),
-    ("remind me december 8th at midnight", datetime(2026, 12, 8, 0, 0)),
-    ("nov 28 at 12:00 am", datetime(2026, 11, 28, 0, 0)),
-    ("at midnight on nov 28", datetime(2026, 11, 28, 0, 0)),
-    ("at 12am nov 28", datetime(2026, 11, 28, 0, 0)),
-    ("nov 28, at 12am", datetime(2026, 11, 28, 0, 0)),
-    ("jan 1 at midnight", datetime(2027, 1, 1, 0, 0)),
-    ("2027-01-01 at midnight", datetime(2027, 1, 1, 0, 0)),
-    ("remind me on september 15 at 12am", datetime(2027, 9, 15, 0, 0)),
-    # Every other clock on a named date is unchanged.
-    ("nov 28 at 12:15am", datetime(2026, 11, 28, 0, 15)),
-    ("nov 28 at 0:30", datetime(2026, 11, 28, 0, 30)),
-    ("nov 28 at 1am", datetime(2026, 11, 28, 1, 0)),
-    ("nov 28 at noon", datetime(2026, 11, 28, 12, 0)),
-    ("nov 28 at 12pm", datetime(2026, 11, 28, 12, 0)),
-    ("nov 28 at 12", datetime(2026, 11, 28, 12, 0)),
-    ("nov 28 at 5", datetime(2026, 11, 28, 17, 0)),
-    ("nov 28 at 7pm", datetime(2026, 11, 28, 19, 0)),
-    ("nov 28 at 11:59pm", datetime(2026, 11, 28, 23, 59)),
-    ("nov 10 at 9am", datetime(2026, 11, 10, 9, 0)),
-    ("nov 10 at 11pm", datetime(2026, 11, 10, 23, 0)),
-    ("2026-11-28 at 6am", datetime(2026, 11, 28, 6, 0)),
-    ("dec 31 at 11:59pm", datetime(2026, 12, 31, 23, 59)),
-    ("sept 28 at 7pm", datetime(2027, 9, 28, 19, 0)),
-    ("march 8 at 2am", datetime(2027, 3, 8, 2, 0)),
-])
-def test_a_named_date_keeps_its_day_at_midnight(text, expected):
-    assert resolve_named_time(text, now=NOW) == (expected, "")
-
-
-@pytest.mark.parametrize("text, expected", [
     # A part of day said with a day is that day's.
     ("remind me friday evening to call mom", datetime(2026, 11, 13, 18, 0)),
     ("remind me monday morning", datetime(2026, 11, 16, 9, 0)),

@@ -50,9 +50,14 @@ final class NotchGoogleModel: ObservableObject {
         }
     }
 
-    /// What a Google sign-in lets Harbor read, said before the browser opens.
+    /// What a Google sign-in lets Harbor do, said before the browser opens. It
+    /// follows the scopes the sign-in asks for (service/gmail_source.py
+    /// _consent_scopes and google_workspace.WORKSPACE_SCOPES): read-only for all
+    /// but Google Tasks, which Harbor can change. It makes no "on this Mac" claim:
+    /// with a cloud model, what Harbor reads goes to that provider.
     nonisolated static let consentText =
-        "Gmail, Calendar, Drive, Docs and Chat, read-only. Harbor builds your to-dos on this Mac."
+        "Reads Gmail, Calendar, Drive files, Docs, Sheets, Slides, Google Chat, Contacts and Tasks. "
+        + "Can add, complete, edit and delete Google Tasks, the same way it changes your reminders."
 
     var consentLine: String { Self.consentText }
 

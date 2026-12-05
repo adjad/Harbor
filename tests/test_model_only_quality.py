@@ -883,8 +883,9 @@ def test_google_connect_how_to_is_a_capability_answer():
     assert mo.capability_question("How do I connect my Google account to you?")
     assert not mo.capability_question("How do I take a screenshot on a Mac?")
     hint = mo.ASK_CAPABILITY_HINT
-    for step in ("Settings › Privacy", "Connect Google account", "read-only", "about a minute", "Disconnect & erase"):
+    for step in ("Settings › Privacy", "Sign in with Google", "reads Gmail and", "about a minute", "Disconnect & erase"):
         assert step in hint
+    assert "read-only" not in hint and "Connect Google" not in hint
     assert "Disconnect & erase there" not in hint
     # Settings has General, Brief, Models, Apps, Privacy and Advanced, all in the
     # notch: Google accounts are under Privacy, and there is no Google section.

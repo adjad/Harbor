@@ -150,7 +150,7 @@ enum GoogleAccountNote {
 
 /// Copy shown before the browser opens for a sign-in.
 enum GoogleConsentCopy {
-    static let unverified = "Google will warn that Harbor isn't verified yet. Choose Continue."
+    static let unverified = "Google may warn that Harbor isn't verified yet."
 
     /// The notice for this sign-in: always for the built-in client, which is
     /// Harbor's own unverified Testing-mode app; the backend's word otherwise.

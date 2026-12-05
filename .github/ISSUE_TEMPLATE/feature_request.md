@@ -4,6 +4,8 @@ about: Suggest an improvement
 labels: enhancement
 ---
 
+<!-- Issues are public. Use made-up examples, never real mail, messages, names or keys. -->
+
 **What would you like Harbor to do**
 
 **What problem does it solve for you**

@@ -2,7 +2,7 @@
 cross-app reads (service/assistant/chat_attention.py and its callers), and the
 boundaries: unpicked chats never appear, redaction matches texts on and off this
 Mac, nothing changes while no chat app is connected, and the act-for-me path
-never sees them. Every name, id, link and message here is invented."""
+reads them only through sources.chat_items. Every name, id, link and message here is invented."""
 from __future__ import annotations
 
 import asyncio
@@ -316,19 +316,21 @@ def test_sender_names_reach_cloud_masking():
 
 # -- never the act-for-me path ---------------------------------------------------
 
-def test_chat_items_never_reach_the_acting_path(monkeypatch):
+def test_chat_items_reach_acting_only_through_chat_items(monkeypatch):
+    """collect() (triage, cards, follow-ups) never reads chats; auto-add takes a chat item
+    only as sources.chat_items builds it (tests/test_chats_act_and_search.py)."""
     from service.proactive import autoadd, sources
     connect_slack([msg("D300", "Can you come to the review on Friday at 3 PM?", url=LINK)])
     assert chat_attention.items(NOW)        # it does need the owner...
     collected = sources.collect(now=NOW, tz=ZONE, sent=[], since=NOW - 3600)
     assert all(item.get("source") in {"mail", "messages", "notes"} for item in collected)
     assert not any("Jo Park" in json.dumps(item, default=str) for item in collected)
-    # ...and even an item shaped like one is refused by auto-add.
+    # ...and a Day item about one is refused by auto-add: it was not built by chat_items.
     day = datetime.fromtimestamp(NOW, ZoneInfo(ZONE)).date().isoformat()
     workspace = daily_workspace.assess(day, ZONE, _state(day), {"chats": chat_attention.day_evidence(NOW)}, now=NOW)
     for item in workspace["attention"]:
         plan, why = autoadd.plan_for(item, {"sensitive": False}, now=NOW, tz=ZONE)
-        assert plan is None and why == "not mail or texts"
+        assert plan is None and why in ("not mail, texts or picked chats", "not a picked chat")
 
 
 def test_a_mention_by_the_owners_name_on_that_app_counts():

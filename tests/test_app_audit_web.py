@@ -43,8 +43,9 @@ def test_find_place_keeps_zero_coordinates_and_sorts_by_distance(monkeypatch):
            {"type": "way", "center": {"lat": 0.001, "lon": 0.0}, "tags": {"name": "Near Cafe"}}]
     _place_env(monkeypatch, els, cap)
     out = run(maps_travel.find_place("coffee", "anywhere"))
-    names = [ln.split(" — ")[0].strip() for ln in out.splitlines()[1:]]
+    names = [ln.split(" — ")[0].strip() for ln in out.splitlines()[1:-1]]
     assert names == ["Zero Cafe", "Near Cafe", "Far Cafe"]
+    assert out.splitlines()[-1] == "(© OpenStreetMap contributors)"     # ODbL attribution
     # the cap is applied after distance sorting, so the query must over-fetch
     assert "out center 25;" not in cap[0]
 
@@ -302,6 +303,23 @@ def test_rain_handles_null_probability(monkeypatch):
     fn = web_extras.rain_next_hours_at
     out = run(fn(1.0, 2.0, "Testville", 2)) if inspect.iscoroutinefunction(fn) else fn(1.0, 2.0, "Testville", 2)
     assert "unavailable" in out and "60% chance" in out
+    assert out.endswith("Weather data by Open-Meteo.com (CC BY 4.0).")     # CC BY 4.0 attribution
+
+
+def test_air_quality_names_open_meteo(monkeypatch):
+    async def js(url, **kw):
+        return {"current": {"us_aqi": 42, "pm2_5": 3, "pm10": 5, "ozone": 60}}
+    monkeypatch.setattr(web_extras, "_json", js)
+    out = run(web_extras.air_quality_at(1.0, 2.0, "Testville"))
+    assert out.startswith("AQI 42 (Good).") and "\n" not in out
+    assert out.endswith("Weather data by Open-Meteo.com (CC BY 4.0).")
+
+
+def test_third_party_data_services_get_a_contact_url():
+    from service.research.web import _WIKI_UA
+    for agent in (maps_travel._UA, web_extras._UA, _WIKI_UA):
+        assert "https://github.com/adjad/Harbor" in agent
+        assert "localhost" not in agent
 
 
 def test_wikipedia_summary_encodes_title_and_fences(monkeypatch):
@@ -318,7 +336,22 @@ def test_wikipedia_summary_encodes_title_and_fences(monkeypatch):
     assert urls[1].endswith("/C%23") and urls[2].endswith("/100%25")
     assert "<<<untrusted" in out
     assert out.index("A band") > out.index("<<<untrusted")
-    assert out.rstrip().endswith("<<<end untrusted " + web_tools.WEB_PAGE + ">>>")
+    # Harbor's own attribution line sits outside the fence, after it.
+    fenced, attribution = out.rstrip().rsplit("\n", 1)
+    assert fenced.endswith("<<<end untrusted " + web_tools.WEB_PAGE + ">>>")
+    assert attribution == "(Source: Wikipedia (CC BY-SA 4.0))"
+
+
+def test_wikipedia_summary_identifies_harbor_with_its_public_url(monkeypatch):
+    from service.research.web import _WIKI_UA
+    seen = []
+
+    async def js(url, headers=None, **kw):
+        seen.append(headers)
+        return {"title": "Tide", "extract": "Sea level changes."}
+    monkeypatch.setattr(web_extras, "_json", js)
+    run(web_extras.wikipedia_summary("Tide"))
+    assert seen == [{"User-Agent": _WIKI_UA, "Api-User-Agent": _WIKI_UA}]
 
 
 # --- reference_tools.world_time ---------------------------------------------

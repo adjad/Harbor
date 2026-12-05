@@ -177,7 +177,8 @@ class SlackAdapter(PlatformAdapter):
         CredentialField("slack-app", "App-level token", prefix="xapp-", optional=True,
                         help="Socket Mode token with connections:write. Live messages and the bot."),
     ), steps=(
-        "Create a Slack app for your workspace at api.slack.com/apps (From scratch).",
+        "Create a Slack app for your workspace at api.slack.com/apps (From scratch). Installing it "
+        "may need your workspace admin's permission, and on a work Slack your employer's rules apply.",
         "Add the user scopes, install it to your workspace, and paste the User OAuth Token here.",
         "For live messages and the bot: turn on Socket Mode, add the events, and paste the "
         "app-level and bot tokens.",
@@ -487,7 +488,8 @@ class SlackAdapter(PlatformAdapter):
             return False
         user = str(raw.get("user") or "")
         name = "You" if user == conn.user_id else await self._user_name(user)
-        for mentioned in list(dict.fromkeys(_MENTIONED.findall(str(raw.get("text") or ""))))[:10]:
+        mentioned_ids = list(dict.fromkeys(_MENTIONED.findall(str(raw.get("text") or ""))))
+        for mentioned in mentioned_ids[:10]:
             await self._user_name(mentioned)   # cached; named in the text and masked
         thread_ts = str(raw.get("thread_ts") or "")
         text = plain_text(raw.get("text") or "", self._cached_name)
@@ -499,7 +501,9 @@ class SlackAdapter(PlatformAdapter):
             channel_kind=self._kind(channel_id, channel_type), sender_id=user, sender_name=name,
             direction="out" if user == conn.user_id else "in", timestamp=when, text=text,
             message_id=message_id(channel_id, ts),
-            url=permalink(conn.url, channel_id, ts, thread_ts))
+            url=permalink(conn.url, channel_id, ts, thread_ts),
+            # By the owner's account id in Slack's own <@id> markup, never by a name.
+            mentions_owner=bool(conn.user_id) and conn.user_id in mentioned_ids)
         if not selection.is_selected(PLATFORM, channel_id):   # deselected while names resolved
             return False
         try:

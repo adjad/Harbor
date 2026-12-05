@@ -69,6 +69,8 @@ MESSAGES = {
     "busy": "The Study model is busy right now. Try again in a minute.",
     "unreachable": "Couldn't reach the Study model. Check your connection and try again.",
     "bad_reply": "The Study model sent something Harbor couldn't use. Try again.",
+    "no_private_provider": ("OpenRouter found no provider for this model that meets Harbor's request "
+                            "not to keep your data, or the model isn't available. Pick another model."),
 }
 
 
@@ -519,6 +521,11 @@ async def complete_json(system: str, user: str, *, max_tokens: int = 6000,
         "response_format": response_format(model, schema, schema_name),
         "stream": False,
     }
+    if provider == "openrouter":
+        # Only providers that do not keep or train on what they are sent (the same
+        # routing as every other OpenRouter request Harbor makes).
+        from service.inference.remote_policy import OPENROUTER_PROVIDER_ROUTING
+        payload["provider"] = dict(OPENROUTER_PROVIDER_ROUTING)
     retries = 1          # bad JSON, 5xx or a timeout
     # a 400 over reasoning_effort / response_format; one more when a schema can step down to JSON mode
     field_retry = 2 if payload["response_format"]["type"] == "json_schema" else 1
@@ -542,6 +549,9 @@ async def complete_json(system: str, user: str, *, max_tokens: int = 6000,
                     raise StudyConnectorError("rejected")
                 if status_code == 429:
                     raise StudyConnectorError("busy")
+                if status_code == 404 and provider == "openrouter":
+                    # No provider meets that data policy, or the model is gone: said plainly, no retry.
+                    raise StudyConnectorError("no_private_provider")
                 if status_code == 400 and field_retry:
                     dropped = _field_rejected(response.text[:4000], payload)
                     if dropped:

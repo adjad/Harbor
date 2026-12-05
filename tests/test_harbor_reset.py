@@ -1354,3 +1354,34 @@ def test_unrecorded_engine_trash_is_reported_at_the_attempt_limit(world):
     assert doc["phase"] == "erased"
     assert doc["pending"] == ["engine/base/" + R.TRASH_PREFIX + doc["id"] + "-cache"]
     assert "Couldn't delete: engine/base/cache" in doc["problems"]
+
+
+def test_the_restart_pass_empties_the_backend_log_outside_the_home(world, monkeypatch, tmp_path):
+    """FLOW-11: the app's backend log (the service's own stdout, in the temporary folder)
+    is emptied in place and its older copy removed; any other stdout is left alone."""
+    logs = tmp_path / "tmp"
+    logs.mkdir()
+    log, older, other = logs / R.BACKEND_LOG, logs / (R.BACKEND_LOG + ".1"), logs / "other.log"
+    for path in (log, older, other):
+        path.write_text("erased Google account data\n")
+    fd = os.open(log, os.O_WRONLY)
+    try:
+        os.lseek(fd, 0, os.SEEK_END)
+        R._clear_backend_log(fd)
+        os.write(fd, b"after\n")
+    finally:
+        os.close(fd)
+    assert log.read_text() == "after\n" and not older.exists()
+    older.write_text("kept\n")
+    fd = os.open(other, os.O_WRONLY)
+    try:
+        R._clear_backend_log(fd)
+    finally:
+        os.close(fd)
+    assert other.read_text() == "erased Google account data\n" and older.exists()
+    # The whole-home restart pass is what calls it.
+    called = []
+    monkeypatch.setattr(R, "_clear_backend_log", lambda *a: called.append(a))
+    _marker(world["home"])
+    assert R.resume_pending(world["home"], world["user"])["phase"] == "erased"
+    assert called == [()]

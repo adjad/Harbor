@@ -28,9 +28,14 @@ public enum EngineKind: String, Codable, CaseIterable, Sendable, Identifiable {
     public var privacyLine: String {
         switch self {
         case .onDevice: "Runs entirely on this iPhone. Nothing is sent anywhere."
-        case .mac: "Sent to Harbor on your Mac over your private Tailscale network."
+        case .mac: "Sent to Harbor on your Mac over your private Tailscale network. Your Mac may pass it to a cloud model if you set it up to."
         case .cloud: "Sent to the cloud provider you configured, using your API key."
         }
+    }
+
+    /// The same line, naming the cloud provider and its host when the engine is Cloud.
+    public func privacyLine(cloud: CloudSettings) -> String {
+        self == .cloud ? "Sent to \(cloud.destinationName), using your API key." : privacyLine
     }
 }
 

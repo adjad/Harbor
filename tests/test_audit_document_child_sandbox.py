@@ -32,8 +32,10 @@ SANDBOX = pytest.mark.skipif(not shell_sandbox.usable(), reason="a sandbox can't
 
 
 @pytest.fixture(autouse=True)
-def fresh_self_test(monkeypatch):
-    """Each test decides afresh whether this process's readers are sandboxed."""
+def fresh_self_test(monkeypatch, _reader_children_unsandboxed_off_macos):
+    """Each test decides afresh whether this process's readers are sandboxed. The sandbox
+    logic is on here on every host (the root conftest switches it off off macOS)."""
+    monkeypatch.setattr(D, "CHILD_SANDBOX", True)
     monkeypatch.setattr(D, "_sandbox_ok", None)
     monkeypatch.setattr(D, "_skipped_roots_logged", set())
 
@@ -77,7 +79,11 @@ def wav_bytes(seconds: float = 2.0) -> bytes:
 def test_the_child_command_is_wrapped_only_when_a_sandbox_applies(monkeypatch):
     argv = ["/usr/bin/python3", "-I", "-B", "-c", "pass"]
     monkeypatch.setattr(shell_sandbox, "usable", lambda: False)
-    assert D._contained(argv, None) == argv
+    monkeypatch.setattr(D, "_already_sandboxed", lambda: False)
+    with D.own_file():
+        assert D._contained(argv, None) == argv
+    with pytest.raises(ValueError):
+        D._contained(argv, None)
     monkeypatch.setattr(D, "_sandbox_ok", None)
     monkeypatch.setattr(D, "_self_test", lambda: None)
     wrapped = D._contained(argv, "/tmp/work")
@@ -184,22 +190,44 @@ def test_inside_the_sandbox_a_child_cannot_connect_write_outside_or_read_harbor(
     secret.unlink()
 
 
-def test_without_a_sandbox_the_child_still_runs_and_it_is_logged_once(monkeypatch, caplog):
+def test_without_a_sandbox_only_the_persons_own_file_is_read_and_it_is_logged_once(monkeypatch, caplog):
     monkeypatch.setattr(shell_sandbox, "usable", lambda: False)
+    monkeypatch.setattr(D, "_already_sandboxed", lambda: False)
     with caplog.at_level("WARNING", logger="service.documents"):
-        assert D._contained(["x"], None) == ["x"]
-        assert D._contained(["x"], None) == ["x"]
+        with D.own_file():
+            assert D._contained(["x"], None) == ["x"]
+            assert D._contained(["x"], None) == ["x"]
+        # Someone else's file (the default: a mail attachment, a download) is refused.
+        with pytest.raises(ValueError) as refused:
+            D._contained(["x"], None)
+        assert str(refused.value) == D.NO_SANDBOX_FOR_OTHERS
     assert sum("without a sandbox" in r.getMessage() for r in caplog.records) == 1
-    text, _ = run(D.extract_async("notes.txt", b"plain words", timeout=20))
+    with D.own_file():
+        text, _ = run(D.extract_async("notes.txt", b"plain words", timeout=20))
     assert text == "plain words"
+    with pytest.raises(ValueError) as refused:
+        run(D.run_attachment_child("inspect", "invoice.pdf", b"%PDF-1.4", timeout=20))
+    assert str(refused.value) == D.NO_SANDBOX_FOR_OTHERS
+    # Harbor itself sandboxed (Simulation QA, an App Sandbox build): the child inherits it.
+    monkeypatch.setattr(D, "_already_sandboxed", lambda: True)
+    assert D._contained(["x"], None) == ["x"]
+
+
+def test_the_sandboxed_check_answers_without_failing():
+    assert D._already_sandboxed() in (True, False)
 
 
 @SANDBOX
-def test_a_profile_the_reader_cannot_start_under_falls_back_once_and_still_reads(monkeypatch, caplog):
+def test_a_profile_the_reader_cannot_start_under_falls_back_once_for_own_files(monkeypatch, caplog):
     monkeypatch.setattr(D, "child_profile", lambda workdir=None: "(version 1)\n(deny default)\n")
+    monkeypatch.setattr(D, "_already_sandboxed", lambda: False)
     with caplog.at_level("WARNING", logger="service.documents"):
-        text, _ = run(D.extract_async("notes.txt", b"still read", timeout=20))
-        assert run(D.extract_async("Lease.pdf", pdf_with_text("Tenancy starts 1 March"), timeout=30))[0]
+        with D.own_file():
+            text, _ = run(D.extract_async("notes.txt", b"still read", timeout=20))
+            assert run(D.extract_async("Lease.pdf", pdf_with_text("Tenancy starts 1 March"), timeout=30))[0]
+        with pytest.raises(ValueError) as refused:
+            run(D.extract_async("Lease.pdf", pdf_with_text("Tenancy starts 1 March"), timeout=30))
+    assert str(refused.value) == D.NO_SANDBOX_FOR_OTHERS
     assert text == "still read" and D._sandbox_ok is False
     assert sum("could not start inside the sandbox" in r.getMessage() for r in caplog.records) == 1
 
@@ -241,3 +269,34 @@ def test_an_interpreter_under_a_denied_root_still_starts_and_the_rest_stays_deni
             "print(json.dumps({'text': seen}))\n")
     seen = run(D.run_child(code, [str(_top_level_file())], b"", timeout=20))["text"]
     assert seen == "PermissionError", seen
+
+
+def test_ask_marks_the_persons_own_document_and_picture(monkeypatch):
+    """Ask's attached document and picture are the person's own (documents.own_file);
+    every other reader call (mail attachments, downloads) is someone else's by default."""
+    from service import vision
+    seen = []
+
+    async def extract(name, data, **kw):
+        seen.append(("document", D._OWN_FILE.get()))
+        return "short text", False
+
+    async def child(job, name, data, **kw):
+        seen.append((job, D._OWN_FILE.get()))
+        return {}
+
+    async def answer(prompt, name, text, **kw):
+        return "answered"
+    monkeypatch.setattr(D, "extract_async", extract)
+    monkeypatch.setattr(D, "answer_text", answer)
+    monkeypatch.setattr(D, "run_attachment_child", child)
+    import base64 as b64
+    document = {"name": "notes.txt", "data": b64.b64encode(b"short text").decode()}
+    assert run(D.answer_request("Summarize", document, client=object(), model="m")) == "answered"
+    big = io.BytesIO()
+    from PIL import Image
+    Image.new("RGB", (vision.TILE_WHEN_SIDE + 10, 40), "white").save(big, "PNG")
+    url = "data:image/png;base64," + b64.b64encode(big.getvalue()).decode()
+    run(vision.expand_picture(url))
+    assert seen == [("document", True), ("tiles", True)]
+    assert D._OWN_FILE.get() is False

@@ -444,8 +444,10 @@ final class ChatStore: ObservableObject {
         Task { await refreshCloudUse() }
         do {
             // The corpus runner is a developer tool, offered only in Debug Mode, as in
-            // the notch; otherwise /corpus … is an ordinary prompt.
-            guard debugMode, let selection = try AssistantTaskCorpusCommand.resolve(text) else {
+            // the notch, and only in a build that carries it; otherwise /corpus … is an
+            // ordinary prompt.
+            guard debugMode, AssistantTaskCorpusCommand.availableInThisBuild,
+                  let selection = try AssistantTaskCorpusCommand.resolve(text) else {
                 send(text, attachmentName: attachmentName, image: image)
                 return
             }
@@ -469,7 +471,8 @@ final class ChatStore: ObservableObject {
     /// transport that returns late, before any case can start.
     @discardableResult
     func submitCorpusCommand(_ text: String) async throws -> ChatConversation {
-        guard let selection = try AssistantTaskCorpusCommand.resolve(text) else {
+        guard AssistantTaskCorpusCommand.availableInThisBuild,
+              let selection = try AssistantTaskCorpusCommand.resolve(text) else {
             throw AssistantTaskCorpusCommand.CommandError.usage
         }
         return try await performCorpus(selection, command: text)

@@ -44,6 +44,10 @@ OMLX_BUNDLE_ID = "app.omlx"
 ENGINE_SIGNING_ID = "com.harbor.engine.python3"   # must equal service.inference.bundled_peer.ENGINE_SIGNING_ID
 ENGINE_DIR = "Contents/Resources/engine"
 ENGINE_PYTHON = f"{ENGINE_DIR}/py/bin/python3.11"   # the real executable; py/bin/python3 links to it
+# The same three hardened-runtime exceptions the pinned oMLX release signs its own interpreter
+# with (disable-library-validation: MLX's mx.compile CPU path loads a library it builds at run
+# time). Not yet tested under Harbor's Developer ID signature; reduce them only after
+# `harbor-build notarize-dry-run` passes without one. See docs/build-release.md, "Bundled engine".
 ENGINE_ENTITLEMENTS = "build-support/engine.entitlements"
 SITE_PACKAGES = "Python/framework-mlx-base/lib/python3.11/site-packages"
 INTERPRETER = "Python/cpython-3.11"

@@ -102,7 +102,17 @@ def request(wire, method, path, **kwargs):
     return asyncio.run(run())
 
 
-def test_start_download_poll_cancel_retry_and_reopen(wire):
+def _unpinned(monkeypatch):
+    """MODEL as a catalogue model with no pinned files (every downloadable one has them now),
+    for the parts of the contract that don't depend on the files being checked."""
+    from dataclasses import replace
+    model = replace(downloads.catalog.by_id(MODEL), pinned_files=())
+    real = downloads.catalog.by_id
+    monkeypatch.setattr(downloads.catalog, "by_id", lambda m: model if m == MODEL else real(m))
+
+
+def test_start_download_poll_cancel_retry_and_reopen(wire, monkeypatch):
+    _unpinned(monkeypatch)
     response = request(wire, "POST", "/downloads", json={"model": MODEL})
     assert response.status_code == 200 and wire.starts == 1
     task = response.json()["tasks"][0]
@@ -387,8 +397,20 @@ def test_gemma_harbor_pins_every_tested_file_but_the_card():
     assert "README.md" not in pins and len(pins) == 10
 
 
-def test_a_repo_without_the_weights_is_not_a_finished_download(wire):
+def test_every_downloadable_catalogue_model_is_pinned():
+    # A model Harbor downloads is checked file by file (sha256 and size), including the
+    # Ling repos' own Python files; nothing downloadable is trusted as the Hub has it today.
+    for model in map(downloads.catalog.by_id, downloads._catalogue()):
+        names = [name for name, _, _ in model.pinned_files]
+        assert names and len(names) == len(set(names)) and "README.md" not in names, model.id
+        assert all(len(sha) == 64 and size > 0 for _, sha, size in model.pinned_files), model.id
+    ling = {name for name, _, _ in downloads.catalog.LING_Q4.pinned_files}
+    assert {"modeling_bailing_moe_v3.py", "configuration_bailing_moe_v3.py"} <= ling
+
+
+def test_a_repo_without_the_weights_is_not_a_finished_download(wire, monkeypatch):
     # A README-only repo "completes" in a second; Harbor must not treat that as installed.
+    _unpinned(monkeypatch)
     size = downloads.catalog.by_id(MODEL).size_gb * 1e9
     wire.tasks = [row(status="completed", progress=100, downloaded_size=1547, total_size=1547)]
     task = request(wire, "GET", "/downloads").json()["tasks"][0]

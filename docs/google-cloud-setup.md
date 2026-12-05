@@ -28,7 +28,10 @@ Harbor makes one sign-in per Google account and asks for these scopes in that on
 | `contacts.readonly` | People API | Optional. |
 | `tasks` | Google Tasks API | Optional. Lets Harbor add, complete, edit and delete Google Tasks, on the same confirm rules as reminders. |
 
-Apart from Google Tasks, nothing here can send, edit or delete anything in Google. The person signing in can untick any scope
+Apart from Google Tasks, nothing here can send, edit or delete anything in Google. The Google tools
+helper (workspace-mcp) can ask for more on its own consent screen when a request needs it, for example
+to send a Gmail message or edit a Drive file; nothing is added unless the person approves it there, and
+Harbor's approval card still comes before the action. The person signing in can untick any scope
 except Gmail on Google's consent screen: Harbor refuses a sign-in without Gmail, and otherwise connects
 with whatever was granted (Settings then offers **Reconnect** to add the rest).
 
@@ -217,10 +220,18 @@ confirmed. Anything else is listed as "Not confirmed erased".
 - the inbox overview and summary written from the combined inbox, including a rewrite that was still in
   progress
 - the account's proactive cards, to-dos and thread summaries
+- text read from the account's attachments, alerts held for after quiet hours, and the saved daily
+  summary
 
 **Not erased:**
 - **Chat history.** If anyone asked Ask about the tester's mail or calendar, those turns stay in the chat
   history. Delete those chats separately.
+- **The "Learn from my use" log** (`~/.moe/use-log`). While it is on, it keeps each request and the tool
+  results Harbor read to answer it, which can quote the account's mail, for up to 90 days. Turn it off
+  or delete it in Settings ▸ Advanced ▸ Privacy and data.
+- **The action log** (`~/.moe/audit.jsonl`), which records each action Harbor took, such as a Google Task
+  it added.
+- **Saved research** (`~/.moe/research.db`), if a research run quoted the account's mail or files.
 - **Debug and corpus logs.** Debug Mode recordings, corpus exports and service logs may quote tool output
   from the tester's data. Keep Debug Mode off while testing with real mail.
 - **Saved memory facts.** These exist only if the tester's data led Harbor to remember something.

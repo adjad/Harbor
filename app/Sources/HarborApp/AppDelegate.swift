@@ -405,6 +405,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.model.serviceReachable = true
                 self.model.serviceStarting = false
                 self.considerKnowYouOffer(after: 5)
+                self.askAboutCloudKindsAlreadyOn()
                 // The service keeps each source's last sync in memory only, so a
                 // service that just came up (a relaunch, macOS's Quit & Reopen after
                 // Full Disk Access) has no Calendar or Reminders until the readers
@@ -2647,6 +2648,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         debugLogNotice = notice
         notice.show()
+    }
+
+    // MARK: Cloud kinds switched on before Harbor asked
+
+    /// Held while the question, or the notice that a switch-off failed, is up.
+    private var cloudConsentNotice: NonModalAlert?
+    /// Asked at most once per launch, the first time the saved cloud settings are known.
+    private var cloudConsentChecked = false
+
+    /// A kind of work an earlier version already sends to a cloud provider never had a yes
+    /// (CloudConsent). Harbor asks about it once the service is up, not only when
+    /// Settings › Models is next opened: Keep Sending records the yes, Switch Off switches
+    /// those kinds off in the saved settings. Until one is pressed nothing changes. With
+    /// all of Harbor on a cloud model ("everything") there are no separate kinds to ask about.
+    private func askAboutCloudKindsAlreadyOn() {
+        guard !cloudConsentChecked, cloudConsentNotice == nil else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let settings = self.settingsLoader
+            guard !settings.cloudSaving else { return }
+            await settings.refreshCloud()
+            guard !settings.cloudStateUnknown, !self.cloudConsentChecked, self.cloudConsentNotice == nil else { return }
+            self.cloudConsentChecked = true
+            guard settings.cloudConnected, !settings.cloudRoles.contains("everything") else { return }
+            let baseURL = settings.cloudBaseURL
+            let provider = CloudConsent.providerKey(preset: settings.cloudPreset, baseURL: baseURL)
+            let kinds = CloudConsent.missing(roles: settings.cloudRoles, superModel: settings.superModelEnabled,
+                                             provider: provider)
+            guard !kinds.isEmpty else { return }
+            let preset = settings.cloudPresets.first(where: { $0.id == settings.cloudPreset })
+            let name = CloudConsent.providerName(preset: settings.cloudPreset, label: preset?.label,
+                                                 presetBaseURL: preset?.baseURL, baseURL: baseURL)
+            let message = CloudConsent.message(kinds, provider: name, gemini: settings.cloudPreset == "gemini",
+                                               place: "in Settings \u{203A} Models")
+            let notice = NonModalAlert(
+                title: CloudConsent.title(kinds, provider: name),
+                text: CloudConsent.existingMessage(message, count: kinds.count, off: "Switch Off"),
+                style: .informational, buttonTitle: "Keep Sending",
+                other: ("Switch Off", { [weak self] in
+                    self?.switchOffCloudKinds(kinds, baseURL: baseURL, providerName: name)
+                })
+            ) { [weak self] in
+                CloudConsent.record(kinds, provider: provider)
+                self?.cloudConsentAnswered()
+            }
+            self.cloudConsentNotice = notice
+            notice.show()
+        }
+    }
+
+    private func cloudConsentAnswered() {
+        cloudConsentNotice = nil
+        // As after the debug log notice: the question took focus from an open notch.
+        if !model.collapsed, !pointerInPanel() { scheduleCollapse() }
+    }
+
+    /// No to kinds that were already on (SettingsLoader.switchOffCloudKinds). If the saved
+    /// settings don't show them off afterwards, Harbor says so and asks again the next time
+    /// the service comes up; no yes is recorded either way.
+    private func switchOffCloudKinds(_ kinds: [String], baseURL: String, providerName: String) {
+        cloudConsentAnswered()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if await self.settingsLoader.switchOffCloudKinds(kinds, baseURL: baseURL) { return }
+            self.cloudConsentChecked = false
+            guard self.cloudConsentNotice == nil else { return }
+            let notice = NonModalAlert(
+                title: "Harbor couldn't switch that off",
+                text: "It may still be going to \(providerName). Open Settings \u{203A} Models and switch it off "
+                    + "there, or choose Disconnect.",
+                style: .warning) { [weak self] in self?.cloudConsentAnswered() }
+            self.cloudConsentNotice = notice
+            notice.show()
+        }
     }
 
     /// Quit Harbor after the engine and its helpers have stopped. Every quit request

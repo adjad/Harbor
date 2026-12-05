@@ -1,5 +1,9 @@
 # Harbor Proactive Attention — Plan
 
+> **Working notes.** This page was written while Harbor was being built. It records plans,
+> measurements or decisions from that time and is not a statement of what Harbor does today.
+> For that, see the [README](../README.md) and the [privacy policy](../PRIVACY.md).
+
 **Status (2026-10-16):** Slices 0, 2 and the reminder core of 6 are built and run in Preview
 (`shadow`) by default; the app now announces an added reminder and lists every decision in
 Today ("Caught for you"), with the Live switch and Undo there. Slices 1 (Mail), 3 (model

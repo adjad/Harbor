@@ -69,6 +69,15 @@ func textMeFlowChecks(_ check: (Bool, String) -> Void) {
     check(!TextMeFlow.lostReplyLine(.unchanged)!.contains("reach"), "the service answered, so never 'couldn't reach'")
     check(TextMeFlow.lostReplyLine(.unconfirmed) == TextMeFlow.unconfirmedLine, "a failed re-read says to check again")
     check(TextMeFlow.lostReplyLine(.saved) == nil, "a write that landed shows the saved line, not an error")
+    // Check read the service again: the rows now show what it confirmed, so "couldn't confirm"
+    // goes; a failed read keeps it, and any other line is left alone.
+    check(TextMeFlow.lineAfterCheck(TextMeFlow.unconfirmedLine, readOK: true) == nil,
+          "a Check that reads the service clears 'Couldn't confirm the change'")
+    check(TextMeFlow.lineAfterCheck(TextMeFlow.unconfirmedLine, readOK: false) == TextMeFlow.unconfirmedLine,
+          "a Check that fails keeps saying to check again")
+    check(TextMeFlow.lineAfterCheck(TextMeFlow.notSavedLine, readOK: true) == TextMeFlow.notSavedLine,
+          "a Check leaves any other line alone")
+    check(TextMeFlow.lineAfterCheck(nil, readOK: true) == nil, "no line stays no line")
     check(TextMeFlow.afterLostReply(enabled: true, handle: "+15550100199", kinds: ["events": true],
                                     reread: (enabled: true, handle: "+15550100199", kinds: ["events": true, "urgent": true]))
           == .saved, "a kind that landed is saved")
@@ -114,4 +123,32 @@ func textMeFlowChecks(_ check: (Bool, String) -> Void) {
     check(TextMeFlow.handleLine(saved: "+15550100199", suggested: "someone@icloud.com") == "+15550100199",
           "a saved number is shown as saved")
     check(TextMeFlow.handleLine(saved: "", suggested: "").hasPrefix("Not set"), "nothing saved says Not set")
+
+    // Send test reads what became of its own test: "on its way" gives way to sent, or to why
+    // it didn't go, and nothing is said while it is still waiting.
+    check(TextMeFlow.testOutcome(state: "pending", reason: "") == nil
+          && TextMeFlow.testOutcome(state: "sending", reason: "") == nil, "a waiting test says nothing yet")
+    check(TextMeFlow.testOutcome(state: "sent", reason: "")?.line == TextMeFlow.testSentLine
+          && TextMeFlow.testOutcome(state: "sent", reason: "")?.isError == false, "a sent test says so")
+    let viewOnly = TextMeFlow.testOutcome(state: "skipped", reason: "Not allowed now")
+    check(viewOnly?.isError == true && viewOnly?.line.contains("View-only") == true,
+          "a test the gates held back names View-only and the safety settings")
+    check(TextMeFlow.testOutcome(state: "skipped", reason: "Daily text limit reached")?.line
+          == "The test text wasn't sent: Daily text limit reached.", "the daily limit is named")
+    check(TextMeFlow.testOutcome(state: "not_sent", reason: "Harbor isn't allowed to control Messages.")?.line
+          == "The test text wasn't sent: Harbor isn't allowed to control Messages.", "one full stop, not two")
+    check(TextMeFlow.testOutcome(state: "unknown", reason: "Sending was not confirmed")?.line
+          == TextMeFlow.testUnconfirmedLine, "an unconfirmed test says Messages didn't confirm it")
+    check(TextMeFlow.testOutcome(state: "skipped", reason: "")?.line == "The test text wasn't sent.",
+          "no reason still says it wasn't sent")
+    check(TextMeFlow.testWaitingLine != TextMeFlow.testQueuedLine, "a test still waiting after the wait says so")
+
+    // The count is the one the daily limit uses (unconfirmed sends too), and at the limit the
+    // row says texts have stopped instead of a bare "12 of 12".
+    check(TextMeFlow.countLine(sentToday: 3, dailyCap: 12) == "3 of 12 texts in the last day",
+          "below the limit the row gives the count")
+    check(TextMeFlow.countLine(sentToday: 12, dailyCap: 12).hasPrefix("Daily limit of 12 texts reached."),
+          "at the limit the row says texts have stopped")
+    check(TextMeFlow.countLine(sentToday: 13, dailyCap: 12).contains("Mac notifications"),
+          "past the limit the row says where reminders still come")
 }

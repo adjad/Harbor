@@ -85,13 +85,126 @@ def _unavailable(adapter) -> str | None:
     return None
 
 
-async def view_chats_impl(app: str, channel: str | None = None, query: str | None = None,
+def _search_apps() -> list:
+    """Every connected app with picked chats, for a read that names no app."""
+    from service.platforms import selection
+    out = []
+    for pid in PLATFORM_IDS:
+        adapter = platforms.get(pid)
+        if adapter is None or not selection.selected(pid):
+            continue
+        if platforms.status(pid).connected:
+            out.append(adapter)
+    return out
+
+
+async def view_chats_impl(app: str | None = None, channel: str | None = None, query: str | None = None,
                           period: str | None = None, day: str | None = None,
                           count: int | None = None, unread: bool = False) -> str:
-    from service.platforms import selection, store
+    if not str(app or "").strip():
+        return await _view_all_chats(channel, query, period, day, count, unread)
     adapter = platforms.resolve_app(app)
     if adapter is None:
-        return f"(Unknown app {app!r}: use one of {', '.join(PLATFORM_IDS)}.)"
+        return f"(Unknown app {app!r}: use one of {', '.join(PLATFORM_IDS)}, or leave it out to search them all.)"
+    return await _view_one_app(adapter, channel, query, period, day, count, unread)
+
+
+async def _view_all_chats(channel, query, period, day, count, unread) -> str:
+    """The same read across every connected app with picked chats: one list,
+    newest last, each line naming its app and chat. An app that can't be read
+    now says so in a note; it never hides what the others hold."""
+    apps = _search_apps()
+    if not apps:
+        return ("(No WhatsApp, Slack or Discord chats are connected and picked for Harbor to read. "
+                "Pick them in Harbor's notch › Settings › Apps.)")
+    notes, rows = [], []
+    for adapter in apps:
+        found = await _chat_rows(adapter, channel, query, period, day, unread)
+        if isinstance(found, str):
+            notes.append(found)
+        else:
+            rows += [(adapter, m) for m in found[0]]
+            if found[1]:
+                notes.append(found[1].strip())
+    head = "\n".join(n for n in notes if n)
+    head = head + "\n\n" if head else ""
+    names = " or ".join(a.label for a in apps)
+    if not rows:
+        what = f"matching {query!r} " if query else ""
+        where = f" in a chat matching {channel!r}" if channel else ""
+        return head + f"No {names} messages {what}were found{where} in the chats you picked."
+    rows.sort(key=lambda pair: pair[1].timestamp)
+    return head + _render_rows(rows, count, f"your picked {names} chats")
+
+
+async def _chat_rows(adapter, channel, query, period, day, unread):
+    """(rows, note) for one app, or a sentence when nothing can be read."""
+    from service.platforms import selection, store
+    if adapter.capabilities.native_reader:
+        from service.assistant.sync_status import ensure_sources
+        await ensure_sources((adapter.id,))
+    if (problem := _unavailable(adapter)):
+        return problem
+    if not selection.selected(adapter.id):
+        return ""
+    rows = store.messages(adapter.id)
+    if channel:
+        rows = [m for m in rows if _channel_matches(m, channel)]
+    if period:
+        try:
+            start, end, _span = resolve_span(period)
+        except BadPeriod as e:
+            return str(e)
+        rows = [m for m in rows if start <= m.timestamp < end]
+    elif day:
+        try:
+            start, end, _span = _day_bounds(day)
+        except ValueError:
+            return f"(couldn't understand the date {day!r} — use 'today', 'yesterday', or YYYY-MM-DD)"
+        rows = [m for m in rows if start <= m.timestamp < end]
+    note = ""
+    if unread:
+        known = [m for m in rows if m.unread is not None]
+        if len(known) < len(rows):
+            note = (f"({len(rows) - len(known)} {adapter.label} message(s) have no read state, "
+                    "so they are left out rather than guessed.)")
+        rows = [m for m in known if m.unread and m.direction == "in"]
+    if query:
+        rows = [m for m in rows if _query_matches(m, query)]
+    elif not channel:
+        rows = [m for m in rows if not _noise(m.sender_name, m.text)]
+    return rows, note
+
+
+def _query_matches(message, query: str) -> bool:
+    q = query.casefold()
+    return (q in message.text.casefold() or q in message.sender_name.casefold()
+            or q in message.channel_label.casefold())
+
+
+def _render_rows(pairs, count, label: str) -> str:
+    """Lines "[when] Slack channel #design — Jo: text", the newest `count`, and
+    a note when older ones are left out."""
+    from service.platforms.names import clean_name
+    try:
+        count = max(1, min(int(count), 200)) if count is not None else DEFAULT_COUNT
+    except (TypeError, ValueError):
+        count = DEFAULT_COUNT
+    note = ""
+    if len(pairs) > count:
+        note = (f"(showing the {count} most recent of {len(pairs)} messages in {label} — the "
+                "earlier ones are NOT shown, so do not say nothing happened earlier. Raise "
+                "`count` to see more.)\n\n")
+    lines = []
+    for adapter, m in pairs[-count:]:
+        when = datetime.fromtimestamp(m.timestamp).strftime("%a %b %-d, %-I:%M %p")
+        who = "Me" if m.direction == "out" else (clean_name(m.sender_name) or "Someone")
+        lines.append(f"[{when}] {_chat_name(adapter, m)} — {who}: {_clean_text(m.text)}")
+    return note + "\n".join(lines)
+
+
+async def _view_one_app(adapter, channel, query, period, day, count, unread) -> str:
+    from service.platforms import selection, store
     if adapter.capabilities.native_reader:
         from service.assistant.sync_status import ensure_sources
         await ensure_sources((adapter.id,))
@@ -100,7 +213,6 @@ async def view_chats_impl(app: str, channel: str | None = None, query: str | Non
     if not selection.selected(adapter.id):
         return (f"(No {adapter.label} chats are picked for Harbor to read. Pick them in "
                 "Harbor's notch › Settings › Apps.)")
-    from service.platforms.names import clean_name
     rows = store.messages(adapter.id)
     label = f"your recent {adapter.label} chats"
     if channel:
@@ -131,38 +243,23 @@ async def view_chats_impl(app: str, channel: str | None = None, query: str | Non
         rows = [m for m in known if m.unread and m.direction == "in"]
         label = "UNREAD in " + label
     if query:
-        q = query.casefold()
-        rows = [m for m in rows if q in m.text.casefold() or q in m.sender_name.casefold()
-                or q in m.channel_label.casefold()]
+        rows = [m for m in rows if _query_matches(m, query)]
         if not rows:
             return note + f"No {adapter.label} messages matching {query!r} were found in {label}."
     elif not channel:
         rows = [m for m in rows if not _noise(m.sender_name, m.text)]
     if not rows:
         return note + f"No {adapter.label} messages found for {label}."
-    try:
-        count = max(1, min(int(count), 200)) if count is not None else DEFAULT_COUNT
-    except (TypeError, ValueError):
-        count = DEFAULT_COUNT
-    if len(rows) > count:
-        note += (f"(showing the {count} most recent of {len(rows)} messages in {label} — the "
-                 "earlier ones are NOT shown, so do not say nothing happened earlier. Raise "
-                 "`count` to see more.)\n\n")
-    lines = []
-    for m in rows[-count:]:
-        when = datetime.fromtimestamp(m.timestamp).strftime("%a %b %-d, %-I:%M %p")
-        who = "Me" if m.direction == "out" else (clean_name(m.sender_name) or "Someone")
-        lines.append(f"[{when}] {_chat_name(adapter, m)} — {who}: {_clean_text(m.text)}")
-    return note + "\n".join(lines)
+    return note + _render_rows([(adapter, m) for m in rows], count, label)
 
 
 @register(
     "view_chats",
-    "Read the user's picked WhatsApp, Slack or Discord chats, newest last. `app` required. "
-    "iMessage/SMS: view_messages.",
+    "Read or search the user's picked WhatsApp, Slack or Discord chats, newest last. Leave out "
+    "`app` to search every picked chat. iMessage/SMS: view_messages.",
     {"type": "object",
      "properties": {
-         "app": APP_ARG,
+         "app": {**APP_ARG, "description": "one app; leave out to search all picked chats"},
          "channel": {"type": "string", "description": "one chat, group or channel name"},
          "query": {"type": "string", "description": "keyword in text, sender or chat"},
          "period": PERIOD_ARG,
@@ -170,7 +267,7 @@ async def view_chats_impl(app: str, channel: str | None = None, query: str | Non
          "count": {"type": "integer", "description": "max messages (default 20)"},
          "unread": {"type": "boolean", "description": "only verified unread (unknown read state is said)"},
      },
-     "required": ["app"]},
+     "required": []},
     category="chats_read",
     unavailable_reason=platforms.NOT_CONNECTED_REASON,
     # Retrieval keeps the text routing was validated on (PR #39), so trimming
@@ -181,7 +278,7 @@ async def view_chats_impl(app: str, channel: str | None = None, query: str | Non
     aliases=["what did Priya say on whatsapp", "what did Dana post in the design slack channel",
              "read the discord server's game night channel"],
 )
-async def view_chats(app: str, channel: str | None = None, query: str | None = None,
+async def view_chats(app: str | None = None, channel: str | None = None, query: str | None = None,
                      period: str | None = None, day: str | None = None,
                      count: int | None = None, unread: bool = False) -> str:
     return await view_chats_impl(app, channel, query, period, day, count, unread)

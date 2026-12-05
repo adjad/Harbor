@@ -14,6 +14,7 @@ packaged: `harbor setup` downloads it.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -32,8 +33,20 @@ LINUX = REPO / "linux"
 sys.path.insert(0, str(LINUX))
 from harbor_shell import fetch  # noqa: E402
 from harbor_shell.lock import ARCHES, Asset, Lock, host_arch, load  # noqa: E402
+sys.path.append(str(REPO / "build-support"))
+import engine_licenses  # noqa: E402  (stdlib only; the pinned CPython component licence texts)
 
 RUNTIME_LOCK = REPO / "build-support" / "requirements-linux-runtime.lock"
+# llama.cpp's release archive carries only its root LICENSE. The licences of third-party code
+# built into llama-server are in the licenses/ directory of the source at the same tag, so they
+# are kept here, each pinned by its git blob id at that tag (`git hash-object <file>`). A new
+# engine tag needs them taken from that tag's licenses/ again. A pinned file that is not here yet
+# is named in the package's notices with its upstream address, and the build says so; a file that
+# is here but differs from its pin stops the build.
+LLAMA_LICENSE_SOURCE = LINUX / "packaging" / "llama.cpp-licenses"
+LLAMA_VENDORED_LICENSES = {
+    "b12977": {"LICENSE-jsonhpp": "b5a10275c1cdff6d2d1b4d84f51922d42499dec5"},
+}
 ICON = REPO / "docs" / "assets" / "harbor-icon.png"
 # Imported by the bundled interpreter after a native install: a wrong or missing
 # wheel fails the build here rather than on someone's machine.
@@ -110,8 +123,11 @@ def unpack_single_root(archive: Path, dest: Path, expected_root: str) -> None:
 
 def _pip_env() -> dict:
     # No user or site pip configuration (an extra index, a proxy cache) reaches the build.
+    # The -I interpreters ignore PYTHON* variables, so -B on each command is what stops
+    # bytecode; this only reaches a child process started without -I or -E.
     return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/"),
-            "PIP_CONFIG_FILE": os.devnull, "PYTHONNOUSERSITE": "1", "LANG": "C.UTF-8"}
+            "PIP_CONFIG_FILE": os.devnull, "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
+            "LANG": "C.UTF-8"}
 
 
 def install_wheels(*, python_dir: Path, arch: str, requirements: Path, target: Path,
@@ -122,7 +138,7 @@ def install_wheels(*, python_dir: Path, arch: str, requirements: Path, target: P
         common += ["--no-index", "--find-links", str(wheel_dir)]
     native = platform.system() == "Linux" and host_arch() == arch
     if native:
-        command = [str(python_dir / "bin" / "python3"), "-I", "-m", "pip", *common]
+        command = [str(python_dir / "bin" / "python3"), "-I", "-B", "-m", "pip", *common]
     else:
         # Another OS or CPU: the host's pip picks wheels for the target instead.
         tags = [f"manylinux_2_{minor}_{arch}" for minor in range(28, 16, -1)] + [f"manylinux2014_{arch}"]
@@ -133,42 +149,125 @@ def install_wheels(*, python_dir: Path, arch: str, requirements: Path, target: P
     # Console scripts carry the build machine's interpreter path; the service runs as
     # `python -m uvicorn`, so they are not needed (pipeline.py does the same).
     shutil.rmtree(target / "bin", ignore_errors=True)
-    for cache in sorted(target.rglob("__pycache__"), reverse=True):
-        shutil.rmtree(cache, ignore_errors=True)
     if native:
-        subprocess.run([str(python_dir / "bin" / "python3"), "-I", "-c",
+        subprocess.run([str(python_dir / "bin" / "python3"), "-I", "-B", "-c",
                         f"import sys; sys.path.insert(0, {str(target)!r}); import {SMOKE_IMPORTS}"],
                        check=True, env=_pip_env())
+    # After the smoke import too, so nothing it might have written is packaged.
+    for cache in sorted(target.rglob("__pycache__"), reverse=True):
+        shutil.rmtree(cache, ignore_errors=True)
 
 
 # -- notices ----------------------------------------------------------------------------------
 
-def third_party_notices(lock: Lock, engine_license: str, python_license: str) -> str:
+def _git_blob_id(data: bytes) -> str:
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def llama_licence_url(tag: str, name: str) -> str:
+    return f"https://github.com/ggml-org/llama.cpp/blob/{tag}/licenses/{name}"
+
+
+def llama_vendored_licences(tag: str, source: Path = LLAMA_LICENSE_SOURCE) -> dict[str, str | None]:
+    """{file name: text} of llama.cpp's licenses/ at `tag`, each checked against its pinned blob id.
+    A pinned file that is not in `source` maps to None; one that is there but differs is refused."""
+    pinned = LLAMA_VENDORED_LICENSES.get(tag)
+    if pinned is None:
+        raise BuildError(f"linux/packaging/llama.cpp-licenses holds the licences of llama.cpp "
+                         f"{', '.join(sorted(LLAMA_VENDORED_LICENSES))}, but engine.lock.json pins {tag}. "
+                         "Take licenses/ from that tag again and update LLAMA_VENDORED_LICENSES.")
+    texts = {}
+    for name, blob in sorted(pinned.items()):
+        path = source / name
+        if not path.exists() and not path.is_symlink():
+            texts[name] = None
+            continue
+        data = path.read_bytes() if path.is_file() and not path.is_symlink() else None
+        if data is None or _git_blob_id(data) != blob:
+            raise BuildError(f"linux/packaging/llama.cpp-licenses/{name} is not llama.cpp "
+                             f"{tag}'s licenses/{name} (git blob {blob}). Take it unchanged from "
+                             f"{llama_licence_url(tag, name)}")
+        texts[name] = data.decode("utf-8", errors="replace")
+    return texts
+
+
+def python_component_licences(source: Path | None = None) -> list[tuple[str, str, Path]]:
+    """(label, file name, path) of the licences of the libraries python-build-standalone builds into
+    CPython, from build-support/python-licenses (the texts the macOS build ships), hash-checked.
+    CPython's own licence comes from the packaged interpreter instead."""
+    source = engine_licenses.PYTHON_LICENSE_SOURCE if source is None else source
+    found = []
+    for name, (label, sha256) in engine_licenses.PYTHON_LICENSES.items():
+        if name == "LICENSE.cpython.txt":
+            continue
+        path = source / name
+        if not engine_licenses._python_licence_ok(path, sha256):
+            raise BuildError(f"build-support/python-licenses/{name} is missing or changed")
+        found.append((label, name, path))
+    return found
+
+
+def third_party_notices(lock: Lock, engine_license: str, python_license: str,
+                        llama_licences: dict[str, str | None] | None = None,
+                        python_components: list[tuple[str, str, Path]] | None = None) -> str:
     doc = lock.doc
     model = doc["model"]
-    return "\n".join([
+    llama_licences = llama_licences or {}
+    python_components = python_components or []
+    lines = [
         "# Third-party notices",
         "",
         "Harbor for Linux ships the components below. Harbor's own licence is in LICENSE.",
         "",
         f"## llama.cpp {doc['engine']['tag']} (MIT)",
         "",
-        "Unmodified release build, in lib/harbor/engine/.",
+        "Unmodified release build, in lib/harbor/engine/. Its licence follows and is also in",
+        "llama.cpp/LICENSE beside this file.",
         "",
         "```",
         engine_license.strip(),
         "```",
         "",
+    ]
+    carried = {name: text for name, text in llama_licences.items() if text is not None}
+    absent = [name for name, text in llama_licences.items() if text is None]
+    if carried:
+        lines += [
+            "Licences of third-party code built into llama.cpp, from the licenses/ directory of its",
+            f"source at {doc['engine']['tag']}. Each is also in llama.cpp/ beside this file.",
+            "",
+        ]
+        for name, text in carried.items():
+            lines += [f"### {name}", "", "```", text.strip(), "```", ""]
+    if absent:
+        lines += [
+            "llama.cpp also builds in third-party code whose licence files are in the licenses/",
+            f"directory of its source at {doc['engine']['tag']} and are not carried in this package:",
+            "",
+        ]
+        lines += [f"- {name}: {llama_licence_url(doc['engine']['tag'], name)}" for name in absent]
+        lines.append("")
+    lines += [
         f"## CPython {doc['python']['version']} (PSF License)",
         "",
-        f"From python-build-standalone {doc['python']['release']}, in lib/harbor/python/. The full",
-        "licence text, including the components CPython bundles, is in",
-        "lib/harbor/python/lib/python3.13/LICENSE.txt.",
+        f"From python-build-standalone {doc['python']['release']}, in lib/harbor/python/. CPython's",
+        "licence follows in full and is also in lib/harbor/python/lib/python3.13/LICENSE.txt.",
         "",
         "```",
-        python_license.strip()[:4000],
+        python_license.strip(),
         "```",
         "",
+    ]
+    if python_components:
+        lines += [
+            "python-build-standalone also builds third-party libraries into CPython. The licence texts",
+            "in python-licenses/ beside this file are the set Harbor's macOS build ships; a Linux build",
+            "of CPython can also build in libX11, libXau and libxcb (MIT/X11), which that set lacks:",
+            "",
+        ]
+        lines += [f"- {label}: python-licenses/{name}" for label, name, _ in python_components]
+        lines.append("")
+    lines += [
         f"## Model: {model['repo']} ({model['license']})",
         "",
         "Not included in this package. `harbor setup` downloads",
@@ -182,7 +281,8 @@ def third_party_notices(lock: Lock, engine_license: str, python_license: str) ->
         "requirements-linux-runtime.lock (beside this file). Each package's licence is",
         "in its *.dist-info directory there.",
         "",
-    ])
+    ]
+    return "\n".join(lines)
 
 
 # -- assembly ---------------------------------------------------------------------------------
@@ -237,7 +337,8 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
           python_archive: Path, engine_archive: Path, lock: Lock, sources: list[str],
           repo: Path = REPO, requirements: Path = RUNTIME_LOCK,
           wheel_installer: Callable[..., None] = install_wheels, wheel_dir: Path | None = None,
-          icon: Path | None = ICON) -> tuple[Path, str]:
+          icon: Path | None = ICON, llama_licenses: Path = LLAMA_LICENSE_SOURCE,
+          python_licenses: Path | None = None) -> tuple[Path, str]:
     if arch not in ARCHES:
         raise BuildError(f"unsupported architecture {arch}")
     check_archive(python_archive, lock.python_asset(arch))
@@ -283,12 +384,28 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
         _copy(repo / "LICENSE", doc / "LICENSE")
         _copy(requirements, doc / "requirements-linux-runtime.lock")
         _copy(LINUX / "README.md", doc / "README.md")
-        engine_license = (lib / "engine" / "LICENSE").read_text(encoding="utf-8", errors="replace") \
-            if (lib / "engine" / "LICENSE").is_file() else "(LICENSE missing from the release archive)"
+        engine_license_path = lib / "engine" / "LICENSE"
+        if not engine_license_path.is_file():
+            raise BuildError("the engine archive has no LICENSE")
+        engine_license = engine_license_path.read_text(encoding="utf-8", errors="replace")
         python_license_path = lib / "python" / "lib" / "python3.13" / "LICENSE.txt"
-        python_license = python_license_path.read_text(encoding="utf-8", errors="replace") \
-            if python_license_path.is_file() else "(LICENSE.txt missing from the Python archive)"
-        _write(doc / "THIRD-PARTY-NOTICES.md", third_party_notices(lock, engine_license, python_license))
+        if not python_license_path.is_file():
+            raise BuildError("the Python archive has no lib/python3.13/LICENSE.txt")
+        python_license = python_license_path.read_text(encoding="utf-8", errors="replace")
+        llama_licences = llama_vendored_licences(lock.doc["engine"]["tag"], llama_licenses)
+        python_components = python_component_licences(python_licenses)
+        _copy(engine_license_path, doc / "llama.cpp" / "LICENSE")
+        for name, text in llama_licences.items():
+            if text is None:
+                print(f"warning: linux/packaging/llama.cpp-licenses/{name} is not in the repository; "
+                      "the package's notices point to it upstream instead of carrying it",
+                      file=sys.stderr)
+                continue
+            _copy(llama_licenses / name, doc / "llama.cpp" / name)
+        for _, name, path in python_components:
+            _copy(path, doc / "python-licenses" / name)
+        _write(doc / "THIRD-PARTY-NOTICES.md", third_party_notices(
+            lock, engine_license, python_license, llama_licences, python_components))
         _copy(LINUX / "packaging" / "install.sh", stage / "install.sh", 0o755)
 
         digest = make_tarball(stage, tarball, int(build_time.timestamp()))

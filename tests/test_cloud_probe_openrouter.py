@@ -66,3 +66,17 @@ def test_other_providers_keep_the_listing_shortcut():
     probe = Probe("openai-compatible")
     assert run(probe, ["anthropic/claude-haiku-5.5"]) is True
     assert probe.chats == 0
+
+
+def test_openrouter_s_404_under_the_no_retention_request_is_named_at_connect():
+    """The client marks OpenRouter's completion 404 (no provider meets the data policy, or no such
+    model); Connect says so in the shared words instead of blaming the model ID alone."""
+    import httpx
+    from service.inference.omlx_client import NoPrivateProviderError
+    from service.inference.remote_policy import OPENROUTER_NO_PRIVATE_PROVIDER
+    request = httpx.Request("POST", "https://inference.invalid/request")
+    failure = NoPrivateProviderError("Remote inference returned HTTP 404", request=request,
+                                     response=httpx.Response(404, request=request))
+    with pytest.raises(HTTPException) as caught:
+        run(Probe("openrouter", answer=failure), ["anthropic/claude-haiku-5.5"])
+    assert caught.value.status_code == 400 and caught.value.detail == OPENROUTER_NO_PRIVATE_PROVIDER

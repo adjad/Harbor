@@ -145,6 +145,16 @@ struct ChatStoreChecks {
             let store = ChatStore(backend: ScriptedBackend())
             check(store.sections.isEmpty, "no chats, no sections")
         }
+        // A release build has no corpus runner: "/corpus" is not a command there.
+        do {
+            AssistantTaskCorpusCommand.availableInThisBuild = false
+            let store = ChatStore(backend: ScriptedBackend())
+            var refused = false
+            do { _ = try await store.submitCorpusCommand("/corpus list") } catch { refused = true }
+            check(refused, "a release build does not run /corpus")
+            // The rest of these checks exercise the runner, as a QA or preview build has it.
+            AssistantTaskCorpusCommand.availableInThisBuild = true
+        }
         for number in 1...10 {
             if case .live(let selector)? = try! AssistantTaskCorpusCommand.resolve("/corpus batch-\(number)") {
                 check(selector == "batch-\(number)", "batch command reaches the live backend")

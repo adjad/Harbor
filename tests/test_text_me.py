@@ -128,6 +128,378 @@ def test_words_are_code_built_with_no_links_and_a_held_length():
     assert text_me.reminder_text({"type": "urgent_notice"}) is None
 
 
+# A calendar invite's sender picks its title, and Messages makes a bare domain tappable, so a
+# domain-shaped word goes the way a full link does. Everything else is kept as typed.
+@pytest.mark.parametrize("title, cleaned", [
+    # bare domains, with or without a path: dropped
+    ("Confirm your account at appleid-verify.co/login now", "Confirm your account at now"),
+    ("Open bit.ly/abc today", "Open today"),
+    ("Pay invoice at example.com", "Pay invoice at"),
+    ("Visit Example.COM/pay?x=1 now", "Visit now"),
+    ("Log in at secure.example-bank.net", "Log in at"),
+    ("Renew at shop.example.co.uk/renew", "Renew at"),
+    ("Amazon.com order arrives", "order arrives"),
+    ("ASP.NET standup", "standup"),
+    # the sender picks the ending too: any dotted word with a path goes, and more endings count
+    ("Sign in at appleid-verify.app/login", "Sign in at"),
+    ("Claim at prize-win.ai/x today", "Claim at today"),
+    ("Konto prüfen paypal-help.de/konto", "Konto prüfen"),
+    ("Verify bank-secure.support/verify now", "Verify now"),
+    ("Track amzn.to/abc", "Track"),
+    ("Slides goo.gl/xyz", "Slides"),
+    ("Pay at evil.example.ca/pay", "Pay at"),
+    ("Refund at refunds.example.company/claim", "Refund at"),
+    ("Visit prize-win.ai", "Visit"),
+    ("Send logo.ai to the printer", "Send to the printer"),
+    ("Fix Mail.app rules", "Fix rules"),
+    # a run of dots before the domain does not shield it
+    ("Details...bit.ly/abc", "Details..."),
+    ("Details. bit.ly/abc", "Details."),
+    # what was already dropped still is
+    ("Pay rent https://evil.example/x?code=1", "Pay rent"),
+    ("Check www.example.org", "Check"),
+    # a letter from another script, or an underscore, does not hide a domain
+    ("Pay at paypa\u0430l.com/x", "Pay at"),
+    ("paypa\u0430l.com/x", ""),
+    ("Visit paypa\u0430l.com", "Visit"),
+    ("Verify at b\u0430nk-secure.support now", "Verify at now"),
+    ("Log in at münchen-bank.de/login", "Log in at"),
+    ("münchen-bank.de/login", ""),
+    ("Вход пример.рф/вход", "Вход"),
+    ("Verify shop.\u0441om/login", "Verify"),
+    ("Pay at evil_site.com/pay", "Pay at"),
+    # nor does the script around it: Japanese, Chinese and Korean run on with no space
+    ("詳細はpay-example.comへ", "へ"),
+    ("詳細はpay-example.com/loginへ", ""),
+    ("連絡はpay-example.comまで", "まで"),
+    ("확인 pay-example.com에서", "확인 에서"),
+    # a ?query, a port before the path, a dot after the name or a #/ counts like a /path
+    ("Refund at refunds.example.company?x=1", "Refund at"),
+    ("refunds.example.company?x=1", ""),
+    ("Refund at REFUNDS.EXAMPLE.COMPANY?X=1", "Refund at"),
+    ("Refund at refunds.example.company:443/claim", "Refund at"),
+    ("refunds.example.company:443/claim", ""),
+    ("Refund at refunds.example.company:443?x=1", "Refund at"),
+    ("Pay at example.com:8443/pay", "Pay at"),
+    ("Claim at refunds.example.company./claim", "Claim at"),
+    ("Pay at example.com./pay", "Pay at"),
+    ("Claim at evil.company#/login", "Claim at"),
+    ("Claim at evil.example.company/#/login", "Claim at"),
+    # a name's own trailing dot: on a name with a part of seven characters or more that ends in
+    # three letters or more (an abbreviation's closing dot is not one: see the kept titles below)
+    ("Claim at example.company./claim", "Claim at"),
+    ("example.company./claim", ""),
+    ("(example.company./claim)", "("),
+    ("Claim at evil.company./claim", "Claim at"),
+    ("Claim at EXAMPLE.COMPANY./CLAIM", "Claim at"),
+    ("Claim at Example.Company./Claim", "Claim at"),
+    ("CLAIM AT REFUNDS.EXAMPLE.COMPANY./CLAIM", "CLAIM AT"),
+    ("Claim at refunds.example.company./claim?x=1#y", "Claim at"),
+    ("Claim at refunds.example.company.?x=1", "Claim at"),
+    ("example.company.?x=1", ""),
+    ("Claim at refunds.example.company.:443/claim", "Claim at"),
+    ("Claim at example.company.:443/claim", "Claim at"),
+    ("Claim at refunds.example.company.#claim", "Claim at"),
+    ("Claim at refunds.example.company.:8443", "Claim at"),
+    ("Verify at secure-login.bank./verify", "Verify at"),
+    ("Claim at appleid-verify.help./login", "Claim at"),
+    ("Log in at login.example-bank.zip./x", "Log in at"),
+    ("Вход пример-банк.онлайн./вход", "Вход"),
+    ("Verify a@example.company./claim", "Verify"),
+    ("Verify me@login.example.zip./x", "Verify"),
+    ("Verify login@evil.example.company./claim", "Verify"),
+    ("Verify user@refunds.example.company.#claim", "Verify"),
+    ("Verify user@pay-example.com./login", "Verify"),
+    ("Email jane@example.com./Slack", "Email"),
+    ("Project.Alpha./Beta kickoff", "kickoff"),
+    # the part of seven characters may sit anywhere in the name, however long the name; dots
+    # before the name are not part of it
+    ("Claim at abcdefg.company./claim", "Claim at"),
+    ("Claim at a.b.c.d.e.f.abcdefg./claim", "Claim at"),
+    ("Claim at x.ab_cd_e.zip./x", "Claim at"),
+    ("Claim at примеры.банк./x", "Claim at"),
+    ("Claim at " + "a." * 130 + "example.company./claim", "Claim at"),
+    ("Claim at " + "ab." * 90 + "example.company./claim", "Claim at"),
+    ("Verify u@" + "a." * 130 + "example.company./claim", "Verify"),
+    ("Details....example.company./claim", "Details...."),
+    ("Wait... example.company./claim", "Wait..."),
+    ("abc..example.company./claim", "abc.."),
+    ("x-.example.company./claim", "x-."),
+    # without a closing dot, the /path rule applies as it did
+    ("Project.Alpha/Beta kickoff", "kickoff"),
+    ("B.Sc/M.Sc info", "info"),
+    ("Statistik Std.Abw/Varianz", "Statistik"),
+    # on a name of three parts or more, so does a #fragment or a port alone
+    ("Refund at refunds.example.company#claim", "Refund at"),
+    ("Claim at refunds.example.company#Claim-Now", "Claim at"),
+    ("Claim at refunds.example.company:443#claim", "Claim at"),
+    ("Claim at refunds.example.company:8443", "Claim at"),
+    # capitals, punycode and full-width dots
+    ("PAY AT EVIL.EXAMPLE.COMPANY/CLAIM", "PAY AT"),
+    ("Visit EXAMPLE.COM now", "Visit now"),
+    ("Log in at xn--exmple-shop-m8a.com/login", "Log in at"),
+    ("Log in at login.example.xn--p1ai", "Log in at"),
+    ("Log in at shop.xn--p1ai/vhod", "Log in at"),
+    ("Log in at pay-example\uff0ecom/login", "Log in at"),
+    ("Log in at pay-example\u3002com/login", "Log in at"),
+    ("Log in at pay-example\uff61com/login", "Log in at"),
+    ("Visit pay-example\uff0ecom", "Visit"),
+    # a user part before the name makes it a web address, not an email address
+    ("Verify pay-example.com@evil.example.company/claim", "Verify"),
+    ("Verify pay-example.com@short.ly/abc", "Verify"),
+    ("Verify login@evil.example.company/claim", "Verify"),
+    ("Verify user:pass@evil.example.company/claim", "Verify"),
+    ("Email jane@example.com/Slack", "Email"),
+    ("Verify user@pay-example\uff0ecom/login", "Verify"),
+    ("Verify user@pay-example.com:8443", "Verify"),
+    ("Verify user@pay-example.com#claim", "Verify"),
+    ("Verify user@refunds.example.company#claim", "Verify"),
+    ("Verify @evil.example.co/x", "Verify"),
+    ("Contact @help.example.co today", "Contact @ today"),
+    # a dotted word with a /path reads as a link whatever its ending (above), so these go too
+    ("Read Vol.II/III", "Read"),
+    ("Merge sft_data.jsonl/dpo_data.jsonl", "Merge"),
+    # near misses: unchanged
+    ("Q3.2 review", "Q3.2 review"),
+    ("v2.0 launch", "v2.0 launch"),
+    ("Dr. Smith appointment", "Dr. Smith appointment"),
+    ("St.Louis trip planning", "St.Louis trip planning"),
+    ("Submit report.pdf to Ana", "Submit report.pdf to Ana"),
+    ("Node.js workshop", "Node.js workshop"),
+    ("Node.js/React meeting", "Node.js/React meeting"),
+    ("Rename notes.txt/old copy", "Rename notes.txt/old copy"),
+    ("Q3.2/Q4 review", "Q3.2/Q4 review"),
+    ("Pay $12.50/month", "Pay $12.50/month"),
+    ("U.S./Canada trip", "U.S./Canada trip"),
+    ("Email jane@mail.example.de about it", "Email jane@mail.example.de about it"),
+    ("Review main.py and notes.md", "Review main.py and notes.md"),
+    ("Email jane@example.com about the lease", "Email jane@example.com about the lease"),
+    ("Lunch at 12.30", "Lunch at 12.30"),
+    ("Meet at 3.30pm", "Meet at 3.30pm"),
+    ("U.S. history exam", "U.S. history exam"),
+    ("e.g. bring ID", "e.g. bring ID"),
+    ("Pay $12.50 to Sam", "Pay $12.50 to Sam"),
+    ("Read ch.3 and ch.4", "Read ch.3 and ch.4"),
+    ("Smith & Co. dinner", "Smith & Co. dinner"),
+    ("a.m. jog", "a.m. jog"),
+    ("config.json review", "config.json review"),
+    ("Project.Alpha kickoff", "Project.Alpha kickoff"),
+    ("Call 555-0100", "Call 555-0100"),
+    ("Team sync", "Team sync"),
+])
+def test_bare_domains_in_a_title_are_dropped_like_links(title, cleaned):
+    assert text_me._clean_title(title) == cleaned
+
+
+# The neighbours of those shapes that are not links: each is kept exactly as typed, as it always was.
+@pytest.mark.parametrize("title", [
+    # a ?, # or : that is not a query, a fragment or a port
+    "Is it St.Louis?",
+    "St.Louis? Or Denver?",
+    "Ready for Q3.Review?",
+    "Node.js? Or Deno",
+    "Which one: v2.Beta?!",
+    "Read about U.S.A.?",
+    "Rename notes.txt?",
+    "Fix bug #42 in app.py",
+    "PR #12 review",
+    "C#.NET meetup",
+    "Update README.md#setup",
+    "Read app.py#L10 first",
+    "Sprint Team.Alpha#3",
+    "Sprint.Team.Alpha#12",
+    "Q3.2.Retro#2",
+    "v1.2.Release#3",
+    "Room 4.B #2",
+    "Meeting @ 10.30 #team",
+    "Claim at evil.company#claim",
+    "Project.Alpha: kickoff",
+    "Re: St.Louis: venue",
+    "Bible study John.3:16",
+    "Bible John.Three:16",
+    "Read Gen.Ed:12 notes",
+    "Read Gen.Ed:120",
+    "Read v1.2.Notes:12",
+    "Read v1.2.Notes:12 and 13",
+    "Halftime Lakers.Celtics:98",
+    "Claim at evil.company:8443",
+    "Ratio 3.5:1 check",
+    "Mtg St.Louis:9:30am",
+    "Lunch.Break:12:30",
+    "Tea at 4:30",
+    "Call Sam: 555-0100",
+    # a dot before a slash that ends an abbreviation, not a name
+    "Use e.g./i.e. correctly",
+    "Ph.D./MBA mixer",
+    "a.m./p.m. shift",
+    "Meet in St.Louis.",
+    "Version 2.0.1/beta",
+    "Pay 1.000.000/yr",
+    "Read Vol.2/3",
+    # nor is an abbreviation's closing dot a name's trailing dot: its pieces are short
+    "B.Sc./M.Sc. info session",
+    "Bewerbung B.Sc./M.Sc. Informatik",
+    "BEWERBUNG B.SC./M.SC. INFORMATIK",
+    "Bewerbung B.Sc./M.Sc./PhD",
+    "Bachelor B.Sc./M.Sc.?",
+    "Bewerbung B.Sc./M.Sc.?x=1",
+    "(B.Sc./M.Sc.) info",
+    "Kurs B.Sc./M.Sc.-Studierende",
+    "Treffen @B.Sc./M.Sc. Lounge",
+    "B.Ed./M.Ed. Infoabend",
+    "M.Sc./PhD open day",
+    "Infotag B.Eng./M.Eng.",
+    "INFOTAG B.ENG./M.ENG.",
+    "B.A./M.A. Beratung",
+    "LL.B./LL.M. info",
+    "D.Phil./M.Phil. viva",
+    "Prof.Dr./Dr.Ing. meeting",
+    "Dr.Ing./Prof.Dr. meeting",
+    "Prof.Dr.Ing./Dr.rer.nat. Berufung",
+    "Dipl.Ing./M.Sc. Absolventen",
+    "Dipl.-Ing./M.Sc. Stammtisch",
+    "Univ.Prof./Dr. Sprechstunde",
+    "Dr.rer.nat./Dr.med. Promotion",
+    "Dr.med./Dr.med.dent. Kurs",
+    "Dr.techn./PhD Pruefung",
+    "Dr.phil./Dr.theol. Kolloquium",
+    "Prof.Dr.habil./Gastvortrag",
+    "Dr.scient./Ph.D. defence",
+    "Mag.rer.soc.oec./Dr. Feier",
+    "Kolloquium Dr.rer.nat.#Termin",
+    "Assoc.Prof./Prof. review",
+    "Asst.Prof./Assoc.Prof. panel",
+    "Dipl.Inform./M.Sc. Treffen",
+    "Dipl.Psych./M.Sc. Supervision",
+    "Wiss.Mitarb./Hiwi Treffen",
+    "z.Hd./i.A. Post",
+    "z.Hd./i.A./i.V. Post",
+    "Ref.Nr./Datum pruefen",
+    "Tel.Nr./Fax aendern",
+    "Telefon.Nr./E-Mail pruefen",
+    "Artikel.Nr./Preis pruefen",
+    "Std.Abw./Varianz Uebung",
+    "Abt.Ltr./Stv. Runde",
+    "Co.Ltd./Inc. merger call",
+    "Pty.Ltd./LLC paperwork",
+    "Sr.Mgr./Dir. sync",
+    "Mon.Wed./Fri. gym",
+    "approx.est./final numbers",
+    "Shift 9 a.m./5 p.m.",
+    "Meet in St.Louis./Denver later",
+    "Read Vol.II./III",
+    "Sprint.Review./Retro",
+    "Visit example.company.",
+    "Visit evil.company",
+    "Smith & Co./Partners",
+    # runs of dots or of "-." pairs, and words broken by them, are not names
+    "..a..a..a review",
+    "-.a-.a-.a review",
+    "Notes..abcdefg..x",
+    "Wait...abcdefg-.x/y",
+    "example..company./claim",
+    "example.-company./claim",
+    "example-.company./claim",
+    "example.company../claim",
+    "Agenda..... review",
+    "Q3..Q4 review",
+    "1...2...3 go",
+    "Notes...v2/v3",
+    "Meet -.- later",
+    "Status: --.--.-- tbd",
+    "Wait... what?",
+    "So... St.Louis?",
+    "Plan....Retro./Review",
+    "Sprint.Review../Retro",
+    "Re: Q3..Planning./Budget",
+    "Ship v1.2.3-beta.4 today",
+    "Meeting re. budget./plan",
+    "Release notes.v2./draft",
+    "Fix bug in parser.module./tests",
+    # other scripts and accents
+    "Café Zürich mit Anna",
+    "Prüfung Kap.3/4",
+    "Abgabe Übung.pdf",
+    "Abgabe Übung.pdf/Entwurf",
+    "3.Übung/Lösung besprechen",
+    "Besprechung z.B. Budget",
+    "Teamsitzung um 9.30 Uhr",
+    "Cita con Dr.Inés García",
+    "Réunion d'équipe 10h30",
+    "Встреча в 10.30",
+    "Отчёт т.е. итог",
+    "Статья т.д./т.п.",
+    "1.会議/資料確認",
+    "会議\u3002資料を確認",
+    "会議\u3002Zoom/Teams",
+    "資料はPDF\u3002Zoom/Teamsで共有",
+    "了解\u3002To do",
+    "日本語の資料.pdf を確認",
+    "\uff31\uff13\uff0e\uff12 review",
+    # email addresses, masked handles and mentions keep their domain
+    "Email jane@example.com.",
+    "Did you email jane@example.com?",
+    "Email jane@example.com?!",
+    "Email jane@example.com: lease",
+    "Email jane@example.com#2",
+    "Email jane@example.com:30",
+    "Email jane@example.com / Slack",
+    "Email ann@example.com/bob@example.com",
+    "Email jane@example.com, bob@example.com",
+    "Email (jane@example.com)",
+    "Email <jane@example.com>",
+    "Email john.co@example.com",
+    "Email ana.in@example.org today",
+    "Email first.last@example.com",
+    "Email jane+x@example.com",
+    "Email a!b@example.com",
+    "Email \"x y\"@example.com",
+    "Email two@@example.com",
+    "連絡はjane@example.comまで",
+    "Text from …@icloud.com",
+    "Reply to Text from …@b.co",
+    "Ping @sam.lee review",
+    "Visit @sam.lee",
+    "Ping @team about Q3.2/Q4",
+    "Lunch @ Cafe.Roma",
+    "Dinner @ 7 w/ Sam",
+    # everyday titles
+    "Review snake_case.py",
+    "Ship v1.2.3 today",
+    "Mr.Smith 3pm",
+    "Q&A w/ Dr.Lee",
+    "Fix login bug (v2.1)",
+    "Netflix & chill",
+])
+def test_near_misses_of_a_link_are_kept_as_typed(title):
+    assert text_me._clean_title(title) == title
+
+
+def test_a_long_hostile_title_is_cleaned_quickly():
+    """The sender picks the title, so no shape of it may set the patterns backtracking, nor make
+    them read the rest of the title again from every letter (a run of dots, or of "-." pairs)."""
+    import time
+    for title in ("\uff0ea" * 20000 + "/", "a." * 20000, "a@" + "b." * 20000 + "c", "x-" * 20000,
+                  "会" * 40000 + ".com", "user@" + "a.b." * 10000, "a.b.c" + ":1" * 20000,
+                  "a." * 20000 + "./", "abcdefg." * 5000 + "./", "@" + "ab.cd." * 7000 + "/",
+                  "..a" * 13334, "..a" * 26667, "-.a" * 13334, "-.a" * 26667):
+        started = time.monotonic()
+        text_me._clean_title(title)
+        assert time.monotonic() - started < 2, title[:12]
+    # The scheduler's hook cleans the title on the service's main loop, with Text me off too.
+    for title in ("..a" * 13334, "..a" * 26667, "-.a" * 13334, "-.a" * 26667):
+        started = time.monotonic()
+        text_me.offer_reminder(note(kind="event", stage="T-30m", when_label="in 30 min", title=title))
+        assert time.monotonic() - started < 2, title[:12]
+
+
+def test_a_calendar_title_with_a_bare_domain_is_texted_without_it(home):
+    _, words = text_me.reminder_text(note(kind="event", stage="T-30m", when_label="in 30 min",
+                                          title="Confirm your account at appleid-verify.co/login now"))
+    assert "appleid-verify" not in words and "/login" not in words
+    assert text_me.reminder_text(note(title="example.com/pay")) is None     # nothing left to text
+
+
 def test_nothing_is_queued_while_off_or_for_a_switched_off_kind(home):
     assert text_me.offer_reminder(note(), now=NOW) is False
     on()
@@ -284,7 +656,8 @@ def test_what_messages_says_about_delivery_decides_sent(home, delivery, state, w
     sent = run(text_me.flush(NOW + 5, bridge=bridge, connected=connected()))
     entry = next(iter(queue(home).values()))
     assert sent == [] and entry["state"] == state and words in entry["reason"]
-    assert text_me.status(now=NOW + 10)["sent_today"] == 0
+    # A text that may have gone counts toward the daily limit, and Settings shows that count.
+    assert text_me.status(now=NOW + 10)["sent_today"] == (1 if state == "unknown" else 0)
     # Never sent again.
     run(text_me.flush(NOW + 10, bridge=bridge, connected=connected()))
     assert len(bridge.calls) == 1
@@ -323,13 +696,72 @@ def test_daily_cap(home):
     assert states.count("skipped") == 2
 
 
-def test_test_text_needs_it_on(home):
-    assert text_me.offer_test(now=NOW) is False
+def test_the_count_settings_shows_is_the_one_the_daily_limit_uses(home):
+    """Unconfirmed sends count toward the limit, so Settings counts them too: twelve of them
+    must not read "0 of 12" while every later text is held back."""
     on()
-    assert text_me.offer_test(now=NOW) is True
+    for i in range(text_me.DAILY_CAP):
+        assert text_me.offer_reminder(note(commitment_id=f"c{i}"), now=NOW + i)
+    run(text_me.flush(NOW + 100, bridge=Bridge({"ok": False, "status": "timeout"}), connected=connected()))
+    assert {e["state"] for e in queue(home).values()} == {"unknown"}
+    assert text_me.status(now=NOW + 200)["sent_today"] == text_me.DAILY_CAP
+    assert text_me.status(now=NOW + 100 + 86400)["sent_today"] == 0
+    text_me.offer_reminder(note(commitment_id="late"), now=NOW + 300)
+    bridge = Bridge()
+    run(text_me.flush(NOW + 301, bridge=bridge, connected=connected()))
+    assert bridge.calls == [] and text_me.status(now=NOW + 302)["last_reason"] == "Daily text limit reached"
+
+
+def test_test_text_needs_it_on(home):
+    assert text_me.offer_test(now=NOW) == ""
+    on()
+    assert text_me.offer_test(now=NOW).startswith("test:")
     bridge = Bridge()
     run(text_me.flush(NOW + 1, bridge=bridge, connected=connected()))
     assert bridge.calls[0]["to"] == PHONE_N and bridge.calls[0]["text"].startswith("Harbor: this is a test")
+
+
+def _view_only(monkeypatch):
+    monkeypatch.setattr(text_me, "_read_only", lambda: True)
+
+
+def _cap_used(monkeypatch):
+    for i in range(text_me.DAILY_CAP):
+        text_me.offer_reminder(note(commitment_id=f"c{i}"), now=NOW - 60 + i)
+    run(text_me.flush(NOW - 30, bridge=Bridge(), connected=connected()))
+
+
+@pytest.mark.parametrize("setup, bridge, state, reason", [
+    (None, Bridge(), "sent", ""),
+    (_view_only, Bridge(), "skipped", "Not allowed now"),
+    (_cap_used, Bridge(), "skipped", "Daily text limit reached"),
+    (None, Bridge({"ok": False, "status": "not_attempted", "dispatch_started": False,
+                   "error": "Harbor isn't allowed to control Messages"}),
+     "not_sent", "Harbor isn't allowed to control Messages"),
+    (None, Bridge({"ok": False, "status": "timeout"}), "unknown", "Sending was not confirmed"),
+])
+def test_settings_can_read_what_became_of_its_own_test_text(home, monkeypatch, setup, bridge, state, reason):
+    """Send test said "on its way" for a test the gates then held back (View-only, the daily
+    limit, Messages not allowed): Settings now reads that test's own outcome by its key."""
+    on()
+    if setup:
+        setup(monkeypatch)
+    key = text_me.offer_test(now=NOW)
+    assert text_me.status(now=NOW)["last_test"] == {"key": key, "state": "pending", "reason": ""}
+    # A later reminder finishing does not hide the test's outcome.
+    run(text_me.flush(NOW + 1, bridge=bridge, connected=connected()))
+    text_me.offer_reminder(note(commitment_id="after"), now=NOW + 2)
+    run(text_me.flush(NOW + 3, bridge=Bridge(), connected=connected()))
+    assert text_me.status(now=NOW + 4)["last_test"] == {"key": key, "state": state, "reason": reason}
+
+
+def test_the_newest_test_is_the_one_reported(home):
+    assert text_me.status(now=NOW)["last_test"] is None
+    on()
+    first = text_me.offer_test(now=NOW)
+    run(text_me.flush(NOW + 1, bridge=Bridge(), connected=connected()))
+    second = text_me.offer_test(now=NOW + 2)
+    assert first != second and text_me.status(now=NOW + 3)["last_test"]["key"] == second
 
 
 def test_start_flush_is_idle_with_nothing_pending():
@@ -354,7 +786,10 @@ def test_api_round_trip(client):
     body = r.json()
     assert body["enabled"] is True and body["handle"] == PHONE_N and body["kinds"]["events"] is True
     assert body["kinds"]["reminders"] is True       # untouched kinds keep their value
-    assert client.post("/assistant/text-me/test", json={}).json() == {"queued": True}
+    reply = client.post("/assistant/text-me/test", json={}).json()
+    assert reply["queued"] is True and reply["key"].startswith("test:")
+    assert client.get("/assistant/text-me").json()["last_test"] == {"key": reply["key"], "state": "pending",
+                                                                     "reason": ""}
 
 
 def test_api_refuses_pages_bad_types_and_bad_handles(client):
@@ -437,6 +872,28 @@ def test_turning_on_without_a_number_waits_for_one_instead_of_snapping_back(clie
         reply = client.put("/assistant/text-me", json={"enabled": True, "handle": typed})
         assert reply.status_code == 200 and reply.json()["enabled"] is True, typed
     assert client.post("/assistant/text-me/test", json={}).status_code == 200
+
+
+def test_a_check_that_reads_the_service_clears_couldnt_confirm():
+    """After a lost save, Check brought the rows back but left the red "Couldn't confirm the
+    change. Check again." under them. The rule is in TextMeFlow (tests/TextMeFlowChecks.swift)."""
+    view = (ROOT / "app/Sources/HarborApp/NotchSettings/NotchSettingsTextMe.swift").read_text()
+    refresh = view.split("private func refresh() async {", 1)[1].split("\n    }\n", 1)[0]
+    assert "TextMeFlow.lineAfterCheck(message, readOK: confirmed != nil)" in refresh
+    assert "messageIsError = false" in refresh
+
+
+def test_send_test_follows_its_own_test_instead_of_always_saying_on_its_way():
+    """Send test said "on its way" on any 200, though the gates could still hold the test back.
+    The card now reads that test's outcome by key (the words are in TextMeFlow and checked in
+    tests/TextMeFlowChecks.swift)."""
+    view = (ROOT / "app/Sources/HarborApp/NotchSettings/NotchSettingsTextMe.swift").read_text()
+    assert 'obj["last_test"] as? [String: Any]' in view and "lastTest: lastTest" in view
+    assert '["key"] as? String' in view and "func sendTextMeTest() async -> String?" in view
+    follow = view.split("private func followTest(_ key: String) async {", 1)[1].split("\n    }\n", 1)[0]
+    assert "test.key == key" in follow and "TextMeFlow.testOutcome(state: test.state, reason: test.reason)" in follow
+    assert "TextMeFlow.testWaitingLine" in follow and "followedTest == key" in follow
+    assert "await followTest(key)" in view
 
 
 def test_a_held_back_lead_time_text_says_how_long_is_left_when_it_goes(home):

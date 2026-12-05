@@ -1,0 +1,31 @@
+Harbor
+Copyright 2026 The Harbor Authors
+
+This product includes software developed by The Harbor Authors
+(https://github.com/adjad/Harbor), licensed under the Apache License,
+Version 2.0 (see LICENSE).
+
+This product also includes or adapts third-party work, each under its own
+licence:
+
+- The bundled oMLX inference engine (https://github.com/jundot/omlx),
+  Apache License 2.0, and the packages inside it, some of which are under the
+  GPL-3.0, LGPL-2.1 or MPL-2.0. A built app lists every one of them, with its
+  licence text, in Contents/Resources/Documentation/THIRD-PARTY-NOTICES.md.
+- A private copy of CPython (Python Software Foundation License) and the
+  Python packages of Harbor's service, listed in
+  Contents/Resources/Licenses/SERVICE-RUNTIME-NOTICES.md in a built app.
+- uv and uvx by Astral Software Inc., MIT or Apache License 2.0.
+- The skills idea-refine and interview-me, adapted from agent-skills
+  (https://github.com/addyosmani/agent-skills), MIT License,
+  Copyright (c) 2025 Addy Osmani.
+- In Harbor for iPhone: ios/Packages/HarborLing/Sources/HarborLing/
+  BailingHybrid.swift is ported from the bailing_hybrid model module that
+  oMLX ships, vendored from a fork of mlx-lm
+  (https://github.com/ml-explore/mlx-lm), MIT License,
+  Copyright (c) 2026 Apple Inc.
+
+Gemma is a trademark of Google LLC. Harbor is not affiliated with or endorsed
+by Google, Apple or any other company named in its documentation.
+
+The full inventory is in THIRD_PARTY_NOTICES.md.

@@ -11,12 +11,15 @@ they are still loading.
 """
 from __future__ import annotations
 
+import ipaddress
 import os
 import platform
 import re
 import stat
+import struct
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlsplit
 
 IS_MACOS = sys.platform == "darwin"
@@ -208,10 +211,16 @@ def hide_mac_only_tools() -> list[str]:
 # loopback port it chose, with a fresh per-launch API key in a 0600 file, and hands
 # this service the address and the file. The service sends requests only to exactly
 # that origin and always with that key, and refuses the local engine outright when
-# the key file is missing or readable by anyone else. Another local program of the
-# same user could still bind the port first; the launcher aborts if its own child is
-# not alive when the port answers, but a kernel-level peer check (SO_PEERCRED on a
-# Unix socket) is future work.
+# the key file is missing or readable by anyone else.
+#
+# The engine can die while Harbor runs (out of memory, a crash), and its port is then
+# free for any local user to take. So around every connection the service also reads
+# the kernel's table of listening sockets (engine_listeners below) and connects only
+# while every socket that could receive it belongs to this user; nothing is written
+# to a connection opened while that table changed. This stops another user's program.
+# A program of the same user is not told apart from the engine (it could read the key
+# file anyway); that would need a peer check on a Unix socket, which llama-server's
+# TCP listener does not offer.
 
 ENGINE_URL_ENV = "HARBOR_ENGINE_URL"
 ENGINE_KEY_FILE_ENV = "HARBOR_ENGINE_KEY_FILE"
@@ -315,6 +324,129 @@ def engine_key(environ=None) -> str:
     if not _KEY.fullmatch(key):
         raise EngineSettingsError("The engine key file does not hold one valid key")
     return key
+
+
+# Where the kernel publishes its socket tables. Tests point this at a made-up tree.
+PROC = Path("/proc")
+_LISTEN = "0A"
+_LOOPBACK = ipaddress.IPv4Address("127.0.0.1")
+_ANY_V4 = ipaddress.IPv4Address("0.0.0.0")
+_ANY_V6 = ipaddress.IPv6Address("::")
+_UNREADABLE = ("the system's list of listening sockets could not be read, so who holds "
+               "the engine's port is unknown")
+
+
+class EngineGoneError(EngineSettingsError):
+    """Nothing of ours is listening on the engine's port: the engine has stopped."""
+
+
+def _listening(rows, width: int, port: int):
+    """(address, owner's uid, socket inode) of each socket listening on `port`, from the
+    rows of /proc/net/tcp (`width` 8) or /proc/net/tcp6 (`width` 32). A listening row
+    for the port that cannot be read is an error, never skipped: the row left out
+    could be a stranger's. Rows that do not name the port are passed over before
+    anything is split or decoded, so the cost stays small however many sockets the
+    computer has open (any user can open a great many)."""
+    wanted = f"{port:04X}"                  # as the kernel prints a port
+    needle = f":{wanted} "
+    for row in rows:
+        if needle not in row:
+            continue
+        fields = row.split()
+        if len(fields) < 4 or fields[3] != _LISTEN:
+            continue
+        raw, _, row_port = fields[1].rpartition(":")
+        if row_port != wanted:
+            continue                        # the port is the other end's
+        try:
+            if len(raw) != width or not fields[9].isdigit():
+                raise ValueError(row)
+            # Each 32-bit word is printed as this machine holds it in memory.
+            packed = b"".join(struct.pack("=I", int(raw[at:at + 8], 16)) for at in range(0, width, 8))
+            yield ipaddress.ip_address(packed), int(fields[7]), fields[9]
+        except (ValueError, IndexError):
+            raise EngineSettingsError(_UNREADABLE) from None
+
+
+def _overflow_uid(proc: Path) -> int:
+    """The uid the kernel prints for every user it cannot name in this user namespace."""
+    try:
+        return int((proc / "sys" / "kernel" / "overflowuid").read_text())
+    except (OSError, ValueError):
+        return 65534
+
+
+def _uid_is_named(proc: Path, uid: int) -> bool:
+    """Whether this user namespace has a name for `uid` (/proc/self/uid_map lists the
+    ranges it does). False when the map says it has none or cannot be understood; True
+    when there is no map to read, which leaves the overflow uid as the only test."""
+    try:
+        lines = (proc / "self" / "uid_map").read_text().splitlines()
+    except OSError:
+        return True
+    try:
+        return any(first <= uid < first + count
+                   for first, _outside, count in (map(int, line.split()) for line in lines))
+    except ValueError:
+        return False
+
+
+def engine_listeners(port: int, proc: Path | None = None) -> frozenset[str]:
+    """The inodes of this user's sockets listening for connections to 127.0.0.1:`port`,
+    read from the kernel now. Raises unless one is bound to exactly 127.0.0.1
+    (EngineGoneError otherwise) and no other user holds a socket the kernel could hand
+    such a connection to: that user would be sent the prompt, what Harbor remembers
+    and the engine's key.
+
+    The kernel hands a connection made to 127.0.0.1 to a socket bound to that address
+    or to the any-address 0.0.0.0, or to an IPv6 socket bound to their IPv4-mapped
+    forms. Another user's socket on any of those is refused. An IPv6 socket bound to
+    `::` also takes IPv4 connections unless it is IPv6-only, which the table does not
+    show. Another user's `::` socket is passed over all the same: while our own
+    127.0.0.1 socket listens, the kernel lets another user's `::` socket listen on
+    that port only if it is IPv6-only (which is fixed when the socket is bound;
+    anything else conflicts with ours, and a socket bound to the exact address is
+    preferred over an any-address one in any case), and when ours is gone the answer
+    is EngineGoneError whatever else is there. Refusing it would let any user stop
+    Harbor's engine by binding an IPv6-only socket."""
+    proc = PROC if proc is None else proc
+    mine = os.geteuid()
+    if mine == _overflow_uid(proc) or not _uid_is_named(proc, mine):
+        # Every user the kernel cannot name is printed with one and the same number.
+        raise EngineSettingsError("Harbor is running as a user the system can't tell apart "
+                                  "from others, so who holds the engine's port is unknown")
+    inodes, exact = set(), False
+    for name, width, optional in (("tcp", 8, False), ("tcp6", 32, True)):
+        try:
+            with open(proc / "net" / name, encoding="ascii", errors="replace") as table:
+                next(table, None)                               # the column headings
+                for address, uid, inode in _listening(table, width, port):
+                    if address.version == 6:
+                        mapped = address.ipv4_mapped
+                        if mapped is None:
+                            if address != _ANY_V6 or uid != mine:
+                                continue                        # see the docstring
+                            inodes.add(inode)
+                            continue
+                        address = mapped
+                    if address not in (_LOOPBACK, _ANY_V4):
+                        continue
+                    if uid != mine:
+                        raise EngineSettingsError("another user's program is listening on the "
+                                                  "engine's port. Quit Harbor and start it again")
+                    # llama-server binds the IPv4 address itself; only that counts as the engine.
+                    exact = exact or (width == 8 and address == _LOOPBACK)
+                    inodes.add(inode)
+        except FileNotFoundError:
+            if not optional:        # tcp6 is absent when IPv6 is turned off
+                raise EngineSettingsError("/proc/net/tcp is missing, so who holds the engine's "
+                                          "port is unknown") from None
+        except OSError:
+            raise EngineSettingsError(f"/proc/net/{name} can't be read, so who holds the "
+                                      "engine's port is unknown") from None
+    if not exact:
+        raise EngineGoneError("the engine is not listening any more. Quit Harbor and start it again")
+    return frozenset(inodes)
 
 
 def engine_settings(environ=None) -> EngineSettings:

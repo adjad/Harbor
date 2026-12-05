@@ -28,6 +28,10 @@ class SanitizedHTTPStatusError(httpx.HTTPStatusError):
     """Remote status failure with no provider-controlled request or response data."""
 
 
+class NoPrivateProviderError(SanitizedHTTPStatusError):
+    """OpenRouter's 404: no provider meets its data policy, or no such model (status only)."""
+
+
 from .inference_errors import (EngineGuardUnavailableError, ModelLoadError, ModelMemoryLimitError,
                                ModelNotDownloadedError)
 
@@ -518,6 +522,12 @@ def _sampling_fields(client, model: str | None = None, *,
             from service.setup.catalog import GEMMA_E2B_MTP
             profile = {key: value for key, value in GEMMA_E2B_MTP.engine_profile.items()
                        if key in ("temperature", "top_p", "top_k")}
+            # A temperature given to llama-server at launch (HARBOR_ENGINE_TEMPERATURE,
+            # linux/harbor_shell/launcher.py) is for requests that name none: Gemma's
+            # catalog temperature is not sent over it. The person's own still is.
+            import os
+            if (os.environ.get("HARBOR_ENGINE_TEMPERATURE") or "").strip():
+                profile.pop("temperature", None)
     elif not (managed and getattr(provider, "omlx_health", True)):
         return {}
     try:
@@ -742,7 +752,9 @@ class OMLXClient:
             # status envelope, regardless of the remote protocol profile.
             request = httpx.Request("POST", "https://inference.invalid/request")
             safe_response = httpx.Response(response.status_code, request=request)
-            raise SanitizedHTTPStatusError(
+            no_private = (response.status_code == 404 and getattr(self, "wire", None) == "openrouter"
+                          and response.request.url.path.endswith("/chat/completions"))
+            raise (NoPrivateProviderError if no_private else SanitizedHTTPStatusError)(
                 f"Remote inference returned HTTP {response.status_code}",
                 request=request, response=safe_response,
             ) from None
@@ -1875,10 +1887,9 @@ class OMLXClient:
 
     def _wire_fields(self) -> dict:
         """Provider options every request of this client carries: OpenRouter's
-        latency-first provider routing, under cloud-everything only."""
-        from service.inference.remote_policy import OPENROUTER_PROVIDER_ROUTING, cloud_everything_active
-        if (not self.managed and getattr(self, "wire", None) == "openrouter"
-                and cloud_everything_active()):
+        provider routing (no provider that keeps or trains on inputs) on every request."""
+        from service.inference.remote_policy import OPENROUTER_PROVIDER_ROUTING
+        if not self.managed and getattr(self, "wire", None) == "openrouter":
             return {"provider": dict(OPENROUTER_PROVIDER_ROUTING)}
         return {}
 

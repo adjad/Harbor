@@ -22,20 +22,23 @@ import httpx
 from service.tools.registry import register
 from service.tools.untrusted import WEB_PAGE, fence, neutralize
 
-_UA = "Harbor/1.0 (local macOS assistant; personal use)"
+_UA = "Harbor/1.0 (https://github.com/adjad/Harbor; local macOS assistant; personal use)"
 _TIMEOUT = 12
 
 # Wikimedia's edge specifically enforces their User-Agent policy (a plain
-# descriptive string like the one above gets a 403 with "please respect our
-# robot policy", from httpx though NOT from curl with the identical string —
-# this is UA-content matching, not a generic bot-fingerprint block). Their
-# policy wants an identifying string with a contact URL or email. Harbor has no
-# public homepage to point at truthfully, so this says exactly that —
-# "no public homepage" is right in the string — rather than inventing a
-# project URL or repo that doesn't exist, which would be the wrong kind of
-# fix for the wrong reason.
-_WIKIMEDIA_UA = ("Harbor/1.0 (https://localhost/harbor-personal-assistant, no "
-                 "public homepage; local single-user tool)")
+# descriptive string gets a 403 with "please respect our robot policy", from
+# httpx though NOT from curl with the identical string — this is UA-content
+# matching, not a generic bot-fingerprint block). Their policy wants an
+# identifying string with a way to contact the operator: the project's public
+# repository: the same string service/research/web.py sends to Wikimedia
+# (_WIKI_UA, imported where it is used).
+
+# Attribution the data's licences ask for, carried in the tool's own text so it
+# reaches the answer (Open-Meteo: CC BY 4.0; Wikipedia: CC BY-SA 4.0).
+OPEN_METEO_ATTRIBUTION = "Weather data by Open-Meteo.com (CC BY 4.0)"
+# get_weather's own numbers come from wttr.in; only its place lookup is Open-Meteo's.
+OPEN_METEO_PLACE_ATTRIBUTION = "Place lookup by Open-Meteo.com (CC BY 4.0)"
+WIKIPEDIA_ATTRIBUTION = "Source: Wikipedia (CC BY-SA 4.0)"
 
 
 async def _json(url: str, *, params: dict | None = None,
@@ -72,7 +75,8 @@ async def air_quality_at(lat: float, lon: float, name: str) -> str:
             "Unhealthy for sensitive groups" if aqi <= 150 else
             "Unhealthy" if aqi <= 200 else "Very unhealthy" if aqi <= 300 else "Hazardous")
     return (f"AQI {aqi:.0f} ({band}). PM2.5 {cur.get('pm2_5', '?')}µg/m³, "
-            f"PM10 {cur.get('pm10', '?')}µg/m³, ozone {cur.get('ozone', '?')}µg/m³.")
+            f"PM10 {cur.get('pm10', '?')}µg/m³, ozone {cur.get('ozone', '?')}µg/m³. "
+            f"{OPEN_METEO_ATTRIBUTION}.")
 
 
 async def rain_next_hours_at(lat: float, lon: float, name: str, hours: int = 6) -> str:
@@ -101,7 +105,7 @@ async def rain_next_hours_at(lat: float, lon: float, name: str, hours: int = 6) 
     any_rain = any(isinstance(p, (int, float)) and p >= 40 for p in prob)
     lead = (f"Rain likely in the next {hrs}h:" if any_rain
             else f"Mostly dry for the next {hrs}h:")
-    return lead + "\n" + "\n".join(lines)
+    return lead + "\n" + "\n".join(lines) + f"\n  {OPEN_METEO_ATTRIBUTION}."
 
 
 @register(
@@ -124,9 +128,10 @@ async def wikipedia_summary(topic: str) -> str:
     term = (topic or "").strip()
     if not term:
         return "(error: wikipedia_summary needs a `topic`.)"
+    from service.research.web import _WIKI_UA
     data = await _json(
         f"https://en.wikipedia.org/api/rest_v1/page/summary/{quote(term.replace(' ', '_'), safe='')}",
-        headers={"User-Agent": _WIKIMEDIA_UA})
+        headers={"User-Agent": _WIKI_UA, "Api-User-Agent": _WIKI_UA})
     if isinstance(data, str):
         if data == "__404__":
             return (f"No Wikipedia article found for {term!r}. Try a more "
@@ -142,7 +147,7 @@ async def wikipedia_summary(topic: str) -> str:
     note = "\n(This name is ambiguous — ask for a more specific topic.)" if disambiguation else ""
     # Wikipedia's text is third-party content: fenced like the other web tools,
     # with Harbor's own note outside the fence.
-    return f"{neutralize(str(title))}:\n{fence(extract, WEB_PAGE)}{note}"
+    return f"{neutralize(str(title))}:\n{fence(extract, WEB_PAGE)}{note}\n({WIKIPEDIA_ATTRIBUTION})"
 
 
 # --------------------------------------------------------------------------

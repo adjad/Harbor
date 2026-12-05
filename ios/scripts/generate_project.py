@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """Generate the standalone Xcode app project, using only Python's standard library.
 
-The app compiles `App/`, `Sources/HarborCore/` and `Sources/HarborPhoneKit/` directly and links
-the local `Packages/HarborLing` Swift package (on-device Ling via MLX) when it exists.
+The app compiles `App/` and `Sources/HarborPhoneKit/` directly, bundles the asset catalog, the
+privacy manifest and the acknowledgements list, and links the local `Packages/HarborLing` Swift
+package (on-device models via MLX) when it exists. `Sources/HarborCore/` stays in Package.swift
+for the workflow20 contract runner and tests; the app doesn't compile it.
+The package versions the app was tested with are pinned for Xcode in
+`HarborPhone.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`, written from
+`Packages/HarborLing/Package.resolved`.
 Signing: put `DEVELOPMENT_TEAM = <your team id>` in `Config/Local.xcconfig` (git-ignored);
 it survives regeneration.
 """
 from pathlib import Path
 import hashlib
+import json
 import sys
 ROOT = Path(__file__).resolve().parents[1]
 def uid(name):
@@ -19,8 +25,7 @@ def obj(name, body):
     objects.append(f'{uid(name)} = {{ {body} }};')
     return uid(name)
 source_refs, builds = [], []
-for path in sorted([*ROOT.glob('Sources/HarborCore/*.swift'), *ROOT.glob('Sources/HarborPhoneKit/*.swift'),
-                    *ROOT.glob('App/*.swift')]):
+for path in sorted([*ROOT.glob('Sources/HarborPhoneKit/*.swift'), *ROOT.glob('App/*.swift')]):
     relative = path.relative_to(ROOT).as_posix()
     ref = obj('ref:' + relative, f'isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = {quote(relative)}; sourceTree = "<group>";')
     source_refs.append(ref)
@@ -30,6 +35,17 @@ for relative, kind in [('App/Info.plist', 'text.plist.xml'), ('App/HarborPhone.e
                        ('Config/Harbor.xcconfig', 'text.xcconfig')]:
     other_refs.append(obj('ref:' + relative, f'isa = PBXFileReference; lastKnownFileType = {kind}; path = {quote(relative)}; sourceTree = "<group>";'))
 xcconfig = uid('ref:Config/Harbor.xcconfig')
+
+# Bundled resources: the app icon and accent colour, the privacy manifest App Store Connect
+# requires, and the open-source acknowledgements shown in Settings.
+resource_builds = []
+for relative, kind in [('App/Assets.xcassets', 'folder.assetcatalog'), ('App/PrivacyInfo.xcprivacy', 'text.xml'),
+                       ('App/Acknowledgements.json', 'text.json')]:
+    if not (ROOT / relative).exists():
+        sys.exit(f'Missing {relative}')
+    ref = obj('ref:' + relative, f'isa = PBXFileReference; lastKnownFileType = {kind}; path = {quote(relative)}; sourceTree = "<group>";')
+    other_refs.append(ref)
+    resource_builds.append(obj('build:' + relative, f'isa = PBXBuildFile; fileRef = {ref};'))
 
 # On-device Ling (MLX) lives in a local Swift package.
 package_refs, product_deps, framework_builds = [], [], []
@@ -45,7 +61,7 @@ products = obj('products', f'isa = PBXGroup; children = ({product},); name = Pro
 main = obj('group', f'isa = PBXGroup; children = ({",".join(source_refs + other_refs + [products])},); sourceTree = "<group>";')
 sources = obj('sources', f'isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({",".join(builds)},); runOnlyForDeploymentPostprocessing = 0;')
 frameworks = obj('frameworks', f'isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = ({",".join(framework_builds)}); runOnlyForDeploymentPostprocessing = 0;')
-resources = obj('resources', 'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;')
+resources = obj('resources', f'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({",".join(resource_builds)},); runOnlyForDeploymentPostprocessing = 0;')
 project_configs, target_configs = [], []
 for config in ['Debug', 'Release']:
     project_configs.append(obj('project:' + config, f'isa = XCBuildConfiguration; name = {config}; buildSettings = {{ CLANG_ENABLE_MODULES = YES; SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; }};'))
@@ -54,6 +70,7 @@ for config in ['Debug', 'Release']:
         SWIFT_VERSION = 6.0; SWIFT_STRICT_CONCURRENCY = complete;
         INFOPLIST_FILE = App/Info.plist; GENERATE_INFOPLIST_FILE = NO;
         CODE_SIGN_ENTITLEMENTS = App/HarborPhone.entitlements;
+        ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
         TARGETED_DEVICE_FAMILY = 1; CODE_SIGN_STYLE = Automatic;
         CURRENT_PROJECT_VERSION = 2; MARKETING_VERSION = 0.2.0;
         SWIFT_OPTIMIZATION_LEVEL = {quote('-Onone' if config == 'Debug' else '-O')};
@@ -65,6 +82,17 @@ project = obj('project', f'isa = PBXProject; attributes = {{ LastUpgradeCheck = 
 destination = ROOT / 'HarborPhone.xcodeproj'
 destination.mkdir(exist_ok=True)
 (destination / 'project.pbxproj').write_text('// !$*UTF8*$!\n{ archiveVersion = 1; classes = {}; objectVersion = 60; objects = {\n' + '\n'.join(objects) + f'\n}}; rootObject = {project}; }}\n')
+# Pin the packages for Xcode too: SwiftPM honours only the root's resolved file, so the local
+# package's own Package.resolved doesn't pin an archive. Version 2 has no originHash, which
+# Xcode would compute over the project rather than the package.
+resolved_source = ROOT / 'Packages/HarborLing/Package.resolved'
+if package_refs and resolved_source.exists():
+    pins = json.loads(resolved_source.read_text())['pins']
+    swiftpm = destination / 'project.xcworkspace/xcshareddata/swiftpm'
+    swiftpm.mkdir(parents=True, exist_ok=True)
+    (destination / 'project.xcworkspace/contents.xcworkspacedata').write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<Workspace version = "1.0">\n   <FileRef location = "self:">\n   </FileRef>\n</Workspace>\n')
+    (swiftpm / 'Package.resolved').write_text(json.dumps({'pins': pins, 'version': 2}, indent=2) + '\n')
 schemes = destination / 'xcshareddata/xcschemes'
 schemes.mkdir(parents=True, exist_ok=True)
 reference = f'<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{target}" BuildableName="HarborPhone.app" BlueprintName="HarborPhone" ReferencedContainer="container:HarborPhone.xcodeproj"/>'

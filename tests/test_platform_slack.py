@@ -585,6 +585,27 @@ def test_a_chat_unpicked_and_picked_again_gets_its_history_back(tokens, slack_in
     assert sorted(m.text for m in store.messages("slack")) == ["lunch at 1", "yesterday-ish plan"]
 
 
+def test_a_mention_of_the_owner_is_marked_by_account_id_never_by_name(tokens):
+    """mentions_owner comes from Slack's own <@id> markup naming the owner's account. A typed
+    "@Robin Test" (a lookalike, or anyone writing the name) is not a mention of the owner."""
+    fake = FakeSlack()
+    fake.history = {"C0GEN": [msg("C0GEN", 300, f"<@{OWNER}> dinner Friday 7pm?"),
+                              msg("C0GEN", 200, "@Robin Test dinner Friday 7pm?", user="U0SAM2"),
+                              msg("C0GEN", 100, "<@U0ALEX> can you take this one?")]}
+    adapter, _slept = make(fake)
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN"])
+        await adapter.start_listener(store.add)
+        await until(lambda: store.sync_state("slack") == "ready")
+        await adapter.stop_listener()
+    asyncio.run(run())
+    marked = {(m.sender_name, m.text): m.mentions_owner for m in store.messages("slack")}
+    assert marked == {("Sam Rivera", "@Robin Test dinner Friday 7pm?"): True,     # <@owner-id>
+                      ("Sam Okafor", "@Robin Test dinner Friday 7pm?"): False,    # the name, typed
+                      ("Sam Rivera", "@Alex Kim can you take this one?"): False}
+
+
 def test_quiet_mac_polls_less_often(tokens, monkeypatch):
     from service.platforms import slack as slack_module
     fake = FakeSlack()

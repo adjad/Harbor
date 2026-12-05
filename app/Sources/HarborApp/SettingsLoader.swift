@@ -845,9 +845,9 @@ final class SettingsLoader: ObservableObject {
         if superModelEnabled {
             let routerStatus = object["super_model_router"] as? String
             if routerStatus == "unavailable" {
-                cloudStatus += ". Laya is unavailable on this Mac; Super Model requests stay local"
+                cloudStatus += ". Super Model's privacy check is unavailable on this Mac, so Super Model requests stay local"
             } else if routerStatus != "ready" {
-                cloudStatus += ". Laya is preparing; requests stay local until it is ready"
+                cloudStatus += ". Super Model's privacy check is getting ready; requests stay local until it is"
             }
         }
         if let warning = reconcilePendingCredential(with: object) {
@@ -1001,7 +1001,7 @@ final class SettingsLoader: ObservableObject {
                     NotificationCenter.default.post(name: .harborRestartBackend, object: nil)
                 }
                 if requestedSuperModel, object["super_model_router"] as? String != "ready" {
-                    cloudStatus += ". Laya is preparing; requests stay local until it is ready"
+                    cloudStatus += ". Super Model's privacy check is getting ready; requests stay local until it is"
                 }
                 if !previousBase.isEmpty
                     && (previousBase != requestedBase || previousCredentialName != requestedCredentialName) {
@@ -1023,6 +1023,51 @@ final class SettingsLoader: ObservableObject {
             cloudSaving = false
             await PendingConfigWrites.shared.end()
         }
+    }
+
+    /// Switches cloud kinds ("super_model" or a cloud role) off in the saved settings and
+    /// changes nothing else. The service's own saved values are sent back with those kinds
+    /// removed, never what is typed on Settings › Models, so the service stores them without
+    /// testing the provider (service/main.py _only_switches_cloud_kinds_off): an outage, a
+    /// rate limit or a half-typed key cannot keep a kind on. The request says it is only a
+    /// switch-off, and the service refuses it if the saved settings changed meanwhile.
+    /// `baseURL` is the provider the person was asked about (nil: whichever is saved).
+    /// True once nothing of those kinds goes to that provider: the saved settings show them
+    /// off, or the cloud was disconnected or pointed elsewhere in the meantime.
+    func switchOffCloudKinds(_ kinds: [String], baseURL: String? = nil) async -> Bool {
+        guard !cloudSaving, PendingCloudCredential.load() == nil,
+              let saved = try? await request("GET", path: "inference/cloud") else { return false }
+        guard saved["enabled"] as? Bool == true, let savedBase = saved["base_url"] as? String else { return true }
+        if let baseURL, CloudCredentialStore.normalizedBaseURL(savedBase)
+            != CloudCredentialStore.normalizedBaseURL(baseURL) { return true }
+        guard let provider = saved["provider"] as? String,
+              let prefix = saved["api_prefix"] as? String,
+              let model = saved["model_id"] as? String,
+              let window = saved["context_window"] as? Int,
+              let credential = saved["credential_name"] as? String,
+              let roles = saved["roles"] as? [String], !roles.contains("everything") else { return false }
+        let off = Set(kinds)
+        let superOn = saved["super_model_enabled"] as? Bool ?? false
+        let keptRoles = roles.filter { !off.contains($0) }
+        let keepSuper = superOn && !off.contains("super_model")
+        if keptRoles.count != roles.count || keepSuper != superOn {
+            // A save may have started on Settings › Models while the GET was in flight.
+            guard !cloudSaving else { return false }
+            cloudSaving = true
+            await PendingConfigWrites.shared.begin()
+            let body: [String: Any] = [
+                "provider": provider, "base_url": savedBase, "api_prefix": prefix, "model_id": model,
+                "context_window": window, "roles": keptRoles, "super_model_enabled": keepSuper,
+                "credential_name": credential, "only_off": true,
+            ]
+            _ = try? await request("POST", path: "inference/cloud", body: body)
+            await PendingConfigWrites.shared.end()
+            cloudSaving = false
+        }
+        // Whatever the POST answered, only the saved settings say whether they are off.
+        await refreshCloud()
+        return !cloudStateUnknown && savedCloudRoles.isDisjoint(with: off)
+            && !(off.contains("super_model") && superModelEnabled)
     }
 
     func disconnectCloud() {
@@ -1435,7 +1480,8 @@ final class SettingsLoader: ObservableObject {
         guard let on = fullAccess else {
             return "Full access hasn't been confirmed. Harbor may still be acting without asking. Check status or turn it off."
         }
-        let state = on ? "Actions run automatically with no confirmation."
+        let state = on ? "Commands, file changes, drafts and mailbox tidying run without asking. Sending, "
+                           + "calendar and contacts changes, deleting folders, AppleScript, skills and MCP tools still ask."
                        : "Risky actions pause for your confirmation."
         guard let problem = fullAccessSaveProblem else { return state }
         return state + " " + problem

@@ -600,6 +600,8 @@ async def lifespan(app: FastAPI):
     # started_tasks, which is exactly the set the quarantine watcher supervises.
     async def _prune_attachment_store() -> None:
         try:
+            from service.inference import use_log   # "Learn from my use" days past its age cap
+            await asyncio.to_thread(use_log.prune_now)
             await asyncio.to_thread(store.clear_old_text)   # once: chats deleted by earlier builds
             from service import attachment_store
             await asyncio.to_thread(attachment_store.prune_if_due)
@@ -1354,10 +1356,16 @@ async def _remote_only_switch_probe(checked, model_id: str, key: str) -> None:
     from service.inference.remote_policy import reasoning_fields
     payload: dict[str, Any] = {"model": model_id, "max_tokens": 256, "stream": False,
                                "messages": [{"role": "user", "content": "Reply with OK."}]}
-    if wire_provider(checked.provider, checked.base_url) == "gemini":
+    wire = wire_provider(checked.provider, checked.base_url)
+    if wire == "gemini":
         # Gemini 3 and 4 always reason, so keep it short; a model with no reasoning
         # option (Gemma) gets none. Other wires stay as they were (no reasoning field).
         payload.update(reasoning_fields("gemini", model_id))
+    elif wire == "openrouter":
+        # The same data policy every later request carries, so a model no private provider
+        # serves fails here at Connect instead of on every request afterwards.
+        from service.inference.remote_policy import OPENROUTER_PROVIDER_ROUTING
+        payload["provider"] = dict(OPENROUTER_PROVIDER_ROUTING)
     transport = CredentialTransport(checked.base_url, key, managed=False)
     try:
         async with httpx.AsyncClient(base_url=checked.base_url, transport=transport, trust_env=False,
@@ -1375,6 +1383,9 @@ async def _remote_only_switch_probe(checked, model_id: str, key: str) -> None:
                             detail="The provider could not be reached or rejected the credential.") from None
     if status in (401, 403) or key_refused:
         raise HTTPException(status_code=400, detail="The provider rejected that key.")
+    if status == 404 and wire == "openrouter":
+        from service.inference.remote_policy import OPENROUTER_NO_PRIVATE_PROVIDER
+        raise HTTPException(status_code=400, detail=OPENROUTER_NO_PRIVATE_PROVIDER)
     if status in (400, 404):
         raise HTTPException(status_code=400,
                             detail="The provider connected, but did not return that exact model ID.")
@@ -1400,6 +1411,12 @@ async def _cloud_model_answers(probe, model_id: str, available: list[str]) -> bo
         status = getattr(error.response, "status_code", None)
         if status in (401, 403):
             raise HTTPException(status_code=400, detail="The provider rejected that key.") from None
+        from service.inference.omlx_client import NoPrivateProviderError
+        if isinstance(error, NoPrivateProviderError):
+            # OpenRouter's 404 under Harbor's no-retention request: say so, as every later
+            # request to that model would (service/errors.py).
+            from service.inference.remote_policy import OPENROUTER_NO_PRIVATE_PROVIDER
+            raise HTTPException(status_code=400, detail=OPENROUTER_NO_PRIVATE_PROVIDER) from None
         if status in (400, 404):
             return False
         raise HTTPException(status_code=400,
@@ -1422,6 +1439,24 @@ def _cloud_window_limit(roles) -> int:
 
 CLOUD_KEY_UNREADABLE = ("Harbor couldn't read the key you saved. If macOS asked for your login password, "
                         "Connect again and choose Always Allow.")
+
+
+def _only_switches_cloud_kinds_off(endpoint_cfg: dict, model_id: str, context_window: int,
+                                   roles: list[str], super_model_enabled: bool) -> bool:
+    """A save that only switches kinds off for the saved provider, model and key. It sends
+    nothing new anywhere, so it is saved without testing the provider: a test that fails
+    (rate limit, network, a delisted model) must never keep a kind going to the cloud."""
+    saved = cloud_provider_settings()
+    if not saved["enabled"] or saved["everything"]:
+        return False
+    same = (saved["provider"] == endpoint_cfg["provider"] and saved["base_url"] == endpoint_cfg["base_url"]
+            and saved["api_prefix"] == endpoint_cfg["api_prefix"] and saved["model_id"] == model_id
+            and saved["context_window"] == context_window
+            and f"keychain:{saved['credential_name']}" == endpoint_cfg["credential_ref"])
+    fewer = (set(roles) <= set(saved["roles"])
+             and (saved["super_model_enabled"] or not super_model_enabled)
+             and (set(roles) != set(saved["roles"]) or super_model_enabled != saved["super_model_enabled"]))
+    return same and fewer
 
 
 @app.post("/inference/cloud")
@@ -1455,6 +1490,13 @@ async def connect_cloud_inference(body: dict[str, Any]) -> dict[str, Any]:
     }
     probe = None
     from service.config import CLOUD_EVERYTHING, set_cloud_everything
+    # The app's "switch these kinds off" (a no to kinds that were already on) must never
+    # save anything else: if the saved settings changed since it read them, nothing is saved.
+    if body.get("only_off") is True and (
+            CLOUD_EVERYTHING in roles or not _only_switches_cloud_kinds_off(
+                endpoint_cfg, model_id.strip(), context_window, roles, super_model_enabled)):
+        raise HTTPException(status_code=409,
+                            detail="The saved cloud settings changed, so nothing was switched off.")
     if CLOUD_EVERYTHING in roles:
         try:
             checked = endpoint_from_config("cloud", endpoint_cfg)
@@ -1498,11 +1540,13 @@ async def connect_cloud_inference(body: dict[str, Any]) -> dict[str, Any]:
         target = Target("connection-test", cloud_endpoint, model_id.strip(),
                         context_window=context_window)
         generation = _supersede_local_provider_probe()
-        probe = OMLXClient(target=target, timeout=30)
-        available = await probe.models()
-        if not await _cloud_model_answers(probe, model_id.strip(), available):
-            raise HTTPException(status_code=400,
-                detail="The provider connected, but did not return that exact model ID.")
+        if not _only_switches_cloud_kinds_off(endpoint_cfg, model_id.strip(), context_window,
+                                              roles, super_model_enabled):
+            probe = OMLXClient(target=target, timeout=30)
+            available = await probe.models()
+            if not await _cloud_model_answers(probe, model_id.strip(), available):
+                raise HTTPException(status_code=400,
+                    detail="The provider connected, but did not return that exact model ID.")
         with _local_provider_operation_lock:
             if generation != _local_provider_operation_generation:
                 raise HTTPException(status_code=409,
