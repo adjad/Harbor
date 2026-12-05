@@ -92,6 +92,11 @@ _RELATIONS = {"mom", "mum", "mother", "dad", "father", "mama", "papa", "sister",
 _ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\+?[\d(][\d ()./-]{6,}\d")
 # Harbor already reported the send's outcome: the chain is over.
 _SEND_OUTCOME = re.compile(r"\b(?:sent|didn['’]?t\s+send|did\s+not\s+send|not\s+sent|scheduled|cancel(?:l)?ed)\b", re.I)
+# Inside Harbor's question the bare participle may only offer the send ("Should
+# this be sent to ...?", "Who would you like this sent to?"): no outcome then.
+_OFFERED_BEFORE = re.compile(
+    r"\b(?:be|get|it|this|that|them|these|those|want|like|or)\s+(?:\w+\s+)?$", re.I)
+_OFFERED_AFTER = re.compile(r"^\s+to\s+who(?:m)?\b", re.I)
 
 # Harbor's answer that offers a draft of its own ("Want me to send it?").
 _DRAFT_OFFER = re.compile(
@@ -123,7 +128,20 @@ def _asks(reply: str) -> bool:
     """Harbor's reply ends by asking something, with no send outcome reported."""
     reply = reply or ""
     end = reply.rfind("?")
-    return end >= len(reply) - 300 and end >= 0 and not _SEND_OUTCOME.search(reply)
+    if not (end >= len(reply) - 300 and end >= 0):
+        return False
+    # The final question: after the last sentence end before its "?".
+    start = max(reply.rfind(c, 0, end) for c in ".!?\n") + 1
+    if _SEND_OUTCOME.search(reply[:start]) or _SEND_OUTCOME.search(reply[end + 1:]):
+        return False
+    question = reply[start:end]
+    for found in _SEND_OUTCOME.finditer(question):
+        offered = (found.group().lower() in {"sent", "scheduled", "canceled", "cancelled"}
+                   and (_OFFERED_BEFORE.search(question[:found.start()])
+                        or _OFFERED_AFTER.match(question[found.end():])))
+        if not offered:
+            return False
+    return True
 
 
 def _names_recipient(prompt: str, question: str) -> bool:

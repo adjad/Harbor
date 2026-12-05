@@ -252,6 +252,28 @@ def test_a_who_question_that_asks_more_or_follows_a_send_takes_no_name(contacts,
     assert sr.referent([("what's tomorrow", PLAN), ("send this", question)], answer) is None
 
 
+# A question that offers to send ("Should this be sent to ...?") reports no send.
+@pytest.mark.parametrize("question, answer", [
+    ("Should this be sent to Trishy or the family group?", "just Trishy"),
+    ("Do you want it sent to Trishy or the family group chat?", "just Trishy"),
+    ("Who would you like this sent to?", "Mom"),
+    ("Who would you like this sent to?", "just robin"),
+    ("Should it be scheduled for Trishy or sent now?", "Trishy"),
+])
+def test_a_question_offering_the_send_continues_the_chain(contacts, question, answer):
+    history = [("what's tomorrow", PLAN), ("send this", question)]
+    assert sr.referent(history, answer) == sr.for_text(PLAN)
+
+
+@pytest.mark.parametrize("question", [
+    "I sent it to Robin, anyone else?",
+    "Sent to Robin, who else should get it?",
+    "I've scheduled it for Robin. Who else should get it?",
+])
+def test_a_reported_send_before_a_question_still_ends_the_chain(contacts, question):
+    assert sr.referent([("what's tomorrow", PLAN), ("send this", question)], "Sam") is None
+
+
 def test_no_saved_contacts_means_only_relation_words(contacts):
     from service.tools import imessage_tools
     imessage_tools.clear_contacts()
