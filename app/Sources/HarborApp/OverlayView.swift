@@ -1032,6 +1032,8 @@ struct OverlayView: View {
                 .focused($focused, equals: tab)
                 .accessibilityLabel(model.researchMode ? "Research question" : "Ask Harbor")
                 .onSubmit { model.submit() }
+                // ↑ in the empty field brings back earlier questions (AskRecall).
+                .background(AskRecallKeys(model: model, enabled: tab == .ask && focused == tab))
                 // Enlarge the click target well beyond the glyph height and make
                 // the whole padded area focus the field, so a click lands in text
                 // mode immediately instead of needing to hit the thin text line.
