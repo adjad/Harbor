@@ -3418,6 +3418,14 @@ async def run_agent(
             # always narrated, never shown as a terminal "no match" answer.
             from dataclasses import replace
             outcome = replace(outcome, status="succeeded")
+        from service.tools.registry import not_done_receipt
+        if (outcome.status == "needs_input" and not planned and not denied
+                and not_done_receipt(get_tool(name), result)):
+            # The tool's proven "Which one?" before any write: what the person
+            # reads is its question, as _stopped_text says it, not a failure.
+            from dataclasses import replace
+            outcome = replace(outcome, facts={
+                **outcome.facts, "question": result.question or _user_facing_failure(result)})
         if model_led_discovery and str(result).startswith((
                 "(error: Action was attempted but", "(error: Action did not return a verified")):
             from dataclasses import replace
@@ -3567,6 +3575,8 @@ async def run_agent(
         for _, outcome in actions:
             if outcome.status == "succeeded" and outcome.text.startswith("Reminder updated:"):
                 receipts.append(outcome.text)
+            elif outcome.status == "needs_input" and outcome.facts.get("question"):
+                receipts.append(outcome.facts["question"])
             else:
                 incomplete = True
                 if (outcome.status in {"failed", "denied", "needs_input", "no_match", "unsupported"}

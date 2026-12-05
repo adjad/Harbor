@@ -334,3 +334,42 @@ async def test_single_call_update_shortcut_uses_same_receipt_verifier(monkeypatc
         short_circuit_tools={'update_reminder'})
     assert calls == ['update'] and client.calls == (1 if dispatch == 'model' else 0)
     assert result == receipt if receipt.startswith('Reminder updated:') else "couldn't verify" in result
+
+
+_WHICH = 'Several reminders match “Pay rent”: Pay rent (Mon 9:00 AM); Pay rent (Tue 9:00 AM). Which one?'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('dispatch', ['direct','model'])
+@pytest.mark.parametrize('earlier', [False, True])
+async def test_update_that_asks_which_reminder_is_a_question_not_a_failure(monkeypatch, dispatch, earlier):
+    from service.agent import loop
+    from service.tools.registry import REGISTRY, Tool, not_done
+    good = 'Reminder updated: “Water the plants” — Fri Oct 23 at 4:00 PM.'
+    calls = []
+    def update(title=''):
+        calls.append(title)
+        return good if title == 'Water the plants' else not_done(_WHICH)
+    update.__module__ = 'service.tools.assistant_tools'
+    monkeypatch.setitem(REGISTRY,'update_reminder',Tool('update_reminder','synthetic update',
+        {'type':'object','properties':{'title':{'type':'string'}}},'assistant_write',update))
+    titles = (['Water the plants'] if earlier else []) + ['Pay rent']
+    class Client:
+        calls = 0
+        async def ensure_only(self,*args,**kwargs):
+            pass
+        async def stream_events(self,*args,**kwargs):
+            self.calls += 1
+            assert dispatch == 'model' and self.calls == 1
+            yield {'kind':'final','message':{'role':'assistant','content':'','tool_calls':[
+                {'id':f'u{i}','function':{'name':'update_reminder',
+                                         'arguments':'{"title": "%s"}' % title}}
+                for i, title in enumerate(titles)]}}
+    async def emit(event):
+        pass
+    result = await loop.run_agent(Client(),'Agents-A1-4B-oQe6',
+        [{'role':'user','content':'Move my pay rent reminder to 9pm.'}],emit,
+        SimpleNamespace(confirm=AsyncMock(return_value=True)),tools=['update_reminder'],
+        direct_calls=[('update_reminder',{'title':t}) for t in titles] if dispatch == 'direct' else None)
+    assert calls == titles
+    assert result == ((good + '\n') if earlier else '') + _WHICH
