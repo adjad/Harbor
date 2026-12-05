@@ -850,6 +850,14 @@ def own_answer(kind: str) -> str:
         return ""
 
 
+# Where a spoken question is turned into text (service/voice.py's _resolve):
+# Harbor's model on this Mac, or the cloud model while cloud "Everything" answers.
+_VOICE_LOCAL = ("Your voice is turned into text by my model on this Mac; I keep no recording and it never "
+                "leaves your Mac. It needs a model that can hear, like Gemma 4 E4B.")
+_VOICE_CLOUD = ("Your recording is sent to {host} to be turned into text, and Harbor keeps no recording. "
+                "It needs a cloud model that can hear, like Gemini 3.8 Flash.")
+
+
 # How-to entries: (keywords that pick it, the step). A specific question
 # ("how do I connect Google?") gets only its matching entries; anything else
 # gets the whole guide.
@@ -859,9 +867,7 @@ _HOWTO = (
     (r"voice|speak|talk|dictat|microphone|\bmic\b|siri|out loud|aloud|hands.free|say it",
      "**Ask by voice**: press **⌥⇧Space** from any app, or click the mic in Ask (or in Brief and "
      "Day to ask about your day). Harbor sends your question when you pause and reads the answer "
-     "aloud; choose when in Settings (the gear) → **Read answers aloud**. Your voice is turned "
-     "into text by my model on this Mac; I keep no recording and it never leaves your Mac. It needs a model "
-     "that can hear, like Gemma 4 E4B."),
+     "aloud; choose when in Settings (the gear) → **Read answers aloud**. " + _VOICE_LOCAL),
     (r"ask|talk|chat|use|question|type",
      "**Ask**: type your question and press Return. Type **/** to see shortcuts. "
      "**⌘N** starts a new chat; **⌘O** continues it in the Harbor window."),
@@ -926,13 +932,27 @@ _HOWTO_WITHOUT_GOOGLE = {
 }
 
 
+def _voice_step(step: str) -> str:
+    """The voice step as it stands now: while cloud "Everything" answers (or
+    that can't be checked), the recording goes to the cloud model. Pending
+    Everything and an optional cloud model leave voice on this Mac."""
+    detail = cloud_detail()
+    if detail["mode"] != "everything" or detail["pending"]:
+        return step
+    cloud = _VOICE_CLOUD.format(host=detail["host"])
+    if not detail["known"]:
+        cloud = "I couldn't check whether a cloud model is on. If one is, y" + cloud[1:]
+    return step.replace(_VOICE_LOCAL, cloud)
+
+
 def _howto_steps(guide: bool) -> list[tuple[str, str]]:
     """The how-to entries this build can follow: without Google sign-in or a
     connected account, the Google steps change (or drop out of the guide)."""
+    howto = [(keys, _voice_step(step) if _VOICE_LOCAL in step else step) for keys, step in _HOWTO]
     if _google_connected() or _google_sign_in():
-        return list(_HOWTO)
+        return howto
     steps = []
-    for keys, step in _HOWTO:
+    for keys, step in howto:
         if keys in _HOWTO_WITHOUT_GOOGLE:
             step = _HOWTO_WITHOUT_GOOGLE[keys][1 if guide else 0]
         if step:

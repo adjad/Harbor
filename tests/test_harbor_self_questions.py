@@ -299,6 +299,26 @@ def test_privacy_still_names_research_while_it_reads_the_web(monkeypatch):
     text = harbor_about.privacy()
     assert "Research also sends the web pages it read" in text and "A document search" not in text
 
+def test_howto_voice_says_where_the_recording_goes(monkeypatch):
+    # Cloud "Everything" answering: voice._resolve sends the clip to the cloud model.
+    _patch_cloud(monkeypatch, "everything", "api.example.com")
+    for text in (harbor_about.howto("how do I use voice in Harbor"), harbor_about.howto("How do I use Harbor?"),
+                 harbor_about.answer("howto", "how do I ask out loud?")):
+        assert "never leaves your Mac" not in text and "my model on this Mac" not in text
+        assert "sent to api.example.com to be turned into text" in text and "keeps no recording" in text
+        assert "Gemini 3.8 Flash" in text
+    # A setting that couldn't be read is never said to be local.
+    _patch_cloud(monkeypatch, "everything", "your cloud provider", known=False)
+    text = harbor_about.howto("how do I ask out loud?")
+    assert "never leaves your Mac" not in text and "your cloud provider" in text
+    # On this Mac (also while Everything waits for a restart, and with an
+    # optional cloud model, which never hears voice): the local wording.
+    for mode, pending in (("", False), ("everything", True), ("super", False)):
+        _patch_cloud(monkeypatch, mode, "api.example.com", pending=pending)
+        text = harbor_about.howto("how do I ask out loud?")
+        assert "by my model on this Mac; I keep no recording and it never leaves your Mac" in text, mode
+
+
 def test_howto_permissions_points_at_the_settings_permissions_buttons():
     text = harbor_about.howto("How do I give Harbor calendar access?")
     assert "Settings → Privacy & Access" in text and "Permissions…" in text and "Allow" in text
