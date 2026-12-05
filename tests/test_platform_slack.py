@@ -1256,3 +1256,28 @@ def test_every_resolved_name_is_registered_for_masking_and_the_owner_is_known(to
     assert adapter.owner_user_id() == OWNER
     assert adapter.owner_names()[0] == "Robin Test" and "robin" in adapter.owner_names()
     names.forget("slack")
+
+
+# -- the token never leaves the request ---------------------------------------------------
+
+@pytest.mark.parametrize("failure", [httpx.ConnectError, httpx.ReadTimeout, 500, 404])
+def test_a_failed_call_never_shows_the_token(failure, caplog):
+    """The token rides only in the Authorization header. A failed call raises an
+    error with no reference to httpx's request (not even as __context__), and
+    nothing logged or raised carries the token."""
+    import traceback
+    from service.platforms.slack_api import SlackError
+    caplog.set_level(logging.DEBUG)
+
+    def handler(request):
+        if isinstance(failure, int):
+            return httpx.Response(failure, json={"ok": False, "error": "channel_not_found"})
+        raise failure(f"synthetic failure for {request.url} {dict(request.headers)}", request=request)
+    http = SlackHTTP(transport=httpx.MockTransport(handler), sleep=lambda s: pytest.fail("slept"))
+    with pytest.raises(SlackError) as caught:
+        asyncio.run(http.call("chat.postMessage", USER_TOKEN, {"channel": "C0GEN", "text": "hi"}))
+    exc = caught.value
+    assert exc.__context__ is None and exc.__cause__ is None
+    shown = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    assert USER_TOKEN not in shown + str(exc) + repr(exc.args)
+    assert USER_TOKEN not in caplog.text

@@ -17,6 +17,8 @@ Checked against Discord's developer documentation (Rate Limits, API Reference):
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import logging
 import re
 import time
 from typing import Any, Awaitable, Callable
@@ -33,6 +35,46 @@ TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 
 _SNOWFLAKE = re.compile(r"^\d{5,25}$")
 _MAJOR = ("channels", "guilds", "webhooks")
+
+# An interaction token sits in the URL PATH of the interaction callback and its
+# follow-ups (/interactions/{id}/{token}/callback, /webhooks/{app}/{token}/...).
+# The one place a path is shown anywhere (a log line, a bucket key) goes through
+# redact_path; DiscordError texts are fixed and never carry the path.
+_TOKEN_PATH = re.compile(r"(/(?:webhooks|interactions)/[^/?#\s\"']+/)[^/?#\s\"']+")
+
+
+def redact_path(text: Any) -> str:
+    """`text` with the token of any interaction or webhook path replaced."""
+    return _TOKEN_PATH.sub(r"\1[token]", str(text))
+
+
+def _token_tag(token: str) -> str:
+    """A stand-in for a token in in-memory keys: equal tokens, equal tags."""
+    return hashlib.sha256(token.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+class _RedactTokenPaths(logging.Filter):
+    """On httpx's and httpcore's loggers: their "HTTP Request: POST <url>"
+    lines would otherwise carry an interaction token whenever those loggers
+    are turned up (a debug session, a future logging setup)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            if isinstance(record.msg, str):
+                record.msg = redact_path(record.msg)
+            if isinstance(record.args, tuple):
+                record.args = tuple(redact_path(a) if isinstance(a, (str, httpx.URL)) else a
+                                    for a in record.args)
+        except Exception:  # noqa: BLE001 - a filter never drops a record
+            pass
+        return True
+
+
+_REDACTOR = _RedactTokenPaths()
+for _name in ("httpx", "httpcore"):
+    _logger = logging.getLogger(_name)
+    if not any(isinstance(f, _RedactTokenPaths) for f in _logger.filters):
+        _logger.addFilter(_REDACTOR)
 
 
 class DiscordError(Exception):
@@ -81,7 +123,7 @@ def route_key(method: str, path: str) -> tuple[str, str]:
             out.append(part)
     # A webhook token (interaction follow-ups) is part of the major resource.
     if len(parts) >= 3 and parts[0] == "webhooks":
-        major = f"{parts[1]}/{parts[2]}"
+        major = f"{parts[1]}/{_token_tag(parts[2])}"
         out[2] = "{token}"
     if len(parts) >= 3 and parts[0] == "interactions":
         out[1], out[2] = "{id}", "{token}"
@@ -156,18 +198,22 @@ class DiscordREST:
             if bucket is not None and bucket.remaining <= 0:
                 await self._wait_for(bucket.reset_at)
                 bucket.remaining = 1
+            # An httpx error carries the request: its URL (with an interaction
+            # token in the path) and its Authorization header. It is never
+            # chained, logged or kept: the DiscordError is raised OUTSIDE the
+            # except block, so not even __context__ refers to it.
+            failure: DiscordError | None = None
             try:
-                response = await self._client.request(method, path, json=json, params=params,
-                                                      )
-            # "from None": an httpx error carries the request (and its
-            # Authorization header); it is never chained or logged.
-            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-                raise DiscordError("Couldn't reach Discord.", dispatched=False) from None
+                response = await self._client.request(method, path, json=json, params=params)
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+                failure = DiscordError("Couldn't reach Discord.", dispatched=False)
             except (httpx.TimeoutException, httpx.RemoteProtocolError, httpx.ReadError,
-                    httpx.WriteError) as exc:
-                raise DiscordError("Discord didn't answer in time.", outcome_known=False) from None
-            except httpx.HTTPError as exc:
-                raise DiscordError("Couldn't reach Discord.", outcome_known=False) from None
+                    httpx.WriteError):
+                failure = DiscordError("Discord didn't answer in time.", outcome_known=False)
+            except httpx.HTTPError:
+                failure = DiscordError("Couldn't reach Discord.", outcome_known=False)
+            if failure is not None:
+                raise failure
             self._learn(route, major, response.headers)
             if response.status_code == 429:
                 body = _json(response)
