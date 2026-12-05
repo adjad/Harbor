@@ -254,7 +254,7 @@ def test_once_answers_one_question(world):
     world.now = NOW + 6 * 3600       # stale "now" question: allowed once, for today
     asyncio.run(engine.decide_ask(ask_id, "once"))
     (delivery,) = asyncio.run(delegate.drain("slack"))
-    assert delivery.text == "Sam said I can answer you. Ask me again any time."
+    assert delivery.text == "Sam said I can answer one question from you today. Ask me again."
     assert "Sam" in say("what are Sam's working hours?")
     # Used: unknown again, and this asker already asked the owner today, so silence.
     assert ask("is Sam free now?") is None
@@ -262,6 +262,24 @@ def test_once_answers_one_question(world):
 
 
 # --- the question types -------------------------------------------------------------------------
+
+def test_a_stale_once_says_it_lasts_today(world):
+    turn_on()
+    ask("is Sam free now?")
+    world.now = NOW + 6 * 3600
+    asyncio.run(engine.decide_ask(waiting_ask(), "once"))
+    (delivery,) = asyncio.run(delegate.drain("slack"))
+    assert delivery.text == "Sam said I can answer one question from you today. Ask me again."
+    world.now = at(10, 9)                       # the next morning: the grant has ended
+    assert ask("is Sam free now?") is None
+    # Always, on a stale question, can promise any time.
+    ask("is Sam free now?", asker="U200")
+    world.now += 6 * 3600
+    asyncio.run(engine.decide_ask(waiting_ask(), "always"))
+    (delivery,) = asyncio.run(delegate.drain("slack"))
+    assert delivery.text == "Sam said I can answer you. Ask me again any time."
+    assert say("is Sam free now?", asker="U200").startswith("Sam")
+
 
 def test_status_and_free_now(world):
     turn_on()

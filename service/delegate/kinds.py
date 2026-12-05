@@ -174,6 +174,8 @@ T = {
     "stranger": "I can only answer people my owner has allowed.",
     # owner approval
     "approved_now": "{name} said I can answer you. Ask me again any time.",
+    # Once lasts until the end of the owner's day.
+    "approved_once": "{name} said I can answer one question from you today. Ask me again.",
     # limits, bounds and refusals
     "horizon": "I can only help with {horizon}.",
     "kind_off": "{name} hasn't turned that on. I can help with {kinds}.",

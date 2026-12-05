@@ -1061,6 +1061,7 @@ async def decide_ask(ask_id: str, decision: str) -> dict:
     if not isinstance(record, dict):
         return {"ok": False, "error": "That question was already answered."}
     text = ""
+    answered = False
     kind = record.get("kind") or K.OTHER
     if decision != "never":
         slots = record.get("slots") or {}
@@ -1076,9 +1077,9 @@ async def decide_ask(ask_id: str, decision: str) -> dict:
             fresh = fresh and age < 2 * 3600
         if fresh and kind in K.AVAILABILITY and cfg["kinds"].get(K.toggle_for(kind), True) and cfg["enabled"]:
             text = await asyncio.to_thread(answer, parsed, ctx)
+            answered = True
         else:
-            text = _say(ctx, "approved_now")
-    answered = decision != "never" and text != _say(ctx, "approved_now")
+            text = _say(ctx, "approved_once" if decision == "once" else "approved_now")
 
     def apply() -> None:
         with store.edit() as state:
