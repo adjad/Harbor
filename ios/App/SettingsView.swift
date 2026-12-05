@@ -265,9 +265,11 @@ struct OnDeviceSettingsView: View {
                 Button {
                     if let gateway = model.gateway { onDevice.download(from: gateway) }
                 } label: { Label("Copy from my Mac", systemImage: "laptopcomputer.and.arrow.down") }
-                .disabled(model.gateway == nil || onDevice.isBusy)
+                .disabled(model.gateway == nil || onDevice.isBusy || !anyFits)
             } footer: {
-                Text(model.gateway == nil
+                Text(!anyFits
+                     ? "This iPhone has too little memory to run a model on the device."
+                     : model.gateway == nil
                      ? "Pair your Mac first. It sends the model over Tailscale, checked file by file."
                      : "Copies the model your Mac offers (\(recommended.displayName) if it has it) over Tailscale. Every file is checked against your Mac's copy before it's used.")
             }
@@ -277,6 +279,9 @@ struct OnDeviceSettingsView: View {
     }
 
     private var pinnedFits: Bool { pinned.kind.fits(physicalMemory: OnDeviceModel.physicalMemory) }
+    private var anyFits: Bool {
+        OnDeviceModelKind.allCases.contains { $0.fits(physicalMemory: OnDeviceModel.physicalMemory) }
+    }
 
     private var downloadFooter: String {
         let size = OnDeviceModel.format(pinned.totalBytes)
