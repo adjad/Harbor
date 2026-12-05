@@ -211,8 +211,8 @@ stale copy:
   anything is erased, so an erase cut short finishes at a later start even after the
   engine has written over its copy. Since comparing can take a while, whether an engine
   may run from the folder outside is asked again once the mark is written; if one may,
-  nothing is erased and that mark is taken away again, so a later start compares afresh
-  and never erases what the engine wrote meanwhile.
+  or the question fails, nothing is erased and that mark is taken away again, so a later
+  start compares afresh instead of erasing what the engine wrote meanwhile.
 
 Otherwise `~/.moe/engine` was made some other way (by hand, by a script, or by an engine
 that started on an empty folder there), and the folder outside may hold the only copy of

@@ -231,7 +231,8 @@ _LINKS_IN_BASE = ("base/cache", "base/logs")
 MOVED_IN = ".moved-in.json"
 # In ~/.moe/engine for good once the engine's state there is proven to be the state that was
 # outside: written into the copy beside the note, so the rename puts both in place at once, or
-# written before a copy outside is erased on a listing match (_erase_stale_outside). It names
+# written before a copy outside is erased on a listing match (_erase_stale_outside, which takes
+# it away again if an engine turns out to run before anything is erased). It names
 # only ENGINE_STATE entries. With it, what an older Harbor writes outside again is stale.
 MOVED_MARK = ".state-moved-in"
 _SPACE_MARGIN = 512 * 1024 * 1024
@@ -567,8 +568,9 @@ def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
       engine goes on writing there. The mark is written first, so an erase cut short
       finishes at a later start even once the engine has written over the copy inside.
       If an engine may run from the folder outside when it is asked again (below),
-      nothing is erased and the mark just written is taken away again, so a later start
-      compares afresh and what that engine writes meanwhile is never erased as stale.
+      or the question fails, nothing is erased and the mark just written is taken away
+      again, so a later start compares afresh instead of erasing what that engine writes
+      meanwhile as stale (if the mark cannot be removed, it stays and is proof as before).
 
     Without either, ~/.moe/engine was made some other way (by hand, by a script, or by an
     engine that started on an empty folder), and what is outside may be the only copy of
@@ -603,13 +605,18 @@ def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
         return "left where it is: ~/.moe/engine/base/settings.json is missing there"
     # Asked again right before erasing, on either proof: one may have started while every file
     # was compared, or since the first question, before it had written its pid file.
-    if engine_running(outside):
-        if wrote_mark:
+    running = True
+    try:
+        running = engine_running(outside)
+    finally:
+        if running and wrote_mark:
             # The mark this call wrote vouches for what was compared a moment ago, not for
             # what that engine writes from now on, and nothing has been erased yet: without
             # it, the next start compares again instead of erasing those writes as stale.
+            # The same when the question itself fails: nothing is known, so nothing is proven.
             with contextlib.suppress(OSError):
                 (inside / MOVED_MARK).unlink()
+    if running:
         return _MAY_STILL_RUN
     left = []
     for name in ENGINE_STATE:

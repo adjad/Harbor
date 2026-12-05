@@ -1389,6 +1389,27 @@ def test_an_engine_that_starts_while_the_state_is_compared_stops_the_erase(user_
         assert not os.path.lexists(inside / vault.MOVED_MARK)
 
 
+def test_a_failed_question_about_the_engine_leaves_no_mark_behind(user_home, unlocked):
+    """If asking about a running engine fails right before the erase, nothing is known: the
+    mark that call wrote is taken away too, so the next start proves the state again."""
+    outside, state = older_vault(user_home)
+    inside = unlocked / "engine"
+    copy_engine_state(outside, inside)
+    asked = []
+
+    def fails_the_second_time(folder):
+        asked.append(folder)
+        if len(asked) > 1:
+            raise OSError("invented failure")
+        return False
+
+    outcome = vault.move_engine_state_in(user_home, engine_running=fails_the_second_time)
+    assert outcome.startswith("not moved in"), outcome
+    assert asked == [outside, outside]
+    assert not os.path.lexists(inside / vault.MOVED_MARK)
+    assert engine_state(outside) == state
+
+
 def test_on_the_mark_an_engine_is_asked_about_again_right_before_erasing(user_home, unlocked):
     """On the mark too, whether an engine may run from the folder outside is asked once more
     right before anything is erased: an older engine that started in between, maybe without
