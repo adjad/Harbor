@@ -14,6 +14,7 @@ import asyncio
 import json
 import os
 import stat
+import sys
 import time
 from types import SimpleNamespace
 
@@ -272,6 +273,8 @@ def test_a_mac_with_less_than_24_gb_neither_learns_nor_drafts_in_style(home, mon
     assert P.enough_memory() and P.ready()
 
 
+@pytest.mark.skipif(sys.platform != "darwin",
+                    reason="macOS only: the trainer's start time is read through libproc.dylib")
 def test_startup_ends_an_orphaned_trainer_and_deletes_the_mail_text(home):
     import subprocess
     folder = home / "home" / "personal_style"

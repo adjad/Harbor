@@ -318,6 +318,10 @@ async def collect_task_evidence(period: str = "today", email_account: str = "", 
             "freshness": "unknown: carrier has no cache publication receipt",
             "matching": len(records), "shown": len(kept), "omitted": omitted,
             "receipt_date_filter_applied": False, "records": kept}
+    if include_messages:
+        chats = _chat_evidence(needle)
+        if chats is not None:
+            evidence["chats"] = chats
     if include_notes:
         from service.tools.notes_tools import raw_notes_snapshot
         snapshot = raw_notes_snapshot()
@@ -368,6 +372,34 @@ async def collect_task_evidence(period: str = "today", email_account: str = "", 
             return "(error: priority evidence metadata exceeds the bounded response; narrow scope; no action occurred.)"
 
 
+def _chat_evidence(needle: str) -> dict | None:
+    """The picked WhatsApp/Slack/Discord chats, with Messages (include_messages),
+    or None while no chat app is connected and read. Masked as view_chats masks."""
+    try:
+        from service.assistant.chat_attention import platforms
+        chosen = platforms()
+        if not chosen:
+            return None
+        from service.platforms import selection, store
+        from service.safety.redaction import scrub
+        from service.tools.imessage_tools import redact_secret_values
+        rows = []
+        for pid in chosen:
+            picked = selection.selected(pid)
+            rows += [m for m in store.messages(pid) if m.channel_id in picked
+                     and (not needle or needle in m.text.casefold())]
+        rows.sort(key=lambda m: m.timestamp, reverse=True)
+        records = [{"app": m.platform, "chat": m.channel_label, "chat_kind": m.channel_kind,
+                    "sender": "me" if m.direction == "out" else m.sender_name, "direction": m.direction,
+                    "original_timestamp": m.timestamp, "original_timestamp_local_iso": _local_iso(m.timestamp),
+                    "text": redact_secret_values(scrub(m.text)[0])} for m in rows]
+        kept, omitted = _records(records)
+        return {"state": "ready", "apps": list(chosen), "matching": len(records), "shown": len(kept),
+                "omitted": omitted, "receipt_date_filter_applied": False, "records": kept}
+    except Exception:  # noqa: BLE001 - a chat app never takes the other sources with it
+        return None
+
+
 def render_coverage_text(result: str) -> str | None:
     """Disclose every selected/excluded source without quoting private bodies."""
     try:
@@ -378,7 +410,7 @@ def render_coverage_text(result: str) -> str | None:
             or not isinstance(data.get('sources'), dict)):
         return None
     labels = {'calendar':'Calendar', 'reminders':'Reminders', 'email':'Mail',
-              'messages':'Messages', 'notes':'Notes'}
+              'messages':'Messages', 'chats':'Chat apps', 'notes':'Notes'}
     lines = ['Source coverage (bounded; absence not verified):']
     for source, label in labels.items():
         value = data['sources'].get(source)
@@ -596,12 +628,12 @@ def render_evidence_text(result: str) -> str | None:
         text = " ".join(str(value or "").split())
         return text if len(text) <= size else text[:size - 1].rstrip() + "\u2026"
 
-    for name, label in (("email", "mail"), ("messages", "messages"), ("notes", "notes")):
+    for name, label in (("email", "mail"), ("messages", "messages"), ("chats", "chat apps"), ("notes", "notes")):
         found = rows(name)
         if not found:
             continue
         who = []
-        if name in {"email", "messages"}:
+        if name in {"email", "messages", "chats"}:
             who = sorted({clip(row.get("sender")) for row in found if clip(row.get("sender"))})[:5]
         lines.append("")
         lines.append(f"Your {label}: {len(found)} read"

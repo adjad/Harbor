@@ -381,6 +381,13 @@ def _name_sources() -> list[str]:
             names += list(messages.contact_names())
         except Exception:  # noqa: BLE001
             pass
+    # People in the WhatsApp/Slack/Discord chats already held; never loaded here.
+    chats = sys.modules.get("service.platforms.store")
+    if chats is not None:
+        try:
+            names += list(chats.sender_names())
+        except Exception:  # noqa: BLE001
+            pass
     return names
 
 

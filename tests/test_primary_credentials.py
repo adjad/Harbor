@@ -270,6 +270,8 @@ def test_acl_runtime_cleans_scoped_store_after_creation_failure(tmp_path, monkey
 
 
 def test_acl_failed_replacement_restores_pair_and_blocks_readiness(tmp_path, monkeypatch):
+    if sys.platform != "darwin":
+        pytest.skip("macOS only: the Mac mini helper swap uses renamex_np(RENAME_SWAP), which Linux libc lacks")
     import importlib.util
     import json
     from types import SimpleNamespace

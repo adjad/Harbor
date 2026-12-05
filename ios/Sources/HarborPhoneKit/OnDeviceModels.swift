@@ -66,7 +66,9 @@ public enum OnDeviceModelKind: String, Codable, CaseIterable, Sendable, Identifi
     /// Phones with less than this much memory get Gemma; 8 GB iPhones report about 7.5 GB.
     public static let largeMemoryThreshold: UInt64 = 10_000_000_000
 
-    /// The model to suggest for a phone with `physicalMemory` bytes of RAM.
+    /// The model to suggest for a phone with `physicalMemory` bytes of RAM. Below
+    /// `gemmaMinimumPhysicalMemory` nothing fits; Gemma is still named as the nearest, and
+    /// every download path checks `fits` before taking it.
     public static func recommended(physicalMemory: UInt64) -> OnDeviceModelKind {
         physicalMemory < largeMemoryThreshold ? .gemma : .ling
     }
@@ -116,6 +118,36 @@ public enum OnDeviceModelKind: String, Codable, CaseIterable, Sendable, Identifi
         guard parts.count == 4, parts[0] == "model", parts[2] == "of", name.hasSuffix(".safetensors") else { return false }
         let last = parts[3].dropLast(".safetensors".count)
         return parts[1].count == 5 && parts[1].allSatisfy(\.isNumber) && last.count == 5 && last.allSatisfy(\.isNumber)
+    }
+}
+
+/// What "Copy from my Mac" takes from the bundles the Mac offers.
+public enum MacCopyChoice: Equatable, Sendable {
+    case copy(ModelBundle, OnDeviceModelKind)
+    case nothingOffered
+    case unsafeNames
+    /// The Mac offered nothing Harbor can run on iPhone.
+    case cantRun
+    /// Everything runnable the Mac offered needs more memory than this phone has; the smallest of them.
+    case tooLarge(OnDeviceModelKind)
+
+    /// The recommended kind if the Mac offers it, else any other runnable kind that fits this
+    /// phone. A kind that doesn't fit is never taken.
+    public static func choose(from bundles: [ModelBundle], physicalMemory: UInt64) -> MacCopyChoice {
+        if bundles.isEmpty { return .nothingOffered }
+        let offered = bundles.filter(\.isSafe)
+        if offered.isEmpty { return .unsafeNames }
+        let runnable = offered.compactMap { bundle in
+            OnDeviceModelKind(modelType: bundle.modelType).map { (bundle, $0) }
+        }
+        if runnable.isEmpty { return .cantRun }
+        let fitting = runnable.filter { $0.1.fits(physicalMemory: physicalMemory) }
+        let preferred = OnDeviceModelKind.recommended(physicalMemory: physicalMemory)
+        if let pick = fitting.first(where: { $0.1 == preferred }) ?? fitting.first {
+            return .copy(pick.0, pick.1)
+        }
+        let kinds = Set(runnable.map(\.1))
+        return .tooLarge(kinds.contains(.gemma) ? .gemma : .ling)
     }
 }
 

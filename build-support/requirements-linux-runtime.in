@@ -1,0 +1,18 @@
+# Runtime dependencies for the Linux package: requirements-runtime.txt without
+# laya-coreml, which is Apple-only (Core ML) and imported lazily inside a guard
+# in service/inference/super_model.py. Keep every other pin identical to that
+# file; tests/test_linux_locks.py checks the compiled versions match the macOS
+# locks. Compile (from the repository root) with:
+#   uv pip compile build-support/requirements-linux-runtime.in \
+#     -c build-support/requirements-test.lock --universal --python-version 3.13 \
+#     --generate-hashes --no-header --no-emit-index-url --only-binary :all: \
+#     --default-index https://pypi.org/simple -o build-support/requirements-linux-runtime.lock
+fastapi==0.138.1
+uvicorn[standard]==0.49.0
+httpx==0.28.1
+PyYAML==6.0.3
+pydantic==2.13.4
+python-docx==1.2.0
+openpyxl==3.1.5
+python-pptx==1.0.2
+pypdf==6.15.0

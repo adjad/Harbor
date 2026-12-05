@@ -13671,7 +13671,8 @@
      "forward_email",
      "draft_message",
      "draft_email",
-     "schedule_send"
+     "schedule_send",
+     "send_chat"
     ]
    ],
    "force": null,
@@ -13700,7 +13701,8 @@
      "forward_email",
      "draft_message",
      "draft_email",
-     "schedule_send"
+     "schedule_send",
+     "send_chat"
     ]
    ],
    "force": null,
@@ -14309,7 +14311,8 @@
      "forward_email",
      "draft_message",
      "draft_email",
-     "schedule_send"
+     "schedule_send",
+     "send_chat"
     ]
    ],
    "force": null,

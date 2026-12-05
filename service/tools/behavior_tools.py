@@ -294,9 +294,11 @@ def correct_pattern(status: str, pattern_id: str | None = None, text: str | None
 def sync_availability() -> str:
     """Re-apply the on/off switch to the four registered tools, so changing the
     setting hides or restores them at once without restarting Harbor."""
+    from service import hostplatform
     from service.tools.registry import REGISTRY
     reason = _unavailable()
     for name in BEHAVIOR_TOOL_NAMES:
         if name in REGISTRY:
-            REGISTRY[name].unavailable_reason = reason
+            # On Linux these stay unavailable whatever the switch says (always "" on macOS).
+            REGISTRY[name].unavailable_reason = hostplatform.mac_only_reason(name) or reason
     return reason

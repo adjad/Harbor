@@ -1,0 +1,504 @@
+"""Start and stop Harbor's two children on Linux: llama-server, then the service.
+
+The launcher owns both. It starts the engine on a free loopback port with a fresh
+per-launch key in a 0600 file, waits until the engine is healthy while its own child
+is still alive, then starts the service with the engine's address and key file and
+hands the service a per-launch app key through the same credential pipe frame the
+macOS app writes (service/credential_pipe.py; BackendCredentials.writePipe). Every
+request the shell sends carries that key. On exit the service stops first, then the
+engine; with PR_SET_PDEATHSIG both also die if the launcher is killed outright.
+"""
+from __future__ import annotations
+
+import ctypes
+import fcntl
+import json
+import os
+import re
+import secrets
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from . import paths
+from .client import get_json
+
+# How the per-launch app key reaches the service: "pipe" (the credential pipe frame,
+# as the macOS app does) or "file" (<runtime>/app.key named by HARBOR_APP_KEY_FILE).
+APP_KEY_DELIVERY = "pipe"
+
+# The real app's backend, oMLX and the bundled engine. The engine never takes one;
+# a sandbox service (any data root but ~/.moe) is refused on them by the service.
+RESERVED_PORTS = frozenset({8000, 8765, 8791})
+PRODUCTION_SERVICE_PORT = 8765
+ENGINE_START_TIMEOUT = 600      # loading 3 GB on a slow disk and CPU
+SERVICE_START_TIMEOUT = 180
+STOP_TIMEOUT = 8
+LOG_TAIL_LINES = 40
+MAX_THREADS = 8
+
+CREDENTIAL_MAGIC = b"HRBRCP1\n"
+# The service consumes these from the frame only; an inherited copy makes it refuse.
+CREDENTIAL_NAMES = ("HARBOR_LOCAL_OMLX_KEY", "HARBOR_MINI_INFERENCE_KEY", "HARBOR_MINI_NODE_KEY")
+# Chosen per launch here; an inherited value is never passed on (as in BackendManager.swift).
+_NOT_INHERITED = frozenset({
+    "HARBOR_BROWSER_BRIDGE_CONTROL", "HARBOR_LAUNCH_NONCE", "HARBOR_CREDENTIAL_PIPE",
+    "HARBOR_CREDENTIAL_GENERATION", "HARBOR_APP_KEY_FILE", "HARBOR_ENGINE_URL",
+    "HARBOR_ENGINE_KEY_FILE", "HARBOR_ENGINE_MODEL", "HARBOR_ENGINE_CONTEXT", *CREDENTIAL_NAMES,
+    "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONEXECUTABLE",
+    "PYTHONPYCACHEPREFIX", "PYTHONSAFEPATH", "PYTHONINSPECT",
+})
+_PR_SET_PDEATHSIG = 1
+
+
+class LaunchError(RuntimeError):
+    """A child could not be started; `log` is the failing child's log, if any."""
+
+    def __init__(self, message: str, log: Path | None = None):
+        super().__init__(message)
+        self.log = log
+
+    def tail(self, lines: int = LOG_TAIL_LINES) -> str:
+        if self.log is None:
+            return ""
+        try:
+            with open(self.log, "r", encoding="utf-8", errors="replace") as source:
+                return "".join(deque(source, maxlen=lines))
+        except OSError:
+            return ""
+
+
+def _die_with_parent_hook():
+    """A preexec_fn that makes the child get SIGTERM when the launcher dies (Linux only).
+
+    PDEATHSIG fires when the *thread* that forked exits, so the launcher must run on a
+    thread that lives as long as Harbor does (the main thread, or the window's backend
+    thread). libc is loaded here, before the fork, so the child only makes the call."""
+    if not sys.platform.startswith("linux"):
+        return None
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    parent = os.getpid()
+
+    def hook() -> None:
+        prctl(_PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0)
+        if os.getppid() != parent:      # the launcher died before prctl took effect
+            os._exit(1)
+    return hook
+
+
+def free_port(exclude=RESERVED_PORTS) -> int:
+    for _ in range(50):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        if port not in exclude:
+            return port
+    raise LaunchError("no free loopback port")
+
+
+def physical_cores(cpuinfo: str | None = None) -> int:
+    """Physical cores from /proc/cpuinfo (hyper-threads share a core and slow
+    llama.cpp down), capped at MAX_THREADS."""
+    if cpuinfo is None:
+        try:
+            cpuinfo = Path("/proc/cpuinfo").read_text(errors="replace")
+        except OSError:
+            cpuinfo = ""
+    cores, physical = set(), "0"
+    for line in cpuinfo.splitlines():
+        key, _, value = line.partition(":")
+        key, value = key.strip(), value.strip()
+        if key == "physical id":
+            physical = value
+        elif key == "core id":
+            cores.add((physical, value))
+    count = len(cores) or os.cpu_count() or 1
+    return max(1, min(MAX_THREADS, count))
+
+
+def listener_pid_matches(pid: int, port: int, proc: Path = Path("/proc")) -> bool | None:
+    """Whether the socket listening on 127.0.0.1:`port` is one of `pid`'s open files.
+    None where /proc cannot tell (not Linux): the caller then relies on the child
+    still being alive."""
+    try:
+        table = (proc / "net" / "tcp").read_text()
+    except OSError:
+        return None
+    wanted = f"0100007F:{port:04X}"
+    inodes = set()
+    for row in table.splitlines()[1:]:
+        fields = row.split()
+        # local_address, state 0A (LISTEN), inode
+        if len(fields) > 9 and fields[1] == wanted and fields[3] == "0A":
+            inodes.add(fields[9])
+    if not inodes:
+        return False
+    try:
+        for fd in (proc / str(pid) / "fd").iterdir():
+            try:
+                target = os.readlink(fd)
+            except OSError:
+                continue
+            if target.startswith("socket:[") and target[8:-1] in inodes:
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def write_secret(path: Path, value: str) -> None:
+    """A new 0600 file, never through a symlink and never over an existing file."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        os.write(fd, (value + "\n").encode("ascii"))
+    finally:
+        os.close(fd)
+
+
+def credential_generation(home: Path) -> str:
+    """The value the service's recovery gate will read from <home>/.moe
+    (service/config/quarantine.py RecoveryGate.generation). The frame and
+    HARBOR_CREDENTIAL_GENERATION must both carry it, or the service refuses to start."""
+    parent = home / ".moe"
+    try:
+        info = parent.lstat()
+    except FileNotFoundError:
+        return "absent"
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise LaunchError(f"{parent} must be a directory of this user that only this user can write")
+    if (parent / ".helper-transaction.json").exists():
+        raise LaunchError("a credential recovery is in progress; Harbor cannot start until it finishes")
+    try:
+        fd = os.open(parent / ".credential-generation", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return "absent"
+    except OSError as error:
+        raise LaunchError(f"cannot read the credential generation marker: {error}") from None
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        value = source.read(65)
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) != 0o600 or not re.fullmatch(rb"[0-9a-f]{64}", value)):
+        raise LaunchError("the credential generation marker is not in the expected form")
+    return value.decode("ascii")
+
+
+def credential_frame(*, pid: int, app_key: str, generation: str) -> bytes:
+    """The primary frame BackendCredentials.writePipe writes: no provider keys, only
+    the app key. JSON with sorted keys, after the magic and a big-endian length."""
+    body = json.dumps({"app_key": app_key, "credentials": {}, "generation": generation, "pid": pid,
+                       "role": "primary", "uid": os.getuid(), "version": 1},
+                      sort_keys=True, separators=(",", ":")).encode("ascii")
+    frame = CREDENTIAL_MAGIC + struct.pack("!I", len(body)) + body
+    if len(frame) > 4096:
+        raise LaunchError("credential frame too large")
+    return frame
+
+
+def engine_command(server: Path, model: Path, *, port: int, key_file: Path, model_id: str,
+                   context: int, threads: int) -> list[str]:
+    return [str(server), "--model", str(model), "--alias", model_id,
+            "--host", "127.0.0.1", "--port", str(port),
+            # One slot keeps memory predictable; a background model call can therefore
+            # delay a foreground question until it finishes.
+            "--ctx-size", str(context), "--parallel", "1", "--threads", str(threads),
+            "--no-webui", "--api-key-file", str(key_file)]
+
+
+def engine_environment(environ=os.environ) -> dict:
+    """From scratch: llama-server reads LLAMA_ARG_* and LLAMA_API_KEY from its
+    environment, which could rebind it to another address, add a model URL or
+    replace the key. Its libraries are found through RUNPATH=$ORIGIN."""
+    env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+    if environ.get("HOME"):
+        env["HOME"] = environ["HOME"]
+    return env
+
+
+def service_command(python: Path, port: int) -> list[str]:
+    # The same arguments BackendManager.swift passes; see the reasons there.
+    return [str(python), "-m", "uvicorn", "service.main:app", "--host", "127.0.0.1",
+            "--port", str(port), "--timeout-graceful-shutdown", "2", "--no-access-log",
+            "--no-proxy-headers"]
+
+
+def service_environment(*, engine_port: int, key_file: Path, model_id: str, context: int,
+                        generation: str, site_packages: Path | None,
+                        environ=os.environ) -> dict:
+    env = {key: value for key, value in environ.items() if key not in _NOT_INHERITED}
+    env.update({
+        "HARBOR_ENGINE_URL": f"http://127.0.0.1:{engine_port}",
+        "HARBOR_ENGINE_KEY_FILE": str(key_file),
+        "HARBOR_ENGINE_MODEL": model_id,
+        "HARBOR_ENGINE_CONTEXT": str(context),
+        "HARBOR_CREDENTIAL_GENERATION": generation,
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    })
+    if site_packages is not None:
+        # The package's own dependencies, and nothing inherited (removed above).
+        env["PYTHONPATH"] = str(site_packages)
+    return env
+
+
+def _open_log(path: Path):
+    """A fresh 0600 log per launch; the previous one is kept as <name>.1."""
+    if path.exists():
+        os.replace(path, path.with_name(path.name + ".1"))
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    return os.fdopen(fd, "ab", buffering=0)
+
+
+@dataclass
+class Settings:
+    """Everything the launcher needs, resolved up front (tests build one directly)."""
+    engine_server: Path
+    model: Path
+    model_id: str
+    context: int
+    python: Path
+    backend_root: Path
+    site_packages: Path | None
+    runtime: Path
+    logs: Path
+    service_port: int | None          # None: pick a free one
+    environ: dict = field(default_factory=lambda: dict(os.environ))
+    threads: int = 0
+    engine_timeout: float = ENGINE_START_TIMEOUT
+    service_timeout: float = SERVICE_START_TIMEOUT
+    app_key_delivery: str = APP_KEY_DELIVERY
+    engine_command: Callable[..., list[str]] = engine_command
+    service_command: Callable[[Path, int], list[str]] = service_command
+
+
+def settings_from_layout(layout: paths.Layout, environ=os.environ) -> Settings:
+    lock = layout.lock()
+    return Settings(
+        engine_server=layout.engine_server, model=paths.model_path(lock, environ),
+        model_id=lock.model_id, context=lock.model_context, python=layout.python,
+        backend_root=layout.backend_root, site_packages=layout.site_packages,
+        runtime=paths.runtime_dir(environ), logs=paths.private_dir(paths.logs_dir(environ)),
+        service_port=PRODUCTION_SERVICE_PORT if paths.is_real_data_root(environ) else None,
+        environ=dict(environ))
+
+
+class Launcher:
+    def __init__(self, settings: Settings, *, say: Callable[[str], None] = lambda _: None):
+        self.s = settings
+        self.say = say
+        self.engine: subprocess.Popen | None = None
+        self.service: subprocess.Popen | None = None
+        self.engine_port = 0
+        self.service_port = 0
+        self.app_key: str | None = None
+        self._lock_fd: int | None = None
+        self._engine_key_file: Path | None = None
+        # The window may stop from its main thread while the backend thread also does.
+        self._stop_lock = threading.Lock()
+        self._logs: list = []
+        self._secrets: list[Path] = []
+
+    @property
+    def engine_log(self) -> Path:
+        return self.s.logs / "engine.log"
+
+    @property
+    def service_log(self) -> Path:
+        return self.s.logs / "service.log"
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop()
+
+    # -- start ---------------------------------------------------------------------------------
+
+    def start(self) -> None:
+        if self.s.app_key_delivery not in ("pipe", "file"):
+            raise LaunchError(f"unknown app key delivery: {self.s.app_key_delivery}")
+        if not self.s.engine_server.is_file():
+            raise LaunchError(f"llama-server not found at {self.s.engine_server}")
+        if not self.s.model.is_file():
+            raise LaunchError(f"the model is not downloaded yet ({self.s.model}); run `harbor setup`")
+        try:
+            self._take_runtime_lock()
+            self._start_engine()
+            self._start_service()
+        except BaseException:
+            self.stop()
+            raise
+
+    def _take_runtime_lock(self) -> None:
+        """One launcher per runtime directory. Holding the lock also proves that key
+        files left there belong to a launcher that is gone, so they can be removed."""
+        fd = os.open(self.s.runtime / "launcher.lock",
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            raise LaunchError("Harbor is already running for this user (another launcher holds "
+                              f"{self.s.runtime / 'launcher.lock'})") from None
+        self._lock_fd = fd
+        for name in ("engine.key", "app.key"):
+            try:
+                os.unlink(self.s.runtime / name)
+            except FileNotFoundError:
+                pass
+
+    def _new_secret(self, name: str) -> tuple[str, Path]:
+        value = secrets.token_hex(32)
+        path = self.s.runtime / name
+        write_secret(path, value)
+        self._secrets.append(path)
+        return value, path
+
+    def _spawn(self, command: list[str], *, log: Path, env: dict, cwd: Path | None = None,
+               stdin=subprocess.DEVNULL) -> subprocess.Popen:
+        sink = _open_log(log)
+        self._logs.append(sink)
+        try:
+            return subprocess.Popen(command, stdin=stdin, stdout=sink, stderr=subprocess.STDOUT,
+                                    env=env, cwd=cwd, close_fds=True, start_new_session=True,
+                                    preexec_fn=_die_with_parent_hook())
+        except OSError as error:
+            raise LaunchError(f"cannot run {command[0]}: {error}", log) from None
+
+    def _start_engine(self) -> None:
+        _, key_file = self._new_secret("engine.key")
+        self._engine_key_file = key_file
+        self.engine_port = free_port()
+        command = self.s.engine_command(self.s.engine_server, self.s.model, port=self.engine_port,
+                                        key_file=key_file, model_id=self.s.model_id,
+                                        context=self.s.context, threads=self.s.threads or physical_cores())
+        self.say(f"Starting the engine on 127.0.0.1:{self.engine_port}…")
+        self.engine = self._spawn(command, log=self.engine_log, env=engine_environment(self.s.environ))
+        self._wait("engine", self.engine, self.engine_log, self.s.engine_timeout,
+                   lambda: get_json(self.engine_port, "/health")[0] == 200)
+        # On Linux, also prove the listener is our child's own socket: a stranger that
+        # took the port before llama-server bound it would otherwise look healthy.
+        if listener_pid_matches(self.engine.pid, self.engine_port) is False:
+            raise LaunchError(f"127.0.0.1:{self.engine_port} is held by another program", self.engine_log)
+
+    def _start_service(self) -> None:
+        self.app_key = secrets.token_hex(32)
+        generation = credential_generation(Path(self.s.environ.get("HOME") or Path.home()))
+        self.service_port = self.s.service_port or free_port()
+        env = service_environment(engine_port=self.engine_port, key_file=self._engine_key_file,
+                                  model_id=self.s.model_id, context=self.s.context,
+                                  generation=generation, site_packages=self.s.site_packages,
+                                  environ=self.s.environ)
+        command = self.s.service_command(self.s.python, self.service_port)
+        self.say(f"Starting the service on 127.0.0.1:{self.service_port}…")
+        if self.s.app_key_delivery == "file":
+            path = self.s.runtime / "app.key"
+            write_secret(path, self.app_key)
+            self._secrets.append(path)
+            env["HARBOR_APP_KEY_FILE"] = str(path)
+            self.service = self._spawn(command, log=self.service_log, env=env, cwd=self.s.backend_root)
+        else:
+            self.service = self._spawn_with_frame(command, env, generation)
+        pid = self.service.pid
+        self._wait("service", self.service, self.service_log, self.s.service_timeout,
+                   lambda: self._service_ready(pid))
+
+    def _spawn_with_frame(self, command: list[str], env: dict, generation: str) -> subprocess.Popen:
+        """The child's stdin is the read end of a fresh pipe whose identity is named in
+        HARBOR_CREDENTIAL_PIPE; the frame naming the child's pid is written once it exists."""
+        read_end, write_end = os.pipe()
+        try:
+            info = os.fstat(read_end)
+            env["HARBOR_CREDENTIAL_PIPE"] = f"v1:{info.st_dev}:{info.st_ino}"
+            child = self._spawn(command, log=self.service_log, env=env, cwd=self.s.backend_root,
+                                stdin=read_end)
+            os.close(read_end)
+            read_end = -1
+            frame = credential_frame(pid=child.pid, app_key=self.app_key, generation=generation)
+            try:
+                # Under PIPE_BUF, so one write is atomic; a child that already died gets EPIPE.
+                if os.write(write_end, frame) != len(frame):
+                    raise LaunchError("credential frame was cut short", self.service_log)
+            except BrokenPipeError:
+                raise LaunchError("the service exited before it read its credentials",
+                                  self.service_log) from None
+            return child
+        finally:
+            if read_end >= 0:
+                os.close(read_end)
+            os.close(write_end)
+
+    def _service_ready(self, pid: int) -> bool:
+        # /identity names the process that answers: it must be our child, not
+        # something else listening on the port.
+        status, body = get_json(self.service_port, "/identity")
+        if status != 200 or not isinstance(body, dict) or body.get("service") != "harbor-backend":
+            return False
+        if body.get("pid") != pid:
+            raise LaunchError(f"another process answers on 127.0.0.1:{self.service_port}", self.service_log)
+        # /identity's pid is self-reported; the kernel's socket table is not.
+        if listener_pid_matches(pid, self.service_port) is False:
+            raise LaunchError(f"127.0.0.1:{self.service_port} is held by another program", self.service_log)
+        return get_json(self.service_port, "/health", timeout=10)[0] == 200
+
+    def _wait(self, name: str, child: subprocess.Popen, log: Path, timeout: float,
+              ready: Callable[[], bool]) -> None:
+        deadline = time.monotonic() + timeout
+        while True:
+            if child.poll() is not None:
+                raise LaunchError(f"the {name} exited during start-up (status {child.returncode})", log)
+            try:
+                ok = ready()
+            except (OSError, ValueError):
+                ok = False
+            if ok:
+                # Healthy, but is the answer ours? A child that died while something
+                # else holds its port would look healthy here.
+                if child.poll() is not None:
+                    raise LaunchError(f"the {name} exited but its port still answers: another "
+                                      "program owns it", log)
+                return
+            if time.monotonic() > deadline:
+                raise LaunchError(f"the {name} did not become ready within {int(timeout)} s", log)
+            time.sleep(0.25)
+
+    # -- stop ----------------------------------------------------------------------------------
+
+    def stop(self) -> None:
+        """Service first (it may still be talking to the engine), then the engine."""
+        with self._stop_lock:
+            self._stop()
+
+    def _stop(self) -> None:
+        for attr in ("service", "engine"):
+            child = getattr(self, attr)
+            if child is not None and child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(STOP_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+        for sink in self._logs:
+            sink.close()
+        self._logs.clear()
+        for path in self._secrets:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+        self._secrets.clear()
+        if self._lock_fd is not None:
+            os.close(self._lock_fd)
+            self._lock_fd = None

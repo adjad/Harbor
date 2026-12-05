@@ -1,7 +1,6 @@
 """Read origin-bound provider secrets from macOS Keychain without secret argv."""
 import asyncio
 import hashlib
-import platform
 import subprocess
 import threading
 import time
@@ -40,7 +39,8 @@ def forget_reused_keys() -> None:
 
 
 def _reuse_enabled() -> bool:
-    return platform.machine() == "x86_64"
+    from service import hostplatform
+    return hostplatform.intel_mac()
 
 
 def keychain_account(name: str, base_url: str) -> str:

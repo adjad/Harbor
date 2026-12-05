@@ -82,10 +82,11 @@ struct EncoderResidency: Equatable {
 }
 
 /// Quick settings shows one section at a time. Every setting lives in exactly one.
-/// Five sections: the four everyday ones lead with what most people change, and
-/// everything else waits under Advanced, in groups that start closed.
+/// Six sections: the everyday ones lead with what most people change (Apps is
+/// where the owner picks the chats Harbor reads), and everything else waits
+/// under Advanced, in groups that start closed.
 enum QuickSettingsSection: String, CaseIterable, Identifiable {
-    case general, brief, models, privacy, advanced
+    case general, brief, models, apps, privacy, advanced
 
     var id: String { rawValue }
 
@@ -94,6 +95,7 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
         case .general: return "General"
         case .brief: return "Brief"
         case .models: return "Models"
+        case .apps: return "Apps"
         case .privacy: return "Privacy"
         case .advanced: return "Advanced"
         }
@@ -107,6 +109,7 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
         case .brief: return "Daily summary, Brief updates, your working and quiet hours, and Harbor's plan on your calendar"
         case .models: return "The engine, the model for each kind of work, Save power, Save memory, local apps, cloud keys, "
             + "the setup guide, and model folders and GPU power limits"
+        case .apps: return "WhatsApp, Slack and Discord: connect, pick the chats Harbor reads, and disconnect and erase"
         case .privacy: return "Full access, acting for you, your Google accounts and Mac permissions"
         case .advanced: return "Sampling, idle unloading and Model memory; standing rules, what Harbor reads and learns, "
             + "and the encrypted vault; reply details and human-sounding replies; background activity; "
@@ -114,9 +117,9 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
         }
     }
 
-    /// The switcher's rows: all on one line where they fit, otherwise two rows.
+    /// The switcher's rows: all on one line where they fit, otherwise two rows of three.
     static let firstRow: [QuickSettingsSection] = [.general, .brief, .models]
-    static let secondRow: [QuickSettingsSection] = [.privacy, .advanced]
+    static let secondRow: [QuickSettingsSection] = [.apps, .privacy, .advanced]
 
     /// Sections that were merged away, and the one each now lives in, so a saved
     /// choice or a deep link from before still lands on the same settings.

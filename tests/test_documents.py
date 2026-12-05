@@ -777,7 +777,7 @@ def test_killing_the_child_kills_what_it_started(monkeypatch, tmp_path):
     monkeypatch.setattr(D, "CHILD_SANDBOX", False)
     pidfile = tmp_path / "gc.pid"
     monkeypatch.setattr(D, "_CHILD", "import subprocess, sys; sys.stdin.buffer.read(); "
-                                     "p = subprocess.Popen(['/bin/sh', '-c', 'read -t 30 x'], "
+                                     "p = subprocess.Popen(['/bin/bash', '-c', 'read -t 30 x'], "
                                      "stdin=subprocess.PIPE); "
                                      f"open({str(pidfile)!r}, 'w').write(str(p.pid)); p.wait()")
     with pytest.raises(ValueError, match="took too long"):
