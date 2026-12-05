@@ -137,6 +137,33 @@ def test_more_unit_names(value, src, dst, expect):
     assert f"= {expect} " in cv.convert_units(value, src, dst)
 
 
+@pytest.mark.parametrize("value,src,dst,want", [
+    # A capital prefix with a lowercase b is bits, not bytes.
+    (100, "Mb", "MB", "100 Mb = 12.5 MB"),
+    (1, "Gb", "MB", "1 Gb = 125 MB"),
+    (1, "Kb", "bits", "1 Kb = 1,000 bits"),
+    (1, "Tb", "GB", "1 Tb = 125 GB"),
+    (1, " Mb ", "MB", "1 Mb = 0.125 MB"),
+    (100, "MB", "Mb", "100 MB = 800 Mb"),
+    (1, "megabit", "megabyte", "1 megabit = 0.125 megabyte"),
+    (1, "Mbit", "MB", "1 Mbit = 0.125 MB"),
+    (1, "gigabit", "MB", "1 gigabit = 125 MB"),
+    (1, "kilobit", "bits", "1 kilobit = 1,000 bits"),
+    (1, "Terabits", "GB", "1 Terabits = 125 GB"),
+    # Unchanged.
+    (1, "GB", "MB", "1 GB = 1,000 MB"), (5, "GB", "MB", "5 GB = 5,000 MB"),
+    (1, "MB", "KB", "1 MB = 1,000 KB"), (1, "mb", "kb", "1 mb = 1,000 kb"),
+    (1, "kB", "B", "1 kB = 1,000 B"), (1, "KB", "bytes", "1 KB = 1,000 bytes"),
+    (1, "TB", "GB", "1 TB = 1,000 GB"), (8, "bits", "bytes", "8 bits = 1 bytes"),
+    (1, "GiB", "MB", "1 GiB = 1,073.741824 MB"), (1, "MiB", "KiB", "1 MiB = 1,024 KiB"),
+    (1, "gigabyte", "megabyte", "1 gigabyte = 1,000 megabyte"),
+    (1, "m", "km", "1 m = 0.001 km"), (1, "M", "km", "1 M = 0.001 km"),
+    (1, "b", "bit", "1 b = 8 bit"), (1, "B", "bit", "1 B = 8 bit"),
+])
+def test_bit_units_are_not_read_as_bytes(value, src, dst, want):
+    assert cv.convert_units(value, src, dst) == want
+
+
 def test_singular_degree_celsius():
     assert "212" in cv.convert_units(100, "degree celsius", "degree fahrenheit")
     assert "212" in cv.convert_units(100, "degrees Celsius", "°F")

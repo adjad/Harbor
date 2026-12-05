@@ -299,7 +299,11 @@ _DATA = {"kilobyte": 1e3, "kilobytes": 1e3, "megabyte": 1e6, "megabytes": 1e6,
          "gigabyte": 1e9, "gigabytes": 1e9, "terabyte": 1e12, "terabytes": 1e12,
          "b": 1.0, "byte": 1.0, "bytes": 1.0, "kb": 1e3, "mb": 1e6, "gb": 1e9,
          "tb": 1e12, "kib": 1024.0, "mib": 1024.0 ** 2, "gib": 1024.0 ** 3,
-         "tib": 1024.0 ** 4, "bit": .125, "bits": .125}
+         "tib": 1024.0 ** 4, "bit": .125, "bits": .125,
+         "kilobit": 125.0, "kilobits": 125.0, "kbit": 125.0,
+         "megabit": 125e3, "megabits": 125e3, "mbit": 125e3,
+         "gigabit": 125e6, "gigabits": 125e6, "gbit": 125e6,
+         "terabit": 125e9, "terabits": 125e9, "tbit": 125e9}
 _SPEED = {"mps": 1.0, "m/s": 1.0, "kmh": 1 / 3.6, "km/h": 1 / 3.6,
           "kph": 1 / 3.6, "mph": .44704, "knot": .514444, "knots": .514444}
 
@@ -325,6 +329,10 @@ def _from_celsius(c: float, unit: str) -> float:
 
 
 def _norm_unit(unit: str) -> str:
+    # "Mb" is megabits and "MB" megabytes; lowercasing would merge them.
+    bits = re.fullmatch(r"([KMGT])b", (unit or "").strip())
+    if bits:
+        return bits.group(1).lower() + "bit"
     u = (unit or "").strip().lower().replace("°", " ")
     u = re.sub(r"\bdegrees?\b", " ", u)
     return re.sub(r"\s+", " ", u).strip()
