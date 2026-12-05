@@ -94,6 +94,62 @@ def test_offers_questions_negations_and_narration_are_not_claims(text):
     assert mo.claimed_effect(text) is None
 
 
+# What the claim says was sent or set can itself be negative. Only a negation
+# before the verb, right after it ("I've sent nothing") or a question takes
+# the claim back.
+@pytest.mark.parametrize("text", [
+    "I've texted Dana that you can't make it tonight.",
+    "I've set a reminder for 9 PM tomorrow so you won't forget to call Mom.",
+    "I've emailed your landlord to say the rent isn't ready yet.",
+    "Okay — I've texted Sam that you're not coming.",
+    "I've sent Dana a message that you can't make it tonight.",
+    "I texted Jake: don't wait up.",
+    "I've added the dentist to your calendar so it doesn't slip.",
+    "I've messaged Mom that you won't be home for dinner.",
+    "I've forwarded the invoice to Sam so he doesn't miss it.",
+    "I turned on Do Not Disturb so you won't be bothered.",
+    "I've sent it, not scheduled it.",
+])
+def test_a_claim_with_negative_content_is_still_a_claim(text):
+    claim = mo.claimed_effect(text)
+    assert claim is not None and claim.first_person
+    assert mo.claimed_write(text)
+
+
+@pytest.mark.parametrize("text", [
+    "I haven't texted Dana yet.",
+    "I never sent that text.",
+    "I've sent nothing yet.",
+    "I've set nothing up.",
+    "I've sent no message, since you didn't confirm.",
+    "I sent it? Not yet.",
+    "I've texted Dana? No, nothing went out.",
+    "I can't set a reminder for that.",
+    "I won't send it until you confirm.",
+    "When you're ready, I've set it to go, but nothing is sent.",
+    "Set a reminder so you don't forget.",
+    "You don't have anything at 5. I've set nothing.",
+])
+def test_a_negated_or_questioned_claim_stays_none(text):
+    assert mo.claimed_effect(text) is None
+    assert not mo.claimed_write(text)
+
+
+def test_an_unbacked_send_with_negative_content_is_nudged_then_corrected(synthetic):
+    effects, register = synthetic
+    register("send_message", "messages_tools", "messages_send", parameters={
+        "type": "object", "properties": {"to": {"type": "string"}, "text": {"type": "string"}},
+        "required": ["to", "text"], "additionalProperties": False})
+    claim = "I've texted Dana that you can't make it tonight."
+    client, events, answer = run([claim, claim, "never reached"],
+                                 prompt="Text Dana I can't make it tonight", ask_quality=True,
+                                 model_led_preload=["send_message"])
+    assert len(client.requests) == 2 and nudged(client.requests[1])
+    assert not effects
+    assert answer == mo.ASK_CLAIM_NOT_DONE
+    assert claim not in [e.get("text") for e in events if e["type"] == "text"]
+
+
 def test_a_back_reference_is_marked():
     assert mo.claimed_effect("I set that reminder earlier today.").backref
     assert not mo.claimed_effect("I set that reminder.").backref
@@ -175,6 +231,8 @@ def test_a_first_person_claim_with_no_change_asked_is_corrected_not_nudged(synth
     "I've saved you a trip: the store closes at 5.",
     "I've updated my summary based on your calendar reads.",
     "I removed the duplicates from the list above.",
+    "I've saved you a trip: the store doesn't open until 10.",
+    "I removed the duplicates from the list above, which don't matter.",
 ])
 def test_first_person_phrasing_on_a_read_only_turn_with_no_item_stands(synthetic, reply):
     _, register = synthetic

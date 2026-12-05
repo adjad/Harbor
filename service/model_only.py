@@ -410,6 +410,18 @@ _CLAIM_LEAD = re.compile(
 # "I'll add…") never matches the claim patterns in the first place.
 _CLAIM_HEDGE = re.compile(r"\?|\b(?:not|never|nothing|n't)\b|n't\b|^(?:if|once|when|whenever|after)\b",
                           re.I)
+# What a first-person claim says was sent or set can itself be negative ("I've
+# texted Dana that you can't make it tonight"): only a negation right after
+# the verb takes that claim back ("I've sent nothing", "I've set none up").
+_CLAIM_NEGATED = re.compile(r"\s+(?:up\s+)?(?:not|never|nothing|none|no|no\s+one|nobody)\b", re.I)
+
+
+def _claim_hedged(body: str) -> bool:
+    """_CLAIM_HEDGE, except a negation inside what a first-person claim says."""
+    if not _CLAIM_HEDGE.search(body):
+        return False
+    claim = _CLAIM_I.search(body)
+    return claim is None or "?" in body or bool(_CLAIM_NEGATED.match(body, claim.end()))
 _CLAIM_BACKREF = re.compile(r"\b(?:earlier|already|before|previously|last\s+time|yesterday|this\s+morning|"
                             r"a\s+(?:moment|minute|while)\s+ago)\b", re.I)
 _CLAIM_PREFIX = re.compile(r"^\s*(?:\*\*)?(?:(?:ok(?:ay)?|sure|great|got\s+it|alright|perfect|done|yes|yep|"
@@ -441,7 +453,7 @@ def claimed_effect(text: str) -> EffectClaim | None:
             body = _CLAIM_PREFIX.sub("", sentence).strip().strip("*").strip()
             if re.fullmatch(r"(?:done|all\s+set)\s*[.!]*", sentence.strip().strip("*"), re.I):
                 body = "done"
-            if body and not _CLAIM_HEDGE.search(re.sub(r"\bdo\s+not\s+disturb\b", "", body, flags=re.I)):
+            if body and not _claim_hedged(re.sub(r"\bdo\s+not\s+disturb\b", "", body, flags=re.I)):
                 first = bool(_CLAIM_I.search(body))
                 if first or (lead and _CLAIM_LEAD.search(body)):
                     return EffectClaim(sentence.strip(), bool(_CLAIM_BACKREF.search(sentence)), first)
@@ -632,7 +644,7 @@ def claimed_write(text: str) -> str:
             body = _CLAIM_PREFIX.sub("", sentence).strip().strip("*").strip()
             if body and _WRITE_PROGRESS.search(body) and not _PROGRESS_HEDGE.search(body):
                 return sentence.strip()
-            if not body or _CLAIM_HEDGE.search(body) or _WRITE_MODAL.search(body):
+            if not body or _claim_hedged(body) or _WRITE_MODAL.search(body):
                 continue
             if _CLAIM_I.search(body) or _CLAIM_LEAD.search(body) or _WRITE_PASSIVE.search(body):
                 return sentence.strip()
