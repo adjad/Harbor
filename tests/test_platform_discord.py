@@ -596,6 +596,27 @@ async def test_a_pick_during_a_running_backfill_is_read_right_after_it(adapter, 
     await adapter.stop_listener()
 
 
+@pytest.mark.parametrize("failure", [
+    httpx.Response(503, json={"message": "Service Unavailable", "code": 0}),
+    httpx.ReadTimeout("slow"),
+])
+async def test_one_channel_failing_its_backfill_leaves_discord_readable(adapter, fake, failure):
+    # The Gateway is live and storing messages: one channel's history request
+    # failing must not make all of Discord unreadable, or skip the others.
+    fake.history[RANDOM] = [msg(9, channel=RANDOM, text="random talk")]
+    fake.queue("GET", f"/channels/{GENERAL}/messages", failure)
+    await connected(adapter, pick=(GENERAL, RANDOM))
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: store.sync_state("discord") != "syncing")
+    assert store.sync_state("discord") == "ready"
+    assert [m.text for m in store.messages("discord")] == ["random talk"]
+    assert "Some recent history couldn't be fetched" in adapter.status().detail
+    adapter.fake_gateway.conns[0].push(9, False)                 # a later backfill that works
+    await wait_for(lambda: store.count("discord") == 3)
+    assert "couldn't be fetched" not in adapter.status().detail
+    await adapter.stop_listener()
+
+
 async def test_backfill_skips_a_channel_deselected_meanwhile(adapter, fake):
     await connected(adapter, pick=(GENERAL, RANDOM))
     selection.set_selected("discord", [])

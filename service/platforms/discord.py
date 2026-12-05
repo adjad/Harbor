@@ -75,6 +75,7 @@ NO_SERVER = ("The bot isn't in any server yet. Invite it with the bot and applic
              "scopes (see Harbor's Discord setup steps).")
 NO_PERMISSION = ("The bot can't read any text channel. In each server's channel settings, give "
                  "the bot View Channels and Read Message History.")
+MISSED_HISTORY = "Some recent history couldn't be fetched from Discord."
 
 
 def _snowflake_time(value: str) -> float:
@@ -481,6 +482,7 @@ class DiscordAdapter(PlatformAdapter):
     async def _backfill_pass(self) -> int:
         passed = 0
         problem = ""
+        missed = False
         for channel_id in sorted(selection.selected(PLATFORM))[:BACKFILL_CHANNELS]:
             if not selection.is_selected(PLATFORM, channel_id):
                 continue
@@ -498,8 +500,11 @@ class DiscordAdapter(PlatformAdapter):
                     problem = ("The bot can't read some channels you picked. Give it View "
                                "Channels and Read Message History there.")
                     continue
-                store.mark_unavailable(PLATFORM, UNREACHABLE, "network")
-                return passed
+                # A 5xx, a timeout or a long rate limit on one channel: the
+                # Gateway is live and storing messages, so the other channels
+                # are still read and Discord stays readable.
+                missed = True
+                continue
             for row in rows:
                 row = {**row, "guild_id": row.get("guild_id") or guild_id}
                 if not selection.is_selected(PLATFORM, channel_id):
@@ -508,8 +513,9 @@ class DiscordAdapter(PlatformAdapter):
                 if record is not None and self._sink is not None:
                     self._sink(record)
                     passed += 1
-        if problem != self.backfill_note:
-            self.backfill_note = problem
+        note = " ".join(x for x in (problem, MISSED_HISTORY if missed else "") if x)
+        if note != self.backfill_note:
+            self.backfill_note = note
             if self._status.connected:
                 self._set_connected()
         store.mark_ready(PLATFORM)

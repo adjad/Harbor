@@ -736,6 +736,10 @@ no Discord library.
     - After a gap it reads forward 100 messages at a time, up to 5 pages. A
       longer gap also gets the newest 50, so what is missing then lies in
       the middle, never at the end.
+    - A channel whose history request fails (a 5xx, a timeout, a long rate
+      limit) is skipped and the others are still read. The Gateway is live,
+      so Discord stays readable, and the status says some recent history
+      couldn't be fetched. Only a rejected token stops the backfill.
   - Edits replace the held text, and deletes remove the message.
   - Other bots, webhooks and system messages (joins, pins, boosts) are noise.
     The bot's own posts are kept and labelled "(your bot)". A post that
