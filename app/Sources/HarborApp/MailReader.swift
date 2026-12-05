@@ -1102,6 +1102,19 @@ final class MailReader {
         URLSession.shared.dataTask(with: req).resume()
     }
 
+    /// Ends "Reading Mail…" when the Mail Harbor opened after a good index read gave no read of
+    /// its own (it never answered, or quit first): that index read stands, so its diagnostics
+    /// are posted again instead of leaving Email "syncing" until the next tick.
+    private func clearReadingMail() {
+        let url = HarborClient.baseURL.appendingPathComponent("assistant/sync/emails")
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["diagnostics": [
+            "available": true, "syncing": false, "reason": "", "read_source": "local_index"]])
+        URLSession.shared.dataTask(with: req).resume()
+    }
+
     /// Opens Mail hidden (setup's launchHidden: no activation, not in recent items), waits until
     /// it answers, runs the header, raw and history reads, then quits it politely if allowed.
     private func openMailAndRead(failure: (kind: String, reason: String)?) async {
@@ -1152,6 +1165,7 @@ final class MailReader {
             // No Automation: Mail fetches on launch into its index, which Full Disk Access reads.
             await waitForIndexToSettle(app)
             if !app.isTerminated { await readIndexWhileMailRuns() }
+            else if let failure { reportClosedFailure(failure) } else { clearReadingMail() }
             quitMailIfHarborOpenedIt(app)
             return
         }
@@ -1172,7 +1186,7 @@ final class MailReader {
                 quiet = busy ? 0 : quiet + 1
             }
         } else {
-            if let failure { reportClosedFailure(failure) }
+            if let failure { reportClosedFailure(failure) } else { clearReadingMail() }
         }
         quitMailIfHarborOpenedIt(app)
     }
