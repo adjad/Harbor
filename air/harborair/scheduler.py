@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from . import config, jobs, store
 
@@ -50,9 +50,13 @@ def most_recent_slot(cfg: dict, now: float | None = None) -> float:
     passed = [t for t in today if t <= now]
     if passed:
         return max(passed)
-    # Before the first slot of the day — the last slot of yesterday.
-    yesterday = dt.replace(hour=hours[-1], minute=0, second=0, microsecond=0)
-    return yesterday.timestamp() - 86400
+    # Before the first slot of the day — the last slot of yesterday, taken from
+    # yesterday's date rather than as "today's minus 24h": a DST day is 23 or
+    # 25 hours long, and on the 25-hour one that landed on 00:00 today and
+    # fired an extra run.
+    yesterday = (dt - timedelta(days=1)).replace(
+        hour=hours[-1], minute=0, second=0, microsecond=0)
+    return yesterday.timestamp()
 
 
 async def _tick(cfg: dict) -> None:

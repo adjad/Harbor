@@ -231,6 +231,24 @@ def test_scheduler_slots() -> None:
     check("04:59 (dark window) → yesterday 23:00", slot_of(at(4, 59)) == 23)
     check("06:40 after dark night → 05:00 slot (catch-up)", slot_of(at(6, 40)) == 5)
 
+    # Yesterday's last slot comes from the calendar, not "today minus 24h":
+    # on the 25-hour fall-back day that landed on 00:00 and fired an extra run.
+    old_tz = os.environ.get("TZ")
+    os.environ["TZ"] = "America/Los_Angeles"
+    time.tzset()
+    try:
+        for now, want in ((datetime(2025, 11, 2, 0, 30), datetime(2025, 11, 1, 23)),
+                          (datetime(2025, 3, 9, 0, 30), datetime(2025, 3, 8, 23))):
+            got = datetime.fromtimestamp(scheduler.most_recent_slot(cfg, now.timestamp()))
+            check(f"{now:%Y-%m-%d %H:%M} across a DST change → {want:%Y-%m-%d %H:%M}",
+                  got == want, str(got))
+    finally:
+        if old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old_tz
+        time.tzset()
+
     nxt = datetime.fromtimestamp(jobs.next_run_ts(cfg, at(12, 30))).hour
     check("next run after 12:30 is 14:00", nxt == 14)
     nxt2 = datetime.fromtimestamp(jobs.next_run_ts(cfg, at(23, 30)))
