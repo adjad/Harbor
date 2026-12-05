@@ -162,6 +162,27 @@ private func macBundle(_ names: [String], type: String) -> ModelBundle {
     #expect(OnDeviceModelKind.ling.filesToDownload(from: bundle) == bundle.files)
 }
 
+// MARK: Free space for a resumed download
+
+@Test func spaceCheckCountsOnlyTheFilesStillToFetch() throws {
+    let pinned = PinnedModel.gemma4E2B
+    let weights = try #require(pinned.files.first(where: { $0.name == "model.safetensors" }))
+    #expect(ModelBundle.bytesStillNeeded(for: pinned.files, sizesOnDisk: [:]) == pinned.totalBytes)
+    // The 3.7 GB weight file was in place when the download stopped: only the rest needs room.
+    #expect(ModelBundle.bytesStillNeeded(for: pinned.files, sizesOnDisk: [weights.name: weights.size])
+        == pinned.totalBytes - weights.size)
+    // A file of any other size is fetched again in full.
+    #expect(ModelBundle.bytesStillNeeded(for: pinned.files, sizesOnDisk: [weights.name: weights.size - 1])
+        == pinned.totalBytes)
+    let everything = Dictionary(uniqueKeysWithValues: pinned.files.map { ($0.name, $0.size) })
+    #expect(ModelBundle.bytesStillNeeded(for: pinned.files, sizesOnDisk: everything) == 0)
+    // Absurd listed sizes saturate rather than trap, so the space check refuses them.
+    let hash = String(repeating: "a", count: 64)
+    let absurd: [ModelBundle.File] = [.init(name: "a.safetensors", size: .max, sha256: hash),
+                                      .init(name: "b.safetensors", size: .max, sha256: hash)]
+    #expect(ModelBundle.bytesStillNeeded(for: absurd, sizesOnDisk: [:]) == .max)
+}
+
 // MARK: Web downloads
 
 @Test func webRefusalsAreNotPairingErrors() {

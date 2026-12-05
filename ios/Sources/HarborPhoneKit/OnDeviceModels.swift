@@ -121,6 +121,21 @@ public enum OnDeviceModelKind: String, Codable, CaseIterable, Sendable, Identifi
     }
 }
 
+extension ModelBundle {
+    /// The bytes still to fetch when `sizesOnDisk` maps the names already in the model folder
+    /// to their sizes. A file already there at its listed size is kept once its SHA-256 checks
+    /// out, so it needs no room; a stopped download then resumes without asking for the whole
+    /// model's space again. Saturating, so absurd listed sizes fail the space check instead of
+    /// trapping.
+    public static func bytesStillNeeded(for files: [File], sizesOnDisk: [String: Int64]) -> Int64 {
+        files.reduce(Int64(0)) { sum, file in
+            if sizesOnDisk[file.name] == file.size { return sum }
+            let (next, overflow) = sum.addingReportingOverflow(file.size)
+            return overflow ? .max : next
+        }
+    }
+}
+
 /// What "Copy from my Mac" takes from the bundles the Mac offers.
 public enum MacCopyChoice: Equatable, Sendable {
     case copy(ModelBundle, OnDeviceModelKind)

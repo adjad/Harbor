@@ -30,6 +30,9 @@ final class OnDeviceModel {
     private(set) var state: State = .notInstalled
     /// Every verified model on the phone.
     private(set) var installed: [Installed] = []
+    /// Model folders a stopped download left without a valid receipt: downloading again resumes
+    /// them, and Settings lists them so their space can be taken back.
+    private(set) var incomplete: [String] = []
     private var downloadTask: Task<Void, Never>?
     private let defaults = UserDefaults.standard
     private static let selectedKey = "on-device-model"
@@ -96,6 +99,7 @@ final class OnDeviceModel {
     func refresh() {
         let entries = (try? FileManager.default.contentsOfDirectory(at: Self.root, includingPropertiesForKeys: nil)) ?? []
         var found: [Installed] = []
+        var unfinished: [String] = []
         for directory in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             let receiptURL = directory.appendingPathComponent(Self.receiptName)
             // Every listed file must still be there at the size that was verified, so a re-download
@@ -108,11 +112,20 @@ final class OnDeviceModel {
                           && (try? directory.appendingPathComponent(name).resourceValues(forKeys: [.fileSizeKey]).fileSize)
                               .map(Int64.init) == receipt.sizes[name]
                   })
-            else { continue }
+            else {
+                // Only an id delete(_:) accepts, so its Delete always works.
+                let id = directory.lastPathComponent
+                if ModelBundle.isSafeID(id),
+                   (try? directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                    unfinished.append(id)
+                }
+                continue
+            }
             found.append(Installed(id: receipt.id, kind: OnDeviceModelKind(modelDirectory: directory),
                                    bytes: receipt.totalBytes))
         }
         installed = found
+        incomplete = unfinished
         guard !isBusy else { return }
         if let active {
             state = .installed(id: active.id, bytes: active.bytes)
@@ -263,12 +276,19 @@ final class OnDeviceModel {
             let (next, overflow) = sum.addingReportingOverflow(file.size)
             return overflow ? .max : next
         }
-        guard totalBytes < .max - 1_000_000_000, free > totalBytes + 1_000_000_000 else {
-            throw DownloadError.noSpace(kind, totalBytes)
-        }
-        try FileManager.default.createDirectory(at: Self.root, withIntermediateDirectories: true)
         let destination = Self.root.appendingPathComponent(id, isDirectory: true)
         guard ModelBundle.isDirectChild(destination, of: Self.root) else { throw DownloadError.unsafePath(id) }
+        // Files a stopped download already put in place need no more room.
+        var sizesOnDisk: [String: Int64] = [:]
+        for file in files {
+            let size = try? destination.appendingPathComponent(file.name).resourceValues(forKeys: [.fileSizeKey]).fileSize
+            sizesOnDisk[file.name] = size.map(Int64.init)
+        }
+        let neededBytes = ModelBundle.bytesStillNeeded(for: files, sizesOnDisk: sizesOnDisk)
+        guard totalBytes < .max - 1_000_000_000, free > neededBytes + 1_000_000_000 else {
+            throw DownloadError.noSpace(kind, neededBytes)
+        }
+        try FileManager.default.createDirectory(at: Self.root, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         var root = Self.root
         var values = URLResourceValues()
