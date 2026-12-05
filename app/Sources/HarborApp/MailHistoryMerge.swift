@@ -305,12 +305,22 @@ enum HistoryMerge {
     /// The AppleScript expression for historyBatchScript's `cutoffSecs`: the
     /// fixed 730-day window for a full walk, or an explicit unix-epoch literal
     /// (written as a real, since AppleScript integers stop at 2^29) for an
-    /// incremental one.
-    static func appleScriptCutoff(_ cutoff: Double?) -> String {
+    /// incremental one. The script compares it with `epochSecs`, which counts
+    /// local wall-clock seconds (wallClockSeconds), so an explicit cutoff is
+    /// written on that clock; the 730-day expression is already on it.
+    static func appleScriptCutoff(_ cutoff: Double?, timeZone: TimeZone = .current) -> String {
         guard let cutoff, cutoff.isFinite, cutoff > 0 else {
             return "(((current date) - (\(maxAgeDays) * days)) - refDate) + 978307200"
         }
-        return "\(Int64(cutoff.rounded(.down))).0"
+        return "\(Int64(wallClockSeconds(unix: cutoff, timeZone: timeZone).rounded(.down))).0"
+    }
+
+    /// What MailReader's scripts print for an instant. AppleScript dates carry no
+    /// time zone and subtract as wall-clock times, so `(date - refDate) + 978307200`,
+    /// with refDate at local midnight on 1 January 2001, is the local wall-clock
+    /// time read as if it were UTC: Unix time plus the zone's offset on that date.
+    static func wallClockSeconds(unix: Double, timeZone: TimeZone = .current) -> Double {
+        unix + Double(timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: unix)))
     }
 
     // MARK: - Row helpers
@@ -326,6 +336,48 @@ enum HistoryMerge {
 
     static func newestEpoch(_ rows: [String]) -> Double? {
         rows.map(epoch(of:)).filter { $0 > 0 }.max()
+    }
+
+    /// Unix time for a wall-clock value a script printed (wallClockSeconds), by the
+    /// zone's offset on that date rather than today's, so mail from the other side of
+    /// a daylight-saving change is not an hour off. The second pass settles the
+    /// offset next to a change; a time in the repeated autumn hour is ambiguous and
+    /// takes one of its two readings.
+    static func unixSeconds(wallClock: Double, timeZone: TimeZone = .current) -> Double {
+        let guess = wallClock - Double(timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: wallClock)))
+        return wallClock - Double(timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: guess)))
+    }
+
+    /// One epoch field as a script printed it ("1.785958494E+9"), as whole Unix
+    /// seconds. A field that is not a usable time is left as it was.
+    static func unixEpochField(_ field: String, timeZone: TimeZone = .current) -> String {
+        guard let wall = Double(field.trimmingCharacters(in: .whitespaces)),
+              wall.isFinite, wall > 0, wall < 1e12 else { return field }
+        return String(Int64(unixSeconds(wallClock: wall, timeZone: timeZone).rounded()))
+    }
+
+    /// A header or history script's H2 row with its epoch in Unix time. Any other
+    /// line (C2/C3 markers) is returned as it is. Applied once, to fresh script
+    /// output only: rows already held are Unix time.
+    static func unixEpochLine(_ line: String, timeZone: TimeZone = .current) -> String {
+        guard line.hasPrefix("H2\u{01}") else { return line }
+        var fields = line.components(separatedBy: "\u{01}")
+        fields[1] = unixEpochField(fields[1], timeZone: timeZone)
+        return fields.joined(separator: "\u{01}")
+    }
+
+    static func unixEpochLines(_ text: String, timeZone: TimeZone = .current) -> String {
+        text.components(separatedBy: "\n")
+            .map { (line: String) -> String in unixEpochLine(line, timeZone: timeZone) }
+            .joined(separator: "\n")
+    }
+
+    /// A body-scan record (FS-separated, epoch first) with its epoch in Unix time.
+    static func unixEpochRecord(_ record: String, timeZone: TimeZone = .current) -> String {
+        var fields = record.components(separatedBy: "\u{01}")
+        guard fields.count > 1 else { return record }
+        fields[0] = unixEpochField(fields[0], timeZone: timeZone)
+        return fields.joined(separator: "\u{01}")
     }
 
     /// Mail's native message id when present, else Message-ID + date, else

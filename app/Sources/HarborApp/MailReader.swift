@@ -124,7 +124,10 @@ final class MailReader {
     // (locale-independent, unlike parsing a date string literal), then subtract
     // to get a plain number of seconds, and add the fixed offset to Unix epoch
     // (1970-01-01) — 978307200s — so Python gets an ordinary POSIX timestamp
-    // with zero parsing ambiguity.
+    // with zero parsing ambiguity. AppleScript dates carry no time zone, so that
+    // number counts LOCAL wall-clock seconds; the scripts compare on that clock,
+    // and every row is moved to Unix time in Swift (HistoryMerge.unixSeconds),
+    // with the offset on the message's own date, before it is posted.
     private let refDateSetup = """
         set refDate to current date
         set year of refDate to 2001
@@ -776,10 +779,12 @@ final class MailReader {
     /// `summarize_inbox_recent` takes the first N lines as "the most recent
     /// messages", so simply concatenating accounts would make the newest N mean
     /// "the newest N of whichever account happened to be scanned first".
+    /// Each row's epoch is moved from the script's local wall clock to Unix time here.
     private func mergeHeaderChunks(_ chunks: [String]) -> String {
         let lines = chunks
             .flatMap { $0.split(separator: "\n", omittingEmptySubsequences: true) }
             .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            .map { Substring(HistoryMerge.unixEpochLine(String($0))) }
         guard !lines.isEmpty else { return "" }
         let sorted = lines.sorted { headerEpoch($0) > headerEpoch($1) }
         return sorted.joined(separator: "\n") + "\n"
@@ -795,12 +800,13 @@ final class MailReader {
     }
 
     /// Same merge for raw records, which are RS-separated with FS-separated
-    /// fields rather than one-per-line.
+    /// fields rather than one-per-line, and the same move to Unix time.
     private func mergeRawChunks(_ chunks: [String]) -> String {
         let RS = "\u{02}", FS = "\u{01}"
         let records = chunks
             .flatMap { $0.components(separatedBy: RS) }
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map { HistoryMerge.unixEpochRecord($0) }
         guard !records.isEmpty else { return "" }
         let sorted = records.sorted {
             epoch(Substring($0.components(separatedBy: FS)[0]))
@@ -1797,7 +1803,8 @@ final class MailReader {
                         walk.failure = "failed"
                         break
                     }
-                    if parts.count > 1 { HistoryMerge.absorb(String(parts[1]), into: &walk) }
+                    // Rows held between walks are Unix time; the script printed wall-clock.
+                    if parts.count > 1 { HistoryMerge.absorb(HistoryMerge.unixEpochLines(String(parts[1])), into: &walk) }
                     if walk.failure != nil { break }
 
                     // Progress spans all accounts, so a two-account sync doesn't

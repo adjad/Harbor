@@ -142,6 +142,14 @@ import SQLite3
         check(script.contains("{\"x-coredata://A/ICNote/p1\", \"say \\\"hi\\\"\"}"), "ids are quoted for AppleScript")
         check(script.contains("is not \"Recently Deleted\"") && script.contains("if kept is 500 then exit repeat"),
               "the script skips Recently Deleted and stops at 500")
+        // AppleScript dates carry no zone: `(date - refDate) + 978307200` with refDate at
+        // local midnight is local wall-clock time, hours off Unix time outside UTC.
+        let offsetLine = script.range(of: "set gmtOffset to time to GMT")
+        let tellLine = script.range(of: "tell application \"Notes\"")
+        check(offsetLine != nil && tellLine != nil && offsetLine!.lowerBound < tellLine!.lowerBound,
+              "the zone offset is read by the script itself, outside the tell block")
+        check(script.contains("set epochSecs to ((modification date of nt) - refDate) + 978307200 - gmtOffset"),
+              "a note's modification time is posted as Unix time, not local wall-clock time")
 
         // Current layout. Rows: two folders (one is the trash, under a
         // localized name, so its type decides), a folder deleted whole inside
