@@ -573,9 +573,13 @@ def move_suggestions(store, event: dict, timezone: str, *, now: float, behavior=
             same_time = wall_time(day, timezone, start_minute) if offset else None
         except ValueError:                     # the event's own minute is ambiguous that day
             same_time = None
+        def is_self(block: dict) -> bool:
+            return block.get("id") == event.get("id") or (
+                block.get("start") == start and block.get("title") == event.get("title"))
+
         occupied = []
         for block in plan["blocks"]:
-            if block.get("id") == event.get("id") or (block.get("start") == start and block.get("title") == event.get("title")):
+            if is_self(block):
                 continue                      # the event being moved does not block itself
             b_start = block.get("start")
             if b_start is None or not math.isfinite(b_start):
@@ -601,7 +605,7 @@ def move_suggestions(store, event: dict, timezone: str, *, now: float, behavior=
         if offset == 0:
             later = first_after(start + duration)
             if later is not None:
-                before = [b for b in plan["blocks"] if finite_end(b) and finite_end(b) <= later]
+                before = [b for b in plan["blocks"] if not is_self(b) and finite_end(b) and finite_end(b) <= later]
                 before.sort(key=finite_end)
                 reason = (f"Later that day, after {before[-1]['title']}" if before and later - finite_end(before[-1]) < 3600
                           else "Later that day")
