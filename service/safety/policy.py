@@ -1083,6 +1083,10 @@ ALWAYS_CONFIRM_FILE_TOOLS = frozenset({"save_email_attachment"})
 ALWAYS_CONFIRM_DELETE_TOOLS = frozenset({"delete_note"})
 
 
+# Set once _credential_roots has warned that service/vault.py couldn't be asked.
+_vault_roots_warned = False
+
+
 # Where keys, tokens and Harbor's own grants live. Reading one puts a secret in
 # the model's context; writing one can rewrite who Harbor trusts (access_mode.json
 # would turn Full access on at the next start). Either asks first in every mode
@@ -1111,17 +1115,32 @@ def _credential_roots() -> list[Path]:
              *(home / ".var" / "app" / app for app in (
                  "org.mozilla.firefox", "org.mozilla.Thunderbird", "com.google.Chrome",
                  "org.chromium.Chromium", "com.brave.Browser", "com.microsoft.Edge"))]
-    from service.engine.mode import engine_data_dir
-    roots.append(engine_data_dir() / "base" / "settings.json")
     # With the vault on, the engine's key is inside it. On a Mac whose vault an older Harbor
-    # turned on, it stays in the engine folder outside the vault until it has moved in.
-    from service.vault import outside_engine_dir, support_dir
-    outside = outside_engine_dir(home)
-    if outside is not None:
-        roots.append(outside / "base" / "settings.json")
-    # The vault's record (service/vault.py): rewriting it could point the engine elsewhere
-    # or mark a locked vault as open.
-    roots.append(support_dir(home))
+    # turned on, it stays in the engine folder outside the vault until it has moved in. The
+    # vault's record (service/vault.py): rewriting it could point the engine elsewhere or mark
+    # a locked vault as open. Should service/vault.py fail to say where they are, the app's
+    # own places stand in (vault.support_dir, and the folder outside that outside_engine_dir
+    # means for a record naming none), never a raise: the document readers build their
+    # sandbox from these roots (service/documents.child_profile).
+    global _vault_roots_warned
+    vault_dir = home / "Library" / "Application Support" / "Harbor" / "Vault"
+    try:
+        from service.engine.mode import engine_data_dir
+        from service.vault import outside_engine_dir, support_dir
+        vault_dir = support_dir(home)
+        roots.append(engine_data_dir() / "base" / "settings.json")
+        outside = outside_engine_dir(home)
+        if outside is not None:
+            roots.append(outside / "base" / "settings.json")
+    except Exception as exc:  # noqa: BLE001 - every root is kept, never lost to a raise
+        roots.append(vault_dir.parent / "engine" / "base" / "settings.json")
+        if not _vault_roots_warned:
+            _vault_roots_warned = True
+            import logging
+            logging.getLogger("harbor.policy").warning(
+                "service/vault.py couldn't say where the engine's key and the vault's record are "
+                "(%s); their default places are guarded instead", type(exc).__name__)
+    roots.append(vault_dir)
     for moe in dict.fromkeys((MOE_DIR, home / ".moe")):
         roots += [moe / "engine" / "base" / "settings.json",
                   # An older layout's engine state on its way into the vault, its key included
