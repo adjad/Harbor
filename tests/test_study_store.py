@@ -431,6 +431,73 @@ def test_a_moved_due_date_updates_the_one_row(store):
     assert len(rows) == 1 and rows[0]["due_ts"] == NOW + 86400 * 3
 
 
+@pytest.mark.parametrize("done", ["submitted", "graded"])
+def test_next_weeks_item_is_not_folded_into_last_weeks_handed_in_row(store, done):
+    """A weekly item arrives under a new id each week; it is a new item, not a moved date."""
+    from service.study.canvas_parse import _Builder
+    def parsed(due, status):
+        b = _Builder("https://school.instructure.com/", NOW, ZONE)
+        b.assignment(course_id="canvas:1", course_name="Intro", canvas_id=None, title="Weekly Reflection",
+                     kind="assignment", due_ts=due, status=status)
+        return b.page("dashboard").assignments
+    store.import_rows([course()], parsed(NOW - 86400 * 2, done))
+    store.import_rows([course()], parsed(NOW + 86400 * 5, "upcoming"))
+    rows = sorted(store.assignments(), key=lambda r: r["due_ts"])
+    assert [(r["due_ts"], r["status"]) for r in rows] == [(NOW - 86400 * 2, done), (NOW + 86400 * 5, "upcoming")]
+    store.import_rows([course()], parsed(NOW + 86400 * 5, "upcoming"))   # re-importing changes nothing
+    assert len(store.assignments()) == 2
+
+
+@pytest.mark.parametrize("stored, incoming", [("upcoming", "upcoming"), ("missing", "upcoming"),
+                                              ("submitted", "submitted"), ("graded", "graded"),
+                                              ("upcoming", "submitted")])
+def test_a_moved_due_date_still_finds_its_row(store, stored, incoming):
+    store.import_rows([course()], [item(aid="canvas:1:x:2026-11-11", status=stored, due=NOW + 86400)])
+    store.import_rows([course()], [item(aid="canvas:1:x:2026-11-13", status=incoming, due=NOW + 86400 * 3)])
+    rows = store.assignments()
+    assert len(rows) == 1 and rows[0]["due_ts"] == NOW + 86400 * 3
+
+
+@pytest.mark.parametrize("carried", [1, 3])
+def test_a_row_saved_under_a_dayless_id_meets_its_dated_id(store, carried):
+    """A model-read page once keyed an item without its due day; the dated id finds that row."""
+    days = [NOW + 86400 * 7 * week for week in range(3)][-carried:]
+    store.import_rows([course()], [item(aid="web:5e1f0a2b3c4d", title="Reading Quiz", due=days[-1])])
+    store.import_rows([course()], [item(aid=f"web:5e1f0a2b3c4d:{i}", title="Reading Quiz", due=d)
+                                   for i, d in enumerate(days)])
+    rows = sorted(store.assignments(), key=lambda r: r["due_ts"])
+    assert [r["due_ts"] for r in rows] == days and rows[-1]["id"] == "web:5e1f0a2b3c4d"
+
+
+@pytest.mark.parametrize("path", ["upsert", "import", "twin"])
+@pytest.mark.parametrize("first, then, kept", [("quiz", "assignment", "quiz"), ("assignment", "quiz", "quiz"),
+                                               ("discussion", "assignment", "discussion"),
+                                               ("quiz", "exam", "exam"), ("assignment", "assignment", "assignment")])
+def test_a_page_that_knows_no_kind_never_undoes_a_known_one(store, path, first, then, kept):
+    """Pages without Canvas's type label fill the default "assignment"; it never replaces a known kind."""
+    write = (store.upsert_assignments if path == "upsert"
+             else lambda rows: store.import_rows([course()], rows))
+    write([item(title="Chapter 5 Check", kind=first, points=None)])
+    write([item(aid="canvas:1:5" if path != "twin" else "canvas:1:other", title="Chapter 5 Check",
+                kind=then, score=18.0, status="graded")])
+    rows = store.assignments()
+    assert len(rows) == 1 and rows[0]["kind"] == kept and rows[0]["status"] == "graded"
+
+
+@pytest.mark.parametrize("known", ["quiz", "exam"])
+def test_folding_duplicates_keeps_the_known_kind(store, known):
+    store.upsert_courses([course()])
+    store.upsert_assignments([item(aid="a-dash", title="Chapter 5 Check", kind=known, points=None, details=""),
+                              item(aid="a-grades", title="Chapter 5 Check", kind="assignment", score=18.0,
+                                   status="graded", due=NOW + 3600 + 60)])
+    with store._lock:
+        store._db.execute("BEGIN")
+        store._dedupe_assignments("canvas:1", NOW)
+        store._db.execute("COMMIT")
+    rows = store.assignments()
+    assert [(r["id"], r["kind"], r["status"]) for r in rows] == [("a-grades", known, "graded")]
+
+
 def test_handed_in_work_is_never_reopened_by_a_later_looking_deadline(tmp_path):
     """A date-only page reads as 23:59, which looks like an extension; done work stays done."""
     store = StudyStore(tmp_path / "study.db")

@@ -489,6 +489,95 @@ def test_extract_location_drops_time_words(prompt):
     assert extract_location(prompt) in {"Los Angeles", "Paris"}
 
 
+# "in <place> for <time>": the greedy gap bound to the LAST "for", so the place
+# came out as the time ("tomorrow"), was rejected as temporal, and a request
+# that named its city asked "Which city should I use?".
+@pytest.mark.parametrize("prompt,place", [
+    ("the weather in Boston for tomorrow", "Boston"),
+    ("the weather in Boston for today", "Boston"),
+    ("text mom the weather in Boston for tomorrow", "Boston"),
+    ("weather in Boston for this weekend", "Boston"),
+    ("weather in Boston for next week", "Boston"),
+    ("weather in Boston for tonight", "Boston"),
+    ("weather in Boston for tomorrow?", "Boston"),
+    ("forecast for Boston for tomorrow", "Boston"),
+    ("the forecast in San Jose, CA for tomorrow", "San Jose, CA"),
+    ("the weather in Austin, TX for tomorrow", "Austin, TX"),
+    ("weather in Boston, for tomorrow", "Boston"),
+    ("what's the forecast in Seattle for next week", "Seattle"),
+    ("text dad the weather in Paris for today and tomorrow", "Paris"),
+    ("weather in Fort Worth for tomorrow", "Fort Worth"),
+    ("weather in St. Louis for tomorrow", "St. Louis"),
+    ("send the weather in Boston for tomorrow to dad", "Boston"),
+    ("weather in Boston for tomorrow morning", "Boston"),
+    ("weather in Boston for Friday", "Boston"),
+    ("weather in Palo Alto for the weekend", "Palo Alto"),
+    ("weather in New York for the next 3 days", "New York"),
+    ("weather in boston for tomorrow", "boston"),
+    ("weather in Boston via Messages for tomorrow", "Boston"),
+    ("what's the weather like in Boston for tomorrow", "Boston"),
+    ("weather in Boston for tomorrow, please", "Boston"),
+    ("weather in Boston for tomorrow and text it to mom", "Boston"),
+    ("the weather in Rio de Janeiro for tomorrow", "Rio de Janeiro"),
+    ("weather in Boston for tomorrow night", "Boston"),
+    # A second place or a time word inside the place is cut off, as it is
+    # without the trailing "for <time>".
+    ("text mom the weather in Boston and Chicago for tomorrow", "Boston"),
+    ("weather in Boston now for tomorrow", "Boston"),
+    ("weather in Boston currently for tomorrow", "Boston"),
+    ("weather in Boston at the moment for tomorrow", "Boston"),
+    ("weather in Boston right now for tomorrow", "Boston"),
+    ("weather in Boston tomorrow for tomorrow", "Boston"),
+    ("weather in Boston today and tomorrow for tomorrow", "Boston"),
+    ("weather in Boston using Messages for tomorrow", "Boston"),
+])
+def test_a_place_followed_by_for_a_time_keeps_the_place(prompt, place):
+    from service.workflows.compiler import extract_location
+    assert extract_location(prompt) == place
+
+
+# Phrasings the old rule already read correctly keep their result.
+@pytest.mark.parametrize("prompt,place", [
+    ("forecast for Boston tomorrow", "Boston"),
+    ("text mom the weather in Boston", "Boston"),
+    ("the weather in Boston today", "Boston"),
+    ("the weather in Boston tomorrow", "Boston"),
+    ("weather for Boston", "Boston"),
+    ("weather for tomorrow", ""),
+    ("weather for this weekend", ""),
+    ("weather for tomorrow in Boston", "Boston"),
+    ("the weather tomorrow in Boston", "Boston"),
+    ("weather in Boston and Chicago", "Boston"),
+    ("text mom the weather in Boston via Messages", "Boston"),
+    ("weather for this weekend in Denver", "Denver"),
+    ("forecast for tomorrow for Boston", "Boston"),
+    ("forecast for today for tomorrow", ""),
+    ("weather at home for tomorrow", ""),
+    ("weather for the next 3 days in Boston", "Boston"),
+    # Not a place: still asks for the city rather than guessing one.
+    ("weather for my trip to Boston for tomorrow", ""),
+    ("weather in Boston for mom for tomorrow", ""),
+    ("weather for mom in Boston for tomorrow", ""),
+])
+def test_place_extraction_that_already_worked_is_unchanged(prompt, place):
+    from service.workflows.compiler import extract_location
+    assert extract_location(prompt) == place
+
+
+def test_a_weather_delivery_naming_its_city_before_for_tomorrow_is_ready():
+    from service.workflows.compiler import compile_new
+    plan = compile_new("text mom the weather in Boston for tomorrow")
+    assert plan is not None and plan.status == "ready", plan and plan.status
+    assert plan.source_args["weather"] == {"location": "Boston", "period": "tomorrow"}
+
+
+def test_a_two_city_weather_delivery_keeps_only_the_first_city():
+    from service.workflows.compiler import compile_new
+    plan = compile_new("text mom the weather in Boston and Chicago for tomorrow")
+    assert plan is not None
+    assert plan.source_args.get("weather", {}).get("location") == "Boston"
+
+
 @pytest.mark.parametrize("location", [
     "Tokyo right now", "Tokyo now", "Tokyo currently", "Tokyo at the moment",
     "Tokyo, right now", "Tokyo right now please", "right now in Tokyo", "now, Tokyo",

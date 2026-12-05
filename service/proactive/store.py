@@ -365,11 +365,16 @@ class ProactiveStore:
             self._write("decisions.json")
 
     def done_todos(self, now: float | None = None) -> dict[str, dict]:
-        """To-dos marked done in the last day, shown checked; older ones drop off."""
+        """To-dos marked done in the last day, shown checked; older ones drop off.
+        So does a mark for an earlier ask in a conversation whose stored to-do
+        is now about a new one (someone wrote again): that to-do is open."""
+        from service.proactive.stable import done_covers
         now = time.time() if now is None else now
+        asks = {t.get("id"): t.get("asks") for t in self.state().get("todos") or [] if isinstance(t, dict)}
         out = {}
         for todo_id, entry in self.decisions()["done"].items():
-            if isinstance(entry, dict) and now - float(entry.get("at") or 0) < _DONE_SHOWN_S:
+            if isinstance(entry, dict) and now - float(entry.get("at") or 0) < _DONE_SHOWN_S \
+                    and done_covers(entry, asks.get(todo_id)):
                 out[todo_id] = entry
         return out
 
@@ -496,7 +501,9 @@ def _todo_snapshot(card: dict) -> dict:
     source = (card.get("sources") or [{}])[0]
     return {"id": card.get("todo_id"), "title": card.get("title"), "source": source.get("kind"),
             "account": card.get("account"), "who": source.get("who", ""), "quote": source.get("quote", ""),
-            "due_ts": None, "due_label": "", "kind": "task", "done": True, "card_id": None}
+            "due_ts": None, "due_label": "", "kind": "task", "done": True, "card_id": None,
+            # What the mark covers: the card's ask, not every later one in the conversation.
+            "fingerprints": list(card.get("fingerprints") or []), "asks": list(card.get("asks") or [])}
 
 
 _store: ProactiveStore | None = None

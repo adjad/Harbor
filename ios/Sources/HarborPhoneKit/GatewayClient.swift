@@ -389,6 +389,19 @@ public enum VerifiedFileDownloader {
         return configuration
     }
 
+    /// Each download's partial file in the temporary directory starts with this.
+    static let partialPrefix = "harbor-download-"
+
+    /// A partial file is deleted when its download stops, but not when iOS ends the app
+    /// mid-download; then it stays, taking space the next free-space check counts. Removes those
+    /// from `directory`. Call it only while no download runs, such as at launch.
+    public static func removeStalePartials(in directory: URL) {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        for name in names where name.hasPrefix(partialPrefix) {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        }
+    }
+
     /// Whether `host` is one of `allowed` or a subdomain of one.
     public static func hostAllowed(_ host: String?, in allowed: [String]) -> Bool {
         guard let host = host?.lowercased(), !host.isEmpty else { return false }
@@ -422,7 +435,7 @@ public enum VerifiedFileDownloader {
         progress: @escaping Progress,
         request makeRequest: @escaping @Sendable () async throws -> URLRequest
     ) async throws -> URL {
-        let partial = FileManager.default.temporaryDirectory.appendingPathComponent("harbor-download-\(UUID().uuidString)")
+        let partial = FileManager.default.temporaryDirectory.appendingPathComponent("\(partialPrefix)\(UUID().uuidString)")
         guard FileManager.default.createFile(atPath: partial.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
         let transfer = Transfer(file: partial, maxBytes: maxBytes, fromMac: fromMac, allowedHosts: allowedHosts,
                                 progress: progress)

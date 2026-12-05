@@ -22,6 +22,7 @@ final class FixtureResearchClient: ResearchClient {
     var blockedAction = ""
     var waitingAction: CheckedContinuation<Bool, Never>?
     var deleteResult = true
+    var domainsResult = true
     struct Stream {
         let id: String
         let after: Int
@@ -90,7 +91,8 @@ final class FixtureResearchClient: ResearchClient {
     func pinResearch(jobId: String, pinned: Bool) async -> Bool { actions.append((jobId, "pin")); return actionResult }
     func deleteResearch(jobId: String) async -> Bool { actions.append((jobId, "delete")); return deleteResult }
     func updateResearchDomains(jobId: String, allowed: [String]?, blocked: [String]?) async -> HarborClient.ResearchSnapshot? {
-        actions.append((jobId, "domains")); return rows[jobId].flatMap(HarborClient.ResearchSnapshot.parse)
+        actions.append((jobId, "domains"))
+        return domainsResult ? rows[jobId].flatMap(HarborClient.ResearchSnapshot.parse) : nil
     }
     func exportResearch(jobId: String, title: String) async -> URL? {
         actions.append((jobId, "export")); return nil // Never writes files or opens Finder.
@@ -157,6 +159,7 @@ enum ResearchLibraryChecks {
         await resumeAndReconnect()
         await selectionDuringSaveAndDeleteFailure()
         await steeringStaysWithItsJob()
+        await failedDomainUpdateIsExplained()
         await completionWinsOverDelayedPause()
         runClockCountsOnlyRunningTime()
         await elapsedChipIgnoresPlanAge()
@@ -366,6 +369,23 @@ enum ResearchLibraryChecks {
         await settle()
         check(model.steering == "A newer draft", "failed direction preserves newer typing")
         check(!model.errorText.isEmpty, "failed direction is explained")
+        await cleanup(model, client)
+    }
+
+    static func failedDomainUpdateIsExplained() async {
+        let client = FixtureResearchClient(data)
+        let model = ResearchModel(client: client)
+        await open(model, "running")
+        client.domainsResult = false
+        model.blockedDomainsText = "pins.example"
+        model.updateDomains()
+        await wait("failed domain update finishes") { client.actions.contains { $0.1 == "domains" } && !model.errorText.isEmpty }
+        check(!model.activity.contains("Updated source domains"), "a failed domain update is not reported as applied")
+        check(model.blockedDomainsText == "pins.example", "a failed domain update keeps the typed domains for a retry")
+        client.domainsResult = true
+        model.updateDomains()
+        await wait("retried domain update applies") { model.activity.contains("Updated source domains") }
+        check(model.errorText.isEmpty, "an applied domain update clears its earlier failure")
         await cleanup(model, client)
     }
 

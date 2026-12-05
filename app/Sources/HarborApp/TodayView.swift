@@ -833,6 +833,15 @@ final class TodayModel: ObservableObject {
         return label + (hour == 24 ? " (next day)" : "")
     }
 
+    /// A working-hours picker's time to the minute: "8:30 AM" (or "08:30"), midnight at the end as the next day's.
+    static func workingMinuteLabel(_ minute: Int, locale: Locale = .autoupdatingCurrent) -> String {
+        let hour = minute / 60, rest = String(format: "%02d", minute % 60)
+        let displayHour = hour % 12 == 0 ? 12 : hour % 12
+        let label = HarborClock.uses24Hour(locale) ? String(format: "%02d", hour % 24) + ":" + rest
+            : "\(displayHour):\(rest) \(hour % 24 < 12 ? "AM" : "PM")"
+        return label + (minute == 1440 ? " (next day)" : "")
+    }
+
     nonisolated static func defaultDeadline(for day: String, in zone: TimeZone) -> Date? {
         let parts = day.split(separator: "-").compactMap { Int($0) }
         guard parts.count == 3 else { return nil }
@@ -1348,6 +1357,47 @@ struct TodayDeadlineDraft {
     var selectedDate: Date? { enabled ? date : nil }
 }
 
+/// The window's working-hours pickers, in minutes after midnight, so a plan of 8:30 to 5:30 is shown
+/// and replanned as it is. They follow the plan's hours until the person picks a time; copying the
+/// plan in is never their change, so a later plan (the notch's Plan tonight) still shows.
+struct TodayHoursDraft {
+    private(set) var start = 540
+    private(set) var end = 1080
+    /// The person picked a time since the hours were last reset.
+    private(set) var edited = false
+
+    /// The plan's hours, unless the person has picked a time.
+    mutating func follow(start: Int, end: Int) {
+        guard !edited else { return }
+        self.start = start
+        self.end = end
+    }
+
+    mutating func setStart(_ minute: Int) {
+        start = minute
+        edited = true
+    }
+
+    mutating func setEnd(_ minute: Int) {
+        end = minute
+        edited = true
+    }
+
+    /// The plan's hours win again: another day shown, the clock moved, or a Replan sent.
+    mutating func reset() { edited = false }
+
+    /// Every half hour, as About you offers, plus the plan's own minute between them, so the time
+    /// shown is never rounded. The start runs to 11:30 PM; the end runs from 12:30 AM to midnight.
+    static func startOptions(including minute: Int) -> [Int] { options(from: 0, through: 1410, including: minute) }
+    static func endOptions(including minute: Int) -> [Int] { options(from: 30, through: 1440, including: minute) }
+
+    private static func options(from first: Int, through last: Int, including minute: Int) -> [Int] {
+        var times = Array(stride(from: first, through: last, by: 30))
+        if (0...1440).contains(minute), !times.contains(minute) { times.append(minute); times.sort() }
+        return times
+    }
+}
+
 /// The planner's status text in the Harbor window, which follows the Mac's
 /// appearance: the window palette's danger and "needs you" inks (ChatTheme's
 /// `danger` and `amber`), built from Theme.swift alone because the planner's
@@ -1367,9 +1417,7 @@ struct TodayView: View {
     @State private var minutes = 45
     @State private var priority = 2
     @State private var deadline = TodayDeadlineDraft()
-    @State private var startHour = 9
-    @State private var endHour = 18
-    @State private var hoursDirty = false
+    @State private var hours = TodayHoursDraft()
     @State private var editingTask: TodayTask?
     @State private var selectedTab = 1
     @State private var showingEmailSettings = false
@@ -1412,7 +1460,7 @@ struct TodayView: View {
                 DatePicker("Day", selection: Binding(get: { model.selectedDate }, set: { date in
                     model.selectDate(date)
                     rebaseDefaultDeadline()
-                    hoursDirty = false
+                    hours.reset()
                     Task { await model.refresh() }
                 }), displayedComponents: .date).labelsHidden()
                     .environment(\.timeZone, model.timezone)
@@ -1421,7 +1469,7 @@ struct TodayView: View {
                     Button("Today") {
                         model.returnToToday()
                         rebaseDefaultDeadline()
-                        hoursDirty = false
+                        hours.reset()
                         Task { await model.refresh() }
                     }.disabled(model.busy)
                 }
@@ -1526,7 +1574,7 @@ struct TodayView: View {
         .font(.harbor(.body, on: .window))
         // Fits the Harbor window's main column beside its sidebar.
         .padding(22).frame(minWidth: 540, minHeight: 520, alignment: .topLeading)
-        .onAppear { onPresentation?(presentation) }
+        .onAppear { syncHours(); onPresentation?(presentation) }
         .onChange(of: presentation) { _, next in
             rebaseDefaultDeadline()
             onPresentation?(next)
@@ -1536,7 +1584,7 @@ struct TodayView: View {
         .task {
             model.startBackgroundRefresh()
             while !Task.isCancelled {
-                if model.reconcileClock() { hoursDirty = false }
+                if model.reconcileClock() { hours.reset() }
                 rebaseDefaultDeadline()
                 do { try await Task.sleep(for: .seconds(30)) } catch { break }
             }
@@ -1549,16 +1597,16 @@ struct TodayView: View {
             if let tab = note.userInfo?["tab"] as? Int { selectedTab = tab }
             refreshForClockChange()
         }
-        .onChange(of: model.plan?.generated_at) { _, _ in
-            if !hoursDirty, let p = model.plan {
-                startHour = p.preferences.start_minute / 60
-                endHour = p.preferences.end_minute / 60
-            }
-        }
+        .onChange(of: model.plan?.generated_at) { _, _ in syncHours() }
+    }
+
+    /// The pickers show the plan's hours until the person picks a time (TodayHoursDraft).
+    private func syncHours() {
+        if let p = model.plan { hours.follow(start: p.preferences.start_minute, end: p.preferences.end_minute) }
     }
 
     private func refreshForClockChange() {
-        if model.reconcileClock() { hoursDirty = false }
+        if model.reconcileClock() { hours.reset() }
         rebaseDefaultDeadline()
         Task { await model.refresh() }
     }
@@ -1584,23 +1632,25 @@ struct TodayView: View {
         HStack {
             Text("Working hours")
                 .help("For this day. Your usual hours are in Memory › About you.")
-            Picker("Start", selection: $startHour) {
-                ForEach(0..<24) { Text(TodayModel.workingHourLabel($0)).tag($0) }
+            Picker("Start", selection: Binding(get: { hours.start }, set: { hours.setStart($0) })) {
+                ForEach(TodayHoursDraft.startOptions(including: hours.start), id: \.self) {
+                    Text(TodayModel.workingMinuteLabel($0)).tag($0)
+                }
             }.labelsHidden().frame(width: 170)
             Text("to")
-            Picker("End", selection: $endHour) {
-                ForEach(1..<25) { Text(TodayModel.workingHourLabel($0)).tag($0) }
+            Picker("End", selection: Binding(get: { hours.end }, set: { hours.setEnd($0) })) {
+                ForEach(TodayHoursDraft.endOptions(including: hours.end), id: \.self) {
+                    Text(TodayModel.workingMinuteLabel($0)).tag($0)
+                }
             }.labelsHidden().frame(width: 170)
             Button("Replan") {
-                Task { await model.replan(start: startHour * 60, end: endHour * 60); hoursDirty = false }
-            }.disabled(startHour >= endHour || model.busy)
+                Task { await model.replan(start: hours.start, end: hours.end); hours.reset() }
+            }.disabled(hours.start >= hours.end || model.busy)
             Spacer()
             Button("Running 15 min late") {
                 Task { await model.replan(start: plan.preferences.start_minute, end: plan.preferences.end_minute, delayMinutes: 15) }
             }.disabled(model.busy || !model.isShowingCurrentDay)
         }
-        .onChange(of: startHour) { _, _ in hoursDirty = true }
-        .onChange(of: endHour) { _, _ in hoursDirty = true }
     }
 
     private var taskForm: some View {

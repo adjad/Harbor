@@ -263,7 +263,9 @@ async def execute_workflow(plan, emit, approver, *, test_mode=False, store=None,
         # an unverified Apple mirror. What it does drop is the scaffolding those
         # strings carry for the model — see service/workflows/present.py.
         sections.append((source, raw))
-    body = plan.artifact_text or compose(sections)
+    # A scheduled message is read when it arrives, not now: "Tomorrow" in it
+    # would name the wrong day.
+    body = plan.artifact_text or compose(sections, absolute=plan.delivery == "scheduled")
     if warnings and not plan.artifact_text:
         user_notes.extend(dict.fromkeys(warnings))
     # Action tools normalize literal escapes. Reach the same fixed point

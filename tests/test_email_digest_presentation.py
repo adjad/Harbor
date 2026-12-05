@@ -1154,3 +1154,58 @@ def test_subject_text_defuses_images_nested_links_and_autolinks():
     assert "](" not in E._subject_text("[a [b](https://one.example)](https://two.example)")
     assert E._subject_text("Click <https://evil.example/login> now") == "Click https://evil.example/login now"
     assert E._subject_text("[GitHub] Run failed *now*") == r"[GitHub] Run failed \*now\*"
+
+
+def _sender_rows(start: float, name: str, address: str, count: int, tag: str) -> list[str]:
+    return [h(start + i, "Mail", "a1", name, address, f"<{tag}{i}@example.test>", f"Update {tag} {i}")
+            for i in range(count)]
+
+
+def test_subscriptions_read_the_sender_address_on_h2_history(monkeypatch):
+    # A neutral display name: only the noreply@ address says it is a mailing.
+    rows = (_sender_rows(1_790_000_000, "Wren Coffee", "noreply@news.wrencoffee.example", 6, "w")
+            + _sender_rows(1_790_001_000, "Casey Lane", "casey@example.test", 6, "c"))
+    monkeypatch.setattr(E, "_history", "\n".join(rows))
+    monkeypatch.setattr(E, "_headers", "")
+    stats = E.sender_stats()
+    assert stats["Wren Coffee <noreply@news.wrencoffee.example>"]["count"] == 6
+    assert stats["Casey Lane <casey@example.test>"] == {
+        "count": 6, "first_ts": 1_790_001_000, "last_ts": 1_790_001_005}
+    out = X.scan_subscriptions()
+    assert "Wren Coffee <noreply@news.wrencoffee.example> — 6 emails" in out
+    assert "Casey" not in out
+    # No history yet: the recent headers, read the same way.
+    monkeypatch.setattr(E, "_history", "")
+    monkeypatch.setattr(E, "_headers", "\n".join(rows))
+    assert "Wren Coffee <noreply@news.wrencoffee.example> — 6 emails" in X.scan_subscriptions()
+
+
+def test_sender_stats_groups_by_address_not_by_display_name(monkeypatch):
+    rows = (_sender_rows(1_790_000_000, "Acme", "news@acme.example", 3, "n")
+            + _sender_rows(1_790_000_100, "Acme", "billing@acme-pay.example", 2, "b")
+            # One address, renamed: one sender, under its latest name.
+            + _sender_rows(1_790_000_200, "Wren Coffee", "noreply@news.wrencoffee.example", 2, "w")
+            + _sender_rows(1_790_000_300, "Wren Coffee Roasters", "NoReply@news.wrencoffee.example", 1, "r")
+            + _sender_rows(1_790_000_400, "", "alerts@bank.example", 2, "a")
+            + _sender_rows(1_790_000_500, "Pat Doe", "", 2, "p")
+            + _sender_rows(1_790_000_600, "", "", 1, "u"))
+    monkeypatch.setattr(E, "_history", "\n".join(rows))
+    monkeypatch.setattr(E, "_headers", "")
+    counts = {sender: s["count"] for sender, s in E.sender_stats().items()}
+    assert counts == {"Acme <news@acme.example>": 3, "Acme <billing@acme-pay.example>": 2,
+                      "Wren Coffee Roasters <noreply@news.wrencoffee.example>": 3,
+                      "alerts@bank.example": 2, "Pat Doe": 2}
+
+
+def test_sender_stats_keeps_legacy_pipe_senders_as_written(monkeypatch):
+    monkeypatch.setattr(E, "_history", "\n".join([
+        "1790000000 | U | Mail | Wren Coffee <noreply@news.wrencoffee.example> | Beans",
+        "1790000001 | R | Mail | Wren Coffee <noreply@news.wrencoffee.example> | More beans",
+        "1790000001 | R | Mail | Wren Coffee <noreply@news.wrencoffee.example> | More beans",
+        "1790000002 | Mail | alerts@bank.example | Statement ready",
+        "1790000003 | U | Mail | Pat Doe | Lunch",
+    ]))
+    monkeypatch.setattr(E, "_headers", "")
+    counts = {sender: s["count"] for sender, s in E.sender_stats().items()}
+    assert counts == {"Wren Coffee <noreply@news.wrencoffee.example>": 2,
+                      "alerts@bank.example": 1, "Pat Doe": 1}

@@ -45,6 +45,9 @@ final class OnDeviceModel {
     }
     /// Every verified model on the phone.
     private(set) var installed: [Installed] = []
+    /// Model folders a stopped download left without a valid receipt: downloading again resumes
+    /// them, and Settings lists them so their space can be taken back.
+    private(set) var incomplete: [String] = []
     private var downloadTask: Task<Void, Never>?
     private let defaults = UserDefaults.standard
     private static let selectedKey = "on-device-model"
@@ -87,7 +90,11 @@ final class OnDeviceModel {
         var totalBytes: Int64
     }
 
-    init() { refresh() }
+    init() {
+        // Nothing downloads before this runs, so any partial file left in tmp is from an app iOS ended.
+        VerifiedFileDownloader.removeStalePartials(in: FileManager.default.temporaryDirectory)
+        refresh()
+    }
 
     /// The model chats use: the one picked in Settings, else the first verified one.
     var active: Installed? {
@@ -111,6 +118,7 @@ final class OnDeviceModel {
     func refresh() {
         let entries = (try? FileManager.default.contentsOfDirectory(at: Self.root, includingPropertiesForKeys: nil)) ?? []
         var found: [Installed] = []
+        var unfinished: [String] = []
         for directory in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             let receiptURL = directory.appendingPathComponent(Self.receiptName)
             // Every listed file must still be there at the size that was verified, so a re-download
@@ -123,11 +131,20 @@ final class OnDeviceModel {
                           && (try? directory.appendingPathComponent(name).resourceValues(forKeys: [.fileSizeKey]).fileSize)
                               .map(Int64.init) == receipt.sizes[name]
                   })
-            else { continue }
+            else {
+                // Only an id delete(_:) accepts, so its Delete always works.
+                let id = directory.lastPathComponent
+                if ModelBundle.isSafeID(id),
+                   (try? directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                    unfinished.append(id)
+                }
+                continue
+            }
             found.append(Installed(id: receipt.id, kind: OnDeviceModelKind(modelDirectory: directory),
                                    bytes: receipt.totalBytes))
         }
         installed = found
+        incomplete = unfinished
         guard !isBusy else { return }
         if let active {
             state = .installed(id: active.id, bytes: active.bytes)
@@ -202,10 +219,13 @@ final class OnDeviceModel {
                 state = .failed("Your Mac offered a model with unsafe file names, so nothing was downloaded.")
                 return
             case .cantRun:
-                state = .failed("Your Mac offered a model Harbor can't run on iPhone. Offer a Gemma 4 or Ling folder.")
+                state = .failed("Your Mac offered a model Harbor can't run on iPhone. Offer a Gemma 4 E2B or Ling folder.")
                 return
             case .tooLarge(let smallest):
                 state = .failed(DownloadError.doesNotFit(smallest).localizedDescription)
+                return
+            case .gemmaNotE2B:
+                state = .failed("Your Mac offered a Gemma 4 larger than Gemma 4 E2B, the one iPhone runs, so nothing was copied. Offer a Gemma 4 E2B folder, or download it here.")
                 return
             }
             let files = kind.filesToDownload(from: bundle)
@@ -215,11 +235,15 @@ final class OnDeviceModel {
                     gateway: gateway, model: bundle.id, file: file.name, maxBytes: file.size
                 ) { [weak self] received, _ in
                     Task { @MainActor in
+                        // A late update after a cancel or a failure must not make Settings busy again.
+                        guard self?.isBusy == true else { return }
                         self?.state = .downloading(file: file.name, received: received, total: file.size)
                     }
                 }
             }
         } catch is CancellationError {
+            // refresh() leaves a busy state alone, so end the download first.
+            state = .notInstalled
             refresh()
         } catch {
             refresh()
@@ -238,6 +262,8 @@ final class OnDeviceModel {
                     maxBytes: file.size, configuration: VerifiedFileDownloader.webConfiguration(),
                     allowedHosts: PinnedModel.downloadHosts, progress: { [weak self] received, _ in
                     Task { @MainActor in
+                        // A late update after a cancel or a failure must not make Settings busy again.
+                        guard self?.isBusy == true else { return }
                         self?.state = .downloading(file: file.name, received: received, total: file.size)
                     }
                 }, request: {
@@ -247,6 +273,8 @@ final class OnDeviceModel {
                 })
             }
         } catch is CancellationError {
+            // refresh() leaves a busy state alone, so end the download first.
+            state = .notInstalled
             refresh()
         } catch {
             refresh()
@@ -255,8 +283,9 @@ final class OnDeviceModel {
     }
 
     /// The one install path for both sources: free-space check, files fetched one by one (a file
-    /// already there at the right size and hash is kept, so a stopped download resumes), each
-    /// SHA-256 checked before it's moved into place, then the receipt that makes it count.
+    /// already there at the right size and hash is kept, so downloading again after a stop
+    /// fetches only the files still missing; a file cut off part-way starts over), each SHA-256
+    /// checked before it's moved into place, then the receipt that makes it count.
     private func install(id: String, kind: OnDeviceModelKind, files: [ModelBundle.File], source: String,
                          fetch: (ModelBundle.File) async throws -> URL) async throws {
         let listing = ModelBundle(id: id, modelType: kind.modelType, totalBytes: 0, files: files)
@@ -270,12 +299,19 @@ final class OnDeviceModel {
             let (next, overflow) = sum.addingReportingOverflow(file.size)
             return overflow ? .max : next
         }
-        guard totalBytes < .max - 1_000_000_000, free > totalBytes + 1_000_000_000 else {
-            throw DownloadError.noSpace(kind, totalBytes)
-        }
-        try FileManager.default.createDirectory(at: Self.root, withIntermediateDirectories: true)
         let destination = Self.root.appendingPathComponent(id, isDirectory: true)
         guard ModelBundle.isDirectChild(destination, of: Self.root) else { throw DownloadError.unsafePath(id) }
+        // Files a stopped download already put in place need no more room.
+        var sizesOnDisk: [String: Int64] = [:]
+        for file in files {
+            let size = try? destination.appendingPathComponent(file.name).resourceValues(forKeys: [.fileSizeKey]).fileSize
+            sizesOnDisk[file.name] = size.map(Int64.init)
+        }
+        let neededBytes = ModelBundle.bytesStillNeeded(for: files, sizesOnDisk: sizesOnDisk)
+        guard totalBytes < .max - 1_000_000_000, free > neededBytes + 1_000_000_000 else {
+            throw DownloadError.noSpace(kind, neededBytes)
+        }
+        try FileManager.default.createDirectory(at: Self.root, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         var root = Self.root
         var values = URLResourceValues()

@@ -178,6 +178,14 @@ enum OutboundSender {
                 if code != -1743 {
                     switch MessageDeliveryCheck.confirmQueued(to: to, text: text, sinceNs: since) {
                     case .absent:
+                        // A timeout (-1712) only stops the wait: Messages still runs
+                        // the queued send once it answers, so an empty store now
+                        // doesn't show nothing will go out. No second route.
+                        if code == -1712 {
+                            post(actionId: actionId, ok: true, error: "",
+                                 extra: ["delivery": "uncertain"])
+                            return
+                        }
                         let backup = messageScript(to: to, text: text, shortCode: false,
                                                    viaText: viaText, fallback: true)
                         result = runMessageScript(backup)

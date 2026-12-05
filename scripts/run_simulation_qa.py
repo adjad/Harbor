@@ -613,6 +613,8 @@ ADDITIONAL_FULL_TESTS = {
     # fake model client, stubbed tools, private HARBOR_HOME.
     "tests/test_ask_eval_tool_wording.py",
     "tests/test_ask_text_tool_calls.py",
+    "tests/test_loop_announced_tool_call.py",
+    "tests/test_calculator_required.py",
     "tests/test_timeranges_spoken_days.py",
     # Ask chat routing: the personal-data guard and stalls (pure regex checks),
     # and standing answer styles saved to an isolated profile file.
@@ -1088,6 +1090,8 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_packaging.py",
     "tests/test_linux_locks.py",
     "tests/test_linux_skips.py",
+    # Linux: routes that do a hidden Mac-only tool's work refuse before anything runs.
+    "tests/test_linux_hidden_routes.py",
     # Linux: the agent loop's and the service start's Linux-only branches; platform
     # flags patched, a scripted model, no sockets.
     "tests/test_linux_agent_branches.py",

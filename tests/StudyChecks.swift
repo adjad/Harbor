@@ -170,10 +170,11 @@ func studyChecks(_ check: (Bool, String) -> Void) {
     let school = ["https://canvas.example.edu/courses/1", "https://school.instructure.com/", "https://classroom.google.com/u/0",
                   "https://app.schoology.com/home", "https://district.powerschool.com/", "https://learn.d2l.com/",
                   "https://moodle.school.org/my", "https://edstem.org/us/dashboard", "https://www.gradescope.com/",
-                  "https://my.example.edu/", "https://district.k12.ca.us/grades", "https://blackboard.example.com/"]
+                  "https://my.example.edu/", "https://district.k12.ca.us/grades", "https://blackboard.example.com/",
+                  "https://moodle2.example.ac.uk/my", "https://moodlecloud.example.org/"]
     let notSchool = ["http://canvas.example.edu/", "https://example.com/", "https://google.com/classroom",
                      "https://canvasfake.com/", "https://edu.example.com/", "file:///Users/x/edu", "not a url",
-                     "https://k12.ca.us/", "https://instructure.com.evil.net/"]
+                     "https://k12.ca.us/", "https://instructure.com.evil.net/", "https://notmoodle.example.org/"]
     check(school.allSatisfy { StudySchoolURL.isSchool($0) }, "school sites are recognised: "
           + school.filter { !StudySchoolURL.isSchool($0) }.joined(separator: ", "))
     check(!notSchool.contains { StudySchoolURL.isSchool($0) }, "other pages are not: "
@@ -528,6 +529,11 @@ func studySourceChecks(_ check: (Bool, String) -> Void, now: Date, calendar: Cal
           "Drive files decode; one without an id is dropped")
     check(files?.files[1].symbol == "play.rectangle" && files?.files[1].modified == nil, "a deck and a missing date")
     check(decode(StudyDriveFiles.self, "{}")?.files == [], "no files key: an empty list")
+    check(StudyDriveFiles.query("C++ lecture", limit: 25) == "q=C%2B%2B%20lecture&limit=25",
+          "a typed plus reaches the service as a plus, not a space")
+    check(StudyDriveFiles.query("", limit: 25) == "q=&limit=25"
+          && StudyDriveFiles.query("Q&A notes", limit: 25) == "q=Q%26A%20notes&limit=25",
+          "the Drive search keeps every other character's encoding")
     let addReply = decode(StudyDriveAddReply.self, """
     {"source": {"id": "src_z", "kind": "drive", "title": "Essay draft", "chars": 5}, "state": {}}
     """)
@@ -738,6 +744,25 @@ func studySourceChecks(_ check: (Bool, String) -> Void, now: Date, calendar: Cal
     check(deckPageSrc?.driveFileID == nil && deckPageSrc?.canRetryDeck == false, "a school page is never re-added")
     let deckNoLink = decode(StudySource.self, #"{"id": "d1", "kind": "drive", "title": "T", "url": "https://docs.google.com/x", "deck_status": "failed"}"#)
     check(deckNoLink?.driveFileID == nil && deckNoLink?.canRetryDeck == false, "a link without /d/ has no file to re-add")
+    // Find materials saves Drive files under their own kind and link.
+    let foundSlides = decode(StudySource.self, #"{"id": "f1", "kind": "slides", "title": "Week 3", "#
+                             + #""url": "https://docs.google.com/presentation/d/1AbC-d_9", "deck_status": "failed"}"#)
+    check(foundSlides?.driveFileID == "1AbC-d_9" && foundSlides?.canRetryDeck == true && foundSlides?.isSlides == true
+          && foundSlides?.symbol == "play.rectangle" && foundSlides?.kindName == "Google Slides",
+          "a deck Find materials added can be read again and is a Slides deck")
+    let foundPDF = decode(StudySource.self, #"{"id": "f2", "kind": "pdf", "title": "Reading", "#
+                          + #""url": "https://drive.google.com/file/d/1AbC-d_9", "deck_status": "failed"}"#)
+    check(foundPDF?.driveFileID == "1AbC-d_9" && foundPDF?.canRetryDeck == true && foundPDF?.isSlides == false
+          && foundPDF?.kindName == "PDF", "a PDF Find materials added can be read again and is called a PDF")
+    let pickedPDF = decode(StudySource.self, #"{"id": "f3", "kind": "drive", "title": "Reading", "#
+                           + #""url": "https://drive.google.com/file/d/1AbC-d_9/view"}"#)
+    check(pickedPDF?.kindName == "PDF" && deckFailedSrc?.kindName == "Google Slides"
+          && deckPageSrc?.kindName == "School page"
+          && decode(StudySource.self, #"{"id": "f4", "kind": "drive", "title": "Essay", "url": "https://docs.google.com/document/d/x/edit"}"#)?.kindName == "Google Doc",
+          "every Drive source keeps its own name")
+    let foundArticle = decode(StudySource.self, #"{"id": "f5", "kind": "article", "title": "A", "#
+                              + #""url": "https://news.example.org/d/abc", "deck_status": "failed"}"#)
+    check(foundArticle?.driveFileID == nil && foundArticle?.canRetryDeck == false, "an article is never re-added from Drive")
     check(StudyText.deckFailure(nil) == "Couldn't read the slides"
           && StudyText.deckFailure("  \n ") == "Couldn't read the slides", "no reason: fixed copy")
     check(StudyText.deckFailure("Too\nlarge") == "Couldn't read the slides: Too large", "a reason stays on one line")

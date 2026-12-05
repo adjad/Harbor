@@ -61,6 +61,13 @@ def test_forward_finds_its_message_the_way_triage_does_and_checks_before_send():
                   "close fwd saving no", "set receipt to {"):
         assert script.index(check) < script.index(guard), check
     assert script.index(guard) < script.index("return receipt")
+    # The forward carries no account either: a Message-ID in two accounts' inboxes
+    # stops it before `forward`, instead of sending from whichever account came first.
+    assert "if theMsg is missing value then\n" not in script
+    assert script.index("set acctHits to acctHits + 1") < script.index(
+        'if acctHits > 1 then error "\\(messageAmbiguous)" number \\(checkedBeforeSendNumber)')
+    assert script.index('if acctHits > 1 then error "\\(messageAmbiguous)"') < script.index("set fwd to forward theMsg")
+    assert '(messageAmbiguous, "ambiguous")' in SCRIPTS
     body = _function(SENDER, "forwardEmail")
     assert "MailActionScript.forwardEmail(messageID: messageId, to: to, note: body)" in body
     assert "MailActionScript.decodeForward(out)" in body

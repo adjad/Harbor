@@ -914,6 +914,35 @@ def test_analyze_now_loads_the_model_as_the_user_asking(monkeypatch):
     assert order == [("load", True), "cycle"]
 
 
+@pytest.mark.parametrize("tick", ["_light_tick", "_tick"])
+def test_analyze_now_queued_behind_a_tick_loads_the_model_as_the_user_asking(monkeypatch, tick):
+    """Pressed while a light or ordinary tick reads: it waits for that tick, and its
+    full cycle then gets the model as Analyze now's own start does, not rules."""
+    monkeypatch.setattr(cycle, "_task", None)
+    monkeypatch.setattr(cycle, "_rerun", None)
+    monkeypatch.setattr(cycle, "_next_tick_at", 0.0)
+    order = []
+
+    async def load(*, asked):
+        order.append(("load", asked))
+        return "loaded"
+
+    async def fake(**kwargs):
+        if kwargs.get("force"):
+            order.append(("analyze", kwargs.get("account")))
+        else:
+            order.append("tick")
+            assert cycle.analyze("acct@example.com")["queued"] is True
+        return {"status": "done"}
+
+    monkeypatch.setattr(cycle, "load_model_for_brief", load)
+    monkeypatch.setattr(cycle, "run_cycle", fake)
+    monkeypatch.setattr(cycle, "running", lambda: True)
+    asyncio.run(getattr(cycle, tick)())
+    assert order == ["tick", ("load", True), ("analyze", "acct@example.com")]
+    assert cycle._rerun is None
+
+
 @pytest.mark.parametrize("result", [{"status": "yielded"}, {"status": "done", "model": False}, {"status": "error"}])
 def test_a_build_a_turn_stopped_stays_due(store, monkeypatch, result):
     calls = _build_ready(monkeypatch, result)

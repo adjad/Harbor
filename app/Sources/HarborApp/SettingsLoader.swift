@@ -304,6 +304,9 @@ final class SettingsLoader: ObservableObject {
     @Published var localProviderConnected = false
     @Published var localProviderActive = false
     @Published var localProviderSavedAssigned = false
+    /// The local app's roles from its last saved reply, kept while Super Model pauses it.
+    /// Not `localProviderRoles`, which the Local app page's toggles edit before a save.
+    @Published private(set) var savedLocalProviderRoles: Set<String> = []
     @Published var localProviderStateUnknown = true
     @Published var localProviderSaving = false
     @Published var localProviderToolsQualified = false
@@ -373,16 +376,16 @@ final class SettingsLoader: ObservableObject {
                                keeping: selectedModel(for: group.primary))
     }
 
-    /// The menu's role runs on the connected local app (Agent follows General use).
+    /// The menu's role runs on the connected local app (Agent follows General use), even
+    /// while Super Model pauses it.
     func groupOnLocalApp(_ group: ModelUseGroups.Group) -> Bool {
-        let role = group.primary == "general" ? "agent" : group.primary
-        return localProviderActive && localProviderSavedAssigned && localProviderRoles.contains(role)
+        ModelUseGroups.onLocalApp(group, localAppRoles: savedLocalProviderRoles)
     }
 
     /// One pick moves every role in the menu, in one save. Roles bound to the cloud or to a
-    /// connected app keep that binding.
+    /// connected app keep that binding, also while Super Model pauses the app.
     func setGroup(_ group: ModelUseGroups.Group, _ model: String) {
-        let keep = savedCloudRoles.union(localProviderActive ? localProviderRoles : [])
+        let keep = savedCloudRoles.union(savedLocalProviderRoles)
         let assignments = ModelUseGroups.assignments(group, model: model, keep: keep)
         let previous = assignments.keys.reduce(into: [String: String?]()) { $0[$1] = roles[$1] }
         for (role, value) in assignments { roles[role] = value }
@@ -469,6 +472,8 @@ final class SettingsLoader: ObservableObject {
             ?? localProviderContextWindow
         let savedRoles = Set(object["roles"] as? [String] ?? [])
         localProviderSavedAssigned = localProviderConnected && !savedRoles.isEmpty
+        savedLocalProviderRoles = ModelUseGroups.localAppRoles(connected: localProviderConnected,
+                                                               saved: savedRoles)
         savedLocalBinding = SettingsResponseValidator.localBinding(object)
         localProviderToolsQualified = localProviderConnected
             && SettingsResponseValidator.toolQualificationContext(object) != nil

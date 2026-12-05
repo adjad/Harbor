@@ -698,6 +698,15 @@ def _key_tokens(text: str) -> list[str]:
 # "Will Ortiz is my landlord" or "Can't make the 14:30" do not end with "?".
 _QUESTION = re.compile(r"^(?:what|what's|whats|who|who's|when|where|which|how|why|is|are|can|"
                        r"could|do|does|did|will|would|should)(?![\w'’])(?:[^.!?]|\.(?=\d))*\?$", re.I)
+# A polite request that hands over a fact is not a pure question: "Can you remember
+# that my code is 3-9-1-4?", "Will you keep in mind my flight is UA 1192?". Only
+# "that <subject>" or "that/my ... is/are" after the request counts, so "Can you remember
+# the code for gate 4?" or "...what my code was?" stay questions.
+_FACT_REQUEST = re.compile(
+    r"^(?:can|could|will|would)\s+you\s+(?:please\s+)?(?:remember|note|keep\s+in\s+mind|write\s+down|"
+    r"jot\s+down|make\s+a\s+note)\s+(?:that\s+(?:my|our|the|i|we|he|she|it|they|their|his|her)(?![\w])|"
+    r"(?:that|my)\s+(?![^?]*\b(?:what|when|where|which|who|whom|whose|why|how|if|whether)\b)[^?]*\b(?:is|are)\b)",
+    re.I)
 
 
 def _carry_forward(merged: dict[str, list[str]], fold_lines: list[str]) -> None:
@@ -709,7 +718,7 @@ def _carry_forward(merged: dict[str, list[str]], fold_lines: list[str]) -> None:
         if not line.startswith("- User: "):
             continue
         said = line[len("- User: "):]
-        if _QUESTION.search(said.strip()):
+        if _QUESTION.search(said.strip()) and not _FACT_REQUEST.search(said.strip()):
             continue
         tokens = _key_tokens(said)
         if tokens and any(t.casefold() not in held for t in tokens):

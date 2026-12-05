@@ -2023,6 +2023,9 @@ private struct StudyFindCard: View {
     let course: StudyCourse
     let onFinished: () async -> Void
     let onResize: () -> Void
+    /// Study's live state, so the result stops saying "Reading slides…" once
+    /// no deck is still being read.
+    @ObservedObject private var study = StudyModel.shared
 
     @State private var expanded: Set<String> = []
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
@@ -2257,10 +2260,19 @@ private struct StudyFindCard: View {
         }
     }
 
+    /// The result line; "Reading slides…" only while Study still shows a deck reading.
+    private func resultLine(_ result: StudyFindAddResult) -> String {
+        var shown = result
+        if shown.reading, study.state?.sources.contains(where: { $0.deckState == .reading }) != true {
+            shown.reading = false
+        }
+        return StudyFindText.result(shown)
+    }
+
     private var done: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let result = run.result {
-                Text(StudyFindText.result(result))
+                Text(resultLine(result))
                     .font(.harbor(.footnote, weight: .medium)).monospacedDigit().foregroundStyle(Theme.textPrimary)
                 if result.stopped {
                     Text(StudyFindText.addStopped).font(.harbor(.caption)).foregroundStyle(Theme.textSecondary)

@@ -1142,6 +1142,9 @@ _SHELL_SECRET = [
     r"(?<![\w-])\.(?:npmrc|pypirc|git-credentials|bash_history|zsh_history)(?![\w-])",
     r"(?<![\w-])\.(?:docker/config\.json|kube/config)\b", r"\.omlx/settings\.json\b",
     r"\bengine/base/settings\.json\b",
+    # The Linux secret stores _credential_roots lists.
+    r"(?<![\w-])\.(?:mozilla|password-store)(?![\w-])", r"\.config/(?:google-chrome|chromium)(?![\w-])",
+    r"\.local/share/keyrings(?![\w-])",
 ]
 # The ~/.moe folder itself (not a file in it): moving or replacing it swaps
 # grants.json and access_mode.json without naming them (#409 audit). Any run
@@ -1698,6 +1701,37 @@ _UNGRANTABLE_SHELL_PROGRAMS = frozenset({
     "sandbox-exec", "stdbuf", "unbuffer", "chronic", "pkexec", "noglob",
 })
 
+# The only first words a standing "always allow" may name: programs that do
+# their own job, start no other program and send nothing off the Mac, whatever
+# their arguments say. Launchers never run out (setsid, taskpolicy, tmux, npm,
+# expect...), and so do programs with an option or setting that runs or opens
+# one (git -c alias.x=!cmd, brew sh, sort --compress-program, tar -I, rg --pre,
+# man -P, GNU sed's e, screencapture -B) or sends (say -n, ping -p), so anything
+# not listed here is confirmed every time instead. So do settings tools:
+# `defaults write com.apple.Terminal Shell` names the program Terminal starts,
+# and networksetup or scutil can send all traffic through another proxy or DNS
+# server. A program missing from this list only asks again; a launcher on it
+# would be a blanket grant.
+_GRANTABLE_SHELL_PROGRAMS = frozenset({
+    "ls", "cat", "head", "tail", "wc", "pwd", "echo", "printf", "stat", "file", "tree",
+    "grep", "egrep", "fgrep", "diff", "cmp", "comm", "cut", "tr", "uniq", "nl", "fold", "fmt",
+    "paste", "join", "column", "rev", "expand", "unexpand", "seq", "jot", "jq",
+    "basename", "dirname", "realpath", "readlink", "which", "whereis", "type", "test", "expr",
+    "mkdir", "rmdir", "touch", "cp", "mv", "ln", "rm", "chmod", "chown", "chgrp", "chflags",
+    "tee", "mktemp", "ditto", "unzip", "gzip", "gunzip", "zcat", "bzip2", "bunzip2", "xz", "unxz",
+    "md5", "md5sum", "shasum", "sha256sum", "cksum", "sum", "base64", "od", "hexdump", "xxd",
+    "strings", "iconv", "uuidgen", "date", "cal", "sleep", "true", "false", "cd", "clear", "tput",
+    "whoami", "id", "groups", "hostname", "uname", "uptime", "sw_vers", "printenv", "locale",
+    "df", "du", "ps", "top", "pgrep", "pkill", "kill", "lsof", "vm_stat", "sysctl", "ioreg",
+    "system_profiler", "pmset", "ifconfig", "netstat",
+    "diskutil", "log", "mdfind", "mdls", "xattr", "plutil", "pbcopy", "pbpaste", "afplay",
+})
+# A listed program named by its path counts only in a folder its bare name is
+# found in (the system and Homebrew bin folders): a file called `ls` in
+# Downloads, or any other folder, can hold anything.
+_GRANTABLE_SHELL_FOLDERS = frozenset({"/bin", "/usr/bin", "/sbin", "/usr/sbin",
+                                      "/opt/homebrew/bin", "/usr/local/bin"})
+
 
 def shell_grant_problem(args: dict) -> str | None:
     """Why a standing "always allow" may not cover this shell-category call.
@@ -1712,6 +1746,12 @@ def shell_grant_problem(args: dict) -> str | None:
     words = cmd.split()
     if not words:
         return "empty command"
+    # The words above are Python's: it also splits on a no-break space, an em
+    # space or \x85, which the shell keeps inside a word, so `ls<NBSP>/x` would
+    # be judged as ls while the shell runs ./ls<NBSP>/x. Only a plain space
+    # separates words in a command that can hold a grant.
+    if not re.fullmatch(r"[\x20-\x7e]*", cmd):
+        return "unusual spaces or characters are confirmed every time"
     if re.search(r"[\x00-\x1f\x7f$`|&;<>(){}\\]", cmd):
         return "compound commands are confirmed every time"
     first = words[0].rsplit("/", 1)[-1].casefold()
@@ -1719,6 +1759,12 @@ def shell_grant_problem(args: dict) -> str | None:
         return "commands that set variables are confirmed every time"
     if first in _UNGRANTABLE_SHELL_PROGRAMS or re.fullmatch(r"python[\d.]*|pip[\d.]*", first):
         return f"{first} runs other programs, so it is confirmed every time"
+    # A quoted or escaped first word, or one in another folder, is not the
+    # listed program it spells.
+    folder = words[0].casefold().rpartition("/")[0]
+    if (first not in _GRANTABLE_SHELL_PROGRAMS
+            or ("/" in words[0] and folder not in _GRANTABLE_SHELL_FOLDERS)):
+        return f"{words[0]} may run other programs, so it is confirmed every time"
     if is_destructive_shell(cmd):
         return "permanent deletes are confirmed every time"
     if (hit := shell_egress_hit(args) or shell_secret_hit(args)):

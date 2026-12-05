@@ -43,7 +43,7 @@ from dataclasses import dataclass
 
 # The Day's evidence source name for these items (daily_workspace.assess).
 SOURCE = "chats"
-# At most this many messages per platform are classified per read.
+# At most this many incoming messages per chat are classified per read.
 MAX_CANDIDATES = 400
 # A chat link a row may open: the platform's own web link or app scheme, nothing else.
 _SAFE_URL = re.compile(
@@ -204,10 +204,17 @@ def _candidates(messages, owners: list[str], now: float, window: float):
             last_out[m.channel_id] = max(last_out.get(m.channel_id, 0.0), m.timestamp)
             thread = _thread(m) or m.message_id.rpartition(":")[2]
             owner_threads.setdefault(m.channel_id, set()).add(thread)
-    out = []
-    for m in messages[-MAX_CANDIDATES:]:
+    # The newest incoming messages in the window, capped per chat, so one busy channel
+    # (or the owner's own replies) never pushes an unanswered DM out of view.
+    recent, per_chat = [], {}
+    for m in reversed(messages):
         if m.direction != "in" or not now - window <= m.timestamp <= now + 300:
             continue
+        if per_chat.get(m.channel_id, 0) < MAX_CANDIDATES:
+            per_chat[m.channel_id] = per_chat.get(m.channel_id, 0) + 1
+            recent.append(m)
+    out = []
+    for m in reversed(recent):
         if last_out.get(m.channel_id, float("-inf")) > m.timestamp:
             continue   # the owner wrote in this chat afterwards: answered
         sender = _sender(m) or "Someone"

@@ -398,6 +398,51 @@ def test_list_channels_paginates_groups_and_names_people(tokens):
     assert not fake.called("conversations.history")             # listing reads no messages
 
 
+def test_dm_name_lookups_stop_at_their_budget_and_fill_in_later(tokens):
+    # The notch waits 60 s for the listing: name lookups, one users.info per
+    # DM, stop once their budget is spent, and those DMs show the person's id
+    # until the next refresh (nothing is cached for them).
+    from service.platforms import slack as slack_module
+    fake = FakeSlack()
+    adapter, slept = make(fake)
+    clock = [1000.0]
+    adapter.clock = lambda: clock[0]
+    base = fake.r_users_info
+
+    def slow(params, kind, request):
+        clock[0] += slack_module.DM_NAME_BUDGET_S * 0.6
+        return base(params, kind, request)
+    fake.routes["users.info"] = slow
+
+    async def run():
+        await adapter.connect()
+        first = {c.id: c.label for c in (await adapter.list_channels()).channels}
+        cached = set(adapter._rt.names)
+        second = {c.id: c.label for c in (await adapter.list_channels()).channels}
+        return first, cached, second
+    first, cached, second = asyncio.run(run())
+    assert (first["D0SAM1"], first["D0SAM2"], first["D0ALEX"]) == ("Sam Rivera", "Sam Okafor",
+                                                                   "U0ALEX")
+    assert "U0ALEX" not in cached
+    assert second["D0ALEX"] == "Alex Kim"
+    assert len(fake.called("users.info")) == 3                    # each person looked up once
+
+
+def test_a_rate_limited_name_lookup_never_holds_up_the_listing(tokens):
+    fake = FakeSlack()
+    adapter, slept = make(fake)
+    fake.routes["users.info"] = {"ok": False, "error": "ratelimited",
+                                 "_status": 429, "_headers": {"retry-after": "30"}}
+
+    async def run():
+        await adapter.connect()
+        return await adapter.list_channels()
+    found = {c.id: c.label for c in asyncio.run(run()).channels}
+    assert found["D0SAM1"] == "U0SAM1" and found["D0ALEX"] == "U0ALEX"
+    assert not [s for s in slept if s >= 1]                       # no waiting out the 429
+    assert len(fake.called("users.info")) == 1                    # and no more asking meanwhile
+
+
 def test_a_skipped_type_is_a_partial_discovery_that_retires_nothing(tokens):
     fake = FakeSlack()
     adapter, _ = make(fake)
@@ -474,6 +519,70 @@ def test_polling_fetches_and_stores_picked_channels_only(tokens):
     assert theirs.sender_name == "Sam Rivera" and theirs.channel_label == GENERAL
     assert theirs.url.startswith("https://example-team.slack.com/archives/C0GEN/p")
     assert "checking" in status.detail.lower()
+
+
+def test_polling_reads_new_replies_and_edits_in_older_threads(tokens):
+    # conversations.history holds only top-level messages, so a reply to a
+    # thread whose parent was read in an earlier poll shows only on that parent.
+    from service.platforms import slack as slack_module
+    fake = FakeSlack()
+    parent = msg("C0GEN", 3600, "thread start", reply_count=1, latest_reply=ts(3500))
+    fake.history = {"C0GEN": [parent]}
+    fake.replies = {("C0GEN", ts(3600)): [parent, msg("C0GEN", 3500, "first reply",
+                                                      thread_ts=ts(3600))]}
+    adapter, _ = make(fake)
+    clock = [1000.0]
+    adapter.clock = lambda: clock[0]
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN"])
+        await adapter._read_channel("C0GEN", store.add)
+        assert sorted(m.text for m in store.messages("slack")) == ["first reply", "thread start"]
+        parent.update(text="thread start (edited)", reply_count=2, latest_reply=ts(10),
+                      edited={"user": "U0SAM1", "ts": ts(5)})
+        fake.replies[("C0GEN", ts(3600))].append(
+            msg("C0GEN", 10, "late reply", user="U0ALEX", thread_ts=ts(3600)))
+        clock[0] += 120
+        await adapter._read_channel("C0GEN", store.add)          # the next poll: only newer
+        assert float(fake.called("conversations.history")[-1]["oldest"]) == float(ts(3600))
+        clock[0] += slack_module.THREAD_RESCAN_S
+        await adapter._read_channel("C0GEN", store.add)          # the window again
+        replies_read = len(fake.called("conversations.replies"))
+        clock[0] += slack_module.THREAD_RESCAN_S
+        await adapter._read_channel("C0GEN", store.add)          # nothing new: no replies call
+        assert len(fake.called("conversations.replies")) == replies_read
+    asyncio.run(run())
+    assert sorted(m.text for m in store.messages("slack")) == [
+        "first reply", "late reply", "thread start (edited)"]
+
+
+@pytest.mark.parametrize("while_connected", [True, False])
+def test_a_chat_unpicked_and_picked_again_gets_its_history_back(tokens, slack_in_registry,
+                                                                while_connected):
+    # Unpicking erases a chat's messages; picking it again must read its
+    # window afresh, not only what is newer than the earlier read.
+    from service.platforms import api
+    fake = FakeSlack()
+    fake.history = {"C0GEN": [msg("C0GEN", 86400, "yesterday-ish plan"),
+                              msg("C0GEN", 600, "lunch at 1")]}
+    adapter, _ = make(fake)
+    registry._adapters["slack"] = adapter
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN"])
+        await adapter._read_picked(store.add)
+        assert sorted(m.text for m in store.messages("slack")) == ["lunch at 1",
+                                                                   "yesterday-ish plan"]
+        conn = adapter._rt.conn
+        if not while_connected:
+            adapter._rt.conn = None            # e.g. a reconnect that failed meanwhile
+        await api.set_channels("slack", {"selected": []})
+        assert store.messages("slack") == []
+        await api.set_channels("slack", {"selected": ["C0GEN"]})
+        adapter._rt.conn = conn
+        await adapter._read_picked(store.add)
+    asyncio.run(run())
+    assert sorted(m.text for m in store.messages("slack")) == ["lunch at 1", "yesterday-ish plan"]
 
 
 def test_a_mention_of_the_owner_is_marked_by_account_id_never_by_name(tokens):
@@ -581,6 +690,28 @@ def test_reconnects_after_refresh_and_backfills_each_time(tokens):
     asyncio.run(run())
     assert fake.sessions_opened == 2
     assert len(sessions[1].sent) == 1
+
+
+def test_a_chat_picked_after_hello_gets_its_history_now(tokens, slack_in_registry):
+    # The usual order: connect (hello, a backfill of nothing picked), then pick.
+    from service.platforms import api
+    fake, adapter, sessions, _ = socket_setup(tokens, [[{"type": "hello"}]])
+    fake.history = {"C0GEN": [msg("C0GEN", 20 * 3600, "sam sent this this morning")]}
+    registry._adapters["slack"] = adapter
+
+    async def run():
+        await connect_and_discover(adapter, picked=[])
+        await adapter.start_listener(store.add)
+        await until(lambda: store.sync_state("slack") == "ready")
+        assert fake.called("conversations.history") == []
+        await api.set_channels("slack", {"selected": ["C0GEN"]})
+        await until(lambda: store.messages("slack"))
+        status = adapter.status()
+        await adapter.stop_listener()
+        return status
+    status = asyncio.run(run())
+    assert [m.text for m in store.messages("slack")] == ["sam sent this this morning"]
+    assert "live" in status.detail and fake.sessions_opened == 1
 
 
 def test_socket_failures_back_off_then_fall_back_to_polling(tokens):
@@ -1159,6 +1290,72 @@ def test_broadcast_pings_are_sent_as_plain_text(tokens):
     for ping in ("<!channel>", "<!here|here>", "<!subteam^S0ENG|@eng>", "<!everyone>"):
         assert ping not in text and ping.replace("<", "&lt;").replace(">", "&gt;") in text
     assert "<@U0SAM1>" in text and text.endswith("@here")
+
+
+# (typed text, what it showed as before (the earlier code's body through
+# plain_text), what it must show as now). Slack reads &, < and > as markup, so
+# a link, a channel link, a date or an entity in the text was rewritten; only
+# one person's mention (<@U…>) is meant to stay live, as the docs say.
+OUTBOUND_CASES = [
+    ("Lunch at noon?", "Lunch at noon?", "Lunch at noon?"),
+    ("Tom & Jerry", "Tom & Jerry", "Tom & Jerry"),
+    ("a < b and c > d", "a < b and c > d", "a < b and c > d"),
+    ("5 > 3 & 2 < 4", "5 > 3 & 2 < 4", "5 > 3 & 2 < 4"),
+    ("Use Vec<String> and press <Enter>", "Use Vec<String> and press <Enter>",
+     "Use Vec<String> and press <Enter>"),
+    ("see https://example.invalid/page?a=1&b=2", "see https://example.invalid/page?a=1&b=2",
+     "see https://example.invalid/page?a=1&b=2"),
+    ("<sam@example.invalid>", "<sam@example.invalid>", "<sam@example.invalid>"),
+    ("-> and <-", "-> and <-", "-> and <-"),
+    ("<3 you", "<3 you", "<3 you"),
+    ("@here plain", "@here plain", "@here plain"),
+    ("x<y>z", "x<y>z", "x<y>z"),
+    ("<>", "<>", "<>"),
+    ("line1\n<b>bold</b>", "line1\n<b>bold</b>", "line1\n<b>bold</b>"),
+    ("Price: $5 & up", "Price: $5 & up", "Price: $5 & up"),
+    ("<!channel> look", "<!channel> look", "<!channel> look"),
+    ("<!here|here> now", "<!here|here> now", "<!here|here> now"),
+    ("<!subteam^S0TEAM|@design> review", "<!subteam^S0TEAM|@design> review",
+     "<!subteam^S0TEAM|@design> review"),
+    ("<!everyone>", "<!everyone>", "<!everyone>"),
+    ("<@U0SAM1> can you check?", "@U0SAM1 can you check?", "@U0SAM1 can you check?"),
+    ("<@U0SAM1|sam> hi", "@sam hi", "@sam hi"),
+    ("<@W0SAM2> thanks", "@W0SAM2 thanks", "@W0SAM2 thanks"),
+    # Rewritten before, shown as typed now:
+    ("<https://example.invalid|your invoice>", "your invoice (https://example.invalid)",
+     "<https://example.invalid|your invoice>"),
+    ("<https://example.invalid>", "https://example.invalid", "<https://example.invalid>"),
+    ("<mailto:sam@example.invalid>", "mailto:sam@example.invalid", "<mailto:sam@example.invalid>"),
+    ("<#C0GEN> is the place", "#C0GEN is the place", "<#C0GEN> is the place"),
+    ("<#C0GEN|general>", "#general", "<#C0GEN|general>"),
+    ("&lt;tag&gt;", "<tag>", "&lt;tag&gt;"),
+    ("&amp; already escaped", "& already escaped", "&amp; already escaped"),
+    ("&#60;script&#62;", "<script>", "&#60;script&#62;"),
+    ("<!-- note -->", "", "<!-- note -->"),
+    ("<!date^1392734382^{date}|Feb 18>", "", "<!date^1392734382^{date}|Feb 18>"),
+    ("Reply to <@U0SAM1>, cc <#C0RND>", "Reply to @U0SAM1, cc #C0RND",
+     "Reply to @U0SAM1, cc <#C0RND>"),
+]
+
+
+@pytest.mark.parametrize("typed,before,shown", OUTBOUND_CASES)
+def test_outbound_text_posts_as_typed(typed, before, shown):
+    import re
+    from service.platforms.slack import _outbound
+    body = _outbound("C0GEN", typed)["text"]
+    assert plain_text(body) == shown
+    if before == typed:
+        assert shown == before                      # what was right stays right
+    live = re.sub(r"<@[UW][A-Z0-9]+(?:\|[^<>]*)?>", "", body)
+    assert "<" not in live and ">" not in live      # no markup but one person's mention
+
+
+def test_outbound_escaping_is_slack_s_own():
+    from service.platforms.slack import _outbound
+    assert _outbound("C0GEN", "Tom & Jerry <3")["text"] == "Tom &amp; Jerry &lt;3"
+    assert _outbound("C0GEN", "<https://example.invalid|y>")["text"] == \
+        "&lt;https://example.invalid|y&gt;"
+    assert _outbound("C0GEN", "&lt; <@U0SAM1>")["text"] == "&amp;lt; <@U0SAM1>"
 
 
 def test_a_delegate_reply_cannot_ping_the_channel(tokens):

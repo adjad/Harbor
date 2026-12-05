@@ -134,9 +134,16 @@ class FakeDiscord:
         if path.startswith("/channels/") and path.endswith("/messages"):
             channel = path.split("/")[2]
             if method == "GET":
-                rows = list(reversed(self.history.get(channel, [])))   # newest first
-                return ok(rows, **{"x-ratelimit-bucket": "msgs", "x-ratelimit-remaining": "4",
-                                   "x-ratelimit-reset-after": "1"})
+                # As Discord: the newest `limit`, or with `after` the `limit`
+                # right after that id; either way newest first.
+                rows = sorted(self.history.get(channel, []), key=lambda r: int(r["id"]))
+                limit = int(request.url.params.get("limit") or 50)
+                after = request.url.params.get("after")
+                rows = ([r for r in rows if int(r["id"]) > int(after)][:limit] if after
+                        else rows[-limit:])
+                return ok(list(reversed(rows)), **{"x-ratelimit-bucket": "msgs",
+                                                   "x-ratelimit-remaining": "4",
+                                                   "x-ratelimit-reset-after": "1"})
             self.next_id += 1
             return ok({"id": str(self.next_id), "channel_id": channel, "content": body["content"]})
         if path.startswith("/interactions/") or path.startswith("/webhooks/"):
@@ -520,6 +527,96 @@ async def test_backfill_after_a_gap_fetches_only_newer(adapter, fake):
     await adapter.stop_listener()
 
 
+def _history_fetches(fake) -> list[dict]:
+    return [q for (m, p, _), q in zip(fake.requests, fake.params)
+            if m == "GET" and p.endswith("/messages")]
+
+
+async def test_backfill_after_a_long_gap_reads_forward_to_the_newest(adapter, fake):
+    await connected(adapter)
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: store.count("discord") == 2)
+    fake.history[GENERAL] += [msg(100 + i, text=f"while away {i}") for i in range(250)]
+    adapter.fake_gateway.conns[0].push(9, False)                 # a new session after the gap
+    await wait_for(lambda: len(_history_fetches(fake)) == 4)
+    await wait_for(lambda: store.count("discord") == 252)
+    assert _history_fetches(fake)[1:] == [
+        {"limit": "100", "after": msg(2)["id"]},
+        {"limit": "100", "after": msg(199)["id"]},
+        {"limit": "100", "after": msg(299)["id"]}]
+    assert msg(349)["id"] in {m.message_id for m in store.messages("discord")}   # the newest
+    await adapter.stop_listener()
+
+
+async def test_backfill_past_its_page_cap_still_gets_the_newest(adapter, fake):
+    await connected(adapter)
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: store.count("discord") == 2)
+    pages = discord_mod.BACKFILL_PAGES
+    fake.history[GENERAL] += [msg(100 + i, text=f"while away {i}") for i in range(pages * 100 + 80)]
+    adapter.fake_gateway.conns[0].push(9, False)
+    await wait_for(lambda: len(_history_fetches(fake)) == pages + 2)
+    await wait_for(lambda: store.count("discord") == 2 + pages * 100 + discord_mod.BACKFILL_MESSAGES)
+    assert _history_fetches(fake)[-1] == {"limit": str(discord_mod.BACKFILL_MESSAGES)}
+    held = {m.message_id for m in store.messages("discord")}
+    assert msg(100 + pages * 100 + 79)["id"] in held                  # the newest is held:
+    assert msg(100 + pages * 100)["id"] not in held                   # the gap is in the middle
+    await adapter.stop_listener()
+
+
+async def test_a_channel_picked_after_connecting_gets_its_history_now(adapter, fake):
+    from service.platforms import api
+    await connected(adapter, pick=())                 # the usual order: connect, then pick
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: store.sync_state("discord") == "ready")
+    assert _history_fetches(fake) == []
+    await api.set_channels("discord", {"selected": [GENERAL]})
+    await wait_for(lambda: store.count("discord") == 2)
+    assert [m.text for m in store.messages("discord")] == ["Lunch at noon?", "Sure, see you"]
+    await adapter.stop_listener()
+
+
+async def test_a_pick_during_a_running_backfill_is_read_right_after_it(adapter, fake):
+    from service.platforms import api
+    fake.history[RANDOM] = [msg(9, channel=RANDOM, text="random talk")]
+    await connected(adapter, pick=(RANDOM,))
+    gate = asyncio.Event()
+    original = adapter._history
+
+    async def held_up(channel_id, after):
+        await gate.wait()
+        return await original(channel_id, after)
+    adapter._history = held_up
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: adapter._backfill_running)
+    await api.set_channels("discord", {"selected": [GENERAL, RANDOM]})
+    gate.set()
+    await wait_for(lambda: store.count("discord") == 3)
+    assert {m.channel_id for m in store.messages("discord")} == {GENERAL, RANDOM}
+    await adapter.stop_listener()
+
+
+@pytest.mark.parametrize("failure", [
+    httpx.Response(503, json={"message": "Service Unavailable", "code": 0}),
+    httpx.ReadTimeout("slow"),
+])
+async def test_one_channel_failing_its_backfill_leaves_discord_readable(adapter, fake, failure):
+    # The Gateway is live and storing messages: one channel's history request
+    # failing must not make all of Discord unreadable, or skip the others.
+    fake.history[RANDOM] = [msg(9, channel=RANDOM, text="random talk")]
+    fake.queue("GET", f"/channels/{GENERAL}/messages", failure)
+    await connected(adapter, pick=(GENERAL, RANDOM))
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: store.sync_state("discord") != "syncing")
+    assert store.sync_state("discord") == "ready"
+    assert [m.text for m in store.messages("discord")] == ["random talk"]
+    assert "Some recent history couldn't be fetched" in adapter.status().detail
+    adapter.fake_gateway.conns[0].push(9, False)                 # a later backfill that works
+    await wait_for(lambda: store.count("discord") == 3)
+    assert "couldn't be fetched" not in adapter.status().detail
+    await adapter.stop_listener()
+
+
 async def test_backfill_skips_a_channel_deselected_meanwhile(adapter, fake):
     await connected(adapter, pick=(GENERAL, RANDOM))
     selection.set_selected("discord", [])
@@ -723,6 +820,47 @@ async def test_send_chat_tool_card_and_receipt(adapter, fake):
     result = await REGISTRY["send_chat"].func(app="discord", to="#general", text="Board is set.")
     assert result == ("Sent to Discord channel #general in Chess Night, posted as the bot "
                       "Helper Bot, not as you.")
+
+
+async def test_a_reply_sent_through_harbor_answers_an_earlier_mention(adapter, fake):
+    # The owner's reply posted by send_chat is theirs ("out"), whichever arrives
+    # first: Discord's answer to the post or the Gateway's copy of it. The bot's
+    # other posts (answers to people who ask it) are not the owner's words.
+    from service.assistant import chat_attention
+    await connected(adapter)
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: store.sync_state("discord") == "ready")
+    conn = adapter.fake_gateway.conns[0]
+    later = lambda minute: f"2026-12-01T10:{minute:02d}:00+00:00"  # noqa: E731
+    conn.dispatch("MESSAGE_CREATE", msg(70, text="@Robin can you bring the projector Saturday?",
+                                        name="Sam", timestamp=later(5)))
+    conn.dispatch("MESSAGE_CREATE", msg(71, text="Plot day is Saturday.", author=BOT_ID,
+                                        name="Helper Bot", bot=True, timestamp=later(6)))
+    await wait_for(lambda: store.count("discord") == 4)
+    when = store.messages("discord")[-1].timestamp + 60
+    owners = ["Robin Vale"]
+    assert len(chat_attention._candidates(store.messages("discord"), owners, when, 86400)) == 1
+
+    first = await adapter.send(GENERAL, "Yes, I'll bring it")      # the post, then its copy
+    posted = first.extra["message_id"]
+    conn.dispatch("MESSAGE_CREATE", {**msg(0, text="Yes, I'll bring it", author=BOT_ID,
+                                           name="Helper Bot", bot=True, timestamp=later(7)),
+                                     "id": posted})
+    await wait_for(lambda: any(m.message_id == posted for m in store.messages("discord")))
+    held = {m.message_id: m for m in store.messages("discord")}
+    assert held[posted].direction == "out" and held[posted].sender_name == "Helper Bot (your bot)"
+    assert held[msg(71)["id"]].direction == "in"                    # not sent for the owner
+    when = held[posted].timestamp + 60
+    assert chat_attention._candidates(store.messages("discord"), owners, when, 86400) == []
+
+    copy_first = str(fake.next_id + 1)                               # the copy, then the post
+    conn.dispatch("MESSAGE_CREATE", {**msg(0, text="See you there", author=BOT_ID,
+                                           name="Helper Bot", bot=True, timestamp=later(8)),
+                                     "id": copy_first})
+    await wait_for(lambda: any(m.message_id == copy_first for m in store.messages("discord")))
+    assert (await adapter.send(GENERAL, "See you there")).extra["message_id"] == copy_first
+    assert {m.message_id: m for m in store.messages("discord")}[copy_first].direction == "out"
+    await adapter.stop_listener()
 
 
 # --- the bot: /ask, mentions, DMs ----------------------------------------------------
@@ -1034,6 +1172,44 @@ async def test_a_server_the_bot_left_is_marked_not_found_not_erased(adapter, fak
                                                 text="hello")
     assert not_sent_receipt(REGISTRY["send_chat"], via_tool)
     assert fake.posts() == []
+
+
+def _archive_thread(fake, *, gone: bool = False) -> None:
+    """The thread drops out of the active list: archived, or deleted (404)."""
+    original = fake.route
+
+    def route(method, path, body, request):
+        if path == f"/guilds/{G1}/threads/active":
+            return httpx.Response(200, json={"threads": [], "members": []})
+        if path == f"/channels/{THREAD}" and method == "GET":
+            if gone:
+                return httpx.Response(404, json={"message": "Unknown Channel", "code": 10003})
+            return httpx.Response(200, json={
+                "id": THREAD, "type": 11, "name": "plans", "parent_id": GENERAL, "guild_id": G1,
+                "thread_metadata": {"archived": True, "locked": False}})
+        return original(method, path, body, request)
+    fake.route = route
+
+
+async def test_a_picked_thread_that_archives_is_not_marked_not_found(adapter, fake):
+    await connected(adapter, pick=(GENERAL, THREAD))
+    _archive_thread(fake)
+    payload = await _refresh(adapter)
+    assert payload["missing"] == [] and THREAD in [c["id"] for c in payload["channels"]]
+    result = await adapter.send(THREAD, "Still on for Saturday?")
+    assert result.status == "not_sent" and result.dispatch_started is False
+    assert "archived" in result.error and fake.posts() == []
+    restarted = _fresh(fake)                         # after a restart, the one-channel check
+    await restarted.connect()
+    again = await restarted.send(THREAD, "Still on for Saturday?")
+    assert again.dispatch_started is False and "archived" in again.error
+
+
+async def test_a_picked_thread_that_was_deleted_is_marked_not_found(adapter, fake):
+    await connected(adapter, pick=(GENERAL, THREAD))
+    _archive_thread(fake, gone=True)
+    payload = await _refresh(adapter)
+    assert payload["missing"] == [THREAD]
 
 
 # --- review repairs: Gateway hosts (L5) -------------------------------------------

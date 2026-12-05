@@ -1253,10 +1253,18 @@ def filter_summary_rows(rows: list[tuple[float, str, str, str, bool | None]]) ->
 
 def sender_stats() -> dict[str, dict]:
     """Per-sender volume across the header history: {sender: {count, first_ts,
-    last_ts}} — deterministic, for memory/entities.py."""
+    last_ts}} — deterministic. A sender with an address is "Name <address>",
+    one entry per address, so is_machine_sender sees noreply@ and the like."""
     stats: dict[str, dict] = {}
-    for ts, _account, sender, _subject, _unread in (_parse_history() or _parse_lines()):
-        key = sender.strip()
+    names: dict[str, str] = {}
+    for row in (_parse_header_records(_history) or _parse_header_records(_headers)):
+        ts, name, address = row["ts"], row["sender"].strip(), row["sender_address"]
+        if address:
+            # Newest first: an address keeps the latest name it was sent under.
+            key = names.setdefault(address, f"{name} <{address}>" if name and name.casefold() != address
+                                   else address)
+        else:
+            key = "" if name == "Unknown sender" else name
         if not key:
             continue
         s = stats.setdefault(key, {"count": 0, "first_ts": ts, "last_ts": ts})

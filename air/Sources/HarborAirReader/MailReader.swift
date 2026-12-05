@@ -43,12 +43,19 @@ final class MailReader {
 
     // Reads far enough back to cover the service's cursor, and never less than
     // the overlap the service asks for. `stopEarly` is the real optimization:
-    // the inbox is ordered newest-first (verified against a real 18K-message
+    // each inbox is ordered newest-first (verified against a real 18K-message
     // mailbox), so once one message falls older than the cutoff, every message
     // after it is older too.
     //
     // Deliberately NOT an AppleScript `whose` clause — those are pathologically
     // slow over Apple Events, far slower than walking and breaking manually.
+    //
+    // PER ACCOUNT, not the unified inbox. Mail's application-level `inbox` is
+    // each account's inbox laid end to end, not merged by date, so an
+    // early-exit walk of it stops inside the first account and a second
+    // account is never read. Each account's own INBOX gets its own cap and its
+    // own early exit. The unified inbox is only the fallback for when no
+    // account's inbox could be read at all.
     private func script(cutoff: Double) -> String {
         """
         tell application "Mail"
@@ -59,24 +66,63 @@ final class MailReader {
             set time of refDate to 0
             set cutoffSecs to \(Int(cutoff))
             set output to ""
-            set theMessages to messages of inbox
-            set n to count of theMessages
-            set lim to \(maxMessagesToScan)
-            if n < lim then set lim to n
-            repeat with i from 1 to lim
-                set m to item i of theMessages
+            set scanned to false
+            set accts to {}
+            try
+                set accts to every account
+            end try
+            repeat with k from 1 to count of accts
                 try
-                    set epochSecs to ((date received of m) - refDate) + 978307200
-                    if epochSecs < cutoffSecs then exit repeat
+                    set acct to item k of accts
+                    if enabled of acct then
+                        set theMessages to {}
+                        try
+                            set theMessages to messages of (mailbox "INBOX" of acct)
+                        on error
+                            set theMessages to messages of (mailbox "Inbox" of acct)
+                        end try
+                        set scanned to true
+                        set scanName to (name of acct) as text
+        \(walk(accountName: Self.knownAccountName))
+                    end if
+                end try
+            end repeat
+            if not scanned then
+                set theMessages to messages of inbox
+        \(walk(accountName: Self.lookedUpAccountName))
+            end if
+            return output
+        end tell
+        """
+    }
+
+    // Sets `acctName` for message `m`: the scanned account's own name, or, in
+    // the unified-inbox fallback, a per-message lookup in its own try so an odd
+    // mailbox with no normal account drops its tag rather than the whole row.
+    private static let knownAccountName = "                set acctName to scanName"
+    private static let lookedUpAccountName = """
                     set acctName to ""
                     try
                         set acctName to name of (account of (mailbox of m))
                     end try
-                    set output to output & epochSecs & " | " & acctName & " | " & (extract name from sender of m) & " | " & (subject of m) & linefeed
-                end try
-            end repeat
-            return output
-        end tell
+    """
+
+    // The newest-first walk of `theMessages`, appending a header row per
+    // message and stopping at the first one older than the cutoff.
+    private func walk(accountName: String) -> String {
+        """
+                set n to count of theMessages
+                set lim to \(maxMessagesToScan)
+                if n < lim then set lim to n
+                repeat with i from 1 to lim
+                    set m to item i of theMessages
+                    try
+                        set epochSecs to ((date received of m) - refDate) + 978307200
+                        if epochSecs < cutoffSecs then exit repeat
+        \(accountName)
+                        set output to output & epochSecs & " | " & acctName & " | " & (extract name from sender of m) & " | " & (subject of m) & linefeed
+                    end try
+                end repeat
         """
     }
 

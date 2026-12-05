@@ -1314,6 +1314,48 @@ def test_fetched_page_title_is_one_capped_line_for_every_document_kind(monkeypat
     assert asyncio.run(web._fetch_direct("https://example.com/long")).title == "T" * 300
 
 
+def test_an_xhtml_page_with_an_xml_prolog_is_read_as_html(monkeypatch):
+    # Older XHTML pages open with <?xml ...?>; that alone does not make them a feed.
+    import asyncio
+    import httpx
+    from service.research import web
+
+    prolog = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    doctype = ('<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" '
+               '"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">\n')
+    body = "<p>The agency&nbsp;office opens at nine. " + "Readable text. " * 20 + "</p>"
+    xhtml = ('<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Example Agency</title></head>'
+             "<body>" + body + "</body></html>")
+    feed = ("<?xml version='1.0'?><rss><channel><title>Example feed</title>"
+            + "".join(f"<item><title>Item {i}</title><description>{'word ' * 20}</description></item>"
+                      for i in range(4)) + "</channel></rss>")
+    served = {"/xhtml": ("text/html; charset=utf-8", prolog + doctype + xhtml),
+              "/xhtml-xml": ("application/xhtml+xml", prolog + xhtml),
+              "/feed": ("text/xml", feed),
+              "/feed-as-html": ("text/html", feed)}
+
+    def handler(request):
+        ctype, text = served[request.url.path]
+        return httpx.Response(200, headers={"content-type": ctype}, text=text)
+
+    async def resolved(raw):
+        return web.canonicalize_url(raw), ["203.0.113.7"]
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(web.httpx, "AsyncClient", lambda **kw: real_client(
+        transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr(web, "_resolve_public", resolved)
+
+    for path in ("/xhtml", "/xhtml-xml"):
+        page = asyncio.run(web._fetch_direct("https://example.com" + path))
+        assert page.title == "Example Agency", path
+        assert "The agency office opens at nine." in page.text, path
+    for path in ("/feed", "/feed-as-html"):
+        page = asyncio.run(web._fetch_direct("https://example.com" + path))
+        assert page.title == "Example feed", path
+        assert page.text.startswith("Item 0\nword"), path
+
+
 def test_web_fetch_truncation_note_stays_outside_the_fence(monkeypatch):
     from service.tools.untrusted import WEB_PAGE, begin_marker, end_marker
 

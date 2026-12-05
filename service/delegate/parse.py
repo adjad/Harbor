@@ -88,6 +88,10 @@ _MONTHS = {"january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3
            "nov": 11, "december": 12, "dec": 12}
 _WEEKDAY = re.compile(r"\b(this |next |on )?(" + "|".join(sorted(_WEEKDAYS, key=len, reverse=True))
                       + r")\b\.?", re.I)
+# "is Sam working on Friday?": whether Sam works that day, the whole question and nothing
+# else. "working on" is denied everywhere else ("what is Sam working on").
+_WORKING_ON_DAY = re.compile(r"^(?:is (\w+)|will (\w+) be) working on (?:this |next )?(?:"
+                             + "|".join(sorted(_WEEKDAYS, key=len, reverse=True)) + r")\b\W*$", re.I)
 _MONTH_DAY = re.compile(r"\b(" + "|".join(sorted(_MONTHS, key=len, reverse=True))
                         + r")\.? (\d{1,2})(?:st|nd|rd|th)?\b", re.I)
 _DAY_MONTH = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)? (?:of )?("
@@ -98,6 +102,17 @@ _CLOCK = re.compile(r"\b(?:at |around |by |from )?(\d{1,2})(?::(\d{2}))? ?(am|pm
 _CLOCK_24 = re.compile(r"\b(?:at |around |from )?([01]?\d|2[0-3]):([0-5]\d)\b")
 _CLOCK_AT = re.compile(r"\bat (\d{1,2})\b(?!\s*(?:min|minutes|mins|m\b|h\b|hr|hour|/|:))", re.I)
 _NOON = re.compile(r"\b(noon|midday|lunchtime|lunch)\b", re.I)
+# A bare "at 12" is noon only when nothing in the message speaks of the night, the evening
+# or the morning, however it is spelled ("friday night at 12", "at 12 tonight", "at 12
+# midnite", "at 12 2nite", "tomorrow mornin at 12", "at 12 in the morning" stay midnight).
+# An opening greeting ("Good morning, ...", "Mornin'! ...", "goodnight, ...") speaks of
+# none of them.
+_TWELVE_NIGHT = re.compile(r"night|\b(?:to|2|mid|over|late|good|week)?nite(?:s|time)?\b|\b(?:to|2)nyt\b"
+                           r"|mornin|\bmorn\b|evenin|\beve\b|\bnye\b|\ba\.m\b|\bthe am\b", re.I)
+_HELLO = r"(?:(?:hi|hey|hello)\b[,!.]? (?:\w+[,!.]? )?)?"     # "hi, ", "Hey Jo, "
+_DAYPART = r"(?:morn(?:in[g']?)?|evenin[g']?)"                # "morning", "mornin'", "morn", "evening"
+_GREETING = re.compile(r"^\s*" + _HELLO + _DAYPART + r"[,!]"                          # "Morning! ..."
+                       r"|(?:^|[.!?;])\s*" + _HELLO + r"good ?(?:" + _DAYPART + r"|night|nite)(?!\w)", re.I)
 _MINUTES = re.compile(r"\b(\d{1,3}) ?-? ?(?:min|mins|minutes|minute|m)\b", re.I)
 _HOURS = re.compile(r"\b(\d(?:\.\d)?|an|one|a|two|half an|half a) ?-? ?(?:h|hr|hrs|hour|hours)\b", re.I)
 _HALF_HOUR = re.compile(r"\bhalf (?:an )?hour\b", re.I)
@@ -157,6 +172,10 @@ def find_day(text: str, today: date) -> tuple[date | None, int | None]:
     return None, None
 
 
+def _twelve_is_midnight(text: str) -> bool:
+    return bool(_TWELVE_NIGHT.search(_GREETING.sub(" ", text)))
+
+
 def find_clock(text: str) -> int | None:
     """A clock time as minutes after midnight, or None."""
     if _NOON.search(text):
@@ -179,6 +198,8 @@ def find_clock(text: str) -> int | None:
         hour = int(match.group(1))
         if not 1 <= hour <= 12:
             return None
+        if hour == 12 and not _twelve_is_midnight(text):
+            return 12 * 60
         return ((hour % 12) + (12 if hour <= 7 else 0)) * 60
     return None
 
@@ -388,6 +409,9 @@ def classify(text: str, today: date) -> Parsed | None:
         return Parsed(K.LEAVE_NOTE, note=body)
     if len(clean) > MAX_TEXT:
         return Parsed(K.OTHER)
+    working = _WORKING_ON_DAY.match(clean)
+    if working and not denied(working.group(1) or working.group(2)):
+        return Parsed(K.AROUND_TODAY, day=find_day(clean, today)[0])
     if denied(clean):
         return Parsed(K.OTHER)
     if _HELP.match(clean):

@@ -16,10 +16,13 @@ confirmation card, which now shows the real text.
 Rules:
 - Deterministic: built from the stored turns only, never by a model.
 - Only Harbor's own answer: "this" is never bound to an answer that was itself
-  offering a draft ("Want me to send it?"); the model handles that draft.
+  offering or presenting a draft ("Want me to send it?", 'You could say: "..."');
+  the model handles that draft.
 - Only a pointer, never a new body: a request that says what to write or adds
   to it ("send this to mom: running late", "... with a note", "..., she'll love
   it", quotes, more than a dozen words) is left alone.
+- The answer as it is: a request for another version of it ("... but leave
+  out the essay", "... in Spanish", "... as a list") is left to the model.
 - Short-lived: a clarification chain of at most MAX_CHAIN turns, and each
   link is a short reply naming a recipient to Harbor's own question about who
   or how to send. "no", "never mind", "what's the weather", "tell her hi" and
@@ -53,6 +56,15 @@ _THING = (r"(?:this|that|these|those|the\s+above|all\s+(?:of\s+)?(?:this|that)|"
 _POINTER_THEN_DEST = re.compile(
     rf"\b{_VERB}(?:\s+(?:it\s+)?(?:over|along|on))?\s+{_THING}"
     rf"(?:\s+(?:over|along|on))?(?=\s*(?:to|with|over\s+to|via|by|through|on|please|[.!?]|$))", re.I)
+# A decline: "I'll pass on that", "pass on that.", "drop that", "let's drop
+# this." The request is the whole prompt, or follows "I'll", "we'd", "let's"
+# and the like, and nothing comes after the pointer but "one" or "please", so
+# "pass on this to Robin", "pass this on" and "can you pass on this?" read as before.
+_DECLINE = re.compile(
+    r"(?:^(?:(?:ok(?:ay)?|nah|no|actually|then|maybe|hmm)\s+)?"
+    r"|\b(?:(?:i|we)(?:['’]ll|['’]d|\s+will|\s+would)|i['’]m\s+(?:gonna|going\s+to)|let['’]?s)\s+)"
+    rf"(?:just\s+)?(?:pass\s+on\s+(?:this|that|these|those)|drop\s+{_THING})"
+    r"(?:\s+one)?(?:\s+to\s+be\s+honest)?(?:[\s,]+please)?\s*[.!]*$", re.I)
 # "text Trishy this", "send mom the above": verb, one or two name words, pointer, end.
 _DEST_THEN_POINTER = re.compile(
     rf"\b{_VERB}\s+(?!me\b)[\w'’.-]+(?:\s+[\w'’.-]+)?\s+{_THING}\s*[.!?]*\s*$", re.I)
@@ -92,11 +104,99 @@ _RELATIONS = {"mom", "mum", "mother", "dad", "father", "mama", "papa", "sister",
 _ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\+?[\d(][\d ()./-]{6,}\d")
 # Harbor already reported the send's outcome: the chain is over.
 _SEND_OUTCOME = re.compile(r"\b(?:sent|didn['’]?t\s+send|did\s+not\s+send|not\s+sent|scheduled|cancel(?:l)?ed)\b", re.I)
+# A "sent" or "scheduled" that only offers the send, inside a closing question
+# put as one: "Should this be sent to Robin or the family group?", "Do you want
+# it sent to Sam?", "Who would you like this sent to?", "... or sent now?". A
+# send told in any other order ("It was sent to Robin, anyone else?", "I have it
+# scheduled for 9, who else?") is still an outcome.
+_QUESTION_OPENS = re.compile(r"[\s*_]*(?:should|shall|would|could|can|do|did|who|whom)\b", re.I)
+_OFFERED = re.compile(
+    r"\b(?:should|shall|would|could|can)\s+(?:it|this|that|these|those|they|(?:the|your)\s+\w+)"
+    r"\s+be\s+(?:sent|scheduled)\b"
+    r"|\byou\s+(?:want|like)\s+(?:it|this|that|these|those|them)\s+(?:sent|scheduled)\b", re.I)
+_OFFERED_ALTERNATIVE = re.compile(r"\bor\s+(?:sent|scheduled)\b", re.I)
 
 # Harbor's answer that offers a draft of its own ("Want me to send it?").
 _DRAFT_OFFER = re.compile(
     r"\b(?:want\s+me\s+to|should\s+i|shall\s+i|would\s+you\s+like\s+me\s+to|ready\s+to\s+send|"
     r"here(?:'s|’s|\s+is)\s+(?:a|the|your)\s+draft)\b[^?]*\b(?:send|text|email|draft)\b", re.I)
+# The same "Here's a draft text for Sam" in the first line of a draft too long
+# for its lead to fall in the last 400 characters.
+_DRAFT_TITLE = re.compile(
+    r"\bhere(?:'s|’s|\s+is)\s+(?:a|the|your)\s+draft\b[^?\n]*\b(?:send|text|email|draft)\b", re.I)
+# The user asked Harbor for a message to send: "what should I text Robin to
+# say I'm late?", "how should I reply to Sam?", "help me write a text to Robin".
+# Not "what do I say to Siri", "what should I write in my cover letter" or
+# "what should I send Robin for her birthday": that answer is shared as it is.
+_ASKS_FOR_WORDS = re.compile(
+    r"\bwhat\s+(?:should|could|would|shall)\s+i\s+(?:text|message|email|reply|respond)\b"
+    r"|\bhow\s+(?:should|would|shall)\s+i\s+(?:reply|respond)\b"
+    r"|\b(?:write|draft|compose)\s+(?:me\s+)?(?:a|an)\s+(?:\w+\s+)?(?:text|message|reply|email)\b", re.I)
+# ...and Harbor's answer opens by handing that message over, with no closing
+# offer: 'You could say: "..."', "Sure! Here's a message you could send Robin:"
+# and the message below, 'Something like this works:' and nothing but the
+# quoted message. The lead ends its line with a colon or with one quoted span,
+# so "You can text "READY" to 55501 to confirm", "You could try leaving by
+# 8:15" and "Here's the latest message from Robin:" stay answers.
+_HANDS_OVER = re.compile(
+    r"[\s*_]*(?:[^\s.!?:,]+(?:[ \t]+[^\s.!?:,]+){0,2}[.!,]\s+)?(?:"
+    r"(?:you\s+(?:could|can|might)\s+(?:say|write|send|text)(?:\s+something\s+like)?"
+    r"(?:\s+(?:her|him|them|(?-i:[A-Z])[\w'’-]*))?"
+    r"|here(?:'s|’s|\s+is)\s+(?:a|an|one)\s+(?:\w+\s+){0,2}?(?:message|text|reply|email|note)"
+    r"\s+you\s+(?:could|can|might)\s+send(?:\s+to)?(?:\s+(?:her|him|them|(?-i:[A-Z])[\w'’-]*))?)"
+    r"[*_]*(?:[ \t]*:[*_]*[ \t]*\n|[ \t]*:?[*_]*[ \t]*[\"“][^\"“”\n]{8,}[\"”][.!]?[ \t]*(?:\n|$))"
+    r"|something\s+like(?:\s+this)?(?:\s+(?:works|would\s+work|could\s+work|might\s+work))?[*_]*"
+    r"[ \t]*:\s*[\"“][^\"“”]{8,}[\"”][.!]?\s*$)", re.I)
+# Harbor's answer opens by reporting what it just did: "Done, I sent your text
+# to Robin: ...", "Message sent to Robin Park ...", "Reminder set: ...",
+# "Okay, I've set a reminder ...". That sentence is no message to pass on; the
+# model finds the one meant. Not "Robin sent you the slides", "Done! Here's your
+# plan", "Scheduled for tomorrow:" or "I've created a study plan for you".
+_REPORTS_ACTION = re.compile(
+    r"(?:(?:done|all\s+set|ok(?:ay)?|sure|great|alright|got\s+it|perfect|no\s+problem|of\s+course)"
+    r"\s*[.!,—–-]+\s*)?"
+    r"(?:sent\s*[.!,—–-]|sent\s+(?:it|them|your|the)\b|sent\s+to\s+(?!you\b)"
+    r"|(?:message|text|email|e-mail|reply)\s+(?:sent|scheduled)\s+to\s+(?!you\b)"
+    r"|scheduled\s*:\s*(?:email|text)\s+to\b|scheduled\s*[.!]"
+    r"|reminder\s+(?:set|updated|added|created)\b"
+    r"|added\s+[\"“][^\"”]{1,80}[\"”]\s+to\s+your\s+(?:calendar|reminders)\b"
+    r"|handed\s+to\s+\w+\s+for\b"
+    r"|i(?:['’]ve|\s+have)?\s+(?:just\s+|now\s+|also\s+|(?:went|gone)\s+ahead\s+and\s+)?"
+    r"(?:(?:sent|texted|emailed|e-mailed|messaged|forwarded|replied)\b"
+    r"|scheduled\s+(?:it\b|(?:(?:your|the|a|an)\s+)?(?:text|message|email|reply|send|reminder)\b)"
+    r"|(?:set|added|created)\s+(?:a|an|the|your)\s+(?:\w+\s+){0,2}?(?:reminder|alarm|timer|event)\b"
+    r"|added\s+.{1,80}?\s+to\s+your\s+(?:calendar|reminders)\b))", re.I)
+# The user asks for a changed version: the model writes it. Another language
+# ("... in Spanish", not "in Spanish class"), a shorter or reworded text ("...
+# but shorter", "... translated"; not "to Robin to translate").
+_REWORDED = re.compile(
+    r"\bin\s+(?:spanish|french|german|italian|portuguese|chinese|mandarin|cantonese|japanese|korean|hindi|"
+    r"arabic|russian|vietnamese|tagalog|dutch|polish|turkish|hebrew|greek|ukrainian|thai|urdu|bengali|"
+    r"punjabi|tamil|telugu|farsi|persian|swahili)\b(?=\s*(?:\b(?:to|please|too|instead)\b|[.!?]|$))"
+    r"|\bbut\s+(?:summari[sz]e|translate|shorten|condense|reword|rephrase|simplify)\b"
+    r"|\b(?:shorter|shortened|summari[sz]ed|translated|condensed|reworded|rephrased|simplified)\b", re.I)
+# A list made of an answer that is not one: "... as a list", "... as bullet points".
+_AS_LIST = re.compile(r"\b(?:as|in)\s+(?:a\s+)?(?:(?:bullet(?:ed)?|numbered)\s+)?(?:list|bullets|bullet\s+points)\b",
+                      re.I)
+_LIST_LINE = re.compile(r"^\s*(?:-|\d+[.)])\s", re.M)
+# Part of the answer left out or picked out: "... but leave out the essay",
+# "... without the dinner part", "... but only the morning part". What follows
+# "the" must name part of the answer: "part", "line", "first"..., or words that
+# are all in it ("the problem set"). "Everyone except the kids", "the group but
+# only the adults", "skip the group chat" and "without the formatting" are not.
+_PART_OF = re.compile(
+    r"\b(?:leav(?:e|ing)\s+(?:out|off)|(?:tak(?:e|ing)|cut(?:ting)?)\s+out|without|minus|excluding|"
+    r"except(?:\s+for)?|skip(?:ping)?|but\s+(?:only|just))\s+(?:the|that|those|these)\s+"
+    r"((?:(?!(?:to|and|but|or|please|in|on|via|with|from)\b)[A-Za-z][\w'’-]*\s*){1,3})"
+    r"|\bleav(?:e|ing)\s+(?:the|that|those|these)\s+((?:[A-Za-z][\w'’-]*\s+){1,3}?)out\b", re.I)
+_PART_WORDS = {"part", "parts", "bit", "bits", "section", "sections", "line", "lines", "item", "items",
+               "paragraph", "paragraphs", "sentence", "sentences", "bullet", "bullets", "point", "points",
+               "stuff", "rest", "end", "beginning", "intro", "details", "highlights", "gist", "times",
+               "first", "last", "second", "third", "final", "top", "bottom", "middle",
+               "morning", "afternoon", "evening"}
+_NOT_PART = {"one", "ones", "two", "three", "her", "his", "him", "our", "your", "their", "them", "all", "any",
+             "other", "others", "thing", "things", "new", "old", "kids", "children", "parents", "guys", "girls",
+             "boys", "adults", "family", "group", "team", "everyone"}
 # Closing lines that speak to the user, not to whoever gets the message.
 _CLOSING_OFFER = re.compile(
     r"^\s*(?:i\s+hope\b|let\s+me\s+know\b|would\s+you\s+like\b|want\s+me\s+to\b|"
@@ -108,6 +208,11 @@ def points_at_answer(prompt: str) -> bool:
     """True when the prompt sends "this" (Harbor's answer) somewhere."""
     text = (prompt or "").strip()
     if not text or _OWN_BODY.search(text) or len(text.split()) > _MAX_POINTER_WORDS:
+        return False
+    # A decline after a send request ("Send this to Sam. I'll pass on that.")
+    # turns down something else, so the send stands.
+    decline = _DECLINE.search(text)
+    if decline and not points_at_answer(text[:decline.start()]):
         return False
     return bool(_POINTER_THEN_DEST.search(text) or _DEST_THEN_POINTER.search(text))
 
@@ -123,7 +228,18 @@ def _asks(reply: str) -> bool:
     """Harbor's reply ends by asking something, with no send outcome reported."""
     reply = reply or ""
     end = reply.rfind("?")
-    return end >= len(reply) - 300 and end >= 0 and not _SEND_OUTCOME.search(reply)
+    if not (end >= len(reply) - 300 and end >= 0):
+        return False
+    # Every send word must sit in the final question (after the last sentence
+    # end before its "?"), and only offer the send there.
+    start = max(reply.rfind(c, 0, end) for c in ".!?\n") + 1
+    question = reply[start:end]
+    offers = ([m.span() for m in _OFFERED.finditer(question)]
+              if _QUESTION_OPENS.match(question) else [])
+    if offers:
+        offers += [m.span() for m in _OFFERED_ALTERNATIVE.finditer(question)]
+    return all(any(a <= m.start() - start and m.end() - start <= b for a, b in offers)
+               for m in _SEND_OUTCOME.finditer(reply))
 
 
 def _names_recipient(prompt: str, question: str) -> bool:
@@ -196,6 +312,27 @@ def for_text(answer: str) -> str:
     return "\n\n".join(paragraphs).strip()
 
 
+def _stem(word: str) -> str:
+    word = word.lower()
+    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
+
+
+def _changes_answer(prompt: str, text: str) -> bool:
+    """The request asks for another version of the answer `text` (part of it,
+    another language, a list), which the model writes, not the answer as is."""
+    if _REWORDED.search(prompt or ""):
+        return True
+    if _AS_LIST.search(prompt or "") and len(_LIST_LINE.findall(text)) < 2:
+        return True
+    words = {_stem(w) for w in re.findall(r"[A-Za-z][\w'’-]*", text)}
+    for m in _PART_OF.finditer(prompt or ""):
+        named = [w.lower() for w in re.findall(r"[A-Za-z][\w'’-]*", m.group(1) or m.group(2))]
+        own = [w for w in named if len(w) > 2 and w not in _NOT_PART]
+        if any(w in _PART_WORDS for w in named) or (own and all(_stem(w) in words for w in own)):
+            return True
+    return False
+
+
 def referent(exchanges: list[tuple[str, str]], prompt: str) -> str | None:
     """The answer "this" points at for the current prompt, ready to send, or None.
 
@@ -221,12 +358,17 @@ def referent(exchanges: list[tuple[str, str]], prompt: str) -> str | None:
         start -= 1
     if start == 0 or len(exchanges) - start + 1 > MAX_CHAIN:
         return None
-    answer = exchanges[start - 1][1]
-    if _DRAFT_OFFER.search(answer[-400:]):
+    asked, answer = exchanges[start - 1]
+    if (_DRAFT_OFFER.search(answer[-400:]) or _DRAFT_TITLE.search(answer.lstrip().split("\n", 1)[0])
+            or (_ASKS_FOR_WORDS.search(asked) and _HANDS_OVER.match(answer))):
         return None
     text = for_text(answer)
     if text.endswith("?"):
         return None  # Harbor's own question is not something to send on
+    if _REPORTS_ACTION.match(text[:160]):
+        return None  # "Done, I sent your text to Robin": a receipt, not a message
+    if any(_changes_answer(user, text) for user in [u for u, _ in exchanges[start:]] + [prompt]):
+        return None  # "... but leave out the essay": the model writes that version
     return text if _MIN_REFERENT <= len(text) <= _MAX_REFERENT else None
 
 

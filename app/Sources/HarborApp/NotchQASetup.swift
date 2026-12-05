@@ -25,7 +25,7 @@ enum NotchQASetup {
     static func status(ram: Int = 24, ready: Bool = false, bundled: Bool = true, installed: Bool = false,
                        fits: Bool = true) -> SetupStatus {
         let label = "Gemma Harbor · 4-bit (oQ4e) + MTP"
-        let tooSmall = "Harbor's models need a Mac with at least 16 GB of memory, and this one has \(ram) GB. "
+        let tooSmall = "Harbor's models need a Mac with at least 8 GB of memory, and this one has \(ram) GB. "
             + "If you already run a smaller model in another app, such as Ollama or LM Studio, you can connect it in the detailed setup."
         let models: [String: Any] = [
             "source": "engine",
@@ -97,7 +97,7 @@ enum NotchQASetup {
                                                              message: "The connection to Hugging Face dropped.")])),
             ("setup-finishing", model(status(), downloads: [task("completed", done: 5.5e9)])),
             ("setup-ready", model(status(ready: true, installed: true))),
-            ("setup-no-fit", model(status(ram: 8, fits: false))),
+            ("setup-no-fit", model(status(ram: 4, fits: false))),
             ("setup-external", model(status(bundled: false))),
         ]
         return set.map { name, setup in

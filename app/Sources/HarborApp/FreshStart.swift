@@ -123,7 +123,8 @@ enum FreshStart {
             return Outcome(result: .skipped("not Harbor's own app, or a test or QA run"))
         }
         if hasRun(id: id, home: home, defaults: defaults) { return Outcome(result: .skipped("already ran")) }
-        // A committed /resetharbor finishes first; that launch is a first run anyway.
+        // A committed /resetharbor finishes first; that launch is a first run anyway, and its
+        // clear records this as run (HarborReset.clearDefaultsForResetLaunch).
         if case .valid = HarborReset.readMarker(HarborReset.markerURL(home: home).path) {
             return Outcome(result: .skipped("a reset is pending"))
         }

@@ -303,6 +303,56 @@ def _slash_is_not_division(t: str) -> bool:
     return (a, b) == (24, 7) or (a <= 31 and b <= 31)
 
 
+# "What is 48271 times 9173? Use the calculator." names the calculator, but the
+# grammars above need the whole sentence to be the sum, so the small model
+# answered from its head ("442,617,083"). Only the sum and the instruction may
+# be there: numbers joined by + - * / x × ÷ ^ or their words, or "N% of M", in
+# the form the calculate tool reads as written. Money, roots, powers, the
+# Calculator app, a how-to, "don't", or a second clause keep their old route.
+_CALC_NUM = r"-?\d+(?:,\d{3})*(?:\.\d+)?"
+_CALC_OP = (r"(?:\s*[+*×÷^]\s*|\s+(?:x|-|plus|minus|times|multiplied\s+by|divided\s+by|over)\s+|"
+            r"\s*/\s*)")
+_CALC_SUM = (rf"(?P<sum>{_CALC_NUM}(?:{_CALC_OP}{_CALC_NUM})+|"
+             rf"{_CALC_NUM}\s*(?:%|percent)\s+of\s+{_CALC_NUM})")
+_CALCULATOR = r"(?:(?:the|a|your)\s+)?(?:calculator|calculate(?:\s+tool)?)"
+_CALC_RESULT = (r"(?:,?\s*(?:(?:and\s+)?then\s+|and\s+)?(?:tell|give|show)\s+me\s+(?:the\s+)?"
+                r"(?:result|answer|product|total|sum))?")
+_CALC_NAMED = [
+    # "Use the calculate tool to work out 48271 * 9173, then tell me the result."
+    re.compile(rf"{_PREFIX}use\s+{_CALCULATOR}(?:\s+to\s+(?:work\s+out|compute|calculate|find|get|"
+               rf"figure\s+out|evaluate|solve|do)\s+|\s+(?:for|on)\s+|\s*[:.!;,]\s*{_LEAD})"
+               rf"{_CALC_SUM}{_CALC_RESULT}", re.I),
+    # "Using the calculator, what is 48271 times 9173?"
+    re.compile(rf"{_PREFIX}(?:using|with)\s+{_CALCULATOR},?\s+{_LEAD}{_CALC_SUM}{_CALC_RESULT}", re.I),
+    # "What is 48271 times 9173? Use the calculator." / "... using a calculator"
+    re.compile(rf"{_PREFIX}{_LEAD}{_CALC_SUM}{_CALC_RESULT}\s*[,.?!:;—–]?\s*"
+               rf"(?:(?:please\s+)?use|using|with|on)\s+{_CALCULATOR}(?:\s+for\s+(?:this|that|it))?", re.I),
+    # "Calculate 48271 * 9173."
+    re.compile(rf"{_PREFIX}calculate\s+{_CALC_SUM}{_CALC_RESULT}", re.I),
+]
+
+
+def explicit_calculation(text: str) -> str:
+    """The sum, as written, when the request names the calculator (or says
+    "calculate") and is otherwise exactly that sum; "" for anything else."""
+    t = mask_quoted(text or "").strip()
+    if re.search(r"[\r\n\u2028\u2029]", t):
+        return ""
+    t = re.sub(r"\s+", " ", re.sub(r"[’]", "'", t))
+    t = re.sub(r",?\s*(?:please|thanks|thank you)$", "", re.sub(r"[\s.!?]+$", "", t), flags=re.I)
+    for rx in _CALC_NAMED:
+        m = rx.fullmatch(t.strip())
+        if m and not _slash_is_not_division(m["sum"]):
+            return m["sum"]
+    return ""
+
+
+def explicit_calculation_claim(text: str) -> CommonClaim | None:
+    if not explicit_calculation(text):
+        return None
+    return CommonClaim(("calculate",), "named calculator with one sum -> calculate", force="calculate")
+
+
 def _compute(t: str) -> CommonClaim | None:
     for rx in (_PERCENT, _ROOT, _POWER, _ARITH):
         if rx.fullmatch(t) and not (rx is _ARITH and _slash_is_not_division(t)):

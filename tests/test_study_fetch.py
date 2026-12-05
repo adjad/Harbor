@@ -89,6 +89,17 @@ def test_plain_text_is_kept_and_a_page_without_blocks_falls_back():
     assert fetch.readable("<html><body><div>Just words here</div></body></html>")[1] == "Just words here"
 
 
+def test_a_body_wrapped_in_one_form_is_still_read():
+    # Classic ASP.NET and SharePoint pages wrap the whole body in one form.
+    title, text = fetch.readable(
+        "<html><head><title>Example County</title></head><body><form id='aspnetForm'>"
+        "<h1>Program overview</h1><p>The program serves 1200 households.</p>"
+        "<select><option>English</option></select><textarea>Type a note</textarea>"
+        "<button>Submit</button><p>Applications open in March.</p></form></body></html>")
+    assert title == "Example County"
+    assert text == "# Program overview\n\nThe program serves 1200 households.\n\nApplications open in March."
+
+
 def test_plain_text_pages(web):
     web({("news.example.org", "/a.txt"): httpx.Response(200, headers={"content-type": "text/plain"},
                                                         text="  Line one.\nLine two.  ")})

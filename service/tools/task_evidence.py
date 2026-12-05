@@ -259,7 +259,8 @@ async def collect_task_evidence(period: str = "today", email_account: str = "", 
     from service.tools.timeranges import BadPeriod, resolve_span
     now = time.time()
     try:
-        start, end, _ = resolve_span(period or "today", now=dt.datetime.fromtimestamp(now))
+        start, end, _ = resolve_span(period or "today", now=dt.datetime.fromtimestamp(now),
+                                     bare_day_this_month=True)
     except (BadPeriod, ValueError, OverflowError, OSError) as exc:
         return f"(error: unsupported priority task window: {exc}; no sources were read.)"
     if end <= now or end - start > 62 * 86400:

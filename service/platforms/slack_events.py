@@ -159,13 +159,28 @@ class SeenSet:
 
 # -- outbound text ----------------------------------------------------------------
 
-# Slack's broadcast and group pings: <!here>, <!channel>, <!everyone>, <!subteam^S…>
-# (with or without a |label). Sent as typed they notify a whole channel or group.
-_BROADCAST_OUT = re.compile(r"<!(?:here|channel|everyone|subteam\^[^>|]*)(?:\|[^>]*)?>", re.I)
+# Slack's broadcast and group pings (<!here>, <!channel>, <!everyone>,
+# <!subteam^S…>) sent as typed notify a whole channel or group; escaped, they
+# post as plain text. Sent with parse "none" and link_names off, a plain "@here"
+# stays plain too.
+
+# One person's mention, <@U…> or <@W…> with an optional |label: left as typed.
+_PERSON_OUT = re.compile(r"<@[UW][A-Z0-9]+(?:\|[^<>]*)?>")
 
 
-def neutralise_broadcasts(text: str) -> str:
-    """Escape broadcast pings so they post as plain text and notify no one.
-    Sent with parse "none" and link_names off, a plain "@here" stays plain too."""
-    return _BROADCAST_OUT.sub(lambda m: m.group(0).replace("<", "&lt;").replace(">", "&gt;"),
-                              str(text or ""))
+def _escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def escape_outbound(text: str) -> str:
+    """The text as Slack must receive it to show it as typed: &, < and >
+    escaped (Slack reads them as markup), so a link with its own label, a
+    channel link, a date, an entity or a broadcast ping posts as plain text.
+    Only one person's mention (<@U…>) is left as typed."""
+    text = str(text or "")
+    out, last = [], 0
+    for match in _PERSON_OUT.finditer(text):
+        out += [_escape(text[last:match.start()]), match.group(0)]
+        last = match.end()
+    out.append(_escape(text[last:]))
+    return "".join(out)

@@ -39,6 +39,16 @@ enum MailMemoryChecks {
         check(month.dueLabel(now: now, calendar: cal, locale: us) == "in October", "month label")
         let week = MailSuggestion.parse(["mode": "live", "suggestions": [row(6, "Send ch. 3", due: "2026-11-08", precision: "week")]])!.items[0]
         check(week.dueLabel(now: now, calendar: cal, locale: us) == "week of Nov 2", "week label: \(week.dueLabel(now: now, calendar: cal, locale: us))")
+        // The service's due date is a Gregorian ISO date whatever calendar the person
+        // uses: under the Buddhist calendar 2027-07-02 is still Friday 2 July, in 2570 BE
+        // (it was read as 2027 BE, centuries earlier, with another weekday).
+        var buddhist = Calendar(identifier: .buddhist)
+        buddhist.timeZone = cal.timeZone
+        let buddhistLabel = item.dueLabel(now: now, calendar: buddhist, locale: us)
+        check(buddhistLabel.hasPrefix("Fri, Jul 2") && buddhistLabel.contains("2570"),
+              "Buddhist-calendar day label: \(buddhistLabel)")
+        check(week.dueLabel(now: now, calendar: buddhist, locale: us) == "week of Nov 2",
+              "Buddhist-calendar week label: \(week.dueLabel(now: now, calendar: buddhist, locale: us))")
         check(item.detail == "From Quayside · “Your lease”", "detail")
         let mine = MailSuggestion.parse(["mode": "live", "suggestions": [row(7, "Q4 forecast", from: "you")]])!.items[0]
         check(mine.detail.hasPrefix("From your email"), "own sent mail")

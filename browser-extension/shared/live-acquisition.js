@@ -428,7 +428,14 @@
     closed(data, ['format', 'url', 'title', 'blocks', 'stats']);
     check(data.format === FORMAT && Array.isArray(data.blocks) && data.blocks.length <= LIMITS.blocks);
     const counts = {};
-    const again = (value, max) => truncate(F.redact(text(value, max), counts), max);
+    const again = (value, max) => {
+      const input = text(value, max), hits = {};
+      const out = F.redact(input, hits);
+      // The collector already redacted and counted its text; hits that leave
+      // it unchanged are rules re-matching their own MARK, not new secrets.
+      if (out !== F.normalize(input)) for (const [k, v] of Object.entries(hits)) counts[k] = (counts[k] || 0) + v;
+      return truncate(out, max);
+    };
     const stats = data.stats;
     closed(stats, ['visited', 'excluded', 'redactions', 'truncated', 'truncation', 'shadow_roots',
       'frames', 'urls_withheld', 'unlabeled_controls', 'editable_document']);

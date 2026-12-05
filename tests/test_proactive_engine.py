@@ -179,6 +179,18 @@ def test_the_three_examples_become_todos_and_cards(store):
     assert view["summary"]
 
 
+def test_a_to_do_names_the_email_or_text_it_was_made_from(store):
+    """The app tells two emails from one sender apart by it (BriefReady.emailTodos)."""
+    run(store, FakeModel())
+    view = snap(store)
+    threads = {t["who"]: t["id"] for t in view["threads"]}
+    cards = {c["sources"][0]["who"]: c["sources"][0]["ref"] for c in view["cards"]}
+    coffee = next(t for t in view["todos"] if t["source"] == "mail" and "coffee" in t["title"].casefold())
+    mom = next(t for t in view["todos"] if t["source"] == "messages")
+    assert coffee["ref"] and threads["Sam Lee"] == "thread:" + coffee["ref"] and cards["Sam Lee"] == coffee["ref"]
+    assert mom["ref"] and threads["Mom"] == "thread:" + mom["ref"] and cards["Mom"] == mom["ref"]
+
+
 def test_without_a_model_the_examples_still_become_todos(store):
     async def no_model(system, material, abort, tokens):
         return None                      # not resident, and no turn running

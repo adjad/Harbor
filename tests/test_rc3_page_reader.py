@@ -176,3 +176,15 @@ def test_a_file_behind_the_window_is_bounded_before_it_is_read():
     assert "text.utf8.count < maxFileBytes" in read_file
     assert read_file.index("size <= maxFileBytes") < read_file.index("String(contentsOf: url")
     assert "resourceValues(forKeys: [.fileSizeKey])" in read_file
+
+
+def test_markup_files_are_read_from_the_window_not_as_raw_source():
+    """An RTF or HTML file loaded as UTF-8 is its markup (control words, \\'e9
+    escapes, tags), and the file path wins over the window's own text and its
+    anchors. Those windows are read through the Accessibility tree instead."""
+    read_file = _body(_reader(), "static func readFile(at url: URL) -> String?")
+    listed = re.search(r"let plain: Set<String> = \[([^\]]*)\]", read_file)
+    assert listed, "readFile lists the plain-text extensions it loads"
+    extensions = set(re.findall(r'"([a-z]+)"', listed.group(1)))
+    assert {"txt", "md", "csv", "json"} <= extensions
+    assert not extensions & {"rtf", "rtfd", "html", "htm"}

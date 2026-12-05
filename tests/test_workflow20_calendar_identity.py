@@ -136,6 +136,40 @@ def test_manual_reminder_mirror_collapse_is_unchanged():
     assert A._collapse_schedule_rows([native, manual]) == [manual]
 
 
+def _google_task(ident, account, due_ts, title="Submit timesheet"):
+    row_id = f"gtask:{ident}"
+    return {"id": row_id, "source": "google_tasks", "source_id": row_id, "account": account,
+            "title": title, "when_ts": due_ts, "all_day": True, "kind": "reminder", "status": "active",
+            "due_date": datetime.fromtimestamp(due_ts, ZONE).date().isoformat()}
+
+
+def test_google_tasks_sharing_a_title_and_date_are_each_kept():
+    due = NOW.replace(hour=23, minute=59).timestamp() + 2 * 86400
+    work = _google_task("aaa:l1:t1", "work@example.test", due)
+    home = _google_task("bbb:l2:t2", "home@example.test", due)
+    apple = {"id": "r-1", "source": "reminders", "source_id": "apple-1", "title": "Submit timesheet",
+             "when_ts": due, "all_day": True, "kind": "reminder"}
+    kept = A._collapse_schedule_rows([work, home, apple])
+    assert sorted(r["id"] for r in kept) == ["gtask:aaa:l1:t1", "gtask:bbb:l2:t2", "r-1"]
+    assert A._collapse_schedule_rows([work, dict(work)]) == [work]
+
+
+def test_upcoming_lists_every_google_task_that_shares_a_title_and_date(isolated, monkeypatch):
+    from service import google_tasks_source
+    from service.assistant.verified_reminders import due_timestamp
+    day = (NOW + timedelta(days=2)).date().isoformat()
+    due = due_timestamp({"all_day": True, "due_date": day})
+    isolated.add_manual("Pay rent", due, all_day=True, due_date=day)
+    tasks = [_google_task("aaa:l1:t1", "work@example.test", due),
+             _google_task("bbb:l2:t2", "home@example.test", due),
+             _google_task("aaa:l1:t3", "work@example.test", due, title="Pay rent")]
+    monkeypatch.setattr(google_tasks_source, "rows", lambda accounts=None: [dict(t) for t in tasks])
+    monkeypatch.setattr(google_tasks_source, "gap_notes", lambda **kw: [])
+    result = dispatch(days=7)
+    assert result.count("Submit timesheet") == 2, result
+    assert result.count("Pay rent") == 2, result
+
+
 def test_raw_and_normal_read_duplicate_not_counted_twice(isolated):
     isolated.sync_source("calendar", [event("one")])
     assert ": 1 event" in dispatch(period="today", calendar_only=True)

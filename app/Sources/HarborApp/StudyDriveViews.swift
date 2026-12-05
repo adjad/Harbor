@@ -232,7 +232,9 @@ struct StudySourcesSection: View {
         retrying = source.id
         retryNotice = nil
         Task {
-            let ok = await study.addDriveFile(id: fileID, courseId: source.courseID)
+            // A deck Find materials added keeps its own kind and link: name the row to read again.
+            let ok = await study.addDriveFile(id: fileID, courseId: source.courseID,
+                                              sourceId: source.kind == "drive" ? nil : source.id)
             if !ok {
                 retryNotice = (source.id, study.driveNotice ?? StudyText.driveConnectHint)
             }
@@ -332,10 +334,7 @@ private struct StudySourceRow: View {
         .onHover { hovering = $0 }
     }
 
-    private var kindName: String {
-        if source.kind == "page" { return "School page" }
-        return source.isSlides ? "Google Slides" : "Google Doc"
-    }
+    private var kindName: String { source.kindName }
 
     private var label: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {

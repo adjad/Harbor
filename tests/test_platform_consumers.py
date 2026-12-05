@@ -129,6 +129,15 @@ def test_thread_reply_to_the_owner_counts_other_threads_do_not():
     assert [(i.sender, i.reason) for i in found] == [("Lee Fox", "thread_reply")]
 
 
+@pytest.mark.parametrize("chatter", [299, 450, 1200])
+def test_a_busy_channel_never_pushes_an_unanswered_dm_out(chatter):
+    dm = msg("D300", "Can you review the budget sheet before Friday?", ago=2 * 86400, url=LINK)
+    noise = [msg("C100", f"Lunch spot idea number {n}", sender="Ari Moss", ago=80000 - n * 50)
+             for n in range(chatter)]
+    connect_slack([dm, *noise])
+    assert [(i.context, i.reason) for i in chat_attention.items(NOW)] == [("Slack · Jo Park", "direct_request")]
+
+
 def test_noise_and_sign_in_codes_never_listed():
     connect_slack([
         msg("D300", "Your verification code is 482913. It expires in 10 minutes.", ago=300),
@@ -204,6 +213,32 @@ def test_day_and_needs_you_carry_the_chat_with_its_open_link():
     needs = [i for i in workspace["needs_you"]["items"] if i["kind"] == "chat"]
     assert needs == [dict(needs[0], text="2 Slack messages from Jo Park", url=LINK)]
     assert len(needs[0]["fingerprint"]) == 24 and needs[0]["id"].startswith("chats:")
+
+
+def _chat_and_mail_evidence(chats, emails):
+    chat_records = [dict(id=f"chats:c{n}", title=f"Can you check item {n}?", quote=f"Can you check item {n}?",
+                         reference=f"slack:C100:m{n}", received_ts=NOW - 600 - n, sender=f"Sam Lee{n}",
+                         person=True, replied=False, app="Slack", chat="#proj7", url="",
+                         review_reason="Needs you in Slack; review the original before choosing an action.")
+                    for n in range(chats)]
+    mail_records = [dict(id=f"email:e{n}", title=f"Budget question {n}", quote=f"Could you send the budget {n}?",
+                         reference=f"mail:e{n}", received_ts=NOW - 3600 - n, sender=f"Dana Fox{n}",
+                         person=True, replied=False, review_reason="A person wrote to you; review the reply.")
+                    for n in range(emails)]
+    return {"chats": dict(ready=True, records=chat_records), "email": dict(ready=True, records=mail_records)}
+
+
+@pytest.mark.parametrize("chats", [8, 90])
+def test_chats_rank_after_mail_in_the_day_and_needs_you(chats):
+    day = datetime.fromtimestamp(NOW, ZoneInfo(ZONE)).date().isoformat()
+    workspace = daily_workspace.assess(day, ZONE, _state(day), _chat_and_mail_evidence(chats, 5), now=NOW)
+    sources = [i["source"] for i in workspace["attention"]]
+    assert sources[:5] == ["email"] * 5 and set(sources[5:]) == {"chats"}
+    assert [i["kind"] for i in workspace["needs_you"]["items"]][:4] == ["mail"] * 4
+    # The review block's first members are the emails, not eight Slack messages.
+    reviews = [b for b in workspace["proposed_plan"]["blocks"] if b.get("members")]
+    assert len(reviews) == 1
+    assert all(m["sender"].startswith("Dana Fox") for m in reviews[0]["members"][:5])
 
 
 def test_day_has_no_chat_row_when_nothing_is_connected():

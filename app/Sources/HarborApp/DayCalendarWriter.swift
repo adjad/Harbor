@@ -19,6 +19,8 @@ import Foundation
 //   for. Without it nothing is written and the Settings row says so; it never asks on
 //   its own, only when the person turns the sync on.
 // - IMPORTANT: one run at a time. A plan that arrives meanwhile is run right after.
+// - IMPORTANT: a run's new event store that has loaded fewer calendars than the long-lived one
+//   (just after wake) writes and removes nothing; the next plan tries again.
 
 extension TodayPlan {
     /// Day's blocks as the sync reads them.
@@ -61,6 +63,9 @@ final class DayCalendarWriter {
     private var running = false
     private var again = false
     private var settingsObserver: NSObjectProtocol?
+    /// Kept for the life of the app and only counted, so a run can tell a new store that has not
+    /// loaded every calendar yet (DayCalendarSync.storeIsWhole). Made once Calendar is allowed.
+    private var referenceStore: EKEventStore?
 
     private init() {}
 
@@ -101,8 +106,10 @@ final class DayCalendarWriter {
             // and that is still ahead goes, nothing else.
             guard DayCalendarSyncSettings.offAction(enabled: false,
                     wroteEvents: DayCalendarSyncSettings.wroteEvents()) == .removeOnce else { return }
+            let (expectedCalendars, chosenExpected) = expectedLoad(chosen: chosen)
             let result = await Task.detached(priority: .utility) {
-                Self.apply(.removeAll, calendarID: chosen, now: now, install: install)
+                Self.apply(.removeAll, calendarID: chosen, now: now, install: install,
+                           expectedCalendars: expectedCalendars, chosenExpected: chosenExpected)
             }.value
             // Cleared only once the removal went through: with Calendar access gone it fails at
             // once (no EventKit work), and the next plan tries again (Auditor, b37a4421).
@@ -118,12 +125,23 @@ final class DayCalendarWriter {
               scope.upperBound > now else { return }   // a day that is over is history
         let wanted = DayCalendarSync.wanted(from: plan.calendarSyncInputs)
         let canRemove = plan.calendarSyncCanRemove
+        let (expectedCalendars, chosenExpected) = expectedLoad(chosen: chosen)
         let result = await Task.detached(priority: .utility) {
             Self.apply(.sync(wanted: wanted, scope: scope, canRemove: canRemove), calendarID: chosen, now: now,
-                       install: install)
+                       install: install, expectedCalendars: expectedCalendars, chosenExpected: chosenExpected)
         }.value
         problem = result.problem
         if result.changed { didWrite?() }
+    }
+
+    /// What the long-lived store holds: how many calendars, and whether the chosen one is among them.
+    /// Without full access nothing is made or read, and the run's own access check answers.
+    private func expectedLoad(chosen: String?) -> (calendars: Int, hasChosen: Bool) {
+        guard Self.fullAccess else { return (0, false) }
+        let store = referenceStore ?? EKEventStore()
+        referenceStore = store
+        let hasChosen = chosen.map { store.calendar(withIdentifier: $0) != nil } ?? false
+        return (store.calendars(for: .event).count, hasChosen)
     }
 
     // MARK: EventKit
@@ -141,9 +159,18 @@ final class DayCalendarWriter {
     nonisolated static var fullAccess: Bool { EKEventStore.authorizationStatus(for: .event) == .fullAccess }
 
     /// Reads Harbor's own events, plans, and applies the plan with its own event store.
-    nonisolated static func apply(_ job: Job, calendarID: String?, now: Double, install: String) -> Result {
+    /// `expectedCalendars` and `chosenExpected` are what the long-lived store holds (expectedLoad).
+    nonisolated static func apply(_ job: Job, calendarID: String?, now: Double, install: String,
+                                  expectedCalendars: Int, chosenExpected: Bool) -> Result {
         guard fullAccess else { return Result(problem: "Harbor needs full Calendar access to add to your calendar.") }
         let store = EKEventStore()
+        let chosenLoaded = calendarID.map { store.calendar(withIdentifier: $0) != nil } ?? false
+        guard DayCalendarSync.storeIsWhole(loaded: store.calendars(for: .event).count, expected: expectedCalendars,
+                                           chosenLoaded: chosenLoaded, chosenExpected: chosenExpected) else {
+            // Partly loaded (just after wake): nothing is written or removed, and with a problem the
+            // removal keeps its flag. The next plan tries again.
+            return Result(problem: "Calendar is still loading. Harbor will add your blocks once it has.")
+        }
         let from = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: now)).addingTimeInterval(-86400)
         let until = from.addingTimeInterval(60 * 86400)
         let events = store.events(matching: store.predicateForEvents(withStart: from, end: until, calendars: nil))

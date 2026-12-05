@@ -245,6 +245,7 @@ def test_search_coverage_states_the_real_notes_limit():
     ("cancel_event", {"when_iso"}),
     ("complete_reminder", {"expected_id"}),
     ("clear_reminders", {"scope", "expected_ids"}),
+    ("clear_past_reminders", {"expected_ids"}),
     ("daily_brief", {"location", "period", "query"}),
     ("view_emails", {"period", "strict_match", "mailbox"}),
     ("view_messages", {"period", "conversation"}),

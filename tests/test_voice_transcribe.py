@@ -425,6 +425,41 @@ def test_endpoint_says_busy_only_for_a_busy_engine():
             assert "this Mac" in caught.value.detail and "busy" not in caught.value.detail
 
 
+class SlowClient(StubClient):
+    async def chat(self, model, messages, **kwargs):
+        self.calls.append({"model": model, "messages": messages, **kwargs})
+        await asyncio.sleep(30)
+
+
+def test_a_call_starved_by_a_long_engine_wait_is_busy_not_too_slow(checkpoint):
+    """Most of the budget went to waiting on other work: "busy, try again", not "try a shorter one"."""
+    import time
+    from service import main
+    from service.inference.throughput import BUSY_MESSAGE, EngineBusy
+    client = SlowClient(checkpoint())
+    key = client.activity_key(MODEL)
+
+    async def scenario():
+        idle.begin(key)
+        asyncio.get_running_loop().call_later(0.8, idle.end, key)
+        await V._ask_model(wav(1.0), client, MODEL, time.monotonic() + 1.0)
+    with pytest.raises(EngineBusy) as caught:
+        run(scenario())
+    assert len(client.calls) == 1
+    assert main._voice_timeout_detail(caught.value) == BUSY_MESSAGE
+
+
+def test_a_call_that_runs_out_of_its_own_time_is_too_slow(checkpoint):
+    import time
+    from service import main
+    from service.inference.throughput import BUSY_MESSAGE, LocalTooSlow
+    client = SlowClient(checkpoint())
+    with pytest.raises(LocalTooSlow) as caught:
+        run(V._ask_model(wav(1.0), client, MODEL, time.monotonic() + 0.6))
+    with patch("service.inference.remote_policy.remote_only_profile", return_value=None):
+        assert main._voice_timeout_detail(caught.value) != BUSY_MESSAGE
+
+
 def test_endpoint_does_not_blame_this_mac_for_a_late_cloud_model():
     """In cloud-everything mode the cloud model hears the clip: running late is its time, not this Mac's."""
     from fastapi import HTTPException

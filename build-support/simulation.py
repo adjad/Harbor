@@ -103,6 +103,7 @@ def main():
              "DocumentAttachmentChecks.swift"),
             ("chat-debug-archive", ["ChatDebugArchive.swift"], "ChatDebugArchiveChecks.swift"),
             ("script-runner-html", ["ScriptRunner.swift"], "ScriptRunnerHTMLChecks.swift"),
+            ("proactive", ["ProactiveModels.swift", "NotchDay.swift", "BriefSummary.swift"], "ProactiveChecks.swift"),
         ):
             binary = str(build / (os.environ["HARBOR_BUILD_FIXTURE_PREFIX"] + "-" + name))
             result.extend([

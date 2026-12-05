@@ -973,3 +973,83 @@ def test_a_write_makes_the_next_browse_re_read_notes(app):
     assert not notes_tools.notes_change_pending()
     search()
     assert len(fake.requests) == 1
+
+
+# What the parser made of each stamp before decimal commas were read, recorded
+# from that code: (stamp, the snapshot's modified_at or "malformed", _parse's ts
+# or "skipped"). Every one keeps its result.
+_STAMPS_KEPT = [
+    ("1785958494", 1785958494.0, 1785958494.0),
+    ("1785958494.0", 1785958494.0, 1785958494.0),
+    ("1.785958494E+9", 1785958494.0, 1785958494.0),
+    ("1.785958494e+9", 1785958494.0, 1785958494.0),
+    ("1.785958494E9", 1785958494.0, 1785958494.0),
+    (" 1785958494", 1785958494.0, 1785958494.0),
+    ("1785958494 ", 1785958494.0, 1785958494.0),
+    ("1785958494.25", 1785958494.25, 1785958494.25),
+    ("-1", -1.0, -1.0),
+    ("0", 0.0, 0.0),
+    ("1_785_958_494", 1785958494.0, 1785958494.0),
+    ("+1785958494", 1785958494.0, 1785958494.0),
+    ("inf", "malformed", "inf"),
+    ("nan", "malformed", "nan"),
+    ("", "malformed", "skipped"),
+    ("abc", "malformed", "skipped"),
+    ("1,785,958,494", "malformed", "skipped"),
+    ("1.785,958494E+9", "malformed", "skipped"),
+    ("1,785.958494E+9", "malformed", "skipped"),
+    ("1.785.958.494", "malformed", "skipped"),
+    ("1785958494,", "malformed", "skipped"),
+    (",785958494", "malformed", "skipped"),
+    ("1,785958494E+", "malformed", "skipped"),
+    ("1,785958494E+9x", "malformed", "skipped"),
+    ("1 785 958 494", "malformed", "skipped"),
+    ("1785958494,5,0", "malformed", "skipped"),
+    ("1,,785958494E+9", "malformed", "skipped"),
+    ("1;785958494E+9", "malformed", "skipped"),
+    ("E+9", "malformed", "skipped"),
+    ("1,E+9", "malformed", "skipped"),
+]
+
+# AppleScript writes a real with the Mac's own decimal separator, so Notes read
+# by script on a German or French Mac stamps every note like this.
+_DECIMAL_COMMA = [
+    ("1,785958494E+9", 1785958494.0),
+    ("1,79E+9", 1790000000.0),
+    ("1785958494,25", 1785958494.25),
+    (" 1,785958494E+9", 1785958494.0),
+    ("1,785958494e+9", 1785958494.0),
+    ("1,785958494E9", 1785958494.0),
+    ("-1,5E+3", -1500.0),
+]
+
+
+def _read_stamp(stamp: str):
+    notes_tools.cache_notes(f"{stamp}{FS}Title{FS}Folder{FS}Body{RS}")
+    snap = notes_tools.raw_notes_snapshot()
+    held = "malformed" if snap.malformed else snap.records[0]["modified_at"]
+    parsed = notes_tools._parse()
+    listed = parsed[0]["ts"] if parsed else "skipped"
+
+    def show(value):
+        return repr(value) if isinstance(value, float) and not math.isfinite(value) else value
+    return show(held), show(listed)
+
+
+@pytest.mark.parametrize("stamp, held, listed", _STAMPS_KEPT)
+def test_a_notes_stamp_the_parser_already_read_keeps_its_result(stamp, held, listed):
+    assert _read_stamp(stamp) == (held, listed)
+
+
+@pytest.mark.parametrize("stamp, value", _DECIMAL_COMMA)
+def test_a_notes_stamp_written_with_a_decimal_comma_is_read(stamp, value):
+    assert _read_stamp(stamp) == (value, value)
+
+
+def test_decimal_comma_notes_are_found_not_dropped_as_malformed():
+    stamp = f"{NEW_AMAZON[0]:.9E}".replace(".", ",")
+    notes_tools.cache_notes(f"{stamp}{FS}Amazon{FS}Home{FS}{NEW_AMAZON[3]}{RS}")
+    snap = notes_tools.raw_notes_snapshot()
+    assert snap.malformed == 0 and len(snap.records) == 1
+    assert abs(snap.records[0]["modified_at"] - NEW_AMAZON[0]) < 1
+    assert "Title: Amazon" in search(query="desk lamp")
