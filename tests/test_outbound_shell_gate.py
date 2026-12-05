@@ -273,6 +273,7 @@ def test_diskutil_asks_before_it_deletes_and_no_grant_covers_it(cmd, destructive
     if destructive and tier == "CONFIRM":
         # The card says what matched in words, never the long pattern itself.
         assert "\\s" not in decide("run_shell", cmd).reason, cmd
+        assert "a diskutil verb that erases" in decide("run_shell", cmd).reason, cmd
     # A grant stored before diskutil left the list lifts none of them.
     monkeypatch.setattr(grants, "check", lambda *args: "allow")
     assert decide("run_shell", cmd).tier.name == tier, cmd
