@@ -36,21 +36,26 @@ archive and upload. The public pages the app links to:
   pairing code.
 - **First launch**: a short screen explains the three modes and suggests one this iPhone can
   use (iPhone mode on 8 GB phones, otherwise Cloud). The readiness line in the chat opens
-  Settings, so there is no dead end.
+  Settings, so there is no dead end. Opening a pairing link (the Mac's code scanned with Camera)
+  ends this screen in Mac mode and then asks before pairing.
 - **Consent before cloud**: the privacy line and the mode menu name the cloud host. The first
-  Cloud chat to a host asks first, naming the host; the yes is kept per host and asked again
-  when the host changes. OpenRouter requests carry `provider: {"data_collection": "deny"}`.
+  Cloud chat to a host asks first, naming the host and, for OpenRouter and OpenAI, linking the
+  provider's privacy policy; the yes is kept per host and asked again when the host changes.
+  Settings → Cloud has "Stop sending Cloud chats to …" for each allowed host, which takes the
+  yes back and leaves Cloud mode if chats were going there. OpenRouter requests carry
+  `provider: {"data_collection": "deny"}`.
   The Mac-mode line and the pairing prompt say the Mac may use a cloud model.
 - **About** in Settings: version and build, Privacy policy, Terms of use, Get help, Report a
   problem (opens GitHub's issue chooser; nothing is sent by the app), Acknowledgements.
 - **Acknowledgements**: every open-source package linked into the app, with its full licence and
   notice text, built by `scripts/generate_acknowledgements.py` from the resolved checkouts, plus
-  the MIT notice for the Ling model code ported from mlx-lm. The Gemma 4 licence is linked there
-  and next to the download button.
+  the MIT notice for the Ling model code ported from mlx-lm. The Gemma 4 licence (Apache 2.0) is
+  linked there and next to the download button.
 - **Report this reply**: the ••• under each answer offers Copy reply and Report this reply.
 - **Accuracy note**: the empty chat says "Harbor can be wrong. Check anything important."
-- **Chats stay on the phone**: the conversation folder is excluded from iCloud and computer
-  backups, and Settings says so.
+- **Chats saved on the phone, out of backups**: the conversation folder is excluded from iCloud
+  and computer backups, and Settings says so (and says less if iOS refused). Mac-mode chats are
+  also kept by Harbor on the Mac, and Settings says that too.
 - **Confirmations** before Unpair, Remove key and Delete model (with the size).
 - **Model download**: Settings → iPhone names the Hugging Face repository and size before the
   download, links its page and licence, and keeps the screen awake while it runs.
@@ -86,7 +91,7 @@ review-notes paragraph:
 5. **Screenshots** for 6.9" and 6.5" iPhones (iPhone mode and Cloud mode; Mac mode only if it
    ships with a demo path).
 6. **Review notes**: a spend-capped OpenRouter key so the reviewer can try Cloud mode; say that
-   iPhone mode needs an 8 GB device and a 3.7 GB Wi-Fi download of model weights only (no code);
+   iPhone mode needs an 8 GB device and a Wi-Fi download of about 3.8 GB of model weights only (no code);
    attach a short video of Mac mode, since pairing needs a Mac with Harbor and a command-line
    step; include the App Transport Security paragraph above.
 7. **Decide on Mac mode for the store build.** Pairing still needs a command-line step on the

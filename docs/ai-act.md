@@ -10,8 +10,13 @@ Harbor is a personal productivity assistant for one person on their own Mac (and
 iPhone). It reads that person's mail, messages, calendar, reminders, notes and files on the device;
 answers their questions; drafts mail, texts and documents for them to review; keeps track of what
 needs them today; makes self-study material from their own coursework; and takes notes in meetings
-they start. Anything it sends, any calendar change and any permanent delete waits for the person's
-approval.
+they start. Anything it sends as the person, and any calendar change it makes from Ask, waits for
+the person's approval. Under Full access, which is on by default, commands, file changes and
+single-file deletes run without asking; deleting a folder or many files at once still asks. With
+"Let Harbor act for me" on (off by default), it adds events and reminders by itself, each with an
+Undo. The Slack and Discord bot, if the owner turns meetings on, books meetings for people the
+owner lets book without asking, and cancels or moves a meeting it booked when that person confirms
+(`service/delegate/actions.py`).
 
 **Not intended for, and not designed or tested for:**
 
@@ -35,8 +40,9 @@ approval.
   outside the deployer duties (Art. 2(10)). Someone using Harbor at work is a deployer and should
   check their employer's rules.
 - **Not a general-purpose AI model provider.** Harbor runs other people's models (Gemma 4 and
-  others). Its own tuned model, Gemma Harbor, is a LoRA fine-tune of Gemma 4 E4B on the order of
-  100 million tokens ([training/AB2013.md](training/AB2013.md)), far below one third of the compute
+  others). Its own tuned model, Gemma Harbor, is a LoRA fine-tune of Gemma 4 E4B whose training run was
+  estimated at about 98 million tokens before it started (2,126 steps; the released adapter is from
+  step 1,800; [training/AB2013.md](training/AB2013.md)). That is far below one third of the compute
   used to train the original model, which is the Commission's threshold for a modifier to become a
   model provider.
 
@@ -65,13 +71,17 @@ person using it knows. In addition:
 - Study materials carry "AI-made from your course pages. Check it against your materials.";
 - the Meet tab says where audio and transcripts go;
 - the README and [TERMS.md](../TERMS.md) say Harbor uses AI and can be wrong;
-- the Slack and Discord bot ("People can ask Harbor") answers other people with fixed sentences
-  that begin "I'm Harbor, {name}'s automated assistant", or "I'm an automated assistant" to people
-  the owner has not allowed (`service/delegate/kinds.py`).
+- the Slack and Discord bot ("People can ask Harbor") answers other people only with fixed
+  sentences (`service/delegate/kinds.py`). Its help and fallback replies say "I'm Harbor, {name}'s
+  automated assistant", people the owner has not allowed get "I'm an automated assistant …", and it
+  posts through its own bot account, which Slack and Discord mark as an app. **Open:** its ordinary
+  answers ("Sam is free right now") do not say that it is automated; adding that line to the first
+  reply each person receives would close the gap.
 
 **50(2), marking AI-generated text.** Providers of systems that generate text must mark the output
 in a machine-readable way, as far as technically feasible. The obligation has applied since
-2 August 2026; the extra time to 2 December 2026 for systems already on the market has ended.
+2 August 2026. **Open (counsel):** whether any transitional period applies to systems already on
+the market, and until when; this page does not rely on one.
 Exceptions cover an assistive function for standard editing and output that does not
 substantially alter what the person wrote. Feasibility record, path by path:
 

@@ -48,7 +48,8 @@ There is no pairing screen in the Mac app yet, so Mac mode takes the command-lin
    .venv/bin/python -m service.phone_gateway pair --name "My iPhone"
    ```
 
-   Scan the QR code with the iPhone's Camera (it opens Harbor) or from Settings → Mac.
+   Scan the QR code with the iPhone's Camera (it opens Harbor, and asks before pairing, even
+   on the first-run screen) or from Settings → Mac.
 3. Keep the gateway running while you use Mac mode (`--model` also offers a model folder to the phone, Ling or Gemma 4):
 
    ```sh
@@ -95,7 +96,7 @@ Settings → iPhone lists the models on the phone and which one is in use. Each 
 `LingRuntime`); only one is loaded at a time.
 
 - **Gemma 4 E2B** (`Jundot/gemma-4-E2B-it-oQ4e-mtp`, a 4-bit build of Google's Gemma 4 E2B under the
-  [Gemma 4 licence](https://ai.google.dev/gemma/docs/gemma_4_license); recommended below ~10 GB of RAM): downloaded
+  [Gemma 4 licence, Apache 2.0](https://gemma.ai/resources/apache-2/); recommended below ~10 GB of RAM): downloaded
   from Hugging Face over HTTPS at a pinned commit (`PinnedModel.gemma4E2B` in
   `Sources/HarborPhoneKit/OnDeviceModels.swift`, the one place the file list, sizes and SHA-256s
   live), or copied from the Mac. About 3.8 GB on disk; `model-mtp.safetensors` and
@@ -124,14 +125,19 @@ xcodebuild -project ios/HarborPhone.xcodeproj -scheme HarborPhone -sdk iphonesim
   The Mac answers with whatever model it is set to use, which may be a cloud model.
 - **Cloud mode**: prompts and recent chat history go to the provider you chose. The
   privacy line and the mode menu name its host, and Harbor asks once per host before the
-  first Cloud chat is sent there. With OpenRouter, every request carries
-  `provider: {"data_collection": "deny"}`, so it is routed only to providers that don't
-  store or train on it; if none serves the model, nothing is sent and Harbor says so. The
-  API key is in the iPhone Keychain (this device only). Cloud mode has no tools and
-  no access to mail, calendar or files.
+  first Cloud chat is sent there; for OpenRouter and OpenAI the question links the provider's
+  privacy policy. Settings → Cloud lists the allowed hosts with a "Stop sending Cloud chats
+  to …" button that takes the yes back (and leaves Cloud mode if chats were going there).
+  With OpenRouter, every request carries `provider: {"data_collection": "deny"}`, so it is
+  routed only to providers that don't store or train on it; if none serves the model,
+  OpenRouter doesn't pass it to any model provider and Harbor says so. The API key is in the
+  iPhone Keychain (this device only). Cloud mode has no tools and no access to mail, calendar
+  or files.
 - **Every mode**: chats are saved on the iPhone (`Application Support/Harbor/conversations.json`,
-  file protection on) and that folder is excluded from iCloud and computer backups. Swipe a chat
-  to delete it; deleting the app deletes them all. Mac-mode chats also live on the Mac.
+  file protection on) and that folder is excluded from iCloud and computer backups. If iOS
+  refuses that, chats are still saved, Settings doesn't claim they're left out of backups, and
+  the next launch tries again. Swipe a chat to delete it from the iPhone; deleting the app
+  deletes them all. Mac-mode chats are also kept by Harbor on the Mac.
 - Model files copied from the Mac are checked against the Mac's SHA-256 before use,
   are excluded from iCloud backup, and contain no executable code (`.py` is never served).
 - Downloading Gemma from Hugging Face is a plain HTTPS file download (no account, no token);

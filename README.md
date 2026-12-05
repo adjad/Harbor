@@ -41,7 +41,9 @@ licences (see [License](#license)).
 
 - **Ask.** Type or speak a request. Harbor looks through mail, messages, calendar, reminders and
   notes, searches the web when it needs to, and can act: draft mail and texts, add events and
-  reminders, open apps. Sending, calendar changes and other risky actions wait for your approval.
+  reminders, open apps. Sending, and calendar changes you ask for, always wait for your approval.
+  With Full access on (the default), commands and file changes run without asking; see
+  [Privacy](#privacy).
   Smart Search (Cmd-Shift-F) answers a question about the document on your screen and shows the
   passage it came from.
 - **Brief.** What needs you, refreshed a few times a day, in two zones. "Ready for you" is what
@@ -58,11 +60,11 @@ licences (see [License](#license)).
   and Slides you pick in Google Drive. It makes study guides, practice quizzes, short lessons and
   flash cards. Study material is written by a cloud model you connect with your own key
   (OpenRouter or the Gemini API). Each provider sets its own minimum age; for the Gemini API it
-  is 18. Check your school's rules on AI tools before you use it. Drive slides and PDFs are read one page at a time
-  with Gemini. "Find materials" on a Canvas course opens the course's pages as tabs in your
-  browser, reads them, closes them again and lists the readings they link to. It never opens
-  quizzes, tests, surveys, assignments, submissions or outside tools. Nothing is added until you
-  tick it. Details are in [docs/STUDY_TAB.md](docs/STUDY_TAB.md).
+  is 18. Check your school's rules on AI tools before you use it. Drive slides and PDFs are sent
+  whole to the Gemini API, which reads them page by page. "Find materials" on a Canvas course opens
+  the course's pages as tabs in your browser, reads them, closes them again and lists the readings
+  they link to. It never opens quizzes, tests, surveys, assignments, submissions or outside tools.
+  Nothing is added until you tick it. Details are in [docs/STUDY_TAB.md](docs/STUDY_TAB.md).
 - **Ideate.** A creative partner for brainstorming, refining an idea, sketching out its rough shape
   (an outline, a flow, a small text diagram) and first drafts, in four modes (Brainstorm, Refine,
   Sketch, Write). It runs on the model Ask already uses, so nothing extra loads, and it only talks:
@@ -100,8 +102,9 @@ These are in the source code but not in any download yet. They are listed under 
 
 - **8 GB Macs** on the smaller Gemma 4 E2B model.
 - **Connected apps:** Slack, Discord and WhatsApp in Settings › Apps, and "People can ask Harbor",
-  a Slack and Discord bot that tells people you allow when you are free. See
-  [docs/platforms.md](docs/platforms.md).
+  a Slack and Discord bot that tells people you allow when you are free and, if you turn it on,
+  lets them book meetings with you. WhatsApp uses unofficial access that WhatsApp's terms may not
+  permit. See [docs/platforms.md](docs/platforms.md).
 - **Harbor for iPhone**, a companion app you build yourself with Xcode. It is not on the App Store
   and has not been run on a real iPhone with the on-device model. See [ios/README.md](ios/README.md).
 - **Harbor for Linux**, a minimum build with a local model on the CPU. See
@@ -118,7 +121,7 @@ where you connect it.
   thought signature and sends it back unchanged on the next request of the same turn, as Google
   requires, then drops it when the turn ends. Signatures are never logged, shown or stored in
   history. Only the exact Gemini origin is accepted for a Gemini key.
-- **Gemini for everything.** On Apple silicon, a switch in Settings › Models lets the Gemini API
+- **Gemini handles everything.** On Apple silicon, a switch in Settings › Models lets the Gemini API
   handle every role. While it is on, your mail, messages, pictures, voice recordings and meeting
   audio go to Gemini.
 - **Free Gemini keys.** On a free (unpaid) Gemini API key, outside the EEA, Switzerland and the UK,
@@ -161,9 +164,10 @@ The full policy is [PRIVACY.md](PRIVACY.md). In short:
   you turn on the encrypted vault (Settings › Advanced › Privacy and data); otherwise FileVault, if
   it is on, protects it. `~/.moe` is included in Time Machine backups.
 - **Learn from my use is on by default.** Harbor keeps a private log on the Mac of your requests and
-  of what it read to answer them, which can include other people's mail and messages, for 90 days.
-  Nothing is trained on it and nothing in it is sent anywhere. Turn it off in Settings › Advanced ›
-  Privacy and data.
+  of what it read to answer them, which can include other people's mail and messages and text read
+  from Google, for 90 days. Nothing is trained on it, nothing in it is sent anywhere, and it is not
+  used to train any model shared with anyone else. Turn it off in Settings › Advanced › Privacy and
+  data.
 - **Every action** Harbor takes is appended to `~/.moe/audit.jsonl`.
 - **"Report a Problem"** builds a file you save yourself. Nothing is uploaded.
 
@@ -175,10 +179,10 @@ What can leave the Mac:
 - **Model downloads** from Hugging Face, when you choose a model.
 - **A cloud AI model,** only if you connect one in Settings › Models. The prompts, conversation
   context and tool results for the work you move go to that provider, which can include your mail
-  and messages. Harbor masks addresses, numbers and known names first, but masking can miss
-  things. The provider's terms apply: on a free Gemini API key Google may use and read what is
-  sent (see above), and on OpenRouter Harbor asks only for providers that do not keep or train on
-  what they are sent.
+  and messages, and messages other people wrote in Slack, Discord and WhatsApp. Harbor masks
+  addresses, numbers and known names first, but masking can miss things. The provider's terms
+  apply: on a free Gemini API key Google may use and read what is sent (see above), and on
+  OpenRouter Harbor asks only for providers that do not keep or train on what they are sent.
 - **Study,** only with a Study key: page text from your courses and the Drive files you add.
 - **Google,** only for accounts you sign in. Mail, calendars, files and contacts are read; Google
   Tasks can also be changed.
@@ -186,8 +190,14 @@ What can leave the Mac:
   me goes through Messages to your own phone.
 - **Slack, Discord and WhatsApp** (not yet released), only once you connect each one: Harbor reads
   the chats you pick. Slack posts as you with your user token, Discord as a bot you create.
+  Connecting Slack may need your workspace admin's permission, and at work your employer's rules
+  apply. On Discord you are the bot's developer under Discord's Developer Terms. WhatsApp has no
+  official access for this: Harbor reads the WhatsApp app's private store and sends by opening the
+  chat with WhatsApp's own link and pressing Return, which WhatsApp's terms may not permit, and WhatsApp could restrict your account.
   "People can ask Harbor", off by default, lets people you allow ask a Slack or Discord bot when
-  you are free; it answers in fixed sentences and keeps a record on the Mac of who asked.
+  you are free; it answers in fixed sentences and keeps a record on the Mac of who asked. If you
+  turn on meetings, it can also book them on your calendar (after your Approve, or straight away
+  for people you let book without asking) and cancel or move the ones it booked.
 - **Your other devices,** if you pair the iPhone app or add another Mac as a model helper, over
   Tailscale.
 - **Local model apps, MCP servers and skills you add** get what Harbor sends them.
@@ -196,8 +206,14 @@ If Codex is installed, Harbor also reads its local task records in `~/.codex` to
 task finishes. It sends nothing for this.
 
 Text from mail, web pages, school pages and files is treated as untrusted data, never as
-instructions. Some actions always need your approval whatever the setting: sending mail or messages,
-calendar changes, AppleScript, permanent deletes, installing a tool.
+instructions. **Full access is on by default:** Harbor then runs commands, changes and moves files
+(including deleting single files), writes drafts and tidies your mailbox without asking. Some
+actions always ask, whatever the setting: sending mail or messages, changes Harbor makes to your
+calendar or contacts in Ask, deleting a folder or many files at once, AppleScript, skills and MCP
+tools, installing a tool, and anything touching saved sign-ins and keys. Turn Full access off in
+Settings › Privacy › What Harbor may do. "Let Harbor act for me" (off by default) adds events and
+reminders by itself, each with an Undo, and the "People can ask Harbor" bot books meetings for
+people you let book without asking.
 
 To turn things off or delete them (Settings is the gear in the notch, or ⌘,):
 

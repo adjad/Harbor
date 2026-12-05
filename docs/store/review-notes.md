@@ -24,7 +24,7 @@ Fill the `<<OWNER: …>>` parts.
 > purchases. It runs in one of three modes, chosen in Settings:
 >
 > **iPhone mode** runs Google's Gemma 4 E2B model on the phone. It needs an iPhone with 8 GB of
-> memory (iPhone 15 Pro or later). Settings › iPhone downloads the model weights, about 3.7 GB,
+> memory (iPhone 15 Pro or later). Settings › iPhone downloads the model weights, about 3.8 GB,
 > from Hugging Face; the download is weights only, no code, and is checked against fixed SHA-256
 > hashes. After that, chat works offline.
 >
@@ -74,7 +74,8 @@ publish these.
 
 Not planned ([mac-distribution.md](mac-distribution.md)). If a reduced store edition is made, its
 notes must also explain: the model download the person starts after install (weights only, from
-Hugging Face) and that no other engine app is required; that every send, calendar change and
-permanent delete waits for the person's approval; which features were left out of the store edition
+Hugging Face) and that no other engine app is required; which actions ask first and which run
+without asking under Full access, "Let Harbor act for me" and the meeting bot (as listed in
+[PRIVACY.md](../../PRIVACY.md#security)); which features were left out of the store edition
 and why (App Sandbox). Rate it per [age-rating.md](age-rating.md) and answer encryption per
 [export-compliance.md](export-compliance.md).

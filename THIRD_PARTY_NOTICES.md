@@ -65,8 +65,9 @@ similar). The app's own notice lists all of them by name, version and licence.
 ## Harbor's service (Python)
 
 **Python:** CPython 3.13.14 from python-build-standalone (release 20260728), PSF-2.0. Its licence
-file, which also covers the libraries CPython builds in (such as OpenSSL, SQLite, zlib and libffi),
-ships at `Contents/Resources/backend/.venv/lib/python3.13/LICENSE.txt`.
+file ships at `Contents/Resources/backend/.venv/lib/python3.13/LICENSE.txt`. The licences of the
+libraries CPython builds in (such as OpenSSL, SQLite, zlib and libffi) ship in
+`Contents/Resources/Licenses/python/`, copied unchanged from `build-support/python-licenses`.
 
 **uv and uvx** 0.12.23 (Astral), MIT OR Apache-2.0, pinned in `build-support/uv_tool.py`. Used to
 fetch and run the Google tools helper.
@@ -184,9 +185,15 @@ SOFTWARE.
 
 ## Harbor for Linux (unreleased)
 
-The Linux build downloads **llama.cpp** release `b12977` (MIT, <https://github.com/ggml-org/llama.cpp>)
-and the Gemma 4 E2B model below, and uses CPython from python-build-standalone (PSF-2.0). Its own
-notice ships as `share/doc/harbor/THIRD-PARTY-NOTICES.md` in the Linux package.
+The Linux package includes **llama.cpp** release `b12977` (MIT, <https://github.com/ggml-org/llama.cpp>),
+CPython from python-build-standalone (PSF-2.0) and the service's Python packages pinned in
+`build-support/requirements-linux-runtime.lock` (each package's licence is in its dist-info; certifi
+is MPL-2.0). `harbor setup` downloads the Gemma 4 E2B model below. The package's own notice ships as
+`share/doc/harbor/THIRD-PARTY-NOTICES.md`; the same folder also carries `llama.cpp/LICENSE`
+and `python-licenses/`. llama.cpp builds in JSON for Modern C++ (nlohmann/json, MIT); that licence
+file (`licenses/LICENSE-jsonhpp` in llama.cpp's source at the same tag) is carried too once it is
+added to `linux/packaging/llama.cpp-licenses/`, and until then the package's notices give its
+address.
 
 ## AI models
 

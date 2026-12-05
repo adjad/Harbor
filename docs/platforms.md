@@ -6,13 +6,37 @@ picks which chats Harbor listens to. People the owner allows on Slack and
 Discord can also ask a bot when the owner is free ("People can ask Harbor", the
 delegate, off by default).
 
-What each app sends and keeps, for users: [PRIVACY.md](../PRIVACY.md). In short,
-messages Harbor kept are in `~/.moe/platforms/` (90 days, at most 5,000 per
-app), the delegate's record is in `~/.moe/delegate/`, tokens are in the
-Keychain (`com.harbor.platforms`). Disconnect & erase removes an app's tokens,
-kept messages and chat choices; the delegate's record stays until the owner
-clears it in Settings › Apps or runs `/resetharbor`, which removes all of it.
-Slack and Discord also hold their own copies on their servers.
+What each app sends and keeps, for users: [PRIVACY.md](../PRIVACY.md). In short:
+
+- Messages Harbor kept are in `~/.moe/platforms/` (90 days, at most 5,000 per
+  app), the list of chats to pick from in `~/.moe/platforms/selection.json`,
+  the delegate's record in `~/.moe/delegate/`, and tokens in the Keychain
+  (`com.harbor.platforms`).
+- **Disconnect & erase** removes that app's tokens, kept messages, chat list,
+  chat choices and learned names. It does not remove chats in Harbor that quoted
+  those messages, the "Learn from my use" log (which can hold messages read to
+  answer the owner), memory facts, the action log, or the delegate's record.
+- **The delegate's record** is not touched by Disconnect & erase. In Settings ›
+  Apps, Clear all under Recent questions empties the question log (the last 300
+  questions, each kept for 30 days); notes have their own Clear all and expire
+  after 30 days; Remove on a person deletes them and what was waiting for or
+  from them. The list of people stays until the owner removes each one.
+  `/resetharbor` removes all of it.
+- When a cloud model handles a task, messages Harbor read from these apps to
+  answer it go to that provider with the other tool results. Known names, email
+  addresses and phone numbers are masked; the rest of the message text is sent as
+  written.
+- Slack and Discord also hold their own copies on their servers.
+
+**Platform terms.** WhatsApp has no official API for a person's own account:
+Harbor reads the WhatsApp app's private store and sends by opening the chat with
+WhatsApp's own link and pressing Return, which WhatsApp's [terms](https://www.whatsapp.com/legal/terms-of-service) may not
+permit, and WhatsApp could restrict the account. Connecting Slack may need the
+workspace admin's permission (many workspaces require it), and the employer's
+rules apply in a work workspace ([Slack API Terms](https://slack.com/terms-of-service/api)). On
+Discord the owner creates the bot, so the owner is its developer under
+Discord's [Developer Terms of Service](https://discord.com/developers/docs/policies-and-agreements/developer-terms-of-service)
+and [Developer Policy](https://discord.com/developers/docs/policies-and-agreements/developer-policy).
 
 This page describes the shared foundation. Each platform's real network or
 database code lives in its own adapter file, so a platform builder edits only
@@ -251,9 +275,9 @@ token never crosses the local HTTP API.
 **What the Keychain does and doesn't protect.** Like the Study keys, these
 items list `/usr/bin/security` as a trusted app, because that is how the
 service reads them. So any process running as this macOS user can read every
-token with `security find-generic-password -w` without a prompt: the Keychain
-keeps them off disk, out of backups and off other Macs, not away from other
-software you run. These tokens act as you: the Slack user token reads and
+token with `security find-generic-password -w` without a prompt. They are kept
+encrypted in the login keychain (which Time Machine backs up) and never synced
+to iCloud, but they are not kept away from other software you run. These tokens act as you: the Slack user token reads and
 posts as you in your workspaces, and the Discord bot token acts as your bot.
 Disconnect & erase and /resetharbor delete them; revoking them on Slack or
 Discord is what makes a copied token useless. The API refuses any credential-shaped
@@ -347,7 +371,17 @@ chat, belongs in the adapter's `send` or `resolve_target`. Return
 ## WhatsApp
 
 WhatsApp has no API for a person's own account, so Harbor reads the WhatsApp
-Mac app's own store and sends through the app. Nothing goes to a network.
+Mac app's own store and sends through the app. Harbor itself makes no network
+call for WhatsApp, but messages it reads go to a cloud model when one handles
+the task (see the top of this page).
+
+**This is unofficial access.** WhatsApp's
+[terms](https://www.whatsapp.com/legal/terms-of-service) restrict automated
+access, reverse engineering and automated messaging. Reading the private store
+and pressing Return in the app may not be permitted, and WhatsApp could
+restrict or ban the account. Every send still waits for the
+owner's confirmed card. Whether WhatsApp ships at all is an open owner decision
+(NEW-01, NEW-07 in [docs/store/OWNER_CHECKLIST.md](store/OWNER_CHECKLIST.md)).
 
 **Turning it on.** No token: `POST /platforms/whatsapp/connect` writes a flag
 file (`~/.moe/platforms/whatsapp/enabled`, 0600). Disconnect & erase removes it.
@@ -623,8 +657,9 @@ by code. No model writes reply text.
   is answered from the same computation.
 - **Record.** `~/.moe/delegate/` (0600, inside the vault): `settings.json`, `state.json` (people,
   waiting questions and requests, bookings, notes, "tell me when free", later replies) and
-  `log.json` (the last 300 questions: when, app, user id and name, type, what was shared or why
-  not; the asker's text only for a note). Waiting rows expire: questions to the owner after 7
+  `log.json` (the last 300 questions, each kept for 30 days: when, app, user id and name, type,
+  what was shared or why not; the asker's text only for a note). People, allowed or blocked, stay
+  until the owner removes them (at most 500). Waiting rows expire: questions to the owner after 7
   days (50 at most), meeting requests when their time comes (20 at most), notes after 30 days
   (100 at most), queued replies after 2 days, bookings a day after they start. If `state.json`
   can't be read, the delegate fails closed: it answers and delivers nothing, writes nothing over
@@ -678,13 +713,26 @@ no Discord library.
 
 ### Owner setup
 
+The bot is your own Discord application, so you are its developer under
+Discord's [Developer Terms of Service](https://discord.com/developers/docs/policies-and-agreements/developer-terms-of-service)
+and [Developer Policy](https://discord.com/developers/docs/policies-and-agreements/developer-policy).
+Among other things they expect you to tell the people whose messages the bot
+reads what it does with them and how to ask for removal. Tell each server's
+members that the bot reads the channels you picked, keeps their messages on
+your Mac for up to 90 days, and that they can ask you to remove them
+(deselecting the channel removes the messages Harbor kept from it; the top of
+this page lists the copies that stay elsewhere).
+
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications)
    and create an application. It needs no Interactions Endpoint URL, because
    Harbor receives interactions over the Gateway.
-2. On the application's **Bot** page, turn on **Message Content Intent** under
-   Privileged Gateway Intents and save. A bot in fewer than 100 servers needs
-   only the toggle. The other privileged intents (Presence, Server Members) are
-   not needed.
+2. On the application's **Bot** page, turn **Public Bot** off and leave
+   **Requires OAuth2 Code Grant** off, so only you can add the bot to a server
+   (with Public Bot on, anyone who has the application id can add it to their
+   own server and use up the bot's shared limits). Turn on **Message Content
+   Intent** under Privileged Gateway Intents and save. A bot in fewer than 100
+   servers needs only the toggle. The other privileged intents (Presence,
+   Server Members) are not needed.
 3. On the **Bot** page, choose **Reset Token** and copy the token.
 4. Under **OAuth2 › URL Generator**:
    - Choose the scopes `bot` and `applications.commands`.
@@ -814,6 +862,13 @@ the Mac: HTTPS to `slack.com/api` and, with an app-level token, one outbound
 Socket Mode websocket. There is no inbound port, relay or Slack SDK.
 
 ### Owner setup
+
+Before you start: many workspaces let only an admin approve or install apps,
+and the user token below can read every conversation you can see (Harbor keeps
+only the chats you pick). Get your
+workspace admin's permission first. In a work workspace your employer's rules
+on copying work messages and using AI tools apply. The app you create is
+covered by Slack's [API Terms of Service](https://slack.com/terms-of-service/api).
 
 1. Go to api.slack.com/apps, choose **Create New App › From scratch**, and pick
    your workspace. Keep the app in your own workspace. Don't distribute it.

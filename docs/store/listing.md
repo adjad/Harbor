@@ -40,7 +40,7 @@ Options, each within the limit:
 >
 > Choose where the model runs:
 >
-> • iPhone: Google's Gemma 4 E2B runs on the phone. Download it once (about 3.7 GB) and chat
+> • iPhone: Google's Gemma 4 E2B runs on the phone. Download it once (about 3.8 GB) and chat
 > offline. Needs an iPhone with 8 GB of memory, such as iPhone 15 Pro or later.
 > • Cloud: use your own key with OpenRouter, OpenAI or another compatible service. Harbor asks
 > before the first message goes to a new service, and asks OpenRouter to use only model hosts that

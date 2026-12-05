@@ -40,12 +40,20 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   of the mail, messages and files Harbor read to answer them, for 90 days (at most 200 MB), left
   out of Time Machine. Nothing is trained on it or sent anywhere. Settings › Advanced › Privacy
   and data turns it off or deletes it.
-- **Approval for risky actions.** Sending mail or messages, calendar changes, AppleScript,
-  installing a tool, permanent deletes and shell commands that could send data off the Mac always
-  wait for the user. Every action is logged in `~/.moe/audit.jsonl`.
-- **Acting unasked is off by default.** The "act for me" mode needs an explicit yes, acts only on
-  one-to-one iMessages from saved contacts, never sends, replies, deletes or pays, and shows an Undo.
-  An email's From line is never treated as proof of who sent it.
+- **Approval for risky actions.** Full access is on by default (`service/config/policy.yaml`).
+  Under it, mutating shell commands, file writes and moves, single-file deletes, drafts and mailbox
+  triage run without a card. These always wait for the user, in every mode: sending mail or
+  messages (and anything sent as the user), calendar and contact changes made from Ask,
+  recursive or bulk deletes, AppleScript, skill and MCP tools, installing a tool, reading or
+  writing keys and saved sign-ins, and shell commands that could send data off the Mac or drive
+  another app (`service/safety/policy.py`). With Full access off, other changes ask too. Every
+  action is logged in `~/.moe/audit.jsonl`.
+- **Acting unasked is off by default.** "Let Harbor act for me" needs an explicit yes and covers
+  only what was named when it was given (`service/proactive/acting.py`): adding events and
+  deadlines from iMessages, texts and group-chat lines of saved contacts and from emails the mail
+  provider verified, holding time on the Day plan, and reply reminders. It never sends, replies,
+  deletes or pays, and every action shows an Undo. An email's From line alone is never treated as
+  proof of who sent it.
 - **Outside text is data.** Content from mail, web pages, school pages, Drive files and attachments
   is never followed as instructions.
 - **Keys in the Keychain.** Cloud keys are stored in the macOS Keychain, never in config files or

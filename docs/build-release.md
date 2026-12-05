@@ -364,13 +364,17 @@ Known advisories: `build-support/osv_scan.py` checks the locks (every pull reque
 pushes to main and weekly, in `security-scans.yml`) and the built app's service runtime
 and engine packages (`harbor-build.yml`) against the OSV database, and fails on any
 HIGH or CRITICAL advisory that `build-support/osv-allowlist.json` does not excuse with
-packages, a reason and a `review_by` date that has not passed. Run it by hand with
+packages, a reason and a `review_by` date that has not passed. A malicious-package record
+(an OSV `MAL-*` id, or an advisory with one as an alias) always fails; the allowlist cannot
+excuse it. Run it by hand with
 `python3 -I -B build-support/osv_scan.py --lock build-support/requirements-runtime.lock`
 or `--bundle dist/candidate/Harbor.app`. It sends only package names and versions.
 `requirements-runtime.txt` sets floors for vulnerable transitive packages (Pillow,
 certifi, filelock), so a relock cannot fall back below the fixed releases. Dependabot
-opens pip pull requests only for security updates; such a pull request fails the lock
-drift check until `harbor-build lock` is run on its branch.
+opens pip pull requests only for security updates. One that changes
+`requirements-runtime.txt` fails the lock drift check until `harbor-build lock` is run on
+its branch. `requirements-dev.txt` is not in `locks.json` and CI does not install from it,
+so fix a test-tool advisory in `build-support/requirements-test.in` and relock instead.
 
 ## Built-in Google sign-in (`HARBOR_GOOGLE_OAUTH_CLIENT`)
 
@@ -637,12 +641,15 @@ the first-line download link, and which note depends on the signature:
   earlier, and `xattr -dr com.apple.quarantine <path to Harbor.app>` is the fallback,
   only for a download whose checksum matched. The same steps lead the README's
   install section.
-- Developer ID (`release`): no Gatekeeper workaround. One line says it is notarized,
-  and one says that anyone coming from an earlier, ad-hoc Harbor is asked once more for
-  Calendar, Reminders, Contacts, Full Disk Access, Accessibility, Screen Recording,
-  Automation and Keychain access, because macOS ties those grants to the app's code
+- Developer ID (`release`): no Gatekeeper workaround. One line says it is notarized.
+  The next tells anyone coming from an earlier, ad-hoc Harbor to allow Calendar, Reminders,
+  Contacts, Microphone, Automation and the Desktop, Documents and Downloads folders again
+  when macOS asks, to turn Harbor off and on again under Full Disk Access, Accessibility
+  and Screen Recording in System Settings > Privacy & Security (macOS never asks for
+  those, and an old switch can look on without applying to the new signature), and that
+  macOS may ask to allow Keychain access. macOS ties all of these to the app's code
   requirement, which changes with the first Developer ID signature
-  (`docs/local-install-resign.md`). Drop that second line once no ad-hoc users remain.
+  (`docs/local-install-resign.md`). Drop that line once no ad-hoc users remain.
 
 A release promoted by hand (for example a release candidate) uses its curated
 `docs/releases/<version>.md` as the notes file, so the matching note must be at the
@@ -664,14 +671,18 @@ Required environment secrets are `HARBOR_SIGNING_P12_BASE64`,
 `HARBOR_SIGNING_P12_PASSWORD`, `HARBOR_SIGNING_IDENTITY`, `HARBOR_APPLE_API_KEY_BASE64`,
 `HARBOR_APPLE_KEY_ID`, and `HARBOR_APPLE_ISSUER_ID`; GitHub supplies `GH_TOKEN`.
 Credential operations suppress command/output and delete temporary key material.
-The hook does not alter the user's default keychain or global keychain search list.
+The hook never changes the user's default keychain. The ephemeral keychain sits on the
+user's keychain search list only while the hook runs and is deleted at the end, which also
+takes it off the list; this matters for `notarize-dry-run` on a maintainer's own Mac.
 
 The signed release cannot pass on the hosted `macos-15` runner today. It now
 requires the engine smoke on the signed app (see "Engine import smoke on older
 build hosts"), and the engine needs macOS 26.2, while the strict toolchain (Xcode
 16.4) is the `macos-15` image's. Run the release job on a host that has both (a
 self-hosted Apple silicon Mac on macOS 26.2 or later with Xcode 16.4, or a hosted
-image that offers it), and run the dry run below first.
+image that offers it), and run the dry run below first. The job's first step checks the
+runner's macOS version and stops at once, before the rebuild or any secret, on anything
+older than 26.2.
 
 ### Notarization dry run
 
@@ -681,7 +692,7 @@ GitHub token, no draft, no upload. It needs a clean checkout, a verified ad-hoc
 candidate in `dist/` built from that exact commit (`./scripts/harbor-build all
 --fetch-engine --output dist/candidate`; `--strict-toolchain` is not required,
 because the pinned Xcode is not on the macOS 26.2 hosts that can run the engine),
-the six signing and notarization variables below in the environment, and a host
+the six signing and notarization variables above in the environment, and a host
 that can run the engine. It signs in an ephemeral keychain, runs structure and native
 validation and the relocated backend and engine smokes on the signed app, submits
 to `notarytool --wait`, staples, and runs `spctl`. The signed app and its receipt

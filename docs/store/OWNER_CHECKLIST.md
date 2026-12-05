@@ -81,6 +81,16 @@ marked **counsel** need a lawyer's answer.
   consent screens need a privacy policy URL. Next: use
   <https://github.com/adjad/Harbor/blob/main/PRIVACY.md> on Google's OAuth consent screen and in
   App Store Connect, with the authors' "Harbor" brand matching the app.
+- [ ] **Keep Google data out of the "Learn from my use" log before verification** (LAW-01). Why:
+  the log is on by default and stores tool results verbatim for 90 days, including text read from
+  Gmail, Drive and Google Tasks, "so that a future version of Harbor can learn". PRIVACY.md now
+  says it stays on the Mac, is never sent and is not used to train any model shared with anyone
+  else, and Harbor must be held to that. Google's reviewers may still read the log's stated
+  purpose as retaining Workspace data for model training. Decision: exclude Google-sourced tool
+  results (the Gmail source, Google Tasks and the Google tools helper's tools) from the log in
+  `service/inference/use_log.py` before applying for Google verification, or ship the log off by
+  default (FLOW-05). Next: choose, then have the service owner make the change and update the
+  Limited Use paragraph in PRIVACY.md.
 - [ ] **The Google tools helper** (FLOW-07). Why: connecting Google downloads and runs workspace-mcp
   from PyPI and gives it a temporary copy of the Google sign-in. The README and PRIVACY.md now say
   so. Next: decide whether to keep it, pin it by hash, bundle it, or replace it with Harbor's own
@@ -98,6 +108,12 @@ marked **counsel** need a lawyer's answer.
 - [ ] **Contributions** (LIC-08). Why: CONTRIBUTING.md now says contributions come in under
   Apache-2.0 (section 5). Next: decide whether to add a DCO sign-off check, or a CLA if the owner
   may ever relicense or sell a store build under other terms.
+- [ ] **A private contact address for privacy requests** (LAW-15). Why: PRIVACY.md names the
+  maintainer (GitHub account `adjad`) as the holder of the Google test-user list, and GDPR-style
+  transparency and Google's verification expect a non-public way to make a privacy request. Today
+  the only channels are public issues and, once enabled, GitHub's private reporting (section 11).
+  Next: set up a project address (not a personal one) for privacy requests, add it to the Contact
+  section of PRIVACY.md and to Google's OAuth consent screen.
 - [ ] **Terms and liability** (LAW-11). Why: [TERMS.md](../../TERMS.md) now exists. **Counsel:**
   whether free App Store distribution of a data-free app is "commercial activity" under the EU
   Product Liability Directive for releases after 9 December 2026.
@@ -230,7 +246,86 @@ marked **counsel** need a lawyer's answer.
 - [ ] **Commit authorship** (PII-09). Why: commits show the owner's real name with a no-reply email.
   Next: nothing, unless a pseudonym is wanted, which needs a history rewrite (not recommended).
 
-## 13. Pointers for reviewers
+## 13. Connected apps, the meeting bot and Linux
+
+From the audit of code merged just before this review (ids NEW-…). The docs now describe each
+item truthfully; the items below are what remains. Items marked **repo change** are open work for
+the service or app owners, listed here so they are not lost.
+
+- [ ] **WhatsApp: ship it, change it or leave it out** (NEW-01). Why: Harbor reads WhatsApp's
+  private message store and sends by pressing Return in the WhatsApp app through Accessibility.
+  WhatsApp's terms restrict automated access, reverse engineering and automated messaging, and
+  its FAQ says automated messaging can get an account banned. Apple's guideline 5.2.2 needs a
+  service's terms to permit the access, so no Mac App Store build can include it. README,
+  PRIVACY.md, TERMS.md and docs/platforms.md now say plainly that this is unofficial access and
+  the account could be restricted; Settings › Apps now shows the same warning. Options: (A) leave WhatsApp out of
+  release builds; (B) ship it as an experimental opt-in whose Settings copy warns about the
+  account; (C) keep reading only and drop the automatic Return, so the person presses Send in
+  WhatsApp. Next: choose before any public release that includes it; keep it out of any store
+  build either way.
+- [ ] **WhatsApp was never checked on a real install** (NEW-07). Why: docs/platforms.md lists the
+  store path, tables, dates, media types, link handling and Accessibility layout as "assumed, not
+  verified", yet the app starts the reader and offers Turn on with no build flag. Next: run the
+  checks in docs/platforms.md ("Assumed, not verified on a real install") on a Mac with WhatsApp and
+  record the result there, or have the app owner hide WhatsApp behind a build flag until then.
+- [ ] **Other people's chat messages and cloud models** (NEW-04, NEW-11). Why: when a cloud model
+  handles a task, messages Harbor read from Slack, Discord and WhatsApp go to that provider with
+  only known names, email addresses and phone numbers masked; the people who wrote them never agreed, and Discord's Developer Terms
+  limit sharing API data with third parties. README and PRIVACY.md now say so, and docs/platforms.md
+  and TERMS.md tell the user about Slack admin permission and Discord's Developer Terms; Settings ›
+  Apps now says this too, and its setup steps mention Slack admin permission and Discord's
+  Developer Terms. Next: decide whether chat messages stay on the local model (refused or masked
+  when a cloud model would get them) or keep being sent with the notice that is there now.
+- [ ] **Slack and Discord tokens readable by any program running as you** (NEW-02, **repo
+  change**). Why: the `com.harbor.platforms` Keychain items trust `/usr/bin/security`, so any
+  process running as the user can read the Slack user token (which reads and posts as the user)
+  or the Discord bot token without a prompt. SECURITY.md and docs/platforms.md say so; Settings
+  shows only "Saved in your Keychain." Next: have the app read the tokens and pass them to the
+  service in the existing credential pipe, then drop the `/usr/bin/security` trust; until then,
+  say in the token row that other software running as you can read it.
+- [ ] **Sign the Linux package before publishing it** (NEW-09). Why: the Linux workflow uploads the
+  tarball with its own `.sha256` in the same download, with no signature or build provenance, and
+  linux/README.md gives no way to check it. Next: before any Linux release, add a release job that
+  runs `actions/attest-build-provenance` (or signs with a published key), put the checksum on the
+  release page, and document `sha256sum -c` and attestation checking in linux/README.md.
+- [ ] **WhatsApp keeps every chat's phone number and name** (NEW-12, **repo change**). Why: the
+  reader posts the full chat list on every read, and `~/.moe/platforms/selection.json` keeps up to
+  2,000 chats' ids (`<number>@s.whatsapp.net`) and names until Disconnect, even if no chat is ever
+  picked. PRIVACY.md now says so. Next: keep the full list in memory for the picker and save only
+  the picked chats, or save names without numbers for the rest.
+- [ ] **A stranger's chosen name appears in your notifications** (NEW-13, **repo change**, partly
+  done). Why: the meeting bot's notifications to the owner quote text the asker chose. The display
+  name is now cut to 20 characters, stripped to letters, digits and a few marks, and shown as
+  "not verified" after the user id. The server or workspace name (up to 40 characters, chosen by
+  whoever owns that server) is still quoted. Next: show only ids in notifications and the names
+  only inside Settings › Apps, or leave it as it is now.
+- [ ] **Warn when a Discord bot is public** (NEW-03, **repo change**). Why: a public bot can be
+  added to any server by anyone, and then strangers can message "People can ask Harbor". The setup
+  steps and docs/platforms.md now say to turn Public Bot off; nothing checks it. Next: read
+  `bot_public` from Discord's `/applications/@me` when the bot connects and warn in Settings › Apps
+  when it is on.
+- [ ] **Chat messages stay in the Learn from my use log after Disconnect** (NEW-05, **repo
+  change**). Why: when the log is on, what Harbor read from a connected app to answer a question is
+  kept in that day's log for up to 90 days, and Disconnect & erase does not touch it. PRIVACY.md and
+  the Disconnect question say so. Next: leave chat-read results out of the log, or erase them on
+  Disconnect.
+- [ ] **One erase for everything the bot kept** (NEW-06, **repo change**). Why: "People can ask
+  Harbor" keeps its people list, its 30-day question log, notes and bookings in its own folder,
+  and Disconnect & erase leaves them (the Disconnect question says so). Next: offer one "Erase
+  everything the bot kept" action when the bot is turned off or its app is disconnected.
+- [ ] **Licences inside the Linux package** (NEW-08, **repo change**, partly done). Why: the Linux
+  package now carries llama.cpp's own licence and the licences of the libraries built into CPython,
+  but two gaps remain. (1) llama.cpp builds in nlohmann/json (MIT); its licence file,
+  `licenses/LICENSE-jsonhpp` at the pinned tag, is pinned by hash in
+  `linux/packaging/build_tarball.py` but is not in the repository yet, so the build prints a
+  warning and the package's notices point to the file upstream instead of carrying it. (2) The
+  CPython library licences are the set from the macOS build (python-build-standalone 3.13.14,
+  20260728); the Linux interpreter is 3.13.18 (20261201) and also builds in libX11, libXau and
+  libxcb, whose licences that set lacks. Next: add `linux/packaging/llama.cpp-licenses/LICENSE-jsonhpp`
+  unchanged from the pinned tag (the build then checks its hash), and add a Linux licence set taken
+  from the 20261201 archives, before any Linux release.
+
+## 14. Pointers for reviewers
 
 - [ ] **Store-review pointers** (REL-20). The Mac app has no App Sandbox entitlement; the iPhone app's
   network exception and memory entitlement are justified in [review-notes.md](review-notes.md); its
