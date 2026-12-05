@@ -147,6 +147,7 @@ class _Runtime:
     last_ts: dict = field(default_factory=dict)      # channel id -> newest parent ts read
     rescanned: dict = field(default_factory=dict)    # channel id -> when its window was read
     threads: dict = field(default_factory=dict)      # channel id -> {thread ts: reply read to}
+    picks: dict = field(default_factory=dict)        # channel id -> times picked again
     missing: set = field(default_factory=set)        # user scopes Slack said were missing
     bot_missing: set = field(default_factory=set)
     seen: SeenSet = field(default_factory=SeenSet)
@@ -530,11 +531,14 @@ class SlackAdapter(PlatformAdapter):
         rescan = (channel_id not in rt.last_ts
                   or self._now() - rt.rescanned.get(channel_id, float("-inf")) >= THREAD_RESCAN_S)
         oldest = min(since, window) if rescan else since
+        # Taken before any await: a chat picked again meanwhile gets fresh read
+        # state, and this read's cursors, of the erased messages, are not kept.
+        pick = rt.picks.get(channel_id, 0)
+        seen = rt.threads.setdefault(channel_id, {})       # thread ts -> replies read to
         self._spend_history()
         page = await self._call("conversations.history", conn.user_token,
                                 {"channel": channel_id, "oldest": f"{oldest:.6f}",
                                  "limit": BACKFILL_LIMIT, "inclusive": "false"}, retries=1)
-        seen = rt.threads.setdefault(channel_id, {})       # thread ts -> replies read to
         kept = 0
         threads = []
         newest = since
@@ -562,6 +566,8 @@ class SlackAdapter(PlatformAdapter):
             seen[thread_ts] = latest
         for thread_ts in [t for t in seen if ts_float(t) < window]:
             del seen[thread_ts]                              # out of the window: forgotten
+        if rt.picks.get(channel_id, 0) != pick:
+            return kept
         if rescan:
             rt.rescanned[channel_id] = self._now()
         rt.last_ts[channel_id] = newest
@@ -576,6 +582,7 @@ class SlackAdapter(PlatformAdapter):
         if rt is None:
             return
         for channel_id in added:
+            rt.picks[channel_id] = rt.picks.get(channel_id, 0) + 1
             rt.last_ts.pop(channel_id, None)
             rt.rescanned.pop(channel_id, None)
             rt.threads.pop(channel_id, None)

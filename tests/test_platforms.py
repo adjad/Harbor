@@ -1248,6 +1248,28 @@ def test_a_late_writer_never_puts_back_what_an_erase_removed(monkeypatch):
     assert not (store.ROOT / "slack" / "messages.json").exists()
 
 
+def test_a_message_checked_just_before_its_chat_is_unpicked_is_not_kept(monkeypatch):
+    # POST /platforms/<id>/channels unpicks on a worker thread while a listener's
+    # add runs on the loop: an unpick landing between the add's selection check
+    # and its write must not leave the message behind its erase.
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    real = selection.is_selected
+    unpicked = []
+
+    def unpicked_right_after(platform, channel_id):
+        answer = real(platform, channel_id)
+        if answer and not unpicked:
+            unpicked.append(selection.set_selected("slack", []))   # erases C100
+        return answer
+    monkeypatch.setattr(selection, "is_selected", unpicked_right_after)
+    store.add(msg(mid="late", text="the gate code changed"))
+    assert unpicked and store.messages("slack") == []
+    store.flush()
+    path = store.ROOT / "slack" / "messages.json"
+    assert not path.exists() or "gate code" not in path.read_text()
+
+
 def test_a_reset_waits_for_a_save_that_already_started(monkeypatch):
     """A save running on its timer thread must be over when the reset returns, or
     it writes into a folder the test has already cleaned up."""

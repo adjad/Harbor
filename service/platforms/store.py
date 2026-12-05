@@ -243,6 +243,10 @@ def add(message: ChatMessage) -> bool:
         return False
     message = message.cleaned()
     with _lock:
+        # Again under the lock: an unpick on another thread erases under it
+        # (drop_channels), so a chat unpicked since the check above is not kept.
+        if not selection.is_selected(message.platform, message.channel_id):
+            return False
         entry = _store(message.platform)
         if message.message_id in entry.messages and entry.messages[message.message_id] == message:
             return False
