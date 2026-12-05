@@ -147,22 +147,44 @@ reset pass and before anything finds the engine's folder:
    `~/.moe/.engine-moving-in`, links as links, and compares every file by SHA-256. That
    copy holds the engine's key, so like the engine's settings it is a credential root:
    a tool asks before it reads or writes there.
-3. It writes a note of those names into the copy and renames the copy to
+3. It writes into the copy a note of those names and a mark that the state was moved in
+   (`.state-moved-in`, which names only those entries), and renames the copy to
    `~/.moe/engine` in one step.
-4. Only then does it delete those entries outside, and then the note.
+4. Only then does it delete those entries outside, and then the note. The mark stays.
 
 Models, and anything else in the folder outside, are never moved or deleted. A start
 cut short before step 3 leaves the folder outside untouched, and the engine keeps using
 it; the next start throws the unfinished copy away and begins again. A start cut short
 after step 3 uses the copy inside, and the next start finishes the deleting from the
-note. If `~/.moe/engine` already exists without a note (an older Harbor ran after this
-one moved the state in, say, and wrote it all outside again), the engine uses the copy
-in the vault and nothing is moved. The engine never reads the folder outside again, so
-once no engine may run from there, every one of the engine's entries left there is
-erased: its log and prompt cache, and also `base/settings.json` with the old API key,
-`home/`, `tmp/`, `engine.pid` and the three records. A link is removed as a link, never
-followed, and models are never touched. What can't be erased is named in the service's
-log and tried again at the next start. Only a real folder at `~/.moe/engine` counts: if
+note.
+
+If `~/.moe/engine` already exists without a note, the engine uses the folder in the
+vault, and nothing is moved into it or merged with it. The engine never reads the folder
+outside again, but the engine's entries there are erased only once they are proven a
+stale copy:
+
+- `~/.moe/engine` carries the mark of a move (an older Harbor ran after this one moved
+  the state in, say, and wrote it all outside again); or
+- `~/.moe/engine` holds every folder, link and file of those entries, at the same place,
+  a link with the same target and a file with the same size and SHA-256, as the move
+  compares them. A file only in `~/.moe/engine` doesn't count against it, since the
+  engine goes on writing there; one missing there, or different, does. The mark is
+  written before anything is erased, so an erase cut short finishes at a later start
+  even after the engine has written over its copy.
+
+Otherwise `~/.moe/engine` was made some other way (by hand, by a script, or by an engine
+that started on an empty folder there), and the folder outside may hold the only copy of
+the engine's settings, API key and per-model settings. It is left where it is, in plain
+files, and every start says so in the service's log as a warning, naming the first entry
+the folder in the vault lacks or holds differently. Those entries can be deleted by hand
+once nothing in them is needed.
+
+Once the state outside is proven stale and no engine may run from there, every one of
+the engine's entries left there is erased: its log and prompt cache, and also
+`base/settings.json` with the old API key, `home/`, `tmp/`, `engine.pid` and the three
+records. A link is removed as a link, never followed, and models are never touched. What
+can't be erased is named in the service's log and tried again at the next start. Only a
+real folder at `~/.moe/engine` counts: if
 it is a link (to the folder outside, say), not a folder, or the folder outside itself,
 the engine may be running on the folder outside through it, so nothing there is moved
 or erased, and a note seen through it is ignored. The same holds while one of the

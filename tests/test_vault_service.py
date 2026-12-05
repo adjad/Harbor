@@ -703,11 +703,46 @@ def older_vault(user_home):
     return outside, state
 
 
+def engine_state(folder):
+    """contents() of the engine's own entries in a folder (ENGINE_STATE): never models."""
+    return {rel: v for rel, v in contents(folder).items() if rel.split("/")[0] in vault.ENGINE_STATE}
+
+
+def moved_in(inside):
+    """contents() of ~/.moe/engine after a move, but for the mark the move leaves there for good."""
+    assert (inside / vault.MOVED_MARK).is_file(), "a move leaves its mark"
+    return {rel: v for rel, v in contents(inside).items() if rel != vault.MOVED_MARK}
+
+
+def copy_engine_state(outside, inside):
+    """~/.moe/engine made by hand as a copy of the engine's state outside, links as links."""
+    import shutil
+    inside.mkdir(exist_ok=True)
+    for name in vault.ENGINE_STATE:
+        source = outside / name
+        if source.is_dir() and not source.is_symlink():
+            shutil.copytree(source, inside / name, symlinks=True)
+        elif os.path.lexists(source):
+            shutil.copy2(source, inside / name, follow_symlinks=False)
+
+
+def written_outside_again(user_home):
+    """A move that finished, then an older Harbor that ran again and wrote its whole engine
+    folder outside once more: what is outside is now a stale copy."""
+    outside, state = older_vault(user_home)
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) == "moved in"
+    old_layout(outside)
+    (outside / "engine.log").write_text("written outside again by an older Harbor")
+    return outside, state
+
+
 def test_an_older_layout_moves_into_the_vault_once(user_home, unlocked):
     outside, state = older_vault(user_home)
     inside = unlocked / "engine"
     assert vault.move_engine_state_in(user_home, engine_running=never_running) == "moved in"
-    assert contents(inside) == state, "every file, link and mode moved in as it was"
+    assert moved_in(inside) == state, "every file, link and mode moved in as it was"
+    assert json.loads((inside / vault.MOVED_MARK).read_text()) == list(vault.ENGINE_STATE), \
+        "it names only the engine's own entries"
     for name in vault.ENGINE_STATE:
         assert not os.path.lexists(outside / name), name
     assert (outside / "models" / "Invented" / "tiny-model" / "model.safetensors").read_text() == "weights"
@@ -717,7 +752,7 @@ def test_an_older_layout_moves_into_the_vault_once(user_home, unlocked):
     assert vault.engine_dir(inside, user_home) == inside
     assert vault.models_dir(inside / "models", user_home) == outside / "models"
     assert vault.move_engine_state_in(user_home, engine_running=never_running) is None, "a second start does nothing"
-    assert contents(inside) == state
+    assert moved_in(inside) == state
 
 
 def test_a_link_moved_in_keeps_the_state_outside_until_it_is_gone(user_home, unlocked):
@@ -730,7 +765,7 @@ def test_a_link_moved_in_keeps_the_state_outside_until_it_is_gone(user_home, unl
     for _ in range(2):
         outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
         assert outcome == "left where it is: ~/.moe/engine/home/latest is a link"
-        assert {rel: v for rel, v in contents(inside).items() if rel != vault.MOVED_IN} == state
+        assert {rel: v for rel, v in moved_in(inside).items() if rel != vault.MOVED_IN} == state
         assert {rel: v for rel, v in contents(outside).items() if rel.split("/")[0] in vault.ENGINE_STATE} == state
         assert (inside / vault.MOVED_IN).exists() and vault.engine_dir(inside, user_home) == inside
     (inside / "home" / "latest").unlink()
@@ -758,7 +793,7 @@ def test_a_copy_cut_short_starts_again_at_the_next_start(user_home, unlocked, mo
     assert vault.engine_dir(inside, user_home) == outside, "until the copy is in place, the engine uses the folder outside"
     monkeypatch.setattr(vault, "_copy", real_copy)
     assert vault.move_engine_state_in(user_home, engine_running=never_running) == "moved in"
-    assert contents(inside) == state and not (unlocked / vault.MOVING_IN).exists()
+    assert moved_in(inside) == state and not (unlocked / vault.MOVING_IN).exists()
 
 
 @pytest.mark.parametrize("deleted_before_stop", [0, 1, 4])
@@ -777,13 +812,14 @@ def test_deleting_outside_cut_short_finishes_at_the_next_start(user_home, unlock
     with pytest.raises(KeyboardInterrupt):
         vault.move_engine_state_in(user_home, engine_running=never_running)
     assert json.loads((inside / vault.MOVED_IN).read_text())
+    assert (inside / vault.MOVED_MARK).is_file(), "the mark came in with the rename"
     assert vault.engine_dir(inside, user_home) == inside, "the copy in the vault is the one used"
     monkeypatch.setattr(vault, "_remove", real_remove)
     assert vault.move_engine_state_in(user_home, engine_running=never_running) == "moved in"
     for name in vault.ENGINE_STATE:
         assert not os.path.lexists(outside / name), name
     assert not (inside / vault.MOVED_IN).exists()
-    assert contents(inside) == state
+    assert moved_in(inside) == state
     assert (outside / "models" / "Invented" / "tiny-model" / "model.safetensors").read_text() == "weights"
 
 
@@ -853,18 +889,19 @@ def test_a_copy_that_differs_is_thrown_away(user_home, unlocked, monkeypatch):
 
 
 def test_an_engine_folder_already_in_the_vault_is_never_overwritten(user_home, unlocked):
-    """Nothing moves over it. engine_dir never reads the folder outside again, so once no
+    """Nothing moves over it. After a move, an older Harbor that ran again wrote its whole
+    engine folder outside once more. The mark the move left in ~/.moe/engine proves the state
+    there came from outside, and engine_dir never reads the folder outside again, so once no
     engine may run from there, the whole older state outside is erased: its log and prompt
     cache, and also its settings and API key, HOME, TMPDIR, pid file and records. Models,
     and anything else in that folder, stay."""
-    outside, state = older_vault(user_home)
+    outside, _ = written_outside_again(user_home)
     inside = unlocked / "engine"
-    (inside / "base").mkdir(parents=True)
     (inside / "base" / "settings.json").write_text("the vault's own")
+    again = engine_state(outside)
     outcome = vault.move_engine_state_in(user_home, engine_running=lambda folder: True)
     assert outcome.startswith("left where it is") and "may still run" in outcome
-    assert {rel: v for rel, v in contents(outside).items() if rel.split("/")[0] in vault.ENGINE_STATE} == state, \
-        "nothing erased under an engine that may still run from there"
+    assert engine_state(outside) == again, "nothing erased under an engine that may still run from there"
     outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
     assert outcome == "erased from the folder outside: ~/.moe/engine was already in the vault"
     assert (inside / "base" / "settings.json").read_text() == "the vault's own"
@@ -877,9 +914,127 @@ def test_an_engine_folder_already_in_the_vault_is_never_overwritten(user_home, u
         "nothing is left to say at the next start"
 
 
+@pytest.mark.parametrize("inside_holds", ["nothing", "a fresh engine's own state", "every file but one",
+                                          "one file with other bytes", "every file but a link"])
+def test_an_engine_folder_made_without_the_move_never_costs_the_state_outside(
+        user_home, unlocked, caplog, inside_holds):
+    """~/.moe/engine can exist before the move ran: a folder made by hand or by a script, or
+    one an engine started on. With no note and no mark from a move, the state outside is the
+    only copy of the engine's settings and key, per-model settings, prompt cache and log, so it
+    is never erased until ~/.moe/engine holds every one of its files, links and folders as they
+    are. Until then it stays where it is, nothing is merged into the folder in the vault, and
+    every start says so in the log as a warning."""
+    import logging
+    outside, state = older_vault(user_home)
+    inside = unlocked / "engine"
+    inside.mkdir()
+    why = "base is missing there"
+    if inside_holds == "a fresh engine's own state":
+        (inside / "base").mkdir()
+        (inside / "base" / "settings.json").write_text('{"auth": {"api_key": "another invented key"}}')
+        (inside / "engine.log").write_text("a fresh engine's invented log")
+        why = "base/cache is missing there"
+    elif inside_holds == "every file but one":
+        copy_engine_state(outside, inside)
+        (inside / "home" / ".config" / "state.json").unlink()
+        why = "home/.config/state.json is missing there"
+    elif inside_holds == "one file with other bytes":
+        copy_engine_state(outside, inside)
+        settings = inside / "base" / "settings.json"
+        settings.write_text(settings.read_text().replace("invented", "INVENTED"))   # the same size
+        why = "base/settings.json differs there"
+    elif inside_holds == "every file but a link":
+        (outside / "home" / "latest").symlink_to(".config/state.json")
+        state = engine_state(outside)
+        copy_engine_state(outside, inside)
+        (inside / "home" / "latest").unlink()        # a link in the vault's copy would stop the erase anyway
+        why = "home/latest is missing there"
+    before_inside = contents(inside)
+    for _ in range(2):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="service.vault"):
+            outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
+        assert outcome == ("left where it is: ~/.moe/engine was made without moving the engine's state in, "
+                           "and " + why)
+        assert engine_state(outside) == state, "every file outside is still there"
+        assert contents(inside) == before_inside, "nothing is merged into the folder in the vault"
+        assert [record.levelno for record in caplog.records if outcome in record.getMessage()] == [logging.WARNING]
+    assert (outside / "models" / "Invented" / "tiny-model" / "model.safetensors").read_text() == "weights"
+    assert (outside / "notes-the-person-left.txt").read_text() == "not the engine's"
+    assert vault.engine_dir(inside, user_home) == inside
+
+
+def test_an_engine_folder_holding_the_same_state_lets_the_copy_outside_go(user_home, unlocked):
+    """With no note and no mark, a ~/.moe/engine that holds every folder, link and file of the
+    state outside as it is (by the move's own SHA-256 check) proves it a stale copy. What is
+    only in the vault never stops that: the engine writes on there once it uses the folder.
+    The mark is written before anything is erased, and what is only inside stays."""
+    outside, state = older_vault(user_home)
+    inside = unlocked / "engine"
+    copy_engine_state(outside, inside)
+    (inside / "base" / "cache" / "kv-0002.bin").write_text("an invented cache written since")
+    (inside / "home" / "written-since.txt").write_text("x")
+    extra = {rel: v for rel, v in contents(inside).items() if rel not in state}
+    assert set(extra) == {"base/cache/kv-0002.bin", "home/written-since.txt"}
+    outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
+    assert outcome == "erased from the folder outside: ~/.moe/engine was already in the vault"
+    for name in vault.ENGINE_STATE:
+        assert not os.path.lexists(outside / name), name
+    assert moved_in(inside) == {**state, **extra}
+    assert (outside / "models" / "Invented" / "tiny-model" / "model.safetensors").read_text() == "weights"
+    assert (outside / "notes-the-person-left.txt").read_text() == "not the engine's"
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) is None
+
+
+def test_an_erase_a_listing_proved_finishes_after_a_cut_even_once_the_engine_wrote_on(user_home, unlocked, monkeypatch):
+    """The mark is written before the erase starts, so a start cut short part way finishes at
+    the next start, though the engine has since written over its copy in the vault and the
+    listing no longer matches."""
+    outside, state = older_vault(user_home)
+    inside = unlocked / "engine"
+    copy_engine_state(outside, inside)
+    real_remove, removed = vault._remove, []
+
+    def remove_then_stop(path):
+        if len(removed) == 2:
+            raise KeyboardInterrupt
+        removed.append(path)
+        real_remove(path)
+
+    monkeypatch.setattr(vault, "_remove", remove_then_stop)
+    with pytest.raises(KeyboardInterrupt):
+        vault.move_engine_state_in(user_home, engine_running=never_running)
+    assert (inside / vault.MOVED_MARK).is_file()
+    assert not (outside / "base").exists() and (outside / "engine.log").exists(), "cut part way"
+    (inside / "engine.log").write_text("the engine went on writing its invented log")
+    monkeypatch.setattr(vault, "_remove", real_remove)
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) == \
+        "erased from the folder outside: ~/.moe/engine was already in the vault"
+    for name in vault.ENGINE_STATE:
+        assert not os.path.lexists(outside / name), name
+    assert (outside / "models" / "Invented" / "tiny-model" / "model.safetensors").read_text() == "weights"
+
+
+def test_a_mark_that_isnt_a_plain_file_proves_nothing(user_home, unlocked):
+    """Only a regular file at MOVED_MARK counts; a folder or a link there is something made by
+    hand. With the listing matching, the erase still needs a mark it can write, so it waits."""
+    outside, state = older_vault(user_home)
+    inside = unlocked / "engine"
+    inside.mkdir()
+    (inside / vault.MOVED_MARK).symlink_to(outside / "engine.log")
+    outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
+    assert outcome == "left where it is: ~/.moe/engine was made without moving the engine's state in, " \
+                      "and base is missing there"
+    (inside / vault.MOVED_MARK).unlink()
+    copy_engine_state(outside, inside)
+    (inside / vault.MOVED_MARK).mkdir()
+    outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
+    assert outcome == f"left where it is: ~/.moe/engine/{vault.MOVED_MARK} can't be written (FileExistsError)"
+    assert engine_state(outside) == state
+
+
 def test_stale_state_outside_that_cant_be_erased_is_named_and_tried_again(user_home, unlocked, monkeypatch):
-    outside, _ = older_vault(user_home)
-    (unlocked / "engine").mkdir()
+    outside, _ = written_outside_again(user_home)
     real_remove = vault._remove
 
     def remove(path):
@@ -970,12 +1125,11 @@ def test_an_engine_folder_in_the_vault_that_isnt_a_real_folder_erases_nothing_ou
 
 
 def test_a_linked_cache_outside_is_never_erased_through(user_home, unlocked, tmp_path):
-    outside, _ = older_vault(user_home)
+    outside, _ = written_outside_again(user_home)
     elsewhere = tmp_path / "elsewhere-base"
     (outside / "base").rename(elsewhere)
     (outside / "base").symlink_to(elsewhere, target_is_directory=True)
-    (unlocked / "engine").mkdir()
-    vault.move_engine_state_in(user_home, engine_running=never_running)
+    assert vault.move_engine_state_in(user_home, engine_running=never_running).startswith("erased")
     assert (elsewhere / "cache" / "kv-0001.bin").read_text() == "invented prompt cache"
     assert (elsewhere / "settings.json").exists(), "only the link itself goes, never what it points at"
     assert not os.path.lexists(outside / "base") and not (outside / "engine.log").exists()

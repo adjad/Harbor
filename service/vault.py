@@ -27,11 +27,14 @@ import contextlib
 import errno
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
 import stat
 import sys
+
+log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
 # service/harbor_reset.REFUSED_EXIT is 75; BackendManager.swift maps this one.
@@ -218,6 +221,11 @@ MOVING_IN = ".engine-moving-in"
 _LINKS_IN_BASE = ("base/cache", "base/logs")
 # In ~/.moe/engine once the copy is in place: what is still to delete from the folder outside.
 MOVED_IN = ".moved-in.json"
+# In ~/.moe/engine for good once the engine's state there is proven to be the state that was
+# outside: written into the copy beside the note, so the rename puts both in place at once, or
+# written before a copy outside is erased on a listing match (_erase_stale_outside). It names
+# only ENGINE_STATE entries. With it, what an older Harbor writes outside again is stale.
+MOVED_MARK = ".state-moved-in"
 _SPACE_MARGIN = 512 * 1024 * 1024
 
 
@@ -232,20 +240,27 @@ def move_engine_state_in(user_home: Path | None = None, engine_running=None) -> 
     nothing unless the vault is on and unlocked and the folder outside is Harbor's
     own real folder. Any step can be cut short and run again. The state is copied
     into ~/.moe/.engine-moving-in and checked file by file (SHA-256). That copy is
-    renamed to ~/.moe/engine in one step, carrying a note of what to delete outside,
-    and only then is the state outside deleted; a start that finds the note finishes
-    the deleting. Until the rename, the engine keeps using the folder outside
-    (engine_dir). Nothing moves while an engine may still run from there, or without
-    the space for a second copy.
+    renamed to ~/.moe/engine in one step, carrying a note of what to delete outside
+    and a mark that it was moved in (MOVED_MARK), and only then is the state outside
+    deleted; a start that finds the note finishes the deleting. Until the rename, the
+    engine keeps using the folder outside (engine_dir). Nothing moves while an engine
+    may still run from there, or without the space for a second copy. A ~/.moe/engine
+    made some other way is never moved over or merged into, and the state outside is
+    erased only once it is proven stale (_erase_stale_outside).
 
-    Returns what happened (also written to the log), or None when there was nothing
-    to do."""
+    Returns what happened, or None when there was nothing to do. It is written to the
+    log; an outcome that leaves the state outside where it is ("left where it is: ...")
+    as a warning, since it stays in plain files until something changes."""
     try:
         outcome = _move_engine_state_in(user_home, engine_running or _engine_running)
     except Exception as exc:  # noqa: BLE001 — the service starts on the older layout instead
         outcome = f"not moved in ({type(exc).__name__}); the engine keeps using the folder outside"
     if outcome:
-        print(f"[vault] the engine's log and prompt cache: {outcome}", file=sys.stderr, flush=True)
+        line = f"[vault] the engine's log and prompt cache: {outcome}"
+        if outcome.startswith("left where it is"):
+            log.warning(line)
+        else:
+            print(line, file=sys.stderr, flush=True)
     return outcome
 
 
@@ -299,6 +314,7 @@ def _move_engine_state_in(user_home: Path | None, engine_running) -> str | None:
             if _listing(outside / name) != _listing(stage / name):
                 raise OSError(errno.EIO, f"the copy of {name} differs")
         _write_note(stage / MOVED_IN, names)
+        _write_note(stage / MOVED_MARK, names)
         os.sync()
         os.rename(stage, inside)
         os.sync()
@@ -406,21 +422,45 @@ def _delete_outside(outside: Path, note: Path) -> str:
 
 
 def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
-    """~/.moe/engine is already in the vault and in use, and engine_dir never reads the
-    folder outside again, so the older state there is only a plain copy: its log and
-    prompt cache, and its settings and API key, HOME, TMPDIR, pid file and records too.
-    Once no engine may run from there, every ENGINE_STATE entry outside is erased, each
-    as _delete_outside erases it: a link only as a link, never what it points at, and
-    never a folder holding another file system. Models, and anything else in that
-    folder, are never touched, and nothing is erased while the engine may reach the
-    folder outside through a link in ~/.moe/engine (_reaches_outside). What can't be
-    erased is named and tried at the next start."""
+    """~/.moe/engine is already in the vault and in use, with no note of a move under way,
+    and engine_dir never reads the folder outside again. The engine's state still outside
+    (its log and prompt cache, and its settings and API key, HOME, TMPDIR, pid file and
+    records too) is erased only once it is proven to be a stale copy, one of two ways:
+
+    - the mark a move left in ~/.moe/engine (MOVED_MARK): the state there is the copy that
+      move checked file by file, so what is outside was written after it (by an older
+      Harbor that ran again, say);
+    - ~/.moe/engine holds every folder, link and file of it as it is outside, by the move's
+      own SHA-256 check (_first_not_held). What is only in ~/.moe/engine never counts: the
+      engine goes on writing there. The mark is written first, so an erase cut short
+      finishes at a later start even once the engine has written over the copy inside.
+
+    Without either, ~/.moe/engine was made some other way (by hand, by a script, or by an
+    engine that started on an empty folder), and what is outside may be the only copy of
+    the engine's key, settings and per-model settings: it is left where it is, said at
+    every start, and nothing is merged into the folder in the vault.
+
+    Once proven, and once no engine may run from there, every ENGINE_STATE entry outside is
+    erased, each as _delete_outside erases it: a link only as a link, never what it points
+    at, and never a folder holding another file system. Models, and anything else in that
+    folder, are never touched, and nothing is erased while the engine may reach the folder
+    outside through a link in ~/.moe/engine (_reaches_outside). What can't be erased is
+    named and tried at the next start."""
     linked = _reaches_outside(inside, outside)
     if linked:
         return f"left where it is: {linked}"
     if engine_running(outside):
         return ("left where it is: ~/.moe/engine is already in the vault, and an engine may still run "
                 "from the folder outside")
+    if not _moved_in_here(inside):
+        missing = _first_not_held(outside, inside)
+        if missing:
+            return f"left where it is: ~/.moe/engine was made without moving the engine's state in, and {missing}"
+        try:
+            _write_note(inside / MOVED_MARK, [name for name in ENGINE_STATE if os.path.lexists(outside / name)])
+            os.sync()
+        except OSError as exc:
+            return f"left where it is: ~/.moe/engine/{MOVED_MARK} can't be written ({type(exc).__name__})"
     left = []
     for name in ENGINE_STATE:
         path = outside / name
@@ -478,31 +518,89 @@ def _raise(error: OSError) -> None:
     raise error
 
 
+def _under(root: Path):
+    """``root`` (as "") and every entry under it with its path from ``root``, in name
+    order, never following a link."""
+    yield root, ""
+    if not stat.S_ISDIR(root.lstat().st_mode):
+        return
+    for folder, dirs, files in os.walk(root, followlinks=False, onerror=_raise):
+        dirs.sort()
+        for name in dirs + sorted(files):
+            path = Path(folder) / name
+            yield path, str(path.relative_to(root))
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        for chunk in iter(lambda: source.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _entry(path: Path, digest: bool = True) -> tuple | None:
+    """What the move's check compares of one entry, read without following a link: a
+    folder; a link and its target; a file's size and SHA-256 (None without ``digest``).
+    None for a socket, pipe or device, which is not data."""
+    info = path.lstat()
+    if stat.S_ISDIR(info.st_mode):
+        return ("folder",)
+    if stat.S_ISLNK(info.st_mode):
+        return ("link", os.readlink(path))
+    if stat.S_ISREG(info.st_mode):
+        return ("file", info.st_size, _sha256(path) if digest else None)
+    return None
+
+
 def _listing(root: Path) -> dict[str, tuple]:
     """Every folder, link and file at and under ``root`` (``root`` itself as ""): its
     kind, a link's target, a file's size and SHA-256. Sockets and pipes are not data."""
     found: dict[str, tuple] = {}
-
-    def add(path: Path, rel: str) -> None:
-        info = path.lstat()
-        if stat.S_ISDIR(info.st_mode):
-            found[rel] = ("folder",)
-        elif stat.S_ISLNK(info.st_mode):
-            found[rel] = ("link", os.readlink(path))
-        elif stat.S_ISREG(info.st_mode):
-            digest = hashlib.sha256()
-            with open(path, "rb") as source:
-                for chunk in iter(lambda: source.read(1 << 20), b""):
-                    digest.update(chunk)
-            found[rel] = ("file", info.st_size, digest.hexdigest())
-
-    add(root, "")
-    if stat.S_ISDIR(root.lstat().st_mode):
-        for folder, dirs, files in os.walk(root, followlinks=False, onerror=_raise):
-            for name in dirs + files:
-                path = Path(folder) / name
-                add(path, str(path.relative_to(root)))
+    for path, rel in _under(root):
+        entry = _entry(path)
+        if entry is not None:
+            found[rel] = entry
     return found
+
+
+def _moved_in_here(inside: Path) -> bool:
+    """Whether ~/.moe/engine carries the mark of a move (MOVED_MARK), as a regular file."""
+    try:
+        return stat.S_ISREG((inside / MOVED_MARK).lstat().st_mode)
+    except OSError:
+        return False
+
+
+def _first_not_held(outside: Path, inside: Path) -> str | None:
+    """Why ~/.moe/engine doesn't hold the engine's state that is in the folder outside, or
+    None when it does: every ENGINE_STATE entry outside, and every folder, link and file
+    under one, is at the same path in ~/.moe/engine, of the same kind, a link with the same
+    target, a file with the same size and SHA-256 (what the move's own check compares,
+    _listing). An entry only in ~/.moe/engine never counts: the engine goes on writing
+    there. Sockets and pipes are not data. Read without following a link; what can't be
+    read counts as not held. Sizes are compared first, so a missing or resized file is
+    found without reading every file."""
+    for name in ENGINE_STATE:
+        source = outside / name
+        if not os.path.lexists(source):
+            continue
+        rel = name
+        try:
+            for path, under in _under(source):
+                rel = f"{name}/{under}" if under else name
+                there = _entry(path, digest=False)
+                if there is None:
+                    continue
+                try:
+                    here = _entry(inside / rel, digest=False)
+                except (FileNotFoundError, NotADirectoryError):
+                    return f"{rel} is missing there"
+                if here != there or (there[0] == "file" and _sha256(path) != _sha256(inside / rel)):
+                    return f"{rel} differs there"
+        except OSError:
+            return f"{rel} can't be read"
+    return None
 
 
 def _bytes(root: Path) -> int:
