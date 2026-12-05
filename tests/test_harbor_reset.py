@@ -1104,6 +1104,80 @@ def test_the_service_judges_every_shared_marker_case_like_the_app(case):
     assert (not isinstance(doc, R.InvalidMarker)) is case["valid"], case["name"]
 
 
+@pytest.fixture
+def vault_engine(world, monkeypatch):
+    """The vault is on: the bundled engine was moved out of ~/.moe, to
+    ~/Library/Application Support/Harbor/engine (service/vault.engine_dir)."""
+    from service import vault
+    monkeypatch.delenv("HARBOR_HOME", raising=False)
+    monkeypatch.setattr(R, "_engine_running", lambda home: False)
+    user, home = world["user"], world["home"]
+    engine = user / "Library" / "Application Support" / "Harbor" / "engine"
+    engine.parent.mkdir(parents=True)
+    (home / "engine").rename(engine)
+    _write(vault.state_path(user), json.dumps({"schema_version": 1, "state": "active",
+                                               "mountpoint": str(home), "engine": str(engine)}))
+    assert vault.engine_dir(home / "engine", user) == engine
+    return engine
+
+
+def test_the_engine_outside_the_vault_loses_its_log_and_cache(world, vault_engine):
+    home, user, engine = world["home"], world["user"], vault_engine
+    result = R.erase_home(home, user)
+    assert not (engine / "engine.log").exists() and not (engine / "engine.log.1").exists()
+    assert {"engine/engine.log", "engine/engine.log.1"} <= set(result["removed"])
+    assert (engine / "base" / "cache" / "kv-0001.safetensors").exists(), "the running engine's cache waits"
+    out = R.erase_engine_caches(home, user, "c0ffee12")
+    assert not (engine / "base" / "cache").exists() and not (engine / "base" / "logs").exists()
+    assert out["failed"] == [] and set(out["removed"]) == {"engine/base/cache", "engine/base/logs"}
+    assert (engine / "models" / "Jundot" / "gemma-4-E4B-it-oQ4e-mtp" / "model.safetensors").read_text() == "weights"
+    assert (engine / "base" / "settings.json").exists()
+
+
+def test_the_restart_pass_erases_the_engine_outside_the_vault(world, vault_engine):
+    home, user, engine = world["home"], world["user"], vault_engine
+    _marker(home, phase="first-pass")
+    doc = R.resume_pending(home, user)
+    assert doc["phase"] == "erased" and doc["problems"] == [] and doc["engine_cache"]
+    for gone in ("engine.log", "engine.log.1", "base/cache", "base/logs"):
+        assert not (engine / gone).exists(), gone
+    assert (engine / "base" / "settings.json").exists()
+
+
+def test_engine_trash_outside_the_vault_is_collected(world, vault_engine):
+    home, user, engine = world["home"], world["user"], vault_engine
+    doc = _marker(home, phase="first-pass", attempts=1, full_pass=True, engine_cache=False, in_progress=True)
+    trash = engine / "base" / (R.TRASH_PREFIX + doc["id"] + "-cache")
+    (engine / "base" / "cache").rename(trash)       # moved, then the pass was killed
+    doc = R.resume_pending(home, user)
+    assert not trash.exists() and not (engine / "base" / "logs").exists()
+    assert doc["phase"] == "erased" and doc["pending"] == [] and doc["problems"] == []
+
+
+def test_a_linked_engine_outside_the_vault_is_reported_not_followed(world, vault_engine):
+    home, user, engine = world["home"], world["user"], vault_engine
+    elsewhere = world["outside"] / "engine"
+    engine.rename(elsewhere)
+    engine.symlink_to(elsewhere, target_is_directory=True)
+    result = R.erase_home(home, user, engine_caches=True, trash_id="c0ffee12")
+    assert (elsewhere / "engine.log").read_text() == "request text"
+    assert (elsewhere / "base" / "cache" / "kv-0001.safetensors").exists()
+    assert "engine/engine.log" in result["failed"] and "engine/engine.log" in result["stuck"]
+    assert result["trashed"] == []
+
+
+def test_a_vault_record_naming_another_folder_is_reported_not_erased(world, vault_engine):
+    from service import vault
+    home, user = world["home"], world["user"]
+    other = user / "Documents" / "engine"
+    _write(other / "engine.log", "someone else's log")
+    vault.state_path(user).write_text(json.dumps({"schema_version": 1, "state": "active",
+                                                  "mountpoint": str(home), "engine": str(other)}))
+    result = R.erase_home(home, user)
+    assert (other / "engine.log").read_text() == "someone else's log"
+    assert "engine/engine.log" in result["stuck"]
+
+
 def test_engine_trash_left_by_a_killed_pass_is_collected(world):
     """N2: a pass killed after moving engine entries to the trash, before recording them."""
     home, user = world["home"], world["user"]

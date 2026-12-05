@@ -320,9 +320,43 @@ def _erase_names(folder: Path, names: list[str], device: int, trash_id: str | No
             out["stuck"].append(prefix + name)
 
 
-def _erase_engine(root: Path, device: int, doomed: list[str], trash_id: str | None, out: dict) -> None:
+def _engine_root(root: Path, user_home: Path) -> tuple[Path, int] | None:
+    """The bundled engine's folder and the device it must be on: engine/ in the
+    home, or, with the encrypted vault on, its folder outside the vault
+    (service/vault.engine_dir), which is on another file system than the vault.
+    None when that outside folder does not exist. OSError when it is not the
+    person's own real folder where the app moves it (a link, say): never followed."""
+    from service.vault import engine_dir, support_dir
+    inside = root / "engine"
+    engine = engine_dir(inside, user_home)
+    if engine == inside:
+        return inside, root.lstat().st_dev
+    try:
+        info = engine.lstat()
+    except FileNotFoundError:
+        return None
+    try:
+        real = engine.resolve(strict=True)
+        expected = support_dir(Path(user_home)).parent.resolve(strict=True) / "engine"
+    except RuntimeError:            # a link loop
+        raise OSError(errno.ELOOP, "the engine's folder can't be resolved") from None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or real != expected:
+        raise OSError(errno.EPERM, "the engine's folder is not where Harbor keeps it")
+    return real, info.st_dev
+
+
+def _erase_engine(root: Path, user_home: Path, doomed: list[str], trash_id: str | None, out: dict) -> None:
     """Delete these paths inside engine/ (``engine.log``, ``base/cache``...)."""
-    engine = root / "engine"
+    try:
+        found = _engine_root(root, user_home)
+    except OSError:
+        # Said, never retried: what it holds can't be reached safely.
+        out["failed"] += ["engine/" + rel for rel in doomed]
+        out["stuck"] += ["engine/" + rel for rel in doomed]
+        return
+    if found is None:
+        return
+    engine, device = found
     if not _real_folder(engine, device):
         return
     for rel in doomed:
@@ -334,12 +368,19 @@ def _erase_engine(root: Path, device: int, doomed: list[str], trash_id: str | No
         _erase_names(folder, [name], device, trash_id, "engine/" + (folder_rel + "/" if folder_rel else ""), out)
 
 
-def _engine_trash(root: Path, device: int, trash_id: str) -> list[str]:
+def _engine_trash(root: Path, user_home: Path, trash_id: str) -> list[str]:
     """This reset's trash entries in engine/ and engine/base/ (as paths inside engine/)."""
     found: list[str] = []
+    try:
+        located = _engine_root(root, user_home)
+    except OSError:
+        located = None
+    if located is None:
+        return found
+    engine, device = located
     for rel in ("", "base"):
-        folder = root / "engine" / rel if rel else root / "engine"
-        if not _real_folder(root / "engine", device) or not _real_folder(folder, device):
+        folder = engine / rel if rel else engine
+        if not _real_folder(engine, device) or not _real_folder(folder, device):
             continue
         with contextlib.suppress(OSError):
             found += [f"{rel}/{name}" if rel else name for name in sorted(os.listdir(folder))
@@ -352,7 +393,7 @@ def erase_engine_caches(home: Path, user_home: Path, trash_id: str) -> dict:
     first restart pass and has stopped since): nothing else in the home."""
     root = checked_home(home, user_home)
     out: dict[str, list[str]] = {"removed": [], "failed": [], "trashed": [], "stuck": []}
-    _erase_engine(root, root.lstat().st_dev, list(ENGINE_CACHES), trash_id, out)
+    _erase_engine(root, user_home, list(ENGINE_CACHES), trash_id, out)
     return out
 
 
@@ -379,8 +420,8 @@ def erase_home(home: Path, user_home: Path, *, engine_caches: bool = False,
     doomed = sorted(ENGINE_DELETE) + (list(ENGINE_CACHES) if engine_caches else [])
     if trash_id is not None:
         # Trash an earlier, interrupted pass of this reset left inside the engine.
-        doomed += _engine_trash(root, device, trash_id)
-    _erase_engine(root, device, doomed, trash_id, out)
+        doomed += _engine_trash(root, user_home, trash_id)
+    _erase_engine(root, user_home, doomed, trash_id, out)
     try:
         if _rewrite_config(root) == "removed":
             out["removed"].append("config.yaml")
@@ -426,15 +467,28 @@ def retry_trash(home: Path, user_home: Path, paths: list[str], trash_id: str) ->
             folder, _, name = path.rpartition("/")
             by_folder.setdefault(folder, []).append(name)
     for folder_rel, names in sorted(by_folder.items()):
-        folder = root
+        folder, folder_device = root, device
+        parts = folder_rel.split("/") if folder_rel else []
         ok = True
-        for part in folder_rel.split("/") if folder_rel else []:
+        if parts[:1] == ["engine"]:
+            # The engine's own folder: outside the vault while it is on.
+            try:
+                located = _engine_root(root, user_home)
+            except OSError:
+                located = None
+            if located is None:
+                ok = False
+            else:
+                folder, folder_device = located
+                ok = _real_folder(folder, folder_device)
+            parts = parts[1:]
+        for part in parts:
             folder = folder / part
-            ok = ok and _real_folder(folder, device)
+            ok = ok and _real_folder(folder, folder_device)
         if not ok:
             out["failed"] += [f"{folder_rel}/{n}" for n in names]
             continue
-        _erase_names(folder, names, device, None, f"{folder_rel}/" if folder_rel else "", out)
+        _erase_names(folder, names, folder_device, None, f"{folder_rel}/" if folder_rel else "", out)
     return {"removed": sorted(out["removed"]), "pending": sorted(set(out["failed"]))}
 
 
@@ -850,7 +904,7 @@ def resume_pending(home: Path | None = None, user_home: Path | None = None) -> d
                 if doc["full_pass"]:
                     # Also this reset's engine trash a killed cache-only pass moved but
                     # never recorded: it holds prompt-derived state.
-                    unrecorded = ["engine/" + p for p in _engine_trash(root, root.lstat().st_dev, doc["id"])]
+                    unrecorded = ["engine/" + p for p in _engine_trash(root, user_home, doc["id"])]
                     sweep = retry_trash(root, user_home, sorted(set(doc["pending"]) | set(unrecorded)), doc["id"])
                     doc["pending"] = sweep["pending"]
                     if not doc["engine_cache"] and engine_stopped:
@@ -876,7 +930,7 @@ def resume_pending(home: Path | None = None, user_home: Path | None = None) -> d
         if finished or doc["attempts"] >= MAX_ATTEMPTS:
             # Engine trash a killed pass moved but never recorded is said too, never dropped.
             with contextlib.suppress(OSError):
-                unrecorded = ["engine/" + p for p in _engine_trash(root, root.lstat().st_dev, doc["id"])]
+                unrecorded = ["engine/" + p for p in _engine_trash(root, user_home, doc["id"])]
                 doc["pending"] = sorted(set(doc["pending"]) | set(unrecorded))
             if not doc["full_pass"]:
                 note("Harbor couldn't finish deleting its data.")
