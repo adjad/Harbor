@@ -134,9 +134,16 @@ class FakeDiscord:
         if path.startswith("/channels/") and path.endswith("/messages"):
             channel = path.split("/")[2]
             if method == "GET":
-                rows = list(reversed(self.history.get(channel, [])))   # newest first
-                return ok(rows, **{"x-ratelimit-bucket": "msgs", "x-ratelimit-remaining": "4",
-                                   "x-ratelimit-reset-after": "1"})
+                # As Discord: the newest `limit`, or with `after` the `limit`
+                # right after that id; either way newest first.
+                rows = sorted(self.history.get(channel, []), key=lambda r: int(r["id"]))
+                limit = int(request.url.params.get("limit") or 50)
+                after = request.url.params.get("after")
+                rows = ([r for r in rows if int(r["id"]) > int(after)][:limit] if after
+                        else rows[-limit:])
+                return ok(list(reversed(rows)), **{"x-ratelimit-bucket": "msgs",
+                                                   "x-ratelimit-remaining": "4",
+                                                   "x-ratelimit-reset-after": "1"})
             self.next_id += 1
             return ok({"id": str(self.next_id), "channel_id": channel, "content": body["content"]})
         if path.startswith("/interactions/") or path.startswith("/webhooks/"):
@@ -517,6 +524,43 @@ async def test_backfill_after_a_gap_fetches_only_newer(adapter, fake):
     assert fetches[0] == {"limit": "50"}
     assert fetches[1] == {"limit": "100", "after": msg(2)["id"]}     # only what may be missing
     assert store.count("discord") == 2                               # nothing duplicated
+    await adapter.stop_listener()
+
+
+def _history_fetches(fake) -> list[dict]:
+    return [q for (m, p, _), q in zip(fake.requests, fake.params)
+            if m == "GET" and p.endswith("/messages")]
+
+
+async def test_backfill_after_a_long_gap_reads_forward_to_the_newest(adapter, fake):
+    await connected(adapter)
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: store.count("discord") == 2)
+    fake.history[GENERAL] += [msg(100 + i, text=f"while away {i}") for i in range(250)]
+    adapter.fake_gateway.conns[0].push(9, False)                 # a new session after the gap
+    await wait_for(lambda: len(_history_fetches(fake)) == 4)
+    await wait_for(lambda: store.count("discord") == 252)
+    assert _history_fetches(fake)[1:] == [
+        {"limit": "100", "after": msg(2)["id"]},
+        {"limit": "100", "after": msg(199)["id"]},
+        {"limit": "100", "after": msg(299)["id"]}]
+    assert msg(349)["id"] in {m.message_id for m in store.messages("discord")}   # the newest
+    await adapter.stop_listener()
+
+
+async def test_backfill_past_its_page_cap_still_gets_the_newest(adapter, fake):
+    await connected(adapter)
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: store.count("discord") == 2)
+    pages = discord_mod.BACKFILL_PAGES
+    fake.history[GENERAL] += [msg(100 + i, text=f"while away {i}") for i in range(pages * 100 + 80)]
+    adapter.fake_gateway.conns[0].push(9, False)
+    await wait_for(lambda: len(_history_fetches(fake)) == pages + 2)
+    await wait_for(lambda: store.count("discord") == 2 + pages * 100 + discord_mod.BACKFILL_MESSAGES)
+    assert _history_fetches(fake)[-1] == {"limit": str(discord_mod.BACKFILL_MESSAGES)}
+    held = {m.message_id for m in store.messages("discord")}
+    assert msg(100 + pages * 100 + 79)["id"] in held                  # the newest is held:
+    assert msg(100 + pages * 100)["id"] not in held                   # the gap is in the middle
     await adapter.stop_listener()
 
 

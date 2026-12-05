@@ -52,6 +52,8 @@ FLAG_MESSAGE_CONTENT_LIMITED = 1 << 19
 MAX_TEXT = 2000
 BACKFILL_CHANNELS = 25
 BACKFILL_MESSAGES = 50
+# After a gap, history is read forward 100 at a time, at most this many pages.
+BACKFILL_PAGES = 5
 # Ids of the last posts send() made for the owner: theirs ("out") when stored.
 MAX_SENT_IDS = 200
 # Message types that are people talking: DEFAULT and REPLY. Joins, pins,
@@ -80,6 +82,12 @@ def _snowflake_time(value: str) -> float:
         return ((int(value) >> 22) + DISCORD_EPOCH_MS) / 1000.0
     except (TypeError, ValueError):
         return 0.0
+
+
+def _id_number(value: Any) -> int:
+    """A snowflake id as a number, for ordering (0 when it isn't one)."""
+    value = str(value or "")
+    return int(value) if value.isdigit() else 0
 
 
 def _parse_time(raw: Any, message_id: str) -> float:
@@ -456,13 +464,9 @@ class DiscordAdapter(PlatformAdapter):
                 channel = self._channel(channel_id)
                 guild_id = channel.group_id if channel else ""
                 held = store.messages(PLATFORM, channel_id)
-                params: dict = {"limit": BACKFILL_MESSAGES}
-                if held:
-                    params = {"limit": 100, "after": max(held, key=lambda m: int(m.message_id)
-                                                         if m.message_id.isdigit() else 0).message_id}
+                after = max(held, key=lambda m: _id_number(m.message_id)).message_id if held else ""
                 try:
-                    rows = await self._rest.request("GET", f"/channels/{channel_id}/messages",
-                                                    params=params)
+                    rows = await self._history(channel_id, after)
                 except AuthError:
                     await self._fatal(BAD_TOKEN)
                     return passed
@@ -473,9 +477,7 @@ class DiscordAdapter(PlatformAdapter):
                         continue
                     store.mark_unavailable(PLATFORM, UNREACHABLE, "network")
                     return passed
-                for row in reversed(rows or []):
-                    if not isinstance(row, dict):
-                        continue
+                for row in rows:
                     row = {**row, "guild_id": row.get("guild_id") or guild_id}
                     if not selection.is_selected(PLATFORM, channel_id):
                         break
@@ -491,6 +493,31 @@ class DiscordAdapter(PlatformAdapter):
             return passed
         finally:
             self._backfill_running = False
+
+    async def _history(self, channel_id: str, after: str) -> list[dict]:
+        """What a backfill passes on, oldest first: the newest BACKFILL_MESSAGES
+        when nothing is held, else everything after `after`, read forward a
+        page at a time (Discord answers `after` with the 100 right after it).
+        A gap longer than BACKFILL_PAGES pages also gets the newest messages,
+        so what is missing then lies in the middle, never at the end."""
+        path = f"/channels/{channel_id}/messages"
+        rows: list = []
+        if after:
+            for _ in range(BACKFILL_PAGES):
+                page = await self._rest.request("GET", path, params={"limit": 100, "after": after})
+                page = [r for r in page or [] if isinstance(r, dict)]
+                rows += page
+                newest = max((_id_number(r.get("id")) for r in page), default=0)
+                if len(page) < 100 or not newest or not selection.is_selected(PLATFORM, channel_id):
+                    break
+                after = str(newest)
+            else:
+                rows += await self._rest.request(
+                    "GET", path, params={"limit": BACKFILL_MESSAGES}) or []
+        else:
+            rows = await self._rest.request("GET", path, params={"limit": BACKFILL_MESSAGES}) or []
+        unique = {str(r.get("id") or ""): r for r in rows if isinstance(r, dict)}
+        return sorted(unique.values(), key=lambda r: _id_number(r.get("id")))
 
     # -- sending ---------------------------------------------------------------
     def _posts_as(self) -> str:

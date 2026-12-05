@@ -726,6 +726,9 @@ no Discord library.
     runs after every new session: at connect, and when a session could not
     be resumed. A resumed session is replayed by Discord, so it needs no
     backfill.
+    - After a gap it reads forward 100 messages at a time, up to 5 pages. A
+      longer gap also gets the newest 50, so what is missing then lies in
+      the middle, never at the end.
   - Edits replace the held text, and deletes remove the message.
   - Other bots, webhooks and system messages (joins, pins, boosts) are noise.
     The bot's own posts are kept and labelled "(your bot)". A post that
