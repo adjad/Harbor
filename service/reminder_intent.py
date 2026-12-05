@@ -52,6 +52,11 @@ _OFFSET = re.compile(
 _APPOINTMENT = re.compile(r"\b(?:appointment|repair|meeting|reservation|event)\b", re.I)
 _TIME_WORD = r"morning|afternoon|evening|night"
 _WEEKDAY = r"monday|tuesday|wednesday|thursday|friday|saturday|sunday"
+_SAID_DAY = re.compile(rf"\b(?:today|tomorrow|tonight|{_WEEKDAY})\b")
+# A clock stated right before "on <date>": "at 3pm on", "at 3 on", "3pm on".
+_CLOCK_ON = re.compile(
+    r"(?:\bat\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?|\b\d{1,2}(?::\d{2})?\s*(?:am|pm))"
+    r"\s+on\s+$")
 _NAMED_ALERT = re.compile(
     rf"\b(?:today|tomorrow|tonight|{_WEEKDAY})"
     rf"(?:\s+(?:{_TIME_WORD}))?(?:\s+at\s+\d{{1,2}}(?::\d{{2}})?\s*(?:am|pm)?)?\b|"
@@ -327,6 +332,19 @@ def resolve_alert_datetime(text: str, *, now: datetime | None = None) -> datetim
 
     from service.tools.timeranges import BadWhen, resolve_when
 
+    # A named date ("september 15 at 3pm") is that day, not the next 3pm. Only
+    # a date the clock is attached to counts ("<date> at <clock>", "<clock> on
+    # <date>"): a date inside the title ("friday at 3pm about the oct 30
+    # form") is not the alert day, and a said day word already picks the day.
+    from service.tasks.temporal import _ISO_DATE, _NAMED_DATE, resolve_named_time
+    date_match = _ISO_DATE.search(lowered) or _NAMED_DATE.search(lowered)
+    if (date_match and not _SAID_DAY.search(lowered)
+            and (re.match(r",?\s+at\s+\d", lowered[date_match.end():])
+                 or _CLOCK_ON.search(lowered[:date_match.start()]))):
+        dated, defaulted = resolve_named_time(lowered, now=now)
+        if dated is not None and not defaulted:
+            return dated.replace(second=0, microsecond=0)
+
     candidates: list[str] = []
     day_part = None  # where a part-of-day word said with a day sits
     if m := re.search(
@@ -359,14 +377,27 @@ def resolve_alert_datetime(text: str, *, now: datetime | None = None) -> datetim
     # Standalone/"this" part of day means its next sensible occurrence. Said
     # with a day ("friday evening", "tomorrow in the evening") it is that
     # day's, which the day phrase above already carries.
-    if (m := re.search(rf"\b(?:(this|next|later)\s+)?({_TIME_WORD})\b", lowered, re.I)
+    if (m := re.search(rf"\b(?:(this|next|later)\s+)?({_TIME_WORD})\b"
+                       r"(?:\s+at\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?))?", lowered, re.I)
             ) and m.span(2) != day_part:
-        modifier, word = m.group(1), m.group(2)
+        modifier, word, said = m.group(1), m.group(2), m.group(3)
+        # "at 8pm this evening": the clock comes before the word.
+        if not said and not _SAID_DAY.search(lowered) and (before := re.search(
+                r"\bat\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s+(?:in\s+the\s+)?$",
+                lowered[:m.start()])):
+            said = before.group(1)
         day = now.replace(hour=STANDARD_PART_OF_DAY_HOURS[word], minute=0,
                           second=0, microsecond=0)
-        if modifier == "next" or (modifier != "this" and day <= now):
-            day += timedelta(days=1)
-        candidates.insert(0, day.isoformat(timespec="minutes"))
+        if said:
+            # "this evening at 8" is 8 PM; the day word only picks the day.
+            try:
+                day, _ = resolve_when(f"today {word} at {said}", now=now)
+            except BadWhen:
+                day = None
+        if day is not None:
+            if modifier == "next" or (modifier != "this" and day <= now):
+                day += timedelta(days=1)
+            candidates.insert(0, day.isoformat(timespec="minutes"))
 
     for phrase in candidates:
         try:
