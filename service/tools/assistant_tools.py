@@ -298,7 +298,11 @@ def _collapse_schedule_rows(items: list[dict]) -> list[dict]:
             continue
         title = " ".join(str(item.get("title") or "").split()).casefold()
         when = item.get("when_ts")
-        if not title or when is None:
+        if item.get("source") == "google_tasks" and item.get("id"):
+            # Each Google task is its own record, never a mirror of another row: two
+            # tasks, or a task and an Apple reminder, may share a title and a date.
+            key = ("google_tasks", str(item["id"]), 0)
+        elif not title or when is None:
             key = ("unkeyed", id(item), 0)
         else:
             key = (title, int(float(when) // 60), bool(item.get('all_day')))
