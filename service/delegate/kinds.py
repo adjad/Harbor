@@ -151,7 +151,11 @@ T = {
     "meeting_failed": "I couldn't add that to {name}'s calendar. {name} has been told.",
     "cancel_done": "I've cancelled your meeting with {name} {day} at {time}.",
     "cancel_none": "I don't have a meeting you booked with {name} through me.",
-    "cancel_which": "You have more than one meeting with {name}. Say which day.",
+    "cancel_which": "You have more than one meeting with {name}. Say which day and time, "
+                    "for example “cancel my meeting Friday at 2 PM”.",
+    "move_which": "You have more than one meeting with {name}, so I can't tell which to move. Cancel "
+                  "the one you want to change (for example “cancel my meeting Friday at 2 PM”), then "
+                  "book a new time.",
     "cancel_failed": "I couldn't cancel it. {name} has been told.",
     "move_asked": "I've asked {name} to move your meeting to {day} at {time} ({zone}). I'll let you know.",
     "move_done": "Moved: your meeting with {name} is now {day} at {time} ({zone}).",

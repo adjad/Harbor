@@ -641,6 +641,11 @@ def _bookings(state: dict, key: str, now: float, day: date | None, zone: ZoneInf
     return sorted(rows, key=lambda b: b["start_ts"])
 
 
+def _local_minute(ts: float, zone: ZoneInfo) -> int:
+    when = datetime.fromtimestamp(ts, zone)
+    return when.hour * 60 + when.minute
+
+
 def _slot(parsed: parse.Parsed, ctx: Ctx, minutes: int, busy_fn=None):
     """(start_ts | None, problem key | None) for a requested day/time."""
     day, at = parsed.day, parsed.minute
@@ -840,8 +845,12 @@ async def _act(request, key: str, scope: str, person: dict, parsed: parse.Parsed
         mine = _bookings(state, key, ctx.now, parsed.day if kind == K.CANCEL_MEETING else None, ctx.zone)
         if not mine:
             return _say(ctx, "cancel_none"), "refused", ""
+        if len(mine) > 1 and kind == K.CANCEL_MEETING and parsed.minute is not None:
+            # Two on one day: the time says which.
+            mine = [b for b in mine if _local_minute(b["start_ts"], ctx.zone) == parsed.minute] or mine
         if len(mine) > 1:
-            return _say(ctx, "cancel_which"), "refused", ""
+            # A move's day and time are where it goes, so they can't say which one.
+            return _say(ctx, "cancel_which" if kind == K.CANCEL_MEETING else "move_which"), "refused", ""
         booking = mine[0]
         old = datetime.fromtimestamp(booking["start_ts"], ctx.zone)
         old_words = dict(day=day_phrase(old.date(), ctx.today), time=clock(booking["start_ts"], ctx.zone))

@@ -1346,6 +1346,36 @@ def test_na_cancel_and_move_wait_for_the_exact_confirm_word(world):
     assert say("yes move").startswith("Moved:") and world.moved[0][1] == at(11, 16)
 
 
+def test_two_bookings_cancel_by_day_and_time(world):
+    turn_on(kinds={K.REQUEST_MEETING: True, K.CANCEL_MEETING: True})
+    approve(auto_accept=True)
+    assert say("book 30 minutes with Sam tomorrow at 2pm").startswith("Done:")
+    assert say("book 30 minutes with Sam tomorrow at 4pm").startswith("Done:")
+    which = ("You have more than one meeting with Sam. Say which day and time, "
+             "for example “cancel my meeting Friday at 2 PM”.")
+    assert say("cancel my meeting thursday") == which
+    assert say("cancel my meeting thursday at 3pm") == which          # neither: still ask
+    assert say("cancel my meeting thursday at 4pm") == (
+        "To cancel your meeting with Sam tomorrow at 4:00 PM, reply “yes cancel” within 5 minutes.")
+    assert say("yes cancel") == "I've cancelled your meeting with Sam tomorrow at 4:00 PM."
+    (cancelled,) = world.cancelled
+    assert cancelled["start_ts"] == at(10, 16)
+    # One left: the day and time aren't needed, and a time that differs still shows which.
+    assert say("cancel my meeting at 3pm") == (
+        "To cancel your meeting with Sam tomorrow at 2:00 PM, reply “yes cancel” within 5 minutes.")
+
+
+def test_two_bookings_a_move_says_how(world):
+    turn_on(kinds={K.REQUEST_MEETING: True, K.CANCEL_MEETING: True})
+    approve(auto_accept=True)
+    assert say("book 30 minutes with Sam tomorrow at 2pm").startswith("Done:")
+    assert say("book 30 minutes with Sam tomorrow at 4pm").startswith("Done:")
+    assert say("move my meeting to friday at 4pm") == (
+        "You have more than one meeting with Sam, so I can't tell which to move. Cancel the one "
+        "you want to change (for example “cancel my meeting Friday at 2 PM”), then book a new time.")
+    assert world.moved == [] and store.load_state()["confirms"] == {}
+
+
 def test_booking_a_slot_again_is_a_new_calendar_write(world, monkeypatch):
     # The real create_event, up to the calendar module: a cancelled slot booked again must
     # not reuse the first write's identity (the outbox would replay its old result).
