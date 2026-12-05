@@ -45,17 +45,43 @@ def test_a_lost_approval_brings_the_card_back_and_results_are_retried():
     resolve = _body(overlay, "func resolve(_ approved: Bool, scope: String = \"once\")")
     assert "let delivery = await client.approve(" in resolve
     assert "self.pending = p" in resolve and "self.phase = .confirming" in resolve
-    # A 200 {"ok": false}: the request that raised the card is gone. The card
-    # doesn't come back (no answer can reach it) and Ask isn't left working.
-    ended = resolve[resolve.index("if delivery == .ended {"):]
-    ended = ended[:ended.index("return\n")]
-    assert "self.showTransientNotice(" in ended and "self.phase = .idle" in ended
-    assert "self.pending = p" not in ended
-    assert resolve.index("if delivery == .ended {") < resolve.index("self.pending = p")
+    # A 200 {"ok": false}: no request is waiting on the card any more. The card
+    # doesn't come back (no answer can reach it) and Ask isn't left working; what
+    # Ask says comes from HarborClient.approvalGoneNotice, for `.ended` and for
+    # `.unconfirmed` alike.
+    gone_at = resolve.index("if let gone = HarborClient.approvalGoneNotice(delivery, approved: approved) {")
+    gone = resolve[gone_at:]
+    gone = gone[:gone.index("return\n")]
+    assert "self.showTransientNotice(gone" in gone and "self.phase = .idle" in gone
+    assert "self.pending = p" not in gone and "self.phase = .confirming" not in gone
+    assert gone_at < resolve.index("self.pending = p")
+    assert "if delivery == .ended {" not in resolve, "an ok false on the retry is not the service's own no"
+    assert '"That request had already ended' not in resolve, "the words live in approvalGoneNotice"
     client = (APP / "HarborClient.swift").read_text()
     approve = _body(client, "func approve(sessionId: String")
-    assert "Self.readWithOneRetry" in approve and "_ = try? await URLSession.shared.data(for: req)" not in approve
+    assert "Self.approvalWithOneRetry" in approve and "_ = try? await URLSession.shared.data(for: req)" not in approve
     assert "Self.approvalDelivery(status:" in approve and "body: data" in approve
+    assert "Self.readWithOneRetry" not in approve, "the approval reads which try answered"
+    # The first try's reply can be lost after the service took the answer (a
+    # timeout while the model is busy). The retry then finds nothing pending:
+    # that is `.unconfirmed` (the action may have run), never `.ended`.
+    retry = _body(client, "nonisolated static func approvalWithOneRetry(")
+    assert "readWithOneRetry(pause: pause)" in retry and "tries += 1" in retry
+    assert "approvalDelivery(reply, firstTryThrew: tries > 1)" in retry
+    mapping = _body(client, "nonisolated static func approvalDelivery(_ reply: ApprovalDelivery?, firstTryThrew: Bool)")
+    assert "guard let reply else { return .lost }" in mapping
+    assert "reply == .ended && firstTryThrew ? .unconfirmed : reply" in mapping
+    notice = _body(client, "nonisolated static func approvalGoneNotice(_ delivery: ApprovalDelivery, approved: Bool)")
+    assert 'case .ended: return "That request had already ended, so nothing was done."' in notice
+    assert "case .unconfirmed: return approved ? approvalMayHaveRun : approvalDeclineSlow" in notice
+    assert "case .delivered, .lost: return nil" in notice
+    may_have_run = client[client.index("static let approvalMayHaveRun ="):]
+    may_have_run = may_have_run[:may_have_run.index("\n")]
+    assert "may have run" in may_have_run and "Check before asking again." in may_have_run
+    assert "nothing was done" not in may_have_run and "Try again" not in may_have_run
+    # A decline runs nothing, whichever try took it.
+    decline = client[client.index("static let approvalDeclineSlow ="):]
+    assert "nothing was done" in decline[:decline.index("\n")]
     post = _body(client, "nonisolated static func postWithOneRetry(")
     assert "readWithOneRetry(" in post
     sender = (APP / "OutboundSender.swift").read_text()

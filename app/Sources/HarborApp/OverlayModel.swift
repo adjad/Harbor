@@ -1471,12 +1471,16 @@ final class OverlayModel: ObservableObject {
             let delivery = await client.approve(sessionId: p.sessionId, actionId: p.actionId,
                                                 approved: approved, scope: scope, requestId: p.requestId)
             guard delivery != .delivered, let self, self.pending == nil, self.phase == .working else { return }
-            if delivery == .ended {
-                // No running request holds this card any more (its turn ended, or
-                // the service restarted): another answer can't reach it, and the
-                // action never ran. A turn still streaming settles Ask itself.
+            if let gone = HarborClient.approvalGoneNotice(delivery, approved: approved) {
+                // No running request is waiting on this card any more, so another
+                // answer can't reach it and the card stays down. `.ended`: the
+                // service said so at once, and the action never ran. `.unconfirmed`:
+                // it said so only on the retry, after the first try's reply was
+                // lost, so the first try most likely took the answer and an allowed
+                // action may already have run; Ask says to check, never that nothing
+                // was done. A turn still streaming settles Ask itself.
                 if !self.submissionState.isActive { self.phase = .idle }
-                self.showTransientNotice("That request had already ended, so nothing was done.", duration: 8)
+                self.showTransientNotice(gone, duration: delivery == .unconfirmed ? 10 : 8)
                 return
             }
             // Not delivered: the card comes back so the answer can be given again,

@@ -677,9 +677,16 @@ final class HarborClient {
     enum ApprovalDelivery: Equatable {
         /// The request that raised the card took it.
         case delivered
-        /// The service answered that no running request holds that action (its
-        /// turn ended, or the service restarted): no answer can reach it now.
+        /// The service answered on the first try that no running request holds
+        /// that action (its turn ended, or the service restarted): no answer can
+        /// reach it now, and this one didn't.
         case ended
+        /// The first try's reply never came (a timeout while the model is busy, a
+        /// connection lost mid-request) and the retry found the action no longer
+        /// waiting: the first try most likely took the answer, so an allowed
+        /// action may already have run. Never "nothing was done", and never
+        /// offered again.
+        case unconfirmed
         /// It never arrived, or was refused: the card can be answered again.
         case lost
     }
@@ -691,6 +698,47 @@ final class HarborClient {
         let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
         return (obj?["ok"] as? Bool) == false ? .ended : .delivered
     }
+
+    /// What the reply read means, given which try got it. The service resolves an
+    /// action once (service/agent/approver.py resolve), so a retry can never run it
+    /// twice, but its "no pending action" after a first try that threw is no proof
+    /// nothing ran: the lost reply may have followed the service taking the answer.
+    /// Nil (both tries threw) stays `.lost`, as before.
+    nonisolated static func approvalDelivery(_ reply: ApprovalDelivery?, firstTryThrew: Bool) -> ApprovalDelivery {
+        guard let reply else { return .lost }
+        return reply == .ended && firstTryThrew ? .unconfirmed : reply
+    }
+
+    /// Sends the approval answer at most twice (readWithOneRetry) and reads it with
+    /// approvalDelivery(_:firstTryThrew:).
+    nonisolated static func approvalWithOneRetry(pause: TimeInterval = 0.5,
+                                                 _ send: () async throws -> ApprovalDelivery) async -> ApprovalDelivery {
+        var tries = 0
+        let reply: ApprovalDelivery? = await readWithOneRetry(pause: pause) {
+            tries += 1
+            return try await send()
+        }
+        // A reply on the second try means the first one threw.
+        return approvalDelivery(reply, firstTryThrew: tries > 1)
+    }
+
+    /// Ask's line once no request is waiting on the card (`.ended`, `.unconfirmed`);
+    /// nil when the answer was delivered or can be given again.
+    nonisolated static func approvalGoneNotice(_ delivery: ApprovalDelivery, approved: Bool) -> String? {
+        switch delivery {
+        case .ended: return "That request had already ended, so nothing was done."
+        case .unconfirmed: return approved ? approvalMayHaveRun : approvalDeclineSlow
+        case .delivered, .lost: return nil
+        }
+    }
+
+    /// An allow whose reply was lost, then found nothing waiting: like a draft text
+    /// that may have gone out (draftMayHaveSent), it is never called failed and the
+    /// card never comes back for a second tap.
+    static let approvalMayHaveRun = "Harbor's service didn't answer in time. Your answer may already have been taken, so the action may have run. Check before asking again."
+
+    /// A decline runs nothing, whichever try took it.
+    static let approvalDeclineSlow = "Harbor's service was slow to answer, but nothing was done."
 
     /// `.delivered` once the request that raised the card took the answer. A
     /// transport error is tried once more; a refusal is not (swarm #10: the answer
@@ -710,11 +758,10 @@ final class HarborClient {
         if !requestId.isEmpty { body["request_id"] = requestId }
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         req.timeoutInterval = 10
-        let delivery: ApprovalDelivery? = await Self.readWithOneRetry {
+        return await Self.approvalWithOneRetry {
             let (data, response) = try await URLSession.shared.data(for: req)
             return Self.approvalDelivery(status: (response as? HTTPURLResponse)?.statusCode ?? 0, body: data)
         }
-        return delivery ?? .lost
     }
 
     /// Runs `send` and reports a 2xx; a thrown (transport) error is tried once more

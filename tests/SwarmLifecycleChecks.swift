@@ -1,5 +1,6 @@
 // Contract for swarm #4, #5, #11 (BackendRestartPolicy in BackendManager.swift), #10
-// (HarborClient.postWithOneRetry, readWithOneRetry and approvalDelivery), #32
+// (HarborClient.postWithOneRetry, readWithOneRetry, approvalWithOneRetry,
+// approvalDelivery and approvalGoneNotice), #32
 // (ResultPost.swift) and the draft card's
 // send answer (HarborClient.draftSendOutcome/draftSendLost). Pure: no service,
 // no network, no process.
@@ -75,6 +76,74 @@ struct SwarmLifecycleChecks {
             throw Down()
         }
         check(lostTwice == nil && calls == 2, "two transport errors: no answer")
+
+        // Which try answered counts. A first try whose reply was lost (a timeout
+        // while the model is busy) may still have reached the service and run the
+        // action; the retry then finds nothing pending. That is not "nothing was
+        // done".
+        func approval(_ object: [String: Any]) -> HarborClient.ApprovalDelivery {
+            HarborClient.approvalDelivery(status: 200, body: answer(object))
+        }
+        calls = 0
+        let refusedAtOnce = await HarborClient.approvalWithOneRetry(pause: 0) {
+            calls += 1
+            return approval(["ok": false, "error": "no pending action for that id"])
+        }
+        check(refusedAtOnce == .ended && calls == 1, "ok false on the first try: the request had ended")
+        calls = 0
+        let lostThenGone = await HarborClient.approvalWithOneRetry(pause: 0) {
+            calls += 1
+            if calls == 1 { throw Down() }
+            return approval(["ok": false, "error": "no pending action for that id"])
+        }
+        check(lostThenGone == .unconfirmed && lostThenGone != .ended && calls == 2,
+              "first try threw, retry ok false: the first try may have taken it, not ended")
+        calls = 0
+        let lostThenTaken = await HarborClient.approvalWithOneRetry(pause: 0) {
+            calls += 1
+            if calls == 1 { throw Down() }
+            return approval(["ok": true, "scope": "once"])
+        }
+        check(lostThenTaken == .delivered && calls == 2, "first try threw, retry ok true: delivered")
+        calls = 0
+        let takenAtOnce = await HarborClient.approvalWithOneRetry(pause: 0) {
+            calls += 1
+            return approval(["ok": true, "scope": "once"])
+        }
+        check(takenAtOnce == .delivered && calls == 1, "ok true on the first try: delivered")
+        calls = 0
+        let bothThrew = await HarborClient.approvalWithOneRetry(pause: 0) {
+            calls += 1
+            throw Down()
+        }
+        check(bothThrew == .lost && calls == 2, "both tries threw: lost, as before, so the card comes back")
+        calls = 0
+        let refused = await HarborClient.approvalWithOneRetry(pause: 0) {
+            calls += 1
+            return HarborClient.approvalDelivery(status: 409, body: answer(["ok": false]))
+        }
+        check(refused == .lost && calls == 1, "a refusal is not tried again")
+        check(HarborClient.approvalDelivery(.ended, firstTryThrew: true) == .unconfirmed
+              && HarborClient.approvalDelivery(.ended, firstTryThrew: false) == .ended
+              && HarborClient.approvalDelivery(.delivered, firstTryThrew: true) == .delivered
+              && HarborClient.approvalDelivery(.lost, firstTryThrew: true) == .lost
+              && HarborClient.approvalDelivery(nil, firstTryThrew: true) == .lost, "the mapping, case by case")
+
+        // What Ask says. An allow that may have run is never "nothing was done" and
+        // never "try again"; a decline runs nothing whichever try took it.
+        let mayHaveRun = HarborClient.approvalGoneNotice(.unconfirmed, approved: true) ?? ""
+        check(mayHaveRun == HarborClient.approvalMayHaveRun && mayHaveRun.contains("may have run")
+              && mayHaveRun.hasSuffix("Check before asking again.")
+              && !mayHaveRun.contains("nothing was done") && !mayHaveRun.contains("Try again"),
+              "an allow whose reply was lost: \(mayHaveRun)")
+        let declined = HarborClient.approvalGoneNotice(.unconfirmed, approved: false) ?? ""
+        check(declined == HarborClient.approvalDeclineSlow && declined.hasSuffix("nothing was done."),
+              "a decline whose reply was lost: \(declined)")
+        check(HarborClient.approvalGoneNotice(.ended, approved: true) == "That request had already ended, so nothing was done."
+              && HarborClient.approvalGoneNotice(.ended, approved: false) == "That request had already ended, so nothing was done.",
+              "the service's own no on the first try")
+        check(HarborClient.approvalGoneNotice(.delivered, approved: true) == nil
+              && HarborClient.approvalGoneNotice(.lost, approved: true) == nil, "delivered or lost: no gone notice")
 
         // #32: the result post is checked and retried on transport errors and 5xx.
         var slept: [TimeInterval] = []
