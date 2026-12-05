@@ -45,8 +45,11 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   and the Discord bot token acts as your bot. They never cross Harbor's local HTTP API and are
   never logged. Disconnect & erase and /resetharbor delete them; to make a copied token useless,
   revoke it on Slack or Discord. See `docs/platforms.md`.
-- **Google is read-only.** Sign-in asks for read-only scopes. Harbor cannot send, edit or delete
-  anything in a Google account, and disconnecting erases what it read.
+- **Google is read-only, except Google Tasks.** Sign-in asks for read-only scopes for Gmail,
+  Calendar, Drive, Docs, Sheets, Slides, Chat and Contacts, so Harbor cannot send, edit or delete
+  anything in those. Google Tasks is the one write scope: Harbor can add, complete, edit and delete
+  your Google Tasks, on the same confirm rules as reminders, and you can untick that scope at
+  sign-in. Disconnecting erases what Harbor read.
 - **Study never acts on school sites.** It reads pages, and never submits, posts, clicks or types a
   password.
 - **People who ask Harbor see free or busy only.** The Slack and Discord bot (the delegate,
