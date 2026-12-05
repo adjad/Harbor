@@ -110,8 +110,11 @@ def unpack_single_root(archive: Path, dest: Path, expected_root: str) -> None:
 
 def _pip_env() -> dict:
     # No user or site pip configuration (an extra index, a proxy cache) reaches the build.
+    # The -I interpreters ignore PYTHON* variables, so -B on each command is what stops
+    # bytecode; this only reaches a child process started without -I or -E.
     return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/"),
-            "PIP_CONFIG_FILE": os.devnull, "PYTHONNOUSERSITE": "1", "LANG": "C.UTF-8"}
+            "PIP_CONFIG_FILE": os.devnull, "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
+            "LANG": "C.UTF-8"}
 
 
 def install_wheels(*, python_dir: Path, arch: str, requirements: Path, target: Path,
@@ -122,7 +125,7 @@ def install_wheels(*, python_dir: Path, arch: str, requirements: Path, target: P
         common += ["--no-index", "--find-links", str(wheel_dir)]
     native = platform.system() == "Linux" and host_arch() == arch
     if native:
-        command = [str(python_dir / "bin" / "python3"), "-I", "-m", "pip", *common]
+        command = [str(python_dir / "bin" / "python3"), "-I", "-B", "-m", "pip", *common]
     else:
         # Another OS or CPU: the host's pip picks wheels for the target instead.
         tags = [f"manylinux_2_{minor}_{arch}" for minor in range(28, 16, -1)] + [f"manylinux2014_{arch}"]
@@ -133,12 +136,13 @@ def install_wheels(*, python_dir: Path, arch: str, requirements: Path, target: P
     # Console scripts carry the build machine's interpreter path; the service runs as
     # `python -m uvicorn`, so they are not needed (pipeline.py does the same).
     shutil.rmtree(target / "bin", ignore_errors=True)
-    for cache in sorted(target.rglob("__pycache__"), reverse=True):
-        shutil.rmtree(cache, ignore_errors=True)
     if native:
-        subprocess.run([str(python_dir / "bin" / "python3"), "-I", "-c",
+        subprocess.run([str(python_dir / "bin" / "python3"), "-I", "-B", "-c",
                         f"import sys; sys.path.insert(0, {str(target)!r}); import {SMOKE_IMPORTS}"],
                        check=True, env=_pip_env())
+    # After the smoke import too, so nothing it might have written is packaged.
+    for cache in sorted(target.rglob("__pycache__"), reverse=True):
+        shutil.rmtree(cache, ignore_errors=True)
 
 
 # -- notices ----------------------------------------------------------------------------------

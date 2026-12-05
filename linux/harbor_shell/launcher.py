@@ -13,6 +13,7 @@ from __future__ import annotations
 import ctypes
 import fcntl
 import json
+import math
 import os
 import re
 import secrets
@@ -205,13 +206,33 @@ def credential_frame(*, pid: int, app_key: str, generation: str) -> bytes:
 
 
 def engine_command(server: Path, model: Path, *, port: int, key_file: Path, model_id: str,
-                   context: int, threads: int) -> list[str]:
-    return [str(server), "--model", str(model), "--alias", model_id,
-            "--host", "127.0.0.1", "--port", str(port),
-            # One slot keeps memory predictable; a background model call can therefore
-            # delay a foreground question until it finishes.
-            "--ctx-size", str(context), "--parallel", "1", "--threads", str(threads),
-            "--no-webui", "--api-key-file", str(key_file)]
+                   context: int, threads: int, temperature: float | None = None) -> list[str]:
+    command = [str(server), "--model", str(model), "--alias", model_id,
+               "--host", "127.0.0.1", "--port", str(port),
+               # One slot keeps memory predictable; a background model call can therefore
+               # delay a foreground question until it finishes.
+               "--ctx-size", str(context), "--parallel", "1", "--threads", str(threads),
+               "--no-webui", "--api-key-file", str(key_file)]
+    if temperature is not None:
+        command += ["--temp", f"{temperature:g}"]
+    return command
+
+
+def engine_temperature(environ=os.environ) -> float | None:
+    """HARBOR_ENGINE_TEMPERATURE: the sampling temperature llama-server uses for a
+    request that names none, and Harbor's service names none on Linux. Unset keeps
+    the engine's own default. At 0 the engine always takes the most likely next word,
+    so one question gets one answer; the package's smoke test relies on that."""
+    raw = (environ.get("HARBOR_ENGINE_TEMPERATURE") or "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not 0 <= value <= 2:
+        raise LaunchError(f"HARBOR_ENGINE_TEMPERATURE must be a number from 0 to 2, not {raw!r}")
+    return value + 0.0    # "-0" is 0, not an argument that starts with a dash
 
 
 def engine_environment(environ=os.environ) -> dict:
@@ -245,10 +266,27 @@ def service_environment(*, engine_port: int, key_file: Path, model_id: str, cont
         "PYTHONNOUSERSITE": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
     })
+    if environ.get("HARBOR_HOME"):
+        # The service runs from the backend folder and does not make HARBOR_HOME
+        # absolute, so a relative value would put its data inside the install tree
+        # while the launcher's logs and run files go where the user meant.
+        env["HARBOR_HOME"] = str(paths.data_root(environ))
     if site_packages is not None:
         # The package's own dependencies, and nothing inherited (removed above).
         env["PYTHONPATH"] = str(site_packages)
     return env
+
+
+def _how(returncode: int) -> str:
+    """Popen gives a child killed by a signal as minus the signal number; say which
+    signal instead, and that SIGKILL is what the kernel sends when memory runs out."""
+    if returncode >= 0:
+        return f"exit code {returncode}"
+    try:
+        how = f"killed by signal {signal.Signals(-returncode).name}"
+    except ValueError:
+        return f"killed by signal {-returncode}"
+    return how + (", possibly out of memory" if -returncode == signal.SIGKILL else "")
 
 
 def _open_log(path: Path):
@@ -274,6 +312,7 @@ class Settings:
     service_port: int | None          # None: pick a free one
     environ: dict = field(default_factory=lambda: dict(os.environ))
     threads: int = 0
+    temperature: float | None = None  # None: the engine's own default
     engine_timeout: float = ENGINE_START_TIMEOUT
     service_timeout: float = SERVICE_START_TIMEOUT
     app_key_delivery: str = APP_KEY_DELIVERY
@@ -289,7 +328,7 @@ def settings_from_layout(layout: paths.Layout, environ=os.environ) -> Settings:
         backend_root=layout.backend_root, site_packages=layout.site_packages,
         runtime=paths.runtime_dir(environ), logs=paths.private_dir(paths.logs_dir(environ)),
         service_port=PRODUCTION_SERVICE_PORT if paths.is_real_data_root(environ) else None,
-        environ=dict(environ))
+        environ=dict(environ), temperature=engine_temperature(environ))
 
 
 class Launcher:
@@ -382,7 +421,8 @@ class Launcher:
         self.engine_port = free_port()
         command = self.s.engine_command(self.s.engine_server, self.s.model, port=self.engine_port,
                                         key_file=key_file, model_id=self.s.model_id,
-                                        context=self.s.context, threads=self.s.threads or physical_cores())
+                                        context=self.s.context, threads=self.s.threads or physical_cores(),
+                                        temperature=self.s.temperature)
         self.say(f"Starting the engine on 127.0.0.1:{self.engine_port}…")
         self.engine = self._spawn(command, log=self.engine_log, env=engine_environment(self.s.environ))
         self._wait("engine", self.engine, self.engine_log, self.s.engine_timeout,
@@ -472,6 +512,22 @@ class Launcher:
             if time.monotonic() > deadline:
                 raise LaunchError(f"the {name} did not become ready within {int(timeout)} s", log)
             time.sleep(0.25)
+
+    # -- after start-up ------------------------------------------------------------------------
+
+    def exited(self, wait: float = 0) -> LaunchError | None:
+        """A child that is no longer running, as an error naming it, its exit code and
+        its log; None while both run. `wait` gives a child whose connection just closed
+        a moment to finish exiting before it counts as alive."""
+        deadline = time.monotonic() + wait
+        while True:
+            for name, child, log in (("service", self.service, self.service_log),
+                                     ("engine", self.engine, self.engine_log)):
+                if child is not None and child.poll() is not None:
+                    return LaunchError(f"Harbor's {name} stopped ({_how(child.returncode)})", log)
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.05)
 
     # -- stop ----------------------------------------------------------------------------------
 

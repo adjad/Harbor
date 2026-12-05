@@ -56,7 +56,9 @@ def ensure_model(layout: paths.Layout, environ=os.environ, say=_err) -> Path:
         if percent != last[0] and sys.stderr.isatty():
             last[0] = percent
             print(f"\r  {percent:3d}%", end="", file=sys.stderr, flush=True)
-    fetch.fetch(asset, dest, allowed=lock.allowed_urls(), progress=progress)
+    fetch.fetch(asset, dest, allowed=lock.allowed_urls(), progress=progress,
+                waiting=lambda: say("Another Harbor is already downloading the model. "
+                                    "Waiting for it to finish …"))
     if sys.stderr.isatty():
         print(file=sys.stderr)
     say("Model verified.")
@@ -191,8 +193,30 @@ def _has_gtk4() -> bool:
     return True
 
 
+def _gtk4_load_error() -> str | None:
+    """Why GTK 4 will not load, or None. require_version only finds the Gtk typelib; the
+    import loads it and the typelibs it needs (Gdk, Gsk, Pango), any of which can be missing."""
+    try:
+        import gi
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk  # noqa: F401
+    except (ImportError, ValueError) as error:
+        return str(error)
+    return None
+
+
 def gui_available(environ=os.environ) -> bool:
     return _has_display(environ) and _has_gtk4()
+
+
+def _window_missing(environ=os.environ) -> str | None:
+    """What keeps the window from opening, as doctor words it; None when nothing does."""
+    if not _has_gtk4():
+        # Name the Python: the packages may be installed for another one than this.
+        return f"PyGObject with GTK 4 is missing for {sys.executable} (python3-gi gir1.2-gtk-4.0)"
+    if not _has_display(environ):
+        return "no display (DISPLAY or WAYLAND_DISPLAY is not set)"
+    return None
 
 
 def cmd_doctor(layout: paths.Layout, environ=os.environ) -> int:
@@ -206,6 +230,7 @@ def cmd_doctor(layout: paths.Layout, environ=os.environ) -> int:
         print(f"{mark} {label}" + (f": {detail}" if detail else ""))
 
     line(None, "Harbor", f"{version(layout)} ({'package' if layout.packaged else 'source checkout'} at {layout.root})")
+    line(None, "shell Python", sys.executable)
     line(None, "data", str(paths.data_root(environ)) + (" (the real ~/.moe)" if paths.is_real_data_root(environ) else ""))
     try:
         lock = layout.lock()
@@ -235,12 +260,8 @@ def cmd_doctor(layout: paths.Layout, environ=os.environ) -> int:
         line(True, "runtime directory", str(paths.runtime_dir(environ)))
     except (OSError, paths.PathError) as error:
         line(False, "runtime directory", str(error))
-    if not _has_gtk4():
-        line(None, "window", "not available: PyGObject with GTK 4 is missing (python3-gi gir1.2-gtk-4.0)")
-    elif not _has_display(environ):
-        line(None, "window", "not available: no display (DISPLAY or WAYLAND_DISPLAY is not set)")
-    else:
-        line(None, "window", "available")
+    missing = _window_missing(environ)
+    line(None, "window", f"not available: {missing}" if missing else "available")
     return 0 if problems == 0 else 1
 
 
@@ -288,6 +309,17 @@ def main(argv: list[str] | None = None) -> int:
         if command == "chat":
             return cmd_chat(layout)
         if command == "window":
+            # The menu entry runs `harbor window`; without GTK 4 or a display, say why
+            # rather than end in a traceback nobody sees.
+            missing = _window_missing()
+            if missing:
+                _err(f"Harbor cannot open the window: {missing}. `harbor chat` works in a terminal.")
+                return EXIT_START_FAILED
+            error = _gtk4_load_error()
+            if error:
+                _err(f"Harbor cannot open the window: GTK 4 could not be loaded for {sys.executable} "
+                     f"({error}). `harbor chat` works in a terminal.")
+                return EXIT_START_FAILED
             from . import window
             return window.run(layout, self_test=getattr(args, "self_test", None),
                               timeout=getattr(args, "timeout", 1800))
