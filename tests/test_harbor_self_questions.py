@@ -319,6 +319,16 @@ def test_howto_voice_says_where_the_recording_goes(monkeypatch):
         assert "by my model on this Mac; I keep no recording and it never leaves your Mac" in text, mode
 
 
+def test_howto_mail_suggestions_says_which_promotions_are_still_read():
+    # mail_memory/extract.tier: a promotion naming a bill or deadline is read
+    # last, and so is Gmail's Forums tab; only spam, trash and archive never are.
+    text = harbor_about.howto("what do mail suggestions read?")
+    assert "Mail's Promotions." not in text
+    assert "I never read spam, trash or archive" in text
+    assert "Promotions" in text and "unless the subject or sender names a bill" in text
+    assert "Forums" in text
+
+
 def test_howto_permissions_points_at_the_settings_permissions_buttons():
     text = harbor_about.howto("How do I give Harbor calendar access?")
     assert "Settings → Privacy & Access" in text and "Permissions…" in text and "Allow" in text
