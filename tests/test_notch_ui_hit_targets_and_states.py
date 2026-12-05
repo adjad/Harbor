@@ -146,3 +146,49 @@ def test_study_hints_name_the_shortcut_study_has():
     readme = (ROOT / "README.md").read_text()
     assert "Command-5 opens Study" not in readme
     assert "in the order they sit" in readme
+
+
+def _calls(text: str, name: str) -> list[str]:
+    """Each `name(...)` call in `text`, through its balanced closing paren."""
+    out, at = [], text.find(name)
+    while at != -1:
+        depth, i = 0, at + len(name) - 1
+        for i in range(at + len(name) - 1, len(text)):
+            depth += {"(": 1, ")": -1}.get(text[i], 0)
+            if depth == 0:
+                break
+        out.append(text[at:i + 1])
+        at = text.find(name, i)
+    return out
+
+
+def test_school_due_times_and_hours_follow_the_macs_clock_everywhere():
+    """StudyText's due times and UserHours' summary line take the Mac's clock,
+    defaulting to 12-hour; Settings and the Brief's due rows passed it, but the
+    Day, the Brief's school glance, Study and About you's last screen did not."""
+    for name in ("NotchDayView.swift", "NotchBriefView.swift", "NotchStudyView.swift", "ProactiveCards.swift"):
+        src = _swift(name)
+        calls = [c for fn in ("StudyText.due(", "StudyText.dueShort(", "StudyText.time(") for c in _calls(src, fn)]
+        assert calls or name == "ProactiveCards.swift", name
+        for call in calls:
+            assert "locale:" in call, (name, call)
+    assert "StudyText.dueShort(assignment, now: today.now, calendar: calendar, locale: today.clockLocale)" \
+        in _swift("NotchDayView.swift")
+    assert "StudyText.dueShort(assignment, now: today.now, calendar: calendar, locale: today.clockLocale)" \
+        in _swift("NotchBriefView.swift")
+    study = _swift("NotchStudyView.swift")
+    assert "StudyText.dueShort(item, now: now, calendar: .current, locale: .autoupdatingCurrent)" in study
+    assert "StudyText.due(item, now: now, calendar: .current, locale: .autoupdatingCurrent)" in study
+    know = _swift("KnowYouView.swift")
+    assert "hours.summaryLine(h24: HarborClock.uses24Hour(.autoupdatingCurrent))" in know
+    assert "[hours.summaryLine]" not in know
+
+
+def test_the_day_reads_add_to_day_for_the_ask_it_was_made_on():
+    """ProactiveActions.isAddedToDay holds the mark to the to-do's ask; the Day
+    read the bare id, so someone writing again showed ADDED ✓ and no Plan time."""
+    day = _swift("NotchDayView.swift")
+    assert "addedToDay.contains" not in day
+    assert day.count("proactive.isAddedToDay(todo)") == 2
+    assert "if proactive.isAddedToDay(todo) {" in day
+    assert "if todo.canAddToDay && !proactive.isAddedToDay(todo) {" in day

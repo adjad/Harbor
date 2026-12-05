@@ -849,7 +849,7 @@ struct NotchDayView: View {
                 Color.clear.frame(width: 0, height: 0)
             }
             Spacer(minLength: 8)
-            Text(StudyText.dueShort(assignment, now: today.now, calendar: calendar))
+            Text(StudyText.dueShort(assignment, now: today.now, calendar: calendar, locale: today.clockLocale))
                 .font(.harbor(size: 11.5)).monospacedDigit().foregroundStyle(Theme.textSecondary)
                 .lineLimit(1).fixedSize()
         }
@@ -878,7 +878,7 @@ struct NotchDayView: View {
                     ProgressView().controlSize(.small)
                 } else {
                     if todo.canAddToDay {
-                        if proactive.addedToDay.contains(todo.id) {
+                        if proactive.isAddedToDay(todo) {
                             Text("ADDED ✓").font(.harbor(size: 9.5, design: .monospaced)).foregroundStyle(Theme.textMuted)
                         } else {
                             NotchChrome.small("Add to Day") { Task { await proactive.addToDay(todo, today: today) } }
@@ -1757,7 +1757,7 @@ struct NotchDayView: View {
                 }
             case .needsYou, .overdue, .todo:
                 if let todo = proactiveTodo(item.todoID) {
-                    if todo.canAddToDay && !proactive.addedToDay.contains(todo.id) {
+                    if todo.canAddToDay && !proactive.isAddedToDay(todo) {
                         Button("Plan time for it") { Task { await proactive.addToDay(todo, today: today) } }
                     }
                     if todo.source == "reminders" { Button("Open Reminders") { NotchChrome.open(.reminders) } }

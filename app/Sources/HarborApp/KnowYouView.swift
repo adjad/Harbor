@@ -210,7 +210,7 @@ final class KnowYouModel: ObservableObject {
     }
 
     /// The last screen: what the answers now do, the hours only if they were saved.
-    var summaryLines: [String] { preview + (hours.isSet ? [hours.summaryLine] : []) }
+    var summaryLines: [String] { preview + (hours.isSet ? [hours.summaryLine(h24: HarborClock.uses24Hour(.autoupdatingCurrent))] : []) }
 }
 
 struct KnowYouView: View {
