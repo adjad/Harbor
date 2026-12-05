@@ -95,6 +95,161 @@ def test_standing_style_negatives(text):
     assert A.standing_style(text) == {}
 
 
+# A description of how Harbor answers now is not a request: nothing is saved
+# and nothing is carried in the chat. A complaint is left out wherever it is
+# said; a plain description only when it is the whole message.
+@pytest.mark.parametrize("text", [
+    "I hate that you always give short answers",
+    "You always give me short answers and I hate it.",
+    "Ugh, you always give such short answers.",
+    "You always give detailed answers.",
+    "You always give me short answers every time",
+    "You always give me short answers all the time and I hate it",
+    "No, you always give such short answers",
+    "Stop, you always give such short answers",
+    "Be honest, you always give short answers",
+    "You always give short answers.",
+    "I don't like that you always give such brief replies",
+    "I don\u2019t like that you always give such brief replies",
+    "I've noticed you always give short answers",
+    "You're always giving me such short answers",
+    "You always give short answers, it's annoying",
+    "Honestly, you always give really short answers",
+    "I hate how you always give such short answers",
+    "You give me short answers all the time and I hate it",
+    "You always give detailed answers and I hate it",
+    "You always give me direct answers and I hate it",
+    "Seriously, you always give me such short replies.",
+    "Ugh you always give such brief answers",
+    "You just always give short answers",
+    "I can't stand that you always give short answers",
+    "It annoys me that you always give short answers",
+    "You always give me short answers, and I hate it.",
+    "Come on, you always give such short answers",
+    "You always give short answers, I hate it",
+    "Nope, you always give super short answers lately",
+    "You always give me short answers and I hate it. Fix that.",
+    "I hate that you always give short answers. What's the weather?",
+    "Ugh. I hate how you always give such brief replies.",
+])
+def test_a_description_of_how_harbor_answers_is_not_saved_or_carried(text):
+    assert A.standing_style(text) == {}
+    assert A.session_style_instructions([text]) == []
+
+
+def test_a_complaint_does_not_replace_an_earlier_instruction_in_the_chat():
+    earlier = ["Give me detailed answers from now on", "I hate that you always give short answers"]
+    assert A.session_style_instructions(earlier) == ["give fuller, more detailed answers"]
+
+
+# Everything around that shape keeps the result it had before this rule, right
+# or wrong: requests that mention "you" and "always", praise, a description
+# with anything else in its clause or its message, other verbs and phrasings.
+@pytest.mark.parametrize("text,patch,carried", [
+    ("Always be brief with me, you always ramble", {"detail": "short"}, ["keep answers short"]),
+    ("From now on you always give short answers", {"detail": "short"}, ["keep answers short"]),
+    ("You always give short answers from now on", {"detail": "short"}, ["keep answers short"]),
+    ("You should always give short answers", {"detail": "short"}, ["keep answers short"]),
+    ("Can you always give short answers?", {"detail": "short"}, ["keep answers short"]),
+    ("I want you to always give short answers", {"detail": "short"}, ["keep answers short"]),
+    ("I want you always to be brief", {"detail": "short"}, ["keep answers short"]),
+    ("I'd rather you always gave short answers", {"detail": "short"}, ["keep answers short"]),
+    ("Ensure you always give short answers", {"detail": "short"}, ["keep answers short"]),
+    ("Remember, you always give short answers", {"detail": "short"}, ["keep answers short"]),
+    ("You always give short answers, okay.", {"detail": "short"}, ["keep answers short"]),
+    ("You always give short answers please", {"detail": "short"}, ["keep answers short"]),
+    ("Please, you always give short answers", {"detail": "short"}, ["keep answers short"]),
+    ("Going forward, you always give short answers", {"detail": "short"}, []),
+    ("You'll always give short answers from now on", {"detail": "short"}, ["keep answers short"]),
+    ("I need you to always give short answers", {"detail": "short"}, ["keep answers short"]),
+    ("Make sure you always give short answers", {}, []),
+    ("No, you always give short answers from now on", {"detail": "short"}, ["keep answers short"]),
+    ("Ugh, from now on you always give short answers", {"detail": "short"}, ["keep answers short"]),
+    ("You should always keep answers short", {"detail": "short"}, ["keep answers short"]),
+    ("Can you always keep answers short?", {"detail": "short"}, ["keep answers short"]),
+    ("Please always give me detailed answers", {"detail": "thorough"}, ["give fuller, more detailed answers"]),
+    ("I prefer that you always give short answers", {"detail": "short"}, ["keep answers short"]),
+    ("You always give short answers and I love it", {"detail": "short"}, ["keep answers short"]),
+    ("I love that you always give detailed answers", {"detail": "thorough"}, ["give fuller, more detailed answers"]),
+    ("I like that you always give short answers", {"detail": "short"}, ["keep answers short"]),
+    ("You always give such detailed answers, keep it up", {"detail": "thorough"},
+     ["give fuller, more detailed answers"]),
+    ("You always give me direct answers, I love that", {"tone": "direct"}, ["be direct"]),
+    ("You always give short answers and you should keep doing it", {"detail": "short"}, ["keep answers short"]),
+    ("You're always so wordy", {"detail": "short"}, ["keep answers short"]),
+    ("You're always too verbose, stop being so wordy", {"detail": "short"}, ["keep answers short"]),
+    ("You always give long answers, keep it short", {"detail": "short"}, ["keep answers short"]),
+    ("You give such long answers, stop being so wordy", {"detail": "short"}, ["keep answers short"]),
+    ("You always ramble, always be brief", {"detail": "short"}, ["keep answers short"]),
+    ("Always give short answers, you always ramble", {"detail": "short"}, ["keep answers short"]),
+    ("You always keep it short", {"detail": "short"}, ["keep answers short"]),
+    ("You always reply briefly", {"detail": "short"}, ["keep answers short"]),
+    ("You always keep your answers so short", {"detail": "short"}, ["keep answers short"]),
+    ("Why do you always give short answers?", {}, []),
+    ("Do you always give detailed answers?", {}, []),
+    ("You always give short answers, right?", {}, []),
+    ("You always give my boss short answers", {}, []),
+    ("Sam always gives short answers", {}, []),
+    ("You always give short answers when I'm busy", {}, []),
+    ("You always give short answers to everyone", {}, []),
+    ("You always give short answers, give me detailed ones", {}, []),
+    ("You always give me short answers, no emojis please", {"detail": "short"}, ["no emoji", "keep answers short"]),
+    ("I hate that you always give short answers, give me detailed ones", {}, []),
+    ("No, always give short answers", {"detail": "short"}, ["keep answers short"]),
+    ("Stop, always give me short answers", {"detail": "short"}, ["keep answers short"]),
+    ("Be honest, always give short answers", {"detail": "short"}, ["keep answers short"]),
+    ("Ugh, always give short answers", {}, []),
+    ("Honestly, always be brief", {}, []),
+    ("No, keep answers short from now on", {"detail": "short"}, ["keep answers short"]),
+    ("You always give me bullet points and I hate it", {}, ["use bullet points"]),
+    ("No more lists, you always give me lists", {}, ["no lists or bullet points"]),
+    ("Keep it short, you always ramble", {"detail": "short"}, ["keep answers short"]),
+    ("Stop giving me bullet points every time", {}, ["no lists or bullet points"]),
+    ("You always give short answers, which is great", {"detail": "short"}, ["keep answers short"]),
+    ("You always give the short version", {"detail": "short"}, ["keep answers short"]),
+    ("You always give short answers to my questions", {"detail": "short"}, ["keep answers short"]),
+    ("Honestly, you always give short answers, keep doing that", {"detail": "short"}, ["keep answers short"]),
+    ("I hate that you always give short answers so be more detailed", {}, []),
+    ("I hate that you always give short answers. Be more detailed from now on.", {"detail": "thorough"},
+     ["give fuller, more detailed answers"]),
+    ("You always give short answers. From now on, give me detailed answers.", {"detail": "thorough"},
+     ["give fuller, more detailed answers"]),
+    ("Ugh, you always give short answers! Always be detailed.", {"detail": "thorough"},
+     ["give fuller, more detailed answers"]),
+    ("You always give such brief answers - be more thorough", {}, []),
+    ("You never give short answers", {}, []),
+    ("Why you always give short answers", {}, []),
+    ("Lol you always give short answers", {"detail": "short"}, ["keep answers short"]),
+    ("You always give short answers and that's fine", {"detail": "short"}, ["keep answers short"]),
+    ("No, you always give short answers to me", {"detail": "short"}, ["keep answers short"]),
+    ("You're always so brief", {}, []),
+    ("You always give answers that are too short", {"detail": "short"}, ["keep answers short"]),
+    ("Stop giving me short answers", {}, ["keep answers short"]),
+    ("You're always so gentle", {"tone": "gentle"}, ["be gentle"]),
+    ("You always give short answers, so keep it that way", {"detail": "short"}, ["keep answers short"]),
+    ("I want short answers, you always give long ones", {"detail": "short"}, ["keep answers short"]),
+    ("From now on, no, you always give short answers", {"detail": "short"}, ["keep answers short"]),
+    ("You always give short answers in the morning", {"detail": "short"}, ["keep answers short"]),
+    ("Stop, you always give short answers from now on", {"detail": "short"}, ["keep answers short"]),
+    ("You always give me short answers, thanks", {"detail": "short"}, ["keep answers short"]),
+    ("Thanks, you always give short answers", {"detail": "short"}, ["keep answers short"]),
+    ("You always give short answers by default", {"detail": "short"}, ["keep answers short"]),
+    ("You always give short answers, always", {"detail": "short"}, ["keep answers short"]),
+    ("You always give short answers. Keep it that way.", {"detail": "short"}, ["keep answers short"]),
+    ("You always give detailed answers. I like that.", {"detail": "thorough"}, ["give fuller, more detailed answers"]),
+    ("No, you always give short answers. Remember that.", {"detail": "short"}, ["keep answers short"]),
+    ("I've noticed you always give short answers. Keep it up.", {"detail": "short"}, ["keep answers short"]),
+    ("Thanks. You always give short answers.", {"detail": "short"}, ["keep answers short"]),
+    ("You always give detailed answers. Can you be more concise?", {"detail": "thorough"},
+     ["give fuller, more detailed answers"]),
+    ("Be honest, you always give short answers. That's what I want.", {"detail": "short"}, ["keep answers short"]),
+    ("You always give me short answers every time. Perfect.", {"detail": "short"}, ["keep answers short"]),
+])
+def test_requests_and_mixed_messages_near_a_description_keep_their_result(text, patch, carried):
+    assert A.standing_style(text) == patch
+    assert A.session_style_instructions([text]) == carried
+
+
 def test_for_the_rest_of_this_chat_is_session_only_not_saved():
     assert A.standing_style("For the rest of this chat keep answers short") == {}
     assert A.session_style_instructions(["For the rest of this chat keep answers short"]) == [
