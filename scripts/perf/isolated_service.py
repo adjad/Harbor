@@ -130,8 +130,10 @@ def main() -> None:
     os.chdir(ROOT)
     _trust_stub_engine(args.engine_port)
     import uvicorn
-    uvicorn.run("service.main:app", host="127.0.0.1", port=args.port, log_level="warning",
-                timeout_graceful_shutdown=2)
+    # Like every launch of the service: the caller's port proves "this is the Harbor app", so a
+    # forwarded address is never trusted (tests/test_rc3_backend_launch.py).
+    uvicorn.run("service.main:app", proxy_headers=False, host="127.0.0.1", port=args.port,
+                log_level="warning", timeout_graceful_shutdown=2)
 
 
 if __name__ == "__main__":
