@@ -3146,10 +3146,10 @@ enum StudyLinkRule {
 enum DayReminderCancel {
     static let question = "Delete from Reminders?"
 
-    /// The question for one row: a Google task (its reason starts "Google Tasks.",
-    /// daily_workspace.assess) is deleted from Google Tasks, not Reminders.
-    static func question(reason: String) -> String {
-        reason.hasPrefix("Google Tasks.") ? "Delete from Google Tasks?" : question
+    /// The question for one row: a Google task is deleted from Google Tasks, not
+    /// Reminders (store(reason:backend:)).
+    static func question(reason: String, backend: String?) -> String {
+        store(reason: reason, backend: backend) == "Google Tasks" ? "Delete from Google Tasks?" : question
     }
 
     /// A dated Reminders reminder, named by the id the service's Needs you route takes.
@@ -3164,10 +3164,12 @@ enum DayReminderCancel {
         return detail ?? "Reminders didn't confirm the delete (\(status))."
     }
 
-    /// Where a row's item is deleted from, for the words: a Google task's reason
-    /// starts "Google Tasks." (daily_workspace.assess).
-    static func store(reason: String) -> String {
-        reason.hasPrefix("Google Tasks.") ? "Google Tasks" : "Reminders"
+    /// Where a row's item is deleted from, for the words. The service marks a
+    /// Google task with `backend` (daily_workspace.assess), since the profile's
+    /// "From <name>, …" can stand in front of its "Google Tasks." reason; an
+    /// older service without the mark has only the reason's start.
+    static func store(reason: String, backend: String?) -> String {
+        (backend == "google_tasks" || reason.hasPrefix("Google Tasks.")) ? "Google Tasks" : "Reminders"
     }
 
     /// Transport errors that prove the request never reached the service.

@@ -1005,6 +1005,19 @@ struct TodayPlanChecks {
         let unknown = DayReminderCancel.noReply(transport: nil, store: "Google Tasks")
         check(unknown.uncertain && unknown.message.hasSuffix("Check Google Tasks."),
               "an error that isn't a URL error is no proof either, and names where to check")
+        // Where the Cancel deletes from: the service marks a Google task, since the profile's
+        // "From <name>, …" can stand in front of its "Google Tasks." reason.
+        let named = "From Ines, who you said matters to you. Google Tasks. Due in this day."
+        check(DayReminderCancel.question(reason: named, backend: "google_tasks") == "Delete from Google Tasks?"
+              && DayReminderCancel.store(reason: named, backend: "google_tasks") == "Google Tasks",
+              "a Google task naming one of your people is still deleted from Google Tasks")
+        check(DayReminderCancel.question(reason: "Google Tasks. Due in this day.", backend: nil) == "Delete from Google Tasks?",
+              "an older service without the mark: the reason's start, as before")
+        check(DayReminderCancel.question(reason: "From Ines, who you said matters to you. Due in this day.", backend: nil)
+              == "Delete from Reminders?"
+              && DayReminderCancel.question(reason: "Past due; review what is still needed.", backend: nil) == "Delete from Reminders?"
+              && DayReminderCancel.store(reason: "Due in this day.", backend: nil) == "Reminders",
+              "a reminder is deleted from Reminders")
     }
 
     /// A Day row whose own Done, Plan time or Cancel failed says why in one red line;

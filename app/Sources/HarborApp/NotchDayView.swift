@@ -1698,7 +1698,8 @@ struct NotchDayView: View {
                         model.onResize()
                     }
                     .disabled(today.busy || cancelBusy != nil)
-                    .help(cancelFailed[reminder.id] ?? "Delete this reminder from Reminders")
+                    .help(cancelFailed[reminder.id]
+                          ?? "Delete this reminder from \(DayReminderCancel.store(reason: reminder.reason, backend: reminder.backend))")
                     .accessibilityLabel("Cancel \(reminder.title)")
                 }
             case .calendar, .task:
@@ -1893,7 +1894,7 @@ struct NotchDayView: View {
                 ProgressView().controlSize(.small)
                 Text("Deleting…").font(.harbor(size: 10.5)).foregroundStyle(Theme.textSecondary)
             } else {
-                Text(DayReminderCancel.question(reason: reminder.reason)).font(.harbor(size: 10.5, weight: .medium)).foregroundStyle(Theme.textPrimary)
+                Text(DayReminderCancel.question(reason: reminder.reason, backend: reminder.backend)).font(.harbor(size: 10.5, weight: .medium)).foregroundStyle(Theme.textPrimary)
                 NotchChrome.small("Keep") { cancelAsking = nil; model.onResize() }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityLabel("Keep \(reminder.title)")
@@ -1903,7 +1904,7 @@ struct NotchDayView: View {
                     .padding(.horizontal, 8).padding(.vertical, 2)
                     .background(Capsule().fill(Theme.bad))
                     .fixedSize()
-                    .accessibilityLabel("Delete \(reminder.title) from \(reminder.reason.hasPrefix("Google Tasks.") ? "Google Tasks" : "Reminders")")
+                    .accessibilityLabel("Delete \(reminder.title) from \(DayReminderCancel.store(reason: reminder.reason, backend: reminder.backend))")
             }
         }
     }
@@ -1915,7 +1916,7 @@ struct NotchDayView: View {
         cancelBusy = reminder.id
         Task {
             let failure = await DayReminderCancel.send(id: reminder.id, title: reminder.title, due: due,
-                                                       store: DayReminderCancel.store(reason: reminder.reason))
+                                                       store: DayReminderCancel.store(reason: reminder.reason, backend: reminder.backend))
             cancelBusy = nil
             cancelAsking = nil
             if let failure {

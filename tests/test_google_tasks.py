@@ -843,6 +843,28 @@ def test_needs_you_cancel_deletes_a_dated_google_task(world, monkeypatch, tmp_pa
     store._db.close()
 
 
+def test_a_google_task_naming_one_of_your_people_is_still_marked_as_a_google_task(world, monkeypatch, tmp_path):
+    """The Day's Cancel asks "Delete from Google Tasks?" for a Google task. The profile's
+    "From <name>, who you said matters to you." goes in front of the reason, so the
+    reason alone can't say where the task lives: the item carries it as a field."""
+    from service.assistant import daily_workspace as dw
+    from service.tools import schedule_extras
+    _, store = _day_client(monkeypatch, tmp_path)
+    world["fake"].data["access-pat"]["tasks"]["home"].append(
+        {"id": "t7", "title": "Call Aunt Ines about the quilt", "status": "needsAction", "due": due(0)})
+    refresh(PAT)
+    now = time.time()
+    day = TODAY.isoformat()
+    tz = schedule_extras._availability_timezone() or "UTC"
+    workspace = dw.workspace(store, day, tz, now=now, profile={"people": [{"name": "Ines"}]})
+    google = [i for i in workspace["attention"] if "Google Tasks" in i["reason"]]
+    named = [i for i in google if i["title"] == "Call Aunt Ines about the quilt"]
+    assert named and named[0]["reason"].startswith("From Ines, who you said matters to you. Google Tasks.")
+    assert all(i.get("backend") == "google_tasks" for i in google), google
+    assert not [i for i in workspace["attention"] if "Google Tasks" not in i["reason"] and "backend" in i]
+    store._db.close()
+
+
 def test_an_undated_google_task_is_done_from_the_day_and_never_called_gone(world, monkeypatch, tmp_path):
     from service.assistant.daily_workspace import key, needs_you_fingerprint, clean
     client, store = _day_client(monkeypatch, tmp_path)
