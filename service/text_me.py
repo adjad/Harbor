@@ -20,7 +20,8 @@ IMPORTANT rules:
   and a time phrase. Never a message's own words, a code or a link.
 - Claim once: an item is marked "sending" before the bridge is called, and a result that is
   not a clear success or a clear "nothing was attempted" is recorded as "unknown" and never
-  sent again. A restart turns a leftover "sending" into "unknown".
+  sent again. A restart turns a leftover "sending" into "unknown". A send Messages itself
+  reports as Not Delivered (or that this Mac can't send by SMS) is "not_sent", never "sent".
 - At most DAILY_CAP texts in any 24 hours; past that the Mac notification is the only alert.
 - A text that could not go before its item expired is dropped, never sent late.
 - Never raises into its callers: a text is a courtesy, the Mac notification is the record.
@@ -446,7 +447,16 @@ async def flush(now: float | None = None, *, bridge=None, connected=None) -> lis
             queue = _load_queue()
             if key not in queue:
                 continue
-            if ok:
+            # The app reads the text back from Messages' own store: an accepted send that
+            # Messages marked Not Delivered, or a Mac with no SMS account, did not reach the phone.
+            delivery = result.get("delivery")
+            if ok and delivery == "failed":
+                _finish(queue, key, "not_sent", "Messages shows it as Not Delivered", t)
+            elif ok and delivery == "no_sms_account":
+                _finish(queue, key, "not_sent", "This Mac can't send SMS texts", t)
+            elif ok and delivery == "uncertain":
+                _finish(queue, key, "unknown", "Sending was not confirmed", t)
+            elif ok:
                 _finish(queue, key, "sent", "", t)
                 sent.append(key)
             elif not_started:
