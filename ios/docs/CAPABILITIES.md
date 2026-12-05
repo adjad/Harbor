@@ -29,6 +29,16 @@ Its result cannot establish capability completion, even where the app can show
 useful excerpts. Zero effects are intentional in the foundation, not a claim that
 requested actions succeeded.
 
+## On-device chat (iPhone mode)
+
+| Phone | Model | Getting it | Memory gate |
+| --- | --- | --- | --- |
+| 8 GB iPhones (15 Pro and later) | Gemma 4 E2B, 4-bit | Hugging Face download at a pinned commit, or copy from the Mac | ~4.0 GB available |
+| 12 GB iPhones | Ling 3.0 tiny | Copy from the Mac | ~5.8 GB available |
+
+Plain chat only, thinking off, no tools. The Gemma path has not been run on a real iPhone yet;
+the gate is arithmetic from the checkpoint header, not a device measurement.
+
 ## Platform boundaries
 
 - **Messages/Mail:** baseline uses selected paste/import. MessageUI offers

@@ -4,8 +4,9 @@ import Foundation
 import HarborLing
 #endif
 
-/// The Ling weights on this iPhone: where they live, whether they're complete and verified,
-/// and copying them over from the paired Mac.
+/// The on-device models on this iPhone: where they live, whether they're complete and verified,
+/// which one is in use, and getting them (copied from the paired Mac, or downloaded from
+/// Hugging Face at a pinned commit).
 @MainActor @Observable
 final class OnDeviceModel {
     enum State: Equatable {
@@ -16,10 +17,24 @@ final class OnDeviceModel {
         case failed(String)
     }
 
-    private(set) var state: State = .notInstalled
-    private var downloadTask: Task<Void, Never>?
+    struct Installed: Equatable, Identifiable {
+        var id: String
+        /// From the folder's config.json; nil for a model Harbor can't run.
+        var kind: OnDeviceModelKind?
+        var bytes: Int64
 
-    /// MLX needs a real GPU; the iOS Simulator can't run Ling.
+        var title: String { kind?.displayName ?? id }
+    }
+
+    /// The current activity, or the model in use when idle.
+    private(set) var state: State = .notInstalled
+    /// Every verified model on the phone.
+    private(set) var installed: [Installed] = []
+    private var downloadTask: Task<Void, Never>?
+    private let defaults = UserDefaults.standard
+    private static let selectedKey = "on-device-model"
+
+    /// MLX needs a real GPU; the iOS Simulator can't run on-device models.
     nonisolated static var isSupportedHere: Bool {
         #if targetEnvironment(simulator)
         false
@@ -35,6 +50,11 @@ final class OnDeviceModel {
         false
         #endif
     }
+
+    /// This phone's RAM, which decides the recommended model.
+    nonisolated static var physicalMemory: UInt64 { ProcessInfo.processInfo.physicalMemory }
+
+    static var recommendedKind: OnDeviceModelKind { .recommended(physicalMemory: physicalMemory) }
 
     static let root: URL = {
         let base = (try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -54,18 +74,29 @@ final class OnDeviceModel {
 
     init() { refresh() }
 
-    /// The installed model's directory, if a verified one exists.
+    /// The model chats use: the one picked in Settings, else the first verified one.
+    var active: Installed? {
+        installed.first { $0.id == defaults.string(forKey: Self.selectedKey) } ?? installed.first
+    }
+
+    /// The model in use's directory, if a verified one exists.
     var installedDirectory: URL? {
-        guard case .installed(let id, _) = state else { return nil }
-        return Self.root.appendingPathComponent(id, isDirectory: true)
+        active.map { Self.root.appendingPathComponent($0.id, isDirectory: true) }
+    }
+
+    var activeKind: OnDeviceModelKind? { active?.kind }
+
+    func use(_ id: String) {
+        guard installed.contains(where: { $0.id == id }), id != active?.id else { return }
+        defaults.set(id, forKey: Self.selectedKey)
+        unloadRuntime()
+        refresh()
     }
 
     func refresh() {
-        guard let entries = try? FileManager.default.contentsOfDirectory(at: Self.root, includingPropertiesForKeys: nil) else {
-            state = .notInstalled
-            return
-        }
-        for directory in entries {
+        let entries = (try? FileManager.default.contentsOfDirectory(at: Self.root, includingPropertiesForKeys: nil)) ?? []
+        var found: [Installed] = []
+        for directory in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             let receiptURL = directory.appendingPathComponent(Self.receiptName)
             // Every listed file must still be there at the size that was verified, so a re-download
             // that stopped half-way never passes for an installed model.
@@ -78,16 +109,32 @@ final class OnDeviceModel {
                               .map(Int64.init) == receipt.sizes[name]
                   })
             else { continue }
-            state = .installed(id: receipt.id, bytes: receipt.totalBytes)
-            return
+            found.append(Installed(id: receipt.id, kind: OnDeviceModelKind(modelDirectory: directory),
+                                   bytes: receipt.totalBytes))
         }
-        state = .notInstalled
+        installed = found
+        guard !isBusy else { return }
+        if let active {
+            state = .installed(id: active.id, bytes: active.bytes)
+        } else {
+            state = .notInstalled
+        }
     }
 
-    func delete() {
-        downloadTask?.cancel()
-        try? FileManager.default.removeItem(at: Self.root)
-        state = .notInstalled
+    /// Deletes one model, or every model when `id` is nil.
+    func delete(_ id: String? = nil) {
+        if let id {
+            guard ModelBundle.isSafeID(id) else { return }
+            let directory = Self.root.appendingPathComponent(id, isDirectory: true)
+            guard ModelBundle.isDirectChild(directory, of: Self.root) else { return }
+            if id == active?.id { unloadRuntime() }
+            try? FileManager.default.removeItem(at: directory)
+        } else {
+            downloadTask?.cancel()
+            unloadRuntime()
+            try? FileManager.default.removeItem(at: Self.root)
+        }
+        refresh()
     }
 
     func cancelDownload() {
@@ -101,103 +148,189 @@ final class OnDeviceModel {
         }
     }
 
-    /// Copy the Mac's Ling bundle to the phone, verifying every file's SHA-256 before it counts.
+    private func unloadRuntime() {
+        #if canImport(HarborLing)
+        Task { await OnDeviceHost.shared.unload() }
+        #endif
+    }
+
+    // MARK: Getting a model
+
+    /// Copy a model the Mac offers to the phone, preferring the one recommended for this phone,
+    /// verifying every file's SHA-256 against the Mac's listing before it counts.
     func download(from gateway: GatewayClient) {
         guard !isBusy else { return }
         downloadTask = Task { [weak self] in
-            await self?.runDownload(gateway: gateway)
+            await self?.runMacDownload(gateway: gateway)
         }
     }
 
-    private func runDownload(gateway: GatewayClient) async {
+    /// Download a pinned model straight from Hugging Face over HTTPS, verifying every file
+    /// against the size and SHA-256 pinned in the app.
+    func download(_ pinned: PinnedModel) {
+        guard !isBusy else { return }
+        downloadTask = Task { [weak self] in
+            await self?.runPinnedDownload(pinned)
+        }
+    }
+
+    private func runMacDownload(gateway: GatewayClient) async {
         do {
             let bundles = try await gateway.models()
             let offered = bundles.filter(\.isSafe)
-            guard let bundle = offered.first(where: { $0.modelType == "bailing_hybrid" }) ?? offered.first else {
+            let runnable = offered.filter { OnDeviceModelKind(modelType: $0.modelType) != nil }
+            let preferred = Self.recommendedKind
+            guard let bundle = runnable.first(where: { OnDeviceModelKind(modelType: $0.modelType) == preferred })
+                    ?? runnable.first,
+                  let kind = OnDeviceModelKind(modelType: bundle.modelType)
+            else {
                 state = .failed(bundles.isEmpty
-                    ? "Your Mac isn't offering a model. Start the gateway with --model <Ling folder>."
-                    : "Your Mac offered a model with unsafe file names, so nothing was downloaded.")
+                    ? "Your Mac isn't offering a model. Start the gateway with --model <model folder>."
+                    : offered.isEmpty
+                        ? "Your Mac offered a model with unsafe file names, so nothing was downloaded."
+                        : "Your Mac offered a model Harbor can't run on iPhone. Offer a Gemma 4 or Ling folder.")
                 return
             }
-            let free = (try? Self.root.deletingLastPathComponent()
-                .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-                .volumeAvailableCapacityForImportantUsage) ?? Int64.max
-            // Sum the files rather than trusting the listing's total.
-            // Saturating, so absurd listed sizes fail the space check instead of trapping.
-            let totalBytes = bundle.files.reduce(Int64(0)) { sum, file in
-                let (next, overflow) = sum.addingReportingOverflow(file.size)
-                return overflow ? .max : next
-            }
-            guard totalBytes < .max - 1_000_000_000, free > totalBytes + 1_000_000_000 else {
-                state = .failed("Not enough free space: Ling needs \(Self.format(totalBytes)) plus 1 GB.")
-                return
-            }
-            try FileManager.default.createDirectory(at: Self.root, withIntermediateDirectories: true)
-            let destination = Self.root.appendingPathComponent(bundle.id, isDirectory: true)
-            guard ModelBundle.isDirectChild(destination, of: Self.root) else { throw DownloadError.unsafePath(bundle.id) }
-            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-            // Files are about to be replaced one by one; until all are verified this isn't an installed model.
-            try? FileManager.default.removeItem(at: destination.appendingPathComponent(Self.receiptName))
-            if case .installed(let id, _) = state, id == bundle.id { state = .notInstalled }
-            var root = Self.root
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try? root.setResourceValues(values)
-
-            var hashes: [String: String] = [:]
-            for file in bundle.files {
-                try Task.checkCancellation()
-                let target = destination.appendingPathComponent(file.name)
-                guard ModelBundle.isDirectChild(target, of: destination) else { throw DownloadError.unsafePath(file.name) }
-                if FileManager.default.fileExists(atPath: target.path),
-                   (try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) == file.size {
-                    state = .verifying(file: file.name)
-                    if try await Self.sha256(of: target) == file.sha256 { hashes[file.name] = file.sha256; continue }
-                }
-                state = .downloading(file: file.name, received: 0, total: file.size)
+            let files = kind.filesToDownload(from: bundle)
+            try await install(id: bundle.id, kind: kind, files: files, source: "your Mac's copy") { file in
                 // Proves the Mac again before every attempt, so a retry never sends the token unproved.
-                let temporary = try await VerifiedFileDownloader.download(
+                try await VerifiedFileDownloader.download(
                     gateway: gateway, model: bundle.id, file: file.name, maxBytes: file.size
                 ) { [weak self] received, _ in
                     Task { @MainActor in
                         self?.state = .downloading(file: file.name, received: received, total: file.size)
                     }
                 }
-                state = .verifying(file: file.name)
-                let digest = try await Self.sha256(of: temporary)
-                guard digest == file.sha256 else {
-                    try? FileManager.default.removeItem(at: temporary)
-                    throw DownloadError.checksum(file.name)
-                }
-                try? FileManager.default.removeItem(at: target)
-                try FileManager.default.moveItem(at: temporary, to: target)
-                hashes[file.name] = digest
             }
-            #if canImport(HarborLing)
-            let missing = LingRuntime.requiredFiles(in: destination).filter { hashes[$0] == nil }
-            guard missing.isEmpty else { throw DownloadError.incomplete(missing) }
-            #endif
-            let sizes = Dictionary(uniqueKeysWithValues: bundle.files.map { ($0.name, $0.size) })
-            let receipt = Receipt(id: bundle.id, files: hashes, sizes: sizes, totalBytes: totalBytes)
-            try JSONEncoder().encode(receipt).write(to: destination.appendingPathComponent(Self.receiptName), options: .atomic)
-            state = .installed(id: bundle.id, bytes: totalBytes)
         } catch is CancellationError {
             refresh()
         } catch {
+            refresh()
             state = .failed(error.localizedDescription)
         }
     }
 
+    private func runPinnedDownload(_ pinned: PinnedModel) async {
+        do {
+            guard pinned.isValid else { throw DownloadError.badManifest }
+            try await install(id: pinned.id, kind: pinned.kind, files: pinned.files, source: "the expected copy") { file in
+                guard let url = pinned.url(for: file.name) else { throw DownloadError.badManifest }
+                // Wi-Fi only, and redirects only to Hugging Face's own hosts.
+                return try await VerifiedFileDownloader.download(
+                    maxBytes: file.size, configuration: VerifiedFileDownloader.webConfiguration(),
+                    allowedHosts: PinnedModel.downloadHosts, progress: { [weak self] received, _ in
+                    Task { @MainActor in
+                        self?.state = .downloading(file: file.name, received: received, total: file.size)
+                    }
+                }, request: {
+                    var request = URLRequest(url: url)
+                    request.timeoutInterval = 60
+                    return request
+                })
+            }
+        } catch is CancellationError {
+            refresh()
+        } catch {
+            refresh()
+            state = .failed(error.localizedDescription)
+        }
+    }
+
+    /// The one install path for both sources: free-space check, files fetched one by one (a file
+    /// already there at the right size and hash is kept, so a stopped download resumes), each
+    /// SHA-256 checked before it's moved into place, then the receipt that makes it count.
+    private func install(id: String, kind: OnDeviceModelKind, files: [ModelBundle.File], source: String,
+                         fetch: (ModelBundle.File) async throws -> URL) async throws {
+        let listing = ModelBundle(id: id, modelType: kind.modelType, totalBytes: 0, files: files)
+        guard listing.isSafe else { throw DownloadError.unsafePath(id) }
+        let free = (try? Self.root.deletingLastPathComponent()
+            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage) ?? Int64.max
+        // Sum the files rather than trusting a listed total.
+        // Saturating, so absurd listed sizes fail the space check instead of trapping.
+        let totalBytes = files.reduce(Int64(0)) { sum, file in
+            let (next, overflow) = sum.addingReportingOverflow(file.size)
+            return overflow ? .max : next
+        }
+        guard totalBytes < .max - 1_000_000_000, free > totalBytes + 1_000_000_000 else {
+            throw DownloadError.noSpace(kind, totalBytes)
+        }
+        try FileManager.default.createDirectory(at: Self.root, withIntermediateDirectories: true)
+        let destination = Self.root.appendingPathComponent(id, isDirectory: true)
+        guard ModelBundle.isDirectChild(destination, of: Self.root) else { throw DownloadError.unsafePath(id) }
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        var root = Self.root
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? root.setResourceValues(values)
+        // Files are about to be replaced one by one; until all are verified this isn't an installed model.
+        if active?.id == id { unloadRuntime() }
+        try? FileManager.default.removeItem(at: destination.appendingPathComponent(Self.receiptName))
+        installed.removeAll { $0.id == id }
+
+        var hashes: [String: String] = [:]
+        for file in files {
+            try Task.checkCancellation()
+            let target = destination.appendingPathComponent(file.name)
+            guard ModelBundle.isDirectChild(target, of: destination) else { throw DownloadError.unsafePath(file.name) }
+            if FileManager.default.fileExists(atPath: target.path),
+               (try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) == file.size {
+                state = .verifying(file: file.name)
+                if try await Self.sha256(of: target) == file.sha256 { hashes[file.name] = file.sha256; continue }
+            }
+            state = .downloading(file: file.name, received: 0, total: file.size)
+            let temporary = try await fetch(file)
+            state = .verifying(file: file.name)
+            let digest: String
+            do { digest = try await Self.sha256(of: temporary) } catch {
+                try? FileManager.default.removeItem(at: temporary)
+                throw error
+            }
+            guard digest == file.sha256 else {
+                try? FileManager.default.removeItem(at: temporary)
+                throw DownloadError.checksum(file.name, source)
+            }
+            try? FileManager.default.removeItem(at: target)
+            do { try FileManager.default.moveItem(at: temporary, to: target) } catch {
+                try? FileManager.default.removeItem(at: temporary)
+                throw error
+            }
+            hashes[file.name] = digest
+        }
+        #if canImport(HarborLing)
+        let required: [String]
+        switch kind {
+        case .ling: required = LingRuntime.requiredFiles(in: destination)
+        case .gemma: required = GemmaRuntime.requiredFiles(in: destination)
+        }
+        let missing = required.filter { hashes[$0] == nil }
+        guard missing.isEmpty else { throw DownloadError.incomplete(missing) }
+        #endif
+        let sizes = Dictionary(uniqueKeysWithValues: files.map { ($0.name, $0.size) })
+        let receipt = Receipt(id: id, files: hashes, sizes: sizes, totalBytes: totalBytes)
+        try JSONEncoder().encode(receipt).write(to: destination.appendingPathComponent(Self.receiptName), options: .atomic)
+        // A freshly installed model becomes the one in use.
+        defaults.set(id, forKey: Self.selectedKey)
+        unloadRuntime()
+        state = .installed(id: id, bytes: totalBytes)
+        refresh()
+    }
+
     enum DownloadError: Error, LocalizedError {
-        case checksum(String)
+        case checksum(String, String)
         case incomplete([String])
         case unsafePath(String)
+        case noSpace(OnDeviceModelKind, Int64)
+        case badManifest
 
         var errorDescription: String? {
             switch self {
-            case .checksum(let name): "\(name) didn't match your Mac's copy. Try the download again."
-            case .incomplete(let names): "Your Mac's model folder is missing \(names.joined(separator: ", "))."
+            case .checksum(let name, let source): "\(name) didn't match \(source). Try the download again."
+            case .incomplete(let names): "The model folder is missing \(names.joined(separator: ", "))."
             case .unsafePath(let name): "Refused to save \(name): it would land outside Harbor's model folder."
+            case .noSpace(let kind, let bytes):
+                "Not enough free space: \(kind.shortName) needs \(OnDeviceModel.format(bytes)) plus 1 GB."
+            case .badManifest: "This build's model list is invalid, so nothing was downloaded."
             }
         }
     }
@@ -215,7 +348,7 @@ final class OnDeviceModel {
         }.value
     }
 
-    static func format(_ bytes: Int64) -> String {
+    nonisolated static func format(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 }

@@ -322,29 +322,37 @@ public enum LingChatFormat {
 /// left unclosed at the end, and stray `</think>` tags. Holds back a partial
 /// tag split across deltas.
 public struct LingThinkFilter: Sendable {
-    private static let open = "<think>"
-    private static let close = "</think>"
+    private let open: String
+    private let close: String
     private var inThink = false
     private var pending = ""
 
-    public init() {}
+    public init() {
+        self.init(open: "<think>", close: "</think>")
+    }
+
+    /// The same filter for another model's reasoning markers (Gemma 4: `<|channel>` … `<channel|>`).
+    public init(open: String, close: String) {
+        self.open = open
+        self.close = close
+    }
 
     public mutating func feed(_ delta: String) -> String {
         pending += delta
         var output = ""
         while true {
             if inThink {
-                if let r = pending.range(of: Self.close) {
+                if let r = pending.range(of: close) {
                     pending = String(pending[r.upperBound...])
                     inThink = false
                     continue
                 }
                 // keep only a possible partial "</think>" suffix
-                pending = Self.partialSuffix(of: pending, for: [Self.close])
+                pending = Self.partialSuffix(of: pending, for: [close])
                 return output
             }
-            let openRange = pending.range(of: Self.open)
-            let closeRange = pending.range(of: Self.close)
+            let openRange = pending.range(of: open)
+            let closeRange = pending.range(of: close)
             if let o = openRange, closeRange.map({ o.lowerBound <= $0.lowerBound }) ?? true {
                 output += pending[..<o.lowerBound]
                 pending = String(pending[o.upperBound...])
@@ -356,7 +364,7 @@ public struct LingThinkFilter: Sendable {
                 pending = String(pending[c.upperBound...])
                 continue
             }
-            let keep = Self.partialSuffix(of: pending, for: [Self.open, Self.close])
+            let keep = Self.partialSuffix(of: pending, for: [open, close])
             output += pending.dropLast(keep.count)
             pending = keep
             return output

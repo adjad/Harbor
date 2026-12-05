@@ -362,7 +362,7 @@ final class AppModel {
     func didReceiveMemoryWarning() {
         #if canImport(HarborLing)
         guard !isSending else { return }
-        Task { await LingHost.shared.unload() }
+        Task { await OnDeviceHost.shared.unload() }
         #endif
     }
 

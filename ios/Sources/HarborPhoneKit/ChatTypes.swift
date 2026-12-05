@@ -2,7 +2,7 @@ import Foundation
 
 /// Where a conversation's turns run.
 public enum EngineKind: String, Codable, CaseIterable, Sendable, Identifiable {
-    /// Ling on this iPhone, via MLX. Nothing leaves the phone.
+    /// A model on this iPhone (Gemma 4 E2B or Ling), via MLX. Nothing leaves the phone.
     case onDevice
     /// Full Harbor on the user's Mac, through the paired phone gateway over Tailscale.
     case mac
