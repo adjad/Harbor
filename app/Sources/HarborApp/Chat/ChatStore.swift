@@ -117,6 +117,15 @@ final class ChatConversation: ObservableObject, Identifiable {
     /// Identifies the reply being streamed, so late events from a stopped or
     /// replaced run cannot touch the next one.
     fileprivate var runID = UUID()
+    /// The service's turn count when this window last matched it, so a list can
+    /// tell turns added elsewhere (the notch) from the window's own.
+    fileprivate var syncedTurnCount: Int?
+    /// A reply from this window ended since the last list: the next count
+    /// includes it, so it becomes the new baseline rather than a sign of change.
+    fileprivate var ownTurnsSinceSync = false
+    /// The service holds turns this window is not showing: the next load
+    /// replaces the messages instead of keeping the old copy.
+    fileprivate var stale = false
 
     init(sessionId: String = "", title: String = "New chat", preview: String = "",
          lastUsed: Date = Date(), loaded: Bool = true) {
@@ -291,10 +300,22 @@ final class ChatStore: ObservableObject {
                     if existing.title != row.title { existing.title = row.title }
                     if existing.preview != row.preview { existing.preview = row.preview }
                     if existing.lastUsed != row.lastUsed { existing.lastUsed = row.lastUsed }
+                    if existing.ownTurnsSinceSync || existing.syncedTurnCount == nil {
+                        existing.syncedTurnCount = row.turnCount
+                        existing.ownTurnsSinceSync = false
+                    } else if existing.syncedTurnCount != row.turnCount {
+                        // Turns were added elsewhere (the notch): the copy shown here is behind.
+                        existing.syncedTurnCount = row.turnCount
+                        if existing.loaded { existing.stale = true; existing.loaded = false }
+                    }
+                    if existing.stale, existing === selected {
+                        Task { await self.loadHistoryIfNeeded(existing) }
+                    }
                 }
             } else {
                 let fresh = ChatConversation(sessionId: row.id, title: row.title, preview: row.preview,
                                              lastUsed: row.lastUsed, loaded: false)
+                fresh.syncedTurnCount = row.turnCount
                 conversations.append(fresh)
                 byId[row.id] = fresh
             }
@@ -311,16 +332,24 @@ final class ChatStore: ObservableObject {
     // MARK: - Selection
 
     func select(_ conversation: ChatConversation) {
+        // A saved chat shown here before may have gained turns in the notch since:
+        // the list's turn count says so, and the load below then fetches them.
+        let reopened = conversation !== selected && conversation.loaded && !conversation.busy
+            && !conversation.sessionId.isEmpty
         selected = conversation
         inspectedMessage = nil
-        Task { await loadHistoryIfNeeded(conversation) }
+        Task {
+            if reopened { await refresh() }
+            await loadHistoryIfNeeded(conversation)
+        }
     }
 
     /// Open a saved chat by its backend session id (the notch's hand-off).
     func open(sessionId: String) async {
         if sessionId.isEmpty { newChat(); return }
         deletedSessionIds.remove(sessionId)   // the notch is still using it, so it is not gone
-        if conversations.first(where: { $0.sessionId == sessionId }) == nil { await refresh() }
+        // Always re-read the list: a chat open here before may have gained turns in the notch.
+        await refresh()
         if let found = conversations.first(where: { $0.sessionId == sessionId }) {
             select(found)
         } else {
@@ -336,8 +365,16 @@ final class ChatStore: ObservableObject {
         let messages = await backend.loadChat(id: conversation.sessionId)
         conversation.loading = false
         guard let messages else { return }
-        // Never replace a conversation the user has already started typing into.
-        if !conversation.busy && conversation.messages.isEmpty { conversation.messages = messages }
+        if conversation.stale {
+            // The copy shown is behind the service. A reply streaming into it
+            // keeps it until the list after that reply asks again.
+            guard !conversation.busy else { return }
+            conversation.messages = messages
+            conversation.stale = false
+        } else if !conversation.busy && conversation.messages.isEmpty {
+            // Never replace a conversation the user has already started typing into.
+            conversation.messages = messages
+        }
         conversation.loaded = true
         if conversation.title == "Chat", let first = messages.first(where: { $0.role == .user }) {
             conversation.title = ChatTitle.make(from: first.text)
@@ -690,6 +727,7 @@ final class ChatStore: ObservableObject {
         conversation.task = nil
         flush(conversation)
         conversation.runID = UUID()
+        conversation.ownTurnsSinceSync = true   // the service saves a stopped reply's turns too
         if let i = conversation.messages.lastIndex(where: { $0.role == .assistant }) {
             if conversation.messages[i].corpusEvaluation != nil {
                 conversation.messages[i].corpusEvaluation?.observedTools = conversation.messages[i].tools.map(\.name)
@@ -774,7 +812,10 @@ final class ChatStore: ObservableObject {
             conversation.preview = message.text.split(whereSeparator: { $0.isNewline }).first.map(String.init) ?? ""
             // The whole answer or error, once: never the words as they stream.
             if let line = ChatAnnouncement.reply(message, plain: spokenText) { announce(line) }
-            if message.corpusEvaluation == nil { Task { await self.refresh() } }
+            if message.corpusEvaluation == nil {
+                conversation.ownTurnsSinceSync = true
+                Task { await self.refresh() }
+            }
         case .droppedEmpty:
             // Nothing arrived: take the exchange back and hand the prompt to the composer.
             if message.corpusEvaluation != nil {
@@ -792,6 +833,7 @@ final class ChatStore: ObservableObject {
                                                  unsent: event.bool("unsent"))
                 conversation.notice = notice
                 announce(notice)
+                conversation.ownTurnsSinceSync = true   // the service may have kept the prompt
                 // Re-read the service, so the sidebar stops saying Ready while it is
                 // down and says so again once it is back.
                 Task { await self.refreshWhenReady() }

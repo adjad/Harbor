@@ -872,6 +872,33 @@ struct ChatStoreChecks {
             // Opening by session id (the notch's hand-off), listed or not.
             await store.open(sessionId: "b")
             check(store.selected?.sessionId == "b", "open selects a listed chat")
+            // Turns added in the notch after the window showed a chat appear when it is
+            // opened again, by the hand-off or from the sidebar. The window's own turns
+            // are not mistaken for them.
+            backend.history["b"]! += [ChatMessage(role: .user, text: "Notice period?"),
+                                      ChatMessage(role: .assistant, text: "Thirty days.")]
+            backend.chats?[1].turnCount = 4
+            await store.open(sessionId: "b")
+            await settle()
+            check(beta.loaded && Array(beta.messages.map(\.text).suffix(2)) == ["Notice period?", "Thirty days."],
+                  "opening it again from the notch shows the turns added there: \(beta.messages.map(\.text))")
+            _ = store.newChat()
+            backend.history["b"]! += [ChatMessage(role: .user, text: "Deposit?"),
+                                      ChatMessage(role: .assistant, text: "Two months.")]
+            backend.chats?[1].turnCount = 6
+            store.select(beta)
+            await settle()
+            check(beta.loaded && beta.messages.count == 6 && beta.messages.last?.text == "Two months.",
+                  "picking it in the sidebar shows them too: \(beta.messages.map(\.text))")
+            backend.script = { _ in [ev("delta", ["text": "Yes, in writing."]), ev("done")] }
+            store.send("Can I give notice early?")
+            backend.chats?[1].turnCount = 8   // the service keeps the window's own exchange
+            await settle()
+            await store.open(sessionId: "b")
+            await settle()
+            check(beta.loaded && beta.messages.count == 8 && beta.messages.last?.text == "Yes, in writing.",
+                  "the window's own turn is kept, not reloaded away: \(beta.messages.map(\.text))")
+            backend.script = { _ in [] }
             backend.history["zz"] = [ChatMessage(role: .user, text: "From the notch"), ChatMessage(role: .assistant, text: "Hi")]
             await store.open(sessionId: "zz")
             await settle()
