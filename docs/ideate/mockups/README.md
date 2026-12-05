@@ -38,21 +38,21 @@ Each is `NotchIdeateView(ideate: IdeateModel.qaFixture(kind: K, state: S), cap: 
 
 ## Quick settings
 
-- `settings-tabs-row.png`: `QuickSettingsView(section: .general)` with Ideate and Study on: the "Extra tabs" row. Title, "Add up to 2 tabs next to Ask, Brief and Day", then "Ideate and Study are on · 2 of 2". Picked chips are filled with a checkmark, free ones are outlines with a plus, and Meet is dimmed at the two-tab cap. Below it, the "Ideate is set up for" row.
+- `settings-tabs-row.png`: `QuickSettingsView(section: .general, cap: nil)`, the whole General section, with Ideate and Study on: the "Extra tabs" row under Tabs. Title, "Add up to 2 tabs next to Ask, Brief and Day", then "Ideate and Study are on · 2 of 2". Picked chips are filled with a checkmark, free ones are outlines with a plus, and Meet is dimmed at the two-tab cap. Below it, "Ideate starts in" with the four modes (Brainstorm, Refine, Sketch, Write).
 - `settings-tabs-row-blocked.png`: the same, with Meet pressed at the cap: the amber note "Remove one to add Meet" under the chips (the press state is seeded with `tabsBlockedNote`; hovering shows the same text as a tooltip). The words and the press decision live in `WildcardTabs` (`rowTitle`, `rowSubtitle`, `stateLine`, `countText`, `blockedNote`, `press`).
 
 ## Setup, "You" step (`FirstRunSetupView(initialStep: .customize, qaFixture: true)`, 640 pt wide)
 
 - `onboarding-you-personas.png`: nothing chosen yet, the seven personas.
-- `onboarding-you-builder-subtypes.png`: `QuaysidePersonaStore.choose(.builderUI)`, "I build things" open with its five subtypes, and the Extra tabs card (the strip, then "Ideate is on · 1 of 2").
-- `onboarding-you-change-list.png`: `choose(.builderLearn)` (Ideate and Study), Change pressed by a real click: the checklist with Meet dimmed, "Ideate and Study are on · 2 of 2", the Ideate variants, Study's cloud disclosure and Ideate's folder note.
-- `onboarding-you-change-list-blocked.png`: the same, then the dimmed Meet row pressed by a real click: "Remove one to add Meet" appears under the list.
+- `onboarding-you-builder-subtypes.png`: `QuaysidePersonaStore.choose(.builderUI)`, "I build things" open with its five subtypes, and the Extra tabs card (the strip, then "Ideate is on · 1 of 2"); UI developer starts Ideate in Sketch.
+- `onboarding-you-change-list.png`: `choose(.builderLearn)` (CS student: Study only), Change pressed by a real click: the checklist (Study on; Meet and Ideate free), "Study is on · 1 of 2" and Study's cloud disclosure.
+- `onboarding-you-change-list-blocked.png`: the same, then Meet pressed by a real click: "Study and Meet are on · 2 of 2", Ideate dimmed at the cap, and Meet's microphone note.
 
 ## Key excerpts
 
 ```swift
 // Ideate pages
-let model = IdeateModel.qaFixture(kind: .ui, state: .approval)
+let model = IdeateModel.qaFixture(kind: .brainstorm, state: .answered)
 NotchIdeateView(ideate: model, cap: screen.pageContentCap(headerHeight: header))
 
 // Strip: choose tabs, mount the real header

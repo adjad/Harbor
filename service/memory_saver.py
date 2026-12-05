@@ -129,8 +129,9 @@ WARN_ROUTINE_BELOW_BYTES = 24 * 1024**3
 
 
 def _physical_bytes() -> int:
+    from service.setup.hardware import simulated_memory_bytes
     try:
-        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        return simulated_memory_bytes(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
     except (OSError, ValueError):
         return 0
 

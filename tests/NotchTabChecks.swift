@@ -1,7 +1,8 @@
 // Contract for the notch's tabs (app/Sources/HarborApp/NotchTab.swift) and the
 // Brief and Day logic (app/Sources/HarborApp/NotchDay.swift), and quick settings'
 // lines (app/Sources/HarborApp/QuickSettingsText.swift), and the stale-reminder
-// questions (app/Sources/HarborApp/StaleReminders.swift).
+// questions (app/Sources/HarborApp/StaleReminders.swift), and Text me's switch
+// (app/Sources/HarborApp/TextMeFlow.swift).
 // Pure logic: never launches Harbor or contacts its service.
 import Foundation
 
@@ -156,6 +157,7 @@ struct NotchTabChecks {
         needsYouActionChecks(check)
         studyChecks(check)
         wildcardTabsChecks(check)
+        textMeFlowChecks(check)
 
         print("\(count) notch tab, day, quick settings and stale reminder checks passed.")
     }

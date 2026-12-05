@@ -91,6 +91,8 @@ enum NotchQADriver {
         // The school day with the week read: a busy day, a free day, a day whose
         // calendar wasn't current, and the rest; the full-height week row.
         let c3Week = dayModel(.ready, study: true, calendarFacts: true, week: true)
+        // Ready with a dozen more invented emails: the Emails board's columns scroll.
+        let manyEmails = dayModel(.manyEmails)
         // First-day states: a new user's empty day, the same day with Calendar,
         // Reminders, Mail and Messages unreadable, and the service still starting.
         func variantModel(_ variant: DayVariant) -> TodayModel {
@@ -184,6 +186,16 @@ enum NotchQADriver {
             // The same tab on its first page: Dana's drafted reply, with its draft and Send, ahead of the rest.
             ("brief-emails-drafted", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                                       actions: state { $0.qaReset(readyTab: "emails", emailHero: "card-ed") })) }),
+            // More emails than a column shows: three in each, the rest a scroll away under "N more".
+            ("brief-emails-many", .brief, { AnyView(NotchBriefView(model: model, today: manyEmails,
+                                                                   actions: state { $0.qaReset(readyTab: "emails") })) }),
+            ("brief-emails-many-wide", .brief, { AnyView(NotchBriefView(model: model, today: manyEmails,
+                                                                        actions: state { $0.qaReset(readyTab: "emails") },
+                                                                        wide: true)) }),
+            // The board at the notch's wide size, one email open above it.
+            ("brief-emails-drafted-wide", .brief, { AnyView(NotchBriefView(model: model, today: today,
+                                                                           actions: state { $0.qaReset(readyTab: "emails", emailHero: "card-ed") },
+                                                                           wide: true)) }),
             ("brief-working", .brief, { AnyView(NotchBriefView(model: model, today: working, actions: state())) }),
             ("brief-judge", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                              actions: state { $0.qaReset(account: judgeAccount) })) }),
@@ -212,7 +224,7 @@ enum NotchQADriver {
             ("day-c3-week", .day, { AnyView(NotchDayView(model: model, today: c3Week)) }),
             ("day-c3-week-wide", .day, { AnyView(NotchDayView(model: model, today: c3Week, wide: true)) }),
             ("brief-legacy-study", .brief, { AnyView(NotchBriefView(model: model, today: schoolLegacy, open: nil)) }),
-        ] + NotchQASetup.scenes() + panelScenes(model: model, today: today, state: state)
+        ] + NotchQASetup.scenes() + panelScenes(model: model, manyEmails: manyEmails, state: state)
             + studyScenes(model: model)
         for scene in scenes {
             let name = scene.name
@@ -248,7 +260,7 @@ enum NotchQADriver {
             }
             await starting.refresh()
             // The "-study" scenes' days load like the rest (they rendered "Starting Harbor…" before).
-            for school in [schoolDay, schoolLegacy, c3Day, c3Late, c3NoCalendar, c3Week] {
+            for school in [schoolDay, schoolLegacy, c3Day, c3Late, c3NoCalendar, c3Week, manyEmails] {
                 await school.refresh()
                 await school.refreshUpcoming()
                 await school.refreshStoredBrief()
@@ -279,7 +291,8 @@ enum NotchQADriver {
                 c3Day.currentPlan?.displayBlocks.contains { $0.calendarEvent != nil } == true &&
                 c3Late.currentPlan != nil &&
                 c3NoCalendar.currentPlan?.calendarState == .unread &&
-                c3Week.weekReply?.days.count == 7
+                c3Week.weekReply?.days.count == 7 &&
+                (manyEmails.currentPlan?.workspace?.proactive?.threads.count ?? 0) > 12
             }
             while !populated() && Date() < deadline {
                 try? await Task.sleep(for: .milliseconds(20))
@@ -293,7 +306,7 @@ enum NotchQADriver {
                 view.layoutSubtreeIfNeeded()
                 try? await Task.sleep(nanoseconds: 400_000_000)
                 if let actions = panelReplies[name] {
-                    actions.replying = "t-sam"
+                    actions.replying = "t-x1"
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                     window.setContentSize(view.fittingSize)
                     view.layoutSubtreeIfNeeded()
@@ -339,7 +352,7 @@ enum NotchQADriver {
     /// capped scroll (OverlayView.tabScroll), with a reply composer and a draft
     /// open and every thread shown, so it overflows. "-end" is scrolled to the end;
     /// "-reveal" opens the composer after layout, which scrolls it into sight.
-    static func panelScenes(model: OverlayModel, today: TodayModel,
+    static func panelScenes(model: OverlayModel, manyEmails: TodayModel,
                             state: @escaping ((ProactiveActions) -> Void) -> ProactiveActions)
         -> [(name: String, tab: NotchTab, view: () -> AnyView)] {
         let header: CGFloat = 30
@@ -358,13 +371,14 @@ enum NotchQADriver {
                     // as a Reply tap does, and must scroll it fully into sight.
                     let reveal = suffix == "-reveal"
                     let actions = state {
-                        // Sam's email is a page of READY FOR YOU's Emails tab; its reply opens there.
-                        // The texts left in NEEDS ATTENTION open too, and what was skipped,
-                        // so the Brief still overflows the cap.
-                        $0.qaReset(openDraft: "card-ed", expanded: ["t-sam", "t-jo", "t-lee-park"],
-                                   replying: reveal ? nil : "t-sam",
-                                   hero: "card-ed", showAll: true, readyTab: "emails",
-                                   emailHero: BriefReady.emailPageID("t-sam"))
+                        // Riley's email needs a reply (and has no drafted card), so it is a page
+                        // of READY FOR YOU's Ready tab; its reply opens there. The Ready tab, not
+                        // Emails: the Emails board is short by design (three rows a column, no
+                        // YOUR LISTS), so it can't overflow. The texts in NEEDS ATTENTION open
+                        // too, and what was skipped, so the Brief overflows the cap.
+                        $0.qaReset(openDraft: "card-ed", expanded: ["t-x1", "t-jo", "t-lee-park"],
+                                   replying: reveal ? nil : "t-x1",
+                                   hero: BriefReady.emailPageID("t-x1"), showAll: true, readyTab: "ready")
                         $0.showAllThreads = true
                         $0.showAllReady = true
                         $0.showSkipped = true
@@ -375,7 +389,7 @@ enum NotchQADriver {
                             .font(.harbor(size: 11, design: .monospaced)).foregroundStyle(Theme.textMuted)
                             .frame(maxWidth: .infinity, minHeight: header, maxHeight: header, alignment: .leading)
                         CappedScroll(cap: layout.tabScrollCap(headerHeight: header), reveals: true) {
-                            NotchBriefView(model: model, today: today, actions: actions)
+                            NotchBriefView(model: model, today: manyEmails, actions: actions)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .padding(.top, SurfaceLayout.tabTopPadding)
@@ -501,7 +515,8 @@ enum NotchQADriver {
     private static var permissionModels: [OverlayModel] = []
 
     /// Which `workspace.proactive` the fixture carries.
-    enum ProactiveFixture { case ready, working, none }
+    /// `manyEmails` is `ready` with more invented emails, so every board column passes three rows and scrolls.
+    enum ProactiveFixture { case ready, working, none, manyEmails }
 
     /// A first-day state: `dayOne` is a new user's empty day with every source
     /// read; `blocked` is that day with Calendar and Reminders access off and
@@ -610,7 +625,7 @@ enum NotchQADriver {
     /// block time for, Dana's exam email, "Jo: let's talk tmrw", a recruiter's
     /// coffee chat and a Trader Joe's reminder; three cards, seven to-dos and
     /// six thread summaries (one from a linked judge account).
-    static func fixtureProactive(dayStart: Double, working: Bool) -> [String: Any] {
+    static func fixtureProactive(dayStart: Double, working: Bool, manyEmails: Bool = false) -> [String: Any] {
         func at(_ h: Double) -> Double { dayStart + h * 3600 }
         let me = "me"
         let cards: [[String: Any]] = [
@@ -699,8 +714,27 @@ enum NotchQADriver {
              "needs_reply": false, "received_ts": at(8),
              "reply_ref": ["message_id": "<hack-1@gmail.com>", "account": judgeAccount]],
         ]
+        // Invented extra mail for the "-many" scenes: four that need a reply (Act now),
+        // four from today (This week) and four older ones (Whenever).
+        func extra(_ id: String, _ who: String, _ title: String, reply: Bool, hoursAgo: Double) -> [String: Any] {
+            ["id": id, "source": "mail", "account": me, "who": who, "title": title,
+             "summary": "An invented email for the board's scroll.", "needs_reply": reply, "received_ts": at(10.4 - hoursAgo),
+             "reply_ref": ["message_id": "<\(id)@example.com>", "account": me, "account_id": "acct-1"]]
+        }
+        let extraRows: [[String: Any]] = manyEmails ? [
+            extra("t-x1", "Riley Chen", "Lab partner swap for next week", reply: true, hoursAgo: 3),
+            extra("t-x2", "Morgan Diaz", "Can you cover my Thursday shift?", reply: true, hoursAgo: 5),
+            extra("t-x3", "Club Board", "Vote on the spring budget by Friday", reply: true, hoursAgo: 20),
+            extra("t-x4", "Avery Brooks", "Notes from today's section", reply: false, hoursAgo: 1),
+            extra("t-x5", "Library", "Your hold is ready for pickup", reply: false, hoursAgo: 2),
+            extra("t-x6", "Campus Rec", "Intramural schedule posted", reply: false, hoursAgo: 6),
+            extra("t-x7", "Housing Office", "Winter break move-out checklist", reply: false, hoursAgo: 72),
+            extra("t-x8", "Career Center", "Resume review drop-in hours", reply: false, hoursAgo: 96),
+            extra("t-x9", "Dining Services", "New hours over the holidays", reply: false, hoursAgo: 120),
+            extra("t-x10", "Alumni Office", "Mentor program sign-ups open", reply: false, hoursAgo: 150),
+        ] : []
         // Each thread's Clear needs its fingerprint, as the service sends it.
-        let threads: [[String: Any]] = threadRows.map { row in
+        let threads: [[String: Any]] = (threadRows + extraRows).map { row in
             var row = row
             row["fingerprint"] = "fp-" + (row["id"] as? String ?? "")
             return row
@@ -806,7 +840,8 @@ enum NotchQADriver {
                               "warnings": ["Reminders are not current; some deadlines may be missing."]],
         ]
         if proactive != .none {
-            workspace["proactive"] = fixtureProactive(dayStart: dayStart, working: proactive == .working)
+            workspace["proactive"] = fixtureProactive(dayStart: dayStart, working: proactive == .working,
+                                                      manyEmails: proactive == .manyEmails)
         }
         // Study (service/study/day_hook.py): two study blocks before what they're
         // for, both deadlines, and the summary behind the Brief's SCHOOL line.

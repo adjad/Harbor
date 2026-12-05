@@ -23,7 +23,10 @@ Rules:
 - Short-lived: a clarification chain of at most MAX_CHAIN turns, and each
   link is a short reply naming a recipient to Harbor's own question about who
   or how to send. "no", "never mind", "what's the weather", "tell her hi" and
-  any reply after Harbor reported the send end it.
+  any reply after Harbor reported the send end it. After an open "Who should I
+  send it to?" the reply cannot be found in the question, so it is taken only
+  when it is one of the user's saved contacts or a relation word ("mom"); a
+  question that also asks about the content takes no such reply.
 - Never a question: an answer that ends by asking something is not sent on.
 """
 from __future__ import annotations
@@ -74,6 +77,18 @@ _NOT_NAMES = {
     "january", "february", "march", "april", "may", "june", "july", "august", "september",
     "october", "november", "december", "am", "pm", "today", "tomorrow", "tonight",
     "morning", "afternoon", "evening", "full", "short", "all", "both", "none", "everything"}
+# An open question about who gets it ("Who should I send it to?", "Who's it
+# for?", "Which contact?"): the reply's name cannot be in the question, so it is
+# accepted when it reads as a name and nothing else.
+_WHO_QUESTION = re.compile(
+    r"\bwho(?:m)?\b(?:(?!\?).){0,60}\b(?:send|text|message|email|e-mail|forward|share|go|to|for)\b"
+    r"|\bwho(?:['’]s|\s+is)\s+(?:it|this|that)\s+for\b"
+    r"|\bwhich\s+(?:contact|person|recipient)\b"
+    r"|\b(?:send|text|message|email|forward|share)\s+(?:it|this|that)\s+to\s+who(?:m)?\b", re.I)
+# Words a person's name can be, lower case or not.
+_RELATIONS = {"mom", "mum", "mother", "dad", "father", "mama", "papa", "sister", "brother", "sis",
+              "bro", "wife", "husband", "partner", "grandma", "grandpa", "nana", "aunt", "uncle",
+              "cousin", "boss", "roommate", "son", "daughter"}
 _ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\+?[\d(][\d ()./-]{6,}\d")
 # Harbor already reported the send's outcome: the chain is over.
 _SEND_OUTCOME = re.compile(r"\b(?:sent|didn['’]?t\s+send|did\s+not\s+send|not\s+sent|scheduled|cancel(?:l)?ed)\b", re.I)
@@ -113,7 +128,7 @@ def _asks(reply: str) -> bool:
 
 def _names_recipient(prompt: str, question: str) -> bool:
     """The short reply is one of the recipients Harbor's question offered."""
-    text = (prompt or "").strip().rstrip(".!")
+    text = re.sub(r"[\s,]+please$", "", (prompt or "").strip().rstrip(".!"), flags=re.I).strip()
     if not _short_answer(text) or not _asks(question):
         return False
     if _ADDRESS.fullmatch(text):
@@ -123,12 +138,46 @@ def _names_recipient(prompt: str, question: str) -> bool:
     if re.fullmatch(_CHANNEL, core, re.I):
         return bool(re.search(rf"\b{_CHANNEL}\b", asked, re.I))
     found = re.search(rf"(?<![\w]){re.escape(core)}(?![\w])", asked, re.I) if core else None
-    if not found:
+    # "Should I add the Standup too?" -> "Standup" is about the message.
+    about_content = re.search(r"\b(?:add|include|keep|drop|leave|remove|mention|put|skip|cut)\b", asked, re.I)
+    if found and not (about_content and not _WHO_QUESTION.search(asked)):
+        words = re.findall(r"[\w'’.-]+", found.group())
+        if (not any(w.lower() in _NOT_NAMES for w in words)
+                and all(w[0].isupper() or w[0].isdigit() or w.lower() in _GROUP_WORDS
+                        or w.lower() in _RELATIONS for w in words)
+                and any(w[0].isupper() or w.lower() == "group" or w.lower() in _RELATIONS
+                        for w in words)):
+            return True
+    return _open_who_answer(core, asked)
+
+
+def _open_who_answer(core: str, asked: str) -> bool:
+    """A recipient given to an open "who should get it?" question that offered
+    none: a relation word on its own ("mom", "my sister") or one of the user's
+    saved contacts, matched on whole words. Anything else ("not now", "open
+    Safari", "add lunch", "hi mom") is not a recipient."""
+    # Only the final question, and only when it asks about nothing else.
+    last = re.split(r"(?<=[.!?\n])\s+", asked.strip().rstrip("?").strip())[-1]
+    if not _WHO_QUESTION.search(last + "?") or re.search(r"\b(?:and|also|or)\b", last, re.I):
         return False
-    words = re.findall(r"[\w'’.-]+", found.group())
-    return (not any(w.lower() in _NOT_NAMES for w in words)
-            and all(w[0].isupper() or w[0].isdigit() or w.lower() in _GROUP_WORDS for w in words)
-            and any(w[0].isupper() or w.lower() == "group" for w in words))
+    words = core.split()
+    if not 1 <= len(words) <= 3 or not all(re.fullmatch(r"[A-Za-z][A-Za-z'’.-]*", w) for w in words):
+        return False
+    if len(words) == 1 and words[0].lower() in _RELATIONS:
+        return True
+    return _is_saved_contact(core)
+
+
+def _is_saved_contact(name: str) -> bool:
+    try:
+        from service.tools import imessage_tools
+        found = imessage_tools.find_contacts(name)
+        aliases = imessage_tools._contact_aliases  # nickname, organization, ...
+    except Exception:  # noqa: BLE001 - no contacts: not a recipient we can vouch for
+        return False
+    whole = re.compile(rf"(?<![\w]){re.escape(name.strip())}(?![\w])", re.I)
+    return any(whole.search(n) for c in found
+               for n in [str(c.get("name") or ""), *aliases.get(str(c.get("name") or "").lower(), [])])
 
 
 def for_text(answer: str) -> str:

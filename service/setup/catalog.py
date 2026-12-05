@@ -54,7 +54,7 @@ GEMMA_E4B_MTP = CatalogModel(
         "temperature": 0.8, "top_p": 0.95, "top_k": 64,
         "enable_thinking": True,
         "mtp_enabled": True, "mtp_adaptive_max_depth": 4,
-        "max_context_window": 16384,
+        "max_context_window": 32000,
         "trust_remote_code": True,
         # No gpu_power_limit_w here, ever: a model-level cap throttles the
         # whole Mac's GPU on every request, replies included. Harbor caps only
@@ -94,6 +94,36 @@ GEMMA_E4B_HARBOR = CatalogModel(
     engine_profile=dict(GEMMA_E4B_MTP.engine_profile), pinned_files=GEMMA_HARBOR_FILES)
 
 
+# Harbor on 8 GB Macs: base Gemma 4 E2B with its MTP head, the same oQ4e recipe and the
+# same chat template as E4B (byte-identical chat_template.jinja), so E4B's thinking rules
+# and engine profile, apart from its own context window (below). 3.9 GB on disk; the
+# engine admits it on 8 GB with about 0.7 GiB to spare (4.31 GiB needed against a 5 GiB
+# ceiling, see fits_memory). Its KV cache is small: 1 KV head, 4 of 5 layers on a
+# 512-token window and 20 of 35 layers sharing KV, about 100 MB at 16k tokens. Not yet
+# measured on Harbor's tool test, so setup shows it as not validated.
+GEMMA_E2B_FILES = (   # sha256 and bytes of Jundot/gemma-4-E2B-it-oQ4e-mtp @ d222b348
+    ("chat_template.jinja", "0a2c8073c878ab1da004bee933a998606537bbb62016310352c7285c3f01c5b5", 18569),
+    ("config.json", "28e160913c1b53fd8b3210e3bc01744da1eb1dc2adca860e87c85026d1d9f428", 33408),
+    ("generation_config.json", "d4226bbe3117d2d253ba4609720ba82c6c4ce4627a9a6ae05387c78983ac03de", 208),
+    ("model-mtp.safetensors", "792a8b2f1a8f7be6ab1b450ce023323e3e0a9bcce3a927c8755472f7f6afcefa", 157566176),
+    ("model.safetensors", "49c0c85eb62017eb54d816b6f48928b9f55a48f53200f1e8469873284ecd9d4f", 3724325922),
+    ("oq_imatrix_report.json", "8c0f786065e319cbc92fc9aa42d99efbb2762a0ffdfdd2a482ece809d37f6f90", 18423),
+    ("processor_config.json", "32bdf45d2ad4cc29a0822ddd157a182de76644f0419a6228d151495256e9813c", 1689),
+    ("tokenizer.json", "ab26b2add729e6f645bd869f228f14190a06615538f3be6f7786f33d13d78ad2", 32155733),
+    ("tokenizer_config.json", "9f4fec4b1dc6ecddf8f4a92e9caea5971c0e67d81309f3f9066a2bee8c362633", 3082),
+)
+
+GEMMA_E2B_MTP = CatalogModel(
+    "gemma-4-E2B-it-oQ4e-mtp", "Gemma 4 E2B", "4-bit (oQ4e) + MTP", 3.9, 8,
+    "Jundot/gemma-4-E2B-it-oQ4e-mtp",
+    "Harbor's model for 8 GB Macs: smaller and quicker than Gemma Harbor, less accurate on "
+    "harder requests.", tested=False,
+    # E4B's profile with the window pinned: a larger E4B window must not reach 8 GB Macs
+    # unmeasured (16k is what was measured here: 4.8 GB engine peak).
+    engine_profile={**GEMMA_E4B_MTP.engine_profile, "max_context_window": 16384},
+    pinned_files=GEMMA_E2B_FILES)
+
+
 LING_Q6 = CatalogModel(
     "Ling-3.0-tiny-oQ6e", "Ling 3.0 tiny", "6-bit (oQ6e)", 6.6, 24,
     "mlx-works/Ling-3.0-tiny-oQ6e",
@@ -101,12 +131,14 @@ LING_Q6 = CatalogModel(
 LING_Q5 = CatalogModel(
     "Ling-3.0-tiny-oQ5e", "Ling 3.0 tiny", "5-bit (oQ5e)", None, 16, None,
     "A good middle for 16 GB Macs. No public download was found; use it if you already have it.", tested=True)
+# min 12, not 8: at 4.6 GB it clears the 8 GB admission ceiling by about 2 MB (fits_memory),
+# which is no margin at all once macOS and Harbor itself are running.
 LING_Q4 = CatalogModel(
-    "Ling-3.0-tiny-oQ4e", "Ling 3.0 tiny", "4-bit (oQ4e)", 4.6, 8,
+    "Ling-3.0-tiny-oQ4e", "Ling 3.0 tiny", "4-bit (oQ4e)", 4.6, 12,
     "mlx-works/Ling-3.0-tiny-oQ4e",
     "Smallest build that keeps tool selection reliable. Comfortable on 16 GB.", tested=True)
 
-PRIMARY_MODELS = (GEMMA_E4B_HARBOR, LING_Q6, LING_Q5, LING_Q4, MELLUM_R1_Q4)
+PRIMARY_MODELS = (GEMMA_E4B_HARBOR, GEMMA_E2B_MTP, LING_Q6, LING_Q5, LING_Q4, MELLUM_R1_Q4)
 # The tuned Gemma's pre-release folder name: the same weights, on the developer's own
 # Mac. No repo, so nothing offers or downloads it; models.yaml lists it beside Gemma-Wisp.
 GEMMA_E4B_HARBOR_PRERELEASE = CatalogModel(
@@ -139,15 +171,18 @@ def ranked_for(ram_gb: int, installed: list[str] | None = None) -> tuple[Catalog
     Once any catalog model is installed the full order applies, keeping locally
     available private builds eligible for the memory-appropriate ranking.
     """
-    # The tuned Gemma first on every Mac; the Ling builds follow in their memory
-    # order. Base Gemma is not ranked (KEPT_MODELS): an install that has it keeps
+    # The tuned Gemma first on every Mac with 16 GB or more; the Ling builds follow in
+    # their memory order and Gemma 4 E2B comes last, a lighter choice a person may pick.
+    # Below 16 GB (8 GB Macs) Gemma 4 E2B is first: nothing else Harbor offers fits.
+    # Unreadable memory (0) keeps the 16 GB order until a read says more.
+    # Base Gemma is not ranked (KEPT_MODELS): an install that has it keeps
     # it (`use`), and the tuned one is only offered (`get`), never switched to.
     if ram_gb >= 24:
-        order = (GEMMA_E4B_HARBOR, LING_Q6, LING_Q5, LING_Q4, MELLUM_R1_Q4)
-    elif ram_gb >= 16:
-        order = (GEMMA_E4B_HARBOR, LING_Q5, LING_Q4, LING_Q6, MELLUM_R1_Q4)
+        order = (GEMMA_E4B_HARBOR, LING_Q6, LING_Q5, LING_Q4, MELLUM_R1_Q4, GEMMA_E2B_MTP)
+    elif ram_gb >= 16 or ram_gb <= 0:
+        order = (GEMMA_E4B_HARBOR, LING_Q5, LING_Q4, LING_Q6, MELLUM_R1_Q4, GEMMA_E2B_MTP)
     else:
-        order = (GEMMA_E4B_HARBOR, LING_Q4, LING_Q5, LING_Q6, MELLUM_R1_Q4)
+        order = (GEMMA_E2B_MTP, GEMMA_E4B_HARBOR, LING_Q4, LING_Q5, LING_Q6, MELLUM_R1_Q4)
     if installed is None:
         return order
     have = set(installed)
@@ -165,8 +200,10 @@ def ranked_for(ram_gb: int, installed: list[str] | None = None) -> tuple[Catalog
 # with that overhead) fits on 16 GB and is refused on 8 GB (a 5 GiB ceiling),
 # where the first question would fail with "Free some memory". Ling's 4-bit
 # build (4.6 GB) lands within a few MB of the 8 GB ceiling, so it is no
-# small-Mac fallback either: below LOCAL_FLOOR_GB nothing is offered.
-LOCAL_FLOOR_GB = 16
+# small-Mac fallback either (its min_ram_gb is 12). Gemma 4 E2B (3.9 GB, 4.31 GiB)
+# is the 8 GB model. Below LOCAL_FLOOR_GB nothing is offered; each model's
+# min_ram_gb raises its own floor.
+LOCAL_FLOOR_GB = 8
 LOAD_OVERHEAD = 1.05
 LOAD_WORKING_GIB = 0.5
 SYSTEM_RESERVE_GIB = 3.0
@@ -179,7 +216,7 @@ def fits_memory(model: CatalogModel, ram_gb: int) -> bool:
     Unreadable memory (0) fits nothing: Harbor can't promise a load it can't
     check. A model with no measured size falls back to its `min_ram_gb`.
     """
-    if ram_gb < LOCAL_FLOOR_GB:
+    if ram_gb < max(LOCAL_FLOOR_GB, model.min_ram_gb):
         return False
     if model.size_gb is None:
         return ram_gb >= model.min_ram_gb

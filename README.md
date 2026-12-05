@@ -17,7 +17,7 @@
     <td width="50%"><img src="docs/screenshots/day.png" alt="Day: a week row, the current standup as a card, then the day's agenda with classes, meetings, a call and two suggested work blocks"></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/ideate.png" alt="Ideate building a habit tracker: a one-line plan, then files edited and a check script run, each marked passed"></td>
+    <td width="50%"><img src="docs/screenshots/ideate.png" alt="Ideate brainstorming names for a plant shop: four names with a line on each, which two to explore first, then buttons for more ideas, refining, sketching or drafting it"></td>
     <td width="50%"><img src="docs/screenshots/brief.png" alt="Brief: Ready for you, with a drafted reply waiting for your tap, then Your lists with to-dos and Needs attention"></td>
   </tr>
 </table>
@@ -66,8 +66,8 @@ Harbor is a Swift app plus a bundled Python (FastAPI) service. It is Apache-2.0 
 - **Ideate.** A creative partner for brainstorming, refining an idea, sketching out its rough shape
   (an outline, a flow, a small text diagram) and first drafts. It has four modes (Brainstorm, Refine,
   Sketch, Write) and follow-ups that carry an idea from one to the next. It runs on Harbor's own
-  model, the one Ask uses, so nothing extra loads and it works on any Mac Harbor does (16 GB
-  included), and it only talks: it never runs anything or
+  model, the one Ask uses, so nothing extra loads and it works on any Mac Harbor does (8 GB
+  included, on Gemma 4 E2B), and it only talks: it never runs anything or
   changes anything on your Mac. In Ask, "brainstorm …" or "give me ideas for …" opens it.
 
 Ask, Brief and Day are always in the notch. You can add up to two extra tabs from Meet, Study and
@@ -155,8 +155,9 @@ To turn cloud use off (Settings is the gear in the notch, or ⌘,):
 
 ## Requirements
 
-- Apple silicon (M1 or later) for the local model, 16 GB of memory, about 8 GB free disk for the
-  first model download.
+- Apple silicon (M1 or later) for the local model and about 8 GB free disk for the first model
+  download. Macs with 16 GB of memory or more run Gemma Harbor; 8 GB Macs run the smaller
+  Gemma 4 E2B (3.9 GB), which is quicker but less accurate on harder requests.
 - macOS 26.2 or newer to use the built-in engine. On macOS 14 to 26.1, Harbor needs another local
   engine running (oMLX, Ollama, LM Studio or any OpenAI-compatible server on the Mac).
 - Building from source needs macOS 14 or newer, Python 3.13 (the version the app ships; the build driver itself starts on Python 3.9 or newer and fetches its own pinned 3.13 runtime), and Apple's Command Line Tools.
