@@ -200,11 +200,15 @@ final class OnDeviceModel {
                     gateway: gateway, model: bundle.id, file: file.name, maxBytes: file.size
                 ) { [weak self] received, _ in
                     Task { @MainActor in
+                        // A late update after a cancel or a failure must not make Settings busy again.
+                        guard self?.isBusy == true else { return }
                         self?.state = .downloading(file: file.name, received: received, total: file.size)
                     }
                 }
             }
         } catch is CancellationError {
+            // refresh() leaves a busy state alone, so end the download first.
+            state = .notInstalled
             refresh()
         } catch {
             refresh()
@@ -223,6 +227,8 @@ final class OnDeviceModel {
                     maxBytes: file.size, configuration: VerifiedFileDownloader.webConfiguration(),
                     allowedHosts: PinnedModel.downloadHosts, progress: { [weak self] received, _ in
                     Task { @MainActor in
+                        // A late update after a cancel or a failure must not make Settings busy again.
+                        guard self?.isBusy == true else { return }
                         self?.state = .downloading(file: file.name, received: received, total: file.size)
                     }
                 }, request: {
@@ -232,6 +238,8 @@ final class OnDeviceModel {
                 })
             }
         } catch is CancellationError {
+            // refresh() leaves a busy state alone, so end the download first.
+            state = .notInstalled
             refresh()
         } catch {
             refresh()
