@@ -26,6 +26,8 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 
 from service.ideate import config, store
 from service.inference import throughput
+from service.inference.inference_errors import (EngineGuardUnavailableError, ModelMemoryLimitError,
+                                                ModelNotDownloadedError)
 
 log = logging.getLogger(__name__)
 
@@ -308,6 +310,14 @@ class Manager:
 
 
 def _plain_error(exc: Exception) -> str:
+    # The engine's own load refusals already say what to do (quit some apps, wait for the
+    # download); only its refusal of one too-big request means this conversation is too long.
+    if isinstance(exc, (EngineGuardUnavailableError, ModelNotDownloadedError)):
+        return str(exc)
+    if isinstance(exc, ModelMemoryLimitError):
+        from service.inference.omlx_client import REQUEST_MEMORY_MESSAGE
+        if str(exc) != REQUEST_MEMORY_MESSAGE:
+            return str(exc)
     text = str(exc).lower()
     if any(word in text for word in ("memory", "prefill", "context", "too long", "too large", "507")):
         return "This conversation got too long for Harbor's model. Start a new idea from the last reply."

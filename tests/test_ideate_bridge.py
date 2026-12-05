@@ -233,6 +233,33 @@ def test_a_model_error_ends_the_turn_with_one_plain_line(tmp_path):
     asyncio.run(go())
 
 
+def _ideate_error_line(tmp_path, error: Exception) -> str:
+    async def go():
+        manager, _ = make(tmp_path, FakeModel(fail=error))
+        idea = await manager.start_new("x", "write")
+        await settle(manager)
+        view = manager.view(idea.id)
+        assert view["status"] == "failed"
+        assert view["events"][-1]["kind"] == "error"
+        return view["events"][-1]["text"]
+    return asyncio.run(go())
+
+
+def test_a_model_that_cannot_load_says_why_not_that_the_chat_got_too_long(tmp_path):
+    from service.inference.inference_errors import (EngineGuardUnavailableError, ModelMemoryLimitError,
+                                                    ModelNotDownloadedError)
+    for error in (ModelMemoryLimitError(), ModelMemoryLimitError("Other apps are using the memory now."),
+                  EngineGuardUnavailableError(), ModelNotDownloadedError(40.0), ModelNotDownloadedError()):
+        assert _ideate_error_line(tmp_path / type(error).__name__ / str(id(error)), error) == str(error)
+
+
+def test_a_request_the_engine_found_too_big_still_says_the_chat_got_too_long(tmp_path):
+    from service.inference.inference_errors import ModelMemoryLimitError
+    from service.inference.omlx_client import REQUEST_MEMORY_MESSAGE
+    line = _ideate_error_line(tmp_path, ModelMemoryLimitError(REQUEST_MEMORY_MESSAGE))
+    assert line == "This conversation got too long for Harbor's model. Start a new idea from the last reply."
+
+
 def test_an_empty_reply_and_a_silent_model_both_fail(tmp_path, monkeypatch):
     async def go():
         manager, _ = make(tmp_path, FakeModel(words=(), reasoning=2))
