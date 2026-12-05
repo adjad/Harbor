@@ -1303,6 +1303,12 @@ async def _cloud_model_answers(probe, model_id: str, available: list[str]) -> bo
         status = getattr(error.response, "status_code", None)
         if status in (401, 403):
             raise HTTPException(status_code=400, detail="The provider rejected that key.") from None
+        from service.inference.omlx_client import NoPrivateProviderError
+        if isinstance(error, NoPrivateProviderError):
+            # OpenRouter's 404 under Harbor's no-retention request: say so, as every later
+            # request to that model would (service/errors.py).
+            from service.inference.remote_policy import OPENROUTER_NO_PRIVATE_PROVIDER
+            raise HTTPException(status_code=400, detail=OPENROUTER_NO_PRIVATE_PROVIDER) from None
         if status in (400, 404):
             return False
         raise HTTPException(status_code=400,

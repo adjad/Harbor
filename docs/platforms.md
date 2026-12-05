@@ -24,8 +24,8 @@ What each app sends and keeps, for users: [PRIVACY.md](../PRIVACY.md). In short:
   `/resetharbor` removes all of it.
 - When a cloud model handles a task, messages Harbor read from these apps to
   answer it go to that provider with the other tool results. Known names, email
-  addresses and phone numbers are masked; the rest of the message text is sent as
-  written.
+  addresses, phone numbers and card-like numbers are masked, and keys are removed;
+  the rest of the message text is sent as written.
 - Slack and Discord also hold their own copies on their servers.
 
 **Platform terms.** WhatsApp has no official API for a person's own account:

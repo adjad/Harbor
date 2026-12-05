@@ -270,7 +270,7 @@ the service or app owners, listed here so they are not lost.
   record the result there, or have the app owner hide WhatsApp behind a build flag until then.
 - [ ] **Other people's chat messages and cloud models** (NEW-04, NEW-11). Why: when a cloud model
   handles a task, messages Harbor read from Slack, Discord and WhatsApp go to that provider with
-  only known names, email addresses and phone numbers masked; the people who wrote them never agreed, and Discord's Developer Terms
+  only known names, email addresses, phone numbers and card-like numbers masked; the people who wrote them never agreed, and Discord's Developer Terms
   limit sharing API data with third parties. README and PRIVACY.md now say so, and docs/platforms.md
   and TERMS.md tell the user about Slack admin permission and Discord's Developer Terms; Settings ›
   Apps now says this too, and its setup steps mention Slack admin permission and Discord's
