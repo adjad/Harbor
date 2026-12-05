@@ -1248,6 +1248,35 @@ def test_a_late_writer_never_puts_back_what_an_erase_removed(monkeypatch):
     assert not (store.ROOT / "slack" / "messages.json").exists()
 
 
+def test_a_reset_waits_for_a_save_that_already_started(monkeypatch):
+    """A save running on its timer thread must be over when the reset returns, or
+    it writes into a folder the test has already cleaned up."""
+    import threading
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    store.add(msg(mid="a"))
+    store.add(msg(mid="b"))
+    store.flush()
+    started, release = threading.Event(), threading.Event()
+    real = store.private_write_bytes
+
+    def slow(path, data):
+        started.set()
+        release.wait(2)
+        return real(path, data)
+    monkeypatch.setattr(store, "private_write_bytes", slow)
+
+    async def on_loop():
+        assert store.remove("slack", ["a"]) == 1    # on the loop: written by a timer thread
+    asyncio.run(on_loop())
+    assert started.wait(2)
+    threading.Timer(0.1, release.set).start()
+    store._reset_for_tests()
+    assert release.is_set()                         # the reset waited for the write
+    assert not [t for t in threading.enumerate()
+                if isinstance(t, threading.Timer) and t.function is store._write]
+
+
 # Every name an adapter resolves reaches cloud masking.
 
 def test_registered_names_reach_cloud_masking_and_go_with_the_platform(monkeypatch):

@@ -426,3 +426,13 @@ def _reset_for_tests() -> None:
             if entry.timer is not None:
                 entry.timer.cancel()
         _stores.clear()
+    # A save timer that already fired is no longer any entry's timer and may
+    # still be writing. Wait it out, so nothing lands on disk after the caller
+    # has cleaned up, then drop whatever it put back.
+    for thread in threading.enumerate():
+        if (isinstance(thread, threading.Timer) and thread.function is _write
+                and thread is not threading.current_thread()):
+            thread.cancel()
+            thread.join(5)
+    with _lock:
+        _stores.clear()
