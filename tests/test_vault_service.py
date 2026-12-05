@@ -1349,11 +1349,14 @@ def test_a_mark_that_cant_be_synced_is_never_left_to_be_trusted(user_home, unloc
     assert engine_state(outside) == state
 
 
-def test_an_engine_that_starts_while_the_state_is_compared_stops_the_erase(user_home, unlocked):
+@pytest.mark.parametrize("meanwhile", ["nothing more is written", "the engine writes new settings outside"])
+def test_an_engine_that_starts_while_the_state_is_compared_stops_the_erase(user_home, unlocked, meanwhile):
     """Comparing every file of the state outside can take a while, so whether an engine may run
     from there is asked again once the mark is written, right before anything is erased. One
-    that started in between leaves everything outside where it is. The mark stays, so a later
-    start erases once no engine may run from there."""
+    that started in between leaves everything outside where it is, and the mark that call
+    wrote is taken away again: it vouched for what was compared, not for what that engine
+    writes from then on. A later start compares afresh, so it erases only if the state is
+    still held in the vault, and never what the engine wrote meanwhile."""
     outside, state = older_vault(user_home)
     inside = unlocked / "engine"
     copy_engine_state(outside, inside)
@@ -1367,14 +1370,23 @@ def test_an_engine_that_starts_while_the_state_is_compared_stops_the_erase(user_
     assert outcome == ("left where it is: ~/.moe/engine is already in the vault, and an engine may still run "
                        "from the folder outside")
     assert asked == [outside, outside]
-    assert (inside / vault.MOVED_MARK).is_file(), "the mark stays"
+    assert not os.path.lexists(inside / vault.MOVED_MARK), "the mark this call wrote is gone"
     assert engine_state(outside) == state
-    (inside / "engine.log").write_text("the engine went on writing its invented log")
-    assert vault.move_engine_state_in(user_home, engine_running=never_running) == \
-        "erased from the folder outside: ~/.moe/engine was already in the vault"
-    for name in vault.ENGINE_STATE:
-        assert not os.path.lexists(outside / name), name
-    assert (outside / "models" / "Invented" / "tiny-model" / "model.safetensors").read_text() == "weights"
+    if meanwhile == "nothing more is written":
+        assert vault.move_engine_state_in(user_home, engine_running=never_running) == \
+            "erased from the folder outside: ~/.moe/engine was already in the vault"
+        for name in vault.ENGINE_STATE:
+            assert not os.path.lexists(outside / name), name
+        assert (outside / "models" / "Invented" / "tiny-model" / "model.safetensors").read_text() == "weights"
+        return
+    (outside / "base" / "settings.json").write_text('{"api_key": "invented-key-written-meanwhile"}')
+    written = engine_state(outside)
+    for _ in range(2):
+        assert vault.move_engine_state_in(user_home, engine_running=never_running) == (
+            "left where it is: ~/.moe/engine was made without moving the engine's state in, "
+            "and base/settings.json differs there")
+        assert engine_state(outside) == written
+        assert not os.path.lexists(inside / vault.MOVED_MARK)
 
 
 def test_on_the_mark_an_engine_is_asked_about_again_right_before_erasing(user_home, unlocked):

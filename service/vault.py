@@ -566,8 +566,9 @@ def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
       SHA-256 check (_first_not_held). What is only in ~/.moe/engine never counts: the
       engine goes on writing there. The mark is written first, so an erase cut short
       finishes at a later start even once the engine has written over the copy inside.
-      If an engine may run from the folder outside when it is asked again (below), the
-      mark stays and nothing is erased until a later start.
+      If an engine may run from the folder outside when it is asked again (below),
+      nothing is erased and the mark just written is taken away again, so a later start
+      compares afresh and what that engine writes meanwhile is never erased as stale.
 
     Without either, ~/.moe/engine was made some other way (by hand, by a script, or by an
     engine that started on an empty folder), and what is outside may be the only copy of
@@ -587,6 +588,7 @@ def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
         return f"left where it is: {linked}"
     if engine_running(outside):
         return _MAY_STILL_RUN
+    wrote_mark = False
     if not _moved_in_here(inside):
         missing = _first_not_held(outside, inside)
         if missing:
@@ -594,6 +596,7 @@ def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
         try:
             _write_note(inside / MOVED_MARK, [name for name in ENGINE_STATE if os.path.lexists(outside / name)])
             os.sync()
+            wrote_mark = True
         except OSError as exc:
             return f"left where it is: ~/.moe/engine/{MOVED_MARK} can't be written ({type(exc).__name__})"
     elif os.path.lexists(outside / "base" / "settings.json") and not _plain_file(inside / "base" / "settings.json"):
@@ -601,6 +604,12 @@ def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
     # Asked again right before erasing, on either proof: one may have started while every file
     # was compared, or since the first question, before it had written its pid file.
     if engine_running(outside):
+        if wrote_mark:
+            # The mark this call wrote vouches for what was compared a moment ago, not for
+            # what that engine writes from now on, and nothing has been erased yet: without
+            # it, the next start compares again instead of erasing those writes as stale.
+            with contextlib.suppress(OSError):
+                (inside / MOVED_MARK).unlink()
         return _MAY_STILL_RUN
     left = []
     for name in ENGINE_STATE:
