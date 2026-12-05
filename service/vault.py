@@ -554,16 +554,17 @@ def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
       SHA-256 check (_first_not_held). What is only in ~/.moe/engine never counts: the
       engine goes on writing there. The mark is written first, so an erase cut short
       finishes at a later start even once the engine has written over the copy inside.
-      That comparison can take a while, so whether an engine may run from the folder
-      outside is asked again once the mark is written; if one may, the mark stays and
-      nothing is erased until a later start.
+      If an engine may run from the folder outside when it is asked again (below), the
+      mark stays and nothing is erased until a later start.
 
     Without either, ~/.moe/engine was made some other way (by hand, by a script, or by an
     engine that started on an empty folder), and what is outside may be the only copy of
     the engine's key, settings and per-model settings: it is left where it is, said at
     every start, and nothing is merged into the folder in the vault.
 
-    Once proven, and once no engine may run from there, every ENGINE_STATE entry outside is
+    Once proven, and once no engine may run from there, asked again right before erasing on
+    either proof (comparing can take a while, and an engine that has just started may not
+    have written its pid file at the first question), every ENGINE_STATE entry outside is
     erased, each as _delete_outside erases it: a link only as a link, never what it points
     at, and never a folder holding another file system. Models, and anything else in that
     folder, are never touched, and nothing is erased while the engine may reach the folder
@@ -583,10 +584,12 @@ def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
             os.sync()
         except OSError as exc:
             return f"left where it is: ~/.moe/engine/{MOVED_MARK} can't be written ({type(exc).__name__})"
-        if engine_running(outside):     # one may have started while every file was compared
-            return _MAY_STILL_RUN
     elif os.path.lexists(outside / "base" / "settings.json") and not _plain_file(inside / "base" / "settings.json"):
         return "left where it is: ~/.moe/engine/base/settings.json is missing there"
+    # Asked again right before erasing, on either proof: one may have started while every file
+    # was compared, or since the first question, before it had written its pid file.
+    if engine_running(outside):
+        return _MAY_STILL_RUN
     left = []
     for name in ENGINE_STATE:
         path = outside / name

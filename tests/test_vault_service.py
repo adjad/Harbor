@@ -1330,6 +1330,29 @@ def test_an_engine_that_starts_while_the_state_is_compared_stops_the_erase(user_
     assert (outside / "models" / "Invented" / "tiny-model" / "model.safetensors").read_text() == "weights"
 
 
+def test_on_the_mark_an_engine_is_asked_about_again_right_before_erasing(user_home, unlocked):
+    """On the mark too, whether an engine may run from the folder outside is asked once more
+    right before anything is erased: an older engine that started in between, maybe without
+    its pid file yet at the first question, leaves everything outside where it is."""
+    outside, _ = written_outside_again(user_home)
+    again = engine_state(outside)
+    asked = []
+
+    def started_meanwhile(folder):
+        asked.append(folder)
+        return len(asked) > 1
+
+    assert vault.move_engine_state_in(user_home, engine_running=started_meanwhile) == \
+        ("left where it is: ~/.moe/engine is already in the vault, and an engine may still run "
+         "from the folder outside")
+    assert asked == [outside, outside]
+    assert engine_state(outside) == again
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) == \
+        "erased from the folder outside: ~/.moe/engine was already in the vault"
+    for name in vault.ENGINE_STATE:
+        assert not os.path.lexists(outside / name), name
+
+
 def test_a_mark_in_an_emptied_engine_folder_never_costs_the_only_settings_outside(user_home, unlocked):
     """`rm -rf ~/.moe/engine/*` empties the folder in the vault but keeps the mark, a dot file
     the glob skips. An older Harbor that then wrote its engine folder outside again, with a

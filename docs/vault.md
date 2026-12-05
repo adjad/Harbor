@@ -214,8 +214,10 @@ files, and every start says so in the service's log as a warning, naming the fir
 the folder in the vault lacks or holds differently. Those entries can be deleted by hand
 once nothing in them is needed.
 
-Once the state outside is proven stale and no engine may run from there, every one of
-the engine's entries left there is erased: its log and prompt cache, and also
+Once the state outside is proven stale and no engine may run from there (asked again right
+before erasing, on the mark too, so an engine that started since the first question, before
+it wrote its pid file, stops the erase), every one of the engine's entries left there is
+erased: its log and prompt cache, and also
 `base/settings.json` with the old API key, `home/`, `tmp/`, `engine.pid` and the three
 records. A link is removed as a link, never followed, and models are never touched. What
 can't be erased is named in the service's log and tried again at the next start. Only a
