@@ -180,6 +180,14 @@ final class ProactiveActions: ObservableObject {
 
     func draft(_ card: ProactiveCard) -> String { drafts[card.id] ?? card.action?.draft ?? "" }
 
+    /// A card's fire as it shows: this session's, else the lock the service holds
+    /// on a reply that may have gone out (kept across a relaunch, which forgets `fires`).
+    func fireState(_ card: ProactiveCard) -> Fire? {
+        if let fire = fires[card.id] { return fire }
+        guard let line = card.action?.lockedLine else { return nil }
+        return .unconfirmed(line)
+    }
+
     func isDone(_ todo: ProactiveTodo) -> Bool { BriefTodoMark.state(todoDone[todo.id], of: todo, plan: todo.done) }
 
     func isAddedToDay(_ todo: ProactiveTodo) -> Bool { BriefTodoMark.state(addedMarks[todo.id], of: todo, plan: false) }
@@ -1491,7 +1499,7 @@ struct ProactiveBriefSection: View, Equatable {
         let detail: String = BriefReady.rowDetail(context: card.context, sendsDraft: card.action?.sendsDraft == true,
                                                   otherwise: card.body.isEmpty ? card.metaLine.capitalized : card.body)
         let context: String? = card.action?.sendsDraft == true ? BriefReady.contextLine(card.context) : nil
-        let state = actions.fires[card.id]
+        let state = actions.fireState(card)
         return VStack(alignment: .leading, spacing: 2) {
             compactRow(tag: tag, title: card.chipTitle, detail: detail,
                        help: context ?? (card.why.isEmpty ? card.title : card.why),
@@ -1544,7 +1552,7 @@ struct ProactiveBriefSection: View, Equatable {
     }
 
     @ViewBuilder private func cardRowAction(_ card: ProactiveCard) -> some View {
-        let state = actions.fires[card.id]
+        let state = actions.fireState(card)
         if let step = card.action, !isUnconfirmed(state) {
             if step.sendsDraft && state == nil {
                 NotchChrome.action(step.primaryLabel(draftOpen: false),
@@ -1563,7 +1571,7 @@ struct ProactiveBriefSection: View, Equatable {
     }
 
     @ViewBuilder private func cardDismiss(_ card: ProactiveCard) -> some View {
-        let state = actions.fires[card.id]
+        let state = actions.fireState(card)
         if actions.dismissing.contains(card.id) {
             ProgressView().controlSize(.mini).frame(width: Theme.iconButtonSize, height: Theme.iconButtonSize)
         } else if state != .sending, !isDone(state) {
@@ -1721,7 +1729,7 @@ struct ProactiveBriefSection: View, Equatable {
     // MARK: The large card
 
     private func cardView(_ card: ProactiveCard, position: Int, of cards: [String]) -> some View {
-        let fire = actions.fires[card.id]
+        let fire = actions.fireState(card)
         let draftOpen = actions.openDrafts.contains(card.id)
         let action = card.action
         let hasDraft = !(action?.draft ?? "").isEmpty

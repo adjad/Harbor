@@ -381,11 +381,17 @@ struct ProactiveCard: Decodable, Equatable, Identifiable {
         var recipient = ""
         /// For "block_time": the hour Harbor would hold.
         var slot: Slot? = nil
+        /// "unknown" while the service holds the card locked (store.locked): a send of
+        /// it, or of another reply in its conversation within the hour, wasn't
+        /// confirmed. The lock outlives a relaunch, and the service refuses a second send.
+        var locked = ""
         struct Slot: Decodable, Equatable { var start: Double; var end: Double }
-        private enum Keys: String, CodingKey { case method, button, draft, recipient, slot }
+        private enum Keys: String, CodingKey { case method, button, draft, recipient, slot, locked }
         private enum SlotKeys: String, CodingKey { case start, end }
-        init(method: String = "", button: String = "", draft: String = "", recipient: String = "", slot: Slot? = nil) {
+        init(method: String = "", button: String = "", draft: String = "", recipient: String = "", slot: Slot? = nil,
+             locked: String = "") {
             self.method = method; self.button = button; self.draft = draft; self.recipient = recipient; self.slot = slot
+            self.locked = locked
         }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Keys.self)
@@ -393,6 +399,7 @@ struct ProactiveCard: Decodable, Equatable, Identifiable {
             button = c.lenientString(.button) ?? ""
             draft = c.lenientString(.draft) ?? ""
             recipient = c.lenientString(.recipient) ?? ""
+            locked = c.lenientString(.locked) ?? ""
             if let sc = try? c.nestedContainer(keyedBy: SlotKeys.self, forKey: .slot),
                let start = sc.lenient(.start, Double.self), let end = sc.lenient(.end, Double.self), end > start {
                 slot = Slot(start: start, end: end)
@@ -419,6 +426,14 @@ struct ProactiveCard: Decodable, Equatable, Identifiable {
 
         /// Whether the draft is something the person sends, so it opens editable.
         var sendsDraft: Bool { method == "email_reply" || method == "text_reply" }
+
+        /// A reply the service holds locked: it may already have gone out, so the
+        /// card offers no Send and says where to check, as after a send this
+        /// session couldn't confirm.
+        var isUnconfirmed: Bool { sendsDraft && locked == "unknown" }
+
+        /// What such a card says (ProactiveOutcome.unconfirmedLine); nil for any other.
+        var lockedLine: String? { isUnconfirmed ? ProactiveOutcome.unconfirmedLine(method: method) : nil }
 
         /// How long the app waits for the service to answer a fire. A reply is
         /// two round trips to Mail, each allowed 45 seconds, so it gets the
@@ -1237,7 +1252,9 @@ extension BriefReady {
 
     /// A drafted reply card (isEmailCard) with a draft in it.
     static func replyState(card: ProactiveCard) -> ReplyState {
-        (card.action?.draft ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .none : .drafted
+        // A locked reply may already have gone out: it is no draft one tap from sending.
+        if card.action?.isUnconfirmed == true { return .none }
+        return (card.action?.draft ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .none : .drafted
     }
 
     /// An email that needs a reply and that Harbor can answer from (its message id).

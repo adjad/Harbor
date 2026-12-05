@@ -650,6 +650,22 @@ struct ProactiveChecks {
                 && BriefReady.replyMarkHelp(.canDraft)?.contains("Nothing sends by itself") == true,
               "the mark says nothing goes out without a tap")
         check(BriefReady.draftedCount(2) == "2 drafted" && BriefReady.draftedCount(0) == nil, "ACT NOW counts its drafted replies")
+        // A reply the service holds locked (its send wasn't confirmed, and the app may have been
+        // relaunched since) shows as one that may have gone out: no Send, no "Reply drafted".
+        let lockedCards = decode("""
+        {"state":"ready","cards":[{"id":"c-lock","title":"Reply to Dana","sources":[{"kind":"mail","ref":"mail:x1","who":"Dana"}],
+          "action":{"method":"email_reply","draft":"Hi Dana","locked":"unknown"}},
+         {"id":"c-open","title":"Reply to Jo","action":{"method":"text_reply","draft":"ok"}},
+         {"id":"c-rem","title":"Remind me","action":{"method":"reminder","locked":"unknown"}}]}
+        """)?.cards ?? []
+        check(lockedCards.map { $0.action?.locked ?? "-" } == ["unknown", "", "unknown"], "a card's lock decodes")
+        check(lockedCards.map { $0.action?.isUnconfirmed == true } == [true, false, false], "only a locked reply is unconfirmed")
+        check(lockedCards.first?.action?.lockedLine == "Harbor couldn't confirm the reply. Check Mail before trying again."
+                && lockedCards.dropFirst().allSatisfy { $0.action?.lockedLine == nil }, "a locked reply says where to check")
+        let lockedMarks: [BriefReady.ReplyState] = lockedCards.map { BriefReady.replyState(card: $0) }
+        check(lockedMarks == [.none, .drafted, .none], "a locked reply is not marked drafted: \(lockedMarks)")
+        check(ProactiveCard.Action(method: "text_reply", draft: "ok", locked: "unknown").lockedLine
+                == ProactiveOutcome.unconfirmedLine(method: "text_reply"), "a locked text says to check Messages")
         print("Proactive checks: \(count) passed")
     }
 }
