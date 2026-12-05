@@ -441,7 +441,9 @@ def test_repo_version_comes_from_the_toolchain():
 
 _FALLBACK_LOAD = r"""printf '%s\n' "$HARBOR_FALLBACK_PHRASES" | sed '/^[[:space:]]*$/d' > "$phrases" """.strip()
 _FALLBACK_CHECK = 'if grep -iF -f "$phrases" "$answer"; then'
-_TIMING_CHECK = """if ! grep -rhF 'eval time =' "$HARBOR_HOME/logs"; then"""
+_TIMING_CHECK = """if ! grep -hF 'eval time =' "$HARBOR_HOME/logs/engine.log"; then"""
+_TOOL_TRACE = "[Using calculate"
+_TOOL_TRACE_CHECK = f"""if grep -qF '{_TOOL_TRACE}' "$answer.err"; then used=1; else used=0; fi"""
 
 
 def _smoke_job() -> dict:
@@ -478,9 +480,46 @@ def test_smoke_answer_steps_fail_on_the_services_fixed_replies(name):
 
 
 def test_smoke_ask_requires_an_engine_generation_timing_line():
+    from harbor_shell.launcher import Launcher
     lines = _step_lines(_smoke_job(), "harbor ask")
     assert "|| true" not in _TIMING_CHECK
     _fails_after(lines, _TIMING_CHECK)
+    # Only this launch's log: the name the launcher writes, not the whole folder with
+    # the log an earlier launch left behind.
+    logs = Path("/invented/harbor-home/logs")
+    launcher = Launcher.__new__(Launcher)
+    launcher.s = type("S", (), {"logs": logs})()
+    assert launcher.engine_log == logs / "engine.log"
+    assert '"$HARBOR_HOME/logs/engine.log"' in _TIMING_CHECK and "grep -r" not in _TIMING_CHECK
+
+
+def test_smoke_tool_question_needs_the_calculator_call_and_the_product():
+    from harbor_shell import cli
+    from harbor_shell.client import TurnState
+    from service.tools import registry
+    lines = _step_lines(_smoke_job(), "Tool question")
+    # stderr of each attempt is kept apart from the answer, and is what the check reads.
+    assert any('> "$answer" 2> "$answer.err"' in line and "bin/harbor" in line for line in lines)
+    at = lines.index(_TOOL_TRACE_CHECK)
+    passes = lines[at + 2]
+    assert passes == 'if [ "$status" = 0 ] && [ "$used" = 1 ] && [ "${hits:-0}" -ge 1 ]; then'
+    assert lines[lines.index(passes) + 1] == "passed=$attempt"
+    # The line the check looks for is the one harbor ask prints when the service reports
+    # a call of the calculator, under the name the service registers that tool by.
+    import service.tools.conversions  # noqa: F401  (registers the tool)
+    assert "calculate" in registry.REGISTRY
+    printed = []
+    state = TurnState()
+    change = state.apply({"type": "tool_call", "name": "calculate"})
+    original, cli._err = cli._err, printed.append
+    try:
+        cli._print_turn_status(state, change, None)
+    finally:
+        cli._err = original
+    assert len(printed) == 1 and _TOOL_TRACE in printed[0]
+    other = TurnState()
+    other.apply({"type": "tool_call", "name": "web_search"})
+    assert _TOOL_TRACE not in f"[{other.status}]"
 
 
 def test_smoke_phrase_list_matches_every_fixed_reply_and_not_an_answer():

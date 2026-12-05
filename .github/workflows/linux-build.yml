@@ -229,9 +229,10 @@ jobs:
             echo "harbor ask printed the service's fixed fallback reply above, not an answer from the model" >&2
             exit 1
           fi
-          # llama-server logs its timings after every generation; none means the engine never answered.
-          if ! grep -rhF 'eval time =' "$HARBOR_HOME/logs"; then
-            echo "No engine timing line (eval time =) in $HARBOR_HOME/logs: the engine generated nothing for this answer" >&2
+          # llama-server logs its timings after every generation; none means the engine never
+          # answered. engine.log is this launch's own log (an earlier one is kept as engine.log.1).
+          if ! grep -hF 'eval time =' "$HARBOR_HOME/logs/engine.log"; then
+            echo "No engine timing line (eval time =) in $HARBOR_HOME/logs/engine.log: the engine generated nothing for this answer" >&2
             exit 1
           fi
           {
@@ -257,9 +258,11 @@ jobs:
             echo "The window self-test printed the service's fixed fallback reply above, not an answer from the model" >&2
             exit 1
           fi
-      # A product no small model works out in its head: the right digits in the answer
-      # mean the calculator was offered, called, and its result used. The model samples
-      # its words, so a miss gets two more tries; three misses fail the job.
+      # A product no small model works out in its head. An attempt passes when harbor ask
+      # reported the calculator being called (its "[Using calculate…]" status line) and
+      # the answer holds the exact product: the tool was offered, called, and its result
+      # used. The model samples its words, so a miss gets two more tries; three misses
+      # fail the job.
       - name: Tool question
         timeout-minutes: 20
         env:
@@ -277,7 +280,9 @@ jobs:
             # One number in the answer must be the product: 442,789,883 or 442789883 (or
             # with .00). Digits that only sit inside a longer number do not count.
             hits="$(grep -oE '[0-9][0-9,.]*[0-9]' "$answer" | sed -E 's/[.]0+$//; s/[,.]//g' | grep -cx "$expected" || true)"
-            if [ "$status" = 0 ] && [ "${hits:-0}" -ge 1 ]; then
+            if grep -qF '[Using calculate' "$answer.err"; then used=1; else used=0; fi
+            echo "Attempt $attempt: calculator called: $used, answers holding $expected: ${hits:-0}"
+            if [ "$status" = 0 ] && [ "$used" = 1 ] && [ "${hits:-0}" -ge 1 ]; then
               passed=$attempt
               break
             fi
@@ -285,9 +290,9 @@ jobs:
           {
             echo "### Tool question ($MATRIX_ARCH)"
             if [ "$passed" = 0 ]; then
-              echo "No attempt out of 3 gave $expected."
+              echo "No attempt out of 3 called the calculator and gave $expected."
             else
-              echo "Attempt $passed of 3 gave $expected."
+              echo "Attempt $passed of 3 called the calculator and gave $expected."
             fi
             echo '```'
             tail -n 20 "$answer"
