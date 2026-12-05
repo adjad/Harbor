@@ -193,7 +193,7 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
     run { confirmed = await model.perform(.later, on: later) }
     let back = at(newYork, 2026, 3, 5, 9, 30).timeIntervalSince1970
     check(confirmed && requests.map(\.0) == ["GET /assistant/hours"], "Later reads the hours and posts nothing: \(requests)")
-    check(model.isHidden(later) && model.snoozed[later.dismissalKey] == back && store.load()[later.dismissalKey] == back,
+    check(model.isHidden(later) && model.snoozed[later.snoozeKey] == back && store.load()[later.snoozeKey] == back,
           "Later hides the row until 9:30 tomorrow and keeps that")
     check(model.busy.isEmpty && model.failures[later.id] == nil, "Later leaves nothing pending or failed")
     let reworded = NeedsYouRow(id: later.id, label: "MAIL", text: "“Budget v2” from Sam", overdue: false,
@@ -220,7 +220,60 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
     confirmed = false
     run { confirmed = await model.perform(.later, on: quiet) }
     throwsError = false
-    check(confirmed && model.snoozed[quiet.dismissalKey] == at(newYork, 2026, 3, 5, 8).timeIntervalSince1970,
+    check(confirmed && model.snoozed[quiet.snoozeKey] == at(newYork, 2026, 3, 5, 8).timeIntervalSince1970,
           "no hours from the service: 8:00 tomorrow")
     check(NeedsYouRowAction.later.title == "Later" && NeedsYouRowAction.later.path.isEmpty, "Later's words, and no route")
+
+    // Later hides from the Brief only: Day's Done reads wasCleared, which a
+    // snooze never sets; a confirmed Clear does.
+    check(model.isHidden(later) && !model.wasCleared(later), "a row put off is hidden in the Brief, not cleared")
+    check(model.wasCleared(mail) && model.isHidden(mail), "a confirmed Clear is both")
+    check(later.snoozeKey == later.dismissalKey, "a Needs you row's Later keys on its wording, like Clear")
+
+    // A proactive thread's Later is tied to its id and last message, not its
+    // model-written title: a reworded title stays away, a new message comes back.
+    let stamp = clock.timeIntervalSince1970 - 3_600
+    func tiedThread(_ text: String, _ fingerprint: String, at ts: Double?) -> NeedsYouRow {
+        NeedsYouRow(id: "thread:t5", label: nil, text: text, overdue: false, fingerprint: fingerprint,
+                    route: NeedsYouRow.threadRoute).laterTied(to: ts)
+    }
+    let asked = tiedThread("Jo: Rent this month?", "343434343434343434343434", at: stamp)
+    let untied = NeedsYouRow(id: "thread:t5", label: nil, text: "Jo: Rent this month?", overdue: false,
+                             fingerprint: "343434343434343434343434", route: NeedsYouRow.threadRoute)
+    check(asked.dismissalKey == untied.dismissalKey && asked.snoozeKey != asked.dismissalKey,
+          "tying Later leaves Clear's key alone")
+    confirmed = false
+    run { confirmed = await model.perform(.later, on: asked) }
+    check(confirmed && model.isHidden(asked) && model.snoozed[asked.snoozeKey] != nil
+          && model.snoozed[asked.dismissalKey] == nil, "a thread's Later is kept under its tied key")
+    check(model.isHidden(tiedThread("Jo: Rent due soon", "565656565656565656565656", at: stamp + 30)),
+          "reworded in the same minute: still put off")
+    check(!model.isHidden(tiedThread("Jo: Rent this month?", "787878787878787878787878", at: stamp + 120)),
+          "a newer message brings it back early")
+    check(!model.isHidden(NeedsYouRow(id: "thread:t6", label: nil, text: "Jo: Rent this month?", overdue: false,
+                                      fingerprint: "343434343434343434343434", route: NeedsYouRow.threadRoute)
+        .laterTied(to: stamp)), "another thread with the same words isn't put off")
+    check(NeedsYouRow.laterKey(route: NeedsYouRow.todoRoute, id: "todo:a", stamp: nil)
+          == NeedsYouRow.laterKey(route: NeedsYouRow.todoRoute, id: "todo:a", stamp: Double.nan)
+          && NeedsYouRow.laterKey(route: NeedsYouRow.todoRoute, id: "todo:a", stamp: 120)
+          != NeedsYouRow.laterKey(route: NeedsYouRow.threadRoute, id: "todo:a", stamp: 120),
+          "an undated to-do keys on its id alone; routes stay apart")
+
+    // The legacy Top 3: hidden rows leave before the cut, so the next candidate fills in.
+    let picked = (1...4).map { n in
+        NeedsYouRow(id: "email:\(n)", label: "MAIL", text: "Invented ask \(n)", overdue: false,
+                    fingerprint: String(repeating: "\(n)", count: 24))
+    }
+    let inventedTodo = BriefDetail.Line(id: "todo-1", leading: "", text: "Invented to-do")
+    let next = BriefDetail.Line(id: "next-1", leading: "3 PM", text: "Invented standup")
+    let candidates = BriefTiles.top(picked: picked, todos: [inventedTodo], next: next, limit: .max)
+    check(candidates.map(\.id) == ["top-email:1", "top-email:2", "top-email:3", "top-email:4", "todo-1", "next-1"],
+          "every candidate kept for the view: \(candidates.map(\.id))")
+    check(NeedsYouSnooze.shown(candidates) { _ in false } == BriefTiles.top(picked: picked, todos: [inventedTodo], next: next),
+          "nothing hidden: the same three as before")
+    let away = Set(picked.prefix(3).map(\.dismissalKey))
+    check(NeedsYouSnooze.shown(candidates) { away.contains($0.dismissalKey) }.map(\.id) == ["top-email:4", "todo-1", "next-1"],
+          "three put off: the fourth row, the to-do and the next event fill in")
+    check(NeedsYouSnooze.shown(candidates) { _ in true }.map(\.id) == ["todo-1", "next-1"],
+          "every ask put off: what is left shows, not an all-clear")
 }

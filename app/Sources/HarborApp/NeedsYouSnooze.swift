@@ -44,9 +44,17 @@ enum NeedsYouSnooze {
         return now.addingTimeInterval(86_400)
     }
 
-    /// Whether a row (by NeedsYouRow.dismissalKey) is still away at `now`.
+    /// Whether a row (by NeedsYouRow.snoozeKey) is still away at `now`.
     static func isSnoozed(_ key: String, in snoozed: [String: Double], now: Date) -> Bool {
         (snoozed[key] ?? 0) > now.timeIntervalSince1970
+    }
+
+    /// The Top 3 as shown: the candidates in order, less the rows cleared or put
+    /// off, then the first `limit`. Hidden rows leave before the cut, so the
+    /// next candidate fills a row put off with Later.
+    static func shown(_ candidates: [BriefDetail.Line], limit: Int = 3,
+                      isHidden: (NeedsYouRow) -> Bool) -> [BriefDetail.Line] {
+        Array(candidates.filter { line in line.need.map { !isHidden($0) } ?? true }.prefix(limit))
     }
 
     /// The snoozes still running at `now`; the rest have come back.
@@ -55,7 +63,7 @@ enum NeedsYouSnooze {
     }
 }
 
-/// Where Later's snoozes are kept between launches: `[dismissalKey: until]`,
+/// Where Later's snoozes are kept between launches: `[snoozeKey: until]`,
 /// seconds since 1970.
 struct NeedsYouSnoozeStore {
     var load: () -> [String: Double]

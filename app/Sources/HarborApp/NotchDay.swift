@@ -134,6 +134,9 @@ struct NeedsYouRow: Equatable, Identifiable {
     /// Where its answers go: <route>/<id>/clear|done. The Brief's Needs you
     /// rows by default; the proactive Brief's to-dos and threads have their own.
     var route = NeedsYouRow.needsYouRoute
+    /// What Later keys on when the row's wording isn't stable (`laterTied`);
+    /// nil keys it on `dismissalKey`, like Clear.
+    var laterKey: String? = nil
 
     static let needsYouRoute = "assistant/needs_you"
     static let todoRoute = "assistant/proactive/todos"
@@ -155,6 +158,27 @@ struct NeedsYouRow: Equatable, Identifiable {
 
     /// What a Clear hides: this id while it still says the same thing.
     var dismissalKey: String { id + "#" + (fingerprint ?? "") }
+
+    /// What a Later hides. A Needs you row's wording is built by rule from its
+    /// source ("2 texts from Mom", a reminder's title), so Later, like Clear,
+    /// lets it back early once it reads differently.
+    var snoozeKey: String { laterKey ?? dismissalKey }
+
+    /// This row with Later tied to its id and its own time (a to-do's due time,
+    /// a thread's last message) to the minute, not to its wording. The proactive
+    /// Brief's titles are written by the model and can be reworded by the next
+    /// cycle with nothing new; a new message or a moved due time still brings
+    /// the row back early. Clear keeps its own key.
+    func laterTied(to stamp: Double?) -> NeedsYouRow {
+        var row = self
+        row.laterKey = NeedsYouRow.laterKey(route: route, id: id, stamp: stamp)
+        return row
+    }
+
+    static func laterKey(route: String, id: String, stamp: Double?) -> String {
+        let minute = stamp.flatMap { $0.isFinite ? String(Int64(($0 / 60).rounded(.down))) : nil } ?? ""
+        return "later:" + route + "/" + id + "@" + minute
+    }
 }
 
 /// The items selected by the service plus its count of additional items.

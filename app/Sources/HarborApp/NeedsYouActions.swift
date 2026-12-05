@@ -26,7 +26,7 @@ final class NeedsYouActionsModel: ObservableObject {
     /// Rows whose Mark done failed or ended unknown: no second try from here, so
     /// a retry can never act on a reminder that already changed.
     @Published private(set) var doneBlocked: Set<String> = []
-    /// Rows put off with Later (NeedsYouRow.dismissalKey) and when each comes
+    /// Rows put off with Later (NeedsYouRow.snoozeKey) and when each comes
     /// back, seconds since 1970. An expired one stops hiding its row at once,
     /// and is dropped at the next launch or Later.
     @Published private(set) var snoozed: [String: Double]
@@ -62,8 +62,15 @@ final class NeedsYouActionsModel: ObservableObject {
     /// Out of the Brief: cleared or done, or put off and not yet back. Read
     /// against the clock each time, so a snoozed row returns on the Brief's next
     /// minute redraw even while the notch stays open.
+    /// Only the Brief's own lists hide a snoozed row; elsewhere use `wasCleared`.
     func isHidden(_ row: NeedsYouRow) -> Bool {
-        hidden.contains(row.dismissalKey) || NeedsYouSnooze.isSnoozed(row.dismissalKey, in: snoozed, now: now())
+        wasCleared(row) || NeedsYouSnooze.isSnoozed(row.snoozeKey, in: snoozed, now: now())
+    }
+
+    /// The service confirmed it cleared or done. Later doesn't count: the item
+    /// is untouched, so Day still offers its own Done for it.
+    func wasCleared(_ row: NeedsYouRow) -> Bool {
+        hidden.contains(row.dismissalKey)
     }
 
     /// What the row offers now: Mark done goes once it failed; Later wherever
@@ -114,7 +121,7 @@ final class NeedsYouActionsModel: ObservableObject {
     private func snooze(_ row: NeedsYouRow, hours: UserHours?) {
         let moment = now()
         var next = NeedsYouSnooze.pruned(snoozed, now: moment)
-        next[row.dismissalKey] = NeedsYouSnooze.until(now: moment, hours: hours, calendar: calendar).timeIntervalSince1970
+        next[row.snoozeKey] = NeedsYouSnooze.until(now: moment, hours: hours, calendar: calendar).timeIntervalSince1970
         snoozed = next
         snoozeStore.save(next)
     }

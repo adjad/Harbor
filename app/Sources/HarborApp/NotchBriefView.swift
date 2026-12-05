@@ -436,8 +436,9 @@ struct NotchBriefView: View {
                          unread: [String] = [], uncheckedMail: UncheckedMail = UncheckedMail()) -> some View {
         // A row the service just confirmed cleared or done leaves at once; the
         // refreshed plan then fills its place. A row put off with Later stays out
-        // until its morning, read again on each minute's redraw.
-        let lines = all.filter { line in line.need.map { !needActions.isHidden($0) } ?? true }
+        // until its morning, read again on each minute's redraw, and the next
+        // candidate takes its place (`all` holds every candidate, not three).
+        let lines = NeedsYouSnooze.shown(all) { needActions.isHidden($0) }
         let width = Self.labelWidth(lines + glance)
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
@@ -726,7 +727,8 @@ struct BriefContent {
     let intro: [String]
     /// Each tile's count and list, from the same lists.
     let tiles: [BriefTile: BriefTileContent]
-    /// The three things that matter most, shown while no tile is open.
+    /// The candidates for the three things that matter most, in order, shown
+    /// (three of them, less rows cleared or put off) while no tile is open.
     let top: [BriefDetail.Line]
     /// What mail and texts are about, under the Top 3.
     let glance: [BriefDetail.Line]
@@ -874,7 +876,8 @@ struct BriefContent {
         let nextEvent = isToday ? calendarBlocks.first { $0.start > now }.map {
             BriefDetail.Line(id: "next-" + $0.id, leading: today.clock($0.start), text: $0.title)
         } : nil
-        top = BriefTiles.top(picked: needsList?.rows ?? [], todos: todayDetail.lines, next: nextEvent)
+        // Every candidate in order; topList takes three once hidden rows are out.
+        top = BriefTiles.top(picked: needsList?.rows ?? [], todos: todayDetail.lines, next: nextEvent, limit: .max)
         let rows = DayTimeline.briefLines(calendar: nil,
                                           // Partly read mail shows its headline here, not "Nothing needs a reply".
                                           mail: mailTile.map { (ready: $0.ready && $0.access?.readable != false, needing: mailNeeds) },
