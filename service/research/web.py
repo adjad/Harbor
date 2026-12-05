@@ -683,7 +683,10 @@ async def search_web(query: str, *, limit: int = 8) -> list[SearchHit]:
 
 class _ReadableHTML(HTMLParser):
     """Conservative structural text extractor with source-order preservation."""
-    _DROP = {"script", "style", "noscript", "svg", "canvas", "nav", "footer", "form"}
+    # Not "form": classic ASP.NET and SharePoint pages wrap the whole body in
+    # one. Its controls are dropped instead; each of these needs an end tag.
+    _DROP = {"script", "style", "noscript", "svg", "canvas", "nav", "footer",
+             "select", "textarea", "button"}
     _BLOCK = {"p", "div", "article", "section", "main", "li", "blockquote",
               "pre", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6", "br"}
 

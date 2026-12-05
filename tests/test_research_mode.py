@@ -65,6 +65,21 @@ class WebParsingTests(unittest.TestCase):
         self.assertNotIn("IGNORE_ME", text)
         self.assertNotIn("Menu junk", text)
 
+    def test_html_extractor_reads_a_body_wrapped_in_one_form(self):
+        # Classic ASP.NET and SharePoint pages wrap the whole body in one form.
+        parser = _ReadableHTML()
+        parser.feed('''<html><head><title>Program overview - Example County</title></head>
+          <body><form id="aspnetForm" method="post"><div><h1>Program overview</h1>
+          <p>The program serves 1200 households across the county every year.</p>
+          <select name="lang"><option>English<option>Espanol</select>
+          <textarea name="note">Type a note</textarea><button>Submit</button>
+          <p>Applications open in March.</p></div></form></body></html>''')
+        text = parser.text()
+        self.assertIn("1200 households", text)
+        self.assertIn("Applications open in March.", text)
+        for control in ("English", "Espanol", "Type a note", "Submit"):
+            self.assertNotIn(control, text)
+
     def test_private_targets_are_rejected_before_fetch(self):
         for url in ("http://127.0.0.1/admin", "http://10.0.0.4/", "http://[::1]/"):
             with self.assertRaises(Exception):
