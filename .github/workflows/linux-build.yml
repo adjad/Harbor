@@ -258,6 +258,35 @@ jobs:
             echo "The window self-test printed the service's fixed fallback reply above, not an answer from the model" >&2
             exit 1
           fi
+      - name: Sampling experiment
+        timeout-minutes: 40
+        run: |
+          expected=442789883
+          ask() {
+            status=0
+            "$HARBOR_PKG/bin/harbor" ask "$2" > "$RUNNER_TEMP/exp.txt" 2> "$RUNNER_TEMP/exp.err" || status=$?
+            hits="$(grep -oE '[0-9][0-9,.]*[0-9]' "$RUNNER_TEMP/exp.txt" | sed -E 's/[.]0+$//; s/[,.]//g' | grep -cx "$expected" || true)"
+            if grep -qF '[Using calculate' "$RUNNER_TEMP/exp.err"; then used=1; else used=0; fi
+            echo "RESULT temp=${HARBOR_ENGINE_TEMPERATURE:-default} question=$1 status=$status used=$used hits=${hits:-0}"
+            tail -n 4 "$RUNNER_TEMP/exp.txt" | cut -c1-300
+          }
+          a="What is 48271 times 9173? Use the calculator."
+          b="Use the calculate tool to work out 48271 * 9173, then tell me the result."
+          export HARBOR_ENGINE_TEMPERATURE=0
+          ask A "$a"
+          ask A "$a"
+          ask B "$b"
+          ask B "$b"
+          grep -hF -e '--temp' -e 'temp =' -e 'temperature' "$HARBOR_HOME/logs/engine.log" | head -n 5 || true
+          unset HARBOR_ENGINE_TEMPERATURE
+          ask A "$a"
+          ask A "$a"
+          ask A "$a"
+          ask A "$a"
+          ask B "$b"
+          ask B "$b"
+          ask B "$b"
+          ask B "$b"
       # A product no small model works out in its head. An attempt passes when harbor ask
       # reported the calculator being called (its "[Using calculate…]" status line) and
       # the answer holds the exact product: the tool was offered, called, and its result
