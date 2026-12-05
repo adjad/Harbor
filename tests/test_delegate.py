@@ -514,6 +514,47 @@ def test_private_unless_the_owner_allows_the_channel(world):
     assert ask("is Sam free now?", asker="U55", private=False) is None   # asking the owner is private
 
 
+def test_a_reply_that_cant_be_posted_does_nothing(world):
+    # A server mention with "Answer in the channel" on: only availability may be posted, so a
+    # note, a meeting, a cancel or a once grant must not be acted on with no reply.
+    turn_on(kinds={K.REQUEST_MEETING: True, K.CANCEL_MEETING: True},
+            platforms={"discord": {"enabled": True, "in_channel": True}})
+    auto = approve(asker="D1", platform="discord", workspace="G1", auto_accept=True)
+    approve(asker="D2", platform="discord", workspace="G1")
+    once = approve(asker="D3", platform="discord", workspace="G1", status="once",
+                   once_until=NOW + 3600, used=False)
+
+    def public(text, asker):
+        return ask(text, asker=asker, platform="discord", workspace="G1", private=False)
+
+    assert public("leave a note: hi", "D1") is None
+    assert public("book 30 minutes with Sam tomorrow at 2pm", "D1") is None
+    assert public("book 30 minutes with Sam tomorrow at 3pm", "D2") is None
+    assert public("let me know when Sam is free", "D1") is None
+    assert public("leave a note: hi", "D3") is None
+    data = store.load_state()
+    assert world.created == [] and data["notes"] == [] and data["requests"] == {}
+    assert data["bookings"] == {} and data["watches"] == {} and world.notices == []
+    assert data["people"][once]["used"] is False
+    # A booking made in private, then "cancel" and "yes cancel" in the channel: nothing.
+    reply = ask("book 30 minutes with Sam tomorrow at 2pm", asker="D1", platform="discord", workspace="G1")
+    assert reply.text.startswith("Done:")
+    assert public("cancel my meeting", "D1") is None
+    assert store.load_state()["confirms"] == {}
+    (booking_id,) = store.load_state()["bookings"]
+    engine._ask_confirm(auto, {"action": "cancel", "booking_id": booking_id, "start_ts": at(10, 14)},
+                        engine._ctx(store.settings()))
+    assert auto in store.load_state()["confirms"]
+    assert public("yes cancel", "D1").visibility == "channel"     # read as anything else
+    assert world.cancelled == [] and len(store.load_state()["bookings"]) == 1
+    # What can be posted still is: availability, the fixed line, a switched-off type.
+    assert public("is Sam free now?", "D3").visibility == "channel"
+    assert store.load_state()["people"][once]["used"] is True
+    assert public("write me a poem", "D2").text == other_line()
+    turn_on(kinds={K.LEAVE_NOTE: False}, platforms={"discord": {"enabled": True, "in_channel": True}})
+    assert public("leave a note: hi", "D2").text.startswith("Sam hasn't turned that on.")
+
+
 # --- meetings -----------------------------------------------------------------------------------
 
 def test_meeting_request_waits_for_the_owner(world):

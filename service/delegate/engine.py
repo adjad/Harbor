@@ -475,7 +475,12 @@ async def handle(request) -> object | None:
                                     "too many questions")
             return reply(text, K.HELP)
         return None
-    if key in state["confirms"]:
+    if not request.private_possible and parsed is not None and _private_only(parsed.kind, cfg):
+        # Its reply can only go privately, and nothing can be posted privately here: do
+        # nothing (no note, watch, meeting or request, and a once grant stays unused).
+        await asyncio.to_thread(_log, request, scope, parsed.kind, "ignored", "", "no private reply here")
+        return None
+    if key in state["confirms"] and request.private_possible:
         done = await _confirm(request, key, scope, ctx)
         if done is not None:
             text, outcome, done_kind = done
@@ -522,6 +527,17 @@ async def handle(request) -> object | None:
     await asyncio.to_thread(_log, request, scope, kind, outcome, text,
                             note=parsed.note if kind == K.LEAVE_NOTE and outcome == "answered" else "")
     return reply(text, kind, follow)
+
+
+def _private_only(kind: str, cfg: dict) -> bool:
+    """True for a type that would be acted on (its switch is on) and whose reply is always
+    private: a note, notify-when-free, a meeting, a cancel or move, or how to ask for one.
+    The model fallback never returns one of these, so the fixed patterns decide it."""
+    if kind in K.AVAILABILITY or kind not in K.ALL:
+        return False
+    if kind == K.MEETING_HOW:
+        return bool(cfg["kinds"].get(K.REQUEST_MEETING) or cfg["kinds"].get(K.CANCEL_MEETING))
+    return bool(cfg["kinds"].get(K.toggle_for(kind)))
 
 
 def _use_once(key: str) -> None:
