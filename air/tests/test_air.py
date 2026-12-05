@@ -403,6 +403,26 @@ def test_messages_reader_decodes_safely() -> None:
           'decodeObject(of: NSString.self, forKey: "NSString")' in src)
 
 
+def test_reminder_delivery_is_idempotent() -> None:
+    print("\nreminder delivery survives a lost ack without a duplicate")
+    # The queue re-serves every unacked row with no lease, so the reader is
+    # the one that must not save the same row twice.
+    store.enqueue_reminder("Return the library books", None)
+    first = [r["id"] for r in store.pending_reminders()]
+    check("an unacked row is served again on the next poll",
+          first and first == [r["id"] for r in store.pending_reminders()], str(first))
+    src = _swift_source("RemindersWriter.swift")
+    check("the claim that a retry can't duplicate is gone",
+          "can never produce a duplicate" not in src)
+    check("a drain never overlaps another drain",
+          "guard isAuthorized, !draining else" in src)
+    check("rows saved but not yet acked are remembered across launches",
+          "UserDefaults.standard" in src and "createdKey" in src)
+    check("an id is forgotten only after its ack succeeds",
+          'Config.post("reminders/ack", body: ["ids": ack]) {' in src)
+    store.ack_reminders(first)
+
+
 def main() -> int:
     print(f"state dir: {SCRATCH}")
     test_email_parsing()
@@ -418,6 +438,7 @@ def main() -> int:
     test_key_and_errors_stay_private()
     test_mail_reader_scans_each_account()
     test_messages_reader_decodes_safely()
+    test_reminder_delivery_is_idempotent()
     print(f"\n{PASS} passed, {FAIL} failed")
     shutil.rmtree(SCRATCH, ignore_errors=True)
     return 1 if FAIL else 0
