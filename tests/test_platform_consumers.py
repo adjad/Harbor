@@ -129,6 +129,15 @@ def test_thread_reply_to_the_owner_counts_other_threads_do_not():
     assert [(i.sender, i.reason) for i in found] == [("Lee Fox", "thread_reply")]
 
 
+@pytest.mark.parametrize("chatter", [299, 450, 1200])
+def test_a_busy_channel_never_pushes_an_unanswered_dm_out(chatter):
+    dm = msg("D300", "Can you review the budget sheet before Friday?", ago=2 * 86400, url=LINK)
+    noise = [msg("C100", f"Lunch spot idea number {n}", sender="Ari Moss", ago=80000 - n * 50)
+             for n in range(chatter)]
+    connect_slack([dm, *noise])
+    assert [(i.context, i.reason) for i in chat_attention.items(NOW)] == [("Slack · Jo Park", "direct_request")]
+
+
 def test_noise_and_sign_in_codes_never_listed():
     connect_slack([
         msg("D300", "Your verification code is 482913. It expires in 10 minutes.", ago=300),
