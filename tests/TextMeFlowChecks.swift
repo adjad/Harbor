@@ -114,4 +114,13 @@ func textMeFlowChecks(_ check: (Bool, String) -> Void) {
     check(TextMeFlow.handleLine(saved: "+15550100199", suggested: "someone@icloud.com") == "+15550100199",
           "a saved number is shown as saved")
     check(TextMeFlow.handleLine(saved: "", suggested: "").hasPrefix("Not set"), "nothing saved says Not set")
+
+    // The count is the one the daily limit uses (unconfirmed sends too), and at the limit the
+    // row says texts have stopped instead of a bare "12 of 12".
+    check(TextMeFlow.countLine(sentToday: 3, dailyCap: 12) == "3 of 12 texts in the last day",
+          "below the limit the row gives the count")
+    check(TextMeFlow.countLine(sentToday: 12, dailyCap: 12).hasPrefix("Daily limit of 12 texts reached."),
+          "at the limit the row says texts have stopped")
+    check(TextMeFlow.countLine(sentToday: 13, dailyCap: 12).contains("Mac notifications"),
+          "past the limit the row says where reminders still come")
 }

@@ -111,7 +111,7 @@ struct NotchSettingsTextMe: View {
             NotchSettingsChrome.hairline
             NotchSettingsRow("Send a test text", help: "Sends one text to \(shown.handle) within a minute.",
                              detailLines: nil) {
-                Text("\(shown.sentToday) of \(shown.dailyCap) texts sent in the last day")
+                Text(TextMeFlow.countLine(sentToday: shown.sentToday, dailyCap: shown.dailyCap))
             } control: {
                 NotchSettingsChrome.pill("Send test") { sendTest() }
                     .disabled(saving)

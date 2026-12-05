@@ -656,7 +656,8 @@ def test_what_messages_says_about_delivery_decides_sent(home, delivery, state, w
     sent = run(text_me.flush(NOW + 5, bridge=bridge, connected=connected()))
     entry = next(iter(queue(home).values()))
     assert sent == [] and entry["state"] == state and words in entry["reason"]
-    assert text_me.status(now=NOW + 10)["sent_today"] == 0
+    # A text that may have gone counts toward the daily limit, and Settings shows that count.
+    assert text_me.status(now=NOW + 10)["sent_today"] == (1 if state == "unknown" else 0)
     # Never sent again.
     run(text_me.flush(NOW + 10, bridge=bridge, connected=connected()))
     assert len(bridge.calls) == 1
@@ -693,6 +694,22 @@ def test_daily_cap(home):
     states = [e["state"] for e in queue(home).values()]
     assert len(bridge.calls) == text_me.DAILY_CAP
     assert states.count("skipped") == 2
+
+
+def test_the_count_settings_shows_is_the_one_the_daily_limit_uses(home):
+    """Unconfirmed sends count toward the limit, so Settings counts them too: twelve of them
+    must not read "0 of 12" while every later text is held back."""
+    on()
+    for i in range(text_me.DAILY_CAP):
+        assert text_me.offer_reminder(note(commitment_id=f"c{i}"), now=NOW + i)
+    run(text_me.flush(NOW + 100, bridge=Bridge({"ok": False, "status": "timeout"}), connected=connected()))
+    assert {e["state"] for e in queue(home).values()} == {"unknown"}
+    assert text_me.status(now=NOW + 200)["sent_today"] == text_me.DAILY_CAP
+    assert text_me.status(now=NOW + 100 + 86400)["sent_today"] == 0
+    text_me.offer_reminder(note(commitment_id="late"), now=NOW + 300)
+    bridge = Bridge()
+    run(text_me.flush(NOW + 301, bridge=bridge, connected=connected()))
+    assert bridge.calls == [] and text_me.status(now=NOW + 302)["last_reason"] == "Daily text limit reached"
 
 
 def test_test_text_needs_it_on(home):

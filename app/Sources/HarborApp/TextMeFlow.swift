@@ -131,6 +131,16 @@ enum TextMeFlow {
             + "or an iMessage email address."
     }
 
+    /// The test row's count: the texts the daily limit counts (sent, or possibly sent, in the
+    /// last 24 hours; service/text_me.py _recent). At the limit later texts are held back, so
+    /// the row says so rather than only "12 of 12".
+    static func countLine(sentToday: Int, dailyCap: Int) -> String {
+        if dailyCap > 0, sentToday >= dailyCap {
+            return "Daily limit of \(dailyCap) texts reached. Reminders come only as Mac notifications for now."
+        }
+        return "\(sentToday) of \(dailyCap) texts in the last day"
+    }
+
     /// The number row's line: what is saved, or what to type.
     static func handleLine(saved: String, suggested: String) -> String {
         if !trimmed(saved).isEmpty { return saved }

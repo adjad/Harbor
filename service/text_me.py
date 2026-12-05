@@ -210,7 +210,7 @@ def status(now: float | None = None) -> dict:
     state = settings()
     with _lock:
         queue = _load_queue()
-    sent = [e for e in queue.values() if e.get("state") == "sent" and now - float(e.get("done_at") or 0) < 86400]
+    sent = _recent(queue, now)
     done = [e for e in queue.values() if e.get("done_at")]
     last = max(done, key=lambda e: float(e["done_at"]), default={})
     return {**state, "suggested_handle": suggested_handle(), "sent_today": len(sent),
@@ -237,6 +237,14 @@ def _save_queue(queue: dict, now: float) -> None:
         newest = sorted(keep, key=lambda k: -float(keep[k].get("queued_at") or 0))[:_QUEUE_MAX]
         keep = {k: keep[k] for k in newest}
     _write(_queue_path(), {"items": keep})
+
+
+def _recent(queue: dict, now: float) -> list[dict]:
+    """The texts that count toward DAILY_CAP: sent, or possibly sent, in the last 24 hours.
+    Settings shows this same count."""
+    return [e for e in queue.values()
+            if e.get("state") in ("sent", "unknown", "sending")
+            and now - float(e.get("done_at") or e.get("claimed_at") or 0) < 86400]
 
 
 def _finish(queue: dict, key: str, state: str, reason: str, now: float) -> None:
@@ -456,10 +464,7 @@ async def flush(now: float | None = None, *, bridge=None, connected=None) -> lis
             entry = queue.get(key)
             if entry is None or entry.get("state") != "pending":
                 continue
-            recent = [e for e in queue.values()
-                      if e.get("state") in ("sent", "unknown", "sending")
-                      and t - float(e.get("done_at") or e.get("claimed_at") or 0) < 86400]
-            if len(recent) >= DAILY_CAP:
+            if len(_recent(queue, t)) >= DAILY_CAP:
                 _finish(queue, key, "skipped", "Daily text limit reached", t)
                 _save_queue(queue, t)
                 continue
