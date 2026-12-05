@@ -28,9 +28,12 @@ adds nothing and makes nobody wait (sync_status keeps it out of
 DAILY_SOURCE_IDS). With no chat app connected and picked, every reader returns
 nothing without loading an adapter.
 
-Never a source for acting for the owner (service/proactive/autoadd.py,
-acting.py, follow-ups, holds): proactive.sources.collect does not read this
-module, and autoadd.plan_for refuses any source but mail and texts.
+Acting for the owner (service/proactive/autoadd.py) reads only what
+`addressed` returns, through proactive.sources.chat_items: a DM's incoming
+lines, and a group or channel line that @mentions the owner or replies in their
+Slack thread. It only adds events and deadlines, under its own yes
+(acting "add_chats"). Follow-ups, holds and drafts never read chats, and
+proactive.sources.collect does not include them.
 """
 from __future__ import annotations
 
@@ -146,6 +149,34 @@ def _sender(message) -> str:
     name = " ".join(str(message.sender_name or "").replace(":", " ").split())[:80]
     # "Me" is how a text marks the owner's own line; nobody else may claim it.
     return "" if name.casefold() in {"me", "you"} else name
+
+
+def addressed(messages, owners: list[str]) -> set[str]:
+    """The message ids of the incoming lines written to the owner: every incoming
+    line of a DM; in a group or a channel, a line that @mentions the owner by name
+    or replies in a Slack thread the owner started or wrote in. Never noise
+    (sign-in codes, promotions). What acting for the owner may read (proactive
+    sources.chat_items); the rest of a group's chatter is never read there."""
+    from service.tools.imessage_tools import is_summary_noise_message
+    owner_threads: dict[str, set[str]] = {}
+    for m in messages:
+        if m.direction == "out":
+            owner_threads.setdefault(m.channel_id, set()).add(_thread(m) or m.message_id.rpartition(":")[2])
+    out = set()
+    for m in messages:
+        body = " ".join(str(m.text or "").split())
+        if m.direction != "in" or not body or is_summary_noise_message(f"{_sender(m) or 'Someone'}: {body}"):
+            continue
+        thread = _thread(m)
+        if m.channel_kind == "dm" or _mentions_owner(body, owners) or (
+                thread and thread in owner_threads.get(m.channel_id, set())):
+            out.add(m.message_id)
+    return out
+
+
+def owner_names(adapter) -> list[str]:
+    """The owner's names: the Mac's, and their own on that app when known."""
+    return _owner_names() + _platform_owner_names(adapter)
 
 
 def _candidates(messages, owners: list[str], now: float, window: float):

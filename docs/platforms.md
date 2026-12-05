@@ -270,6 +270,13 @@ returns no message text. Anything with an effect is a native-only POST.
 
 - `view_chats(app, channel, query, period, day, count, unread)`
   - Category `chats_read`, treated as untrusted content.
+  - `app` is optional. Without it, one call reads every connected app's picked chats
+    and lists them together, newest last. Each line names its app and chat ("Slack DM
+    with Jo Park", "WhatsApp group Family"). An app that can't be read now (syncing,
+    no Full Disk Access) is said in a note, and the other apps still answer.
+  - Ask's system prompt (`agent/loop.py`) tells the model to check `view_chats` too
+    when the owner names no channel ("what did Jo say about the launch?"), and to
+    say which app and chat an answer came from.
 - `send_chat(app, to, text)`
   - Category `chats_send`: always confirmed, never grantable, and never a target
     of act-for-me.
@@ -283,8 +290,9 @@ returns no message text. Anything with an effect is a native-only POST.
     never matched again, so the message can't land in a different chat.
   - `resolve_target` must therefore return a picked chat's id.
 
-Both tools stay hidden until a platform connects. Chat apps are reached only
-when the person names one. `send_chat` is offered only when
+Both tools stay hidden until a platform connects. Reading searches the picked
+chats whenever a question could be answered there; sending goes to a chat app
+only when the person names one. `send_chat` is offered only when
 (`model_only.chat_send_allowed`):
 
 - the owner's own current or previous prompt names WhatsApp, Slack or Discord; or
@@ -1008,8 +1016,35 @@ never waits for it.
   once and the card and the full section share that read (`_RENDER_CHATS`).
 - `get_recent_activity`, `collect_task_evidence` and `search_coverage` include
   connected chat apps.
-- Act for me (auto-add, holds, follow-ups) never reads them:
-  `proactive.sources.collect` does not include them.
+- `proactive.sources.collect` does not include them, so triage, cards,
+  follow-ups, holds and drafts never read them.
+
+## Acting for the owner (auto-add from picked chats)
+
+Auto-add (`service/proactive/autoadd.py`) can put an event or deadline from a
+picked chat on Calendar or Reminders, the same way it does from a text.
+
+- **What it reads.** `sources.chat_items` builds one item per picked chat
+  (`source="chats"`, id `chats:<digest>`). It holds only the lines written to
+  the owner (`chat_attention.addressed`): every incoming line of a DM, and in a
+  group or a channel only a line that @mentions the owner by name or replies in
+  their Slack thread. Other people's chatter is never read. The owner's own lines
+  are kept too, so a plain "yes" after a date still counts as handled.
+- **Who wrote it.** The platform's own sender field (`line_who`), never a name
+  in the text. A group plan is named for that sender ("Lee Fox in #design").
+- **Its own yes.** A chat plan needs the action `add_chats`
+  (`acting.ACTIONS`). A yes given before it existed does not cover it: Harbor
+  asks once more, as it did for `add_more`. Without that yes nothing is added
+  and no card is made.
+- **Never a card, a summary or a reply.** The cycle passes chat items to
+  auto-add only (`cycle._chat_candidates`), each `add_only` with the neutral
+  reading. They are never triaged, so no model reads them for this. Every other
+  rule of `plan_for` applies unchanged: an explicit date in the sender's own
+  words, at least 30 minutes ahead, not withheld, secret or sensitive, missed,
+  not on Calendar yet, and only a line that arrived after the yes.
+- **Undo** removes exactly what was added, as for texts. The "Harbor did this"
+  card says where the date came from ("From Jo's Slack message today: …").
+- Unpicking a chat erases its messages, so it is gone from `chat_items` at once.
 
 ## Tests
 
