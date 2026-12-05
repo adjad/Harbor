@@ -34,6 +34,28 @@ def _start(monkeypatch, failure):
     return asyncio.run(run())
 
 
+def _engine_at(monkeypatch, tmp_path, *parts):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(downloads.mode, "engine_data_dir", lambda: tmp_path.joinpath(*parts))
+
+
+def test_engine_log_path_follows_the_engine_folder(monkeypatch, tmp_path):
+    # With the encrypted vault on, the engine lives outside ~/.moe; the log it writes is there.
+    _engine_at(monkeypatch, tmp_path, "Library", "Application Support", "Harbor", "engine")
+    detail = _start(monkeypatch, RuntimeError("engine crashed on import")).json()["detail"]
+    assert "Details are in ~/Library/Application Support/Harbor/engine/engine.log." in detail
+    assert "~/.moe" not in detail
+
+
+def test_engine_log_path_outside_the_home_folder_is_shown_in_full(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    elsewhere = tmp_path / "engine-folder"
+    monkeypatch.setattr(downloads.mode, "engine_data_dir", lambda: elsewhere)
+    detail = _start(monkeypatch, RuntimeError("engine crashed on import")).json()["detail"]
+    assert f"Details are in {elsewhere}/engine.log." in detail
+
+
 def test_busy_engine_port_says_another_program_holds_it(monkeypatch):
     response = _start(monkeypatch, ModelLoadError(
         "The bundled AI engine could not start: Port 8791 is already in use by another process"))
@@ -54,7 +76,8 @@ def test_missing_engine_says_it_is_missing_from_this_copy(monkeypatch):
     ModelLoadError("The bundled AI engine did not become ready " + SECRET),
     RuntimeError("engine crashed on import " + SECRET),
 ])
-def test_other_start_failures_point_at_the_engine_log_without_leaking_text(monkeypatch, failure):
+def test_other_start_failures_point_at_the_engine_log_without_leaking_text(monkeypatch, tmp_path, failure):
+    _engine_at(monkeypatch, tmp_path, ".moe", "engine")
     response = _start(monkeypatch, failure)
     assert response.status_code == 503
     detail = response.json()["detail"]

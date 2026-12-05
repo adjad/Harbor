@@ -28,8 +28,20 @@ _ACTIVE = {"pending", "downloading"}
 _STATES = _ACTIVE | {"completed", "failed", "cancelled"}
 _REQUEST_DEADLINE = 165.0  # includes queueing; native caller allows 180 seconds
 _operation_lock = asyncio.Lock()
-_START_FAILED = ("Harbor's built-in engine didn't start. Try again in a moment. "
-                 "Details are in ~/.moe/engine/engine.log.")
+
+
+def _start_failed() -> str:
+    # The engine writes its log in its own data folder, which the encrypted vault moves
+    # out of ~/.moe; name that folder, with only the home prefix shortened to "~".
+    try:
+        log = mode.engine_data_dir() / "engine.log"
+        try:
+            shown = f"~/{log.relative_to(Path.home())}"
+        except ValueError:
+            shown = str(log)
+    except Exception:  # noqa: BLE001 — the message must still reach the person
+        shown = "~/.moe/engine/engine.log"
+    return f"Harbor's built-in engine didn't start. Try again in a moment. Details are in {shown}."
 
 
 class DownloadError(RuntimeError):
@@ -97,9 +109,9 @@ async def _ensure_engine() -> None:
                                 "Quit it, then try again.") from None
         if "not installed" in text:
             raise DownloadError("Harbor's built-in engine is missing from this copy.") from None
-        raise DownloadError(_START_FAILED) from None
+        raise DownloadError(_start_failed()) from None
     except Exception:
-        raise DownloadError(_START_FAILED) from None
+        raise DownloadError(_start_failed()) from None
 
 
 @asynccontextmanager
