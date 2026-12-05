@@ -195,6 +195,15 @@ enum DayCalendarSync {
         Plan(creates: [], updates: [], deletes: existing.filter {
             $0.installID == installID && $0.start > now && !$0.blockID.isEmpty }.map(\.eventID))
     }
+
+    /// Whether a new event store has loaded enough to plan from. Just after wake a new store can hold
+    /// only some accounts (CalendarReader.loadIsPartial): this Mac's events in the rest would look
+    /// missing, so every block would be written again (into the default calendar when the chosen one is
+    /// missing too), and the one removal would leave them behind. `expected` and `chosenExpected` come
+    /// from the writer's long-lived store; one that knows less lets the read through, as before.
+    static func storeIsWhole(loaded: Int, expected: Int, chosenLoaded: Bool, chosenExpected: Bool) -> Bool {
+        loaded >= expected && (chosenLoaded || !chosenExpected)
+    }
 }
 
 // MARK: - The person's two choices

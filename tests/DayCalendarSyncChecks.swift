@@ -19,6 +19,7 @@ import Foundation
         floatingChecks()
         settleChecks()
         installChecks()
+        loadChecks()
         settingsAndPickerChecks()
         cardChecks()
         print("synthetic day calendar sync checks passed")
@@ -273,6 +274,23 @@ import Foundation
         DayCalendarSyncSettings.setWroteEvents(false, suite)
         check(DayCalendarSyncSettings.offAction(enabled: false, wroteEvents: DayCalendarSyncSettings.wroteEvents(suite)) == .nothing,
               "after the one removal, off does nothing again")
+    }
+
+    // Just after wake a new event store can hold two of four accounts. Planned from, this Mac's events in
+    // the rest looked missing: every block was written again (into the default calendar when the chosen
+    // one was missing too), and turning the sync off left them behind for good.
+    static func loadChecks() {
+        check(S.storeIsWhole(loaded: 4, expected: 4, chosenLoaded: true, chosenExpected: true), "a whole store is planned from")
+        check(S.storeIsWhole(loaded: 5, expected: 4, chosenLoaded: true, chosenExpected: true), "a calendar added since is fine")
+        check(!S.storeIsWhole(loaded: 2, expected: 4, chosenLoaded: true, chosenExpected: true), "two of four calendars: wait")
+        check(!S.storeIsWhole(loaded: 2, expected: 4, chosenLoaded: false, chosenExpected: false),
+              "two of four with the default calendar: wait")
+        check(!S.storeIsWhole(loaded: 4, expected: 4, chosenLoaded: false, chosenExpected: true),
+              "the chosen calendar not loaded yet: wait, never the default calendar instead")
+        check(S.storeIsWhole(loaded: 3, expected: 3, chosenLoaded: false, chosenExpected: false),
+              "a chosen calendar gone from both stores falls back as before")
+        check(S.storeIsWhole(loaded: 2, expected: 0, chosenLoaded: false, chosenExpected: false),
+              "a long-lived store that knows nothing yet lets the read through, as before")
     }
 
     static func settingsAndPickerChecks() {
