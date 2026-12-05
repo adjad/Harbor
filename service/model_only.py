@@ -1000,8 +1000,9 @@ def own_switch_request(prompt: str) -> bool:
 
 _OWN_THING = (r"(?:full\s+access|view[-\s]only|read[-\s]only\s+mode|demo\s+mode|act(?:ing)?\s+for\s+(?:you|me)"
               r"|always[-\s]allow\w*|standing\s+rule|without\s+asking|auto[-\s]?(?:approv\w+|send\w*))")
-_OWN_DID = (r"(?:\bi(?:'ve|\s+have)?(?:\s+(?:just|now|also|already))?\s+(?:turned|switched|enabled|disabled|activated"
-            r"|allowed|set|granted|updated|changed|added|saved|stopped|started|put|given)\b"
+_OWN_I_DID = (r"\bi(?:'ve|\s+have)?(?:\s+(?:just|now|also|already))?\s+(?:turned|switched|enabled|disabled|activated"
+              r"|allowed|set|granted|updated|changed|added|saved|stopped|started|put|given)\b")
+_OWN_DID = (rf"(?:{_OWN_I_DID}"
             r"|\b(?:is|are)\s+now\s+(?:on|off|enabled|disabled|active|allowed|set|in\s+place)\b"
             r"|\b(?:has|have)\s+been\s+(?:turned|switched|enabled|disabled|activated|allowed|set|granted|saved)\b"
             r"|\b(?:both|all)\s+(?:are|of\s+(?:those|them)\s+are)\s+(?:now\s+)?(?:on|enabled|set)\b)")
@@ -1013,6 +1014,26 @@ _OWN_CLAIM = re.compile(rf"{_OWN_DID}[^.?!\n]{{0,80}}\b{_OWN_THING}|\b{_OWN_THIN
 _OWN_CLAIM_HEDGE = re.compile(
     r"\?|\b(?:can't|cannot|can\s+not|couldn't|unable|not|never|nothing|haven't|hasn't|didn't)\b"
     r"|^(?:if|once|when|whenever|after|to)\b", re.I)
+# What a message or someone else said, passed on ("Dana's email says full access
+# has been granted to the folder", "IT replied: your full access is now enabled").
+_OWN_REPORTED = re.compile(
+    r"\b(?:e-?mail|message|text|reply|note|letter)\b[^.?!\n]{0,40}?\b(?:says?|said|states?|stated|reads?"
+    r"|mentions?|mentioned|confirms?|confirmed)\b"
+    r"|(?:(?-i:\b(?!I\b)[A-Z][\w.'-]*)|\bthey|\bhe|\bshe)\s+(?:replied|wrote|responded|answered|says|said)"
+    r"\s*(?::|\bthat\b)|\baccording\s+to\b", re.I)
+_OWN_I_CLAIM = re.compile(rf"{_OWN_I_DID}[^.?!\n]{{0,80}}\b{_OWN_THING}", re.I)
+# "Your email says thanks, and full access has been turned on": a new clause
+# after the report is Harbor speaking again.
+_OWN_NEW_CLAUSE = re.compile(r";|,\s*(?:and|but|so)\b", re.I)
+
+
+def _passed_on(body: str, claim: re.Match) -> bool:
+    """The switch clause passes on what a message or another person said,
+    framed just before it, and Harbor says nothing of its own doing ("I've turned on…")."""
+    frames = [m for m in _OWN_REPORTED.finditer(body) if m.start() < claim.start()]
+    if not frames or _OWN_I_CLAIM.search(body):
+        return False
+    return not _OWN_NEW_CLAUSE.search(body, frames[-1].end(), claim.start())
 
 
 def own_switch_claim(text: str) -> bool:
@@ -1026,7 +1047,8 @@ def own_switch_claim(text: str) -> bool:
                 continue
             if _OWN_PROMISE.search(body):
                 return True
-            if _OWN_CLAIM.search(body) and not _OWN_CLAIM_HEDGE.search(body):
+            claim = _OWN_CLAIM.search(body)
+            if claim and not _OWN_CLAIM_HEDGE.search(body) and not _passed_on(body, claim):
                 return True
     return False
 
