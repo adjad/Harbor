@@ -387,6 +387,33 @@ async def test_gmail_tab_ids_cover_every_account_or_none(monkeypatch):
     assert await G.tab_message_ids(90) is None
 
 
+async def test_gmail_tab_ids_skip_an_account_whose_sign_in_expired(monkeypatch):
+    from service import gmail_source as G
+    accounts = {"a@x": {"auth_expired": True}, "b@x": {}}
+    monkeypatch.setattr(G, "connected_accounts", lambda: dict(accounts))
+    asked = []
+
+    async def list_ids(http, limit, *, query=""):
+        account = G._context.get()[0]
+        asked.append(account)
+        if account == "a@x":
+            raise G.GmailError("Google sign-in expired")
+        return ["1"]
+
+    async def ensure_meta(http, ids):
+        account = G._context.get()[0]
+        for i in ids:
+            G._meta[(account, i)] = {"message_id": f"<{account}-{i}@x>"}
+
+    monkeypatch.setattr(G, "_list_ids", list_ids)
+    monkeypatch.setattr(G, "_ensure_meta", ensure_meta)
+    monkeypatch.setattr(G, "_meta", {})
+    assert await G.tab_message_ids(90) == {"<b@x-1@x>"}     # the healthy account keeps its exclusions
+    assert asked == ["b@x"]
+    accounts["b@x"] = {"auth_expired": True}
+    assert await G.tab_message_ids(90) is None             # nothing could be asked: unknown, not empty
+
+
 async def test_gmail_exclusion_failure_falls_back_to_mail_categories(monkeypatch):
     from service import gmail_source as G
 
