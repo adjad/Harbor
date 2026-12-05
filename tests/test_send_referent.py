@@ -425,6 +425,102 @@ def test_other_pass_and_drop_requests_read_as_before(prompt, sends):
     assert got == (sr.for_text(YOGA) if sends else None)
 
 
+# ---- "... but leave out the essay": a changed version is left to the model ---
+# Part of the answer left out or picked out, another language, a shorter or
+# reworded text, a list made of prose: the card would show the whole answer.
+CHANGED = [
+    "can you send this to mom but leave out the essay",
+    "send this to mom without the essay",
+    "send this to mom except the essay",
+    "send this to mom but only the morning part",
+    "send that to mom in spanish",
+    "send this to mom but leave the essay out",
+    "forward this to Robin minus the essay",
+    "send this to dad but skip the essay",
+    "send this to Robin but just the morning",
+    "text this to mom in Spanish please",
+    "send this to mom translated to Spanish",
+    "send this to mom but shorter",
+    "send this to Robin but summarize it",
+    "send the plan to mom without the problem set",
+    "send this without the essay to mom",
+    "send this to Sam except for the last part",
+    "send this to mom but take out the essay",
+    "send this to mom leaving out the essay",
+    "send this to mom but cut out the math",
+    "send this to mom but only the first two items",
+    "leave out the essay and send this to mom",
+    "send that to mom in French",
+    "skip the essay and send this to mom",
+    "forward that to Robin but leave off the essay",
+    "send this to mom without that last line",
+    "text that to dad in Korean",
+    "send that to Robin but shorten it",
+    "send this to Robin but just the highlights",
+    "send this to mom but leave the essay out of it",
+]
+
+
+@pytest.mark.parametrize("prompt", CHANGED)
+def test_a_changed_version_of_the_answer_is_left_to_the_model(prompt):
+    assert sr.referent([("what's tomorrow", PLAN)], prompt) is None
+
+
+def test_a_change_asked_before_the_recipient_question_still_counts():
+    history = [("what's tomorrow", PLAN), ("send this to robn without the essay", ASK_WHO)]
+    assert sr.referent(history, "just Robin") is None
+
+
+DAY_PROSE = "Tomorrow you have standup at 9, the dentist at 2 and dinner with Sam at 7, so leave by 6:30."
+
+
+@pytest.mark.parametrize("prompt", ["send this to mom as a list", "send this to Robin as bullet points",
+                                    "text this to dad as a bulleted list"])
+def test_a_list_asked_of_prose_is_left_to_the_model(prompt):
+    assert sr.referent([("what's tomorrow", DAY_PROSE)], prompt) is None
+    # The plan is a list already: it goes as it is.
+    assert sr.referent([("what's tomorrow", PLAN)], prompt) == sr.for_text(PLAN)
+
+
+# Every other request sends the answer as before: people left out ("everyone
+# except the kids"), a channel or a time ("as a text", "in the morning"), the
+# formatting, or nothing from the answer.
+UNCHANGED = [
+    "send this to mom", "send this to mom please", "send this to just Trishy", "send this to mom as a text",
+    "send this to mom as an email", "send this to mom as a message", "send this to mom as a reminder",
+    "send this to mom as is", "send this to everyone except Robin", "send this to the family except dad",
+    "share this with everyone except my sister", "send this to the family group except the kids",
+    "send this to mom but not dad", "send this to mom but not the family group",
+    "send this to mom without changing anything", "send this to mom without a note",
+    "send this to mom without the formatting", "send this to the group without my sister",
+    "send this only to mom", "send this to only the family group", "send this to mom in the morning",
+    "send this to mom in an hour", "send this to mom in a text", "send this to mom in iMessage",
+    "send this to the family in the group chat", "send this to mom in English",
+    "send this to mom but only if she's awake", "send this to mom but only after 5",
+    "send this to my translator", "send this to mom but tomorrow", "send this to mom but later",
+    "send this to mom but also dad", "send this to mom but as a text", "send this to Robin but via email",
+    "send the summary to mom", "send this to mom and skip the group chat", "send this to mom except on weekends",
+    "send that to mom without asking me", "send this to my Spanish teacher", "send this to my friend in Germany",
+    "send this to the family but just the parents", "forward this to the team except the interns",
+    "send the list to mom", "send this list to Robin", "send this to mom without the markdown",
+    "send this to everyone except the kids", "send this to mom in a bit", "text this to my French tutor",
+    "send this to mom without any changes", "send this to mom as soon as possible",
+    "send this to mom but only once", "send this to the group but only the adults",
+    "send this to mom without delay", "send this to mom except the group chat",
+    "send this over to mom in the group", "pass this along to Sam in Spanish class",
+    "send this to mom in the family chat", "share the summary with Robin", "send this to mom as an iMessage",
+    "send this to dad as a DM", "forward this to Robin to translate", "send this to Robin to summarize",
+    "send this to the team minus the interns", "send this to mom and leave out dad",
+    "send this to the family but leave the kids out of it", "send this to everyone except the new guy",
+    "send this to mom without the group seeing it", "send this to Robin in Spanish class",
+]
+
+
+@pytest.mark.parametrize("prompt", UNCHANGED)
+def test_other_requests_send_the_answer_as_before(prompt):
+    assert sr.referent([("what's tomorrow", PLAN)], prompt) == sr.for_text(PLAN)
+
+
 def test_the_chain_is_short_lived():
     history = [("what's tomorrow", PLAN), ("send this to robn", ASK_WHO),
                ("robin", "Text or email?"), ("text", "Which number?"), ("the mobile", "Home or work?")]

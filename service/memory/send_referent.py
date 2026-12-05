@@ -21,6 +21,8 @@ Rules:
 - Only a pointer, never a new body: a request that says what to write or adds
   to it ("send this to mom: running late", "... with a note", "..., she'll love
   it", quotes, more than a dozen words) is left alone.
+- The answer as it is: a request for another version of it ("... but leave
+  out the essay", "... in Spanish", "... as a list") is left to the model.
 - Short-lived: a clarification chain of at most MAX_CHAIN turns, and each
   link is a short reply naming a recipient to Harbor's own question about who
   or how to send. "no", "never mind", "what's the weather", "tell her hi" and
@@ -145,6 +147,37 @@ _HANDS_OVER = re.compile(
     r"[*_]*(?:[ \t]*:[*_]*[ \t]*\n|[ \t]*:?[*_]*[ \t]*[\"“][^\"“”\n]{8,}[\"”][.!]?[ \t]*(?:\n|$))"
     r"|something\s+like(?:\s+this)?(?:\s+(?:works|would\s+work|could\s+work|might\s+work))?[*_]*"
     r"[ \t]*:\s*[\"“][^\"“”]{8,}[\"”][.!]?\s*$)", re.I)
+# The user asks for a changed version: the model writes it. Another language
+# ("... in Spanish", not "in Spanish class"), a shorter or reworded text ("...
+# but shorter", "... translated"; not "to Robin to translate").
+_REWORDED = re.compile(
+    r"\bin\s+(?:spanish|french|german|italian|portuguese|chinese|mandarin|cantonese|japanese|korean|hindi|"
+    r"arabic|russian|vietnamese|tagalog|dutch|polish|turkish|hebrew|greek|ukrainian|thai|urdu|bengali|"
+    r"punjabi|tamil|telugu|farsi|persian|swahili)\b(?=\s*(?:\b(?:to|please|too|instead)\b|[.!?]|$))"
+    r"|\bbut\s+(?:summari[sz]e|translate|shorten|condense|reword|rephrase|simplify)\b"
+    r"|\b(?:shorter|shortened|summari[sz]ed|translated|condensed|reworded|rephrased|simplified)\b", re.I)
+# A list made of an answer that is not one: "... as a list", "... as bullet points".
+_AS_LIST = re.compile(r"\b(?:as|in)\s+(?:a\s+)?(?:(?:bullet(?:ed)?|numbered)\s+)?(?:list|bullets|bullet\s+points)\b",
+                      re.I)
+_LIST_LINE = re.compile(r"^\s*(?:-|\d+[.)])\s", re.M)
+# Part of the answer left out or picked out: "... but leave out the essay",
+# "... without the dinner part", "... but only the morning part". What follows
+# "the" must name part of the answer: "part", "line", "first"..., or words that
+# are all in it ("the problem set"). "Everyone except the kids", "the group but
+# only the adults", "skip the group chat" and "without the formatting" are not.
+_PART_OF = re.compile(
+    r"\b(?:leav(?:e|ing)\s+(?:out|off)|(?:tak(?:e|ing)|cut(?:ting)?)\s+out|without|minus|excluding|"
+    r"except(?:\s+for)?|skip(?:ping)?|but\s+(?:only|just))\s+(?:the|that|those|these)\s+"
+    r"((?:(?!(?:to|and|but|or|please|in|on|via|with|from)\b)[A-Za-z][\w'’-]*\s*){1,3})"
+    r"|\bleav(?:e|ing)\s+(?:the|that|those|these)\s+((?:[A-Za-z][\w'’-]*\s+){1,3}?)out\b", re.I)
+_PART_WORDS = {"part", "parts", "bit", "bits", "section", "sections", "line", "lines", "item", "items",
+               "paragraph", "paragraphs", "sentence", "sentences", "bullet", "bullets", "point", "points",
+               "stuff", "rest", "end", "beginning", "intro", "details", "highlights", "gist", "times",
+               "first", "last", "second", "third", "final", "top", "bottom", "middle",
+               "morning", "afternoon", "evening"}
+_NOT_PART = {"one", "ones", "two", "three", "her", "his", "him", "our", "your", "their", "them", "all", "any",
+             "other", "others", "thing", "things", "new", "old", "kids", "children", "parents", "guys", "girls",
+             "boys", "adults", "family", "group", "team", "everyone"}
 # Closing lines that speak to the user, not to whoever gets the message.
 _CLOSING_OFFER = re.compile(
     r"^\s*(?:i\s+hope\b|let\s+me\s+know\b|would\s+you\s+like\b|want\s+me\s+to\b|"
@@ -260,6 +293,27 @@ def for_text(answer: str) -> str:
     return "\n\n".join(paragraphs).strip()
 
 
+def _stem(word: str) -> str:
+    word = word.lower()
+    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
+
+
+def _changes_answer(prompt: str, text: str) -> bool:
+    """The request asks for another version of the answer `text` (part of it,
+    another language, a list), which the model writes, not the answer as is."""
+    if _REWORDED.search(prompt or ""):
+        return True
+    if _AS_LIST.search(prompt or "") and len(_LIST_LINE.findall(text)) < 2:
+        return True
+    words = {_stem(w) for w in re.findall(r"[A-Za-z][\w'’-]*", text)}
+    for m in _PART_OF.finditer(prompt or ""):
+        named = [w.lower() for w in re.findall(r"[A-Za-z][\w'’-]*", m.group(1) or m.group(2))]
+        own = [w for w in named if len(w) > 2 and w not in _NOT_PART]
+        if any(w in _PART_WORDS for w in named) or (own and all(_stem(w) in words for w in own)):
+            return True
+    return False
+
+
 def referent(exchanges: list[tuple[str, str]], prompt: str) -> str | None:
     """The answer "this" points at for the current prompt, ready to send, or None.
 
@@ -292,6 +346,8 @@ def referent(exchanges: list[tuple[str, str]], prompt: str) -> str | None:
     text = for_text(answer)
     if text.endswith("?"):
         return None  # Harbor's own question is not something to send on
+    if any(_changes_answer(user, text) for user in [u for u, _ in exchanges[start:]] + [prompt]):
+        return None  # "... but leave out the essay": the model writes that version
     return text if _MIN_REFERENT <= len(text) <= _MAX_REFERENT else None
 
 
