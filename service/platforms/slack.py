@@ -63,6 +63,10 @@ _HISTORY_SCOPE = {"channel": "channels:history", "group": "mpim:history", "dm": 
 
 MAX_LIST_PAGES = 40          # per conversation type, 200 per page
 MAX_DM_NAME_LOOKUPS = 400
+# Name lookups (one users.info per DM) in one listing stop after this long: the
+# notch waits 60 s for the whole listing. The rest show the person's id until
+# the next refresh.
+DM_NAME_BUDGET_S = 25.0
 BACKFILL_DAYS = 2
 BACKFILL_LIMIT = 100         # newest messages per picked channel
 MAX_THREADS_PER_CHANNEL = 5  # threads whose new replies a backfill or poll reads
@@ -328,7 +332,7 @@ class SlackAdapter(PlatformAdapter):
                              account_label=label)
 
     # -- names ---------------------------------------------------------------
-    async def _user_name(self, user_id: str) -> str:
+    async def _user_name(self, user_id: str, *, retries: int = 1) -> str:
         rt = self._rt
         if not user_id:
             return ""
@@ -341,7 +345,8 @@ class SlackAdapter(PlatformAdapter):
         if conn is None or "users:read" in rt.missing:
             return user_id
         try:
-            info = await self._call("users.info", conn.user_token, {"user": user_id}, retries=1)
+            info = await self._call("users.info", conn.user_token, {"user": user_id},
+                                    retries=retries)
         except SlackError as err:
             if err.code == "missing_scope":
                 rt.missing.add("users:read")
@@ -385,6 +390,7 @@ class SlackAdapter(PlatformAdapter):
         found: list[Channel] = []
         any_ok = False
         complete = True
+        names_until = self._now() + DM_NAME_BUDGET_S
         for kind, scope in _CONVERSATION_TYPES:
             cursor = ""
             try:
@@ -393,7 +399,7 @@ class SlackAdapter(PlatformAdapter):
                                             {"types": kind, "limit": 200, "exclude_archived": "true",
                                              "cursor": cursor or None})
                     for convo in page.data.get("channels") or []:
-                        channel = await self._channel(convo, conn)
+                        channel = await self._channel(convo, conn, names_until)
                         if channel is not None:
                             found.append(channel)
                     cursor = str((page.data.get("response_metadata") or {}).get("next_cursor") or "")
@@ -427,7 +433,8 @@ class SlackAdapter(PlatformAdapter):
         return Discovery(tuple(kept), complete=complete,
                          complete_groups=frozenset({conn.team_id}) if complete else frozenset())
 
-    async def _channel(self, convo: dict, conn: _Conn) -> Channel | None:
+    async def _channel(self, convo: dict, conn: _Conn,
+                       names_until: float = float("inf")) -> Channel | None:
         rt = self._rt
         cid = str(convo.get("id") or "")
         if not cid or convo.get("is_archived") or convo.get("is_user_deleted"):
@@ -438,8 +445,12 @@ class SlackAdapter(PlatformAdapter):
             rt.dm_users[cid] = other
             if other == conn.user_id:
                 name = "You, notes to self"
-            elif len(rt.dm_users) <= MAX_DM_NAME_LOOKUPS or other in rt.names:
-                name = await self._user_name(other)
+            elif other in rt.names or (len(rt.dm_users) <= MAX_DM_NAME_LOOKUPS
+                                       and self._now() < names_until
+                                       and rt.http.wait_left("users.info") <= 0):
+                # A 429 is not waited out here: that name, and the ones after
+                # it while Slack's window lasts, come with the next refresh.
+                name = await self._user_name(other, retries=0)
             else:
                 name = other
             label = clean_name(name) or other

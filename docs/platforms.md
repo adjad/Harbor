@@ -887,6 +887,10 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
   - Every name resolved through `users.info` is handed to
     `names.register("slack", …)` for cloud masking. That covers DM partners,
     message senders, and people `<@…>`-mentioned in a picked chat.
+  - A DM's name takes one `users.info` call. In one listing those calls stop
+    after 25 seconds (the notch waits 60 for the whole listing), and a 429
+    there is not waited out. A DM left unnamed shows the person's id until
+    the next refresh; names already found are kept.
   - Archived chats and deleted users are left out.
   - `list_channels` returns a `Discovery`.
     - It is `complete`, with the workspace in `complete_groups`, only when

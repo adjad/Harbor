@@ -398,6 +398,51 @@ def test_list_channels_paginates_groups_and_names_people(tokens):
     assert not fake.called("conversations.history")             # listing reads no messages
 
 
+def test_dm_name_lookups_stop_at_their_budget_and_fill_in_later(tokens):
+    # The notch waits 60 s for the listing: name lookups, one users.info per
+    # DM, stop once their budget is spent, and those DMs show the person's id
+    # until the next refresh (nothing is cached for them).
+    from service.platforms import slack as slack_module
+    fake = FakeSlack()
+    adapter, slept = make(fake)
+    clock = [1000.0]
+    adapter.clock = lambda: clock[0]
+    base = fake.r_users_info
+
+    def slow(params, kind, request):
+        clock[0] += slack_module.DM_NAME_BUDGET_S * 0.6
+        return base(params, kind, request)
+    fake.routes["users.info"] = slow
+
+    async def run():
+        await adapter.connect()
+        first = {c.id: c.label for c in (await adapter.list_channels()).channels}
+        cached = set(adapter._rt.names)
+        second = {c.id: c.label for c in (await adapter.list_channels()).channels}
+        return first, cached, second
+    first, cached, second = asyncio.run(run())
+    assert (first["D0SAM1"], first["D0SAM2"], first["D0ALEX"]) == ("Sam Rivera", "Sam Okafor",
+                                                                   "U0ALEX")
+    assert "U0ALEX" not in cached
+    assert second["D0ALEX"] == "Alex Kim"
+    assert len(fake.called("users.info")) == 3                    # each person looked up once
+
+
+def test_a_rate_limited_name_lookup_never_holds_up_the_listing(tokens):
+    fake = FakeSlack()
+    adapter, slept = make(fake)
+    fake.routes["users.info"] = {"ok": False, "error": "ratelimited",
+                                 "_status": 429, "_headers": {"retry-after": "30"}}
+
+    async def run():
+        await adapter.connect()
+        return await adapter.list_channels()
+    found = {c.id: c.label for c in asyncio.run(run()).channels}
+    assert found["D0SAM1"] == "U0SAM1" and found["D0ALEX"] == "U0ALEX"
+    assert not [s for s in slept if s >= 1]                       # no waiting out the 429
+    assert len(fake.called("users.info")) == 1                    # and no more asking meanwhile
+
+
 def test_a_skipped_type_is_a_partial_discovery_that_retires_nothing(tokens):
     fake = FakeSlack()
     adapter, _ = make(fake)
