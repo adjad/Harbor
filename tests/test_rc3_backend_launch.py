@@ -66,8 +66,13 @@ def test_the_service_is_never_started_trusting_proxy_headers():
                     if "uvicorn" in line and "service.main:app" in line and not line.lstrip().startswith("#"):
                         launches.append((f"{path.relative_to(ROOT)}:{number}", line))
     assert {where.split(":")[0] for where, _ in launches} >= {"scripts/run.sh", "sandbox/run.sh", "scripts/eval_arms.py"}
-    missing = [where for where, line in launches if "--no-proxy-headers" not in line]
+    # A shell or subprocess launch names the flag; a Python launch (uvicorn.run) passes the argument.
+    missing = [where for where, line in launches
+               if "--no-proxy-headers" not in line and not re.search(r"\bproxy_headers\s*=\s*False\b", line)]
     assert missing == [], missing
+    trusting = [where for where, line in launches
+                if re.search(r"--proxy-headers|--forwarded-allow-ips|proxy_headers\s*=\s*True|forwarded_allow_ips", line)]
+    assert trusting == [], trusting
 
 
 def test_the_service_never_loads_python_code_from_outside_the_bundle():

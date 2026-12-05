@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import re
+import threading
 from zoneinfo import ZoneInfo
 
 from service.assistant.stale_reminders import passed_date
@@ -171,9 +172,53 @@ def mass_mail_filter(rows):
     synced through two accounts can lack, in one copy, the Message-ID that marks
     it as list mail. Copies match by sender address and subject."""
     copy = lambda r: ((r.get("sender_address") or "").casefold(), str(r.get("subject") or "").strip().casefold())
-    flagged = {copy(r) for r in rows if not_a_need(r)}
+    # not_a_need is pure: each listed row is judged once, here, and the filter reuses that
+    # answer for the same row object (the closure keeps the rows alive, so ids stay theirs).
+    judged = {id(r): (r, not_a_need(r)) for r in rows}
+    flagged = {copy(r) for r, need in judged.values() if need}
     flagged.discard(("", ""))
-    return lambda r: not_a_need(r) or copy(r) in flagged
+
+    def skip(r):
+        seen = judged.get(id(r))
+        need = seen[1] if seen is not None and seen[0] is r else not_a_need(r)
+        return need or copy(r) in flagged
+    return skip
+
+
+_request_line_lock = threading.Lock()
+# (classifier, {line: is a request}) for the mail lines of the latest important_email_rows call.
+_request_line_memo: tuple[object, dict[str, bool]] = (None, {})
+
+
+def _request_lines(bodies: list[str]) -> list[list[str]]:
+    """For each body, its lines that read as a request (important_message_reason).
+
+    The classifier is a pure function of the line and the mail cache changes little
+    between reads, so only lines not seen in the previous call are classified; every
+    reader of important_email_rows (the Day, the Brief, Needs you, the attention
+    runner) used to run it over every line of up to 200 bodies, holding the GIL each
+    time. Like imessage_tools._message_reasons, the memo keeps only the latest call's
+    lines, so nothing outlives the mail it came from."""
+    global _request_line_memo
+    from service.tools.imessage_tools import important_message_reason
+    with _request_line_lock:
+        owner, previous = _request_line_memo
+    if owner is not important_message_reason:
+        previous = {}
+    current: dict[str, bool] = {}
+    out = []
+    for body in bodies:
+        kept = []
+        for line in body.splitlines():
+            if line not in current:
+                current[line] = (previous[line] if line in previous
+                                 else bool(important_message_reason("Sender: " + line)))
+            if current[line]:
+                kept.append(line)
+        out.append(kept)
+    with _request_line_lock:
+        _request_line_memo = (important_message_reason, current)
+    return out
 
 
 def important_email_rows(snapshot, *, now=None):
@@ -201,7 +246,6 @@ def important_email_rows(snapshot, *, now=None):
     import time
     from service.tools.email_tools import (_MARKETING_SUBJECT, _NEWSLETTER_RE, RawEmailSnapshot, attention_mail_rows,
                                            critical_account_mail, digest_category)
-    from service.tools.imessage_tools import important_message_reason
     out = []
     if snapshot is None or type(snapshot) is RawEmailSnapshot:
         source = attention_mail_rows(snapshot, now=time.time() if now is None else now)
@@ -209,9 +253,10 @@ def important_email_rows(snapshot, *, now=None):
         source = getattr(snapshot, "rows", snapshot)
     rows = sorted(source, key=lambda r: r["ts"], reverse=True)[:200]
     skip = mass_mail_filter(rows)
+    pending = []         # (row, category, body or None when bulk), in order
     for row in rows:
         if critical_account_mail(row):
-            out.append((row, []))        # a critical account alert counts whoever sent it
+            pending.append((row, None, None))   # a critical account alert counts whoever sent it
             continue
         if skip(row):
             continue
@@ -220,7 +265,14 @@ def important_email_rows(snapshot, *, now=None):
         identity = f"{row.get('sender', '') or ''} {row.get('sender_address', '') or ''}"
         bulk = (category == "social" or bool(_MARKETING_SUBJECT.search(row.get("subject", "") or ""))
                 or bool(_NEWSLETTER_RE.search(identity)) or bool(_BULK_BODY.search(body)))
-        current_lines = [] if bulk else [line for line in body.splitlines() if important_message_reason("Sender: " + line)]
+        pending.append((row, category, None if bulk else body))
+    requests = iter(_request_lines([body for _row, category, body in pending
+                                    if category is not None and body is not None]))
+    for row, category, body in pending:
+        if category is None:
+            out.append((row, []))
+            continue
+        current_lines = [] if body is None else next(requests)
         if category not in {"attention", "school"} and not current_lines:
             continue
         out.append((row, current_lines))

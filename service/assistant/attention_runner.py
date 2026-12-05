@@ -437,9 +437,14 @@ def capture_sources() -> tuple[list[dict], list[dict], object, object]:
     _, school = mail_items(available)
     rows = []
     for row in available:
-        adapted, _ = mail_items([row])
-        if id(row) in selected or (adapted and adapted[0].id in school):
+        # The row's own adapted id is needed only when it isn't already selected and
+        # some mail counted as school: mail_items is pure, so skipping it changes nothing.
+        if id(row) in selected:
             rows.append(dict(row))
+        elif school:
+            adapted, _ = mail_items([row])
+            if adapted and adapted[0].id in school:
+                rows.append(dict(row))
     return list(records), rows, feed, mail
 
 

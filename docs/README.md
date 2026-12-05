@@ -57,6 +57,7 @@ Start with the root [README](../README.md) for what Harbor is and how to run it.
 - [build-release.md](build-release.md) — the sealed local candidate build.
 - [SIMULATION_QA.md](SIMULATION_QA.md) — the non-mutating release gate.
 - [DEBUGGING.md](DEBUGGING.md) — local problem reports, private trace history, and offline Today replay.
+- [PERFORMANCE.md](PERFORMANCE.md) — UI/backend speed: the perf harness (`scripts/perf/`) and before/after numbers.
 - [../TESTING.md](../TESTING.md) — manual test plan.
 - [google-cloud-setup.md](google-cloud-setup.md) — Google Cloud project, tester list and OAuth client for Connect Google.
 - [releases/](releases/) — curated release notes, one page per version; start with [0.1.10](releases/0.1.10.md).
