@@ -916,3 +916,26 @@ def test_brief_and_day_ask_for_what_setup_no_longer_does():
     # Setup's step no longer lists them.
     step = _body(_sources()["FirstRunSetupView.swift"], "private var permissionsStep: some View")
     assert "Mail & Notes" not in step and "Full Disk Access\"" not in step
+
+
+def test_day_calendar_sync_follows_its_long_lived_store():
+    """Day's calendar sync waits while a new event store holds fewer calendars than its long-lived
+    one (just after wake). That store is followed as CalendarReader and RemindersWriter follow theirs:
+    EventKit keeps it in step with Calendar and posts .EKEventStoreChanged on it, so a calendar or
+    account removed, or the chosen calendar deleted, ends a wait at once (the chosen one then falls
+    back to the default calendar) instead of at the next plan. It is never made again: a new store
+    just after wake is the partial one. Only a run that waited runs again, so Harbor's own writes,
+    which EventKit announces too, never start another."""
+    writer = _sources()["DayCalendarWriter.swift"]
+    made = _body(writer, "private func makeReferenceStore() -> EKEventStore")
+    assert "referenceStore = store" in made
+    assert "forName: .EKEventStoreChanged, object: store, queue: .main" in made
+    assert "self?.storeChanged()" in made
+    assert "referenceStore ?? makeReferenceStore()" in _body(writer, "private func expectedLoad(")
+    assert writer.count("makeReferenceStore()") == 2 and writer.count("referenceStore = ") == 1
+    assert "if waitingForLoad { start() }" in _body(writer, "private func storeChanged()")
+    run = _body(writer, "private func run() async")
+    assert run.count("waitingForLoad = result.waitedForLoad") == 2
+    apply = _body(writer, "nonisolated static func apply(")
+    held = apply[apply.index("guard DayCalendarSync.storeIsWhole("):apply.index("let from = ")]
+    assert "waitedForLoad: true" in held and "waitedForLoad" not in apply.replace(held, "")

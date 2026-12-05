@@ -291,6 +291,18 @@ import Foundation
               "a chosen calendar gone from both stores falls back as before")
         check(S.storeIsWhole(loaded: 2, expected: 0, chosenLoaded: false, chosenExpected: false),
               "a long-lived store that knows nothing yet lets the read through, as before")
+        // A calendar, an account or the chosen calendar removed elsewhere: the long-lived store follows
+        // Calendar (EKEventStoreChanged), so the wait ends once it has heard, never at a relaunch.
+        check(!S.storeIsWhole(loaded: 3, expected: 4, chosenLoaded: true, chosenExpected: true),
+              "a calendar removed: wait while the long-lived store still counts it")
+        check(S.storeIsWhole(loaded: 3, expected: 3, chosenLoaded: true, chosenExpected: true),
+              "then the run goes through")
+        check(S.storeIsWhole(loaded: 2, expected: 2, chosenLoaded: true, chosenExpected: true),
+              "an account removed with two of four calendars: the same")
+        check(!S.storeIsWhole(loaded: 3, expected: 4, chosenLoaded: false, chosenExpected: true),
+              "the chosen calendar deleted: wait while the long-lived store still has it")
+        check(S.storeIsWhole(loaded: 3, expected: 3, chosenLoaded: false, chosenExpected: false),
+              "then it falls back to the default calendar, as before")
     }
 
     static func settingsAndPickerChecks() {

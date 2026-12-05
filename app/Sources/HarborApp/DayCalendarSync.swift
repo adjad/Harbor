@@ -200,7 +200,9 @@ enum DayCalendarSync {
     /// only some accounts (CalendarReader.loadIsPartial): this Mac's events in the rest would look
     /// missing, so every block would be written again (into the default calendar when the chosen one is
     /// missing too), and the one removal would leave them behind. `expected` and `chosenExpected` come
-    /// from the writer's long-lived store; one that knows less lets the read through, as before.
+    /// from the writer's long-lived store; one that knows less lets the read through, as before. That
+    /// store follows Calendar (EKEventStoreChanged), so a calendar or account removed, or the chosen
+    /// calendar deleted, holds a run back only until it has heard; a held-back run is tried again then.
     static func storeIsWhole(loaded: Int, expected: Int, chosenLoaded: Bool, chosenExpected: Bool) -> Bool {
         loaded >= expected && (chosenLoaded || !chosenExpected)
     }

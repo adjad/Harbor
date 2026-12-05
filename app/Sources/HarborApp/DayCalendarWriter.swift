@@ -20,7 +20,8 @@ import Foundation
 //   its own, only when the person turns the sync on.
 // - IMPORTANT: one run at a time. A plan that arrives meanwhile is run right after.
 // - IMPORTANT: a run's new event store that has loaded fewer calendars than the long-lived one
-//   (just after wake) writes and removes nothing; the next plan tries again.
+//   (just after wake) writes and removes nothing; it tries again when Calendar changes, or at the
+//   next plan. The long-lived store is never made again: a new one just after wake is the partial one.
 
 extension TodayPlan {
     /// Day's blocks as the sync reads them.
@@ -66,6 +67,9 @@ final class DayCalendarWriter {
     /// Kept for the life of the app and only counted, so a run can tell a new store that has not
     /// loaded every calendar yet (DayCalendarSync.storeIsWhole). Made once Calendar is allowed.
     private var referenceStore: EKEventStore?
+    private var referenceObserver: NSObjectProtocol?
+    /// The last run wrote nothing because its new store had not loaded every calendar.
+    private var waitingForLoad = false
 
     private init() {}
 
@@ -111,6 +115,7 @@ final class DayCalendarWriter {
                 Self.apply(.removeAll, calendarID: chosen, now: now, install: install,
                            expectedCalendars: expectedCalendars, chosenExpected: chosenExpected)
             }.value
+            waitingForLoad = result.waitedForLoad
             // Cleared only once the removal went through: with Calendar access gone it fails at
             // once (no EventKit work), and the next plan tries again (Auditor, b37a4421).
             if result.problem == nil { DayCalendarSyncSettings.setWroteEvents(false) }
@@ -130,6 +135,7 @@ final class DayCalendarWriter {
             Self.apply(.sync(wanted: wanted, scope: scope, canRemove: canRemove), calendarID: chosen, now: now,
                        install: install, expectedCalendars: expectedCalendars, chosenExpected: chosenExpected)
         }.value
+        waitingForLoad = result.waitedForLoad
         problem = result.problem
         if result.changed { didWrite?() }
     }
@@ -138,10 +144,30 @@ final class DayCalendarWriter {
     /// Without full access nothing is made or read, and the run's own access check answers.
     private func expectedLoad(chosen: String?) -> (calendars: Int, hasChosen: Bool) {
         guard Self.fullAccess else { return (0, false) }
-        let store = referenceStore ?? EKEventStore()
-        referenceStore = store
+        let store = referenceStore ?? makeReferenceStore()
         let hasChosen = chosen.map { store.calendar(withIdentifier: $0) != nil } ?? false
         return (store.calendars(for: .event).count, hasChosen)
+    }
+
+    /// The long-lived store, made once and followed as CalendarReader and RemindersWriter follow
+    /// theirs: EventKit keeps it in step with Calendar and posts .EKEventStoreChanged on it. A calendar
+    /// or account removed leaves its count then, and a deleted chosen calendar leaves it too, so the
+    /// run falls back to the default calendar as before. Never made again, and never reset (reset is a
+    /// new store): a store made just after wake is the partial one this guards against.
+    private func makeReferenceStore() -> EKEventStore {
+        let store = EKEventStore()
+        referenceStore = store
+        referenceObserver = NotificationCenter.default.addObserver(
+            forName: .EKEventStoreChanged, object: store, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.storeChanged() }
+        }
+        return store
+    }
+
+    /// A run that waited for Calendar to load runs again as soon as Calendar changes, not at the next
+    /// plan. One that went through does not: Harbor's own writes are announced too.
+    private func storeChanged() {
+        if waitingForLoad { start() }
     }
 
     // MARK: EventKit
@@ -154,6 +180,8 @@ final class DayCalendarWriter {
     struct Result: Sendable {
         var changed = false
         var problem: String?
+        /// Nothing was done because the new store had not loaded every calendar yet.
+        var waitedForLoad = false
     }
 
     nonisolated static var fullAccess: Bool { EKEventStore.authorizationStatus(for: .event) == .fullAccess }
@@ -168,8 +196,9 @@ final class DayCalendarWriter {
         guard DayCalendarSync.storeIsWhole(loaded: store.calendars(for: .event).count, expected: expectedCalendars,
                                            chosenLoaded: chosenLoaded, chosenExpected: chosenExpected) else {
             // Partly loaded (just after wake): nothing is written or removed, and with a problem the
-            // removal keeps its flag. The next plan tries again.
-            return Result(problem: "Calendar is still loading. Harbor will add your blocks once it has.")
+            // removal keeps its flag. The next change in Calendar, or the next plan, tries again.
+            return Result(problem: "Calendar is still loading. Harbor will add your blocks once it has.",
+                          waitedForLoad: true)
         }
         let from = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: now)).addingTimeInterval(-86400)
         let until = from.addingTimeInterval(60 * 86400)
