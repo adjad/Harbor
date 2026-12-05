@@ -719,7 +719,7 @@ def _still_ok_for(request_id: str, key: str):
         if not isinstance(person, dict) or person.get("status") == "blocked":
             return False
         if request_id:
-            return request_id in state["requests"]
+            return request_id in state["requests"] and bool(cfg["kinds"].get(K.REQUEST_MEETING))
         return person.get("status") == "approved" and bool(person.get("auto_accept")) \
             and bool(cfg["kinds"].get(K.REQUEST_MEETING))
     return check
@@ -1130,6 +1130,10 @@ async def decide_request(request_id: str, decision: str) -> dict:
                        "asker_id": record["asker_id"], "asker_name": record.get("name", ""),
                        "kind": kind, "outcome": "owner_declined", "shared": text, "reason": ""})
             return {"ok": True}
+        # Only the switches: a block or a removal already dropped the request, and a "once"
+        # asker's request stays answerable after their day ends.
+        if not _switches_on(cfg, record["platform"], record["key"], kind):
+            return {"ok": False, "error": "That's turned off in Settings › Apps. Decline it instead."}
         if start <= ctx.now:
             return {"ok": False, "error": "That time has passed. Decline it instead."}
         if ctx.now - float(record.get("approving_at") or 0) < store.HOLD_TTL_S:
@@ -1189,27 +1193,37 @@ def _mark_approving(request_id: str, when: float) -> None:
 
 # --- what waits for the bot to post ----------------------------------------------------------
 
-def _allowed_later(state: dict, cfg: dict, platform: str, key, kind, now: float) -> bool:
-    """Checked again for every later reply, when it is handed out: the feature, the app, the
-    question type and the person are all still allowed."""
+def _switches_on(cfg: dict, platform: str, key, kind) -> bool:
+    """The feature, the app and the question type are all still switched on."""
     if not (cfg["enabled"] and cfg["owner_name"] and cfg["platforms"].get(platform, {}).get("enabled")):
         return False
     if not isinstance(key, str) or not key.startswith(platform + "|"):
         return False
-    if kind not in K.ALL or (kind != K.HELP and not cfg["kinds"].get(K.toggle_for(kind))):
+    return kind in K.ALL and (kind == K.HELP or bool(cfg["kinds"].get(K.toggle_for(kind))))
+
+
+def _allowed_later(state: dict, cfg: dict, platform: str, key, kind, now: float) -> bool:
+    """Checked again for every later reply, when it is handed out: the feature, the app, the
+    question type and the person are all still allowed."""
+    if not _switches_on(cfg, platform, key, kind):
         return False
     return _status(state, key, now) in ("approved", "once", "once_used")
 
 
 def purge_disabled(state: dict, cfg: dict, now: float) -> None:
-    """After a settings change: drop queued replies and "tell me when free" requests that are
-    no longer allowed (the feature, an app or a question type turned off)."""
+    """After a settings change: drop queued replies, "tell me when free" requests and
+    meeting or move requests that are no longer allowed (the feature, an app or a question
+    type turned off)."""
     state["outbox"] = [o for o in state["outbox"] if isinstance(o, dict)
                        and _allowed_later(state, cfg, o.get("platform"), o.get("key"), o.get("kind"), now)]
     state["watches"] = {k: w for k, w in state["watches"].items() if isinstance(w, dict)
                         and _allowed_later(state, cfg, w.get("platform"), k, K.NOTIFY_FREE, now)}
     state["confirms"] = {k: c for k, c in state["confirms"].items() if isinstance(c, dict)
                          and _allowed_later(state, cfg, k.split("|", 1)[0], k, K.CANCEL_MEETING, now)}
+    # Requests check only the switches; blocks and removals drop them in store.purge_person.
+    state["requests"] = {i: r for i, r in state["requests"].items() if isinstance(r, dict)
+                         and _switches_on(cfg, r.get("platform"), r.get("key"),
+                                          K.MOVE_MEETING if r.get("kind") == "move" else K.REQUEST_MEETING)}
 
 
 def _drain_sync(platform: str) -> list[Delivery]:

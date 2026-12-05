@@ -830,6 +830,57 @@ def test_b1_block_remove_and_switching_off_purge_what_waits(world):
     assert store.load_state()["watches"] == {}
 
 
+def test_switching_meetings_off_drops_waiting_requests(world):
+    from service.delegate.api import router
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    turn_on(kinds={K.REQUEST_MEETING: True, K.CANCEL_MEETING: True})
+    approve()
+    meet = ask("book 30 minutes with Sam tomorrow at 2pm").follow_up.split(":", 1)[1]
+    # Turned off directly (no purge, as in a race with the owner's Approve): refused, kept.
+    store.save_settings({"kinds": {K.REQUEST_MEETING: False}}, today="2026-12-09")
+    result = asyncio.run(engine.decide_request(meet, "approve"))
+    assert result["ok"] is False and "turned off" in result["error"]
+    assert world.created == [] and meet in store.load_state()["requests"]
+    # Through Settings: the waiting request goes with the switch.
+    assert client.post("/delegate/settings", json={"kinds": {K.REQUEST_MEETING: False}}).status_code == 200
+    assert store.load_state()["requests"] == {}
+    assert asyncio.run(engine.decide_request(meet, "approve"))["ok"] is False
+    assert world.created == [] and asyncio.run(delegate.drain("slack")) == []
+    # A move request goes when "Move or cancel" is turned off.
+    client.post("/delegate/settings", json={"kinds": {K.REQUEST_MEETING: True}})
+    meet = ask("book 30 minutes with Sam tomorrow at 2pm").follow_up.split(":", 1)[1]
+    assert asyncio.run(engine.decide_request(meet, "approve"))["ok"]
+    asyncio.run(delegate.drain("slack"))
+    move = ask("move my meeting to friday at 4pm").follow_up.split(":", 1)[1]
+    assert move in store.load_state()["requests"]
+    client.post("/delegate/settings", json={"kinds": {K.CANCEL_MEETING: False}})
+    assert store.load_state()["requests"] == {}
+    assert asyncio.run(engine.decide_request(move, "approve"))["ok"] is False and world.moved == []
+    # Still on: a waiting request survives an unrelated change.
+    approve(asker="U200")
+    other = ask("book 15 minutes with Sam tomorrow at 3pm", asker="U200").follow_up.split(":", 1)[1]
+    client.post("/delegate/settings", json={"kinds": {K.NOTIFY_FREE: False}})
+    assert other in store.load_state()["requests"]
+
+
+def test_a_once_askers_request_stays_approvable_after_their_day(world):
+    from service.delegate.api import router
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    approve(status="once", once_until=at(10, 0), used=False)
+    meet = ask("book 30 minutes with Sam tomorrow at 2pm").follow_up.split(":", 1)[1]
+    world.now = at(10, 8)                     # the next morning: the "once" grant has ended
+    client.post("/delegate/settings", json={"kinds": {K.NOTIFY_FREE: False}})
+    assert meet in store.load_state()["requests"]
+    assert asyncio.run(engine.decide_request(meet, "approve")) == {"ok": True}
+    (made,) = world.created
+    assert made["start_ts"] == at(10, 14)
+
+
 AVAILABILITY_NOT_BOOKING = [
     "is Sam free to meet tomorrow at 2pm?", "would Sam have time for a call friday?",
     "is it possible to grab a call?", "when can I get some time with Sam?",
