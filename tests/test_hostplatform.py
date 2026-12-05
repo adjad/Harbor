@@ -326,6 +326,59 @@ def test_questions_about_harbor_get_the_linux_answer(monkeypatch):
     assert "Linux build" in asyncio.run(misc_t1.harbor_status(topic="sync"))
 
 
+@pytest.mark.parametrize("query, tools", [
+    # A word inside another word, or a file kind, is not a question about that ability.
+    ("can you edit text files?", []),
+    ("can you read a text file for me?", []),
+    ("can you open a text editor?", []),
+    ("what can you do with my context", []),
+    ("can you prevent typos in a file?", []),
+    ("can you eventually learn this?", []),
+    ("can you help with my history essay?", []),
+    ("can you help me study for a history test?", []),
+    ("can you open a notebook file?", []),
+    ("write some footnotes", []),
+    ("noted, thanks", []),
+    # The abilities themselves still get their sentence.
+    ("can you send texts?", ["view_messages"]),
+    ("can you text Dana?", ["view_messages"]),
+    ("can you send a text to Dana?", ["view_messages"]),
+    ("can you read my text messages?", ["view_messages"]),
+    ("do you do texting?", ["view_messages"]),
+    ("can you write plain text?", ["view_messages"]),
+    ("send texts and read my email?", ["view_emails", "view_messages"]),
+    ("can you add an event to my calendar?", ["get_upcoming"]),
+    ("what events do I have today?", ["get_upcoming"]),
+    ("can you set a reminder?", ["add_reminder"]),
+    ("can you set a timer?", ["set_timer"]),
+    ("can you search my notes?", ["search_notes"]),
+    ("make a note for me", ["search_notes"]),
+    ("can you look up a contact?", ["lookup_contact"]),
+    ("can you search my browser history?", ["search_browser_history"]),
+    ("can you read my browser history file?", ["search_browser_history"]),
+    ("what's in my browsing history?", ["search_browser_history"]),
+    ("can you search my history?", ["search_browser_history"]),
+    ("can you search my history for the recipe site?", ["search_browser_history"]),
+    ("can you summarize my chat history?", ["search_browser_history"]),
+    ("tell me the history of Rome", ["search_browser_history"]),
+    ("can you do a history search?", ["search_browser_history"]),
+    ("open my history page", ["search_browser_history"]),
+    ("delete history items", ["search_browser_history"]),
+    ("can you help with my history homework?", []),
+    ("I have a history class at noon", []),
+    ("do you use skills?", ["use_skill"]),
+    ("can you check my gmail?", ["view_emails"]),
+])
+def test_linux_ability_sentences_match_whole_words(monkeypatch, query, tools):
+    import service.tools  # noqa: F401
+    from service.tools import misc_t1
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    text = misc_t1.harbor_capabilities(query=query)
+    assert text.endswith(hostplatform.LINUX_ABOUT)
+    said = [line for line in text[:-len(hostplatform.LINUX_ABOUT)].split("\n\n") if line]
+    assert said == list(dict.fromkeys(hostplatform.MAC_ONLY_TOOLS[t] for t in tools))
+
+
 def test_mac_only_reason_names_real_tools():
     import service.skills.tools  # noqa: F401 - registers use_skill
     import service.tools  # noqa: F401 - registers every built-in tool
