@@ -206,6 +206,32 @@ def test_day_and_needs_you_carry_the_chat_with_its_open_link():
     assert len(needs[0]["fingerprint"]) == 24 and needs[0]["id"].startswith("chats:")
 
 
+def _chat_and_mail_evidence(chats, emails):
+    chat_records = [dict(id=f"chats:c{n}", title=f"Can you check item {n}?", quote=f"Can you check item {n}?",
+                         reference=f"slack:C100:m{n}", received_ts=NOW - 600 - n, sender=f"Sam Lee{n}",
+                         person=True, replied=False, app="Slack", chat="#proj7", url="",
+                         review_reason="Needs you in Slack; review the original before choosing an action.")
+                    for n in range(chats)]
+    mail_records = [dict(id=f"email:e{n}", title=f"Budget question {n}", quote=f"Could you send the budget {n}?",
+                         reference=f"mail:e{n}", received_ts=NOW - 3600 - n, sender=f"Dana Fox{n}",
+                         person=True, replied=False, review_reason="A person wrote to you; review the reply.")
+                    for n in range(emails)]
+    return {"chats": dict(ready=True, records=chat_records), "email": dict(ready=True, records=mail_records)}
+
+
+@pytest.mark.parametrize("chats", [8, 90])
+def test_chats_rank_after_mail_in_the_day_and_needs_you(chats):
+    day = datetime.fromtimestamp(NOW, ZoneInfo(ZONE)).date().isoformat()
+    workspace = daily_workspace.assess(day, ZONE, _state(day), _chat_and_mail_evidence(chats, 5), now=NOW)
+    sources = [i["source"] for i in workspace["attention"]]
+    assert sources[:5] == ["email"] * 5 and set(sources[5:]) == {"chats"}
+    assert [i["kind"] for i in workspace["needs_you"]["items"]][:4] == ["mail"] * 4
+    # The review block's first members are the emails, not eight Slack messages.
+    reviews = [b for b in workspace["proposed_plan"]["blocks"] if b.get("members")]
+    assert len(reviews) == 1
+    assert all(m["sender"].startswith("Dana Fox") for m in reviews[0]["members"][:5])
+
+
 def test_day_has_no_chat_row_when_nothing_is_connected():
     assert chat_attention.platforms() == ()
     assert chat_attention.day_evidence(NOW) is None
