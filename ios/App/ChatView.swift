@@ -209,6 +209,10 @@ private struct MessageRow: View {
                 } else if !message.text.isEmpty {
                     Text(Self.markdown(message.text))
                         .textSelection(.enabled)
+                        // Behind the link rule in `markdown`: nothing but a web page opens from an answer.
+                        .environment(\.openURL, OpenURLAction { url in
+                            MarkdownLinks.mayOpen(url) ? .systemAction : .discarded
+                        })
                 }
                 if let failure = message.failure {
                     Label(failure, systemImage: "exclamationmark.triangle")
@@ -222,9 +226,12 @@ private struct MessageRow: View {
         }
     }
 
+    /// An answer can repeat mail or a web page Harbor read: a link that opens anything
+    /// but a web page, or whose label names another site, is shown as plain text.
     private static func markdown(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(text)
+        guard let parsed = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        else { return AttributedString(text) }
+        return MarkdownLinks.safe(parsed)
     }
 }
 
