@@ -930,7 +930,7 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         # A card already shown stays until its ask is handled, dismissed or
         # changed; this cycle's cards are added after it, never reshuffled.
         cards = stable.carry(shown, cards, items=items_by_id, withheld=withheld_ids, gone=dismissed,
-                             suppressed=suppressed_now, done_todos=set(decided["done"]), now=now,
+                             suppressed=suppressed_now, done_todos=decided["done"], now=now,
                              since=float(previous.get("as_of") or now), limit=prepare_mod.MAX_CARDS, tz=tz,
                              # A light cycle stamps as_of but builds no cards: an ask is new
                              # to the cards if it arrived after this account's last build.
@@ -1880,6 +1880,8 @@ def snapshot(*, account: str | None = None, now: float | None = None, tz: str | 
     merged = without_passed_events(merged, now, tz)
     for todo_id_, entry in done.items():
         if todo_id_ in merged:
+            if not stable.done_covers(entry, merged[todo_id_].get("asks")):
+                continue                 # someone wrote again: a new ask, still open
             merged[todo_id_]["done"] = True
             merged[todo_id_]["card_id"] = None
         elif isinstance(entry.get("todo"), dict):
@@ -1889,7 +1891,8 @@ def snapshot(*, account: str | None = None, now: float | None = None, tz: str | 
         todo["added_to_day"] = todo["id"] in added
     handled_asks = store.suppressed_fingerprints() if hasattr(store, "suppressed_fingerprints") else set()
     dismissed_ids = set(store.decisions()["dismissed"]) | set(store.decisions()["fired"])
-    cards = [c for c in state.get("cards") or [] if c.get("todo_id") not in done
+    cards = [c for c in state.get("cards") or []
+             if not (c.get("todo_id") in done and stable.done_covers(done[c["todo_id"]], c.get("asks")))
              and not stable.is_gone(c, dismissed_ids, handled_asks)]
     cards = [{**c, "action": {**c["action"], "locked": "unknown"}} if store.locked(c, now) else c for c in cards]
     # A held slot that has started is no offer; the next cycle finds another.

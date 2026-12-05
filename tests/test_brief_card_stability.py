@@ -446,6 +446,86 @@ def test_unchecking_a_to_do_that_was_done_brings_it_back(store):
     assert "Sam Lee" in who(store)
 
 
+MOM_FIRST = (NOW - 7200, "Mom", "Mom: let's talk tmrw")
+MOM_AGAIN = (NOW - 600, "Mom", "Mom: can you bring the charger on saturday?")
+
+
+def brief(store, now=NOW):
+    return cycle.snapshot(now=now, tz=TZ, store=store, schedule_fn=lambda n, z: SCHEDULE, own=ME, linked={JUDGE})
+
+
+def moms(view):
+    return ([(t["done"], t["title"]) for t in view["todos"] if t["who"] == "Mom"],
+            [c["id"] for c in view["cards"] if c["sources"][0]["who"] == "Mom"])
+
+
+@pytest.mark.parametrize("handled_by", ["checked off", "reply sent"])
+def test_a_new_ask_in_a_conversation_whose_to_do_was_done_is_open_with_its_card(store, handled_by):
+    """A to-do is named by its conversation; a done mark covers the ask it was
+    about. When the same person writes again, the new ask is not shown checked
+    and its card is not hidden."""
+    model = Counting()
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST]), force=True, now=NOW - 3600)
+    todo = next(t for t in store.state()["todos"] if t["who"] == "Mom")
+    card = next(c for c in cards(store) if c["sources"][0]["who"] == "Mom")
+    if handled_by == "checked off":
+        store.set_todo_done(todo, True, now=NOW - 3000)
+    else:
+        store.record_fire(card, {"status": "succeeded"}, now=NOW - 3000)
+    store = reopen(store)
+    assert moms(brief(store, NOW - 2900)) == ([(True, todo["title"])], [])
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST, MOM_AGAIN]), force=True)
+    new = next(t for t in store.state()["todos"] if t["who"] == "Mom")
+    assert new["id"] == todo["id"] and new["asks"] != todo["asks"]
+    done, shown = moms(brief(store))
+    assert done == [(False, new["title"])], "the new ask arrived already checked off"
+    assert shown and shown == [c["id"] for c in cards(store) if c["sources"][0]["who"] == "Mom"]
+    # The next cycle keeps the card the user saw: it is carried, not dropped and rebuilt.
+    seen = next(c for c in cards(store) if c["id"] == shown[0])["seen_at"]
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST, MOM_AGAIN]), force=True, now=NOW + 60)
+    assert [c["id"] for c in cards(store) if c["sources"][0]["who"] == "Mom"] == shown
+    assert moms(brief(store, NOW + 60)) == ([(False, new["title"])], shown)
+    assert seen == NOW and next(c for c in cards(store) if c["id"] == shown[0])["seen_at"] == NOW + 60
+    # Checking the new ask off covers it.
+    store.set_todo_done(new, True, now=NOW + 120)
+    assert moms(brief(store, NOW + 180)) == ([(True, new["title"])], [])
+
+
+def test_a_done_record_from_an_older_build_still_checks_its_to_do_off(store):
+    """Stored before a done mark named its asks: it covers its to-do by id, as before."""
+    model = Counting()
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST]), force=True)
+    todo = next(t for t in store.state()["todos"] if t["who"] == "Mom")
+    with store._lock:
+        data = store.decisions()
+        data["done"][todo["id"]] = {"at": NOW, "todo": {k: v for k, v in todo.items()
+                                                        if k not in ("asks", "fingerprints")}}
+        store._write("decisions.json")
+    store = reopen(store)
+    assert moms(brief(store)) == ([(True, todo["title"])], [])
+    old = next(c for c in cards(store) if c["sources"][0]["who"] == "Mom")
+    kept = stable.carry([old], [], items={}, withheld=set(), gone=set(), suppressed=set(),
+                        done_todos=store.decisions()["done"], now=NOW, since=NOW, limit=5)
+    assert kept == []
+
+
+def test_carry_drops_a_card_only_for_the_ask_its_to_do_was_done_for():
+    old = {"id": "card:a", "todo_id": "todo:a", "asks": ["ask:messages:a@200"], "seen_at": NOW,
+           "sources": [{"kind": "messages", "ref": "messages:a", "who": "Ann"}],
+           "action": {"method": "text_reply", "draft": "Sure."}}
+    item = {"id": "messages:a", "source": "messages", "received_ts": 200}
+
+    def keep(done):
+        return [c["id"] for c in stable.carry([old], [], items={"messages:a": item}, withheld=set(), gone=set(),
+                                              suppressed=set(), done_todos=done, now=NOW, since=NOW, limit=5)]
+    assert keep({}) == ["card:a"]
+    assert keep({"todo:a": {"at": NOW, "todo": {"asks": ["ask:messages:a@100"]}}}) == ["card:a"]
+    assert keep({"todo:a": {"at": NOW, "todo": {"asks": ["ask:messages:a@200"]}}}) == []
+    assert keep({"todo:a": {"at": NOW, "todo": {"title": "Reply to Ann"}}}) == []      # an older build's record
+    assert keep({"todo:a": {"at": NOW}}) == []
+    assert keep({"todo:a"}) == []                                                     # ids only, as before
+
+
 def test_standing_reply_cards_do_not_starve_a_new_ask(store):
     """Five reply cards already fill the Brief; someone new writes. The new ask gets a card
     (the standing ones are not reshuffled among themselves), and the card left out stays a to-do."""
