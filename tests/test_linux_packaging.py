@@ -188,7 +188,7 @@ def _shell_tools_refusal(scratch: Path) -> str | None:
     for tool, *arguments in harmless:
         path = shutil.which(tool)
         if path is None:
-            return f"needs {tool}"
+            return f"needs {tool} (not found, or hidden by this sandbox)"
         try:
             subprocess.run([path, *arguments], capture_output=True, timeout=30)
         except (OSError, subprocess.SubprocessError):
@@ -199,8 +199,12 @@ def _shell_tools_refusal(scratch: Path) -> str | None:
 def test_shell_tools_probe_reports_a_refused_tool(tmp_path, monkeypatch):
     def refuse(*args, **kwargs):
         raise PermissionError("denied")
+    # The Simulation QA sandbox hides the tools as well, so the lookup is faked too.
+    monkeypatch.setattr(shutil, "which", lambda tool: "/usr/bin/" + tool)
     monkeypatch.setattr(subprocess, "run", refuse)
     assert "refused" in _shell_tools_refusal(tmp_path)
+    monkeypatch.setattr(shutil, "which", lambda tool: None)
+    assert _shell_tools_refusal(tmp_path) == "needs readlink (not found, or hidden by this sandbox)"
 
 
 def test_packaged_command_runs_from_a_path_with_spaces(inputs, tmp_path):
