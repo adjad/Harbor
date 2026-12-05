@@ -6,6 +6,7 @@ All notable changes to Harbor are documented here.
 
 ### Added
 - **8 GB Macs**: Harbor now runs on Macs with 8 GB of memory. Setup offers Gemma 4 E2B there (a 3.9 GB download), the smaller sibling of Harbor's usual model, with the same settings and a 16k-token context window; replies are quicker but less accurate on harder requests, and it is marked not validated until it has been through Harbor's tool test. On 16 GB and up it is listed as a lighter choice, and Gemma Harbor stays the recommendation.
+- **Gemma 4 E2B on iPhone**: the iPhone app can run Gemma 4 E2B on the phone itself, so iPhones with 8 GB of memory (iPhone 15 Pro and later) can chat with no Mac nearby. Download it in Settings straight from Hugging Face (3.8 GB, every file checked) or copy it from your Mac as before. Ling stays available on 12 GB iPhones.
 
 ### Fixed
 - **Text me now turns on.** Turning it on before saving a number sent an empty number, Harbor refused it and the switch flipped back off, so it looked like nothing happened. Now the switch stays on and asks for your number; Save or Return finishes. A number typed but not saved is saved when you turn it on. Your Apple ID is named as a suggestion instead of sitting grey in the field, where it looked filled in, and any refusal is shown in words under the number.

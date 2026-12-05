@@ -48,7 +48,6 @@ func textMeFlowChecks(_ check: (Bool, String) -> Void) {
           "a validation list becomes a line that says what to type")
     check(TextMeFlow.refusal(detail: nil).contains("iMessage email address"), "no detail still says what to type")
     check(TextMeFlow.askForNumberLine.contains("Save or Return"), "the wait says how to finish")
-    check(TextMeFlow.lostLine.contains("nothing changed"), "a lost reply says nothing changed")
 
     // A lost reply (or a 500) is judged by a fresh read against what was asked for.
     let landed = TextMeFlow.afterLostReply(enabled: true, handle: "+1 555 010 0199", kinds: nil,
@@ -63,6 +62,13 @@ func textMeFlowChecks(_ check: (Bool, String) -> Void) {
     check(TextMeFlow.afterLostReply(enabled: true, handle: "+15550100199", kinds: nil, reread: nil) == .unconfirmed,
           "no reply and no read cannot be confirmed")
     check(TextMeFlow.unconfirmedLine == "Couldn't confirm the change. Check again.", "the unconfirmed line says to check")
+    // A re-read that got through and shows the old setting says the change didn't save, never
+    // that the service couldn't be reached; only a failed re-read says to check again.
+    check(TextMeFlow.lostReplyLine(.unchanged) == "That change didn't save. Nothing changed.",
+          "a re-read that differs says the change didn't save")
+    check(!TextMeFlow.lostReplyLine(.unchanged)!.contains("reach"), "the service answered, so never 'couldn't reach'")
+    check(TextMeFlow.lostReplyLine(.unconfirmed) == TextMeFlow.unconfirmedLine, "a failed re-read says to check again")
+    check(TextMeFlow.lostReplyLine(.saved) == nil, "a write that landed shows the saved line, not an error")
     check(TextMeFlow.afterLostReply(enabled: true, handle: "+15550100199", kinds: ["events": true],
                                     reread: (enabled: true, handle: "+15550100199", kinds: ["events": true, "urgent": true]))
           == .saved, "a kind that landed is saved")

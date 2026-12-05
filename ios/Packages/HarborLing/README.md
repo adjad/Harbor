@@ -166,3 +166,34 @@ The first generation in a fresh process is much slower: 11 tok/s prefill and 28 
 - **First-use latency.** JIT kernel compilation makes the first turn slow. Run a 1-token warm-up after `load()`.
 - **Tokenizer.** The tokenizer is swift-transformers 1.3.5 and the template engine is swift-jinja 2.5.2. Prompt ids matched Python for the three prompts, but tool-calling templates (the `tools` branch) were not exercised. The hand-ported fallback covers tool-free chats only.
 - **Sampling is temperature + top-k only.** `top_p` from `generation_config.json` is not applied.
+
+## Gemma 4 (`GemmaRuntime`)
+
+For 8 GB iPhones the app can run Gemma 4 E2B (`model_type: gemma4`) instead of Ling. Nothing is
+ported: `GemmaRuntime` builds mlx-swift-lm 3.32.3's `Gemma4Model` (nested `text_config`,
+per-layer embeddings, 20 KV-shared layers, mixed per-layer quantization from
+`config.json["quantization"]`) and only adds:
+
+- **A text-only loader.** mlx-swift-lm's `loadWeights` globs `model*.safetensors`, which also
+  matches the `model-mtp.safetensors` drafter (its `language_model.mtp.*` keys would fail
+  `verify: .all`), and it reads every tensor before `sanitize` drops the vision/audio towers
+  (~0.95 GB). `GemmaRuntime` loads `model.safetensors` (or the index's shards) lazily, keeps the
+  `language_model.*` tensors (2,777,635,398 bytes for E2B oQ4e), then sanitizes, quantizes,
+  verifies and evaluates.
+- **Prefill without prompt logits.** All prompt tokens but the last are prefilled in 512-token
+  chunks evaluating only the caches; the last token runs alone, so the 262,144-wide logits are
+  computed for one row.
+- **Chat.** The checkpoint's `chat_template.jinja` with `enable_thinking=false`, falling back to
+  `GemmaChatFormat.render` (a hand port for tool-free chats). `<|channel>…<channel|>` reasoning
+  spans are filtered from the stream. Stops at `<eos>`, `<turn|>` and generation_config's ids.
+  Sampling: `TopPSampler` with the caller's temperature (0.8 in the app), top-p 0.95, top-k 64.
+
+Smoke tool (loads ~2.8 GB; check free memory and never run it beside another engine):
+
+```bash
+parity/build.sh gemma "$WORK"
+"$WORK"/dd/Build/Products/Release/gemma-smoke ~/Desktop/OMLX_Model_Files/Jundot/gemma-4-E2B-it-oQ4e-mtp --tokens 20
+```
+
+It prints load time, greedy decode speed, MLX active/peak memory, max RSS, and whether the Jinja
+template and the hand-ported fallback produce the same prompt ids.

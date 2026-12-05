@@ -30,42 +30,48 @@ struct CloudEngine: ChatEngine {
 enum OnDeviceError: Error, LocalizedError {
     case unsupported
     case notInstalled
-    case notEnoughMemory(Int)
+    case unknownModel
+    case notEnoughMemory(OnDeviceModelKind, Int)
 
     var errorDescription: String? {
         switch self {
         case .unsupported:
             #if targetEnvironment(simulator)
-            "Ling needs a real iPhone GPU. The Simulator can't run it, so use Mac or Cloud here."
+            "On-device models need a real iPhone GPU. The Simulator can't run them, so use Mac or Cloud here."
             #else
-            "This build doesn't include the on-device Ling runtime."
+            "This build doesn't include the on-device runtime."
             #endif
         case .notInstalled:
-            "Ling isn't on this iPhone yet. Copy it from your Mac in Settings → iPhone."
-        case .notEnoughMemory(let bytes):
-            "Ling needs about 5.5 GB of memory but iOS is only giving Harbor \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .memory)). Close other apps, or check that the Increased Memory Limit entitlement is signed."
+            "No model is on this iPhone yet. Get one in Settings → iPhone."
+        case .unknownModel:
+            "The model on this iPhone isn't one Harbor can run. Delete it in Settings → iPhone and get Gemma or Ling."
+        case .notEnoughMemory(let kind, let bytes):
+            "\(kind.shortName) needs about \(ByteCountFormatter.string(fromByteCount: Int64(kind.requiredMemory), countStyle: .memory)) of memory but iOS is only giving Harbor \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .memory)). Close other apps, or check that the Increased Memory Limit entitlement is signed."
         }
     }
 }
 
 #if canImport(HarborLing)
-/// Keeps one Ling runtime alive across turns so the 4 GB of weights load once.
-actor LingHost {
-    static let shared = LingHost()
-    private var runtime: LingRuntime?
+/// Keeps one on-device runtime alive across turns so the weights load once. Only one model is
+/// ever resident: asking for a different folder (or model) unloads the old one first.
+actor OnDeviceHost {
+    static let shared = OnDeviceHost()
+    private var runtime: (any OnDeviceRuntime)?
     private var directory: URL?
-    private var registered = false
+    private var kind: OnDeviceModelKind?
 
-    func runtime(for directory: URL) async -> LingRuntime {
-        if !registered {
-            await LingRuntime.registerModelTypes()
-            registered = true
-        }
-        if let runtime, self.directory == directory { return runtime }
+    func runtime(for directory: URL, kind: OnDeviceModelKind) async -> any OnDeviceRuntime {
+        if let runtime, self.directory == directory, self.kind == kind { return runtime }
         await runtime?.unload()
-        let fresh = LingRuntime(modelDirectory: directory)
+        runtime = nil
+        let fresh: any OnDeviceRuntime
+        switch kind {
+        case .ling: fresh = LingRuntime(modelDirectory: directory)
+        case .gemma: fresh = GemmaRuntime(modelDirectory: directory)
+        }
         runtime = fresh
         self.directory = directory
+        self.kind = kind
         return fresh
     }
 
@@ -78,7 +84,14 @@ actor LingHost {
 struct OnDeviceEngine: ChatEngine {
     let modelDirectory: URL?
     var maxTokens = 1024
-    static let requiredMemory = 5_800_000_000
+
+    /// Ling's sampling temperature; Gemma uses Harbor's Gemma profile (0.8, top-p 0.95, top-k 64).
+    static func temperature(for kind: OnDeviceModelKind) -> Float {
+        switch kind {
+        case .ling: 0.6
+        case .gemma: 0.8
+        }
+    }
 
     func run(prompt: String, history: [ChatMessage], remoteSessionId: String?) -> AsyncThrowingStream<ChatEvent, Error> {
         AsyncThrowingStream { continuation in
@@ -86,15 +99,19 @@ struct OnDeviceEngine: ChatEngine {
                 do {
                     guard OnDeviceModel.isSupportedHere else { throw OnDeviceError.unsupported }
                     guard let modelDirectory else { throw OnDeviceError.notInstalled }
+                    // The installed folder's own config.json decides which runtime runs it.
+                    guard let kind = OnDeviceModelKind(modelDirectory: modelDirectory) else {
+                        throw OnDeviceError.unknownModel
+                    }
                     #if canImport(HarborLing)
-                    let runtime = await LingHost.shared.runtime(for: modelDirectory)
+                    let runtime = await OnDeviceHost.shared.runtime(for: modelDirectory, kind: kind)
                     if !(await runtime.isLoaded) {
-                        // Ling's footprint measured ~5.1–5.6 GB; loading without the headroom gets the app killed.
+                        // Loading without the headroom gets the app killed (see OnDeviceModelKind.requiredMemory).
                         let available = os_proc_available_memory()
-                        guard available == 0 || available >= Self.requiredMemory else {
-                            throw OnDeviceError.notEnoughMemory(available)
+                        guard available == 0 || available >= kind.requiredMemory else {
+                            throw OnDeviceError.notEnoughMemory(kind, available)
                         }
-                        continuation.yield(.status("Loading Ling…"))
+                        continuation.yield(.status("Loading \(kind.shortName)…"))
                         try await runtime.load()
                     }
                     continuation.yield(.status("Thinking…"))
@@ -102,7 +119,8 @@ struct OnDeviceEngine: ChatEngine {
                     let window = PhonePrompt.messages(system: PhonePrompt.system(engine: .onDevice),
                                                       history: history, characterBudget: 12_000)
                     let messages = window.map { LingMessage(role: $0["role"] ?? "user", content: $0["content"] ?? "") }
-                    for try await piece in await runtime.stream(messages, maxTokens: maxTokens, temperature: 0.6) {
+                    for try await piece in await runtime.stream(messages, maxTokens: maxTokens,
+                                                                temperature: Self.temperature(for: kind)) {
                         continuation.yield(.delta(piece))
                     }
                     continuation.yield(.done)

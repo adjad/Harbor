@@ -164,18 +164,20 @@ struct NotchSettingsTextMe: View {
                 // A lost reply may mean the write happened; only a fresh read can tell, by
                 // comparing what it shows with what was asked for.
                 let reread = await HarborClient().textMeState()
-                switch TextMeFlow.afterLostReply(enabled: enabled, handle: handle, kinds: kinds,
-                                                 reread: reread.map { ($0.enabled, $0.handle, $0.kinds) }) {
+                let outcome = TextMeFlow.afterLostReply(enabled: enabled, handle: handle, kinds: kinds,
+                                                        reread: reread.map { ($0.enabled, $0.handle, $0.kinds) })
+                switch outcome {
                 case .saved:
                     if let reread { confirm(reread, kinds: kinds) }
                 case .unchanged:
+                    // The read got through and shows the old setting: say it didn't save.
                     state = reread
-                    message = TextMeFlow.lostLine
+                    message = TextMeFlow.lostReplyLine(outcome)
                     messageIsError = true
                 case .unconfirmed:
                     // Neither reply nor read: the rows give way to Check, which reads again.
                     state = nil
-                    message = TextMeFlow.unconfirmedLine
+                    message = TextMeFlow.lostReplyLine(outcome)
                     messageIsError = true
                 }
             }

@@ -141,7 +141,8 @@ export instead of the headline. Debug Mode captures tool-internal model calls
 
 Fresh installs use **Gemma Harbor** (Gemma 4 E4B tuned for Harbor, 4-bit with multi-token prediction,
 `Neo-Arid/Gemma-Wisp`, about 5.6 GB). It is the model the first-run window downloads, and the engine's per-model
-settings for it (sampling, thinking, a 16k context window) are written by Harbor itself. The
+settings for it (sampling, thinking, a 32,000-token context window by default) are written by Harbor itself;
+Gemma 4 E2B on 8 GB Macs stays at 16,384 tokens. The
 Ling 3.0 tiny builds below remain available in the detailed setup guide
 (**Settings → Models → Setup guide...**).
 Existing role overrides and working models are preserved: a Mac that already has base Gemma 4 E4B
