@@ -266,17 +266,59 @@ _DAY_PLAN = re.compile(
     r"|\bmy\s+plans?\s+(?:for|on|this|next|today|tomorrow|tonight)\b"
     r"|\bwhat(?:['’]?s| is)\s+(?:up|on|going\s+on|happening|planned)\s+(?:for\s+|on\s+)?" + _WHEN,
     re.I)
+# "Add buy milk to my to-do list", "Clear my todo list": a request that changes
+# the list, said as the sentence's own verb. It is not a question about the day.
+_TODO_WRITE = re.compile(
+    r"(?:^|[.!?;]\s+)\W*(?:(?:please|pls|ok(?:ay)?|hey\s+harbor|harbor|and|also|now|then|just)[,\s]+)*"
+    r"(?:(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+)?|go\s+ahead\s+and\s+|i\s+(?:need|want)\s+you\s+to\s+)?"
+    r"(?:(?P<verb>add(?!\s+up\b)|put|append|stick|pop|jot(?:\s+down)?|write\s+down|include|save)\b"
+    r"(?P<what>[^.?!\n]{0,80}?)\b(?P<prep>to|on|onto|in|into)\s+"
+    r"|(?:remove|delete|take|cross|strike|check|tick|drop|erase|scratch|clear)\b[^.?!\n]{0,80}?\b(?:off(?:\s+of)?|from)\s+"
+    r"|(?:check|tick|cross)\s+off\b[^.?!\n]{0,80}?\b(?:on|in)\s+"
+    r"|mark\b[^.?!\n]{0,80}?\b(?:done|complete[d]?|finished|checked\s+off)\s+(?:on|in)\s+"
+    r"|(?:clear|empty|wipe|erase|delete|reset)\s+(?:out\s+)?)"
+    r"my\s+(?:to-?do|todo)s?(?:\s+list)?\b", re.I)
+# "Add what's on my to-do list to my calendar", "Write down everything on my
+# to-do list", "Put the stuff on my to-do list in order": the list is where the
+# things are, not where they go, so the sentence still reads the list.
+_TODO_THERE = re.compile(r"(?:['’]s|\b(?:is|are|was|were|left))$", re.I)
+_TODO_ALL = re.compile(r"(?:(?:all\s+(?:of\s+)?)?the\s+)?(?:what|whatever|everything|anything|all|stuff|items?|things?)",
+                       re.I)
+_TODO_ELSEWHERE = re.compile(r"\s+(?:in(?:to)?|on(?:to)?|to)\b", re.I)
+
+
+def _todo_change(match: re.Match) -> str:
+    """A blank in place of a change to the to-do list; the words unchanged
+    when the list is only where the things named are."""
+    prep = (match.group("prep") or "").lower()
+    if match.group("verb") and prep in ("on", "in"):
+        what = match.group("what").strip()
+        if _TODO_THERE.search(what):
+            return match.group(0)
+        if _TODO_ALL.fullmatch(what):
+            # "Put everything on my to-do list" puts it there; with another
+            # place after the list ("… in order", "… on my calendar") it reads it.
+            putting = re.match(r"put|stick|pop", match.group("verb"), re.I)
+            if not putting or _TODO_ELSEWHERE.match(match.string, match.end()):
+                return match.group(0)
+    return " "
+
+
+def _asks_day_plan(text: str) -> bool:
+    # What is left once a change to the to-do list is set aside may still ask
+    # about the day ("Add milk to my to-do list and plan my day").
+    return bool(_DAY_PLAN.search(_TODO_WRITE.sub(_todo_change, normalize_day_words(text))))
 
 
 def day_plan_question(prompt: str, previous: str = "") -> bool:
     """"What should I do today?", "what's on friday?" and their paraphrases:
     one get_my_day_plan read answers it better than four separate source
     reads. A bare follow-up ("and saturday?") counts when the previous user
-    prompt was one."""
-    if _DAY_PLAN.search(normalize_day_words(prompt)):
+    prompt was one. A change to the to-do list is not one."""
+    if _asks_day_plan(prompt):
         return True
     return bool(previous and _DAY_FOLLOWUP.match(normalize_day_words(prompt).strip())
-                and _DAY_PLAN.search(normalize_day_words(previous)))
+                and _asks_day_plan(previous))
 
 
 # Misspellings of "tomorrow" seen in real prompts ("what is up for tommorow"

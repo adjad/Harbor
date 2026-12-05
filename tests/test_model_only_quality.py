@@ -543,6 +543,55 @@ def test_not_day_plan_questions(prompt):
     assert not mo.day_plan_question(prompt)
 
 
+# A change to the to-do list is not a question about the day. Every read below
+# kept the answer it had before.
+@pytest.mark.parametrize("prompt,expected", [
+    ("Add buy milk to my to-do list", False), ("Remove pay rent from my to-do list", False),
+    ("Mark laundry done on my todo list", False), ("Clear my todo list", False),
+    ("Put it on my to-do list", False), ("Can you add the dentist to my to-do list?", False),
+    ("Please put call Dana on my todo list", False), ("Take the gym off my to-do list", False),
+    ("Cross the laundry off my to-do list", False), ("Delete pay rent from my todos", False),
+    ("Add buy eggs to my todo", False), ("Check off laundry on my to-do list", False),
+    ("Mark the dentist as done on my to-do list", False), ("Hey Harbor, add buy milk to my to-do list.", False),
+    ("Could you remove the gym from my to-do list", False), ("Empty my to-do list", False),
+    ("Jot down call the bank on my to-do list", False), ("I need you to add buy milk to my to-do list", False),
+    # Reads, and a write with a day question beside it.
+    ("What's my to-do list?", True), ("What's on my to-do list?", True), ("Show me my to-do list", True),
+    ("Read my todo list", True), ("Check my to-do list", True), ("Take a look at my to-do list", True),
+    ("What's left on my to-do list?", True), ("Anything urgent on my to-do list?", True),
+    ("How long is my to-do list?", True), ("Remind me what's on my to-do list", True),
+    ("What did I add to my to-do list yesterday?", True), ("Did I put the dentist on my to-do list?", True),
+    ("Should I add the gym to my to-do list?", True), ("What should I add to my to-do list?", True),
+    ("Help me clear my to-do list", True), ("Let's go through my to-do list", True),
+    ("Go through my to-do list", True), ("Check if laundry is on my to-do list", True),
+    ("Write my to-do list for today", True), ("Put together my to-do list for today", True),
+    ("Add milk to my to-do list and plan my day", True),
+    ("What should I do today? Add milk to my to-do list.", True), ("my todos", True),
+    ("my to-do list please", True), ("Is the dentist on my todo list?", True),
+    ("Go over my to-do list with me", True), ("What should I do today?", True), ("plan my day", True),
+    ("What's on my plate today?", True), ("Add buy milk to my reminders", False),
+    ("Add buy milk to my shopping list", False), ("Text Mom hi", False), ("What's on my calendar tomorrow?", False),
+    # The list is where things are, not where they go: still a read.
+    ("Write down what's on my to-do list", True), ("Jot down what's left on my to-do list", True),
+    ("Put the stuff on my to-do list in order", True), ("Add up the hours on my to-do list", True),
+    ("Add what's on my to-do list to my calendar", True),
+    ("Add everything on my to-do list to my calendar", True),
+    ("Include what's in my to-do list in the email", True), ("Write down everything on my to-do list", True),
+    ("Save what is in my todo list to a note", True), ("Add all the items on my to-do list to my calendar", True),
+    # ...and the list as the target is still a change.
+    ("Put everything on my to-do list", False), ("Add everything to my to-do list", False),
+    ("Put what's on my calendar on my to-do list", False), ("Put what you found on my to-do list", False),
+    ("Add what's due friday to my to-do list", False), ("Put this on my to-do list", False),
+])
+def test_a_change_to_the_to_do_list_is_not_a_day_question(prompt, expected):
+    assert mo.day_plan_question(prompt) is expected
+
+
+def test_a_follow_up_to_a_to_do_change_is_not_a_day_question():
+    assert not mo.day_plan_question("and saturday?", "Add buy milk to my to-do list")
+    assert mo.day_plan_question("and saturday?", "what's on my to-do list")
+
+
 def _snapshot(now):
     return {"state": "ready", "summary": "Two events today — Standup at 9:30 and Coffee at 5pm. One person is waiting on a reply.",
             "cards": [{"title": "Reply to Priya about the notes", "why": "She asked for comments by tonight."}],
