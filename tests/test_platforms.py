@@ -1297,6 +1297,11 @@ def test_send_chat_gate_covers_every_path_that_offers_tools():
     assert main.index("planner_turn = True") < gate < main.index("super_model_cloud = False")
     block = main[gate - 200:gate + 900]
     assert '{"send_chat"}' in block and "force_first_tool" in block and "direct_calls" in block
+    # A strict no-op unless send_chat is offered, and in place: later steps and
+    # callers hold the same decision object, so it is never replaced.
+    gate_block = main[main.index("planner_turn = True"):main.index("super_model_cloud = False")]
+    assert "unavailable_reason" in gate_block and "dataclasses.replace" not in gate_block
+    assert "decision.forbidden_tools = frozenset(decision.forbidden_tools) | {\"send_chat\"}" in gate_block
     ask = main[main.index("ask_forbidden = ask_forbidden_tools("):][:200]
     assert "last_assistant" not in ask and "last_tools=last_tools" in ask
     warm = (root / "service" / "stage_warm.py").read_text()

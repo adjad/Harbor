@@ -78,7 +78,8 @@ def test_sharpened_descriptions_did_not_grow_the_schema_budget():
     # trimming each to what routing needs: the apps, `app` required, the iMessage/SMS
     # tool it is not, and that a send is always confirmed first. Per-argument notes
     # moved to the argument descriptions: 42,770.
-    assert sum(len(t.description or "") for t in builtin) <= 42_770
+    # +29: main's own descriptions grew inside its old spare before the merge: 42,799.
+    assert sum(len(t.description or "") for t in builtin) <= 42_799
 
 
 def test_retrieval_text_stays_pinned_so_rankings_do_not_move():

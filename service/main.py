@@ -3635,16 +3635,23 @@ async def agent(body: dict[str, Any]):
             # current or previous prompt names the app, or the previous turn
             # used view_chats/send_chat. A plain "text Sam" stays on iMessage;
             # the confirm card remains the safety net.
+            # A strict no-op unless send_chat is offered at all (a chat app is
+            # connected): the decision is narrowed IN PLACE (later steps and
+            # callers hold this same object), and a list is rebuilt only when
+            # it actually names send_chat.
             from service.model_only import chat_send_allowed
-            if ("send_chat" not in decision.forbidden_tools
+            from service.tools.registry import REGISTRY as _registry
+            _chat_send = _registry.get("send_chat")
+            if (_chat_send is not None and not getattr(_chat_send, "unavailable_reason", "")
+                    and "send_chat" not in decision.forbidden_tools
                     and not chat_send_allowed(prompt, last_user or "", last_tools or "")):
-                decision = dataclasses.replace(
-                    decision, forbidden_tools=frozenset(decision.forbidden_tools) | {"send_chat"},
-                    tool_subset=(None if decision.tool_subset is None
-                                 else [n for n in decision.tool_subset if n != "send_chat"]),
-                    direct_calls=[c for c in decision.direct_calls if c[0] != "send_chat"],
-                    force_first_tool=(None if decision.force_first_tool == "send_chat"
-                                      else decision.force_first_tool))
+                decision.forbidden_tools = frozenset(decision.forbidden_tools) | {"send_chat"}
+                if decision.tool_subset and "send_chat" in decision.tool_subset:
+                    decision.tool_subset = [n for n in decision.tool_subset if n != "send_chat"]
+                if any(c[0] == "send_chat" for c in decision.direct_calls or ()):
+                    decision.direct_calls = [c for c in decision.direct_calls if c[0] != "send_chat"]
+                if decision.force_first_tool == "send_chat":
+                    decision.force_first_tool = None
             super_model_cloud = False
             if remote_only_profile() is None and not model_led_turn and cloud_super_model_enabled():
                 if active_skill:
