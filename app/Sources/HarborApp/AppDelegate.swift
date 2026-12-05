@@ -443,8 +443,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                 }
                 guard let self, this == outage, self.backend.lastReachable == false else { return }
-                self.model.serviceStarting = false
+                // Reachable first: starting's didSet sends held prompts while
+                // reachable still reads true, into a service that isn't there.
                 self.model.serviceReachable = false
+                self.model.serviceStarting = false
             }
         }
         model.onRetryService = { [weak self] in
@@ -455,8 +457,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await self?.backend.startIfNeeded()
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
                 guard let self, self.backend.lastReachable != true else { return }
-                self.model.serviceStarting = false
                 self.model.serviceReachable = false
+                self.model.serviceStarting = false
             }
         }
         backend.startReachabilityWatch()
@@ -3153,8 +3155,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // It isn't opened unasked: the reachability watch already shows it
             // the next time the notch opens.
             guard let self, self.backend.lastReachable != true else { return }
-            self.model.serviceStarting = false
             self.model.serviceReachable = false
+            self.model.serviceStarting = false
         }
     }
 

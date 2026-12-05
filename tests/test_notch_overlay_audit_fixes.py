@@ -135,3 +135,22 @@ def test_the_chat_qa_driver_no_longer_drives_window_settings():
     for shot in ("1-welcome", "2-saved-chat", "3-working", "4-answer-inspector", "5-approval",
                  "6-approval-denied", "7-draft"):
         assert f'shoot("{shot}")' in qa, shot
+
+
+def test_prompts_held_for_start_up_wait_when_the_service_is_found_down():
+    """A prompt typed while Harbor starts is held and sent once the service
+    answers. Every "it is down" hand-off writes reachable false before starting
+    false: the other order ran the send from starting's didSet while the
+    optimistic reachable still read true, into a service that wasn't there."""
+    delegate = swift("AppDelegate.swift")
+    down_first = re.findall(r"self\.model\.serviceReachable = false\n\s*self\.model\.serviceStarting = false", delegate)
+    starting_first = re.findall(r"self\.model\.serviceStarting = false\n\s*self\.model\.serviceReachable = false",
+                                delegate)
+    assert not starting_first
+    # The reachability watch's give-up, Retry's give-up and the setup guide's "never came up".
+    assert len(down_first) == 3
+    model = swift("OverlayModel.swift")
+    held = body(model, "private func sendHeldForStartup() {")
+    assert "guard serviceReachable, !serviceStarting, !heldForStartup.isEmpty else { return }" in held
+    # Coming up still sends them: reachable true first, then starting false.
+    assert re.search(r"self\.model\.serviceReachable = true\n\s*self\.model\.serviceStarting = false", delegate)
