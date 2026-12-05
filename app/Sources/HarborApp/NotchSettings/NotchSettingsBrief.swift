@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// The Brief and Day tabs' settings: when the Daily Summary goes out, when the
-/// Brief updates, the working and quiet hours both plan around, and whether
-/// Harbor's plan goes on a calendar.
+/// Brief updates, the working and quiet hours both plan around, whether
+/// Harbor's plan goes on a calendar, and what Harbor texts to your phone.
 struct NotchSettingsBrief: View {
     /// The host passes every section the same things; the Brief rows read only
     /// the settings loader and the service.
@@ -51,6 +51,8 @@ struct NotchSettingsBrief: View {
             NotchSettingsChrome.card { yourHoursRows }
             NotchSettingsChrome.groupTitle("Day")
             NotchSettingsChrome.card { calendarRows }
+            NotchSettingsChrome.groupTitle("Text me")
+            NotchSettingsChrome.card { NotchSettingsTextMe(refreshes: refreshes) }
         }
         .onChange(of: settings.briefTimesPending) { _, pending in if pending { picking = nil } }
         .onReceive(NotificationCenter.default.publisher(for: DayCalendarSyncSettings.changed)) { _ in

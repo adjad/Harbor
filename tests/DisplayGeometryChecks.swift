@@ -106,6 +106,10 @@ struct DisplayGeometryChecks {
 
         let real = SurfaceLayout.make(for: notched(1512, 982))
         tabScrollCapChecks()
+        MainActor.assumeIsolated {
+            placeNameChecks()
+            windowFitChecks()
+        }
         studyCapChecks()
         pageCapChecks()
 
@@ -464,6 +468,67 @@ struct DisplayGeometryChecks {
         // A tiny display still gets a usable scroll rather than none.
         check(SurfaceLayout.make(for: monitor(800, 200)).tabScrollCap(headerHeight: header) == SurfaceLayout.minTabScroll,
               "Floor on a tiny display")
+    }
+
+    /// Text that points at Harbor names a notch only on a display that has one
+    /// (M1 Air, 13-inch M1/M2 Pro, Mac mini, Studio, iMac and a closed lid don't).
+    @MainActor
+    static func placeNameChecks() {
+        check(SurfaceLayout.make(for: notched(1512, 982)).placeName == "the notch", "A notch display says the notch")
+        for (n, d, forcing) in [("M1 Air", notchless(1440, 900), nil), ("Monitor", monitor(1920, 1080), nil),
+                                ("Floating", monitor(1920, 1080), SurfaceLayout.Style.floating),
+                                ("Notch forced floating", notched(1512, 982), .floating)]
+            as [(String, DisplayMetrics, SurfaceLayout.Style?)] {
+            let l = SurfaceLayout.make(for: d, forcing: forcing)
+            check(l.style != .notch, "\(n): not a notch")
+            check(!l.placeName.lowercased().contains("notch"), "\(n): place name has no notch: \(l.placeName)")
+            check(!l.firstRunTip.lowercased().contains("notch"), "\(n): first-run tip has no notch")
+        }
+        for style in [SurfaceLayout.Style.menuBar, .floating] {
+            check(!SurfaceLayout.placeName(style).lowercased().contains("notch"), "\(style): no notch")
+            check(!FirstRunSetupView.findLine(style).lowercased().contains("notch"), "\(style): find line has no notch")
+        }
+        check(!QuickSettingsText.saveMemoryHelp.lowercased().contains("notch")
+              && !QuickSettingsText.saveMemoryHelp(detail: SaveMemoryDetail(applies: true, onOMLX: true))
+                  .lowercased().contains("notch"), "Save memory help names no notch")
+    }
+
+    /// The Harbor window opens at 1120 x 740 where that fits, and inside the room
+    /// under the menu bar and above the Dock on a 13-inch display at a scaled
+    /// mode or a small monitor. A saved frame comes back inside the screen.
+    @MainActor
+    static func windowFitChecks() {
+        let preferred = HarborWindowController.preferredSize
+        let margin = HarborWindowController.screenMargin
+        // Room each display leaves (visibleFrame): menu bar and a 70 pt Dock taken off.
+        for (n, room) in [("MBP 14", NSRect(x: 0, y: 70, width: 1512, height: 982 - 32 - 70)),
+                          ("MBP 16", NSRect(x: 0, y: 70, width: 1728, height: 1117 - 32 - 70))] {
+            check(HarborWindowController.fitted(preferred, in: room) == preferred, "\(n): the window keeps its size")
+        }
+        for (n, room) in [("M1 Air", NSRect(x: 0, y: 70, width: 1440, height: 900 - 24 - 70)),
+                          ("M1 Air larger text", NSRect(x: 0, y: 70, width: 1280, height: 800 - 24 - 70)),
+                          ("13in Pro largest text", NSRect(x: 0, y: 70, width: 1024, height: 640 - 24 - 70)),
+                          ("1366x768 monitor", NSRect(x: 0, y: 70, width: 1366, height: 768 - 24 - 70))] {
+            let size = HarborWindowController.fitted(preferred, in: room)
+            check(size.width <= room.width - 2 * margin && size.height <= room.height - 2 * margin,
+                  "\(n): \(size) fits \(room.size)")
+            check(size.width <= preferred.width && size.height <= preferred.height, "\(n): never grows")
+            check(size.width == min(preferred.width, room.width - 2 * margin), "\(n): keeps all the width it can")
+        }
+        check(HarborWindowController.fitted(preferred, in: nil) == preferred, "No screen: the preferred size")
+
+        let visible = NSRect(x: 0, y: 70, width: 1440, height: 806)
+        let inside = NSRect(x: 100, y: 120, width: 1000, height: 600)
+        check(HarborWindowController.constrained(inside, to: visible) == inside, "A frame on screen is left alone")
+        // Saved on a 27-inch monitor, opened on the Air: smaller, and on screen.
+        let big = HarborWindowController.constrained(NSRect(x: 300, y: 400, width: 2200, height: 1300), to: visible)
+        check(visible.contains(big) && big.size == visible.size, "A frame too big shrinks to the screen: \(big)")
+        // Saved to the right of the built-in display, where a monitor used to be.
+        let gone = HarborWindowController.constrained(NSRect(x: 1600, y: 200, width: 1000, height: 600), to: visible)
+        check(visible.contains(gone) && gone.size == NSSize(width: 1000, height: 600), "A frame off screen moves back: \(gone)")
+        // Bottom under the Dock: lifted, same size.
+        let low = HarborWindowController.constrained(NSRect(x: 100, y: 10, width: 1000, height: 700), to: visible)
+        check(visible.contains(low) && low.size == NSSize(width: 1000, height: 700), "A frame under the Dock lifts: \(low)")
     }
 
     /// 2026-11-06: Permissions and Settings took 80% and 87% of a 1117 pt screen.

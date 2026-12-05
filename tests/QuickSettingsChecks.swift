@@ -26,8 +26,10 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
     check(memoryHelp.contains("Research and Smart Search keep it loaded"), "Save memory help says running work holds it")
     check(memoryHelp.contains("Opening Ask") && memoryHelp.contains("6 seconds") && memoryHelp.contains("once an hour"),
           "Save memory help names the reload, the wait and the catch-up")
-    check(memoryHelp.contains("Off keeps the model loaded, except after you hide the notch"),
+    check(memoryHelp.contains("Off keeps the model loaded, except after you close Harbor's panel with its X"),
           "Save memory help says what off still does")
+    // Shown on every display, notched or not (M1 Air, Mac mini, iMac): it never names a notch.
+    check(!memoryHelp.lowercased().contains("notch"), "Save memory help names no notch")
 
     // Save memory on the user's oMLX: the row never promises memory it can't free.
     let omlx = SaveMemoryDetail(applies: true, onOMLX: true)
@@ -36,6 +38,7 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
     let omlxHelp = QuickSettingsText.saveMemoryHelp(detail: omlx)
     check(omlxHelp.contains("only ever unloads that one model") && omlxHelp.contains("another app has used")
           && omlxHelp.contains("unless another model is loaded"), "the oMLX help says what it leaves alone")
+    check(!omlxHelp.lowercased().contains("notch"), "the oMLX help names no notch")
     let holding = SaveMemoryDetail(applies: true, otherApp: true, onOMLX: true)
     check(QuickSettingsText.saveMemory(on: true, pending: false, detail: holding).contains("another app"),
           "another app's use is what keeps it loaded")

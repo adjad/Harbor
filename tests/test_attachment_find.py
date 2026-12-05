@@ -832,3 +832,39 @@ async def test_hits_are_shown_without_a_count_line_when_the_count_cannot_be_read
     assert "lease.pdf" in out
     assert "Searched the text of" not in out and "couldn't be searched" not in out
     assert "Try again in a moment" not in out
+
+
+# --- M1-M4 Macs: a file too long for this Mac is not a busy engine (audit T4) -------------
+
+async def test_a_file_too_slow_for_this_mac_is_skipped_and_named_not_retried(world, monkeypatch):
+    from service.inference.throughput import LocalTooSlow
+    invoices(world, 4)
+    calls = []
+    real = documents.local_chat
+
+    async def slow_second(client, model, messages, max_tokens, deadline):
+        calls.append(1)
+        if len(calls) == 2:
+            raise LocalTooSlow("ran past its budget")
+        return await real(client, model, messages, max_tokens, deadline)
+    monkeypatch.setattr(documents, "local_chat", slow_second)
+    out = await ma.run(across=True)
+    assert out.startswith("Facts from 3 of 4 files, newest first.")
+    assert "1 file was more than this Mac could read in time" in out
+    assert "not reached" not in out and "ask again" not in out
+
+
+def test_the_facts_budget_is_unchanged_on_an_m5_pro_and_grows_on_a_base_m1(monkeypatch):
+    from service import attachment_fields
+    from service.inference import remote_policy, throughput
+    monkeypatch.setattr(remote_policy, "cloud_everything_active", lambda: False)
+    text = "Invoice line with an amount of $10.10 and nothing else. " * 400
+    monkeypatch.setenv("HARBOR_PERF_CLASS", "m5_pro")
+    throughput._reset_for_tests()
+    assert ma._facts_budget(text) == ma._ACROSS_FACTS_S
+    assert ma._facts_budget("short") == ma._ACROSS_FACTS_S
+    monkeypatch.setenv("HARBOR_PERF_CLASS", "m1")
+    throughput._reset_for_tests()
+    assert ma._ACROSS_FACTS_S < ma._facts_budget(text) <= ma._ACROSS_FACTS_MAX_S
+    assert len(text) > attachment_fields.TEXT_CHARS          # only the shown part is budgeted
+    throughput._reset_for_tests()

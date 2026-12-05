@@ -169,9 +169,63 @@ def test_pressure_closes_a_window_and_keeps_new_ones_shut():
     idle._last_turn = 0.0
     tick(c, 30 * MIN)
     tick(c, 90 * MIN)
-    assert tick(c, 91 * MIN, pressure=M.WARN) == M.CLOSE_WINDOW
+    assert tick(c, 91 * MIN, pressure=M.CRITICAL) == M.CLOSE_WINDOW
     assert tick(c, 200 * MIN, pressure=M.WARN) == M.LEAVE
     assert c.calls[-1] == ("unload", MODEL)
+
+
+def test_warn_from_the_windows_own_load_waits_out_its_minimum(monkeypatch):
+    monkeypatch.setattr(M, "_physical_bytes", lambda: 16 * 1024**3)
+    # A window opens only at normal pressure; on a 16 GB Mac its own 5.5 GB load
+    # can raise warn. Closing on the next tick would pay a load for no work.
+    c = FakeClient()
+    idle._last_turn = 0.0
+    tick(c, 30 * MIN)
+    assert tick(c, 90 * MIN) == M.OPEN_WINDOW
+    idle._last_used[MODEL] = 94 * MIN                      # background work is running
+    assert tick(c, 91 * MIN, pressure=M.WARN) == M.KEEP
+    assert tick(c, 95 * MIN, pressure=M.WARN) == M.KEEP
+    assert tick(c, 96 * MIN, pressure=M.WARN) == M.CLOSE_WINDOW   # BATCH_MIN_S: warn closes it now
+    assert M._state.last_reason == "pressure" and M._state.short_pressure_closes == 0
+
+
+def test_on_a_24_gb_mac_warn_still_closes_a_window_at_once(monkeypatch):
+    # There warn means other apps need the room: unchanged from before.
+    monkeypatch.setattr(M, "_physical_bytes", lambda: 24 * 1024**3)
+    c = FakeClient()
+    idle._last_turn = 0.0
+    tick(c, 30 * MIN)
+    assert tick(c, 90 * MIN) == M.OPEN_WINDOW
+    idle._last_used[MODEL] = 94 * MIN
+    assert tick(c, 91 * MIN, pressure=M.WARN) == M.CLOSE_WINDOW
+
+
+def test_critical_closes_a_window_at_once():
+    c = FakeClient()
+    idle._last_turn = 0.0
+    tick(c, 30 * MIN)
+    tick(c, 90 * MIN)
+    idle._last_used[MODEL] = 90.5 * MIN
+    assert tick(c, 90.5 * MIN, pressure=M.CRITICAL) == M.CLOSE_WINDOW
+    assert M._state.short_pressure_closes == 1
+
+
+def test_windows_cut_short_by_pressure_twice_wait_twice_as_long():
+    c = FakeClient()
+    idle._last_turn = 0.0
+    tick(c, 30 * MIN)
+    assert tick(c, 90 * MIN) == M.OPEN_WINDOW
+    assert tick(c, 91 * MIN, pressure=M.CRITICAL) == M.CLOSE_WINDOW
+    assert tick(c, 150 * MIN) == M.OPEN_WINDOW                    # one short close: still hourly
+    assert tick(c, 151 * MIN, pressure=M.CRITICAL) == M.CLOSE_WINDOW
+    assert M._state.short_pressure_closes == M.PRESSURE_CLOSES_BEFORE_BACKOFF
+    assert tick(c, 210 * MIN) == M.LEAVE                          # two in a row: two hours
+    assert tick(c, 269 * MIN) == M.LEAVE
+    assert tick(c, 270 * MIN) == M.OPEN_WINDOW
+    # A window that gets its work done ends the backoff.
+    assert tick(c, 276 * MIN) == M.CLOSE_WINDOW and M._state.last_reason == "batch done"
+    assert M._state.short_pressure_closes == 0
+    assert tick(c, 330 * MIN) == M.OPEN_WINDOW
 
 
 def test_a_user_who_comes_back_during_a_window_keeps_the_model():
@@ -307,7 +361,7 @@ def test_a_window_closed_by_pressure_still_counts_from_that_window():
     idle._last_turn = 0.0
     tick(c, 30 * MIN)
     assert tick(c, 90 * MIN) == M.OPEN_WINDOW
-    assert tick(c, 91 * MIN, pressure=M.WARN) == M.CLOSE_WINDOW
+    assert tick(c, 91 * MIN, pressure=M.CRITICAL) == M.CLOSE_WINDOW
     assert M._state.last_reason == "pressure"
     assert tick(c, 149 * MIN) == M.LEAVE
     assert tick(c, 150 * MIN) == M.OPEN_WINDOW

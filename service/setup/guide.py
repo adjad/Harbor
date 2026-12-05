@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from . import catalog
 from .engines import BUNDLED, EXTERNAL_ENGINES, OMLX, EngineState, main_engine_profile
+from . import hardware as hardware_mod
 from .hardware import Hardware
 
 # Text roles a single "use this model" choice sets, and their labels.
@@ -165,6 +166,15 @@ def build_status(*, hardware: Hardware, omlx: OmlxState, installed: list[str],
         checks.append({"id": "engine", "state": "warn", "title": "oMLX isn't running",
                        "detail": "It is installed. Start it and Harbor can use it.",
                        "action": "start_engine"})
+    elif platform.machine() == "x86_64" and hardware_mod.translated():
+        # The Intel build under Rosetta on an Apple silicon Mac: the Mac can run the engine,
+        # this copy of Harbor can't. Say which download to get instead. The action is the
+        # Intel one, so the setup views show the same Other options / remote-only fallback.
+        checks.append({"id": "engine", "state": "todo", "title": "This is the Intel version of Harbor",
+                       "detail": ("This Mac has Apple silicon. Download the Apple silicon version of Harbor "
+                                  "to use the built-in engine on this Mac. This copy can still use a cloud "
+                                  "model with your own key: OpenRouter or the Gemini API."),
+                       "action": "unsupported_macos"})
     elif platform.machine() == "x86_64":
         # An Intel Mac: the engine needs Apple silicon, whatever the macOS version.
         checks.append({"id": "engine", "state": "todo", "title": "This Mac can't run Harbor's built-in engine",

@@ -119,6 +119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // checks, which host no real panel, can exercise both answers.
     private var pointerInPanel: () -> Bool = { false }
     private var hoverIntent = HoverIntent()
+    // A window refit is already waiting for the next run-loop turn (model.onResize).
+    private var resizeQueued = false
     private var hoverDwell: DispatchWorkItem?
     private var hoverMonitors: [Any] = []
     // The menu-bar icon carries the bar's status where no bar is drawn
@@ -407,6 +409,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // post again, and their launch-time posts went out before it was
                 // listening. Post them now, then load what was waiting.
                 self.resyncAllReaders()
+                // Ask's starter questions, read before the panel is first opened:
+                // read only on open, the first open drew Ask empty and the
+                // questions arrived a moment later, pushing the panel taller.
+                Task { await AskSuggestions.shared.refresh() }
                 StageMode.shared.pushIfOn()    // the service keeps Demo mode in memory only
                 Task { @MainActor [weak self] in
                     guard let self else { return }
@@ -431,7 +437,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 while let self, this == outage, self.backend.lastReachable == false,
                       self.model.isProcessing
                         || (!self.backend.everReachable && Date().timeIntervalSince(launchedAt) < 180) {
-                    self.model.serviceStarting = true
+                    if !self.model.serviceStarting { self.model.serviceStarting = true }
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                 }
                 guard let self, this == outage, self.backend.lastReachable == false else { return }
@@ -1958,9 +1964,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func pointerMoved() {
-        let action = hoverIntent.pointerMoved(inZone: pointerInHoverZone(),
-                                              buttonsDown: NSEvent.pressedMouseButtons != 0,
-                                              collapsed: canHoverOpen)
+        // Every pointer move anywhere on screen lands here. Outside the hover
+        // zone the answer never depends on `collapsed` (HoverIntent), so the
+        // setup gate behind canHoverOpen is only read inside it.
+        let inZone = pointerInHoverZone()
+        let action = hoverIntent.pointerMoved(inZone: inZone,
+                                              buttonsDown: inZone && NSEvent.pressedMouseButtons != 0,
+                                              collapsed: inZone && canHoverOpen)
         switch action {
         case .beginDwell: beginHoverDwell()
         case .cancelDwell: cancelHoverDwell()
@@ -2049,8 +2059,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                                       canWiden: layout.canWiden))
             }
         }
+        // One fit per run-loop turn however many callers asked: each fit lays
+        // the whole panel out to measure it, and one state change can ask
+        // several times (a streamed flush asks, and so does the height change
+        // it causes).
         model.onResize = { [weak self] in
-            DispatchQueue.main.async { self?.panel?.resizeToFit() }
+            guard let self, !self.resizeQueued else { return }
+            self.resizeQueued = true
+            DispatchQueue.main.async { [weak self] in
+                self?.resizeQueued = false
+                self?.panel?.resizeToFit()
+            }
         }
         model.onResizeNow = { [weak self] in self?.panel?.resizeToFit() }
         model.requestExpand = { [weak self] in self?.expand() }

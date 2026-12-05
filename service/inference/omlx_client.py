@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from typing import Any, Awaitable, Callable, AsyncIterator
 
 import httpx
@@ -14,7 +15,7 @@ import httpx
 from service.config.quarantine import guard_client
 
 from service import idle
-from service.inference import engine_epoch, engine_hold
+from service.inference import engine_epoch
 from service.config import omlx_api_key, omlx_base_url
 from service.config.endpoints import EndpointConfigurationError, Target, endpoint, is_loopback
 
@@ -552,6 +553,59 @@ def _power_call_ended(started: tuple[bool, int | None] | None) -> None:
         call_ended(started)
 
 
+def _image_count(messages) -> int:
+    """Pictures in a request's messages (image_url parts), for the speed estimate."""
+    count = 0
+    for message in messages or ():
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list):
+            count += sum(1 for part in content
+                         if isinstance(part, dict) and part.get("type") == "image_url")
+    return count
+
+
+def _epoch_call(epoch, name: str, default):
+    """engine_epoch.<name>() for the speed estimate, or `default` when that module
+    (or a stand-in for it) has no such function or it fails: learning speed is
+    optional and must never fail a request."""
+    try:
+        fn = getattr(epoch, name, None)
+        return fn() if callable(fn) else default
+    except Exception:  # noqa: BLE001 - optional bookkeeping
+        return default
+
+
+def _observe_local_call(messages, data, elapsed: float) -> None:
+    """Tell service/inference/throughput.py how long a finished local call took for
+    the tokens it used, so later budgets follow this Mac's real speed. The caller
+    only calls this for the managed local engine, after a call that succeeded and
+    shared the engine with nothing else; the usage counts must be plain ints."""
+    try:
+        usage = data.get("usage") if isinstance(data, dict) else None
+        if not isinstance(usage, dict):
+            return
+        prompt, out = usage.get("prompt_tokens"), usage.get("completion_tokens")
+        if type(prompt) is not int or type(out) is not int:
+            return
+        # oMLX's prefix cache serves a repeated prefix without reading it again and
+        # reports those tokens here. Counting them as read would make a cached call
+        # look fast and pull every later budget on M1-M4 Macs below their estimate.
+        details = usage.get("prompt_tokens_details")
+        cached = details.get("cached_tokens") if isinstance(details, dict) else None
+        if cached is not None and type(cached) is not int:
+            return
+        cached = max(0, cached or 0)
+        from service.inference import throughput
+        images = _image_count(messages)
+        if cached and images:
+            return          # which picture tokens came from the cache is unknown
+        # The engine's prompt count already includes each picture's tokens.
+        throughput.observe(max(0, prompt - cached - throughput.IMAGE_TOKENS * images), out, elapsed,
+                           images=images)
+    except Exception:  # noqa: BLE001 - an estimate never fails a request
+        pass
+
+
 def _start_use_log(client, model, messages, kwargs):
     """The use log's pending record for a local exchange, or None. Recording never fails or
     changes a request: any error here (including a trimmed service copy without the module)
@@ -1045,7 +1099,6 @@ class OMLXClient:
     async def load(self, model: str) -> None:
         if not self.managed:
             raise EndpointConfigurationError("Only managed local models can be loaded")
-        engine_hold.check(model)       # an Ideate run holds the engine: nothing loads beside it
         with engine_epoch.operation(), idle.own_load(self.activity_key(model)):
             r = await self._client.post(f"/v1/models/{model}/load")
         if r.status_code == 507:
@@ -1144,9 +1197,6 @@ class OMLXClient:
         """
         import asyncio
 
-        # An Ideate run holds the engine for its model: another model is refused here,
-        # before anything is unloaded, so the run keeps its model (engine_hold.py).
-        engine_hold.check(model)
         # A prewarm load in flight (service/memory_saver.py) finishes first, so this
         # doesn't POST a second load of the same model beside it.
         from service import memory_saver
@@ -1299,7 +1349,12 @@ class OMLXClient:
                                    **extra, **reasoning})
         # A generation can make the engine load its model, so it counts as
         # engine activity for every readiness proof (see engine_epoch).
+        # Its wall time teaches the speed estimate only when nothing else used the
+        # engine from start to end (no other generation, load or unload).
+        alone = self.managed and _epoch_call(engine_epoch, "quiet", False)
         engine_epoch.begin()
+        epoch_at_start = _epoch_call(engine_epoch, "current", None)
+        started = time.monotonic()
         idle.begin(self.activity_key(model))
         power_call = _power_call_started(self, payload)
         try:
@@ -1351,6 +1406,9 @@ class OMLXClient:
                         raise IncompleteStreamError("Tool generation did not finish successfully")
                     if self.managed:
                         _demote_unclosed_think(choice["message"], choice.get("finish_reason"))
+            if (alone and epoch_at_start is not None
+                    and _epoch_call(engine_epoch, "current", None) == epoch_at_start):
+                _observe_local_call(messages, data, time.monotonic() - started)
             return data
         finally:
             _power_call_ended(power_call)

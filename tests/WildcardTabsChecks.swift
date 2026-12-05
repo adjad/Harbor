@@ -24,14 +24,14 @@ func wildcardTabsChecks(_ check: (Bool, String) -> Void) {
         (.studentHighSchool, [.study], nil),
         (.studentCollege, [.study], nil),
         (.studentGrad, [.study, .meet], nil),
-        (.builderUI, [.ideate], .ui),
-        (.builderDebug, [.ideate], .debug),
-        (.builderLearn, [.ideate, .study], .learn),
-        (.builderGeneral, [.ideate], .general),
-        (.builderElse, [.ideate], .script),
+        (.builderUI, [.ideate], .sketch),
+        (.builderDebug, [], nil),
+        (.builderLearn, [.study], nil),
+        (.builderGeneral, [.ideate], .brainstorm),
+        (.builderElse, [.ideate], .brainstorm),
         (.meetings, [.meet], nil),
         (.manager, [.meet], nil),
-        (.creator, [.ideate], .general),
+        (.creator, [.ideate], .write),
         (.home, [], nil),
         (.basics, [], nil),
     ]
@@ -108,24 +108,30 @@ func wildcardTabsChecks(_ check: (Bool, String) -> Void) {
 
     // The persona store applies tabs and the Ideate variant together.
     defaults.removePersistentDomain(forName: suite)
-    check(QuaysidePersonaStore.persona(defaults: defaults) == nil && QuaysidePersonaStore.ideateKind(defaults: defaults) == .general,
-          "no persona and the general variant until chosen")
-    QuaysidePersonaStore.choose(.builderDebug, defaults: defaults)
-    check(QuaysidePersonaStore.persona(defaults: defaults) == .builderDebug
-          && QuaysidePersonaStore.ideateKind(defaults: defaults) == .debug
-          && WildcardTabs.chosen(defaults: defaults) == [.ideate], "a builder gets Ideate and its variant")
-    QuaysidePersonaStore.setIdeateKind(.script, defaults: defaults)
-    check(QuaysidePersonaStore.ideateKind(defaults: defaults) == .script, "the variant can change later")
+    check(QuaysidePersonaStore.persona(defaults: defaults) == nil && QuaysidePersonaStore.ideateKind(defaults: defaults) == .brainstorm,
+          "no persona and Brainstorm until chosen")
+    QuaysidePersonaStore.choose(.creator, defaults: defaults)
+    check(QuaysidePersonaStore.persona(defaults: defaults) == .creator
+          && QuaysidePersonaStore.ideateKind(defaults: defaults) == .write
+          && WildcardTabs.chosen(defaults: defaults) == [.ideate], "a creator gets Ideate, starting in Write")
+    QuaysidePersonaStore.setIdeateKind(.sketch, defaults: defaults)
+    check(QuaysidePersonaStore.ideateKind(defaults: defaults) == .sketch, "the mode can change later")
     QuaysidePersonaStore.choose(.studentGrad, defaults: defaults)
     check(WildcardTabs.chosen(defaults: defaults) == [.study, .meet]
-          && QuaysidePersonaStore.ideateKind(defaults: defaults) == .script,
-          "a persona without Ideate leaves the variant as it was")
+          && QuaysidePersonaStore.ideateKind(defaults: defaults) == .sketch,
+          "a persona without Ideate leaves the mode as it was")
+    defaults.set("debug", forKey: QuaysidePersonaStore.ideateKindKey)
+    check(QuaysidePersonaStore.ideateKind(defaults: defaults) == .brainstorm,
+          "a coding kind saved by an older Harbor falls back to Brainstorm")
     QuaysidePersonaStore.choose(.basics, defaults: defaults)
     check(WildcardTabs.chosen(defaults: defaults).isEmpty, "Just the basics: Ask, Brief and Day")
     defaults.set("bogus", forKey: QuaysidePersonaStore.personaKey)
     defaults.set("bogus", forKey: QuaysidePersonaStore.ideateKindKey)
-    check(QuaysidePersonaStore.persona(defaults: defaults) == nil && QuaysidePersonaStore.ideateKind(defaults: defaults) == .general,
+    check(QuaysidePersonaStore.persona(defaults: defaults) == nil && QuaysidePersonaStore.ideateKind(defaults: defaults) == .brainstorm,
           "unknown saved ids fall back")
+    check(!WildcardTabs.tourLine(.ideate).lowercased().contains("build")
+          && !WildcardTabs.summary(.ideate).lowercased().contains("build")
+          && !WildcardTabs.ideateNote.lowercased().contains("folder"), "Ideate's words are about ideas, not builds")
 
     // Words the step and the tour use.
     check(NotchTab.allCases.allSatisfy { !WildcardTabs.tourLine($0).isEmpty }, "every tab has a tour line")
@@ -138,7 +144,7 @@ func wildcardTabsChecks(_ check: (Bool, String) -> Void) {
     var posted = 0
     let observer = NotificationCenter.default.addObserver(forName: .harborWildcardTabsChanged, object: nil, queue: nil) { _ in posted += 1 }
     WildcardTabs.set([.meet], defaults: defaults)
-    QuaysidePersonaStore.setIdeateKind(.ui, defaults: defaults)
+    QuaysidePersonaStore.setIdeateKind(.refine, defaults: defaults)
     NotificationCenter.default.removeObserver(observer)
     check(posted == 2, "changing the tabs or the variant tells the strip")
 }

@@ -27,6 +27,7 @@ G = GEMMA
 TUNED = "Gemma-Wisp"   # Harbor's tuned Gemma, the only Gemma setup offers since 0.5.0
 PRE = "gemma-4-E4B-it-r5-step-01800-oQ4e-mtp"   # its pre-release folder name
 MELLUM = "Mellum2.1-12B-A2.5B-Thinking-Wisp-R1-merged-oQ4e"
+E2B = "gemma-4-E2B-it-oQ4e-mtp"   # Gemma 4 E2B, Harbor's model for 8 GB Macs
 EMBED = "Qwen3-Embedding-0.6B-4bit-DWQ"
 
 
@@ -120,7 +121,7 @@ def test_gemma_repo_name_is_the_model_id_and_its_profile_is_set():
     assert (p["temperature"], p["top_p"], p["top_k"]) == (0.8, 0.95, 64)
     # Thinking off returns zero tokens after a tool result on this model.
     assert p["enable_thinking"] is True
-    assert p["mtp_enabled"] is True and p["max_context_window"] == 16384
+    assert p["mtp_enabled"] is True and p["max_context_window"] == 32000
     # TurboQuant KV was briefly the default and was withdrawn (user decision).
     assert not any(key.startswith("turboquant_") for key in p)
 
@@ -182,18 +183,26 @@ def test_gemma_fresh_defaults_preserve_existing_user_overrides(tmp_path, monkeyp
     finally:
         config.models_config.cache_clear()
 
-@pytest.mark.parametrize("ram", [64, 24, 16, 12, 8, 0])
-def test_first_choice_is_gemma_on_every_mac(ram):
-    # The catalog's first choice; whether it is offered depends on `fits`.
-    assert catalog.recommend(ram, [])["first_choice"] == TUNED
-    assert catalog.recommend(ram, [Q4])["first_choice"] == TUNED
-    assert catalog.ranked_for(ram)[0].id == TUNED
+@pytest.mark.parametrize("ram,first", [(64, TUNED), (24, TUNED), (16, TUNED), (12, E2B), (8, E2B), (0, TUNED)])
+def test_first_choice_is_gemma_on_every_mac(ram, first):
+    # The catalog's first choice; whether it is offered depends on `fits`. Gemma Harbor
+    # on 16 GB and up (and while memory can't be read), Gemma 4 E2B below 16 GB.
+    assert catalog.recommend(ram, [])["first_choice"] == first
+    assert catalog.recommend(ram, [Q4])["first_choice"] == first
+    assert catalog.ranked_for(ram)[0].id == first
     assert GEMMA not in [m.id for m in catalog.ranked_for(ram)] and GEMMA not in [m.id for m in catalog.ranked_for(ram, [Q4])]
 
 
-@pytest.mark.parametrize("ram,second", [(64, Q6), (24, Q6), (16, Q5), (12, Q4)])
+@pytest.mark.parametrize("ram,second", [(64, Q6), (24, Q6), (16, Q5), (12, TUNED)])
 def test_ling_keeps_its_memory_order_behind_gemma(ram, second):
     assert catalog.ranked_for(ram, [Q4])[1].id == second
+
+
+@pytest.mark.parametrize("ram", [64, 24, 16])
+def test_e2b_is_listed_last_on_bigger_macs(ram):
+    # A lighter choice a person may pick, never the recommendation there.
+    assert catalog.ranked_for(ram, [Q4])[-1].id == E2B
+    assert catalog.fit(catalog.by_id(E2B), ram) == "good"
 
 
 def test_unpublished_ling_build_is_never_offered_on_a_fresh_mac():
@@ -226,16 +235,22 @@ def test_heavy_model_on_16gb_is_flagged_but_kept():
 
 # --- memory tiers: offer only what the engine would load --------------------
 
-def test_8gb_mac_is_offered_no_download_and_told_why():
+def test_8gb_mac_is_offered_gemma_e2b():
     rec = catalog.recommend(8, [])
-    assert rec["get"] is None and rec["fits"] is False and rec["use"] is None
-    assert "at least 16 GB" in rec["warning"] and "8 GB" in rec["warning"]
-    assert "Ollama" in rec["warning"]
-    # Gemma (5.88 GiB with overhead) and Ling's 4-bit build both fail the
-    # admission math on 8 GB; neither is "recommended" there.
+    assert rec["get"] == E2B and rec["fits"] is True and rec["use"] is None and rec["warning"] is None
+    e2b = catalog.by_id(E2B)
+    assert e2b.repo == "Jundot/gemma-4-E2B-it-oQ4e-mtp" and e2b.pinned_files and not e2b.tested
+    assert catalog.fit(e2b, 8) == "recommended"
+    # Gemma Harbor (5.88 GiB with overhead), Ling and Mellum all fail on 8 GB: only E2B fits.
     for model in catalog.PRIMARY_MODELS:
-        assert not catalog.fits_memory(model, 8)
-        assert catalog.fit(model, 8) == "heavy"
+        assert catalog.fits_memory(model, 8) == (model.id == E2B)
+        assert catalog.fit(model, 8) == ("recommended" if model.id == E2B else "heavy")
+
+
+def test_below_8gb_nothing_is_offered_and_told_why():
+    rec = catalog.recommend(4, [])
+    assert rec["get"] is None and rec["fits"] is False and rec["use"] is None
+    assert "at least 8 GB" in rec["warning"] and "4 GB" in rec["warning"] and "Ollama" in rec["warning"]
 
 
 def test_16gb_mac_is_offered_gemma():
@@ -252,20 +267,33 @@ def test_unreadable_memory_offers_nothing_and_says_so_plainly():
     assert "smallest build" not in rec["warning"]
 
 
-def test_12gb_mac_is_below_the_floor():
+def test_12gb_mac_gets_e2b_first():
     rec = catalog.recommend(12, [])
-    assert rec["get"] is None and rec["fits"] is False
-    assert "at least 16 GB" in rec["warning"]
+    assert rec["get"] == E2B and rec["fits"] is True and rec["warning"] is None
 
 
-def test_small_mac_with_a_model_already_keeps_it_with_an_honest_warning():
+def test_small_mac_with_ling_already_keeps_it_and_is_offered_e2b():
+    # Ling's 4-bit build clears the 8 GB ceiling by about 2 MB: kept if it is there,
+    # but the model that fits with room is offered beside it.
     rec = catalog.recommend(8, [Q4])
-    assert rec["use"] == Q4 and rec["get"] is None
-    assert "8 GB" in rec["warning"] and "Ollama" not in rec["warning"]
+    assert rec["use"] == Q4 and rec["get"] == E2B and rec["warning"] is None
+    assert catalog.recommend(8, [E2B]) == {**catalog.recommend(8, [E2B]), "use": E2B, "get": None}
     assert catalog.recommend(24, [])["warning"] is None
 
 
-@pytest.mark.parametrize("ram", [8, 0])
+def test_16gb_mac_with_only_e2b_is_offered_gemma_harbor():
+    rec = catalog.recommend(16, [E2B])
+    assert rec["use"] == E2B and rec["get"] == TUNED
+
+
+def test_e2b_load_math_fits_8gb_with_room():
+    e2b = catalog.by_id(E2B)
+    needed = e2b.size_gb * 1e9 / 2**30 * catalog.LOAD_OVERHEAD + catalog.LOAD_WORKING_GIB
+    assert round(needed, 2) == 4.31 and needed < 8 - catalog.SYSTEM_RESERVE_GIB - 0.5
+    assert sum(size for _, _, size in e2b.pinned_files) / 1e9 == pytest.approx(e2b.size_gb, abs=0.05)
+
+
+@pytest.mark.parametrize("ram", [4, 0])
 def test_status_on_a_mac_nothing_fits_offers_another_route(ram):
     s = _status(ram=ram, installed=[], roles=_roles(GEMMA))
     assert s["models"]["fits"] is False and s["models"]["download"] is None
@@ -299,6 +327,7 @@ def test_fresh_mac_needs_oMLX_first():
 
 def test_intel_mac_is_told_the_engine_needs_apple_silicon(monkeypatch):
     monkeypatch.setattr(guide.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(guide.hardware_mod, "translated", lambda: False)
     for host in (26, 15):            # never blamed on macOS, old or new
         monkeypatch.setattr(guide, "host_macos_major", lambda host=host: host)
         check = _check(_status(installed=(), running=False, is_installed=False), "engine")
@@ -309,6 +338,41 @@ def test_intel_mac_is_told_the_engine_needs_apple_silicon(monkeypatch):
     monkeypatch.setattr(guide.platform, "machine", lambda: "arm64")
     check = _check(_status(installed=(), running=False, is_installed=False), "engine")
     assert "Apple silicon" not in check["detail"] and "macOS 15" in check["detail"]
+
+
+def test_intel_build_on_apple_silicon_is_told_to_get_the_apple_silicon_version(monkeypatch):
+    """Under Rosetta the process reports x86_64, but the Mac can run the engine."""
+    monkeypatch.setattr(guide.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(guide.hardware_mod, "translated", lambda: True)
+    for host in (26, 15):
+        monkeypatch.setattr(guide, "host_macos_major", lambda host=host: host)
+        check = _check(_status(installed=(), running=False, is_installed=False), "engine")
+        # The Intel action, so the setup views show Other options and the remote-only hint.
+        assert check["state"] == "todo" and check["action"] == "unsupported_macos" and "url" not in check
+        assert check["title"] == "This is the Intel version of Harbor"
+        assert "Download the Apple silicon version" in check["detail"]
+        assert "cloud model" in check["detail"] and "OpenRouter" in check["detail"]
+        assert "needs a Mac with Apple silicon" not in check["detail"]
+    # A native Apple silicon process never sees it, translated or not (the key is Rosetta's own).
+    monkeypatch.setattr(guide.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(guide, "host_macos_major", lambda: 26)
+    check = _check(_status(installed=(), running=False, is_installed=False), "engine")
+    assert check["title"] != "This is the Intel version of Harbor" and check["action"] != "unsupported_macos"
+
+
+def test_translated_reads_rosetta_and_a_missing_key_is_native(monkeypatch):
+    from service.setup import hardware
+    assert hardware.detect_translated(lambda a: "1") is True
+    assert hardware.detect_translated(lambda a: "0") is False
+    assert hardware.detect_translated(lambda a: "") is False          # no such key: an Intel Mac
+
+    def broken(args):
+        raise OSError("no sysctl")
+    assert hardware.detect_translated(broken) is False
+    calls = []
+    monkeypatch.setattr(hardware, "_translated", None)
+    monkeypatch.setattr(hardware, "detect_translated", lambda: calls.append(1) or True)
+    assert hardware.translated() is True and hardware.translated() is True and calls == [1]
 
 
 def test_old_macos_is_not_sent_to_download_omlx(monkeypatch):
@@ -855,13 +919,14 @@ def _chat_pipeline(raw):
     class IncompleteStreamError(RuntimeError):
         pass
 
-    ns = {"Any": Any, "json": json, "httpx": httpx, "IncompleteStreamError": IncompleteStreamError,
+    ns = {"Any": Any, "json": json, "httpx": httpx, "time": time, "IncompleteStreamError": IncompleteStreamError,
           "engine_epoch": SimpleNamespace(begin=lambda: events.append("epoch"), end=lambda: None),
           "idle": SimpleNamespace(begin=lambda *a: None, end=lambda *a: None)}
     path = root / "service/inference/omlx_client.py"
     _functions(path, {"_ensure_choices", "_demote_unclosed_think", "_power_fields",
                          "_lift_gpu_power", "_power_call_started", "_power_call_ended",
-                         "_sampling_fields", "_default_temperature"}, ns)
+                         "_sampling_fields", "_default_temperature",
+                         "_epoch_call", "_observe_local_call", "_image_count"}, ns)
     _functions(path, {"_chat", "_completion_data", "_check_response"}, ns, methods=True)
 
     class Managed:
@@ -1092,3 +1157,22 @@ def test_apply_refuses_a_download_that_failed_harbors_check(automatic_apply_stat
     else:
         assert asyncio.run(main.setup_apply({"model": TUNED})) == {"ok": True}
         assert config.role_to_model("fast") == TUNED
+
+
+def test_simulated_memory_only_ever_lowers_the_reading(monkeypatch):
+    from service.engine import manager
+    from service.setup import hardware as hw
+    real = 24 * 2**30
+    monkeypatch.delenv(hw.SIMULATE_MEMORY_ENV, raising=False)
+    assert hw.simulated_memory_bytes(real) == real
+    monkeypatch.setenv(hw.SIMULATE_MEMORY_ENV, "8")
+    assert hw.simulated_memory_bytes(real) == 8 * 2**30
+    assert hw.detect_hardware(lambda args: str(real) if args == ["hw.memsize"] else "Apple M5 Pro").ram_gb == 8
+    # Stub the engine's own reading too: CI runners have less than 8 GB, and the override never raises.
+    page = 16384
+    monkeypatch.setattr(manager.os, "sysconf",
+                        lambda name: {"SC_PAGE_SIZE": page, "SC_PHYS_PAGES": real // page}[name])
+    assert manager.harbor_memory(manager.physical_memory_bytes())["memory_guard_custom_ceiling_gb"] == 7.2
+    for raw in ("64", "0", "-1", "eight", ""):
+        monkeypatch.setenv(hw.SIMULATE_MEMORY_ENV, raw)
+        assert hw.simulated_memory_bytes(real) == real

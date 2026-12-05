@@ -391,3 +391,111 @@ def test_interpreter_uses_absolute_source_span_without_inventing_observed_time()
     assert result["demands"][0]["observed_at"] is None
     assert result["demands"][0]["importance"] == "unknown"
     assert prompts[0]["ts"] is None
+
+
+# --- M1-M4 Macs: the interpreter's bound and evidence fit the chip (audit T5) ---------
+
+def _real_model_path(monkeypatch, perf, *, reply='{"demands":[],"patterns":[]}', delay=0.0):
+    """The interpreter's own client path with a fake engine; returns what it saw."""
+    import asyncio
+    from types import SimpleNamespace
+    from service.assistant.behavior_phraser import HarborPhraser
+    from service.config import endpoints
+    from service.inference import remote_policy, omlx_client, throughput
+    from service import behavior_switch, idle
+
+    monkeypatch.setenv("HARBOR_PERF_CLASS", perf)
+    throughput._reset_for_tests()
+    seen = {"timeouts": [], "prompts": []}
+    target = SimpleNamespace(model="fixture-model",
+                             endpoint=SimpleNamespace(managed=True, base_url="http://127.0.0.1:8000"))
+
+    class FakeClient:
+        managed = True
+
+        def __init__(self, *, target=None, timeout=None):
+            seen["timeouts"].append(timeout)
+
+        async def loaded_models(self):
+            return ["fixture-model"]
+
+        async def chat(self, model, messages, **kw):
+            seen["prompts"].append(messages[-1]["content"])
+            await asyncio.sleep(delay)
+            return {"choices": [{"finish_reason": "stop", "message": {"content": reply}}]}
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(endpoints, "role_target", lambda _: target)
+    monkeypatch.setattr(remote_policy, "remote_only_profile", lambda: None)
+    monkeypatch.setattr(behavior_switch, "remote_active", lambda: False)
+    monkeypatch.setattr(omlx_client, "OMLXClient", FakeClient)
+    monkeypatch.setattr(HarborPhraser, "_admit", lambda _: True)
+    monkeypatch.setattr(idle, "foreground_busy", lambda: False)
+    monkeypatch.setattr("service.config.no_thinking_kwargs", lambda model: {})
+    return seen
+
+
+def _records(n):
+    return [dict(record(f"Item {i}: please prepare the arbitrary report {i}."), id=f"source:{i}")
+            for i in range(n)]
+
+
+def test_base_m1_sends_less_evidence_and_waits_longer(monkeypatch):
+    from service.assistant import behavior_interpreter as BI
+    from service.assistant.behavior_phraser import MAX_TIMEOUT_S
+    seen = _real_model_path(monkeypatch, "m1")
+    result = Interpreter().interpret(_records(8), [], now=NOW, timezone="UTC")
+    assert result["state"] == "tentative"
+    assert len(json.loads(seen["prompts"][0])["evidence"]) == BI.SLOW_RECORDS
+    assert BI.TIMEOUT_S < seen["timeouts"][0] <= MAX_TIMEOUT_S
+
+
+def test_m5_pro_keeps_the_full_evidence_and_never_a_shorter_bound(monkeypatch):
+    from service.assistant import behavior_interpreter as BI
+    seen = _real_model_path(monkeypatch, "m5_pro")
+    Interpreter().interpret(_records(8), [], now=NOW, timezone="UTC")
+    assert len(json.loads(seen["prompts"][0])["evidence"]) == BI.RECORDS
+    assert seen["timeouts"][0] >= BI.TIMEOUT_S
+
+
+def test_an_injected_completion_is_never_trimmed_on_a_slow_mac(monkeypatch):
+    from service.inference import throughput
+    monkeypatch.setenv("HARBOR_PERF_CLASS", "m1")
+    throughput._reset_for_tests()
+    prompts = []
+
+    def complete(_system, prompt, **_):
+        prompts.append(json.loads(prompt))
+        return '{"demands":[],"patterns":[]}'
+    Interpreter(complete).interpret(_records(8), [], now=NOW, timezone="UTC")
+    assert len(prompts[0]["evidence"]) == 8
+
+
+def test_a_call_past_its_bound_marks_the_interpreter_timed_out(monkeypatch):
+    from service.assistant import behavior_phraser
+    _real_model_path(monkeypatch, "m1", delay=2.0)
+    monkeypatch.setattr(behavior_phraser, "budget_s", lambda base, **_: 0.2)
+    interpreter = Interpreter()
+    result = interpreter.interpret(_records(2), [], now=NOW, timezone="UTC")
+    assert result["state"] == "unknown" and interpreter.timed_out is True
+
+
+def test_the_interpreters_call_ends_when_its_admit_turns_false(monkeypatch):
+    # stop(), a settings change or a waiting "Run now" must not sit behind a long
+    # bound on a slow Mac: the call is cancelled within about a second.
+    import time as _time
+    from service.assistant import behavior_phraser
+    _real_model_path(monkeypatch, "m1", delay=10.0)
+    monkeypatch.setattr(behavior_phraser, "_STILL_WANTED_POLL_S", 0.1)
+    started = _time.monotonic()
+    state = {"calls": 0}
+
+    def admit():
+        state["calls"] += 1
+        return _time.monotonic() - started < 0.4
+    interpreter = Interpreter()
+    result = interpreter.interpret(_records(2), [], now=NOW, timezone="UTC", admit=admit)
+    assert result["state"] == "cancelled" and interpreter.timed_out is False
+    assert _time.monotonic() - started < 3

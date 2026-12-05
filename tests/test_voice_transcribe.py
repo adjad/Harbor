@@ -401,3 +401,42 @@ def test_a_window_is_never_recorded_for_debugging(checkpoint):
 def test_a_silent_window_reads_as_nothing(checkpoint):
     client = StubClient(checkpoint(), reply="[silence]")
     assert run(V.transcribe_wav(wav(1.0), client=client, model=MODEL, deadline=_later())) == ""
+
+
+def test_endpoint_says_busy_only_for_a_busy_engine():
+    """A transcription that ran out of its own time on a slower Mac is not "busy, try again"."""
+    from fastapi import HTTPException
+    from service import main
+    from service.inference.throughput import BUSY_MESSAGE, EngineBusy, LocalTooSlow
+
+    def raising(error):
+        async def fake(_):
+            raise error
+        return fake
+    for error, busy in ((TimeoutError("model busy"), True), (EngineBusy("model busy"), True),
+                        (LocalTooSlow("ran past its budget"), False), (TimeoutError(), False)):
+        with patch.object(V, "transcribe", raising(error)), \
+                patch("service.inference.remote_policy.remote_only_profile", return_value=None):
+            with pytest.raises(HTTPException) as caught:
+                run(main.voice_transcribe({"audio": "x"}))
+        assert caught.value.status_code == 503
+        assert (caught.value.detail == BUSY_MESSAGE) is busy
+        if not busy:
+            assert "this Mac" in caught.value.detail and "busy" not in caught.value.detail
+
+
+def test_endpoint_does_not_blame_this_mac_for_a_late_cloud_model():
+    """In cloud-everything mode the cloud model hears the clip: running late is its time, not this Mac's."""
+    from fastapi import HTTPException
+    from service import main
+    from service.inference.throughput import BUSY_MESSAGE
+
+    async def late(_):
+        raise TimeoutError()
+    with patch.object(V, "transcribe", late), \
+            patch("service.inference.remote_policy.remote_only_profile", return_value=object()):
+        with pytest.raises(HTTPException) as caught:
+            run(main.voice_transcribe({"audio": "x"}))
+    assert caught.value.status_code == 503
+    assert caught.value.detail != BUSY_MESSAGE and "cloud model" in caught.value.detail
+    assert "this Mac" not in caught.value.detail

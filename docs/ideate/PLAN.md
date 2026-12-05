@@ -1,5 +1,14 @@
 # Ideate + Customize Quayside — plan and decision log
 
+> **December 2026: Ideate is now creative-only (D19).** The coding agent below (Pi, Inkling 2 Mini, the
+> sandbox, approvals, the engine hold and the GPU row) was removed. Ideate is a brainstorming and sketching
+> chat on Harbor's own General model. `service/ideate/README.md` describes the current design; the rest of
+> this file is the history of the coding version.
+>
+> The research it cites (`harness-static.md`, `harness-live.md`, `model-eval.md`, `bench-results.json`) and
+> `e2e-bridge.md` were removed with the coding agent; they are in the history of Harbor 0.1.9 and earlier.
+> The engine re-pin notes moved to `docs/engine/`.
+
 Base: the installed 0.1.8 source, b261fce8 (build 54), on its own feature branch.
 Quayside stage branch: local `stage-ideate` from `stage-0.1.8` 1ed0716. Never pushed, never published.
 Version stays 0.1.8 (pipeline patch 0019). Preview staged as `/Applications/Quayside.app.new` only.
@@ -79,7 +88,7 @@ Version stays 0.1.8 (pipeline patch 0019). Preview staged as `/Applications/Quay
   Inkling 2 (`inkling2_loop` support arrived in oMLX 0.8.x). The user updated /Applications/oMLX.app to 0.8.2 on
   2026-11-20, so the Quayside pipeline's engine-guard check fails (4 of 11 patches) and no 0.7.3 copy is left on disk.
   Per the user's standing rule ("use my version of oMLX as the bundled version"), the preview re-pins the bundled
-  engine to 0.8.2 and ports the guard patches (docs/ideate/engine-0.8.2-repin.md). Needs a Release Auditor before
+  engine to 0.8.2 and ports the guard patches (docs/engine/oMLX-0.8.2-repin.md). Needs a Release Auditor before
   any release; the DMG pins can't be verified without a download.
 - **D13 Model folder.** The bundled engine sees only its own models folder. Ideate offers "Use the copy on this
   Mac": an APFS clone (no extra disk) of the Inkling folder from the oMLX folder into Harbor's engine models folder.
@@ -146,3 +155,13 @@ Version stays 0.1.8 (pipeline patch 0019). Preview staged as `/Applications/Quay
     no on-screen window. Gives the reads up to 15 min.
   - *Brief:* while Harbor reads a Mail it opened, the service gets `syncing` with reason_kind `mail_recaching`;
     Brief's Inbox says "Reading Mail…" and the model is told never to call the inbox empty.
+- **D19 Creative-only Ideate (user, 2026-12-03: "make it just for creative use, brainstorming, finetuning ideas,
+  sketching things out, etc.").** Ideate runs on Harbor's General model (the bundled Gemma 4 E4B), the one Ask uses, so
+  nothing extra loads. Four modes: Brainstorm (default), Refine, Sketch, Write; a follow-up can switch mode. It only
+  talks: no tools, commands, files or approvals. Removed: the Pi harness and its Node bundling
+  (`--ideate-harness`, `ideate-harness.lock.json`, `node.entitlements`), the sandbox profile (its read-deny list
+  moved to `service/safety/read_denials.py`, still used by the document reader), the engine hold's only caller,
+  the GPU memory row, model linking, loops and bash caps. Ask routes only explicit creative asks ("brainstorm …",
+  "give me ideas for …", "sketch out …", "refine my idea …"); coding requests stay in Ask. The builder personas
+  that were about code (Debugging, CS student) no longer suggest Ideate. Ideas live in `ideate/ideas/`; old
+  coding projects in `ideate/projects/` are left on disk and not listed.

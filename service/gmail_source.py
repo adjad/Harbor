@@ -37,6 +37,9 @@ What is fetched, per connected account, in the background (`run`):
   content never changes under its id, so each body is fetched once (`_raw`);
   later syncs list the ids and re-read only which of them are unread.
 
+Consent also asks for the Google Tasks scope (google_tasks_source.py), the one
+scope that lets Harbor change something: tasks, through the reminder tools.
+
 Consent also asks for `calendar.readonly` (google_calendar_source.py reads the
 next week of events into the same calendar store EventKit fills). Google lets
 the user untick it, and older tokens predate it, so the scopes Google actually
@@ -788,7 +791,8 @@ def status() -> dict:
                # the app needs no Mail read for an account a Google link covers.
                "inferred_native_id": str((E._external_accounts.get(email) or {}).get("inferred_native_id")
                                          or item.get("inferred_native_id", "") or ""),
-               "calendar": has_calendar(email, item), **C.account_status(email)}
+               "calendar": has_calendar(email, item), **C.account_status(email),
+               **_tasks_status(email, item)}
         rows.append({**row, **account_state(row, workspace), "note": account_note(row)})
     first = rows[0] if rows else {}
     _, _, source = resolve_client(cfg)
@@ -905,6 +909,16 @@ def account_state(row: dict, workspace: dict | None = None) -> dict:
     # "workspace_note"), never a per-account state: an account whose mail and
     # calendar work is connected.
     return {"state": "connected", "message": "Connected", "detail": ""}
+
+
+def _tasks_status(email: str, item: dict) -> dict:
+    """The account's Google Tasks line (google_tasks_source.account_status)."""
+    try:
+        from service import google_tasks_source as T
+        return T.account_status(email, item)
+    except Exception as exc:  # noqa: BLE001 — the rest of the row still shows
+        return {"tasks": "attention", "tasks_message": "Google Tasks status couldn't be read.",
+                "tasks_error": type(exc).__name__}
 
 
 def _current() -> tuple[str, dict, int]:
@@ -1963,6 +1977,12 @@ async def run() -> None:
             await C.refresh_due(accounts)
         except Exception as exc:  # noqa: BLE001 — the mail loop must keep running
             print(f"[google_calendar] refresh failed: {type(exc).__name__}", flush=True)
+        # Google Tasks for switched-on accounts that can read it (every TASKS_EVERY).
+        from service import google_tasks_source as T
+        try:
+            await T.refresh_due(accounts)
+        except Exception as exc:  # noqa: BLE001 — the mail loop must keep running
+            print(f"[google_tasks] refresh failed: {type(exc).__name__}", flush=True)
         await asyncio.sleep(60)
 
 
@@ -2203,7 +2223,11 @@ def _consent_scopes() -> tuple[str, ...]:
     files) stay with the Workspace server's own on-demand sign-in, and each
     of those tools still asks before it runs (service.mcp._category_for)."""
     from service import google_workspace
-    return CONSENT_SCOPES + google_workspace.WORKSPACE_SCOPES
+    from service.google_tasks_source import TASKS_SCOPE
+    # Google Tasks is the one write scope: Harbor's reminder tools add, complete, edit
+    # and delete tasks with it (service/google_tasks_source.py), each on the same
+    # confirm rules as a reminder.
+    return CONSENT_SCOPES + google_workspace.WORKSPACE_SCOPES + (TASKS_SCOPE,)
 
 
 def _workspace_consent() -> list[str]:
@@ -2298,6 +2322,17 @@ async def _after_connect(email: str) -> None:
             C.record_error(email, "Google Calendar timed out; it will retry in a few minutes")
         except Exception as exc:  # noqa: BLE001
             print(f"[google_calendar] first refresh failed: {type(exc).__name__}", flush=True)
+    from service import google_tasks_source as T
+    T._status.pop(email, None)          # a new sign-in may have granted Tasks again
+    if T.can_read(email):
+        try:
+            await asyncio.wait_for(T.refresh_account(email), 30.0)
+        except asyncio.TimeoutError:
+            T.record_error(email, "Google Tasks timed out; it will retry in a few minutes")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[google_tasks] first refresh failed: {type(exc).__name__}", flush=True)
+    else:
+        T.erase(email, keep_settings=True, only_if_present=True)
     if email not in connected_accounts():
         return
     _set_phase(email, "analyzing")
@@ -2435,6 +2470,7 @@ def erase_account_data(account: str, *, attachment_text: bool = True) -> dict:
       email cache (in memory and ~/.moe/cache) once it is out of the configured
       accounts; this re-asserts that and re-persists.
     - calendar: its Google Calendar rows (google_calendar_source.erase).
+    - google_tasks: its cached Google Tasks and Tasks settings (google_tasks_source.erase).
     - mail_overviews: the mail gist and inbox summary (mail_gists), which were
       written from the combined inbox and may describe this account's mail.
     - proactive: `service.proactive.store.erase_account(account)` (W1's
@@ -2470,6 +2506,11 @@ def erase_account_data(account: str, *, attachment_text: bool = True) -> dict:
         result["calendar"] = f"erased {C.erase(account)}"
     except Exception as exc:  # noqa: BLE001
         result["calendar"] = f"failed: {type(exc).__name__}"
+    try:
+        from service import google_tasks_source as T
+        result["google_tasks"] = f"erased {T.erase(account)}"
+    except Exception as exc:  # noqa: BLE001
+        result["google_tasks"] = f"failed: {type(exc).__name__}"
     try:
         from service.assistant import mail_gists
         mail_gists.invalidate(("summary", "inbox"))

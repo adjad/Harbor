@@ -1,297 +1,241 @@
 import Foundation
 
-/// The kind of ideator an Ideate tab is set up for. The raw value is the id
-/// shared with the service (service/ideate), saved in UserDefaults, and sent
-/// with every new project, so never rename one.
+/// The way Ideate works on an idea. The raw value is the id shared with the service
+/// (service/ideate/config.py KINDS), saved in UserDefaults and sent with every turn, so
+/// never rename one. A value saved by an older Harbor (the coding kinds) reads as nil and
+/// falls back to the default.
 ///
 /// Pure logic (Foundation only), checked by tests/IdeateChecks.swift.
 enum IdeateKind: String, CaseIterable, Equatable, Codable {
-    /// Idea → short plan → scaffold. The default.
-    case general
-    /// UI developer: a page or component first, with a live preview.
-    case ui
-    /// Debugger: paste an error or a log; reproduce first, read before editing.
-    case debug
-    /// CS student: smaller steps, explains as it goes, tests visible.
-    case learn
-    /// Scripts, data and automation: one file that runs, with a sample input.
-    case script
+    /// Many different ideas, quickly. The default.
+    case brainstorm
+    /// One idea, sharpened: what's strong, what's weak, the questions, a better version.
+    case refine
+    /// The rough shape: an outline, a flow or a layout drawn in text.
+    case sketch
+    /// A first draft: a story opening, a poem, names, a pitch.
+    case write
 
-    static let defaultKind: IdeateKind = .general
+    static let defaultKind: IdeateKind = .brainstorm
 
-    /// The UserDefaults key the chosen kind is saved under.
+    /// The UserDefaults key the starting mode is saved under.
     static let defaultsKey = "harbor.ideate.kind"
 
     var title: String {
         switch self {
-        case .general: return "General ideator"
-        case .ui: return "UI developer"
-        case .debug: return "Debugger"
-        case .learn: return "CS student"
-        case .script: return "Scripts & data"
+        case .brainstorm: return "Brainstorm"
+        case .refine: return "Refine"
+        case .sketch: return "Sketch"
+        case .write: return "Write"
         }
     }
 
-    /// One line on what Ideate does for this kind, shown on the empty tab.
+    /// The SF Symbol on the mode's chip.
+    var symbol: String {
+        switch self {
+        case .brainstorm: return "sparkles"
+        case .refine: return "slider.horizontal.3"
+        case .sketch: return "scribble.variable"
+        case .write: return "pencil.line"
+        }
+    }
+
+    /// One line on what this mode does, shown on the empty tab.
     var subtitle: String {
         switch self {
-        case .general: return "Describe an idea. Ideate plans it, then builds a first small version."
-        case .ui: return "Describe a page or a component. Ideate builds it and shows you a preview."
-        case .debug: return "Paste an error. Ideate reproduces it first, then makes the smallest fix."
-        case .learn: return "Name an exercise. Ideate builds it in small steps, explains each one and keeps tests in view."
-        case .script: return "Describe a chore. Ideate writes one script and tries it on a sample first."
+        case .brainstorm: return "Name a topic or a problem. Ideate throws out a dozen different directions."
+        case .refine: return "Describe one idea. Ideate finds what's strong, what's shaky, and a sharper version."
+        case .sketch: return "Describe something to plan. Ideate sketches its rough shape: an outline, a flow or a layout."
+        case .write: return "Say what to draft. Ideate writes a first version and two other takes."
         }
     }
 
-    /// Three small starter ideas, shown as chips.
+    /// Three small starters, shown as chips.
     var starters: [String] {
         switch self {
-        case .general: return ["A habit tracker as a single page", "A tip splitter for dinners", "A reading list with notes"]
-        case .ui: return ["A pricing card with three tiers", "A settings form with toggles", "A photo grid with a lightbox"]
-        case .debug: return ["Paste an error and the file it came from",
-                             "A test that fails and I don't know why",
-                             "A script that crashes on one input"]
-        case .learn: return ["Linked list with tests, explained step by step",
-                             "Binary search with a few tests",
-                             "A stack-based bracket checker"]
-        case .script: return ["Rename photos by date taken", "Merge two CSV files by a shared column", "Count words in every note"]
+        case .brainstorm: return ["Names for a plant shop", "A weekend project for two", "Ways to make mornings calmer"]
+        case .refine: return ["A podcast about local history", "A study group app idea", "A gift for a friend who has everything"]
+        case .sketch: return ["A birthday party plan", "A short film in five scenes", "A landing page for a bakery"]
+        case .write: return ["The first line of a mystery", "A toast for my sister", "A tagline for a bike repair shop"]
         }
     }
 
     /// The prompt field's placeholder.
     var placeholder: String {
         switch self {
-        case .general: return "Describe what you want to make…"
-        case .ui: return "Describe the page or component…"
-        case .debug: return "Paste the error, the log or the stack trace…"
-        case .learn: return "What do you want to practice?"
-        case .script: return "What should the script do?"
+        case .brainstorm: return "What should we brainstorm?"
+        case .refine: return "Describe the idea to sharpen…"
+        case .sketch: return "What should we sketch out?"
+        case .write: return "What should Ideate draft?"
         }
     }
 
-    /// The tab shows a live preview of index.html when there is one.
-    var showsPreview: Bool { self == .ui }
-    /// Tests are always visible, with their result.
-    var showsTests: Bool { self == .learn }
-    /// The prompt field is a multi-line paste area.
-    var pastesLog: Bool { self == .debug }
-    /// A sample run of the result is offered.
-    var runsSample: Bool { self == .script }
-    /// Each step is explained as it is made.
-    var explainsSteps: Bool { self == .learn }
+    /// What a follow-up chip in this mode asks for, after any reply.
+    var followUp: String {
+        switch self {
+        case .brainstorm: return "Give me more ideas, different from the ones so far."
+        case .refine: return "Take the strongest idea so far and refine it."
+        case .sketch: return "Sketch out the strongest idea so far."
+        case .write: return "Write a first draft of the strongest idea so far."
+        }
+    }
+
+    /// The follow-up chip's label.
+    var followUpLabel: String {
+        switch self {
+        case .brainstorm: return "More ideas"
+        case .refine: return "Refine it"
+        case .sketch: return "Sketch it"
+        case .write: return "Draft it"
+        }
+    }
 }
 
-/// How an Ideate project is doing. The raw value is the service's status.
-enum IdeateProjectStatus: String, CaseIterable, Equatable, Codable {
-    case idle, starting, running, waiting, done, failed, cancelled
+/// How an idea is doing. The raw value is the service's status.
+enum IdeateStatus: String, CaseIterable, Equatable, Codable {
+    case idle, running, done, failed, cancelled
 
-    /// A run is under way: the tab polls while this is true.
-    var isActive: Bool { self == .starting || self == .running || self == .waiting }
+    /// Ideate is answering: the tab polls while this is true.
+    var isActive: Bool { self == .running }
 
     var text: String {
         switch self {
         case .idle: return "Ready"
-        case .starting: return "Starting…"
-        case .running: return "Working…"
-        case .waiting: return "Waiting for you"
-        case .done: return "Done"
+        case .running: return "Thinking…"
+        case .done: return "Ready"
         case .failed: return "Stopped with an error"
         case .cancelled: return "Stopped"
         }
     }
 
-    /// Reads the service's status, treating anything unknown as idle.
+    /// Reads the service's status. The old coding statuses read as their nearest match,
+    /// anything unknown as idle.
     init(service: String?) {
-        self = IdeateProjectStatus(rawValue: (service ?? "").lowercased()) ?? .idle
+        switch (service ?? "").lowercased() {
+        case "starting", "waiting": self = .running
+        case let raw: self = IdeateStatus(rawValue: raw) ?? .idle
+        }
     }
 }
 
-/// What the tab does when a poll of a running project fails.
+/// What the tab does when a poll of a turn fails.
 enum IdeatePoll {
-    /// About thirty seconds of failed polls (one a second) and the run counts as lost.
-    static let giveUpAfter = 30
+    /// Polls run about three times a second; this many failures in a row (about thirty
+    /// seconds) and the turn counts as lost.
+    static let giveUpAfter = 90
     static let goneLine = "That idea isn't on this Mac any more. Start a new one."
-    static let lostLine = "Harbor lost touch with this run. Your files are kept; start again when it's back."
+    static let lostLine = "Harbor lost touch with Ideate. Your conversation is kept; try again when it's back."
 
-    /// The line that ends the run on the tab, or nil to keep polling. `httpStatus` is 0 when
+    /// The line that ends the turn on the tab, or nil to keep polling. `httpStatus` is 0 when
     /// the service did not answer at all; `failures` counts failed polls in a row, this one included.
     static func lost(httpStatus: Int, failures: Int) -> String? {
         if httpStatus == 404 { return goneLine }
         return failures >= giveUpAfter ? lostLine : nil
     }
 
-    /// The status to go back to when the service refuses a start: what the tab showed before.
-    static func afterRefusedStart(previous: IdeateProjectStatus) -> IdeateProjectStatus {
+    /// The status to go back to when the service refuses a turn: what the tab showed before.
+    static func afterRefusedStart(previous: IdeateStatus) -> IdeateStatus {
         previous.isActive ? .idle : previous
     }
 }
 
-// MARK: - Service events
+// MARK: - The conversation
 
-/// One event from `GET /ideate/projects/{id}`: `{seq, kind, text, tool, path, status, ts}`.
+/// One event from `GET /ideate/ideas/{id}`: `{seq, kind, text, mode, ts}`.
 struct IdeateEvent: Equatable {
     enum Kind: String, Equatable {
-        case text, thinking, tool, approval, file, done, error
+        /// What the person said.
+        case user
+        /// One whole reply from Ideate.
+        case text
+        /// How a turn ended.
+        case done, error, stopped
     }
 
     var seq: Int
     var kind: Kind
     var text: String = ""
-    var tool: String = ""
-    var path: String = ""
-    var status: String = ""
-    var ts: Double = 0
+    var mode: IdeateKind?
 
-    init(seq: Int, kind: Kind, tool: String = "", text: String = "", path: String = "",
-         status: String = "", ts: Double = 0) {
-        self.seq = seq; self.kind = kind; self.text = text; self.tool = tool
-        self.path = path; self.status = status; self.ts = ts
+    init(seq: Int, kind: Kind, text: String = "", mode: IdeateKind? = nil) {
+        self.seq = seq; self.kind = kind; self.text = text; self.mode = mode
     }
 
-    /// Reads one decoded JSON event; nil when it has no seq or an unknown kind.
+    /// Reads one decoded JSON event; nil when it has no seq or an unknown kind (an old
+    /// coding project's tool or approval rows are skipped).
     init?(json: [String: Any]) {
         guard let seq = (json["seq"] as? Int) ?? (json["seq"] as? Double).map({ Int($0) }),
               let kind = Kind(rawValue: (json["kind"] as? String ?? "").lowercased()) else { return nil }
-        self.init(seq: seq, kind: kind, tool: json["tool"] as? String ?? "",
-                  text: json["text"] as? String ?? "", path: json["path"] as? String ?? "",
-                  status: json["status"] as? String ?? "", ts: json["ts"] as? Double ?? 0)
+        self.init(seq: seq, kind: kind, text: json["text"] as? String ?? "",
+                  mode: (json["mode"] as? String).flatMap(IdeateKind.init(rawValue:)))
     }
 }
 
-/// One compact row of the tab's timeline.
-struct IdeateRow: Equatable, Identifiable {
-    enum Style: Equatable { case text, thinking, edit, run, read, approval, file, done, error }
+/// One message on the tab.
+struct IdeateMessage: Equatable, Identifiable {
+    enum Role: Equatable { case user, ideate, note }
 
-    /// The seq of the row's first event, so a row keeps its identity as it changes.
+    /// The seq of the event it came from, so a message keeps its identity; -1 for the draft.
     var id: Int
-    var style: Style
+    var role: Role
     var text: String
-    /// The same action's latest state: running, passed, failed. Empty for plain rows.
-    var state: String = ""
+    /// The mode a person's message was sent in.
+    var mode: IdeateKind?
+    /// A note that reports a failure (shown in red).
+    var isError = false
 }
 
-struct IdeateTimelineResult: Equatable {
-    /// The last rows, oldest first.
-    var rows: [IdeateRow]
-    /// How many earlier rows are not shown.
+struct IdeateConversation: Equatable {
+    /// The last messages, oldest first.
+    var messages: [IdeateMessage]
+    /// How many earlier messages are not shown.
     var earlier: Int
+
+    static let empty = IdeateConversation(messages: [], earlier: 0)
+
+    /// The newest reply from Ideate, for Copy.
+    var lastReply: String? { messages.last { $0.role == .ideate }?.text }
 }
 
-/// Builds the rows the tab shows from the service's events. Pure.
-enum IdeateTimeline {
-    /// Rows kept on screen; the rest are counted.
-    static let keep = 8
-    /// The longest a plain text row gets.
-    static let longestLine = 140
+/// Builds the messages the tab shows from the service's events. Pure.
+enum IdeateTranscript {
+    /// Messages kept on screen; the rest are counted.
+    static let keep = 12
+    /// A person's message is shown at most this long.
+    static let longestPrompt = 600
 
-    static func reduce(_ events: [IdeateEvent], keep: Int = IdeateTimeline.keep) -> IdeateTimelineResult {
+    static func reduce(_ events: [IdeateEvent], draft: String = "", keep: Int = IdeateTranscript.keep)
+        -> IdeateConversation {
         // Dedupe by seq (the first copy wins), then put them in order.
         var seen = Set<Int>()
         let ordered = events.filter { seen.insert($0.seq).inserted }.sorted { $0.seq < $1.seq }
 
-        var rows: [IdeateRow] = []
+        var messages: [IdeateMessage] = []
         for event in ordered {
+            let text = event.text.trimmingCharacters(in: .whitespacesAndNewlines)
             switch event.kind {
-            case .thinking:
-                if rows.last?.style == .thinking { continue }
-                rows.append(IdeateRow(id: event.seq, style: .thinking, text: "Thinking…"))
+            case .user:
+                guard !text.isEmpty else { continue }
+                let shown = text.count > longestPrompt ? String(text.prefix(longestPrompt - 1)) + "…" : text
+                messages.append(IdeateMessage(id: event.seq, role: .user, text: shown, mode: event.mode))
             case .text:
-                let line = oneLine(event.text)
-                if line.isEmpty { continue }
-                rows.append(IdeateRow(id: event.seq, style: .text, text: line))
-            case .tool:
-                let row = toolRow(event)
-                // The same action reporting again (running, then passed) is one row.
-                if let last = rows.last, last.style == row.style, last.text == row.text {
-                    rows[rows.count - 1].state = row.state
-                } else {
-                    rows.append(row)
-                }
-            case .file:
-                let name = baseName(event.path.isEmpty ? event.text : event.path)
-                if name.isEmpty { continue }
-                // An edit just reported for the same file already says it.
-                if let last = rows.last, last.style == .edit, last.text == "Edited \(name)" { continue }
-                rows.append(IdeateRow(id: event.seq, style: .file, text: "Saved \(name)"))
-            case .approval:
-                rows.append(IdeateRow(id: event.seq, style: .approval,
-                                      text: "Waiting for your OK" + (event.text.isEmpty ? "" : ": \(oneLine(event.text))")))
+                guard !text.isEmpty else { continue }
+                messages.append(IdeateMessage(id: event.seq, role: .ideate, text: text))
             case .done:
-                rows.append(IdeateRow(id: event.seq, style: .done, text: "Done"))
+                continue
+            case .stopped:
+                messages.append(IdeateMessage(id: event.seq, role: .note, text: "Stopped."))
             case .error:
-                let line = oneLine(event.text)
-                rows.append(IdeateRow(id: event.seq, style: .error, text: line.isEmpty ? "Something went wrong" : line))
+                messages.append(IdeateMessage(id: event.seq, role: .note,
+                                              text: text.isEmpty ? "Something went wrong." : text, isError: true))
             }
         }
-        let cap = max(keep, 0)
-        guard rows.count > cap else { return IdeateTimelineResult(rows: rows, earlier: 0) }
-        return IdeateTimelineResult(rows: Array(rows.suffix(cap)), earlier: rows.count - cap)
-    }
-
-    private static func toolRow(_ event: IdeateEvent) -> IdeateRow {
-        let tool = event.tool.lowercased()
-        let state = normalizedState(event.status)
-        let name = baseName(event.path)
-        if ["edit", "write", "write_file", "edit_file", "patch", "apply_patch", "create", "multiedit"].contains(tool) {
-            return IdeateRow(id: event.seq, style: .edit, text: name.isEmpty ? "Edited a file" : "Edited \(name)", state: state)
+        let partial = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !partial.isEmpty {
+            messages.append(IdeateMessage(id: -1, role: .ideate, text: draft))
         }
-        if ["read", "read_file", "cat", "view", "ls", "list", "find", "grep", "glob", "find_files"].contains(tool) {
-            return IdeateRow(id: event.seq, style: .read, text: name.isEmpty ? "Looked around" : "Read \(name)", state: state)
-        }
-        if ["bash", "shell", "run_shell", "run", "exec", "command"].contains(tool) {
-            let command = oneLine(event.text)
-            return IdeateRow(id: event.seq, style: .run, text: command.isEmpty ? "Ran a command" : "Ran `\(command)`", state: state)
-        }
-        let label = oneLine(event.text)
-        return IdeateRow(id: event.seq, style: .run, text: label.isEmpty ? "Used \(event.tool.isEmpty ? "a tool" : event.tool)" : label,
-                         state: state)
-    }
-
-    /// The row's text with its state, as shown: "Ran `pytest` — passed".
-    static func display(_ row: IdeateRow) -> String {
-        guard row.style == .run || row.style == .edit || row.style == .read, !row.state.isEmpty,
-              row.state != "running" else { return row.text }
-        return row.text + " — " + row.state
-    }
-
-    static func normalizedState(_ status: String) -> String {
-        switch status.lowercased() {
-        case "ok", "success", "passed", "pass", "completed", "complete", "done", "0": return "passed"
-        case "error", "failed", "fail", "failure": return "failed"
-        case "running", "started", "start", "pending", "in_progress": return "running"
-        case "denied", "declined", "rejected": return "not allowed"
-        default: return ""
-        }
-    }
-
-    static func baseName(_ path: String) -> String {
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.split(separator: "/").last.map(String.init) ?? ""
-    }
-
-    static func oneLine(_ text: String) -> String {
-        let first = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-            .first { !$0.isEmpty } ?? ""
-        return first.count > longestLine ? String(first.prefix(longestLine - 1)) + "…" : first
-    }
-
-    /// The latest test run in the rows, for the CS student's pass/fail line.
-    static func lastTestRun(_ rows: [IdeateRow]) -> IdeateRow? {
-        rows.last { $0.style == .run && $0.text.lowercased().contains("test") && ($0.state == "passed" || $0.state == "failed") }
-    }
-}
-
-/// The wording of an approval card.
-enum IdeateApprovalText {
-    /// "Ideate wants to run `npm install`" or "Ideate wants to write outside the project".
-    static func title(tool: String, text: String, path: String) -> String {
-        let lowered = tool.lowercased()
-        let command = IdeateTimeline.oneLine(text)
-        if lowered.contains("write") || lowered.contains("outside") || lowered.contains("edit") {
-            let name = IdeateTimeline.baseName(path)
-            return name.isEmpty ? "Ideate wants to write outside the project"
-                                : "Ideate wants to write outside the project: \(name)"
-        }
-        return command.isEmpty ? "Ideate wants to run a command" : "Ideate wants to run `\(command)`"
+        let cap = max(keep, 1)
+        guard messages.count > cap else { return IdeateConversation(messages: messages, earlier: 0) }
+        return IdeateConversation(messages: Array(messages.suffix(cap)), earlier: messages.count - cap)
     }
 }

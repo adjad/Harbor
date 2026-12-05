@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adjad/Harbor/releases/latest"><b>Download Harbor 0.1.8</b></a>
-  · <a href="docs/releases/0.1.8.md">What's new</a>
+  <a href="https://github.com/adjad/Harbor/releases/latest"><b>Download Harbor 0.1.9</b></a>
+  · <a href="docs/releases/0.1.9.md">What's new</a>
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
     <td width="50%"><img src="docs/screenshots/day.png" alt="Day: a week row, the current standup as a card, then the day's agenda with classes, meetings, a call and two suggested work blocks"></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/ideate.png" alt="Ideate building a habit tracker: a one-line plan, then files edited and a check script run, each marked passed"></td>
+    <td width="50%"><img src="docs/screenshots/ideate.png" alt="Ideate brainstorming names for a plant shop: four names with a line on each, which two to explore first, then buttons for more ideas, refining, sketching or drafting it"></td>
     <td width="50%"><img src="docs/screenshots/brief.png" alt="Brief: Ready for you, with a drafted reply waiting for your tap, then Your lists with to-dos and Needs attention"></td>
   </tr>
 </table>
@@ -63,11 +63,12 @@ Harbor is a Swift app plus a bundled Python (FastAPI) service. It is Apache-2.0 
   link and can be added as a video source, but it is never opened. Nothing is added until you tick
   it.
 
-- **Ideate.** Describe a small project and Harbor builds it in its own folder on this Mac, with the
-  built-in engine and one local model, Inkling 2 Mini. It shows each step as it goes and asks before
-  anything risky: a command that reaches the network, or a change outside the project folder, always
-  gets a card first. It has five starting points (General ideator, UI developer, Debugger, CS student,
-  Scripts & data). Ideate is for Apple silicon Macs with more than 16 GB of memory.
+- **Ideate.** A creative partner for brainstorming, refining an idea, sketching out its rough shape
+  (an outline, a flow, a small text diagram) and first drafts. It has four modes (Brainstorm, Refine,
+  Sketch, Write) and follow-ups that carry an idea from one to the next. It runs on Harbor's own
+  model, the one Ask uses, so nothing extra loads and it works on any Mac Harbor does (8 GB
+  included, on Gemma 4 E2B), and it only talks: it never runs anything or
+  changes anything on your Mac. In Ask, "brainstorm …" or "give me ideas for …" opens it.
 
 Ask, Brief and Day are always in the notch. You can add up to two extra tabs from Meet, Study and
 Ideate, in setup or in Settings (the gear in the notch, or ⌘,) › General.
@@ -76,19 +77,21 @@ Also in the app: meeting notes, reading files attached to email, and an optional
 adds events and reminders by itself from trusted sources (off until you say yes, with an Undo on
 each action). See [CHANGELOG.md](CHANGELOG.md).
 
-## What's new in 0.1.8
+## What's new in 0.1.9
 
-- **Ideate,** the new tab above, and a "You" step in setup that suggests extra tabs to suit you.
-- **Permissions asked when they are needed.** Setup asks for Calendar, Reminders and Contacts; the
-  rest are asked the first time a task needs them.
-- **A more accurate Brief.** Things you answered yourself leave it, reply drafts read more of the
-  conversation, and a reply card says what it answers.
-- **Faster Day and relaunch,** safer sends, cloud requests that mask personal details, and a round of
-  security fixes.
-- **The built-in engine follows oMLX 0.8.4.**
+- **All settings are in the notch,** in five sections (General, Brief, Models, Privacy, Advanced) with
+  the rarely used ones under Advanced. Model menus replace the chips, and the settings that need a
+  restart have a Restart now button.
+- **Brief's "Ready for you" has Ready and Emails pages.** Emails shows every flagged email as its own
+  card, most important first. Announcements sent to a crowd are never marked as needing a reply.
+- **Mail and texts that matter are filtered out less,** and Day stops re-arming calendar alerts.
+- **Smoother notch,** with no ghost of the old page when you switch tabs, and 5 seconds, not 2,
+  before it closes on its own.
+- **An optional encrypted vault** for Harbor's data, off by default.
+- **The built-in engine follows oMLX 0.8.5,** and Mac mini bundles are signed with ML-DSA-65.
 
 The full list, and what was and was not tried by hand, is in the
-[0.1.8 release notes](docs/releases/0.1.8.md).
+[0.1.9 release notes](docs/releases/0.1.9.md). Everything in [0.1.8](docs/releases/0.1.8.md) still applies.
 
 ## How it uses Gemini and Google APIs
 
@@ -152,17 +155,16 @@ To turn cloud use off (Settings is the gear in the notch, or ⌘,):
 
 ## Requirements
 
-- Apple silicon (M1 or later) for the local model, 16 GB of memory, about 8 GB free disk for the
-  first model download.
+- Apple silicon (M1 or later) for the local model and about 8 GB free disk for the first model
+  download. Macs with 16 GB of memory or more run Gemma Harbor; 8 GB Macs run the smaller
+  Gemma 4 E2B (3.9 GB), which is quicker but less accurate on harder requests.
 - macOS 26.2 or newer to use the built-in engine. On macOS 14 to 26.1, Harbor needs another local
   engine running (oMLX, Ollama, LM Studio or any OpenAI-compatible server on the Mac).
 - Building from source needs macOS 14 or newer, Python 3.13 (the version the app ships; the build driver itself starts on Python 3.9 or newer and fetches its own pinned 3.13 runtime), and Apple's Command Line Tools.
-- Intel Macs have their own download (`02-Harbor-…-intel.zip`). They cannot run the local model or
-  Ideate. A cloud-only mode sends every model role to one OpenAI-compatible server you configure
+- Intel Macs have their own download (`02-Harbor-…-intel.zip`). They cannot run the local model.
+  A cloud-only mode sends every model role to one OpenAI-compatible server you configure
   while your data, tools and approvals stay on the Mac. See
   [docs/REMOTE_INFERENCE.md](docs/REMOTE_INFERENCE.md).
-- Ideate needs the built-in engine, the Inkling 2 Mini download and about 18 GB of free memory when
-  a build starts.
 
 ## Install and first run
 
@@ -179,9 +181,8 @@ Setup is one window with seven steps you can skip or jump between: Model (it dow
 background), Permissions (Calendar, Reminders and Contacts, each optional and asked only when you
 click it), Google (optional), About you (optional), You (which extra tabs suit you), How to use (a
 picture of the open notch), and Get more (Full Disk Access and automation, all optional, plus a few
-questions to try). The first launch of 0.1.8 also does a one-time fresh start of Harbor's own
-settings; they are backed up first, and your chats, memory and sign-ins stay. See the
-[release notes](docs/releases/0.1.8.md). Harbor then lives in the notch and menu bar. Option-Space
+questions to try). Updating from 0.1.8 keeps your settings; 0.1.8's one-time fresh start does not
+run again. See the [release notes](docs/releases/0.1.9.md). Harbor then lives in the notch and menu bar. Option-Space
 opens Ask, Option-Shift-Space asks by voice, Command-5 opens Study. To quit, right-click the
 menu-bar icon.
 

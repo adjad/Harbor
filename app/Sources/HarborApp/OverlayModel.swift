@@ -1,4 +1,5 @@
 import Combine
+import ImageIO
 import SwiftUI
 
 @MainActor
@@ -96,6 +97,10 @@ final class OverlayModel: ObservableObject {
         /// What a tool in this reply needed and wasn't allowed ("calendar_access", …),
         /// from its own result (AskAccess), for the fix button under the reply.
         var needsAccess: [String] = []
+        /// A reply that arrived whole (the agent path checks its answer before
+        /// publishing it, so it never streams) rolls in from this moment
+        /// (RollingMarkdown). Nil for a streamed reply and for errors.
+        var rollsInFrom: Date? = nil
 
         // Debug metadata — populated on assistant turns only (see handle()'s
         // "done"/"error" cases). Everything a debug-mode export needs to
@@ -148,6 +153,10 @@ final class OverlayModel: ObservableObject {
     }
     private var inputEmptinessObserver: AnyCancellable?
     @Published var answer = ""
+    /// When the live answer arrived whole in one `text` event, the moment it
+    /// started rolling in on screen; carried to the reply's Turn at `done` so
+    /// the roll continues where it was. Nil while an answer streams.
+    @Published private(set) var answerRollStart: Date?
     @Published var reasoning = ""
     @Published var showReasoning = false
     @Published var role = ""
@@ -734,7 +743,7 @@ final class OverlayModel: ObservableObject {
         Task { [weak self] in
             guard let self, let envelope = await self.client.profile() else { return }
             self.profileGoal = envelope.profile.goals.first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? ""
-            self.starterName = envelope.profile.name
+            if self.starterName != envelope.profile.name { self.starterName = envelope.profile.name }
             let personal = Self.withGoal(self.starterPersonal, self.profileGoal, cloudInUse: self.cloudUse.inUse)
             if personal != self.starterPersonal { self.starterPersonal = personal }
         }
@@ -788,6 +797,8 @@ final class OverlayModel: ObservableObject {
     private var attachmentReadID = UUID()
     private var streamStart: Date?
     private var streamChars = 0
+    // The rate measured at the latest token, published with the next flush.
+    private var streamTokPerSec: Int?
     // Coalesces rapid delta chunks into ~60ms visual updates instead of
     // publishing `answer` (and triggering a full MarkdownView re-parse +
     // re-render) on every single raw SSE token. Individual model token
@@ -994,27 +1005,27 @@ final class OverlayModel: ObservableObject {
         // Part of a command that could still be one of several ("/re"): keep the
         // list showing rather than sending a fragment to the model.
         if !NotchCommand.suggestions(for: prompt, includeCorpus: debugMode, includeScreen: screenCommandAvailable).isEmpty { return }
-        // A complex coding request goes to Ideate when it is in the strip; a
-        // question, a one-liner or anything with an attachment stays here.
-        // Pure and instant (IdeateRouting.swift); `/ideate x` forces it and
-        // `/ask x` or `ask: x` keeps it in Ask.
+        // A creative ask ("brainstorm …", "sketch out …", "give me ideas for …") goes to
+        // Ideate when it is in the strip; a question, a coding request or anything with an
+        // attachment stays here. Pure and instant (IdeateRouting.swift); `/ideate x` forces
+        // it and `/ask x` or `ask: x` keeps it in Ask.
         let ideateOn = NotchTab.strip.contains(.ideate)
         if ideateOn, NotchCommand.isBareIdeate(prompt) { input = ""; tab = .ideate; return }
         if !researchMode, !hasAttachment {
             let routing = IdeateRoute.classify(prompt, ideateEnabled: ideateOn)
             if case .ideate = routing, !IdeateModel.shared.canStart {
-                // Ideate is busy with another build, or can't run on this Mac yet: answer here
+                // Ideate is answering another idea, or can't answer here yet: answer here
                 // rather than drop it.
                 showTransientNotice(IdeateModel.shared.isActive
-                                    ? "Ideate is busy with another build, so Ask is answering this one."
-                                    : "Ideate can't run here yet, so Ask is answering this one.",
+                                    ? "Ideate is still answering another idea, so Ask is answering this one."
+                                    : "Ideate can't answer here yet, so Ask is answering this one.",
                                     duration: 6, info: true)
-            } else if case .ideate = routing {
+            } else if case .ideate(_, _, let kind) = routing {
                 input = ""
                 let typed = prompt
-                IdeateModel.shared.start(prompt: IdeateRoute.promptBody(prompt), kind: IdeateModel.shared.kind,
+                IdeateModel.shared.start(prompt: IdeateRoute.promptBody(prompt), kind: kind,
                                          onRefused: { [weak self] why in
-                    // Ideate refused it (busy, model missing, not answering): the prompt comes
+                    // Ideate refused it (busy, no model, not answering): the prompt comes
                     // back to Ask's box, so nothing the person typed is lost.
                     guard let self else { return }
                     if self.input.isEmpty { self.input = typed }
@@ -1128,7 +1139,7 @@ final class OverlayModel: ObservableObject {
         answer = ""; reasoning = ""; showReasoning = false; activity = []
         role = ""; modelAbbrev = ""; routeSource = ""; statusText = ""
         tokPerSec = 0; pending = nil; messageDraft = nil
-        streamStart = nil; streamChars = 0; heartbeats = 0; turnHeartbeats = 0
+        streamStart = nil; streamChars = 0; streamTokPerSec = nil; heartbeats = 0; turnHeartbeats = 0
         pendingDelta = ""; flushScheduled = false
         lastDroppedReport = nil
         lastDroppedReportKey = nil
@@ -1388,7 +1399,8 @@ final class OverlayModel: ObservableObject {
             guard let rows = loaded,
                   generation == self.recentChatsGeneration else { return }
             let current = self.sessionId
-            self.recentChats = Array(rows.compactMap(ChatSummary.parse).filter { $0.id != current }.prefix(8))
+            let recent = Array(rows.compactMap(ChatSummary.parse).filter { $0.id != current }.prefix(8))
+            if recent != self.recentChats { self.recentChats = recent }
         }
     }
 
@@ -1631,6 +1643,25 @@ final class OverlayModel: ObservableObject {
         return attachedSource == "screen" ? "Explain what's on my screen." : "What's in this image?"
     }
 
+    /// The longest side, in pixels, of the picture kept for the chip and the
+    /// screen preview: the panel's width on a Retina display.
+    static let previewSide = 1400
+
+    /// The attachment's picture for the panel, decoded small. The attachment
+    /// itself can be 4096 px a side (MediaAttachment.maxDetailSide); drawn from
+    /// its full data, that stayed decoded in memory for a 32 pt chip.
+    static func previewImage(_ data: Data) -> NSImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: previewSide,
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let small = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { return NSImage(data: data) }
+        return NSImage(cgImage: small, size: NSSize(width: small.width, height: small.height))
+    }
+
     private func clearAttachmentState() {
         attachedImage = nil; attachedVideo = nil; attachedDocument = nil; attachedSource = nil
         attachedImageName = nil; attachedThumbnail = nil; attachedLabel = ""; attachedScreenLabel = nil
@@ -1645,21 +1676,21 @@ final class OverlayModel: ObservableObject {
         case .image(let jpeg, let source):
             attachedImage = MediaAttachment.dataURL(jpeg: jpeg)
             attachedSource = source == .screen ? "screen" : nil
-            attachedThumbnail = NSImage(data: jpeg)
+            attachedThumbnail = Self.previewImage(jpeg)
         case .video(let clip):
             let fields = media.bodyFields()["video"] as? [String: Any]
             attachedVideo = QueuedVideo(
                 frames: fields?["frames"] as? [String] ?? [],
                 seconds: clip.seconds,
                 audio: clip.wav?.base64EncodedString())
-            attachedThumbnail = clip.frames.first.flatMap { NSImage(data: $0) }
+            attachedThumbnail = clip.frames.first.flatMap { Self.previewImage($0) }
         case .document(let docName, _, let pages):
             let fields = media.bodyFields()["document"] as? [String: Any]
             attachedDocument = QueuedDocument(
                 name: docName,
                 data: fields?["data"] as? String,
                 pages: fields?["pages"] as? [String] ?? [])
-            attachedThumbnail = pages.first.flatMap { NSImage(data: $0) }
+            attachedThumbnail = pages.first.flatMap { Self.previewImage($0) }
         }
         onResize()
     }
@@ -1678,7 +1709,7 @@ final class OverlayModel: ObservableObject {
         let thumb = prompt.image ?? prompt.video?.frames.first ?? prompt.document?.pages.first
         if let thumb, let comma = thumb.firstIndex(of: ","),
            let data = Data(base64Encoded: String(thumb[thumb.index(after: comma)...])) {
-            attachedThumbnail = NSImage(data: data)
+            attachedThumbnail = Self.previewImage(data)
         }
     }
 
@@ -1858,7 +1889,7 @@ final class OverlayModel: ObservableObject {
         researchDispatchID = nil
         syncQueue()
         stopSyncProgress()
-        input = ""; answer = ""; reasoning = ""; activity = []
+        input = ""; answer = ""; answerRollStart = nil; reasoning = ""; activity = []
         routeSource = ""; statusText = ""
         clearAttachmentState(); messageDraft = nil; phase = .idle
         collapsed = false; turns = []
@@ -2146,7 +2177,9 @@ final class OverlayModel: ObservableObject {
         // narrating (a model load/swap — see ensure_only) is over or was
         // superseded by real progress; clear it so processingLabel falls
         // back to the normal phase-based text instead of going stale.
-        if ev.type != "status" { statusText = "" }
+        // Guarded: an equal write still redraws the whole panel, and this runs
+        // for every streamed token.
+        if ev.type != "status", !statusText.isEmpty { statusText = "" }
         var completedDispatch = false
         switch ev.type {
         case "session": sessionId = ev.str("id")
@@ -2205,7 +2238,8 @@ final class OverlayModel: ObservableObject {
             // Also resets the timing/rate metrics that stream was skewing —
             // they'll be recomputed fresh from the genuine answer.
             answer = ""; pendingDelta = ""; flushScheduled = false
-            streamStart = nil; streamChars = 0; tokPerSec = 0
+            answerRollStart = nil
+            streamStart = nil; streamChars = 0; streamTokPerSec = nil; tokPerSec = 0
             turnFirstTokenAt = nil
             answerMoved()
         case "confirm":
@@ -2266,7 +2300,8 @@ final class OverlayModel: ObservableObject {
             heartbeats += 1
             turnHeartbeats += 1
         case "reasoning":
-            reasoning = ev.str("text"); phase = .streaming
+            reasoning = ev.str("text")
+            if phase != .streaming { phase = .streaming }
             if turnFirstTokenAt == nil { turnFirstTokenAt = Date() }
             answerMoved()
         case "delta":
@@ -2275,11 +2310,13 @@ final class OverlayModel: ObservableObject {
             let t = ev.str("text"); streamChars += t.count
             if let s = streamStart {
                 let el = Date().timeIntervalSince(s)
-                if el > 0.3 { tokPerSec = Int(Double(streamChars) / 4.0 / el) }
+                // Shown with the next flush (flushPendingDelta), not per token:
+                // a published change per token redrew the panel per token.
+                if el > 0.3 { streamTokPerSec = Int(Double(streamChars) / 4.0 / el) }
             }
             pendingDelta += t
             scheduleFlush()
-            phase = .streaming
+            if phase != .streaming { phase = .streaming }
             answerMoved()
             // Return early instead of falling through to the trailing
             // onResize() below: `answer` didn't actually change yet (it's
@@ -2295,7 +2332,9 @@ final class OverlayModel: ObservableObject {
             // regardless).
             flushPendingDelta()
             if turnFirstTokenAt == nil { turnFirstTokenAt = Date() }
-            answer += ev.str("text"); phase = .streaming
+            if answer.isEmpty { answerRollStart = Date() }
+            answer += ev.str("text")
+            if phase != .streaming { phase = .streaming }
             answerMoved()
         case "error":
             // A "dropped" error that arrived before ANY reply content (no route,
@@ -2371,6 +2410,7 @@ final class OverlayModel: ObservableObject {
                 turns.append(t)
                 answered(msg, question: turns.dropLast().last(where: { $0.role == "user" })?.text, isError: true)
                 answer = ""; activity = []
+                answerRollStart = nil
                 completedDispatch = true
             }
         case "done":
@@ -2386,6 +2426,7 @@ final class OverlayModel: ObservableObject {
             // correctly ordered, above the turn it actually belongs to.
             if !answer.isEmpty {
                 var t = Turn(role: "assistant", text: answer, activity: activity)
+                t.rollsInFrom = answerRollStart
                 applyDebugFields(to: &t)
                 turns.append(t)
                 answered(answer, question: turns.dropLast().last(where: { $0.role == "user" })?.text, isError: false)
@@ -2402,6 +2443,7 @@ final class OverlayModel: ObservableObject {
                 turns.append(t)
             }
             activity = []
+            answerRollStart = nil
             phase = .done
             completedDispatch = true
         default: break
@@ -2526,6 +2568,7 @@ final class OverlayModel: ObservableObject {
 
     private func flushPendingDelta() {
         flushScheduled = false
+        if let rate = streamTokPerSec, rate != tokPerSec { tokPerSec = rate }
         guard !pendingDelta.isEmpty else { return }
         answer += pendingDelta
         pendingDelta = ""
@@ -2667,14 +2710,16 @@ final class OverlayModel: ObservableObject {
                     return
                 }
                 if let status {
-                    self.sourceSyncStatuses = status.sources
-                    self.dailySyncProgress = status.progress
-                    self.dailySyncLabel = status.label
+                    // Guarded: the poll answers the same thing most seconds, and
+                    // an equal write still redraws the whole panel.
+                    if self.sourceSyncStatuses != status.sources { self.sourceSyncStatuses = status.sources }
+                    if self.dailySyncProgress != status.progress { self.dailySyncProgress = status.progress }
+                    if self.dailySyncLabel != status.label { self.dailySyncLabel = status.label }
                     if status.pendingLabels.isEmpty {
                         if self.isProcessing {
                             // Keep the compact sync tip current while the
                             // summary is generated, including local-cache caveats.
-                            if self.dailySummaryRunning {
+                            if self.dailySummaryRunning, self.statusText != "Building your daily summary…" {
                                 self.statusText = "Building your daily summary…"
                             }
                         } else {
@@ -2687,7 +2732,9 @@ final class OverlayModel: ObservableObject {
                     }
                 } else {
                     // Preserve the last measured fraction, not a fake 100%.
-                    self.dailySyncLabel = "Reconnecting to check sync…"
+                    if self.dailySyncLabel != "Reconnecting to check sync…" {
+                        self.dailySyncLabel = "Reconnecting to check sync…"
+                    }
                 }
                 self.onResize()
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -3232,6 +3279,7 @@ final class OverlayModel: ObservableObject {
             "Agents-A1-4B-oQe6": "A1-4B",
             "gemma-4-E4B-it-qat-4bit": "G4-E4B",
             "gemma-4-E4B-it-oQ4e-mtp": "G4-E4B",
+            "gemma-4-E2B-it-oQ4e-mtp": "G4-E2B",
             "Gemma-Wisp": "G-Harbor",
             "gemma-4-E4B-it-r5-step-01800-oQ4e-mtp": "G-Harbor",
             "Qwen3.6-27B-oQ3": "Q3.6-27B",

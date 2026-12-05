@@ -134,27 +134,34 @@ struct NotchSettingsGeneral: View {
         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 
-    /// The Ideate variant a new project starts with. Five chips do not fit beside
-    /// the words, so they wrap under them.
+    /// The mode Ideate opens in. Four chips do not fit beside the words, so they sit
+    /// in one line under them, or two lines of two at the largest text sizes.
     private var ideateKindRow: some View {
         VStack(alignment: .leading, spacing: 0) {
-            NotchSettingsRow("Ideate is set up for",
-                             help: "The kind of project Ideate starts with. You can still ask for anything.") {
+            NotchSettingsRow("Ideate starts in",
+                             help: "The mode Ideate opens in. You can switch modes in the tab at any time.") {
                 Text(ideateKind.title)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150 * Theme.textScale), spacing: 6, alignment: .leading)],
-                      alignment: .leading, spacing: 6) {
-                ForEach(IdeateKind.allCases, id: \.self) { kind in
-                    NotchSettingsChrome.choice(kind.title, chosen: ideateKind == kind) {
-                        ideateKind = kind
-                        QuaysidePersonaStore.setIdeateKind(kind)
-                    }
-                    .accessibilityLabel(kind.title)
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { ideateKindChips }
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6, alignment: .leading),
+                                    GridItem(.flexible(), spacing: 6, alignment: .leading)],
+                          alignment: .leading, spacing: 6) { ideateKindChips }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 11)
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Ideate is set up for")
+            .accessibilityLabel("Ideate starts in")
+        }
+    }
+
+    private var ideateKindChips: some View {
+        ForEach(IdeateKind.allCases, id: \.self) { kind in
+            NotchSettingsChrome.choice(kind.title, chosen: ideateKind == kind) {
+                ideateKind = kind
+                QuaysidePersonaStore.setIdeateKind(kind)
+            }
+            .accessibilityLabel(kind.title)
         }
     }
 

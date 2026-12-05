@@ -27,7 +27,7 @@ def _between(text: str, start: str, end: str) -> str:
 
 def test_ideate_starters_wrap_and_have_tooltips():
     view = _swift("NotchIdeateView.swift")
-    home = _between(view, "private var home: some View", "if ideate.showsGPULimit")
+    home = _between(view, "private var home: some View", "if !ideate.ideas.isEmpty")
     assert "ViewThatFits(in: .horizontal)" in home
     assert home.index("HStack(spacing: 8)") < home.index("VStack(alignment: .leading, spacing: 6)")
     chip = _between(view, "private func starterChip", "\n    }\n")
@@ -36,9 +36,9 @@ def test_ideate_starters_wrap_and_have_tooltips():
 
 def test_ideate_small_states():
     view = _swift("NotchIdeateView.swift")
-    assert '"1 earlier step"' in view
-    done = _between(view, "private var done: some View", "private var followUpField")
-    assert ".truncationMode(.middle)" in done and ".help(file.path)" in done
+    assert '"1 earlier message"' in view
+    steps = _between(view, "private func nextStepChips", "private var followUpField")
+    assert ".help(option.followUp)" in steps and '.help("Copy the last reply as Markdown")' in steps
     unavailable = _between(view, "private var unavailable: some View", "// MARK: Pieces")
     assert 'checking ? "Checking…" : "Check again"' in unavailable
     assert ".disabled(checking)" in unavailable

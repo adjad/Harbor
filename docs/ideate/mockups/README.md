@@ -23,15 +23,12 @@ Ideate fixture: `IdeateModel.qaFixture(kind:state:)` shown in `NotchIdeateView(i
 
 Each is `NotchIdeateView(ideate: IdeateModel.qaFixture(kind: K, state: S), cap: room)` under the header with Ideate selected.
 
-- `ideate-general-empty.png`, `ideate-ui-empty.png`, `ideate-debug-empty.png`, `ideate-learn-empty.png`, `ideate-script-empty.png`: the home page for each kind (`.empty`): its prompt, three starters, recent projects.
-- `ideate-ui-running.png`, `ideate-debug-running.png`: `.running`, the timeline and a Stop button.
-- `ideate-ui-approval.png`, `ideate-debug-approval.png`: `.approval`, an inline amber card "Ideate wants to run `npm install`" with Allow once and Don't allow.
-- `ideate-ui-done.png`, `ideate-debug-done.png`: `.done`, the files made and Open folder, Open preview, New idea.
-- `ideate-general-failed.png`: `.failed`, one soft-red line and Try again.
-- `ideate-general-unavailable.png`: `.unavailable`.
-- `ideate-general-model-swap.png`: `.modelSwap`, the note that Ask's model steps aside while Ideate loads its own.
-- `ideate-general-gpu-low.png`, `ideate-general-gpu-command.png`: the GPU-limit row, low and with the command shown (`ideatePages`, `.general`).
-- `ideate-general-needs-link.png`: `.needsLink`, Inkling 2 Mini is on this Mac but not in the engine's folder; "Use the copy on this Mac" clones it in (APFS clone, no extra disk).
+- `ideate-brainstorm-empty.png`, `ideate-refine-empty.png`, `ideate-sketch-empty.png`, `ideate-write-empty.png`: the home page in each mode (`.empty`): the mode chips, the prompt, three starters, Recent and the model line.
+- `ideate-brainstorm-answered.png`, `ideate-refine-answered.png`, `ideate-sketch-answered.png`, `ideate-write-answered.png`: one prompt and its reply (`.answered`), then the follow-up chips (More ideas, Refine it, Sketch it, Draft it, Copy) and the reply field.
+- `ideate-brainstorm-thinking.png`: `.thinking`, the prompt and "Thinking…" with Stop.
+- `ideate-brainstorm-writing.png`: `.writing`, half a reply streaming in, with Stop.
+- `ideate-brainstorm-failed.png`: `.failed`, one soft-red line and Try again.
+- `ideate-brainstorm-unavailable.png`: `.unavailable`, no General model set.
 
 ## Tab strip (`NotchQAIdeate.headerImage`, real `OverlayView` header)
 
@@ -41,21 +38,21 @@ Each is `NotchIdeateView(ideate: IdeateModel.qaFixture(kind: K, state: S), cap: 
 
 ## Quick settings
 
-- `settings-tabs-row.png`: `QuickSettingsView(section: .general)` with Ideate and Study on: the "Extra tabs" row. Title, "Add up to 2 tabs next to Ask, Brief and Day", then "Ideate and Study are on · 2 of 2". Picked chips are filled with a checkmark, free ones are outlines with a plus, and Meet is dimmed at the two-tab cap. Below it, the "Ideate is set up for" row.
+- `settings-tabs-row.png`: `QuickSettingsView(section: .general, cap: nil)`, the whole General section, with Ideate and Study on: the "Extra tabs" row under Tabs. Title, "Add up to 2 tabs next to Ask, Brief and Day", then "Ideate and Study are on · 2 of 2". Picked chips are filled with a checkmark, free ones are outlines with a plus, and Meet is dimmed at the two-tab cap. Below it, "Ideate starts in" with the four modes (Brainstorm, Refine, Sketch, Write).
 - `settings-tabs-row-blocked.png`: the same, with Meet pressed at the cap: the amber note "Remove one to add Meet" under the chips (the press state is seeded with `tabsBlockedNote`; hovering shows the same text as a tooltip). The words and the press decision live in `WildcardTabs` (`rowTitle`, `rowSubtitle`, `stateLine`, `countText`, `blockedNote`, `press`).
 
 ## Setup, "You" step (`FirstRunSetupView(initialStep: .customize, qaFixture: true)`, 640 pt wide)
 
 - `onboarding-you-personas.png`: nothing chosen yet, the seven personas.
-- `onboarding-you-builder-subtypes.png`: `QuaysidePersonaStore.choose(.builderUI)`, "I build things" open with its five subtypes, and the Extra tabs card (the strip, then "Ideate is on · 1 of 2").
-- `onboarding-you-change-list.png`: `choose(.builderLearn)` (Ideate and Study), Change pressed by a real click: the checklist with Meet dimmed, "Ideate and Study are on · 2 of 2", the Ideate variants, Study's cloud disclosure and Ideate's folder note.
-- `onboarding-you-change-list-blocked.png`: the same, then the dimmed Meet row pressed by a real click: "Remove one to add Meet" appears under the list.
+- `onboarding-you-builder-subtypes.png`: `QuaysidePersonaStore.choose(.builderUI)`, "I build things" open with its five subtypes, and the Extra tabs card (the strip, then "Ideate is on · 1 of 2"); UI developer starts Ideate in Sketch.
+- `onboarding-you-change-list.png`: `choose(.builderLearn)` (CS student: Study only), Change pressed by a real click: the checklist (Study on; Meet and Ideate free), "Study is on · 1 of 2" and Study's cloud disclosure.
+- `onboarding-you-change-list-blocked.png`: the same, then Meet pressed by a real click: "Study and Meet are on · 2 of 2", Ideate dimmed at the cap, and Meet's microphone note.
 
 ## Key excerpts
 
 ```swift
 // Ideate pages
-let model = IdeateModel.qaFixture(kind: .ui, state: .approval)
+let model = IdeateModel.qaFixture(kind: .brainstorm, state: .answered)
 NotchIdeateView(ideate: model, cap: screen.pageContentCap(headerHeight: header))
 
 // Strip: choose tabs, mount the real header

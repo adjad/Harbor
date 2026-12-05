@@ -684,6 +684,7 @@ from service.assistant.stale_reminders_api import router as stale_reminders_rout
 app.include_router(stale_reminders_router)
 from service.assistant.needs_you_api import router as needs_you_router
 app.include_router(needs_you_router)
+from service.google_tasks_api import router as google_tasks_router; app.include_router(google_tasks_router)  # noqa: E702,E402
 from service.mail_memory.api import router as mail_memory_router
 app.include_router(mail_memory_router)
 from service.power_api import router as power_router
@@ -696,6 +697,8 @@ from service.delegate.api import router as delegate_router  # noqa: E402
 app.include_router(delegate_router)   # Settings › Apps: People can ask Harbor
 from service.attachment_api import router as attachment_router
 app.include_router(attachment_router)
+from service.text_me_api import router as text_me_router  # noqa: E402
+app.include_router(text_me_router)
 from service.meetings_api import router as meetings_router
 app.include_router(meetings_router)
 from service.personal_style_api import router as personal_style_router
@@ -728,6 +731,67 @@ if _study_blocks.ENABLED:
 from service.study.find_api import router as study_find_router; app.include_router(study_find_router)  # noqa: E702,E402
 app.include_router(__import__("service.engine.api", fromlist=["router"]).router)
 app.include_router(__import__("service.ideate.api", fromlist=["router"]).router)
+
+
+# Ideate (service/ideate): a creative chat on Harbor's General model, the one Ask's /chat uses.
+_IDEATE_ROLE = "general"
+
+
+async def _ideate_model_info() -> dict[str, Any]:
+    try:
+        target = role_target(_IDEATE_ROLE)
+        profile = remote_only_profile()
+        if profile is not None:
+            require_generation_role(target.role)
+    except Exception:  # noqa: BLE001 - the tab shows one plain line instead
+        return {"available": False, "model": "", "on_device": True,
+                "reason": "Ideate needs Harbor's General model, and none is set. Pick one in Settings > Models."}
+    return {"available": True, "reason": "", "model": target.model,
+            "on_device": bool(target.endpoint.managed) and target.endpoint.name != "local_provider"}
+
+
+async def _ideate_stream(messages: list[dict[str, Any]], *, max_tokens: int, thinking: bool):
+    """Ideate's turn: typed events from the General model, as /chat streams it."""
+    from service.config import thinking_kwargs
+    from service.inference.power_tier import CHAT, power_tier
+    target = role_target(_IDEATE_ROLE)
+    profile = remote_only_profile()
+    if profile is not None:
+        require_generation_role(target.role)
+        max_tokens = profile.fit_output(max_tokens)
+    if target.endpoint.name == "local_provider":
+        # An external local app gets static guidance and the current words only (as /chat).
+        max_tokens = min(max_tokens, _direct_generation_budget(target)[0])
+        messages = [messages[0], messages[-1]]
+    owned = None
+    if target.endpoint.managed:
+        active, model = client, target.model
+    else:
+        owned = active = OMLXClient(target=target)
+        model = target.model
+    idle.begin_foreground()
+    try:
+        with power_tier(CHAT):
+            if target.endpoint.managed:
+                await ensure_omlx()
+            if profile is not None:
+                await _prepare_remote_inference(active)
+            await active.ensure_only(model)
+            events = active.stream_events(model, messages, max_tokens=max_tokens,
+                                          **thinking_kwargs(model, on=thinking))
+            try:
+                async for event in events:
+                    yield event
+            finally:
+                await events.aclose()
+    finally:
+        idle.end_foreground()
+        if owned:
+            await owned.aclose()
+
+
+__import__("service.ideate.runner", fromlist=["configure"]).configure(
+    stream=_ideate_stream, model_info=_ideate_model_info)
 
 OMLX_CLI = "/Applications/oMLX.app/Contents/MacOS/omlx-cli"
 
@@ -2000,10 +2064,32 @@ async def voice_transcribe(body: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(error)) from None
     except ValueError as error:
         raise HTTPException(status_code=400, detail=f"Harbor couldn't read that recording ({error}).") from None
-    except (TimeoutError, asyncio.TimeoutError):
-        raise HTTPException(status_code=503, detail="Harbor is busy finishing something else. Try again in a moment.") from None
+    except (TimeoutError, asyncio.TimeoutError) as error:
+        raise HTTPException(status_code=503, detail=_voice_timeout_detail(error)) from None
     except Exception:  # noqa: BLE001 — an engine failure is a failed transcript, never a crash
         raise HTTPException(status_code=502, detail="Harbor couldn't make out that recording. Try again, or type your question.") from None
+
+
+_VOICE_TOO_SLOW = ("That recording took longer than this Mac could hear in time. "
+                   "Try a shorter one, or type your question.")
+_VOICE_CLOUD_TOO_SLOW = ("The cloud model took too long to hear that recording. "
+                         "Try again, or type your question.")
+
+
+def _voice_timeout_detail(error: BaseException) -> str:
+    """Busy (try again) only when the engine was held by other work; otherwise the
+    transcription itself ran out of time, on this Mac or, in cloud-everything mode
+    (where voice.py hears through the remote-only profile's model), on the cloud
+    model. service/voice.py raises TimeoutError("model busy") for its wait on a busy engine."""
+    from service.inference.throughput import BUSY_MESSAGE, EngineBusy, LocalTooSlow
+    if isinstance(error, EngineBusy) or (not isinstance(error, LocalTooSlow) and str(error) == "model busy"):
+        return BUSY_MESSAGE
+    try:
+        from service.inference.remote_policy import remote_only_profile
+        cloud = remote_only_profile() is not None
+    except Exception:  # noqa: BLE001 - an unreadable profile: voice ran on this Mac
+        cloud = False
+    return _VOICE_CLOUD_TOO_SLOW if cloud else _VOICE_TOO_SLOW
 
 
 @app.post("/unload_all")
@@ -2255,7 +2341,9 @@ def _tool_turn_messages(sid: str, user_msg: dict[str, Any], *, max_tokens: int,
     """Build tool-turn context without stale history for strict private reads."""
     if test_mode or verified_results_only:
         return [user_msg]
-    return build_messages(sid, max_tokens=max_tokens) + [user_msg]
+    # The request itself is the query for exact excerpts of this chat's older
+    # turns (memory/context.recall_excerpts).
+    return build_messages(sid, max_tokens=max_tokens, query=user_msg.get("content")) + [user_msg]
 
 
 def _plain_chat_skill_blocks(prompt: str, active_skill: str, *, role: str,
@@ -3431,6 +3519,7 @@ async def agent(body: dict[str, Any]):
             offered_creations: frozenset[str] = frozenset()
             draft_awaiting: dict | None = None
             draft_bound = False
+            send_referent_text: str | None = None
             if workflow_turn and workflow_turn.decision:
                 decision = workflow_turn.decision
                 await emit({"type": "workflow", "event": workflow_turn.event,
@@ -3465,6 +3554,20 @@ async def agent(body: dict[str, Any]):
                         if bound := resume_binding(draft_awaiting, prompt):
                             bindings = {**bindings, draft_awaiting["tool"]: bound}
                             draft_bound = True
+                # "send this to Trishy" / "just Trishy": the text is Harbor's own
+                # earlier answer, never a line the model makes up about the
+                # request (service/memory/send_referent.py). Bindings the turn
+                # already has for a send win over it.
+                if sess and not test_mode and not unresolved_block and not draft_bound:
+                    from service.memory import send_referent
+                    try:
+                        send_referent_text = send_referent.referent(store.recent_exchanges(sid), prompt)
+                    except Exception:  # noqa: BLE001 - no referent leaves the model to it
+                        send_referent_text = None
+                    if send_referent_text:
+                        bindings = {**bindings, **{
+                            tool: {**fixed, **(bindings.get(tool) or {})}
+                            for tool, fixed in send_referent.bindings(send_referent_text).items()}}
                 decision = RouteDecision(
                     role="agent", model=model_led_target.model, needs_tools=True,
                     source="model_led", route_source="model_led_discovery",
@@ -3675,6 +3778,10 @@ async def agent(body: dict[str, Any]):
                         from service.memory.subject import awaiting_message
                         messages.insert(1, awaiting_message(draft_awaiting, bound=draft_bound))
                         subject_tools = [draft_awaiting["tool"], *subject_tools]
+                    if send_referent_text:
+                        from service.memory.send_referent import system_message as referent_message
+                        messages.insert(1, referent_message())
+                        subject_tools = list(dict.fromkeys(["send_message", "send_email", *subject_tools]))
                 if task_owner_verdict != "none":
                     messages.insert(1, {"role": "system", "content": (
                         "An older task is still pending; this turn did not advance it. "
