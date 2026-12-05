@@ -5426,6 +5426,12 @@ async def assistant_send_message_draft(body: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "result": "The message must be text."}
     if not message.strip():
         return {"ok": False, "result": "The message is empty."}
+    # The tap is the confirmation; it never lifts the policy floor (View-only, a
+    # recipient the person blocked), as on the Brief's reply card.
+    from service.proactive.executor import _text_policy_problem
+    if problem := _text_policy_problem(to, message):
+        audit("deny", tool="send_message", source="draft_card", reason=problem)
+        return {"ok": False, "result": problem}
     with human_reviewed_content():
         result = await send_message(to=to, text=message)
     from service.tools.action_tools import MESSAGE_HANDED_OVER_LINE, MESSAGE_HANDED_OVER_PREFIX
