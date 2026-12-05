@@ -46,6 +46,26 @@ enum PromptQueueChecks {
         precondition(summary.beginDailySummary() == nil)
         precondition(summary.complete(summaryDispatch.id)?.work == .prompt(first))
 
+        // New chat clears the chat's own prompts (queued, held, in flight) but
+        // not a summary being composed: it keeps its dispatch, and a prompt sent
+        // in the new chat still waits behind it.
+        var newChat = PromptSubmissionState()
+        let heldDrop = newChat.submit(first)!
+        _ = newChat.submit(research)
+        _ = newChat.dropForRetry(heldDrop.id)
+        let composing = newChat.beginDailySummary()!
+        newChat.resetPrompts()
+        precondition(newChat.isCurrent(composing.id) && newChat.queuedCount == 0 && !newChat.held,
+                     "New chat keeps the summary and drops the chat's prompts")
+        precondition(newChat.submit(last) == nil && newChat.waiting == .summary, "a new prompt waits for the summary")
+        precondition(newChat.complete(composing.id)?.work == .prompt(last), "and goes right after it")
+        var leaving = PromptSubmissionState()
+        let asking = leaving.submit(first)!
+        _ = leaving.submit(last)
+        leaving.resetPrompts()
+        precondition(!leaving.isActive && leaving.queuedCount == 0 && leaving.complete(asking.id) == nil,
+                     "New chat ends the chat's own prompt in flight")
+
         // A drop with prompts queued behind it holds them for the dropped one:
         // they wait (even past a summary run meanwhile) until it is sent again.
         var held = PromptSubmissionState()
@@ -148,6 +168,6 @@ enum PromptQueueChecks {
         precondition(AgentSend.notice(message: "", unsent: false, queued: 0, place: .setAside, setAside: 2)
                      .hasSuffix("1 earlier set-aside message stays behind it."))
 
-        print("PromptSubmissionState: 58 regression checks passed")
+        print("PromptSubmissionState: 62 regression checks passed")
     }
 }

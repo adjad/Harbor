@@ -74,9 +74,19 @@ final class ProactiveActions: ObservableObject {
     @Published var dismissing: Set<String> = []
     @Published var cardErrors: [String: String] = [:]
     @Published var todoBusy: Set<String> = []
-    /// Local check-offs the service confirmed, ahead of the next plan.
-    @Published var todoDone: [String: Bool] = [:]
-    @Published var addedToDay: Set<String> = []
+    /// Local check-offs the service confirmed, ahead of the next plan, each for
+    /// the ask it was made on (BriefTodoMark).
+    @Published var todoDone: [String: BriefTodoMark] = [:]
+    /// Add to Day, the same way.
+    @Published private(set) var addedMarks: [String: BriefTodoMark] = [:]
+    /// The model whose plan lists the to-dos the marks were made on.
+    private weak var markedToday: TodayModel?
+    /// The to-dos added to Day from here that still ask what they asked then: a
+    /// to-do is named by its conversation, and someone writing again is a new
+    /// ask, not yet added. With the to-do at hand, isAddedToDay says the same.
+    var addedToDay: Set<String> {
+        BriefTodoMark.held(addedMarks, listed: markedToday?.currentPlan?.workspace?.proactive?.todos ?? [])
+    }
     @Published var todoErrors: [String: String] = [:]
     /// Analyze now was tapped and the engine hasn't reported working yet.
     @Published var analyzeRequested: Date? = nil
@@ -147,6 +157,24 @@ final class ProactiveActions: ObservableObject {
         if let kept = replyModels[id], kept.phase != .sending { replyModels[id] = nil }
     }
 
+    /// Reply on an email's own card (Ready's large card, the Emails board): no
+    /// row opens for it, so the card counts as the open row and an unfinished
+    /// reply holds the panel while the card shows (replyInProgress).
+    func openReply(_ id: String) {
+        expanded.insert(id)
+        replying = id
+    }
+
+    /// The page in view became `page` (a page turned, the Emails board's Close
+    /// or another email opened, the other tab chosen): a reply whose email left
+    /// view closes and stops holding the panel. What was typed, or a send still
+    /// out, is kept for Reply to show again.
+    func showingPage(_ page: String?) {
+        guard let id = replying, page != BriefReady.emailPageID(id) else { return }
+        expanded.remove(id)
+        replying = nil
+    }
+
     /// Whether the open reply is unfinished: being drafted, holding text that
     /// hasn't been sent, or sending. The panel stays open for it. False when no
     /// reply is open, its row is closed, or it is sent.
@@ -170,7 +198,17 @@ final class ProactiveActions: ObservableObject {
 
     func draft(_ card: ProactiveCard) -> String { drafts[card.id] ?? card.action?.draft ?? "" }
 
-    func isDone(_ todo: ProactiveTodo) -> Bool { todoDone[todo.id] ?? todo.done }
+    /// A card's fire as it shows: this session's, else the lock the service holds
+    /// on a reply that may have gone out (kept across a relaunch, which forgets `fires`).
+    func fireState(_ card: ProactiveCard) -> Fire? {
+        if let fire = fires[card.id] { return fire }
+        guard let line = card.action?.lockedLine else { return nil }
+        return .unconfirmed(line)
+    }
+
+    func isDone(_ todo: ProactiveTodo) -> Bool { BriefTodoMark.state(todoDone[todo.id], of: todo, plan: todo.done) }
+
+    func isAddedToDay(_ todo: ProactiveTodo) -> Bool { BriefTodoMark.state(addedMarks[todo.id], of: todo, plan: false) }
 
     /// A POST through the Brief's own transport (so fixtures answer it), with
     /// room for a send that takes a while. A non-2xx reply is a failed outcome.
@@ -240,8 +278,14 @@ final class ProactiveActions: ObservableObject {
                 NSWorkspace.shared.open(url)
             }
             let handedBack = !outcome.handoff.isEmpty || !outcome.url.isEmpty
-            fires[card.id] = .done(outcome.message.isEmpty ? (handedBack ? "Opened to finish" : "Done") : outcome.message)
+            fires[card.id] = .done(outcome.doneLine(handedBack: handedBack))
             guard !handedBack else { return }
+            // The reply went out but its calendar hold didn't: the card keeps saying so (no
+            // question, no quick hide) until the next read of the plan, which no longer has it.
+            if outcome.eventFailed {
+                openDrafts.remove(card.id)
+                return
+            }
             // An action Harbor could do by itself next time: ask once, on this card, before it goes.
             if let kind = await ActForConsent.kindToAsk(method: action.method, title: card.title) {
                 withAnimation(.easeOut(duration: 0.2)) { consentAsk[card.id] = kind }
@@ -297,7 +341,9 @@ final class ProactiveActions: ObservableObject {
 
     /// Check a to-do off (or back on).
     func toggleDone(_ todo: ProactiveTodo, today: TodayModel) async {
-        await changeTodo(todo, body: ["done": !isDone(todo)], today: today) { [self] in todoDone[todo.id] = !isDone(todo) }
+        await changeTodo(todo, body: ["done": !isDone(todo)], today: today) { [self] in
+            todoDone[todo.id] = BriefTodoMark(!isDone(todo), for: todo)
+        }
     }
 
     /// Check off a task the planner couldn't place, the way Day's own task list
@@ -310,14 +356,17 @@ final class ProactiveActions: ObservableObject {
         defer { todoBusy.remove(key) }
         if await today.edit(task, values: ["status": "done"]) {
             todoErrors[key] = nil
-            todoDone[key] = true
+            todoDone[key] = BriefTodoMark(true, for: nil)
         } else {
             todoErrors[key] = "That didn't save."
         }
     }
 
     func addToDay(_ todo: ProactiveTodo, today: TodayModel) async {
-        await changeTodo(todo, body: ["add_to_day": true], today: today) { [self] in _ = addedToDay.insert(todo.id) }
+        await changeTodo(todo, body: ["add_to_day": true], today: today) { [self] in
+            addedMarks[todo.id] = BriefTodoMark(true, for: todo)
+            markedToday = today
+        }
     }
 
     private func changeTodo(_ todo: ProactiveTodo, body: [String: Any], today: TodayModel, onSuccess: () -> Void) async {
@@ -591,12 +640,15 @@ struct ProactiveBriefSection: View, Equatable {
         }
     }
 
-    /// On the Emails tab the board takes the whole width: YOUR LISTS (the
-    /// calendar line, to-dos, school, texts) is Day's, so only the mail's own
-    /// foot stays: how many the service left out, and the skipped newsletters.
+    /// On the Emails tab the person chose, the board takes the whole width:
+    /// YOUR LISTS (the calendar line, to-dos, school, texts) is Day's, so only
+    /// the mail's own foot stays: how many the service left out, and the
+    /// skipped newsletters. Shown because nothing else is ready, the board sits
+    /// beside YOUR LISTS, as texts live nowhere else (BriefReady.emailsAlone).
     @ViewBuilder private func zonePair(_ shown: ProactiveState) -> some View {
         let held: Ready = ready(shown)
-        let emails: Bool = chosenTab(held) == .emails
+        let emails: Bool = BriefReady.emailsAlone(chosen: actions.readyTab.flatMap(BriefReady.Tab.init(rawValue:)),
+                                                  shown: chosenTab(held))
         Group {
             if emails {
                 VStack(alignment: .leading, spacing: 10) {
@@ -929,6 +981,7 @@ struct ProactiveBriefSection: View, Equatable {
     private func toggleEmail(_ id: String) {
         withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) {
             actions.emailHeroID = actions.emailHeroID == id ? nil : id
+            actions.showingPage(actions.emailHeroID)
         }
         model.onResize()
     }
@@ -1058,6 +1111,7 @@ struct ProactiveBriefSection: View, Equatable {
         ReadyTabButton(title: title, count: count, on: tab == chosen,
                        help: tab == .emails ? "Every email Harbor flagged, sorted by what it needs" : "What Harbor got ready") {
             withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) { actions.readyTab = tab.rawValue }
+            if tab != chosen { actions.showingPage(tab == .emails ? actions.emailHeroID : actions.heroID) }
             model.onResize()
         }
     }
@@ -1363,7 +1417,7 @@ struct ProactiveBriefSection: View, Equatable {
                 if let study {
                     Button(study) { model.tab = .study }
                         .buttonStyle(StudyRowButtonStyle())
-                        .help("Your school work (⌘5)")
+                        .help("Your school work" + NotchTab.study.shortcutHint())
                 }
             }
             .font(.harbor(size: 11.5, weight: .medium)).foregroundStyle(Theme.textSecondary)
@@ -1465,7 +1519,7 @@ struct ProactiveBriefSection: View, Equatable {
         let detail: String = BriefReady.rowDetail(context: card.context, sendsDraft: card.action?.sendsDraft == true,
                                                   otherwise: card.body.isEmpty ? card.metaLine.capitalized : card.body)
         let context: String? = card.action?.sendsDraft == true ? BriefReady.contextLine(card.context) : nil
-        let state = actions.fires[card.id]
+        let state = actions.fireState(card)
         return VStack(alignment: .leading, spacing: 2) {
             compactRow(tag: tag, title: card.chipTitle, detail: detail,
                        help: context ?? (card.why.isEmpty ? card.title : card.why),
@@ -1500,11 +1554,12 @@ struct ProactiveBriefSection: View, Equatable {
         case .sending:
             ProgressView().controlSize(.small).accessibilityLabel("Working")
         case .done(let message):
+            let warns: Bool = ProactiveOutcome.doneWarns(message)
             HStack(spacing: 4) {
-                Image(systemName: "checkmark").font(.harbor(size: 9, weight: .bold))
+                Image(systemName: warns ? "exclamationmark.circle" : "checkmark").font(.harbor(size: 9, weight: .bold))
                 Text(message).lineLimit(1)
             }
-            .font(.harbor(size: 11, weight: .medium)).foregroundStyle(Theme.textSecondary)
+            .font(.harbor(size: 11, weight: .medium)).foregroundStyle(warns ? Theme.warn : Theme.textSecondary)
             .fixedSize()
         default:
             let undo: Bool = step.method == "undo_add"
@@ -1518,7 +1573,7 @@ struct ProactiveBriefSection: View, Equatable {
     }
 
     @ViewBuilder private func cardRowAction(_ card: ProactiveCard) -> some View {
-        let state = actions.fires[card.id]
+        let state = actions.fireState(card)
         if let step = card.action, !isUnconfirmed(state) {
             if step.sendsDraft && state == nil {
                 NotchChrome.action(step.primaryLabel(draftOpen: false),
@@ -1537,7 +1592,7 @@ struct ProactiveBriefSection: View, Equatable {
     }
 
     @ViewBuilder private func cardDismiss(_ card: ProactiveCard) -> some View {
-        let state = actions.fires[card.id]
+        let state = actions.fireState(card)
         if actions.dismissing.contains(card.id) {
             ProgressView().controlSize(.mini).frame(width: Theme.iconButtonSize, height: Theme.iconButtonSize)
         } else if state != .sending, !isDone(state) {
@@ -1570,7 +1625,7 @@ struct ProactiveBriefSection: View, Equatable {
         let tag: String = BriefReady.dueTag(day: item.day) ?? ""
         // The tag says the day; the muted line says the time (none for an all-day item).
         let when: String = item.allDay ? "" : item.dueTS.map {
-            StudyText.time(Date(timeIntervalSince1970: $0), calendar: schoolCalendar)
+            StudyText.time(Date(timeIntervalSince1970: $0), calendar: schoolCalendar, locale: today.clockLocale)
         } ?? ""
         // The time first, so a long course name is what gets cut.
         let detail: String = [when, item.course].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -1695,7 +1750,7 @@ struct ProactiveBriefSection: View, Equatable {
     // MARK: The large card
 
     private func cardView(_ card: ProactiveCard, position: Int, of cards: [String]) -> some View {
-        let fire = actions.fires[card.id]
+        let fire = actions.fireState(card)
         let draftOpen = actions.openDrafts.contains(card.id)
         let action = card.action
         let hasDraft = !(action?.draft ?? "").isEmpty
@@ -1827,6 +1882,7 @@ struct ProactiveBriefSection: View, Equatable {
         let next: String = pages[((at + step) % pages.count + pages.count) % pages.count]
         withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) {
             if emails { actions.emailHeroID = next } else { actions.heroID = next }
+            actions.showingPage(next)
         }
         model.onResize()
     }
@@ -1839,7 +1895,7 @@ struct ProactiveBriefSection: View, Equatable {
     private func todoCard(_ todo: ProactiveTodo, position: Int, of pages: [String]) -> some View {
         let now: Double = today.now.timeIntervalSince1970
         let busy: Bool = actions.todoBusy.contains(todo.id)
-        let added: Bool = actions.addedToDay.contains(todo.id)
+        let added: Bool = actions.isAddedToDay(todo)
         let clearing: Bool = itemActions.busy[todo.briefRow.id] != nil
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 8) {
@@ -1945,7 +2001,7 @@ struct ProactiveBriefSection: View, Equatable {
                 if thread.canReply {
                     todoPrimary(replying ? "Close reply" : "Reply") {
                         if replying { actions.closeReply(thread.id) } else {
-                            actions.replying = thread.id
+                            actions.openReply(thread.id)
                             onReply?(thread)
                         }
                         model.onResize()
@@ -2121,11 +2177,12 @@ struct ProactiveBriefSection: View, Equatable {
             .padding(.horizontal, 12).padding(.vertical, 5)
             .background(Capsule().fill(Theme.chipFill))
         case .done(let message):
+            let warns: Bool = ProactiveOutcome.doneWarns(message)
             HStack(spacing: 5) {
-                Image(systemName: "checkmark").font(.harbor(size: 10.5, weight: .bold))
+                Image(systemName: warns ? "exclamationmark.circle" : "checkmark").font(.harbor(size: 10.5, weight: .bold))
                 Text(message).font(.harbor(size: 12.5, weight: .medium)).lineLimit(1)
             }
-            .foregroundStyle(Theme.textPrimary)
+            .foregroundStyle(warns ? Theme.warn : Theme.textPrimary)
             .padding(.horizontal, 12).padding(.vertical, 5)
             .background(Capsule().fill(Theme.chipOn))
         default:
@@ -2427,7 +2484,7 @@ struct ProactiveBriefSection: View, Equatable {
             VStack(alignment: .leading, spacing: 1) {
                 listHeading(BriefLists.schoolHeading(dueToday: dueToday, total: total),
                             spoken: BriefLists.schoolHeading(dueToday: dueToday, total: total).capitalized,
-                            link: "Study", help: "Your school work (⌘5)") { model.tab = .study }
+                            link: "Study", help: "Your school work" + NotchTab.study.shortcutHint()) { model.tab = .study }
                 let linked: Bool = visible.contains { $0.url != nil }
                 ForEach(Array(visible.enumerated()), id: \.offset) { _, item in schoolRow(item, linked: linked) }
             }
@@ -2461,7 +2518,7 @@ struct ProactiveBriefSection: View, Equatable {
     private func schoolRowButton(_ item: StudyDaySummary.Due) -> some View {
         let calendar = schoolCalendar
         let assignment = item.assignment
-        let due: String = StudyText.dueShort(assignment, now: today.now, calendar: calendar)
+        let due: String = StudyText.dueShort(assignment, now: today.now, calendar: calendar, locale: today.clockLocale)
         let spoken: String = ["School: " + assignment.title, item.course, "due " + due].filter { !$0.isEmpty }.joined(separator: ", ")
         return Button { model.tab = .study } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -2476,7 +2533,7 @@ struct ProactiveBriefSection: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(StudyRowButtonStyle())
-        .help(assignment.title + (item.course.isEmpty ? "" : " · " + item.course) + " · " + due + "\nOpen it in Study (⌘5)")
+        .help(assignment.title + (item.course.isEmpty ? "" : " · " + item.course) + " · " + due + "\nOpen it in Study" + NotchTab.study.shortcutHint())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
         .accessibilityHint("Opens Study")
@@ -2595,7 +2652,7 @@ struct ProactiveBriefSection: View, Equatable {
     @ViewBuilder private func addToDayIcon(_ todo: ProactiveTodo, done: Bool) -> some View {
         if !todo.canAddToDay || done {
             Color.clear.frame(width: Theme.iconButtonSize, height: Theme.iconButtonSize).accessibilityHidden(true)
-        } else if actions.addedToDay.contains(todo.id) {
+        } else if actions.isAddedToDay(todo) {
             Image(systemName: "calendar.badge.checkmark").font(.harbor(size: 11)).foregroundStyle(Theme.textMuted)
                 .frame(width: Theme.iconButtonSize, height: Theme.iconButtonSize)
                 .help("On your Day")
@@ -3402,8 +3459,8 @@ struct StudyBriefCardsView: View {
 private extension StudyBriefCard.Action {
     var help: String {
         switch self {
-        case .open: return "Open it in Study (⌘5)"
-        case .review: return "Make flash cards from these slides, in Study (⌘5)"
+        case .open: return "Open it in Study" + NotchTab.study.shortcutHint()
+        case .review: return "Make flash cards from these slides, in Study" + NotchTab.study.shortcutHint()
         }
     }
 }

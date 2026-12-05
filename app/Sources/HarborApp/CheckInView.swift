@@ -205,6 +205,9 @@ final class CheckInModel: ObservableObject {
         let event: CheckInEvent
         let startedAt: Date
         let timezone: String
+        /// The Day timeline's day the row was on ("" for the card's own cancels):
+        /// only that day's plan may drop the cancel (reconcileTimelineCancels).
+        let day: String
     }
     struct CancelFailure: Equatable {
         let title: String
@@ -283,10 +286,14 @@ final class CheckInModel: ObservableObject {
     }
 
     /// The Day timeline's counterpart of reconcilePendingCancels, with the Calendar
-    /// blocks the Day tab shows now (TodayBlock.calendarEvent): a block that changed
-    /// under a pending cancel, or left the plan, drops that cancel before it is sent.
-    func reconcileTimelineCancels(_ events: [CheckInEvent]) {
-        for (id, pending) in pendingCancels where !isCardCancel(id) {
+    /// blocks the Day tab shows now (TodayBlock.calendarEvent) and the day and zone
+    /// of their plan: a block that changed under a pending cancel, or left that
+    /// day's plan, drops that cancel before it is sent. A plan of another day (the
+    /// week row picked during the Undo window) leaves the cancel alone.
+    func reconcileTimelineCancels(_ events: [CheckInEvent], day: String, timezone: String) {
+        for (id, pending) in pendingCancels where !isCardCancel(id)
+            && CheckInCancel.reconcilesTimeline(cancelDay: pending.day, cancelZone: pending.timezone,
+                                                planDay: day, planZone: timezone) {
             let row = events.first { $0.id == id }
             let same = row.map { $0.canCancel && Self.sameOccurrence($0, pending.event) } ?? false
             if same { continue }
@@ -308,12 +315,13 @@ final class CheckInModel: ObservableObject {
     // MARK: Cancel with Undo
 
     /// Starts the Undo window. The cancel is sent only when it runs out untouched.
-    /// `fromCard` is false for the Day timeline's ⋯ menu (same queue, own surface).
-    func beginCancel(_ event: CheckInEvent, timezone: String, fromCard: Bool = true) {
+    /// `fromCard` is false for the Day timeline's ⋯ menu (same queue, own surface),
+    /// which also gives the `day` of the plan the row was on.
+    func beginCancel(_ event: CheckInEvent, timezone: String, fromCard: Bool = true, day: String = "") {
         guard event.canCancel, !cancelQueue.isActive(event.id) else { return }
         cancelFailures[event.id] = nil
         cancelFromCard[event.id] = fromCard
-        cancelDetails[event.id] = PendingCancel(event: event, startedAt: Date(), timezone: timezone)
+        cancelDetails[event.id] = PendingCancel(event: event, startedAt: Date(), timezone: timezone, day: day)
         cancelQueue.begin(event.id, now: cancelDetails[event.id]!.startedAt)
     }
 

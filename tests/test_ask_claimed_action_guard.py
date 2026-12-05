@@ -420,3 +420,53 @@ def test_the_notch_keeps_a_transcript_line_for_a_draft_turn():
     done = done[:done.index("default: break")]
     assert "} else if let draft = messageDraft {" in done
     assert "Drafted a text to" in done and "turns.append(t)" in done
+
+
+def test_a_draft_send_whose_card_went_away_mid_send_still_says_what_happened():
+    # A new question or New chat clears the card while the send is in flight; the
+    # text still goes (or doesn't), so its result must never be dropped silently.
+    source = (Path(__file__).resolve().parents[1]
+              / "app/Sources/HarborApp/OverlayModel.swift").read_text()
+    sender = source[source.index("    func sendMessageDraft() {"):]
+    sender = sender[:sender.index("\n    }\n")]
+    task = sender[sender.index("let outcome = await client.sendMessageDraft("):]
+    assert "guard self.messageDraft?.id == draftID else { return }" not in task
+    gone = task[task.index("guard shown else {"):]
+    gone = gone[:gone.index("return\n")]
+    assert "self.showTransientNotice(" in gone and "status" in gone
+    # The draft's turn in the transcript ("It goes only when you tap Send") is
+    # brought up to date with the outcome, card or no card, by its own id.
+    assert task.index("self.turns[i].text =") < task.index("guard shown else {")
+    # The line carries the draft's id, which the send knows from the tap: a tap
+    # before the turn ended, then a new question that cleared the card, still
+    # finds the draft's own line (a turn id copied at the tap would be nil then).
+    assert "let i = self.turns.firstIndex(where: { $0.draftID == draftID })" in task
+    assert "messageDraft?.turnID" not in source and "draft.turnID" not in source
+    turn = source[source.index("    struct Turn: Identifiable, Sendable {"):]
+    turn = turn[:turn.index("\n    }\n")]
+    assert "var draftID: UUID? = nil" in turn
+    done = source[source.index('case "done":'):]
+    done = done[:done.index("default: break")]
+    record = done[done.index("} else if let draft = messageDraft {"):]
+    assert record.index("t.draftID = draft.id") < record.index("turns.append(t)")
+
+
+def test_the_chat_window_draft_card_never_offers_a_text_that_may_have_gone_out_again():
+    # As on the notch's card: when Messages couldn't confirm the text, Edit and Send
+    # are closed (the store refuses a second send; a button that looked usable did
+    # nothing and said nothing) and the status shows in the warning colour.
+    source = (Path(__file__).resolve().parents[1]
+              / "app/Sources/HarborApp/Chat/ChatViews.swift").read_text()
+    card = source[source.index("struct ChatDraftCard: View {"):]
+    card = card[:card.index("\n}\n")]
+    edit = card[card.index('ChatCardButton(title: draft.isEditing ? "Done" : "Edit"'):]
+    assert "!draft.mayHaveSent" in edit[:edit.index(") {\n")]
+    send = card[card.index('ChatCardButton(title: draft.isSending ? "Sending…" : "Send"'):]
+    assert "!draft.mayHaveSent" in send[:send.index(") {\n")]
+    status = card[card.index("Text(draft.status)"):card.index("if !draft.sent && !draft.discarded {")]
+    assert "draft.mayHaveSent && !draft.sent && !draft.isSending ? ChatTheme.amber" in status
+    # Sent or sending still reads quiet; any other failure still reads red.
+    assert "draft.sent || draft.isSending ? ChatTheme.text2 : ChatTheme.danger)" in status
+    # Discard stays open, as on the notch.
+    discard = card[card.index('ChatCardButton(title: "Discard"'):]
+    assert "mayHaveSent" not in discard[:discard.index(") {\n")]

@@ -145,10 +145,10 @@ struct NotchSettingsBrief: View {
         let chosen = hours?.briefTimes
         NotchSettingsRow("Brief updates", help: QuickSettingsText.briefUpdatesHelp) {
             if let chosen {
-                Text(QuickSettingsText.briefUpdates(chosen: UserHours.clockList(chosen)))
+                Text(QuickSettingsText.briefUpdates(chosen: UserHours.clockList(chosen, h24: Self.h24)))
             } else {
                 Text(QuickSettingsText.briefUpdates(hours: hours.map {
-                    "\(UserHours.clock($0.working.start)) to \(UserHours.clock($0.working.end))"
+                    "\(UserHours.clock($0.working.start, h24: Self.h24)) to \(UserHours.clock($0.working.end, h24: Self.h24))"
                 }))
             }
         } control: {
@@ -283,7 +283,7 @@ struct NotchSettingsBrief: View {
             }
             if !shown.quietIsOff {
                 NotchSettingsRow("Quiet from", help: "When quiet hours start and end. They may run past midnight.") {
-                    Text("\(UserHours.clock(shown.quiet.start)) to \(UserHours.clock(shown.quiet.end))")
+                    Text("\(UserHours.clock(shown.quiet.start, h24: Self.h24)) to \(UserHours.clock(shown.quiet.end, h24: Self.h24))")
                 } control: {
                     span(shown.quiet, name: "Quiet hours", start: 0...1410, end: 0...1410) { window in
                         edit { $0.quiet = window }
@@ -359,7 +359,7 @@ struct NotchSettingsBrief: View {
                               set: @escaping (Int) -> Void) -> some View {
         let down = Self.step(minute, by: -1, in: range, avoiding: other)
         let up = Self.step(minute, by: 1, in: range, avoiding: other)
-        return NotchSettingsChrome.stepper(UserHours.clock(minute), label: label,
+        return NotchSettingsChrome.stepper(UserHours.clock(minute, h24: Self.h24), label: label,
                                            decrease: down.map { next -> () -> Void in { set(next) } },
                                            increase: up.map { next -> () -> Void in { set(next) } })
     }
@@ -409,8 +409,11 @@ struct NotchSettingsBrief: View {
         if saving { return "Saving · waiting for confirmation…" }
         if draft.workingDays.isEmpty { return "Choose at least one working day." }
         if !draft.canSave { return "Working hours can't start and end at the same time." }
-        return "Not saved yet. " + draft.summaryLine
+        return "Not saved yet. " + draft.summaryLine(h24: h24)
     }
+
+    /// The Mac's clock, as Day reads it, for every time shown here.
+    private static var h24: Bool { HarborClock.uses24Hour(.autoupdatingCurrent) }
 
     /// Applies a change to the hours being edited. Undoing every change leaves
     /// nothing to save.

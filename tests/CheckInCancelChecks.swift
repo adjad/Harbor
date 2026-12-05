@@ -75,6 +75,25 @@ import Foundation
         precondition(menu(described: false, canCancel: false, canMove: false, writable: false, organizer: false) == [.open],
                      "and is not called read-only either")
 
+        // A timeline cancel is judged only by a plan of the day and zone it was tapped on:
+        // another day's plan (the week row picked inside the Undo window) lacks the event,
+        // so it must neither drop the cancel nor say the event left the timeline.
+        precondition(CheckInCancel.reconcilesTimeline(cancelDay: "2031-03-04", cancelZone: "Europe/Lisbon",
+                                                      planDay: "2031-03-04", planZone: "Europe/Lisbon"),
+                     "a fresh plan of the same day still drops a cancel whose block changed or left")
+        precondition(!CheckInCancel.reconcilesTimeline(cancelDay: "2031-03-04", cancelZone: "Europe/Lisbon",
+                                                       planDay: "2031-03-05", planZone: "Europe/Lisbon"),
+                     "tomorrow's plan says nothing about today's event")
+        precondition(!CheckInCancel.reconcilesTimeline(cancelDay: "2031-03-05", cancelZone: "Europe/Lisbon",
+                                                       planDay: "2031-03-04", planZone: "Europe/Lisbon"),
+                     "nor today's plan about a cancel started on a later day")
+        precondition(!CheckInCancel.reconcilesTimeline(cancelDay: "2031-03-04", cancelZone: "Europe/Lisbon",
+                                                       planDay: "2031-03-04", planZone: "Asia/Tokyo"),
+                     "the same date in another zone is another day")
+        precondition(!CheckInCancel.reconcilesTimeline(cancelDay: "", cancelZone: "Europe/Lisbon",
+                                                       planDay: "", planZone: "Europe/Lisbon"),
+                     "a cancel without its day is left to the service's own check")
+
         // The request: exactly the three fields the service accepts, from the row.
         let body = CheckInCancel.requestBody(sourceId: "abc", startTs: 1_900_000_000, inviteeCount: 2)
         precondition(body?.count == 3)

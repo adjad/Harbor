@@ -172,6 +172,15 @@ struct ChatDraft: Equatable {
     var sent = false
     var discarded = false
     var status = ""
+    /// The send may have gone out (Messages didn't confirm it, or the service never
+    /// answered). It is never offered again: a second tap could text them twice.
+    var mayHaveSent = false
+
+    /// HarborClient.draftMayHaveSent: how the result of such a send ends.
+    static let mayHaveSentLine = "It may have gone out. Check Messages before sending again."
+
+    /// A send that failed to confirm, not one that provably didn't go out.
+    static func mayHaveSent(_ result: String) -> Bool { result.hasSuffix(mayHaveSentLine) }
 }
 
 /// The model's planned tool path and the rubric shown for a live corpus dry run.

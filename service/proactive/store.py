@@ -426,9 +426,12 @@ class ProactiveStore:
 
     def mark_added_to_day(self, todo_id: str, task_id: str, now: float | None = None) -> None:
         with self._lock:
+            # What the mark covers: the to-do's ask now, not the next one in its conversation.
+            asks = next((t.get("asks") for t in self.state().get("todos") or []
+                         if isinstance(t, dict) and t.get("id") == todo_id), None)
             data = self._read("decisions.json")
             data.setdefault("added_to_day", {})[todo_id] = {"at": time.time() if now is None else now,
-                                                            "task_id": task_id}
+                                                            "task_id": task_id, "asks": list(asks or [])}
             self._write("decisions.json")
 
     def added_to_day(self) -> dict:

@@ -873,6 +873,9 @@ def assess(day, timezone, state, evidence, *, now, behavior=None, ignored_window
                     item.update(source="harbor", reason="Harbor-only reminder; Apple copy/status unverified. " + item["reason"])
                 if record.get("google_task"):
                     item["reason"] = clean("Google Tasks. " + item["reason"], 500)
+                    # Where it lives, for the Day's Cancel ("Delete from Google Tasks?"):
+                    # the profile may put "From <name>, …" in front of the reason.
+                    item["backend"] = "google_tasks"
             else:
                 # The source adapter supplies an existing grounded relevance rule.
                 # Unknown ownership remains explicit; receipt time never becomes due time.

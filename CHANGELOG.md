@@ -235,6 +235,38 @@ All notable changes to Harbor are documented here.
 - Harbor now also refuses diskutil's erasing and deleting commands when they are written after `quiet`, under the `ap` short name, or as `destroyRAID`, as it already did for their usual spellings.
 - Slack: a chat unpicked and picked again while Harbor was still reading it now gets its full recent history back, and a message read just as its chat was unpicked is no longer kept after the erase.
 - Linux: a Mac-only route that can't tell which app a request needs now refuses with a plain sentence instead of failing with a server error.
+- If Messages can't confirm a text you sent from a draft card, the card now says it may have gone out and won't let you send the same text twice.
+- If you ask something new or start a new chat while a drafted text is still sending, Harbor now tells you whether it went.
+- Answering a confirmation card for a request that has already ended now says nothing was done, instead of leaving Ask stuck on Working.
+- When a reply fails while a confirmation card is showing, the card now goes away instead of leaving Ask stuck if you answer it.
+- A result from your paired Mac now scrolls into view in Ask instead of the earlier question.
+- If Reset Harbor is refused or gets no answer, the Day and Brief in the notch keep updating instead of going stale until Harbor is reopened.
+- While Harbor's model is still downloading during setup, the Getting to know you offer no longer pops the setup window back up and takes the keyboard.
+- After you turn on Accessibility or Full Disk Access for Harbor, WhatsApp sends work again within about a minute instead of being refused for up to 5 minutes.
+- A question typed while Harbor is starting now waits for the service instead of failing when the start takes too long.
+- Tapping a starter question no longer replaces what you typed or sends your attached file or screen capture along with it.
+- A picture, file or screen capture you add while Harbor is answering is kept if that answer is dropped, instead of being replaced by the earlier question.
+- A screen capture that finishes after you start a new chat or remove the attachment no longer comes back as the attachment.
+- In the chat window, a text that may already have gone out no longer shows Edit and Send as usable, and its status shows in amber.
+- Starting a new chat or closing the notch while the Brief is being refreshed no longer cancels the refresh; the new Brief still appears, and Ask about this can continue from it.
+- If you add a picture, file or screen capture while Harbor waits to resend a question because its AI was still starting, the earlier question is no longer sent with it.
+- Cancelling an event from the Day timeline and then picking another day during the 5-second Undo no longer drops the cancel or claims the event left the timeline.
+- When Done, Plan time or Cancel on a Day row fails, the row now says why in red instead of silently losing its button.
+- If Harbor gets no reply while deleting a reminder from the Day, it now says the reminder may or may not be deleted and to check, instead of saying nothing was deleted.
+- Cancel on a Google task that mentions one of your people now asks to delete it from Google Tasks, not Reminders.
+- Mark done now waits long enough for the service's verified completion instead of reporting an unknown result after 30 seconds.
+- The setup window's thank-you heading greets you only by a name you actually saved, not one Harbor guessed from your Mac account.
+- A to-do you ticked off or added to Day comes back unticked when a new or reworded request arrives in the same conversation.
+- Your lists stay on the Brief when it shows your emails only because nothing else is ready.
+- When a reply goes out but its calendar hold can't be added, the card now says so instead of saying Done.
+- After a restart, a reply that may already have gone out no longer looks like a fresh draft with a Send button; it says where to check instead.
+- On a Mac set to a 24-hour clock, working and quiet hours, Brief update times and school due times now show as 09:00 and 23:59, like Day.
+- Writing or sending a reply from an email card in the Brief now keeps the notch open until you finish, instead of it tucking away mid-reply.
+- Study's hover hints now name the shortcut Study actually has, which depends on the tabs you chose, instead of always saying Command-5.
+- School due times, Study's due list and the About you summary now follow your Mac's 24-hour clock, and Day no longer shows a new request from the same person as already added to your Day.
+- A reply that went out without its calendar hold now shows a warning mark instead of a success checkmark.
+- When Harbor's service is too slow to reply to an Allow or Deny, Ask never says "nothing was done" for an action that may have run, even if you answer the card again after it comes back; it says nothing was done only when Harbor can be sure, such as when the answer never reached the service.
+- A text sent from a draft card now updates its own line in Ask's transcript even when Send was tapped before the reply finished and a new question cleared the card.
 
 ## [0.1.10] - 2026-12-04
 

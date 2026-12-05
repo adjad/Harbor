@@ -508,7 +508,7 @@ struct NotchBriefView: View {
                             .lineLimit(1).layoutPriority(1)
                         Text(item.course).font(.harbor(size: 11)).foregroundStyle(Theme.textMuted).lineLimit(1)
                         Spacer(minLength: 8)
-                        Text(StudyText.dueShort(assignment, now: today.now, calendar: calendar))
+                        Text(StudyText.dueShort(assignment, now: today.now, calendar: calendar, locale: today.clockLocale))
                             .font(.harbor(size: 11.5)).monospacedDigit().foregroundStyle(Theme.textMuted)
                             .lineLimit(1).fixedSize()
                     }
@@ -526,7 +526,7 @@ struct NotchBriefView: View {
         }
         .buttonStyle(.plain)
         .textSelection(.disabled)
-        .help("Your school work (⌘5)")
+        .help("Your school work" + NotchTab.study.shortcutHint())
         .accessibilityLabel("School: " + line.text
             + (rows.isEmpty ? "" : ". " + StudyText.upcomingSpoken(rows, now: today.now, calendar: calendar)))
         .accessibilityHint("Opens Study")

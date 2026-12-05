@@ -58,6 +58,16 @@ struct UserHoursChecks {
         check(UserHours.clock(540) == "9 AM" && UserHours.clock(1050) == "5:30 PM", "plain clock labels")
         check(UserHours.clock(0) == "Midnight" && UserHours.clock(1440) == "Midnight" && UserHours.clock(720) == "Noon", "named times")
         check(UserHours.clock(725) == "12:05 PM" && UserHours.clock(5) == "12:05 AM", "around noon and midnight")
+        // A Mac on a 24-hour clock reads them as Day does (HarborClock): no AM/PM, no named times.
+        check(UserHours.clock(540, h24: true) == "09:00" && UserHours.clock(1050, h24: true) == "17:30"
+              && UserHours.clock(1325, h24: true) == "22:05", "24-hour clock labels")
+        check(UserHours.clock(0, h24: true) == "00:00" && UserHours.clock(1440, h24: true) == "00:00"
+              && UserHours.clock(720, h24: true) == "12:00" && UserHours.clock(5, h24: true) == "00:05",
+              "24-hour midnight and noon")
+        check(UserHours.clock(540, h24: false) == "9 AM", "a 12-hour clock as before")
+        check(UserHours().summaryLine(h24: true) == "I'll plan around 09:00 to 17:00, and stay quiet from 22:00 to 08:00.",
+              "the summary follows the Mac's clock")
+        check(UserHours().summaryLine(h24: false) == UserHours().summaryLine, "the 12-hour summary is the plain one")
         check(UserHours().summaryLine == "I'll plan around 9 AM to 5 PM, and stay quiet from 10 PM to 8 AM.", "the summary says what they do")
         hours = UserHours()
         hours.quiet = .init(start: 0, end: 0)
@@ -98,6 +108,7 @@ struct UserHoursChecks {
         check(UserHours.clockList([540]) == "9 AM", "one time")
         check(UserHours.clockList([540, 780]) == "9 AM and 1 PM", "two times")
         check(UserHours.clockList([540, 780, 1020]) == "9 AM, 1 PM and 5 PM", "three times")
+        check(UserHours.clockList([540, 780, 1020], h24: true) == "09:00, 13:00 and 17:00", "three times on a 24-hour clock")
 
         print("UserHoursChecks: \(count) checks passed")
     }

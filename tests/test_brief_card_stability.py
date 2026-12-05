@@ -526,6 +526,78 @@ def test_carry_drops_a_card_only_for_the_ask_its_to_do_was_done_for():
     assert keep({"todo:a"}) == []                                                     # ids only, as before
 
 
+def test_each_served_to_do_names_the_ask_it_is_about(store):
+    """The app holds its own check-off and Add to Day for the ask they were made on
+    (BriefTodoMark): a to-do is named by its conversation, so each served to-do says
+    which ask it is about now, and someone writing again changes it. A rule-built
+    to-do is about no ask."""
+    model = Counting()
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST]), force=True, now=NOW - 3600)
+    stored = next(t for t in store.state()["todos"] if t["who"] == "Mom")
+    first = next(t for t in brief(store, NOW - 3500)["todos"] if t["who"] == "Mom")
+    assert stored["asks"] and first["ask"] == stored["asks"][0]
+    assert not {"asks", "fingerprints"} & set(first)
+    store.set_todo_done({**stored}, True, now=NOW - 3000)
+    assert [t["ask"] for t in brief(store, NOW - 2900)["todos"] if t["who"] == "Mom"] == [first["ask"]]
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST, MOM_AGAIN]), force=True)
+    again = next(t for t in brief(store)["todos"] if t["who"] == "Mom")
+    assert again["id"] == first["id"] and again["ask"] and again["ask"] != first["ask"] and not again["done"]
+    rules = [t for t in brief(store)["todos"] if t["source"] == "reminders"]
+    assert rules and all(t["ask"] == "" for t in rules)
+
+
+def test_an_add_to_day_covers_only_the_ask_it_was_made_for(store):
+    """Added to Day is kept by to-do id, and a to-do is named by its conversation:
+    the mark covers the ask it was made for, not the next one the same person asks."""
+    model = Counting()
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST]), force=True, now=NOW - 3600)
+    todo = next(t for t in store.state()["todos"] if t["who"] == "Mom")
+    store.mark_added_to_day(todo["id"], "task-1", now=NOW - 3000)
+    store = reopen(store)
+
+    def added(now=NOW):
+        return [t["added_to_day"] for t in brief(store, now)["todos"] if t["who"] == "Mom"]
+    assert added(NOW - 2900) == [True]
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST, MOM_AGAIN]), force=True)
+    assert added() == [False], "the new ask arrived already added to Day"
+    store.mark_added_to_day(todo["id"], "task-2", now=NOW + 60)
+    assert added(NOW + 120) == [True]
+
+
+def test_a_reply_whose_calendar_hold_fails_says_so_in_its_result(store):
+    """"Text back & add to calendar?": the reply went out, the hold didn't. The send
+    stands (ok, the card goes) and the result's event says the hold failed: the app
+    reads it to say so on the card instead of Done (ProactiveOutcome.eventFailed)."""
+    from service.proactive import executor
+    run(store, Counting(), items_for(rows=[], texts=[MOM_FIRST]), force=True)
+    card = next(c for c in cards(store) if c["action"]["method"] == "text_reply")
+    store.update_card({**card, "action": {**card["action"], "event": {"title": "Talk", "start": NOW + 86400}}})
+
+    async def sent(card, words):
+        return {"ok": True, "status": "succeeded"}
+
+    async def refused(card):
+        return {"ok": False, "status": "blocked"}
+
+    result = asyncio.run(executor.fire(card["id"], card["action"]["draft"], store=store,
+                                       methods={"text_reply": sent, "calendar_event": refused}))
+    assert result["ok"] is True and result["event"] == {"ok": False, "status": "blocked"}
+    assert store.card(card["id"]) is None
+
+
+def test_an_add_to_day_record_from_an_older_build_still_covers_its_to_do(store):
+    """Stored before an Add to Day mark named its asks: it covers its to-do by id, as before."""
+    model = Counting()
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST]), force=True, now=NOW - 3600)
+    todo = next(t for t in store.state()["todos"] if t["who"] == "Mom")
+    with store._lock:
+        data = store.decisions()
+        data.setdefault("added_to_day", {})[todo["id"]] = {"at": NOW - 3000, "task_id": "task-1"}
+        store._write("decisions.json")
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST, MOM_AGAIN]), force=True)
+    assert [t["added_to_day"] for t in brief(reopen(store))["todos"] if t["who"] == "Mom"] == [True]
+
+
 def test_standing_reply_cards_do_not_starve_a_new_ask(store):
     """Five reply cards already fill the Brief; someone new writes. The new ask gets a card
     (the standing ones are not reshuffled among themselves), and the card left out stays a to-do."""

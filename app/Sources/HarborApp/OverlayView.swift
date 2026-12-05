@@ -1119,6 +1119,13 @@ struct OverlayView: View {
                 // A reply goes to its start: the question at the top and the
                 // answer reading down from there, never parked at its last line.
                 .onChange(of: model.turns.count) {
+                    // A paired Mac's result comes on its own, with no question: it
+                    // is shown from its start, and a reply streaming meanwhile keeps
+                    // its place and its latch.
+                    if model.turns.last?.nodeResultID != nil {
+                        if model.answer.isEmpty { DispatchQueue.main.async { scrollToReplyStart(proxy) } }
+                        return
+                    }
                     let replyAlreadyShown = liveAnswerShown
                     liveAnswerShown = false
                     if model.turns.last?.role == "assistant" {
@@ -1153,7 +1160,10 @@ struct OverlayView: View {
         let hasLive = !model.answer.isEmpty
         let lastReply = model.turns.last(where: { $0.role == "assistant" })
         guard hasLive || model.turns.last?.role == "assistant" else { return false }
-        if let question = model.turns.last(where: { $0.role == "user" }),
+        if !hasLive, let node = model.turns.last, node.nodeResultID != nil {
+            // A paired Mac's result answers no question here: it leads itself.
+            target = node.id
+        } else if let question = model.turns.last(where: { $0.role == "user" }),
            question.text.count <= Self.questionLeadLimit {
             target = question.id
         } else if hasLive {
@@ -1557,7 +1567,7 @@ struct OverlayView: View {
                 Text(draft.status)
                     .font(.harbor(.footnote))
                     .foregroundStyle((draft.sent || draft.isSending)
-                                     ? Theme.textSecondary : Theme.bad)
+                                     ? Theme.textSecondary : draft.mayHaveSent ? Theme.warn : Theme.bad)
             }
             if !draft.sent {
                 HStack(spacing: 8) {
@@ -1574,13 +1584,15 @@ struct OverlayView: View {
                         .padding(.horizontal, 14).padding(.vertical, 6)
                         .background(Capsule().fill(Theme.chipFill))
                         .overlay(Capsule().stroke(Theme.chipStroke, lineWidth: 1))
-                        .disabled(draft.isSending)
+                        .disabled(draft.isSending || draft.mayHaveSent)
+                    // A send that may have gone out is never offered again.
                     Button(draft.isSending ? "Sending…" : "Send") { model.sendMessageDraft() }
                         .buttonStyle(.plain)
                         .font(.harbor(.body, weight: .medium)).foregroundStyle(.black)
                         .padding(.horizontal, 14).padding(.vertical, 6)
                         .background(Capsule().fill(.white))
-                        .disabled(draft.isSending || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(draft.isSending || draft.mayHaveSent
+                                  || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }

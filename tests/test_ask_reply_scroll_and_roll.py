@@ -36,6 +36,22 @@ def test_a_reply_scrolls_to_its_start_not_its_end():
     assert '.id("liveAnswer")' in view
 
 
+def test_a_paired_macs_result_shows_itself_and_leaves_a_streaming_reply_alone():
+    # A node result is an assistant turn with no question of its own. It used to
+    # scroll the earlier question to the top (the result below the fold) and, mid
+    # reply, reset the latch so the finished reply jumped back to its question.
+    view = swift("OverlayView.swift")
+    content = region(view, "@ViewBuilder private var content: some View {", "private static let askScrollKey")
+    added = region(content, ".onChange(of: model.turns.count) {", ".onChange(of: model.answer.isEmpty)")
+    node = region(added, "if model.turns.last?.nodeResultID != nil {", "return\n")
+    assert "liveAnswerShown" not in node and "model.answer.isEmpty" in node
+    assert added.index("nodeResultID != nil") < added.index("let replyAlreadyShown = liveAnswerShown")
+    jump = region(view, "private func scrollToReplyStart(", "\n    }\n")
+    lead = region(jump, "if !hasLive, let node = model.turns.last, node.nodeResultID != nil {", "} else if")
+    assert "target = node.id" in lead
+    assert jump.index("target = node.id") < jump.index("target = question.id")
+
+
 def test_the_checked_answer_is_never_streamed_unchecked():
     # The roll is on screen only: the service still publishes the agent's answer
     # after its checks, never token by token.

@@ -170,6 +170,15 @@ struct PromptSubmissionState {
         queued.removeAll(keepingCapacity: false)
     }
 
+    /// New chat: the chat's own prompts go (queued, held, the one in flight), but
+    /// a daily summary being composed keeps its dispatch, so it still lands and
+    /// prompts sent after it still wait for it.
+    mutating func resetPrompts() {
+        if case .prompt = active?.work { active = nil }
+        held = false
+        queued.removeAll(keepingCapacity: false)
+    }
+
     private mutating func begin(_ work: PromptWork) -> PromptDispatch {
         nextID &+= 1
         if nextID == 0 { nextID &+= 1 }
