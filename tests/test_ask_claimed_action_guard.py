@@ -165,10 +165,46 @@ def test_a_back_reference_is_marked():
     ("ok", "Should I start a 20 minute timer?", {"set_timer"}),
     ("yes please", "Do you want me to add it to your calendar?", {"add_calendar_event"}),
     ("yep", "Shall I save that as a note?", {"create_note"}),
+    # An abbreviation's period inside the closing offer does not end it.
+    ("yes", "Your dentist visit is Friday. Want me to set a reminder for 9 a.m. tomorrow?", {"add_reminder"}),
+    ("yes", "Want me to set a reminder for your appointment with Dr. Lee?", {"add_reminder"}),
+    ("yes", "Should I add it to your calendar for 3 p.m. on Friday?", {"add_calendar_event"}),
+    ("yes", "Want me to set a reminder for 9 A.M. tomorrow?", {"add_reminder"}),
+    ("sure", "Want me to set a reminder for 9a.m. tomorrow?", {"add_reminder"}),
+    ("yes", "Should I add your appointment with Dr. Patel to your calendar?", {"add_calendar_event"}),
+    ("yes", "Want me to remind you about Dr. Lee at 9 a.m. tomorrow?", {"add_reminder"}),
+    ("ok", "Should I start a timer, e.g. for 20 minutes?", {"set_timer"}),
+    ("yes", "Want me to set a reminder to call Mrs. Chen?", {"add_reminder"}),
+    ("yep", "Shall I save that as a note for Ms. Rivera?", {"create_note"}),
+    ("yes", "Should I set a reminder for the 9 a.m. meeting with Mr. Ito?", {"add_reminder"}),
+    # ... and one that does end a sentence before the offer still does.
+    ("yes", "Want me to set a reminder for 9 AM tomorrow?", {"add_reminder"}),
+    ("yes", "Your meeting is at 9 a.m. Want me to set a reminder?", {"add_reminder"}),
+    ("yes", "Your reminder is at 9 a.m. Want me to set it anyway?", {"add_reminder"}),
+    ("yes", "The clinic is at 12 Oak Dr. Want me to add it to your calendar?", {"add_calendar_event"}),
+    ("yes", "The reminder is for the office on Oak Dr. Want me to set it anyway?", {"add_reminder"}),
+    ("yes", "I can text Dr. Lee. Should I set a reminder?", {"add_reminder"}),
+    ("yes", "Mr. Kim emailed. Should I add it to your calendar?", {"add_calendar_event"}),
+    ("yes", "Your appointment with Dr. Lee is at 3 p.m. Should I add it to your calendar?",
+     {"add_calendar_event"}),
+    ("yes", "Lunch is at noon, i.e. 12 p.m. Should I add it to your calendar?", {"add_calendar_event"}),
 ])
 def test_assent_to_a_create_offer_reaches_only_that_creation(prompt, last, expected):
     assert ml.continuation_create_exemption(prompt, last) == expected
     assert ml.answers_offer(prompt, last)
+
+
+@pytest.mark.parametrize("last", [
+    "I can also set reminders for 9 a.m. What time works for the group?",
+    "I can add the clinic at 12 Oak Dr. Which day works?",
+    "I can set reminders, e.g. daily ones. What time works?",
+    "I can add it for Dr. Lee. What time works?",
+    "I set the reminder for 9 a.m. tomorrow. Anything else?",
+    "Want me to set a reminder at 9 a.m.? Or 10?",
+])
+def test_an_aside_before_an_abbreviation_is_still_not_the_closing_offer(last):
+    assert not ml.answers_offer("yes", last)
+    assert ml.continuation_create_exemption("yes", last) == frozenset()
 
 
 @pytest.mark.parametrize("prompt,last", [
@@ -181,6 +217,14 @@ def test_assent_to_a_create_offer_reaches_only_that_creation(prompt, last, expec
     ("set one for 9 pm", OFFER),                                       # not a bare assent: normal menu
     ("thanks", OFFER),                                                 # closes, accepts nothing
     ("ok", 'The email says: "Want me to set a timer?" Anyway, your day is open.'),  # quoted, not closing
+    ("yes", "Want me to move the reminder to 9 a.m. tomorrow?"),         # not a creation
+    ("yes", "Should I delete the reminder for 9 a.m. tomorrow?"),
+    ("yes", "Want me to set a reminder for 9 a.m. tomorrow, or should I wait?"),  # the offer is "should I wait"
+    ("yes", "Dr. Lee's office called about Friday. Want me to set it anyway?"),  # no noun for "it"
+    ("no", "Want me to set a reminder for 9 a.m. tomorrow?"),
+    ("thanks", "Want me to set a reminder for your appointment with Dr. Lee?"),
+    ("set one for 9 pm", "Want me to set a reminder for 9 a.m. tomorrow?"),
+    ("ok", 'The email says: "Want me to set a timer for 9 a.m. tomorrow?" Anyway, your day is open.'),
 ])
 def test_no_create_exemption_without_an_assent_to_a_create_offer(prompt, last):
     assert ml.continuation_create_exemption(prompt, last) == frozenset()

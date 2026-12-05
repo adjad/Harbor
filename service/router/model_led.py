@@ -718,6 +718,21 @@ _CREATE_OFFERS = (
 )
 _OFFER_PRONOUN = r"(?:it|that|this|one|them|those)"
 _REMIND_YOU = re.compile(_OFFER_LEAD + r"[^?]*\bremind\s+you\b", re.I)
+# A period that does not end the sentence: "for 9 a.m. tomorrow?" and "e.g. for
+# 20 minutes?" (a lower-case word or a digit follows), and a title before a
+# name ("with Dr. Lee?"; "Oak Dr." after a capitalized word is a street). The
+# offer was cut to "tomorrow?" or "Lee?", so a "yes" could not create it.
+_TIME_ABBREVIATION = re.compile(r"(?<![a-z])(?:[ap]\.m|e\.g|i\.e)\.$", re.I)
+_NAME_TITLE = re.compile(r"(?:^|(?:^|\s)(?![A-Z])\S+\s+)(?:Mr|Mrs|Ms|Dr)\.$")
+
+
+def _continues(sentence: str, piece: str) -> bool:
+    """`piece` goes on with `sentence`: only an abbreviation's period split them."""
+    if re.search(_OFFER_LEAD, piece, re.I):
+        return False
+    if _TIME_ABBREVIATION.search(sentence):
+        return bool(re.match(r"[a-z0-9]", piece))
+    return bool(_NAME_TITLE.search(sentence) and re.match(r"[A-Z]", piece))
 
 
 def _closing_question(last_assistant: str) -> tuple[str, str]:
@@ -726,7 +741,12 @@ def _closing_question(last_assistant: str) -> tuple[str, str]:
     if end < 0:
         return "", ""
     head = last_assistant[:end + 1]
-    sentences = [s for s in re.split(r"(?<=[.!?\n])\s+", head) if s.strip()]
+    sentences: list[str] = []
+    for piece in (s for s in re.split(r"(?<=[.!?\n])\s+", head) if s.strip()):
+        if sentences and _continues(sentences[-1], piece):
+            sentences[-1] += " " + piece
+        else:
+            sentences.append(piece)
     if not sentences:
         return "", ""
     return sentences[-1], (sentences[-2] if len(sentences) > 1 else "")
