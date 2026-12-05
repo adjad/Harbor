@@ -499,6 +499,17 @@ enum ModelUseGroups {
         for role in group.roles where !keep.contains(role) || role == group.primary { out[role] = model }
         return out
     }
+
+    /// The roles a connected local app holds, from its last saved reply. Super Model only
+    /// pauses the app, so its roles stay its own and a pick must not rebind them.
+    static func localAppRoles(connected: Bool, saved: Set<String>) -> Set<String> {
+        connected ? saved : []
+    }
+
+    /// The menu's role runs on the local app (Agent follows General use), active or paused.
+    static func onLocalApp(_ group: Group, localAppRoles: Set<String>) -> Bool {
+        localAppRoles.contains(group.primary == "general" ? "agent" : group.primary)
+    }
 }
 
 /// One standing rule from GET /permissions: an "Always allow" the person tapped on

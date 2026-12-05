@@ -182,7 +182,9 @@ struct NotchSettingsModels: View {
                 checkPill
             }
         } else if settings.groupOnLocalApp(group) {
-            NotchSettingsChrome.status("Local · \(settings.savedModelLabel(for: group.primary))",
+            NotchSettingsChrome.status(settings.localProviderActive
+                                       ? "Local · \(settings.savedModelLabel(for: group.primary))"
+                                       : "Local · paused by Super Model",
                                        symbol: "desktopcomputer")
         } else if settings.savedCloudRoles.contains(group.primary) {
             NotchSettingsChrome.status("Cloud · \(settings.savedModelLabel(for: group.primary))",
