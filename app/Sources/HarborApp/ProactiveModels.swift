@@ -729,6 +729,20 @@ struct ProactiveOutcome: Equatable {
     /// The service's word for how a fire ended ("sent", "confirm", "refused",
     /// "unknown", "locked", "blocked", …); empty when it sent none.
     var status: String = ""
+    /// A reply that also promised a calendar hold went out, but the hold wasn't
+    /// added (the service's `event.ok` is false). The send stands, so `ok` does too.
+    var eventFailed: Bool = false
+
+    /// What a card says once its fire went through: the service's sentence,
+    /// else "Opened to finish" for a step handed back, else "Done". A reply
+    /// whose calendar hold wasn't added says so instead, never "Done".
+    func doneLine(handedBack: Bool) -> String {
+        if eventFailed { return Self.holdFailedLine }
+        if !message.isEmpty { return message }
+        return handedBack ? "Opened to finish" : "Done"
+    }
+
+    static let holdFailedLine = "Sent, but not added to your calendar"
 
     /// A 2xx reply is a success unless it says `ok: false` (or names an error).
     static func parse(_ data: Data) -> ProactiveOutcome {
@@ -744,8 +758,9 @@ struct ProactiveOutcome: Equatable {
             let said = (obj["result"] as? String) ?? ""
             message = isSentence(said) && !said.hasPrefix("open_") ? said : ""
         }
+        let eventFailed = ((obj["event"] as? [String: Any])?["ok"] as? Bool) == false
         return ProactiveOutcome(ok: ok, message: message, handoff: handoff, url: url,
-                                status: (obj["status"] as? String) ?? "")
+                                status: (obj["status"] as? String) ?? "", eventFailed: eventFailed)
     }
 
     /// Words for a person, not a code like "recipients_changed" or "KeyError".

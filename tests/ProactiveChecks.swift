@@ -174,6 +174,24 @@ struct ProactiveChecks {
         check(handed.message == "Finish in Calendar"
               && ProactiveOutcome.parse(Data(#"{"ok":true,"status":"sent","result":"Reply sent to a@b.c."}"#.utf8)).message.isEmpty,
               "a success never takes its words from result")
+        // "Reply & add to calendar?": the reply went out, the hold didn't. The send stands (ok),
+        // and the card says the hold is missing instead of "Done".
+        let holdFailed = ProactiveOutcome.parse(Data(#"{"ok":true,"status":"sent","result":"Sent.","event":{"ok":false,"status":"blocked"}}"#.utf8))
+        check(holdFailed.ok && holdFailed.eventFailed && holdFailed.doneLine(handedBack: false) == ProactiveOutcome.holdFailedLine
+                && holdFailed.doneLine(handedBack: false) != "Done",
+              "a reply whose calendar hold failed never says Done: \(holdFailed.doneLine(handedBack: false))")
+        check(ProactiveOutcome.parse(Data(#"{"ok":true,"status":"sent","detail":"Sent to Dana.","event":{"ok":false}}"#.utf8))
+                .doneLine(handedBack: false) == ProactiveOutcome.holdFailedLine, "not even with a sentence of its own")
+        let holdAdded = ProactiveOutcome.parse(Data(#"{"ok":true,"status":"sent","event":{"ok":true,"status":"created"}}"#.utf8))
+        check(!holdAdded.eventFailed && holdAdded.doneLine(handedBack: false) == "Done", "a hold that was added is just Done")
+        check(!ProactiveOutcome.parse(Data(#"{"ok":true,"event":null}"#.utf8)).eventFailed
+                && !ProactiveOutcome.parse(Data(#"{"ok":true,"event":{"status":"blocked"}}"#.utf8)).eventFailed
+                && !ProactiveOutcome.parse(Data(#"{"ok":true,"event":"no"}"#.utf8)).eventFailed,
+              "only an event that says ok: false is a failed hold")
+        check(handed.doneLine(handedBack: true) == "Finish in Calendar"
+                && ProactiveOutcome.parse(Data(#"{"ok":true,"open_url":"https://mail.google.com/"}"#.utf8)).doneLine(handedBack: true) == "Opened to finish"
+                && ProactiveOutcome.parse(Data(#"{"ok":true}"#.utf8)).doneLine(handedBack: false) == "Done",
+              "otherwise the service's sentence, else Opened to finish or Done")
 
         // A reply's fire waits as long as the service may take (two round trips
         // to Mail, 45 seconds each); no answer in that time is not "it failed".

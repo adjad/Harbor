@@ -564,6 +564,27 @@ def test_an_add_to_day_covers_only_the_ask_it_was_made_for(store):
     assert added(NOW + 120) == [True]
 
 
+def test_a_reply_whose_calendar_hold_fails_says_so_in_its_result(store):
+    """"Text back & add to calendar?": the reply went out, the hold didn't. The send
+    stands (ok, the card goes) and the result's event says the hold failed: the app
+    reads it to say so on the card instead of Done (ProactiveOutcome.eventFailed)."""
+    from service.proactive import executor
+    run(store, Counting(), items_for(rows=[], texts=[MOM_FIRST]), force=True)
+    card = next(c for c in cards(store) if c["action"]["method"] == "text_reply")
+    store.update_card({**card, "action": {**card["action"], "event": {"title": "Talk", "start": NOW + 86400}}})
+
+    async def sent(card, words):
+        return {"ok": True, "status": "succeeded"}
+
+    async def refused(card):
+        return {"ok": False, "status": "blocked"}
+
+    result = asyncio.run(executor.fire(card["id"], card["action"]["draft"], store=store,
+                                       methods={"text_reply": sent, "calendar_event": refused}))
+    assert result["ok"] is True and result["event"] == {"ok": False, "status": "blocked"}
+    assert store.card(card["id"]) is None
+
+
 def test_an_add_to_day_record_from_an_older_build_still_covers_its_to_do(store):
     """Stored before an Add to Day mark named its asks: it covers its to-do by id, as before."""
     model = Counting()

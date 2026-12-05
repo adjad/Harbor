@@ -252,8 +252,14 @@ final class ProactiveActions: ObservableObject {
                 NSWorkspace.shared.open(url)
             }
             let handedBack = !outcome.handoff.isEmpty || !outcome.url.isEmpty
-            fires[card.id] = .done(outcome.message.isEmpty ? (handedBack ? "Opened to finish" : "Done") : outcome.message)
+            fires[card.id] = .done(outcome.doneLine(handedBack: handedBack))
             guard !handedBack else { return }
+            // The reply went out but its calendar hold didn't: the card keeps saying so (no
+            // question, no quick hide) until the next read of the plan, which no longer has it.
+            if outcome.eventFailed {
+                openDrafts.remove(card.id)
+                return
+            }
             // An action Harbor could do by itself next time: ask once, on this card, before it goes.
             if let kind = await ActForConsent.kindToAsk(method: action.method, title: card.title) {
                 withAnimation(.easeOut(duration: 0.2)) { consentAsk[card.id] = kind }
