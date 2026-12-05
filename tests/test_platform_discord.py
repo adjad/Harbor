@@ -564,6 +564,38 @@ async def test_backfill_past_its_page_cap_still_gets_the_newest(adapter, fake):
     await adapter.stop_listener()
 
 
+async def test_a_channel_picked_after_connecting_gets_its_history_now(adapter, fake):
+    from service.platforms import api
+    await connected(adapter, pick=())                 # the usual order: connect, then pick
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: store.sync_state("discord") == "ready")
+    assert _history_fetches(fake) == []
+    await api.set_channels("discord", {"selected": [GENERAL]})
+    await wait_for(lambda: store.count("discord") == 2)
+    assert [m.text for m in store.messages("discord")] == ["Lunch at noon?", "Sure, see you"]
+    await adapter.stop_listener()
+
+
+async def test_a_pick_during_a_running_backfill_is_read_right_after_it(adapter, fake):
+    from service.platforms import api
+    fake.history[RANDOM] = [msg(9, channel=RANDOM, text="random talk")]
+    await connected(adapter, pick=(RANDOM,))
+    gate = asyncio.Event()
+    original = adapter._history
+
+    async def held_up(channel_id, after):
+        await gate.wait()
+        return await original(channel_id, after)
+    adapter._history = held_up
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: adapter._backfill_running)
+    await api.set_channels("discord", {"selected": [GENERAL, RANDOM]})
+    gate.set()
+    await wait_for(lambda: store.count("discord") == 3)
+    assert {m.channel_id for m in store.messages("discord")} == {GENERAL, RANDOM}
+    await adapter.stop_listener()
+
+
 async def test_backfill_skips_a_channel_deselected_meanwhile(adapter, fake):
     await connected(adapter, pick=(GENERAL, RANDOM))
     selection.set_selected("discord", [])

@@ -263,6 +263,24 @@ def test_a_late_selection_retry_never_undoes_a_newer_choice(monkeypatch):
     assert again["current"] is True and again["selected"] == ["C100"]
 
 
+def test_a_new_pick_tells_the_adapter_which_chats_to_read_now(monkeypatch):
+    fake = connect_fake(monkeypatch)
+    told = []
+    fake.on_selection_changed = lambda added: told.append(list(added))
+    c = client()
+    c.post("/platforms/slack/channels", json={"selected": ["C100"], "revision": 1})
+    c.post("/platforms/slack/channels", json={"selected": ["C100", "D300"], "revision": 2})
+    c.post("/platforms/slack/channels", json={"selected": ["D300"], "revision": 3})   # only removed
+    c.post("/platforms/slack/channels", json={"selected": ["C200"], "revision": 2})   # a late retry
+    assert told == [["C100"], ["D300"]]
+
+    def broken(_added):
+        raise RuntimeError("adapter trouble")
+    fake.on_selection_changed = broken            # advisory: never fails the pick
+    reply = c.post("/platforms/slack/channels", json={"selected": ["C100", "D300"], "revision": 4})
+    assert reply.status_code == 200 and reply.json()["selected"] == ["C100", "D300"]
+
+
 def test_the_app_adopts_the_service_revision_instead_of_retrying_forever():
     # The app side is checked by tests/PlatformSelectionSyncChecks.swift (Simulation QA
     # native/platform-selection-contract); here, that the model uses it and is registered.

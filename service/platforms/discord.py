@@ -145,6 +145,7 @@ class DiscordAdapter(PlatformAdapter):
         self._sink: Callable | None = None
         self._flood = FloodGuard()
         self._backfill_running = False
+        self._backfill_again = False
         self._sent: dict[str, None] = {}
         self.permission_note = ""     # from discovery: channels the bot can't read
         self.backfill_note = ""       # from backfill: picked channels it can't read
@@ -449,50 +450,70 @@ class DiscordAdapter(PlatformAdapter):
             if guild_id else "")
 
     # -- backfill --------------------------------------------------------------
+    def on_selection_changed(self, added: list[str]) -> None:
+        """Channels picked while connected: their history is fetched now, not
+        at the next new Gateway session."""
+        if added and self._rest is not None and self._sink is not None \
+                and self._gateway_task is not None:
+            self._spawn(self.backfill())
+
     async def backfill(self) -> int:
-        """Recent history of the selected channels (at connect and after a
-        session that could not resume). Returns how many records were passed on."""
-        if self._rest is None or self._backfill_running:
+        """Recent history of the selected channels (at connect, after a
+        session that could not resume, and when channels are picked). One at a
+        time: a request during a running one asks for one more pass after it.
+        Returns how many records were passed on."""
+        if self._rest is None:
+            return 0
+        if self._backfill_running:
+            self._backfill_again = True
             return 0
         self._backfill_running = True
         passed = 0
-        problem = ""
         try:
-            for channel_id in sorted(selection.selected(PLATFORM))[:BACKFILL_CHANNELS]:
-                if not selection.is_selected(PLATFORM, channel_id):
-                    continue
-                channel = self._channel(channel_id)
-                guild_id = channel.group_id if channel else ""
-                held = store.messages(PLATFORM, channel_id)
-                after = max(held, key=lambda m: _id_number(m.message_id)).message_id if held else ""
-                try:
-                    rows = await self._history(channel_id, after)
-                except AuthError:
-                    await self._fatal(BAD_TOKEN)
+            while True:
+                self._backfill_again = False
+                passed += await self._backfill_pass()
+                if not self._backfill_again or self._rest is None:
                     return passed
-                except DiscordError as exc:
-                    if exc.status in (403, 404):
-                        problem = ("The bot can't read some channels you picked. Give it View "
-                                   "Channels and Read Message History there.")
-                        continue
-                    store.mark_unavailable(PLATFORM, UNREACHABLE, "network")
-                    return passed
-                for row in rows:
-                    row = {**row, "guild_id": row.get("guild_id") or guild_id}
-                    if not selection.is_selected(PLATFORM, channel_id):
-                        break
-                    record = self._record(row)
-                    if record is not None and self._sink is not None:
-                        self._sink(record)
-                        passed += 1
-            if problem != self.backfill_note:
-                self.backfill_note = problem
-                if self._status.connected:
-                    self._set_connected()
-            store.mark_ready(PLATFORM)
-            return passed
         finally:
             self._backfill_running = False
+
+    async def _backfill_pass(self) -> int:
+        passed = 0
+        problem = ""
+        for channel_id in sorted(selection.selected(PLATFORM))[:BACKFILL_CHANNELS]:
+            if not selection.is_selected(PLATFORM, channel_id):
+                continue
+            channel = self._channel(channel_id)
+            guild_id = channel.group_id if channel else ""
+            held = store.messages(PLATFORM, channel_id)
+            after = max(held, key=lambda m: _id_number(m.message_id)).message_id if held else ""
+            try:
+                rows = await self._history(channel_id, after)
+            except AuthError:
+                await self._fatal(BAD_TOKEN)
+                return passed
+            except DiscordError as exc:
+                if exc.status in (403, 404):
+                    problem = ("The bot can't read some channels you picked. Give it View "
+                               "Channels and Read Message History there.")
+                    continue
+                store.mark_unavailable(PLATFORM, UNREACHABLE, "network")
+                return passed
+            for row in rows:
+                row = {**row, "guild_id": row.get("guild_id") or guild_id}
+                if not selection.is_selected(PLATFORM, channel_id):
+                    break
+                record = self._record(row)
+                if record is not None and self._sink is not None:
+                    self._sink(record)
+                    passed += 1
+        if problem != self.backfill_note:
+            self.backfill_note = problem
+            if self._status.connected:
+                self._set_connected()
+        store.mark_ready(PLATFORM)
+        return passed
 
     async def _history(self, channel_id: str, after: str) -> list[dict]:
         """What a backfill passes on, oldest first: the newest BACKFILL_MESSAGES

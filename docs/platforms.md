@@ -60,6 +60,11 @@ class PlatformAdapter:
   to an adapter that defines it. Only string keys with flat values (bool,
   number, short string or null) get through. Treat them as status only, never
   as a credential or an instruction.
+- `on_selection_changed(added: list[str])`: after `POST /platforms/{id}/channels`
+  picks new chats while the adapter is connected (not a native reader), the
+  API passes their ids. An adapter that reads for itself starts reading their
+  recent history now, in a task, instead of at its next reconnect. The default
+  does nothing, and a failure there never changes the selection.
 - The default `resolve_target` matches a selected channel by its id or label.
   The default `send` refuses and sends nothing.
 
@@ -725,7 +730,9 @@ no Discord library.
   - Backfill (50 messages, or everything after the newest held message)
     runs after every new session: at connect, and when a session could not
     be resumed. A resumed session is replayed by Discord, so it needs no
-    backfill.
+    backfill. It also runs when channels are picked while connected
+    (`on_selection_changed`). One runs at a time; a request during a running
+    one asks for one more pass after it.
     - After a gap it reads forward 100 messages at a time, up to 5 pages. A
       longer gap also gets the newest 50, so what is missing then lies in
       the middle, never at the end.

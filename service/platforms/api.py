@@ -172,7 +172,7 @@ async def refresh_channels(platform: str) -> dict[str, Any]:
 
 @router.post("/platforms/{platform}/channels", dependencies=[Depends(_native_only)])
 async def set_channels(platform: str, body: dict[str, Any]) -> dict[str, Any]:
-    _adapter(platform)
+    adapter = _adapter(platform)
     chosen = body.get("selected")
     if not isinstance(chosen, list) or not all(isinstance(c, str) for c in chosen):
         raise HTTPException(400, "selected must be a list of channel ids.")
@@ -180,10 +180,29 @@ async def set_channels(platform: str, body: dict[str, Any]) -> dict[str, Any]:
     if revision is not None and (not isinstance(revision, int) or isinstance(revision, bool)
                                  or revision < 0):
         raise HTTPException(400, "revision must be a whole number.")
-    result = await asyncio.to_thread(selection.set_selected, platform, chosen, revision_number=revision)
+
+    def apply() -> tuple[dict, list[str]]:
+        before = selection.selected(platform)
+        result = selection.set_selected(platform, chosen, revision_number=revision)
+        return result, [c for c in result["selected"] if c not in before]
+    result, added = await asyncio.to_thread(apply)
+    if result["applied"] and added:
+        _picked(adapter, platform, added)
     # A revision older than the one held is a late retry: ignored, and answered
     # with what is held now ("current": false) so the app adopts it.
     return await asyncio.to_thread(_channels_payload, platform, current=result["applied"])
+
+
+def _picked(adapter, platform: str, added: list[str]) -> None:
+    """Tell a connected adapter that reads for itself which chats were just
+    picked, so it fetches their recent history now. Advisory: a failure there
+    changes nothing about the selection."""
+    if adapter.capabilities.native_reader or not registry.status(platform).connected:
+        return
+    try:
+        adapter.on_selection_changed(added)
+    except Exception:  # noqa: BLE001 - reading is the adapter's; the pick stands
+        pass
 
 
 @router.post("/platforms/{platform}/sync", dependencies=[Depends(_native_push)])
