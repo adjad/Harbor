@@ -95,6 +95,7 @@ public actor GemmaRuntime: OnDeviceRuntime {
     private var stopTokenIds: Set<Int> = []
     private var topP: Float = GemmaRuntime.defaultTopP
     private var topK: Int = GemmaRuntime.defaultTopK
+    private var loadTask: Task<Void, Error>?
 
     public init(modelDirectory: URL) {
         self.modelDirectory = modelDirectory
@@ -102,10 +103,24 @@ public actor GemmaRuntime: OnDeviceRuntime {
 
     public var isLoaded: Bool { model != nil && tokenizer != nil }
 
+    public var isLoadingOrLoaded: Bool { isLoaded || loadTask != nil }
+
     var loadedTokenizer: (any Tokenizers.Tokenizer)? { tokenizer }
     var loadedChatTemplate: String? { chatTemplate }
 
+    /// One load at a time. The actor takes other calls while a load awaits the tokenizer, with the
+    /// weights already resident, so a second caller waits for that load instead of starting
+    /// another. The load isn't cancelled with its caller: a stopped turn's load still finishes.
     public func load() async throws {
+        if isLoaded { return }
+        if let loadTask { return try await loadTask.value }
+        let task = Task { try await self.loadOnce() }
+        loadTask = task
+        defer { loadTask = nil }
+        try await task.value
+    }
+
+    private func loadOnce() async throws {
         if isLoaded { return }
         let dir = modelDirectory
         let missing = Self.requiredFiles(in: dir).filter {
