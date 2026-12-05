@@ -354,10 +354,12 @@ async def harbor_status(topic: str = "models") -> str:
         return "Mail, messages, notes and accounts aren't available in the Linux build yet, so nothing syncs."
     if hostplatform.IS_LINUX and topic == "models":
         from service.config import role_to_model as _role
-        from service.tools.registry import routable_tool_names as _routable
-        return "\n".join([f"Answering with: {_role('agent')}",
-                          "It runs on this computer through llama.cpp, on the CPU.",
-                          f"Usable tools available: {len(_routable())}"])
+        from service.inference.remote_policy import remote_only_profile as _remote
+        from service.tools.registry import searchable_tool_names as _offered
+        if _remote() is None:       # a remote profile gets the remote report below
+            return "\n".join([f"Answering with: {_role('agent')}",
+                              "It runs on this computer through llama.cpp, on the CPU.",
+                              f"Usable tools available: {len(_offered())}"])
     if topic == "sync":
         return _sync_report()
     if topic == "accounts":
@@ -437,8 +439,15 @@ def harbor_capabilities(query: str = "", topic: str = "") -> str:
     ("can you send texts?") gets the Yes/No report, honest "No" rows included."""
     from service import harbor_about, hostplatform
     if hostplatform.IS_LINUX:
-        # Every other answer here describes the Mac app.
-        return hostplatform.LINUX_ABOUT
+        # Every other answer here describes the Mac app. A question about one ability
+        # ("can you send texts?") gets that ability's own sentence first.
+        asked = (query or "").lower()
+        areas = (("mail", "view_emails"), ("text", "view_messages"), ("message", "view_messages"),
+                 ("calendar", "get_upcoming"), ("event", "get_upcoming"), ("remind", "add_reminder"),
+                 ("timer", "set_timer"), ("note", "search_notes"), ("contact", "lookup_contact"),
+                 ("history", "search_browser_history"), ("skill", "use_skill"))
+        said = list(dict.fromkeys(hostplatform.MAC_ONLY_TOOLS[tool] for word, tool in areas if word in asked))
+        return "\n\n".join([*said, hostplatform.LINUX_ABOUT])
     if topic in harbor_about.TOPICS:
         return harbor_about.answer(topic, query)
     if harbor_about.is_general_inventory(query):

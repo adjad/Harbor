@@ -995,6 +995,17 @@ def harbor_self_hint() -> str:
     Harbor's own report tools as registered and usable now, and the how-to facts
     (ASK_CAPABILITY_HINT). tests/test_harbor_self_reference.py checks each fact
     against the registry and harbor_about, so the sheet cannot drift."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        # Every fact below describes the Mac app: its hotkeys, Settings, Google sign-in, acting.
+        return ("ABOUT HARBOR (this question is about you, Harbor; this is the Linux build):\n"
+                "- Answer from Harbor's own report, not from memory: call harbor_capabilities for what "
+                "you can do, who you are and what leaves this computer; harbor_status for which model "
+                "is answering. Pass its text on in your words.\n"
+                "- " + hostplatform.LINUX_INDEX_NOTE + "\n"
+                "- You cannot change your own permissions or switches. Never say you did.\n"
+                "- Never call yourself GPT, Claude, Siri or another assistant, and never invent a "
+                "setting, menu or shortcut.")
     lines = ["ABOUT HARBOR (this question is about you, Harbor; the facts below come from this build):"]
     try:
         from service import harbor_about

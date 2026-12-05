@@ -380,6 +380,11 @@ def _sync_keep_warm() -> None:
     client.set_keep_warm(keep)
 
 
+def _linux_host() -> bool:
+    from service import hostplatform
+    return hostplatform.IS_LINUX
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     lifespan_started = time.monotonic()
@@ -406,7 +411,7 @@ async def lifespan(app: FastAPI):
         except hostplatform.EngineSettingsError as exc:
             print(f"[engine] {exc}", file=sys.stderr, flush=True)
             raise SystemExit(f"Harbor's service can't start: {exc}") from None
-        hostplatform.hide_mac_only_tools()
+    hostplatform.hide_mac_only_tools()      # does nothing on macOS
     if remote_only_profile() is None and not hostplatform.IS_LINUX:
         # Make the first-launch engine choice sticky now, not when Settings is first opened.
         from service.engine.api import persist_default as persist_engine_default
@@ -3960,6 +3965,7 @@ async def agent(body: dict[str, Any]):
                     from service.model_only import typed_reminder, typed_reminder_hint
                     if (not unresolved_block and not draft_bound
                             and "add_reminder" not in decision.forbidden_tools
+                            and not getattr(REGISTRY.get("add_reminder"), "unavailable_reason", "")
                             and (reminder_args := typed_reminder(prompt))):
                         # The typed compiler resolved one complete reminder: the
                         # stated time is the alert and the rest the title. The
@@ -4052,8 +4058,10 @@ async def agent(body: dict[str, Any]):
                                         earlier_effects=bool(ask_quality and sess
                                                              and _earlier_effects(sid)),
                                         private_shell_history=turn_private_shell_history if model_led_turn else None,
+                                        # Linux has no calendar, mail or messages source to be fresh from.
                                         fresh_personal_scope=(fresh_personal_obligation(prompt, last_tools or "")
-                                                              if model_led_turn else None),
+                                                              if model_led_turn and not _linux_host()
+                                                              else None),
                                         claim_effect=claim_model_action if model_led_turn else None,
                                         finish_effect=finish_model_action if model_led_turn else None,
                                         include_memory_context=not test_mode and (_agent_memory_context_allowed(

@@ -242,7 +242,7 @@ def test_thinking_rules_unchanged_on_macos(as_macos):
 LINUX_TOOLS = {
     "calculate", "convert_units", "world_time",
     "web_search", "web_fetch", "wikipedia_summary", "get_weather", "get_stock_price",
-    "find_place", "travel_time", "route_to_arrive",
+    "find_place", "travel_time",
     "list_dir", "read_file", "write_file", "move_path", "write_document", "spreadsheet_ops",
     "remember", "recall", "forget", "search_conversations",
     "read_knowledge", "save_knowledge", "edit_knowledge", "delete_knowledge",
@@ -270,6 +270,23 @@ def test_mac_only_tools_are_hidden_on_linux(monkeypatch):
     assert {name for name in routable if not REGISTRY[name].internal} == LINUX_TOOLS
 
 
+def test_a_switch_cannot_bring_a_hidden_tool_back_on_linux(monkeypatch):
+    import service.tools  # noqa: F401
+    from service.tools import behavior_tools
+    from service.tools.registry import REGISTRY
+    for name in behavior_tools.BEHAVIOR_TOOL_NAMES:
+        monkeypatch.setattr(REGISTRY[name], "unavailable_reason", "Behavior learning is off (invented).")
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    hostplatform.hide_mac_only_tools()
+    monkeypatch.setattr(behavior_tools, "_unavailable", lambda: "")
+    behavior_tools.sync_availability()
+    for name in behavior_tools.BEHAVIOR_TOOL_NAMES:
+        assert REGISTRY[name].unavailable_reason == hostplatform.MAC_ONLY_TOOLS[name]
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    behavior_tools.sync_availability()
+    assert all(REGISTRY[name].unavailable_reason == "" for name in behavior_tools.BEHAVIOR_TOOL_NAMES)
+
+
 def test_every_hidden_reason_is_a_whole_sentence():
     # A request only a hidden tool could meet is answered with the reason itself.
     for name, reason in hostplatform.MAC_ONLY_TOOLS.items():
@@ -294,6 +311,16 @@ def test_questions_about_harbor_get_the_linux_answer(monkeypatch):
     for topic in ("", "identity", "privacy", "howto"):
         text = misc_t1.harbor_capabilities(topic=topic)
         assert text == hostplatform.LINUX_ABOUT
+    asked = misc_t1.harbor_capabilities(query="can you send texts and read my email?")
+    assert asked.startswith("Mail isn't available in the Linux build yet.")
+    assert "Messages isn't available" in asked and asked.endswith(hostplatform.LINUX_ABOUT)
+    from service import model_only
+    hint = model_only.harbor_self_hint()
+    assert "Linux build" in hint and "Option-Space" not in hint and "notch" not in hint
+    from pathlib import Path
+    from service.tools import builtin
+    denied = builtin._tcc_message(Path("/invented/place"), "reading")
+    assert "permission denied" in denied and "macOS" not in denied and "System Settings" not in denied
     assert "Mac" not in hostplatform.LINUX_ABOUT and "notch" not in hostplatform.LINUX_ABOUT
     assert "Mac" not in hostplatform.LINUX_NO_SWITCHES and "notch" not in hostplatform.LINUX_NO_SWITCHES
     assert "Linux build" in asyncio.run(misc_t1.harbor_status(topic="sync"))

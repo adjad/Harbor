@@ -79,6 +79,10 @@ def _detect_utf16(head: bytes) -> str | None:
 # and the exact fix instead: this is a grant the user has to give in System
 # Settings; no retry, different path, or shell fallback can work around it.
 def _tcc_message(p: Path, action: str) -> str:
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        return (f"(permission denied {action} {p} — this user account cannot access it. "
+                "Tell the user this; do NOT retry.)")
     return (f"(macOS blocked {action} {p} — Harbor does not have permission for "
             "that folder. Grant it in System Settings > Privacy & Security > "
             "Full Disk Access by adding Harbor, then quit and reopen Harbor. "

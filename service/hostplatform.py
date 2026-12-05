@@ -84,6 +84,8 @@ MAC_ONLY_TOOLS = {
     # Moving files with this tool always asks on a card, which the Linux clients cannot
     # answer; move_path does the same job.
     "organize_files": "Tidying a folder " + _NOT_YET,
+    # Its arrival-time provider is Apple Maps, through the Mac app.
+    "route_to_arrive": "Arrival-time routing needs Apple Maps; it " + _NOT_YET,
     # Mail.
     "view_emails": _NO_MAIL,
     "summarize_emails": _NO_MAIL,
@@ -157,9 +159,9 @@ LINUX_INDEX_NOTE = (
 # The fixed answer to "who are you", "what can you do", "is my data private" and "how do I
 # use you" on Linux. The macOS answers (service/harbor_about.py) describe the Mac app.
 LINUX_ABOUT = (
-    "I'm Harbor, running as the Linux build. My model runs on this computer through llama.cpp; "
-    "what you ask stays here unless a question needs the web, and then only the search or the "
-    "page request goes out.\n\n"
+    "I'm Harbor, running as the Linux build. My model runs on this computer through llama.cpp. "
+    "What you ask stays here unless it needs a lookup; then only what the web search, page, "
+    "weather, stock, place or route lookup needs goes out.\n\n"
     "Here I can answer questions, search and read the web, check the weather and stock prices, "
     "look up places and drive times, do arithmetic and unit and time-zone conversions, read and "
     "write files and documents in your home folder, and remember things you ask me to keep.\n\n"
@@ -188,7 +190,9 @@ def hide_mac_only_tools() -> list[str]:
     hidden = []
     for name, reason in MAC_ONLY_TOOLS.items():
         tool = REGISTRY.get(name)
-        if tool is not None and not tool.unavailable_reason:
+        # The Linux reason replaces any other (a switch that is off says "turn it on in
+        # Settings", which Linux does not have).
+        if tool is not None and tool.unavailable_reason != reason:
             tool.unavailable_reason = reason
             hidden.append(name)
     return hidden
