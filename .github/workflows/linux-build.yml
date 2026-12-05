@@ -137,7 +137,9 @@ jobs:
             experimental: true
     runs-on: ${{ matrix.runner }}
     continue-on-error: ${{ matrix.experimental }}
-    timeout-minutes: 40
+    # Room for every step to use its own limit: the model download, three launches
+    # for the questions, and three more if the tool question needs its retries.
+    timeout-minutes: 70
     env:
       # The pinned model (linux/engine.lock.json); checked against the packaged lock below.
       MODEL_REVISION: 675cff42a74c774d6cb76f76d8eacb49b48c9b93
@@ -194,8 +196,11 @@ jobs:
         run: |
           test "$(stat -c %s "$HARBOR_MODEL_DIR/$MODEL_FILE")" = "$MODEL_SIZE"
           echo "$MODEL_SHA256  $HARBOR_MODEL_DIR/$MODEL_FILE" | sha256sum -c -
+      # The runner image's package index goes stale between image builds; without a
+      # refresh the install can ask for a package version the archive has dropped.
       - name: Install the window toolkit
         run: |
+          sudo apt-get update
           sudo apt-get install --no-install-recommends -y python3-gi gir1.2-gtk-4.0 xvfb xauth
       - name: harbor doctor
         run: |
@@ -222,24 +227,43 @@ jobs:
         timeout-minutes: 15
         run: |
           xvfb-run -a "$HARBOR_PKG/bin/harbor" window --self-test "What is the capital of France? Answer in one word."
-      # Informational: tool use with the small model is not required to pass yet.
-      - name: Tool question (informational)
-        timeout-minutes: 15
-        continue-on-error: true
+      # A product no small model works out in its head: the right digits in the answer
+      # mean the calculator was offered, called, and its result used. The model samples
+      # its words, so a miss gets two more tries; three misses fail the job.
+      - name: Tool question
+        timeout-minutes: 20
+        env:
+          MATRIX_ARCH: ${{ matrix.arch }}
         run: |
-          set +e
-          "$HARBOR_PKG/bin/harbor" ask "What is 17 times 23? Use the calculator." > "$RUNNER_TEMP/tool-answer.txt" 2>&1
-          status=$?
-          echo "Exit code: $status"
-          tail -n 40 "$RUNNER_TEMP/tool-answer.txt"
+          expected=442789883
+          passed=0
+          for attempt in 1 2 3; do
+            answer="$RUNNER_TEMP/tool-answer-$attempt.txt"
+            status=0
+            "$HARBOR_PKG/bin/harbor" ask "What is 48271 times 9173? Use the calculator." > "$answer" 2> "$answer.err" || status=$?
+            echo "Attempt $attempt: exit code $status"
+            tail -n 20 "$answer.err"
+            tail -n 20 "$answer"
+            # One number in the answer must be the product: 442,789,883 or 442789883 (or
+            # with .00). Digits that only sit inside a longer number do not count.
+            hits="$(grep -oE '[0-9][0-9,.]*[0-9]' "$answer" | sed -E 's/[.]0+$//; s/[,.]//g' | grep -cx "$expected" || true)"
+            if [ "$status" = 0 ] && [ "${hits:-0}" -ge 1 ]; then
+              passed=$attempt
+              break
+            fi
+          done
           {
-            echo "### Tool question (informational, does not fail the job)"
-            echo "Exit code: $status"
+            echo "### Tool question ($MATRIX_ARCH)"
+            if [ "$passed" = 0 ]; then
+              echo "No attempt out of 3 gave $expected."
+            else
+              echo "Attempt $passed of 3 gave $expected."
+            fi
             echo '```'
-            tail -n 40 "$RUNNER_TEMP/tool-answer.txt"
+            tail -n 20 "$answer"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          exit 0
+          test "$passed" != 0
       - name: Upload Harbor logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
