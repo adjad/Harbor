@@ -55,6 +55,30 @@ public struct CloudSettings: Codable, Equatable, Sendable {
         }
     }
 
+    /// The provider's host name, lowercased, or nil while the base URL isn't a URL with a host.
+    /// Permission to send Cloud chats is kept per host (see AppModel).
+    public var host: String? {
+        guard let host = URL(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased(),
+              !host.isEmpty else { return nil }
+        return host
+    }
+
+    /// Where Cloud chats go, for the privacy line, the engine menu and the permission prompt:
+    /// "OpenRouter (openrouter.ai)", or the bare host for another provider.
+    public var destinationName: String {
+        guard let host else { return "the cloud provider you set up" }
+        switch provider {
+        case .openRouter, .openAI: return "\(provider.title) (\(host))"
+        case .custom: return host
+        }
+    }
+
+    /// OpenRouter routes each request to one of several companies; this is when Harbor asks it
+    /// to use only those that don't keep or train on what they're sent.
+    public var isOpenRouter: Bool {
+        provider == .openRouter || host == "openrouter.ai" || (host?.hasSuffix(".openrouter.ai") ?? false)
+    }
+
     /// The validated `/chat/completions` endpoint. Plain http is allowed only to a MagicDNS
     /// (`*.ts.net`) name: a bare 100.x address may be carrier CGNAT, not the tailnet.
     public func completionsURL() throws -> URL {
@@ -73,13 +97,23 @@ public struct CloudSettings: Codable, Equatable, Sendable {
 public enum CloudError: Error, Equatable, LocalizedError {
     case http(Int, String)
     case provider(String)
+    /// OpenRouter has no provider for this model that agrees not to keep or train on the request.
+    case noPrivateProvider
 
     public var errorDescription: String? {
         switch self {
         case .http(401, _), .http(403, _): "The provider rejected your API key."
         case .http(let code, let detail): detail.isEmpty ? "The provider answered with an error (\(code))." : detail
         case .provider(let message): message
+        case .noPrivateProvider:
+            "No provider for this model promises not to keep or train on your messages, so nothing was sent. Pick another model in Settings → Cloud."
         }
+    }
+
+    /// OpenRouter's answer when `data_collection: deny` leaves no endpoint for the model
+    /// ("No endpoints found matching your data policy").
+    static func isNoEndpoint(_ message: String) -> Bool {
+        message.lowercased().contains("no endpoints found")
     }
 }
 
@@ -103,10 +137,19 @@ public struct CloudClient: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         if settings.provider == .openRouter { request.setValue("Harbor", forHTTPHeaderField: "X-Title") }
-        let body: [String: Any] = ["model": settings.model, "messages": messages,
+        var body: [String: Any] = ["model": settings.model, "messages": messages,
                                    "stream": true, "max_tokens": settings.maxTokens]
+        // Only providers that don't store or train on the request; OpenRouter refuses the
+        // request (see CloudError.noPrivateProvider) rather than fall back to one that does.
+        if settings.isOpenRouter { body["provider"] = ["data_collection": "deny"] }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         return request
+    }
+
+    /// The error for a non-2xx answer, in plain words where Harbor knows the cause.
+    public func failure(status: Int, detail: String) -> CloudError {
+        if settings.isOpenRouter, CloudError.isNoEndpoint(detail) { return .noPrivateProvider }
+        return .http(status, detail)
     }
 
     public func stream(messages: [[String: String]]) -> AsyncThrowingStream<ChatEvent, Error> {
@@ -119,7 +162,8 @@ public struct CloudClient: Sendable {
                     guard (200..<300).contains(http.statusCode) else {
                         var body = Data()
                         for try await byte in bytes { body.append(byte); if body.count > 16_384 { break } }
-                        throw CloudError.http(http.statusCode, OpenAIStreamDecoder.errorMessage(from: body) ?? "")
+                        let detail = OpenAIStreamDecoder.errorMessage(from: body) ?? ""
+                        throw failure(status: http.statusCode, detail: detail)
                     }
                     var filter = ThinkFilter()
                     for try await line in bytes.lines {
@@ -128,7 +172,8 @@ public struct CloudClient: Sendable {
                             let visible = filter.feed(text)
                             if !visible.isEmpty { continuation.yield(.delta(visible)) }
                         case .error(let message):
-                            throw CloudError.provider(message)
+                            throw settings.isOpenRouter && CloudError.isNoEndpoint(message)
+                                ? CloudError.noPrivateProvider : CloudError.provider(message)
                         case .done:
                             break
                         case nil:

@@ -12,6 +12,13 @@ chat's title bar:
 A conversation belongs to one mode (a Mac chat's history lives on the Mac), so
 switching modes mid-chat starts a new chat.
 
+On a fresh install Harbor asks where it should run, with one line on what each mode
+needs, and suggests iPhone mode on phones that can run Gemma (8 GB) and Cloud otherwise.
+It never starts in Mac mode with no Mac paired.
+
+App Store readiness (what's done and what the owner still has to do):
+[docs/app-store.md](docs/app-store.md). Export compliance: [docs/export-compliance.md](docs/export-compliance.md).
+
 ## Layout
 
 - `App/`: SwiftUI app (chat, settings, pairing scanner, engines, on-device model copy).
@@ -22,10 +29,17 @@ switching modes mid-chat starts a new chat.
   a parity tool against the Python reference, and `GemmaRuntime`, which runs Gemma 4 through
   mlx-swift-lm's own `Gemma4Model` (text weights only). See its README.
 - `Sources/HarborCore/`, `Sources/WorkflowContractRunner/`: the earlier workflow20 contract
-  foundation, unchanged.
+  foundation, built by `Package.swift` for its tests and runner only; the app doesn't compile it.
+- `App/Assets.xcassets` (icon and accent colour), `App/PrivacyInfo.xcprivacy` (privacy manifest)
+  and `App/Acknowledgements.json` (open-source licences shown in Settings → Acknowledgements) are
+  the app's bundled resources. `scripts/make_ios_icon.swift` draws the icon;
+  `scripts/generate_acknowledgements.py` rebuilds the licence list from the resolved packages.
 - `../service/phone_gateway/`: the Mac side. Protocol: [docs/PHONE_GATEWAY.md](docs/PHONE_GATEWAY.md).
 
 ## Set up the Mac side
+
+There is no pairing screen in the Mac app yet, so Mac mode takes the command-line steps below
+(Settings → Mac on the iPhone links here).
 
 1. Install Tailscale on the Mac and the iPhone and sign both in to the same tailnet.
 2. In the Harbor project folder on the Mac:
@@ -38,7 +52,7 @@ switching modes mid-chat starts a new chat.
 3. Keep the gateway running while you use Mac mode (`--model` also offers a model folder to the phone, Ling or Gemma 4):
 
    ```sh
-   .venv/bin/python -m service.phone_gateway serve --model ~/Desktop/OMLX_Model_Files/Ling-3.0-tiny-Wisp-V3-merged-oQ4e
+   .venv/bin/python -m service.phone_gateway serve --model /path/to/a-ling-or-gemma-4-model-folder
    ```
 
 The gateway binds only the Mac's Tailscale address, needs a paired token for
@@ -49,9 +63,13 @@ phones; `revoke <id>` removes one.
 ## Build and run
 
 ```sh
-python3 ios/scripts/generate_project.py          # after adding/removing Swift files
+python3 ios/scripts/generate_project.py          # after adding/removing Swift files or resources
 open ios/HarborPhone.xcodeproj
 ```
+
+The generator also writes `HarborPhone.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`
+from `Packages/HarborLing/Package.resolved`, so Xcode builds and archives use the tested package
+versions instead of resolving newer ones.
 
 To run on your iPhone, create `ios/Config/Local.xcconfig` (git-ignored):
 
@@ -76,7 +94,8 @@ Settings → iPhone lists the models on the phone and which one is in use. Each 
 `config.json` `model_type` picks the runtime (`gemma4` → `GemmaRuntime`, `bailing_hybrid` →
 `LingRuntime`); only one is loaded at a time.
 
-- **Gemma 4 E2B** (`Jundot/gemma-4-E2B-it-oQ4e-mtp`, recommended below ~10 GB of RAM): downloaded
+- **Gemma 4 E2B** (`Jundot/gemma-4-E2B-it-oQ4e-mtp`, a 4-bit build of Google's Gemma 4 E2B under the
+  [Gemma 4 licence](https://ai.google.dev/gemma/docs/gemma_4_license); recommended below ~10 GB of RAM): downloaded
   from Hugging Face over HTTPS at a pinned commit (`PinnedModel.gemma4E2B` in
   `Sources/HarborPhoneKit/OnDeviceModels.swift`, the one place the file list, sizes and SHA-256s
   live), or copied from the Mac. About 3.8 GB on disk; `model-mtp.safetensors` and
@@ -102,9 +121,17 @@ xcodebuild -project ios/HarborPhone.xcodeproj -scheme HarborPhone -sdk iphonesim
 - **iPhone mode**: nothing leaves the phone.
 - **Mac mode**: traffic stays inside your tailnet (WireGuard-encrypted). The pairing
   token is in the iPhone Keychain (this device only); the Mac stores only its SHA-256.
+  The Mac answers with whatever model it is set to use, which may be a cloud model.
 - **Cloud mode**: prompts and recent chat history go to the provider you chose. The
+  privacy line and the mode menu name its host, and Harbor asks once per host before the
+  first Cloud chat is sent there. With OpenRouter, every request carries
+  `provider: {"data_collection": "deny"}`, so it is routed only to providers that don't
+  store or train on it; if none serves the model, nothing is sent and Harbor says so. The
   API key is in the iPhone Keychain (this device only). Cloud mode has no tools and
   no access to mail, calendar or files.
+- **Every mode**: chats are saved on the iPhone (`Application Support/Harbor/conversations.json`,
+  file protection on) and that folder is excluded from iCloud and computer backups. Swipe a chat
+  to delete it; deleting the app deletes them all. Mac-mode chats also live on the Mac.
 - Model files copied from the Mac are checked against the Mac's SHA-256 before use,
   are excluded from iCloud backup, and contain no executable code (`.py` is never served).
 - Downloading Gemma from Hugging Face is a plain HTTPS file download (no account, no token);

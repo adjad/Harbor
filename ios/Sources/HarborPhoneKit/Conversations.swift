@@ -39,6 +39,7 @@ public enum PhonePrompt {
 }
 
 /// Saves conversations as one JSON file in the app's protected Application Support directory.
+/// The folder is kept out of iCloud and computer backups, so chats stay on this iPhone only.
 public struct ConversationStore: Sendable {
     public let fileURL: URL
 
@@ -49,7 +50,17 @@ public struct ConversationStore: Sendable {
                                                     appropriateFor: nil, create: true)
             .appendingPathComponent("Harbor", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try excludeFromBackup(directory)
         return ConversationStore(fileURL: directory.appendingPathComponent("conversations.json"))
+    }
+
+    /// Marks a folder (and so everything in it, including files replaced by atomic saves) as
+    /// never backed up. Set on the folder because an atomic write replaces the file itself.
+    public static func excludeFromBackup(_ directory: URL) throws {
+        var url = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
     }
 
     public func load() -> [Conversation] {

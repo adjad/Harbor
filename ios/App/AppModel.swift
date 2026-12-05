@@ -32,6 +32,12 @@ final class AppModel {
     }
     private(set) var hasCloudKey: Bool
     let onDevice = OnDeviceModel()
+    /// True on a fresh install until the person picks where Harbor runs.
+    private(set) var showFirstRun: Bool
+    /// A cloud host waiting for the person's yes before any Cloud chat is sent to it.
+    var cloudConsentHost: String?
+    /// Hosts the person has agreed to send Cloud chats to. Changing the base URL asks again.
+    private(set) var cloudConsentHosts: Set<String>
 
     private let defaults = UserDefaults.standard
     private let store: ConversationStore?
@@ -46,6 +52,8 @@ final class AppModel {
         static let engine = "engine"
         static let cloud = "cloud-settings"
         static let pairing = "mac-pairing"
+        static let firstRunDone = "first-run-done"
+        static let cloudConsent = "cloud-consent-hosts"
     }
 
     /// Persisted pairing fields; the token itself lives in the Keychain.
@@ -58,17 +66,40 @@ final class AppModel {
 
     init() {
         store = try? ConversationStore.standard()
-        engine = EngineKind(rawValue: defaults.string(forKey: Keys.engine) ?? "") ?? .mac
-        cloudSettings = Self.load(CloudSettings.self, key: Keys.cloud) ?? CloudSettings()
-        hasCloudKey = Keychain.read(.cloudKey) != nil
-        conversations = (store?.load() ?? []).sorted { $0.updatedAt > $1.updatedAt }
+        let storedEngine = EngineKind(rawValue: UserDefaults.standard.string(forKey: Keys.engine) ?? "")
+        var restored: MacPairing?
         if let stored = Self.load(StoredPairing.self, key: Keys.pairing), let token = Keychain.read(.macToken) {
-            let pairing = MacPairing(host: stored.host, ip: stored.ip, port: stored.port,
-                                     macName: stored.macName, token: token)
-            self.pairing = pairing
-            gatewayClient = GatewayClient(pairing: pairing)
+            restored = MacPairing(host: stored.host, ip: stored.ip, port: stored.port,
+                                  macName: stored.macName, token: token)
+        }
+        // Never start in Mac mode with no Mac paired: pick what this iPhone can actually do.
+        engine = storedEngine ?? (restored != nil ? .mac : Self.firstRunEngine)
+        cloudSettings = Self.load(CloudSettings.self, key: Keys.cloud) ?? CloudSettings()
+        cloudConsentHosts = Set(UserDefaults.standard.stringArray(forKey: Keys.cloudConsent) ?? [])
+        hasCloudKey = Keychain.read(.cloudKey) != nil
+        let saved = (store?.load() ?? []).sorted { $0.updatedAt > $1.updatedAt }
+        conversations = saved
+        showFirstRun = !UserDefaults.standard.bool(forKey: Keys.firstRunDone) && storedEngine == nil
+            && restored == nil && saved.isEmpty
+        if let restored {
+            pairing = restored
+            gatewayClient = GatewayClient(pairing: restored)
             macStatus = .checking
         }
+    }
+
+    /// The mode a fresh install starts in: on the iPhone when it can run Gemma, otherwise Cloud.
+    static var firstRunEngine: EngineKind {
+        OnDeviceModel.isSupportedHere && OnDeviceModelKind.gemma.fits(physicalMemory: OnDeviceModel.physicalMemory)
+            ? .onDevice : .cloud
+    }
+
+    /// The first-run screen's choice. Cloud still asks before the first chat is sent.
+    func finishFirstRun(choosing kind: EngineKind) {
+        engine = kind
+        defaults.set(true, forKey: Keys.firstRunDone)
+        showFirstRun = false
+        if kind == .mac { Task { await refreshMac() } }
     }
 
     var current: Conversation? {
@@ -100,6 +131,10 @@ final class AppModel {
     /// lives on the Mac and can't carry over to the phone or the cloud.
     func select(_ kind: EngineKind) {
         guard kind != engine else { return }
+        if kind == .cloud, let host = cloudHostNeedingConsent {
+            cloudConsentHost = host
+            return
+        }
         engine = kind
         if let current, current.engine != kind, !current.messages.isEmpty { newChat() }
         if kind == .mac { Task { await refreshMac() } }
@@ -122,13 +157,20 @@ final class AppModel {
         }
     }
 
-    func send(_ raw: String) {
+    /// Returns false when nothing was sent, so the composer keeps the draft (for instance
+    /// while Harbor asks before the first Cloud chat goes to a provider).
+    @discardableResult
+    func send(_ raw: String) -> Bool {
         let prompt = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty, !isSending else { return }
+        guard !prompt.isEmpty, !isSending else { return false }
+        if engine == .cloud, let host = cloudHostNeedingConsent {
+            cloudConsentHost = host
+            return false
+        }
         let engineImpl: any ChatEngine
         do { engineImpl = try makeEngine() } catch {
             appendExchange(prompt: prompt, failure: error.localizedDescription)
-            return
+            return true
         }
         var conversation = current ?? Conversation(engine: engine, title: Conversation.title(from: prompt))
         if conversation.engine != engine { conversation = Conversation(engine: engine, title: Conversation.title(from: prompt)) }
@@ -157,6 +199,7 @@ final class AppModel {
             }
             self?.finishTurn(conversationID, answer.id)
         }
+        return true
     }
 
     func stop() {
@@ -204,6 +247,8 @@ final class AppModel {
         case .cloud:
             guard let key = Keychain.read(.cloudKey) else { throw CloudSettings.Problem.missingKey }
             _ = try cloudSettings.completionsURL()
+            // Never send a Cloud chat to a host the person hasn't agreed to.
+            if let host = cloudHostNeedingConsent { throw CloudConsentError.notAllowed(host) }
             return CloudEngine(client: CloudClient(settings: cloudSettings, apiKey: key))
         case .onDevice:
             guard OnDeviceModel.isSupportedHere else { throw OnDeviceError.unsupported }
@@ -327,6 +372,21 @@ final class AppModel {
 
     // MARK: Cloud
 
+    /// The configured host, when the person hasn't yet agreed to send Cloud chats there.
+    var cloudHostNeedingConsent: String? {
+        guard let host = cloudSettings.host, !cloudConsentHosts.contains(host) else { return nil }
+        return host
+    }
+
+    /// The person's yes to the prompt for `host`; switches to Cloud if that's what they were doing.
+    func allowCloud(_ host: String?) {
+        cloudConsentHost = nil
+        guard let host else { return }
+        cloudConsentHosts.insert(host)
+        defaults.set(cloudConsentHosts.sorted(), forKey: Keys.cloudConsent)
+        if engine != .cloud, host == cloudSettings.host { select(.cloud) }
+    }
+
     func saveCloudKey(_ key: String) {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
@@ -364,6 +424,16 @@ final class AppModel {
         guard !isSending else { return }
         Task { await OnDeviceHost.shared.unload() }
         #endif
+    }
+
+    enum CloudConsentError: Error, LocalizedError {
+        case notAllowed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .notAllowed(let host): "Harbor hasn't been allowed to send Cloud chats to \(host). Nothing was sent."
+            }
+        }
     }
 
     // MARK: Defaults helpers
