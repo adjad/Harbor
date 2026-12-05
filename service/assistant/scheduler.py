@@ -501,7 +501,11 @@ async def _fire_scheduled_sends() -> None:
             # tick. The rest of this pass would only meet the same absence.
             outbound_queue.release(row["id"])
             break
-        if not ok and not not_started:
+        # Messages accepting a text is not the text going out: the app reads
+        # its row back and says which, as send_message reports it. Raised
+        # with the store unreadable, it may or may not have been queued.
+        delivery = res.get("delivery") if ok and row["channel"] != "email" else None
+        if (not ok and not not_started) or delivery == "uncertain":
             # The claim already left the pending queue. A lost/generic native
             # receipt must never invite another send or a definite failed UI.
             outbound_queue.mark(row["id"], "unknown", "Sending was not confirmed; check the sending app before retrying")
@@ -512,13 +516,24 @@ async def _fire_scheduled_sends() -> None:
             }, dedupe_key="scheduled_unknown:" + row["id"],
                target={"type": "scheduled_unknown", "id": row["id"]})
             continue
-        outbound_queue.mark(row["id"], "sent" if ok else "failed",
-                            "" if ok else str(res.get("error") or "unknown error"))
-        await hub.publish({
+        error = "" if ok else str(res.get("error") or "unknown error")
+        if delivery in ("failed", "no_sms_account"):
+            # Marked Not Delivered by Messages, or stopped before any send.
+            # Neither is retried.
+            from service.tools.action_tools import NOT_DELIVERED_TEXT, TEXT_FORWARDING_HINT
+            ok = False
+            error = (NOT_DELIVERED_TEXT if delivery == "failed"
+                     else f"this Mac can't send SMS texts. {TEXT_FORWARDING_HINT}")
+        outbound_queue.mark(row["id"], "sent" if ok else "failed", error)
+        result = {
             "type": "scheduled_send_result",
             "ok": ok, "channel": row["channel"], "display": row["display"],
-            "error": "" if ok else str(res.get("error") or "unknown error"),
-        })
+            "error": error,
+        }
+        if delivery:
+            # What Messages showed for it: only "delivered" is confirmed delivery.
+            result["delivery"] = delivery
+        await hub.publish(result)
 
 
 def _brief_state_path():
