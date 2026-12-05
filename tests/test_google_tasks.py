@@ -611,6 +611,39 @@ def test_a_title_less_correction_moves_the_google_task_just_added(world, monkeyp
     store._db.close()
 
 
+def test_google_with_no_list_named_uses_the_first_list_harbor_shows(world):
+    from service.tools import assistant_tools
+    refresh(PAT, SAM)
+    T.set_account(SAM, enabled=False)
+    T.set_account(PAT, list_id="home", list_on=False)
+    assert T.resolve_list("Google Tasks") == (PAT, "work", "Studio")
+    text = asyncio.run(assistant_tools.add_reminder("Pick up the dry cleaning", iso(1), task_list="Google Tasks"))
+    assert text.startswith("Reminder set:") and "Studio" in text, text
+    assert any(r["title"] == "Pick up the dry cleaning" for r in T.rows()), "the new task is shown"
+    assert T.resolve_list("Errands") == (PAT, "home", "Errands"), "a list named outright is still used"
+    T.set_account(PAT, lists=[])
+    refusal = T.resolve_list("Google Tasks")
+    assert isinstance(refusal, str) and "switched off" in refusal, refusal
+
+
+def test_a_title_less_correction_after_adding_to_a_hidden_list_changes_nothing(world, monkeypatch, tmp_path):
+    from service.tools import assistant_tools
+    from service.tools.registry import classify_tool_outcome
+    store = _apple_store(monkeypatch, tmp_path)
+    store.add_manual("Older Harbor reminder", time.time() + 7200, kind="reminder")
+    refresh(PAT, SAM)
+    T.set_account(PAT, list_id="home", list_on=False)
+    text = asyncio.run(assistant_tools.add_reminder("Collect the dry cleaning", iso(2), task_list="Errands"))
+    assert text.startswith("Reminder set:"), text
+    before = [(r["title"], r["when_ts"]) for r in store.active_between(time.time() - 60, None)]
+    text = asyncio.run(assistant_tools.update_reminder(day="tomorrow"))
+    assert classify_tool_outcome("update_reminder", text).status != "succeeded", text
+    after = [(r["title"], r["when_ts"]) for r in store.active_between(time.time() - 60, None)]
+    assert after == before, "the unrelated Harbor reminder is untouched"
+    assert not [c for c in world["fake"].calls if c[0] == "PATCH"]
+    store._db.close()
+
+
 def test_a_title_less_correction_after_a_newer_harbor_reminder_leaves_google_alone(world, monkeypatch, tmp_path):
     from service.tools import assistant_tools
     store = _apple_store(monkeypatch, tmp_path)

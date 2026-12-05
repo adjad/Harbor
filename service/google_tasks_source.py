@@ -683,7 +683,9 @@ def _due_value(due_date: str) -> str:
 def resolve_list(hint: str) -> tuple[str, str, str] | str:
     """(account, list id, list title) for add_reminder's `list`, or a sentence saying
     why not. "google"/"google tasks" (or an account address) means that account's
-    first list; anything else must name one list (or "<address> <list>")."""
+    first list Harbor shows (a list switched off in Settings is never picked for the
+    user, or the new task would vanish from every view); anything else must name one
+    list (or "<address> <list>")."""
     accounts = G.connected_accounts()
     writable = [a for a in active_accounts(accounts) if can_write(a, accounts[a])]
     if not writable:
@@ -697,15 +699,23 @@ def resolve_list(hint: str) -> tuple[str, str, str] | str:
     text = re.sub(r"^(?:my\s+)?google(?:\s+tasks?)?\b|\b(?:google\s+)?tasks?\s+list$|\blist$", " ", text).strip()
     text = re.sub(r"^(?:list|the)\s+", "", text).strip()
     candidates = []
+    all_off = False
     for account in pool:
         lists = _account_cache(account).get("lists") or []
         if not text:
-            if lists:
-                candidates.append((account, lists[0]["id"], lists[0]["title"]))
+            chosen = account_settings(account)
+            shown = [entry for entry in lists if _list_on(chosen, entry["id"])]
+            if shown:
+                candidates.append((account, shown[0]["id"], shown[0]["title"]))
+            elif lists:
+                all_off = True
             continue
         exact = [entry for entry in lists if _norm(entry["title"]) == text]
         candidates += [(account, entry["id"], entry["title"]) for entry in exact]
     if not text and not candidates:
+        if all_off:
+            return ("Every Google Tasks list is switched off in Settings ▸ Privacy. "
+                    "Which list should I add it to?")
         return "Google Tasks hasn't been read yet for that account; try again in a moment."
     if len(candidates) == 1:
         return candidates[0]
@@ -1056,3 +1066,9 @@ def last_created(since: float = 0.0) -> tuple[dict, float] | None:
         return None
     row = row_by_id(str(_last_created.get("id") or ""))
     return (row, float(_last_created["at"])) if row is not None else None
+
+
+def created_since(since: float = 0.0) -> bool:
+    """Whether Harbor created a Google task after `since`, whether or not Harbor still
+    shows it (its list switched off, or done or deleted since)."""
+    return bool(_last_created) and float(_last_created.get("at") or 0) > since

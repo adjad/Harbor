@@ -1114,6 +1114,11 @@ async def _update_google_task(title: str, when_iso: str, day: str, new_title: st
                             for c in reminders_matching("all", "", include_stale=True)), default=0.0)
         latest = T.last_created(since=newest_apple)
         if latest is None:
+            if T.created_since(newest_apple):
+                # The to-do Harbor created last is a Google task it no longer shows;
+                # the correction is about that task, never an older reminder.
+                return not_done("(error: the Google task Harbor just added isn't shown in Harbor, "
+                                "so it can't be corrected here; nothing was changed.)")
             return None
         hits = [latest[0]]
         expected_id = latest[0]["id"]
