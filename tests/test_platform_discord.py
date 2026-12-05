@@ -1153,3 +1153,93 @@ async def test_the_bound_card_and_receipt_name_the_server_and_the_bot(adapter, f
     assert line in receipt and receipt.startswith("Sent to")
     (path, _body), = fake.posts()
     assert path == f"/channels/{G2_GENERAL}/messages"
+
+
+# --- the interaction token never leaves the request -------------------------------
+# An interaction's token is part of the callback and follow-up URL paths. A
+# failed request on those paths (unreachable, timeout, 4xx, 5xx) must not put it
+# in a log record, an exception we raise, or anything kept afterwards.
+
+ITOKEN = "aW50ZXJhY3Rpb24" + "-" + "Qx9" * 12        # invented, built from parts
+
+
+def _failures(path: str, method: str):
+    def boom(cls):
+        def raise_(request):
+            raise cls(f"synthetic failure for {request.url}", request=request)
+        return raise_
+    return [
+        boom(httpx.ConnectError),
+        boom(httpx.ReadTimeout),
+        lambda request: httpx.Response(404, json={"message": f"Unknown {request.url}", "code": 10015}),
+        lambda request: httpx.Response(500, text=f"upstream error at {request.url}"),
+    ]
+
+
+def _token_free(*texts) -> bool:
+    return not any(ITOKEN in str(t) for t in texts)
+
+
+@pytest.mark.parametrize("method,path", [
+    ("POST", f"/interactions/900000000000000001/{ITOKEN}/callback"),
+    ("PATCH", f"/webhooks/{APP_ID}/{ITOKEN}/messages/@original"),
+    ("DELETE", f"/webhooks/{APP_ID}/{ITOKEN}/messages/@original"),
+])
+async def test_a_failed_interaction_request_never_shows_its_token(method, path, caplog):
+    import traceback
+    from service.platforms.discord_rest import DiscordError, DiscordREST, redact_path
+    caplog.set_level(logging.DEBUG)
+    for answer in _failures(path, method):
+        rest = DiscordREST(TOKEN, transport=httpx.MockTransport(answer), sleep=no_wait)
+        try:
+            with pytest.raises(DiscordError) as caught:
+                await rest.request(method, path, json={"type": 5})
+        finally:
+            await rest.aclose()
+        exc = caught.value
+        assert exc.__context__ is None and exc.__cause__ is None
+        shown = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        assert _token_free(str(exc), repr(exc), exc.args, shown)
+        assert TOKEN not in shown
+        assert _token_free(repr(rest._buckets), repr(rest._route_bucket))
+    # A successful call is logged by httpx (when its logger is on) with the path redacted.
+    rest = DiscordREST(TOKEN, transport=httpx.MockTransport(lambda r: httpx.Response(204)),
+                       sleep=no_wait)
+    try:
+        await rest.request(method, path)
+    finally:
+        await rest.aclose()
+    assert _token_free(caplog.text, *(r.getMessage() for r in caplog.records))
+    assert "[token]" in caplog.text
+    assert redact_path(f"https://discord.com/api/v10{path}") == \
+        f"https://discord.com/api/v10{path}".replace(ITOKEN, "[token]")
+
+
+async def test_a_failing_slash_command_keeps_its_token_out_of_logs_and_state(
+        adapter, fake, delegate_calls, caplog):
+    from service.delegate import DelegateReply
+    calls, replies = delegate_calls
+    await connected(adapter)
+    caplog.set_level(logging.DEBUG)
+    ask = interaction()
+    ask["token"] = ITOKEN
+    callback = f"/interactions/{ask['id']}/{ITOKEN}/callback"
+    original = f"/webhooks/{APP_ID}/{ITOKEN}/messages/@original"
+    # The acknowledgement can't reach Discord: nothing else is sent.
+    fake.queue("POST", callback, httpx.ConnectError(f"no route to {callback}"))
+    await discord_bot.on_interaction(adapter, ask)
+    # Acknowledged, then the answer's edit fails on Discord's side (5xx), then a 4xx.
+    for failure in (httpx.Response(500, text=f"oops {original}"),
+                    httpx.Response(404, json={"message": f"Unknown Webhook {original}", "code": 10015})):
+        replies.append(DelegateReply("Saturday is free after 2.", "private"))
+        fake.queue("PATCH", original, failure)
+        await discord_bot.on_interaction(adapter, ask)
+    replies.append(DelegateReply("Saturday is free after 2.", "private"))
+    fake.queue("PATCH", original, httpx.ReadTimeout(f"timed out {original}"))
+    await discord_bot.on_interaction(adapter, ask)
+    assert len(calls) == 3
+    assert _token_free(caplog.text, *(r.getMessage() for r in caplog.records))
+    assert _token_free(adapter.status().detail, repr(adapter._rest._buckets),
+                       repr(adapter._rest._route_bucket))
+    kept = [p.read_bytes() for p in (MOE_DIR / "platforms").rglob("*") if p.is_file()]
+    assert not any(ITOKEN.encode() in blob for blob in kept)

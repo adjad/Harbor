@@ -5,6 +5,7 @@ the delegate seam. Every name, id, token and message here is invented."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import os
 import shutil
@@ -1230,6 +1231,24 @@ def test_registered_names_reach_cloud_masking_and_go_with_the_platform(monkeypat
 # names the app, or the previous turn used view_chats/send_chat. The previous
 # answer's text never counts.
 
+def test_chat_tool_descriptions_keep_the_routing_words_and_retrieval_text():
+    """The model-facing text is trimmed for the schema budget; it still names
+    the three apps, requires `app`, points iMessage/SMS at the right tool and
+    says a send is confirmed. Retrieval keeps its validated text, so ranks
+    don't move with the trim."""
+    import service.tools  # noqa: F401
+    from service.tools.registry import REGISTRY
+    view, send = REGISTRY["view_chats"], REGISTRY["send_chat"]
+    for tool, other in ((view, "view_messages"), (send, "send_message")):
+        text = tool.description
+        assert all(app in text for app in ("WhatsApp", "Slack", "Discord"))
+        assert "`app` required" in text and f"iMessage/SMS: {other}" in text
+        assert tool.effective_retrieval_description != text
+        assert f"iMessage/SMS is {other}, not this" in tool.effective_retrieval_description
+    assert "always confirmed first" in send.description
+    assert send.parameters["properties"]["text"]["description"] == "the full message, written once"
+
+
 @pytest.mark.parametrize("prompt,previous,last_tools,barred", [
     ("Text Sam I'm running late", "", "", True),
     ("Tell Sam I'm running late", "", "", True),
@@ -1284,6 +1303,114 @@ def test_send_chat_is_not_opened_by_the_previous_answer_alone(monkeypatch):
     del answer
 
 
+def _drive_agent_turn(monkeypatch, tmp_path, prompt, routed):
+    """One turn through service.main.agent (test mode, no engine, no model)
+    whose router returns `routed`. Returns (the decision the super-model step
+    saw, the emitted "routed" event)."""
+    import json
+    from service import main
+    from service.memory.store import SessionStore
+    store_ = SessionStore(tmp_path / "gate-route.db")
+    monkeypatch.setattr(main, "store", store_)
+    monkeypatch.setattr(main, "client", object(), raising=False)
+    monkeypatch.setattr(main, "cloud_super_model_enabled", lambda: True)
+    monkeypatch.setattr(main, "models_config", lambda: {"tool_retrieval": {"provider": "lexical"}})
+
+    async def no_engine(*_a, **_k):
+        raise AssertionError("no inference engine runs in this fixture")
+    monkeypatch.setattr(main, "ensure_omlx", no_engine)
+    seen = {}
+
+    async def eligible(_prompt, decision):
+        seen["decision"] = decision
+        seen["subset"] = list(decision.tool_subset or [])
+        seen["forbidden"] = frozenset(decision.forbidden_tools)
+        return False, "synthetic: stays on this Mac"
+
+    async def selected_route(*_a, **_k):
+        return routed
+
+    async def fake_agent(_client, _model, _messages, emit, _approver, **kwargs):
+        seen["agent_tools"] = list(kwargs.get("tools") or [])
+        seen["agent_forbidden"] = frozenset(kwargs.get("forbidden_tools") or ())
+        seen["agent_first"] = kwargs.get("force_first_tool")
+        await emit({"type": "text", "text": "Synthetic answer."})
+        return "Synthetic answer."
+
+    async def no_summary(*_a, **_k):
+        return None
+    monkeypatch.setattr(main, "cloud_super_model_eligible", eligible)
+    monkeypatch.setattr(main, "route", selected_route)
+    monkeypatch.setattr(main, "run_agent", fake_agent)
+    monkeypatch.setattr(main, "maybe_summarize", no_summary)
+
+    async def request():
+        response = await main.agent({"prompt": prompt, "test_mode": True,
+                                     "session_id": store_.create_session()})
+        return [json.loads(item.removeprefix("data: ").strip()) async for item in response.body_iterator]
+    events = asyncio.run(request())
+    assert not any(e.get("type") == "error" for e in events), events
+    return seen, next(e for e in events if e.get("type") == "routed")
+
+
+# A prompt that names no chat app and that no typed task (a text to a contact)
+# takes over before routing, so the turn reaches the gate and the super-model step.
+PLAIN_PROMPT = "How does a rocket work?"
+
+
+def _chat_route(**extra):
+    from service.router.router import RouteDecision
+    return RouteDecision(role="agent", model="synthetic-local", needs_tools=True, source="rules",
+                         reason="synthetic text route", route_source="rules",
+                         tool_subset=["send_chat", "send_message"], **extra)
+
+
+def test_the_send_chat_gate_narrows_the_same_decision_when_a_chat_app_is_connected(monkeypatch, tmp_path):
+    connect_fake(monkeypatch)
+    registry.sync_tool_availability()
+    from service.tools.registry import REGISTRY
+    assert not REGISTRY["send_chat"].unavailable_reason
+    routed = _chat_route(force_first_tool="send_chat",
+                         direct_calls=[("send_chat", {"app": "slack", "to": "Sam", "text": "late"})])
+    seen, event = _drive_agent_turn(monkeypatch, tmp_path, PLAIN_PROMPT, routed)
+    # The super-model step got THIS object, already narrowed.
+    assert seen["decision"] is routed
+    assert "send_chat" not in seen["subset"] and "send_message" in seen["subset"]
+    assert "send_chat" in seen["forbidden"]
+    assert "send_chat" not in routed.tool_subset and "send_chat" in routed.forbidden_tools
+    assert routed.direct_calls == [] and routed.force_first_tool is None
+    # Later settings land on the same object, and the emitted event shows them.
+    assert event["route_source"] == routed.route_source
+    assert event["direct_calls"] == [] and "send_chat" in event["forbidden_tools"]
+    # And what the agent loop is handed comes from the same narrowed decision.
+    assert "send_chat" not in seen["agent_tools"] and "send_chat" in seen["agent_forbidden"]
+    assert seen["agent_first"] != "send_chat"
+
+
+def test_the_send_chat_gate_leaves_the_decision_alone_when_the_app_is_named(monkeypatch, tmp_path):
+    connect_fake(monkeypatch)
+    registry.sync_tool_availability()
+    routed = _chat_route()
+    seen, event = _drive_agent_turn(monkeypatch, tmp_path, "How do Slack threads work?", routed)
+    assert seen["decision"] is routed and "send_chat" in seen["subset"]
+    assert "send_chat" not in routed.forbidden_tools and "send_chat" not in event["forbidden_tools"]
+    assert "send_chat" in seen["agent_tools"]
+
+
+def test_the_send_chat_gate_is_a_no_op_when_nothing_is_connected(monkeypatch, tmp_path):
+    registry.sync_tool_availability()
+    from service.tools.registry import REGISTRY
+    assert REGISTRY["send_chat"].unavailable_reason
+    routed = _chat_route(force_first_tool="send_chat")
+    before = dataclasses.asdict(routed)
+    seen, event = _drive_agent_turn(monkeypatch, tmp_path, PLAIN_PROMPT, routed)
+    assert seen["decision"] is routed
+    assert seen["subset"] == ["send_chat", "send_message"] and "send_chat" not in seen["forbidden"]
+    assert seen["forbidden"] == before["forbidden_tools"]
+    assert routed.force_first_tool == "send_chat" and routed.tool_subset[0] == "send_chat"
+    assert "send_chat" not in routed.forbidden_tools and "send_chat" not in event["forbidden_tools"]
+
+
 def test_send_chat_gate_covers_every_path_that_offers_tools():
     """main.py applies chat_send_allowed once, after the model-led, rules and
     planner decisions are made and before any tool is offered; the Ask path
@@ -1295,13 +1422,9 @@ def test_send_chat_gate_covers_every_path_that_offers_tools():
     assert main.index("decision = RouteDecision(\n                    role=\"agent\", model=model_led_target") < gate
     assert main.index("decision = await route(prompt, last_user=last_user,") < gate
     assert main.index("planner_turn = True") < gate < main.index("super_model_cloud = False")
-    block = main[gate - 200:gate + 900]
-    assert '{"send_chat"}' in block and "force_first_tool" in block and "direct_calls" in block
-    # A strict no-op unless send_chat is offered, and in place: later steps and
-    # callers hold the same decision object, so it is never replaced.
-    gate_block = main[main.index("planner_turn = True"):main.index("super_model_cloud = False")]
-    assert "unavailable_reason" in gate_block and "dataclasses.replace" not in gate_block
-    assert "decision.forbidden_tools = frozenset(decision.forbidden_tools) | {\"send_chat\"}" in gate_block
+    # What the gate does to the decision is exercised on the real path below
+    # (test_the_send_chat_gate_narrows_the_same_decision_*); this only pins
+    # where it sits and what the Ask and staged paths pass it.
     ask = main[main.index("ask_forbidden = ask_forbidden_tools("):][:200]
     assert "last_assistant" not in ask and "last_tools=last_tools" in ask
     warm = (root / "service" / "stage_warm.py").read_text()
