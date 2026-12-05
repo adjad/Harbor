@@ -382,6 +382,7 @@ struct ChatStoreChecks {
             let data = Data(#"{"id":"LIVE-001","split":"live","mode":"live","category":"mail","difficulty":"basic","target":"example@sender.invalid","token":"t1","conversation":[{"role":"user","content":"Read my recent mail."}],"setup":"local","expected":{"tools":["view_emails"],"behavior":["Verify the source."]},"risk":"read_only"}"#.utf8)
             backend.liveCases = [try! JSONDecoder().decode(AssistantTaskCorpusCase.self, from: data)]
             backend.script = { _ in [
+                ev("session", ["id": "corpus-case-1"]),
                 ev("corpus_model", ["model": "local", "started": 1, "completed": 1]),
                 ev("tool_call", ["id": "read", "name": "view_emails", "decision": "allow"]),
                 ev("tool_result", ["id": "read", "result": "synthetic mail source"]),
@@ -410,6 +411,9 @@ struct ChatStoreChecks {
             check(run.messages.contains { $0.tools.first?.result == "synthetic mail source" }, "notch retains source evidence")
             check(run.messages.allSatisfy { $0.draft == nil }, "corpus never renders an actionable draft")
             check(backend.approvals.count == 1 && !backend.approvals[0].approved, "corpus confirmation is denied automatically")
+            check(backend.approvals[0].session == "corpus-case-1" && backend.approvals[0].requestId == "request"
+                    && run.sessionId.isEmpty,
+                  "the denial goes to the case's own session, which the chat does not adopt: \(backend.approvals[0].session)")
             if let i = run.messages.firstIndex(where: { $0.corpusEvaluation != nil }) {
                 run.messages[i].draft = ChatDraft(to: "Example Person", text: "must not send")
                 store.sendDraft(run, messageID: run.messages[i].id)

@@ -117,6 +117,9 @@ final class ChatConversation: ObservableObject, Identifiable {
     /// Identifies the reply being streamed, so late events from a stopped or
     /// replaced run cannot touch the next one.
     fileprivate var runID = UUID()
+    /// The service session of the corpus case running now. A case never becomes
+    /// this chat's session, but its declined card is answered on it.
+    fileprivate var corpusSessionId = ""
     /// The service's turn count when this window last matched it, so a list can
     /// tell turns added elsewhere (the notch) from the window's own.
     fileprivate var syncedTurnCount: Int?
@@ -629,6 +632,7 @@ final class ChatStore: ObservableObject {
         conversation.busy = true
         conversation.pendingDelta = ""; conversation.flushScheduled = false
         conversation.streamStart = nil; conversation.streamChars = 0
+        conversation.corpusSessionId = ""
         let replyID = reply.id
         let runID = UUID()
         conversation.runID = runID
@@ -804,8 +808,10 @@ final class ChatStore: ObservableObject {
         if event.type == "confirm", message.corpusEvaluation != nil, let approval = message.approval {
             message.approval?.state = .denied
             conversation.messages[i] = message
+            // The service routes a decision only to the session that raised the card.
+            let corpusSid = conversation.corpusSessionId
             Task {
-                await self.backend.approve(sessionId: "", actionId: approval.actionId, approved: false,
+                await self.backend.approve(sessionId: corpusSid, actionId: approval.actionId, approved: false,
                                            scope: "once", requestId: approval.requestId)
             }
             return
@@ -817,7 +823,11 @@ final class ChatStore: ObservableObject {
         case .none:
             conversation.messages[i] = message
         case .session(let id):
-            if message.corpusEvaluation == nil && conversation.sessionId.isEmpty { conversation.sessionId = id }
+            if message.corpusEvaluation != nil {
+                conversation.corpusSessionId = id
+            } else if conversation.sessionId.isEmpty {
+                conversation.sessionId = id
+            }
         case .finished, .failed:
             if message.approval?.state == .pending { message.approval?.state = .timedOut }
             conversation.messages[i] = message
