@@ -1099,11 +1099,18 @@ def _credential_roots() -> list[Path]:
              home / ".config" / "git" / "credentials", home / ".docker", home / ".kube",
              home / ".claude", home / ".claude.json", home / ".bash_history", home / ".zsh_history",
              home / ".omlx" / "settings.json",
-             # Where a Linux desktop keeps secrets: browser profiles (saved logins, cookies),
-             # the desktop keyring and the pass store. Listed on every platform, like
-             # ~/Library/Keychains is; where they don't exist nothing changes.
-             home / ".mozilla", home / ".config" / "google-chrome", home / ".config" / "chromium",
-             home / ".local" / "share" / "keyrings", home / ".password-store"]
+             # Where a Linux desktop keeps secrets: the GNOME and KDE keyrings, the pass
+             # store, and browser and mail profiles (saved logins and cookies), including
+             # their snap and flatpak copies. Listed on every platform; a Mac that has
+             # none of them loses nothing.
+             home / ".local" / "share" / "keyrings", home / ".local" / "share" / "kwalletd",
+             home / ".password-store", home / ".mozilla", home / ".thunderbird",
+             home / ".config" / "google-chrome", home / ".config" / "chromium",
+             home / ".config" / "BraveSoftware", home / ".config" / "microsoft-edge",
+             home / "snap" / "firefox", home / "snap" / "chromium",
+             *(home / ".var" / "app" / app for app in (
+                 "org.mozilla.firefox", "org.mozilla.Thunderbird", "com.google.Chrome",
+                 "org.chromium.Chromium", "com.brave.Browser", "com.microsoft.Edge"))]
     from service.engine.mode import engine_data_dir
     roots.append(engine_data_dir() / "base" / "settings.json")  # outside ~/.moe with the vault on
     # The vault's record (service/vault.py): rewriting it could point the engine elsewhere

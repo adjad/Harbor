@@ -1102,6 +1102,50 @@ class CheckedBackend(AutoBackend):
         return CheckedStream(stream, authority, epoch, self, identity, owner, sock, lease=lease, reuse=_REUSE)
 
 
+class LinuxEngineBackend(AutoBackend):
+    """Linux: opens connections to the launcher's engine only while this user owns every
+    socket listening for them (hostplatform.engine_listeners).
+
+    The kernel's table is read just before connecting and again once the connection is
+    open, before a byte is written; both readings must name the same sockets. A listener
+    that existed at both readings existed in between, and while it listens no other
+    user's socket can listen where a connection to that address would reach it, so the
+    connection reached one of ours. Each request opens its own connection (the pool
+    keeps none alive), so each request is checked."""
+
+    def __init__(self, platform, port):
+        self.platform, self.port = platform, port
+
+    def _listeners(self):
+        from .inference_errors import ModelLoadError
+        try:
+            return self.platform.engine_listeners(self.port)
+        except self.platform.EngineGoneError as exc:
+            # The engine stopped: the same failure as a refused connection.
+            raise httpcore.ConnectError(str(exc)) from None
+        except self.platform.EngineSettingsError as exc:
+            error = ModelLoadError(f"Harbor's local AI engine was refused: {exc}")
+            error.reason = 'linux_engine_unverified'
+            raise error from None
+
+    async def connect_tcp(self, host, port, **kwargs):
+        if host != '127.0.0.1' or port != self.port:
+            raise refused(self.port)
+        before = await asyncio.to_thread(self._listeners)
+        stream = await super().connect_tcp(host, port, **kwargs)
+        try:
+            if await asyncio.to_thread(self._listeners) != before:
+                from .inference_errors import ModelLoadError
+                error = ModelLoadError("Harbor's local AI engine was refused: its listening socket "
+                                       "changed while Harbor was connecting")
+                error.reason = 'linux_engine_unverified'
+                raise error
+        except BaseException:
+            await stream.aclose()
+            raise
+        return stream
+
+
 class ResponseStream(httpx.AsyncByteStream):
     def __init__(self, stream, on_close=None):
         self.stream = stream
@@ -1143,19 +1187,31 @@ def authority_for(port):
 
 
 def bundled_transport(base_url, api_key):
-    """A checked transport when `base_url` is the bundled engine's port, else None.
+    """A checked transport when `base_url` is the bundled engine's port (on Linux, the
+    launcher's engine's port), else None.
 
     Clients that talk to the engine outside the main inference client (embeddings, the tool
     reranker) use it so the API key and the document text only go to the recorded engine child.
     Other endpoints are unchanged: the caller keeps its own transport.
     """
     url = httpx.URL(base_url)
-    if url.port != BUNDLED_PORT:
-        return None
     try:
         loopback = ipaddress.ip_address(url.host).is_loopback      # 127.x.x.x and ::1
     except ValueError:
         loopback = url.host == "localhost"
+    linux = _linux_host()
+    if linux is not None:
+        # Linux has no bundled engine: the local engine is the launcher's, and the same
+        # rule holds for these clients as for the main one. Anything aimed at its port
+        # goes through the transport that checks who is listening and sends only the
+        # launcher's key; a loopback address that is not exactly the engine's is refused there.
+        try:
+            port = httpx.URL(linux.engine_url()).port
+        except linux.EngineSettingsError:
+            return None
+        return _LinuxSideTransport(base_url, api_key, managed=True) if loopback and url.port == port else None
+    if url.port != BUNDLED_PORT:
+        return None
     return CredentialTransport(base_url, api_key, managed=True) if loopback else None
 
 
@@ -1257,17 +1313,20 @@ class CredentialTransport(httpx.AsyncBaseTransport):
         # Linux: the macOS check of who answers (CheckedBackend) cannot run there. The
         # managed engine is the launcher's llama-server: requests go only to the origin in
         # HARBOR_ENGINE_URL, always with the key from the launcher's 0600 key file, read
-        # at each request; no key file, no request (service/hostplatform.py says the rest).
+        # at each request; no key file, no request. Who listens there is checked around
+        # every connection (LinuxEngineBackend; service/hostplatform.py says the rest).
         self.linux_engine = _linux_host() if managed else None
         self.backend = (CheckedBackend(authority or authority_for(self.origin.port), self.origin.port)
                         if managed and self.linux_engine is None else None)
+        self.linux_backend = (LinuxEngineBackend(self.linux_engine, self.origin.port)
+                              if self.linux_engine is not None else None)
         # Only a remote https origin may share; everything else keeps its own pool,
         # built exactly as before.
         self.shared = bool(shared) and not managed and self.origin.scheme == 'https'
         self._entry = None
         self.pool = None if self.shared else httpcore.AsyncConnectionPool(
             ssl_context=ssl.create_default_context(cafile=certifi.where()),
-            network_backend=self.backend, retries=0,
+            network_backend=self.backend or self.linux_backend, retries=0,
             max_connections=10, max_keepalive_connections=0)
 
     def invalidate(self):
@@ -1380,3 +1439,16 @@ class CredentialTransport(httpx.AsyncBaseTransport):
                 await self.pool.aclose()
         finally:
             _close_inspection_pool()
+
+
+class _LinuxSideTransport(CredentialTransport):
+    """The checked transport for the clients that build their own HTTP client. They treat
+    a failed request (an httpx error) as "not available now" and carry on without the
+    engine, so a refusal reaches them as one, with its reason as the message."""
+
+    async def handle_async_request(self, request):
+        from .inference_errors import ModelLoadError
+        try:
+            return await super().handle_async_request(request)
+        except ModelLoadError as error:
+            raise httpx.ConnectError(str(error)) from None

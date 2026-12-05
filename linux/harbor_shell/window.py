@@ -99,21 +99,27 @@ class Controller:
             self.status = status
         self.render()
 
-    def turn_done(self, turn: TurnState) -> None:
+    def _record(self, turn: TurnState) -> None:
         self.pending = ""
-        code = turn.exit_code()
         if turn.error is not None:
             self.entries.append(("Harbor", f"Error: {turn.error}"))
             self.status = turn.error_detail or "The question failed."
         elif not turn.finished:
             self.entries.append(("Harbor", turn.answer or "(cut off)"))
             self.status = "The answer was cut off."
+            # The client keeps the reason a connection dropped in the status.
+            if turn.status.startswith("Connection to the service ended"):
+                self.status += f" {turn.status}"
         elif not turn.answer.strip():
             self.entries.append(("Harbor", "(no answer)"))
             self.status = "The model returned an empty answer."
         else:
             self.entries.append(("Harbor", turn.answer))
             self.status = "Ready."
+
+    def turn_done(self, turn: TurnState) -> None:
+        code = turn.exit_code()
+        self._record(turn)
         self.state = READY
         self.render()
         if self.self_test is not None:
@@ -122,6 +128,20 @@ class Controller:
             else:
                 self.out(f"self-test failed: {self.status}")
         self._finish(code)
+
+    def stopped(self, turn: TurnState, message: str, log_tail: str) -> None:
+        """The turn ended because a child exited: nothing more can be answered, so
+        Send stays off. One call, so no Send can slip in between the turn and this."""
+        self._record(turn)
+        self.state = FAILED
+        self.status = f"{message}. Close this window and start Harbor again."
+        if log_tail:
+            self.entries.append(("Log", log_tail))
+        self.render()
+        if self.self_test is not None and self.exit_code is None:
+            self.out(f"self-test failed: {self.status}" + ("\n" + log_tail if log_tail else ""))
+        # Never a pass: the turn did not finish normally.
+        self._finish(turn.exit_code() or EXIT_CUT_OFF)
 
     def timed_out(self) -> None:
         if self.self_test is not None and self.exit_code is None:
@@ -187,6 +207,18 @@ class Backend:
                 turn = client.ask(question, session_id=session, on_event=on_event,
                                   cancelled=self._closing.is_set)
                 session = turn.session_id or session
+                if (turn.error is not None or not turn.finished) and not self._closing.is_set():
+                    # A child's connections close a moment before it can be seen to
+                    # have exited. A dropped stream gets a second for that. An error the
+                    # service sent proves the service was alive; only the engine may be
+                    # on its way out, so a short look is enough and an ordinary error
+                    # is not held up.
+                    exited = self.launcher.exited(wait=1 if turn.error is None else 0.2)
+                    if exited is not None:
+                        # Leaving stops the other child too, so the model's memory is
+                        # freed rather than held behind a window that cannot ask.
+                        self._post(self.controller.stopped, turn, str(exited), exited.tail())
+                        break
                 self._post(self.controller.turn_done, turn)
         finally:
             self.launcher.stop()
