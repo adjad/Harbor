@@ -524,10 +524,11 @@ struct FirstRunSetupChecks {
                   + "Google's consent screen, tick the box to view your email messages, then try again")
               == GoogleGrantNames.gmailNotGrantedMessage, "Gmail unticked: the tick-box message")
 
-        // Getting to know you, offered by Harbor itself: due by the service's word,
-        // shown only in a quiet moment, and never waiting on the model.
+        // Getting to know you, offered by Harbor itself: due by the service's word and
+        // shown only in a quiet moment. While setup holds the notch for the model the
+        // app waits instead (AppDelegate.considerKnowYouOffer; tests/test_settings_in_notch.py).
         let calm = KnowYouOffer.Moment()
-        check(KnowYouOffer.shouldOffer(calm, serviceOffers: true), "Quiet and due: offer it, even mid-download")
+        check(KnowYouOffer.shouldOffer(calm, serviceOffers: true), "Quiet and due: offer it")
         check(!KnowYouOffer.shouldOffer(calm, serviceOffers: false), "Not due (finished, Later recently, twice already): never")
         let busy: [(String, WritableKeyPath<KnowYouOffer.Moment, Bool>)] = [
             ("the first-run window", \.firstRunWindowUp), ("the setup window", \.setupWindowUp),

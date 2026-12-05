@@ -3242,12 +3242,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         knowYouCheck?.cancel()
         knowYouCheck = Task { @MainActor [weak self] in
             if seconds > 0 { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
-            guard !Task.isCancelled, let self, KnowYouOffer.quiet(self.knowYouMoment) else { return }
+            // While setup holds the notch for the model, opening it would bring the
+            // setup window forward and take the keyboard: the offer waits for a later check.
+            guard !Task.isCancelled, let self, KnowYouOffer.quiet(self.knowYouMoment), !self.modelGateHolds else { return }
             guard let envelope = await HarborClient().profile(), !Task.isCancelled else { return }
             // Finished, or both automatic offers spent (two Laters, or an erase,
             // which records the same): stop asking the service on every close.
             if envelope.status.completed || envelope.profile.dismissCount >= 2 { self.knowYouProfileComplete = true }
-            guard KnowYouOffer.shouldOffer(self.knowYouMoment, serviceOffers: envelope.status.offer) else { return }
+            guard !self.modelGateHolds, KnowYouOffer.shouldOffer(self.knowYouMoment, serviceOffers: envelope.status.offer) else { return }
             // After a skip in the window this is the one later offer: whatever the
             // answer, it is the last.
             if FirstRunSetup.aboutYouDecidedInWindow({ UserDefaults.standard.bool(forKey: $0) }) {
