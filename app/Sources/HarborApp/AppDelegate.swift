@@ -2748,7 +2748,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 reply = .afterNoAnswer(markerOnDisk: false)
             }
         }
-        guard reply.relaunches else { return reply.detail }
+        guard reply.relaunches else {
+            // Nothing was reset and Harbor carries on: the Day and Brief reads come
+            // back with the launch's cadence and follow-ups (not while quitting).
+            if !shutdownStarted { todayModel.startBackgroundRefresh() }
+            return reply.detail
+        }
         NSLog("%@", "Harbor reset: service committed (\(reply.kind == .erased ? "erased" : "unfinished")); relaunching")
         noteTerminating()
         shutdownStarted = true
