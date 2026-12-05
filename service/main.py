@@ -2616,6 +2616,22 @@ def _cloud_reads_pictures(target) -> bool:
             and getattr(getattr(target, "endpoint", None), "name", None) == profile.endpoint_name)
 
 
+# The last line /agent stores under a turn that came with a picture, clip or document.
+_ATTACHMENT_MARKERS = frozenset({"[document attached]", "[video clip attached]",
+                                 "[screen capture attached]", "[image attached]"})
+
+
+def _send_referent_exchanges(exchanges: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The exchanges "send this" may look back through: none before the last turn
+    that came with an attachment. In "send this to Robin" with a picture, "this"
+    is the picture, so a recipient named after it ("just Robin") must not reach
+    back to the answer before it."""
+    for i in range(len(exchanges) - 1, -1, -1):
+        if (str(exchanges[i][0] or "").strip().splitlines() or [""])[-1] in _ATTACHMENT_MARKERS:
+            return exchanges[i:]
+    return exchanges
+
+
 def _model_only_turn(get_client) -> bool:
     """model_only (on by default since 0.5.0-rc3) for THIS turn.
 
@@ -3632,11 +3648,14 @@ async def agent(body: dict[str, Any]):
                 # "send this to Trishy" / "just Trishy": the text is Harbor's own
                 # earlier answer, never a line the model makes up about the
                 # request (service/memory/send_referent.py). Bindings the turn
-                # already has for a send win over it.
-                if sess and not test_mode and not unresolved_block and not draft_bound:
+                # already has for a send win over it. With a picture, "this" is
+                # the picture, which the model reads; never the earlier answer.
+                if (sess and not test_mode and not unresolved_block and not draft_bound
+                        and picture_reading is None):
                     from service.memory import send_referent
                     try:
-                        send_referent_text = send_referent.referent(store.recent_exchanges(sid), prompt)
+                        send_referent_text = send_referent.referent(
+                            _send_referent_exchanges(store.recent_exchanges(sid)), prompt)
                     except Exception:  # noqa: BLE001 - no referent leaves the model to it
                         send_referent_text = None
                     if send_referent_text:
