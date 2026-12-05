@@ -2,8 +2,17 @@
 
 Harbor uses WhatsApp, Slack and Discord the way it uses Messages. It can read,
 search and summarize them, and it sends only after a confirmed card. The owner
-picks which chats Harbor listens to. Later, people on Slack and Discord will be
-able to ask Harbor questions through a bot (the delegate).
+picks which chats Harbor listens to. People the owner allows on Slack and
+Discord can also ask a bot when the owner is free ("People can ask Harbor", the
+delegate, off by default).
+
+What each app sends and keeps, for users: [PRIVACY.md](../PRIVACY.md). In short,
+messages Harbor kept are in `~/.moe/platforms/` (90 days, at most 5,000 per
+app), the delegate's record is in `~/.moe/delegate/`, tokens are in the
+Keychain (`com.harbor.platforms`). Disconnect & erase removes an app's tokens,
+kept messages and chat choices; the delegate's record stays until the owner
+clears it in Settings › Apps or runs `/resetharbor`, which removes all of it.
+Slack and Discord also hold their own copies on their servers.
 
 This page describes the shared foundation. Each platform's real network or
 database code lives in its own adapter file, so a platform builder edits only
@@ -489,9 +498,9 @@ own approval: allowing someone in a server doesn't allow their DMs. The display 
 identity; the owner sees it only in quotes after the user id and the workspace or server (its
 name when Harbor knows it, else its id).
 
-Someone not allowed yet gets exactly one sentence, privately, the first time:
+Someone not allowed yet gets exactly one reply, privately, the first time:
 
-> I can only answer people my owner has allowed.
+> I'm an automated assistant. I can only answer people my owner has allowed.
 
 It is the same whatever they asked, whatever is switched on, in quiet hours or not, and whether
 or not the owner was asked; it names nobody. Then silence until the owner allows them. If their
@@ -534,8 +543,11 @@ off drops what was waiting for it.
 | Ask for a meeting | **off** | "I've asked Sam about 30 minutes tomorrow at 12:00 PM (EST). I'll let you know." then "Sam accepted: …" or "Sam can't make …". Without a time: "Sam is free tomorrow at 12:00 PM (EST). To ask for it, say “book 30 minutes tomorrow at 12:00 PM”." or "Say a day and a time, for example “book 30 minutes on Friday at 2 PM”." Past the caps: "You can't ask Sam for more meetings right now." |
 | Cancel or move a meeting they booked | **off** | First "To cancel your meeting with Sam tomorrow at 12:15 PM, reply “yes cancel” within 5 minutes." then, only on exactly "yes cancel" from the same asker within 5 minutes, "I've cancelled your meeting with Sam tomorrow at 12:15 PM." Moving: "I've asked Sam to move your meeting to …" (owner approves), or, for someone who books without asking, "To move your meeting with Sam to Friday, Dec 11 at 4:00 PM (EST), reply “yes move” within 5 minutes." then "Moved: …". Any other next message drops the offer. |
 | Booking mentioned, not in the form | with meetings | "To book, say: book 30 minutes Thursday at 2pm. To cancel or move a meeting you booked, say: cancel my meeting, or: move my meeting to Friday at 2pm." Nothing is done. |
-| Help | always | "I can help with … I only share free or busy times, never what's on Sam's calendar." |
-| Anything else | | "I can only help with …" |
+| Help | always | "I'm Harbor, Sam's automated assistant. I can help with … I only share free or busy times, never what's on Sam's calendar." |
+| Anything else | | "I'm Harbor, Sam's automated assistant. I can only help with …" |
+
+The first reply to someone not allowed, the help reply and the fallback reply say that Harbor is an
+automated assistant, so nobody takes it for the owner (see `docs/ai-act.md`).
 
 Every template is in `service/delegate/kinds.py`. `kinds.fill()` accepts only times, days,
 durations, the zone abbreviation, the fixed level words, the horizon and the help list, built

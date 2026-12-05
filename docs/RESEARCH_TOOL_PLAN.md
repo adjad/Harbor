@@ -1,5 +1,9 @@
 # Harbor Research — Product and Implementation Plan
 
+> **Working notes.** This page was written while Harbor was being built. It records plans,
+> measurements or decisions from that time and is not a statement of what Harbor does today.
+> For that, see the [README](../README.md) and the [privacy policy](../PRIVACY.md).
+
 **Status:** MVP + Phases 2–4 implemented (evidence chunking with persisted offsets, an iterative multi-round research loop with independent-source coverage and deterministic contradiction detection, a two-pass citation critic, source-quality classification, mid-run domain edits, cross-job fetch caching, retention/pin/delete, and orphaned-job recovery on backend restart). A starter Phase 5 eval harness (`scripts/eval_research.py` + `test_fixtures/research/`) covers the happy path, a conflicting-sources case, and two adversarial cases (SSRF via a real malicious URL, and a fabricated non-verbatim claim). Not yet built: `research_plans`/`research_sections` version history as separate tables (plan edits/steering already live in the event log), embedding-based rerank, PDF/Word export, and the full 20-task fixture suite the release bar calls for.  
 **Target model:** the abliterated Ornith 1.5 9B checkpoint assigned to Harbor's `coding` role (or an explicit `research` role) through oMLX  
 **Target machine:** M5 Pro MacBook Pro, 24 GB unified memory  

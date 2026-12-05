@@ -20,7 +20,11 @@ an app, and the user trusts that nothing happens without their consent.
 Local first. Inference, memory, private stores and embeddings run on the Mac
 through the bundled oMLX engine by default. Cloud providers are an explicit
 opt-in for some generation tasks: never the default, never silent. Web
-search and fetch are the one routine outbound path.
+lookups (search, fetch, weather, maps, news, stocks) are the one routine
+outbound path: they have no switch and send search terms, places and page
+addresses to public services, never mail or messages. Google sign-in, model
+downloads and the connected apps are the other outbound paths, each started
+by the user. PRIVACY.md is the full list.
 
 ## Operating Context
 Notch panel (⌥Space or hover) with the tabs Ask · Brief · Day · Meet · Study, a hidden

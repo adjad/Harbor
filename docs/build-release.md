@@ -198,6 +198,30 @@ Nested engine code is signed with identifier
 `build-support/engine.entitlements` (JIT, unsigned executable memory, and
 disabled library validation).
 
+Why the engine has those three entitlements: they are the ones the pinned oMLX
+release signs its own hardened-runtime interpreter with
+(`Python/cpython-3.11/bin/python3.11` in the 0.8.5 app, team PSK5Q5T46L, checked
+with `codesign -d --entitlements -`; upstream also has `device.audio-input`, which
+Harbor leaves out because the engine never opens the microphone). Harbor copies
+upstream rather than guessing, because:
+
+- `disable-library-validation`: MLX's CPU compile path (`mx.compile` on a CPU
+  stream) builds a shared library at run time and loads it. That library carries
+  no Team ID, so the hardened runtime refuses it without this exception, even
+  though every library Harbor ships is re-signed with Harbor's team.
+- `allow-jit` and `allow-unsigned-executable-memory`: kept as upstream ships them
+  for MLX and the libraries it loads (libffi closures in `ctypes`/`cffi`,
+  Metal shader compilation). Which of the two is really needed has not been
+  measured.
+
+None of this has been tested under Harbor's own Developer ID signature yet: the
+signed path has never run (see "CI and explicit release hooks"). Remove an
+entitlement only after `notarize-dry-run` on macOS 26.2 or later passes a GPU
+answer and an `mx.compile` CPU-stream case without it. Entitlements take effect
+only on executables, so signing them onto the engine's `.so`/`.dylib` files
+(`developer_sign` applies the engine role to every Mach-O under the engine) is
+harmless but has no effect.
+
 ### Licence review and notices
 
 Every build that stages the engine also reviews the licences of the packages it kept
@@ -227,6 +251,36 @@ PSK5Q5T46L. Its admin UI lives in `omlx_web`. Harbor tracks the user's installed
 candidates included; the build still takes the signed release image, never the installed
 copy, because an installed app's signature can be invalidated in place.
 
+### Licences inside the app
+
+Every build also fills `Contents/Resources/Licenses/` (`pipeline.stage_licences`):
+
+- `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES.md` from the repository root. The
+  Mac About screen opens `Licenses/THIRD_PARTY_NOTICES.md`. A release build fails
+  if one is missing; a preview or dirty build warns, records what is missing in
+  `build-info.json`, and must not be distributed.
+- `SERVICE-RUNTIME-NOTICES.md`: the service runtime (`backend/.venv`, installed
+  from `requirements-runtime.lock`) goes through the same licence gate as the
+  engine, against `build-support/runtime-licenses.json`. Unreviewed weak or strong
+  copyleft, unknown licences and wheels with no licence file fail the build. The
+  notice lists every installed package with its version and licence and points to
+  its `*.dist-info` folder, where its own licence files ship unchanged.
+- `python/`: CPython's licence and those of the libraries linked into the bundled
+  Python (OpenSSL 3, libffi, SQLite, XZ, bzip2, zlib, Expat, mpdecimal, ncurses,
+  libedit, libuuid, Tcl/Tk). The `install_only_stripped` archive keeps only
+  CPython's `lib/python3.13/LICENSE.txt`, so these texts are committed in
+  `build-support/python-licenses/`, taken unchanged from `python/licenses/` of the
+  same python-build-standalone release's `pgo+lto-full` archive, and pinned by
+  SHA-256 in `engine_licenses.PYTHON_LICENSES`. Changing `python` or
+  `python_build` in `toolchain.json` fails the build until they are taken again
+  from the new release.
+- `uv/`: uv's `LICENSE-MIT` and `LICENSE-APACHE` (see "Bundled uv").
+
+`validate_structure` checks all of these against `build-info.json`. The engine's
+notices stay in `Documentation/` as described above. The engine's own CPython 3.11
+is covered by its `LICENSE.txt` alone; whether the libraries linked into it need
+their own texts has not been checked.
+
 ### Engine import smoke on older build hosts
 
 The build imports the engine's server and initialises MLX on a GPU from the relocated, signed
@@ -238,6 +292,12 @@ against `engine.lock.json` and the pinned release asset. A host that meets the m
 the smoke and fails the build if it fails (including a host with no usable GPU). The smoke was run
 on a macOS 26+ Apple Silicon Mac when 0.7.0 was pinned, and again for the 0.7.3 tree
 (preview build 3487).
+
+A Developer ID build never skips it. `release` and `notarize-dry-run` refuse a host
+that cannot run the engine before they read any credential, and the relocation smoke
+after signing fails instead of skipping (`relocation_smoke(require_engine_smoke=True)`),
+because only starting the engine under its hardened-runtime signature shows the
+entitlements above are enough.
 
 To exercise an already staged engine with a downloaded model, run the smoke on a
 machine with compatible Apple Silicon and macOS:
@@ -291,10 +351,26 @@ Pin provenance, reviewed September 10, 2026:
 - [Standalone Python build 20260728](https://github.com/astral-sh/python-build-standalone/releases/tag/20260728):
   `cpython-3.13.14+20260728-aarch64-apple-darwin-install_only_stripped.tar.gz`;
   official release asset SHA-256 recorded in the toolchain file.
-- Official tag references for [checkout v4.2.2](https://github.com/actions/checkout/releases/tag/v4.2.2),
-  [cache v4.2.3](https://github.com/actions/cache/releases/tag/v4.2.3), and
-  [upload-artifact v4.6.2](https://github.com/actions/upload-artifact/releases/tag/v4.6.2)
-  resolve to the full commit SHAs pinned in the workflow.
+- Official tag references (checked with `git ls-remote` on December 5, 2026) for
+  [checkout v7.0.1](https://github.com/actions/checkout/releases/tag/v7.0.1),
+  [setup-python v7.1.0](https://github.com/actions/setup-python/releases/tag/v7.1.0),
+  [cache v6.1.0](https://github.com/actions/cache/releases/tag/v6.1.0),
+  [upload-artifact v7.0.2](https://github.com/actions/upload-artifact/releases/tag/v7.0.2),
+  [download-artifact v8.0.2](https://github.com/actions/download-artifact/releases/tag/v8.0.2) and
+  [attest v4.2.2](https://github.com/actions/attest/releases/tag/v4.2.2)
+  resolve to the full commit SHAs pinned in the workflows, and each pin's comment names that tag.
+
+Known advisories: `build-support/osv_scan.py` checks the locks (every pull request,
+pushes to main and weekly, in `security-scans.yml`) and the built app's service runtime
+and engine packages (`harbor-build.yml`) against the OSV database, and fails on any
+HIGH or CRITICAL advisory that `build-support/osv-allowlist.json` does not excuse with
+packages, a reason and a `review_by` date that has not passed. Run it by hand with
+`python3 -I -B build-support/osv_scan.py --lock build-support/requirements-runtime.lock`
+or `--bundle dist/candidate/Harbor.app`. It sends only package names and versions.
+`requirements-runtime.txt` sets floors for vulnerable transitive packages (Pillow,
+certifi, filelock), so a relock cannot fall back below the fixed releases. Dependabot
+opens pip pull requests only for security updates; such a pull request fails the lock
+drift check until `harbor-build lock` is run on its branch.
 
 ## Built-in Google sign-in (`HARBOR_GOOGLE_OAUTH_CLIENT`)
 
@@ -385,6 +461,12 @@ How it is enforced:
   user's uv settings ignored. `workspace-mcp` itself is pinned in `service/google_workspace.py`
   (`PACKAGE`, with dependency and Python date cutoffs), and the first Google connection downloads it
   from the Python package index.
+
+uv is "MIT OR Apache-2.0" and its release tarball holds only the two binaries, so both licence texts,
+taken from the uv repository at the `0.12.23` tag, are kept in `build-support/uv-licenses/`, pinned by
+SHA-256 in `uv_tool.LICENSES`, and copied to `Contents/Resources/Licenses/uv/`. `build-info` records the
+folder, and validation checks both texts. When uv moves to a new version, compare both files with that
+tag and update the pins.
 
 This is a different uv from the build-tool uv in `toolchain.json` (0.12.1), which runs the build itself
 and is described under "Reviewed inputs and offline builds". To change the bundled one, update
@@ -544,14 +626,27 @@ reviewers on that environment before enabling it. Only a manual dispatch with
 builds and tags perform local ad-hoc signing only; they do not use Developer ID
 credentials, notarize, or publish a release.
 
-Because the public ZIP is ad-hoc signed and not notarized, `create_public_draft` in
-`build-support/release.py` puts a short "First launch" note directly under the
-first-line download link: open Harbor once (macOS 15 and later blocks it), then System
-Settings > Privacy & Security > Open Anyway > confirm. Control-click > Open is only for
-macOS 14 and earlier, and `xattr -dr com.apple.quarantine <path to Harbor.app>` is the
-fallback. The same steps lead the README's install section. A release promoted by hand
-(for example a release candidate) uses its curated `docs/releases/<version>.md` as the
-notes file, so the same steps must be at the top of that file.
+`create_public_draft` in `build-support/release.py` puts a short note directly under
+the first-line download link, and which note depends on the signature:
+
+- Ad-hoc (`release-ad-hoc`): a plain warning that the build is ad-hoc signed and not
+  notarized, the ZIP's SHA-256 to check with `shasum -a 256`, the
+  `gh attestation verify <zip> -R adjad/Harbor` command, then the "First launch" steps:
+  open Harbor once (macOS 15 and later blocks it), then System Settings > Privacy &
+  Security > Open Anyway > confirm. Control-click > Open is only for macOS 14 and
+  earlier, and `xattr -dr com.apple.quarantine <path to Harbor.app>` is the fallback,
+  only for a download whose checksum matched. The same steps lead the README's
+  install section.
+- Developer ID (`release`): no Gatekeeper workaround. One line says it is notarized,
+  and one says that anyone coming from an earlier, ad-hoc Harbor is asked once more for
+  Calendar, Reminders, Contacts, Full Disk Access, Accessibility, Screen Recording,
+  Automation and Keychain access, because macOS ties those grants to the app's code
+  requirement, which changes with the first Developer ID signature
+  (`docs/local-install-resign.md`). Drop that second line once no ad-hoc users remain.
+
+A release promoted by hand (for example a release candidate) uses its curated
+`docs/releases/<version>.md` as the notes file, so the matching note must be at the
+top of that file.
 
 Release preflight requires a clean candidate matching HEAD, passing full QA and
 strict compiler evidence, the exact tag on main, no existing GitHub release, and
@@ -570,6 +665,72 @@ Required environment secrets are `HARBOR_SIGNING_P12_BASE64`,
 `HARBOR_APPLE_KEY_ID`, and `HARBOR_APPLE_ISSUER_ID`; GitHub supplies `GH_TOKEN`.
 Credential operations suppress command/output and delete temporary key material.
 The hook does not alter the user's default keychain or global keychain search list.
+
+The signed release cannot pass on the hosted `macos-15` runner today. It now
+requires the engine smoke on the signed app (see "Engine import smoke on older
+build hosts"), and the engine needs macOS 26.2, while the strict toolchain (Xcode
+16.4) is the `macos-15` image's. Run the release job on a host that has both (a
+self-hosted Apple silicon Mac on macOS 26.2 or later with Xcode 16.4, or a hosted
+image that offers it), and run the dry run below first.
+
+### Notarization dry run
+
+`./scripts/harbor-build notarize-dry-run --output dist/candidate` does everything
+`release` does up to a stapled, Gatekeeper-assessed app and then stops: no tag, no
+GitHub token, no draft, no upload. It needs a clean checkout, a verified ad-hoc
+candidate in `dist/` built from that exact commit (`./scripts/harbor-build all
+--fetch-engine --output dist/candidate`; `--strict-toolchain` is not required,
+because the pinned Xcode is not on the macOS 26.2 hosts that can run the engine),
+the six signing and notarization variables below in the environment, and a host
+that can run the engine. It signs in an ephemeral keychain, runs structure and native
+validation and the relocated backend and engine smokes on the signed app, submits
+to `notarytool --wait`, staples, and runs `spctl`. The signed app and its receipt
+are kept in `dist/candidate-notarize-dry-run/`, the notarization receipt in
+`dist/candidate-notarize-dry-run-evidence.json`; both must not exist beforehand.
+Before the first public notarized release, open that app once and try one Apple
+Events action (for example reading Mail), voice input and one local model answer.
+
+### Build provenance
+
+Both release jobs attest the app ZIP with `actions/attest` (pinned by commit SHA),
+which needs `id-token: write` and `attestations: write` on those jobs only. The
+ad-hoc job attests the candidate ZIP before `release-ad-hoc` uploads those same
+bytes; the signed job attests the notarized ZIP in `dist/candidate-signed/` right
+after the publishing step, because `release` makes and publishes it in one step.
+Anyone can check a download with `gh attestation verify <zip> -R adjad/Harbor`.
+
+### Other CI checks
+
+- `security-scans.yml`: **Dependency vulnerability scan** (OSV, see "Reviewed inputs
+  and offline builds") and, on pull requests, **Secret and identity scan (PR)**
+  (`build-support/hygiene_scan.py`): fails when a line the pull request adds holds a
+  Google, OpenRouter, Anthropic, GitHub, AWS or Slack credential or a private key, or
+  when a commit's author or committer email is a machine-local address (what git
+  makes up from the account and host name when no identity is set). It reports the
+  rule, file and line, never the matched text. Home-folder paths are warnings. The
+  three fake-credential test fixtures are listed in `ALLOWED_FILES`; any other line
+  can opt out with `hygiene-scan: allow`. Neither job is a required check until it is
+  added to branch protection.
+- `harbor-build.yml`: **Full verified artifact** fails on HIGH or CRITICAL advisories in
+  the built app's service runtime and engine packages, so no release ships past them;
+  **Preview build (PR)** reports them without failing.
+
+### Info.plist purpose strings
+
+The purpose strings in `pipeline.plist()` must be true in every mode a person can turn
+on (a cloud model for everything, Let Harbor act for me, Text me), because macOS
+shows the same text whatever the settings are. Change one only together with the
+behaviour it describes. The plist also sets `LSApplicationCategoryType`
+(`public.app-category.productivity`) and `NSHumanReadableCopyright`. It does not set
+`ITSAppUsesNonExemptEncryption`: only a store build declares its export
+classification.
+
+### Open hardening item
+
+The ad-hoc signature (`sign_adhoc`) does not use `--options runtime`, so ad-hoc
+builds run without the hardened runtime. Adding it is untested with the bundled
+interpreters and the engine's entitlements, so it is left for after the dry run
+above has shown which entitlements each executable needs.
 
 ### GitHub ad-hoc downloads
 
@@ -607,3 +768,5 @@ notarized public release.
 
 These external release hooks have not been exercised locally. This implementation
 phase authorizes local compilation, fixture QA, and ad-hoc sealed artifacts only.
+`notarize-dry-run` is the way to exercise the signing and notarization path without
+publishing anything.

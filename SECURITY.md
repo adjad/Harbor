@@ -7,7 +7,13 @@ reporting: on the repository, open the Security tab and choose "Report a vulnera
 version or commit, what you did, what happened, and what you expected. Please do not include real
 personal data in a report.
 
+If private vulnerability reporting is not available, open an ordinary issue that says only that
+you have a security report to send, with no details. A maintainer will reply with a private way to
+send it.
+
 This is a small project. Reports are read as time allows, and there is no guaranteed response time.
+Please give us 90 days to release a fix before you publish the details, or tell us if you need a
+different timeline. We will say in the release notes which release fixes a reported problem.
 
 ## In scope
 
@@ -23,7 +29,17 @@ oMLX or Google's services themselves, and the known limits listed in the README.
 ## Privacy boundaries Harbor enforces
 
 - **Local by default.** Mail, messages, calendar, reminders and notes are read on the Mac and stored
-  in `~/.moe`. Cloud use is opt-in and names what it sends.
+  in `~/.moe`, readable only by your macOS account. Harbor adds its own encryption only if you turn
+  on the encrypted vault; otherwise it relies on FileVault. `~/.moe` is included in Time Machine
+  backups, except the use log. Cloud models are opt-in and name what they send.
+- **Web lookups are always available.** When a question needs the web, the search words, place,
+  stock symbol or page address go to public services (DuckDuckGo, Wikipedia, Google News,
+  Open-Meteo, OpenStreetMap and others listed in [PRIVACY.md](PRIVACY.md)), which also see the
+  Mac's IP address. There is no switch for them.
+- **"Learn from my use" is on by default.** It keeps a private log on the Mac of your requests and
+  of the mail, messages and files Harbor read to answer them, for 90 days (at most 200 MB), left
+  out of Time Machine. Nothing is trained on it or sent anywhere. Settings › Advanced › Privacy
+  and data turns it off or deletes it.
 - **Approval for risky actions.** Sending mail or messages, calendar changes, AppleScript,
   installing a tool, permanent deletes and shell commands that could send data off the Mac always
   wait for the user. Every action is logged in `~/.moe/audit.jsonl`.
@@ -45,8 +61,13 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   and the Discord bot token acts as your bot. They never cross Harbor's local HTTP API and are
   never logged. Disconnect & erase and /resetharbor delete them; to make a copied token useless,
   revoke it on Slack or Discord. See `docs/platforms.md`.
-- **Google is read-only.** Sign-in asks for read-only scopes. Harbor cannot send, edit or delete
-  anything in a Google account, and disconnecting erases what it read.
+- **Google is read-only, except Google Tasks.** Sign-in asks for read-only scopes plus the Google
+  Tasks scope, which lets Harbor add, complete, edit and delete tasks on the same confirmations as
+  reminders. The Google tools helper (workspace-mcp, downloaded from PyPI on the first connect) can
+  ask Google for more access through its own consent screen when a request needs it, and Harbor
+  still asks before acting. Disconnect & erase revokes the sign-in and deletes the account's
+  tokens and the mail, calendar and tasks Harbor cached from it; chats, the use log, the action log
+  and memory facts that quote it stay until you delete them or run `/resetharbor`.
 - **Study never acts on school sites.** It reads pages, and never submits, posts, clicks or types a
   password.
 - **People who ask Harbor see free or busy only.** The Slack and Discord bot (the delegate,
@@ -66,9 +87,19 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   booked through the bot: a cancel only after their exact "yes cancel", a move only after the
   owner's approval (or, for someone allowed to book without asking, their exact "yes move").
   A request is one clause with no question mark and no hedge or negation word; anything else
-  that mentions booking gets the fixed "To book, say: …" reply and does nothing. A damaged record makes the bot answer nobody until the owner starts over. Every question and what was shared is listed in Settings › Apps.
-- **Reset.** `/resetharbor` deletes Harbor's stored data and revokes its permissions.
+  that mentions booking gets the fixed "To book, say: …" reply and does nothing. A damaged record
+  makes the bot answer nobody until the owner starts over. Every question and what was shared is
+  listed in Settings › Apps.
+- **Reset.** `/resetharbor` deletes Harbor's stored data and revokes its permissions. It keeps the
+  downloaded models and the engine, and cannot reach Time Machine copies, a paired iPhone or copies
+  held by cloud providers. [PRIVACY.md](PRIVACY.md) lists exactly what stays.
+- **Codex tasks are read, never changed.** If the Codex app is installed, Harbor reads its local
+  task list in `~/.codex` to notify you when a task finishes or stalls. Nothing is sent.
+
+Harbor contains no cryptography of its own beyond standard algorithms; see
+[docs/export-compliance.md](docs/export-compliance.md).
 
 ## Supported versions
 
-Only the latest commit on `main` and the most recent published release.
+Only the latest commit on `main` and the most recent published release. Security fixes go into the
+next release; earlier releases do not get fixes, so update to the latest one.

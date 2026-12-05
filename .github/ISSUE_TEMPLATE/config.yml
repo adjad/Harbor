@@ -1,0 +1,12 @@
+# Questions go in an ordinary issue (Discussions are not turned on for this repository).
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security problem privately
+    url: https://github.com/adjad/Harbor/security/advisories/new
+    about: Do not open a public issue for a security problem. See SECURITY.md.
+  - name: Getting help
+    url: https://github.com/adjad/Harbor/blob/main/SUPPORT.md
+    about: Where to look first, and what to include. Issues are public, so never paste personal data.
+  - name: Privacy policy
+    url: https://github.com/adjad/Harbor/blob/main/PRIVACY.md
+    about: What Harbor reads, where it keeps it and what can leave your device.

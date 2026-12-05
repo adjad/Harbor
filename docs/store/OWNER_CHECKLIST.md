@@ -1,0 +1,237 @@
+# Owner checklist
+
+Everything from the December 2026 release-readiness review that only the owner can do or decide.
+Repository changes are not listed here; they were made or handed to their owners. Ids refer to the
+review's findings. Order within each group is roughly the order to do them in.
+
+Legal readings in this folder and in [docs/ai-act.md](../ai-act.md) and
+[docs/export-compliance.md](../export-compliance.md) are the project's own, not legal advice. Items
+marked **counsel** need a lawyer's answer.
+
+## 1. Apple account, signing and identifiers
+
+- [ ] **Enrol in the Apple Developer Program and sign the GitHub release** (MAS-01, SEC-04, REL-05).
+  Why: the public download is ad-hoc signed and its notes tell people to strip quarantine, which
+  teaches them to bypass Gatekeeper. Next: follow the Developer ID steps in
+  [mac-distribution.md](mac-distribution.md), dry-run on a test tag, then publish with
+  `publish: true` only.
+- [ ] **Register the iPhone App ID with Increased Memory Limit** (IOS-10). Why: iPhone mode cannot
+  load Gemma without it, and nothing can be uploaded without a team and App ID. Next: register the
+  bundle id, enable the capability (and extended virtual addressing if device testing needs it),
+  create the App Store Connect record, archive with Xcode 26 or later as in
+  [ios/docs/app-store.md](../../ios/docs/app-store.md).
+- [ ] **Test iPhone mode on a real 8 GB iPhone, and on an iPad** (IOS-07). Why: the on-device model
+  has never run on a device; its memory check is arithmetic only. Next: download, load, long chat,
+  background and return, memory warning, delete; record peak memory and adjust
+  `OnDeviceMemory.gemmaRequired` from the measurement.
+- [ ] **Choose the bundle identifiers** (MAS-17, REL-11). Why: `com.harbor.assistant` and
+  `app.harbor.iphone` use two unrelated roots, and generic ids may already be registered. They cannot
+  change after a store release. Next: register both in Certificates, Identifiers & Profiles; if
+  either is taken or one prefix is wanted, change it with the first Developer ID build.
+- [ ] **Decide the version and build numbering** (REL-10). Why: the Mac app, extension and iPhone app
+  number themselves differently, and the Mac build number comes from the commit count. Next: pick
+  one marketing version for all apps and a build counter that never resets (CI run number or commit
+  count), then ask the build-support owner to generate both from one source.
+
+## 2. App Store Connect
+
+- [ ] **Store name** (IOS-11). Why: "Harbor" is taken on the App Store. Next: pick a distinct name
+  per [listing.md](listing.md).
+- [ ] **Listing, screenshots, URLs, content rights, accessibility** (GAP-05). Why: none of it existed.
+  Next: copy from [listing.md](listing.md); make new screenshots at store sizes with invented data;
+  fill in the Accessibility Nutrition Labels only for what was tested (VoiceOver, Larger Text and
+  the rest).
+- [ ] **App Privacy answers and tracking** (IOS-13, LAW-14). Why: required before submission. Next:
+  enter "Data Not Collected" and Tracking "No" per [app-privacy.md](app-privacy.md); confirm with
+  Xcode's privacy report on the archive.
+- [ ] **Digital Services Act trader status** (IOS-12, EU-03). Why: the EU storefronts stay closed
+  until it is declared. Next: App Compliance › Digital Services Act. A free, unmonetised app from an
+  individual can defensibly declare "not a trader". A trader's address, phone and email are
+  published; use a PO box, a dedicated number and a project email if so. Reassess if Harbor ever
+  earns money.
+- [ ] **Leave China mainland out** (EU-04, GAP-08). Why: it needs an ICP filing and a generative-AI
+  filing that an individual foreign developer cannot get. Next: deselect it in Pricing and
+  Availability, for every Harbor app.
+- [ ] **Apple silicon Macs and Vision Pro** (IOS-19). Why: the Mac has its own app, and the iPhone
+  app's memory rules are not meant for a Mac. Next: turn both off in Pricing and Availability
+  unless tested there.
+- [ ] **Encryption answers** (EXP-03, EXP-04, EXP-05, EXP-06, EXP-V01). Why: recorded in
+  [docs/export-compliance.md](../export-compliance.md). Next: iPhone app — nothing to answer
+  (`ITSAppUsesNonExemptEncryption` is `NO`). Mac — only if a store build is made: declare standard
+  non-OS encryption (option A) and leave France out or file the French declaration. **Counsel:**
+  confirm that no BIS email is needed for the GitHub release and whether an annual
+  self-classification report is due for store builds (by 1 February 2027 for 2026 exports).
+- [ ] **No alternative EU distribution** (EU-14). Why: it does not avoid the Developer Program or
+  notarization. Next: plan the iPhone app through the App Store and TestFlight only.
+
+## 3. Google sign-in
+
+- [ ] **Decide the built-in Google client's future** (LAW-03, FLOW-08, UX-02, REL-16). Why: public
+  builds embed a Testing-mode OAuth client asking for restricted Gmail and Drive scopes. Only
+  listed test users can sign in, Google shows an "unverified app" warning, and the owner becomes a
+  party to the data flow. Options: (A) ship without the built-in client, so everyone uses their own
+  (already supported, see [docs/google-cloud-setup.md](../google-cloud-setup.md)), and remove
+  `HARBOR_GOOGLE_OAUTH_CLIENT` from the release workflow; (B) complete Google's brand and
+  restricted-scope verification, including the security assessment, and move to Production;
+  (C) keep Testing mode for a known group only. Next: choose; until B is done, never tell people
+  to click past Google's warning, and ship store builds without the client. Ask Google's
+  verification team whether a desktop app that keeps data on the device but can forward it to a
+  person's chosen AI provider needs the security assessment.
+- [ ] **Host the privacy policy where Google and Apple can see it** (UX-01, LAW-01). Why: both
+  consent screens need a privacy policy URL. Next: use
+  <https://github.com/adjad/Harbor/blob/main/PRIVACY.md> on Google's OAuth consent screen and in
+  App Store Connect, with the authors' "Harbor" brand matching the app.
+- [ ] **The Google tools helper** (FLOW-07). Why: connecting Google downloads and runs workspace-mcp
+  from PyPI and gives it a temporary copy of the Google sign-in. The README and PRIVACY.md now say
+  so. Next: decide whether to keep it, pin it by hash, bundle it, or replace it with Harbor's own
+  Google calls (required for any store build).
+
+## 4. Legal identity, name and copyright
+
+- [ ] **Copyright holder** (LIC-07, REL-12). Why: NOTICE, the Mac app and the docs say "The Harbor
+  Authors"; the App Store needs a copyright line. Next: keep "The Harbor Authors" or name a legal
+  person, and use the same holder in NOTICE, the Mac and iPhone `NSHumanReadableCopyright` and App
+  Store Connect.
+- [ ] **Trademark search for "Harbor"** (LIC-12). Why: the Linux Foundation lists Harbor as a
+  trademark for container-registry software. Next: search USPTO, EUIPO, CIPO and WIPO in classes 9
+  and 42; consider a distinct product or store name.
+- [ ] **Contributions** (LIC-08). Why: CONTRIBUTING.md now says contributions come in under
+  Apache-2.0 (section 5). Next: decide whether to add a DCO sign-off check, or a CLA if the owner
+  may ever relicense or sell a store build under other terms.
+- [ ] **Terms and liability** (LAW-11). Why: [TERMS.md](../../TERMS.md) now exists. **Counsel:**
+  whether free App Store distribution of a data-free app is "commercial activity" under the EU
+  Product Liability Directive for releases after 9 December 2026.
+
+## 5. Product decisions
+
+- [ ] **Full access on by default** (SEC-03). Why: with Full access on, a model reading untrusted
+  mail and web pages can run changing shell commands without a card. Next: decide whether to ship
+  Full access off, as an explicit opt-in with a warning.
+- [ ] **"Learn from my use" on by default** (FLOW-05). Why: it keeps a 90-day log of requests and
+  what Harbor read to answer, including other people's mail and messages, for future tuning. The
+  README and PRIVACY.md describe it. Next: decide the default; if it stays on, say so in setup.
+- [ ] **Codex task monitor** (REL-15). Why: it ships, and is now described in SECURITY.md. Next:
+  decide whether the public build keeps it, and whether off by default.
+- [ ] **Third-party data services** (LIC-11). Why: weather and map results need attribution
+  (Open-Meteo CC BY 4.0, OpenStreetMap contributors); Nominatim, Overpass and OSRM public servers
+  do not allow distributed apps without an off switch; the Yahoo quote lookup and DuckDuckGo and
+  Google News scraping sit outside those services' terms. Next: decide per service: attribute,
+  switch to a user's own key or endpoint, or remove; turn scraping off in any store build.
+- [ ] **Mac mode on the iPhone** (IOS-05, UX-10). Why: pairing needs a command on the Mac from a
+  source checkout, which store users and App Review cannot do. Next: ship a "Pair iPhone" screen
+  in the Mac app first, or hide Mac mode in the store build.
+- [ ] **Safety in open-ended chat** (IOS-09). Why: the iPhone app has a report action and an
+  accuracy line, but no content filter. Next: choose the age rating with that in mind
+  ([age-rating.md](age-rating.md)); consider limiting the custom cloud endpoint.
+- [ ] **Crisis referral** (EU-10). Why: California SB 243 probably does not apply, but a fixed
+  crisis-referral reply in Ask, Ideate and the iPhone chat is a cheap hedge. Next: decide.
+- [ ] **Plain-HTTP exception for Tailscale on iPhone** (SEC-12). Why: the iPhone app allows plain
+  HTTP to `*.ts.net` and local networks. Next: keep it with the review-notes justification
+  ([review-notes.md](review-notes.md)), or serve the gateway over HTTPS with the node's Tailscale
+  certificate and drop the exception.
+- [ ] **Former names** (PII-06, REL-14). Why: the model id `Neo-Arid/Gemma-Wisp`, the data folder
+  `~/.moe` and a few strings keep old project names. Changing the id or folder breaks installs.
+  Next: keep them (now explained in the docs) or publish a Harbor-named model repo with an alias.
+- [ ] **Data export** (UX-22). Why: there is no "Export my data" in Settings; PRIVACY.md says where
+  the data lives. Next: decide whether to add one.
+- [ ] **Languages** (UX-23). Why: the interface is English-only and not ready for translation. Next:
+  list the stores as English-only; move copy into String Catalogs before any translation.
+- [ ] **Updater for the GitHub app** (MAS-16). Next: see [mac-distribution.md](mac-distribution.md).
+- [ ] **Browser extensions** (UX-19). Why: neither is store-ready. Next: do not submit or advertise
+  them until each has a real manifest, minimum permissions and its own privacy disclosure.
+
+## 6. Minimum age
+
+- [ ] **Decide who Harbor is for** (LAW-06, UX-07, EU-05, EU-06, EU-07, GAP-09). Why: Study's cloud
+  providers set 18 as a minimum (Gemini's terms also bar apps likely to be used by under-18s),
+  Study offers a "High school" choice, and Brazil's ECA Digital applies to services likely used by
+  minors. Next: choose an option in [age-rating.md](age-rating.md); then make the rating, the
+  listing, README, PRIVACY.md and the Study card agree, and have the "High school" choice reworded.
+- [ ] **US app-store age laws** (LAW-12, LAW-V01). Why: Texas SB 2420 and the Utah and Louisiana laws
+  put duties on iPhone developers; California AB 1043 asks apps to request the operating system's
+  age signal from 1 January 2027, possibly including the GitHub Mac app. **Counsel:** confirm the
+  duties for a free app with no accounts. Likely work: request Apple's Declared Age Range on first
+  launch, keep it on the device, and hide Study's cloud providers for an under-18 range.
+
+## 7. Marking AI-written output
+
+- [ ] **Decide on machine-readable marking** (EU-01, GAP-01). Why: the EU AI Act's Art. 50(2) asks
+  for machine-readable marking of AI-generated text where feasible; mail and messages Harbor
+  drafts carry none. Options are in [docs/ai-act.md](../ai-act.md): mark where feasible (Slack
+  metadata, files, exports), block or record the Google helper's Gmail send, add a visible
+  "Drafted with Harbor" line. **Counsel:** whether free distribution is "placing on the market",
+  and whether approved, edited drafts fall under the assistive-editing exception.
+- [ ] **South Korea** (EU-12, GAP-10). Why: the AI Basic Act asks for advance notice and labelling of
+  output that leaves the service. Next: leave Korea out of store availability until the marking
+  decision, or rely on a first-run notice plus that marking.
+- [ ] **Commercial use triggers** (EU-11). Why: the Cyber Resilience Act and Product Liability
+  Directive start to apply if Harbor is ever monetised (paid app, in-app purchase, ads, paid
+  support). Next: no action while free; revisit before any of those.
+- [ ] **Recorded "does not apply" readings** (EU-15, GAP-11, EU-16). Why: the UK Online Safety Act,
+  other US state AI laws and other countries do not reach Harbor as built. Next: revisit if a hosted
+  service, hosted bot, image or voice generation, or consequential decisions are ever added.
+
+## 8. Mac App Store edition
+
+- [ ] **Decide: GitHub only, or also a reduced store edition** (MAS-13, MAS-07, MAS-08, MAS-09,
+  MAS-10, MAS-11, MAS-14, MAS-V01, LIC-01). Why: the Mac app cannot run in the App Sandbox as built,
+  and its engine contains GPL packages. Next: recommended is GitHub only, notarized; the full list
+  and what a store edition would need are in [mac-distribution.md](mac-distribution.md).
+
+## 9. Models and their licences
+
+- [ ] **Licence files on the published models** (LIC-09). Why: the Gemma Harbor and Mellum repos on
+  Hugging Face have no LICENSE file. Next: add the Apache-2.0 LICENSE (and the Gemma terms notice
+  where it applies) and `base_model` to both model cards, remove `oq_imatrix_report.json` from the
+  Mellum repo, and link [docs/training/AB2013.md](../training/AB2013.md) from the Gemma Harbor card.
+  Fill the "Owner to confirm" gaps in that page; Mellum R1 has no training records, so remove it
+  from the default list until it does.
+- [ ] **"Gemma" in model names** (LIC-10). Why: "Gemma" is Google's trademark, and "Gemma Harbor"
+  co-brands it. Next: decide whether to rename to origin wording, for example "Harbor model (based
+  on Gemma 4 E4B)". NOTICE already states the trademark.
+
+## 10. Study
+
+- [ ] **School and Instructure rules** (LAW-09). Why: Study reads Canvas through the person's own
+  browser; a school's AI rules or Instructure's terms may forbid that. The docs now tell people to
+  check them, but the app's consent does not yet. **Counsel:** whether reading through the
+  person's own signed-in browser counts as scraping under Instructure's acceptable-use policy.
+
+## 11. GitHub settings
+
+- [ ] **Turn on private vulnerability reporting** (REL-09, REL-V01). Why: SECURITY.md sends
+  reporters there and it is off. Next: Settings › Code security › Private vulnerability reporting ›
+  Enable; check it shows as enabled.
+- [ ] **Protect `main` and release tags** (REL-06). Why: nothing enforces the required checks. Next:
+  a ruleset on `main` requiring a pull request and the "Verified macOS artifact" and "Regression
+  gate" checks, blocking force-push and deletion; a tag ruleset limiting `v*` to the maintainer.
+- [ ] **Create the `release` and `release-ad-hoc` environments with reviewers** (REL-09). Next: see
+  [mac-distribution.md](mac-distribution.md), step 4.
+- [ ] **Fix the latest release page** (REL-01). Why: v0.1.10's page is titled "Harbor 0.1.0" with
+  wrong headings. Next: edit the title and body to match `docs/releases/0.1.10.md`; before each
+  release, compare the page with its notes file.
+- [ ] **Tidy older release pages** (REL-17). Next: mark `v0.1.8-dev.93` as a pre-release (or delete
+  it); remove the stray 0.1.6 Intel ZIP from the 0.1.5 release.
+- [ ] **Immutable releases** (GAP-14). Why: tags and assets can still be replaced. Next: after
+  REL-01, turn on Settings › General › Releases › release immutability.
+- [ ] **Code of conduct reports** (CODE_OF_CONDUCT.md). Next: make sure "Report content" reaches
+  the owner, and that someone reads the issue tracker.
+
+## 12. Local clones and history
+
+- [ ] **Do not push local-only branches** (PII-01, PII-02, PII-10). Why: some local commits carry a
+  machine-derived author email or absolute home-folder paths, and a backup branch holds history from
+  before the clean-up. Next: never `git push --all` or `--mirror`; push named branches and tags
+  only. Before any push, `git log <ref> --not --remotes --format='%ae' | sort -u` must show only
+  no-reply addresses. Rewrite or abandon those local branches; delete the backup branch when sure.
+- [ ] **Internal notes in the public repo** (PII-08). Why: agent briefs, plans and hand-off notes are
+  tracked. The plans now carry a "Working notes" banner. Next: keep them as engineering history or
+  move them to a private repo (moving does not remove them from history).
+- [ ] **Commit authorship** (PII-09). Why: commits show the owner's real name with a no-reply email.
+  Next: nothing, unless a pseudonym is wanted, which needs a history rewrite (not recommended).
+
+## 13. Pointers for reviewers
+
+- [ ] **Store-review pointers** (REL-20). The Mac app has no App Sandbox entitlement; the iPhone app's
+  network exception and memory entitlement are justified in [review-notes.md](review-notes.md); its
+  privacy manifest and icon are in `ios/App/`. Next: nothing beyond the items above.
