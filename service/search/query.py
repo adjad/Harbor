@@ -37,6 +37,16 @@ _FILTER_RE = re.compile(r'\b(after|before|in|from|type):("[^"]+"|\S+)', re.I)
 _TRAILING_FILTER_RE = re.compile(r'\s+(?:after|before|in|from|type):(?:"[^"]+"|\S+)\s*$', re.I)
 _QUOTED_RE = re.compile(r'"([^"]+)"')
 _NEGATED_RE = re.compile(r"(?:^|\s)-(\w[\w'-]*)")
+# A negative number followed by a decimal, a unit or a range word ("-40 to 85",
+# "-12.5 degrees", "-5%") is query text, not "-word" exclusion syntax.
+_NUMBER_CONTEXT_RE = re.compile(
+    r"[.,]\d|\s*[\u00b0%]|\s+(?:to|and|through|degrees?|deg|celsius|fahrenheit)\b", re.I)
+
+
+def _is_exclusion(m: re.Match) -> bool:
+    word = m.group(1)
+    return not (word.isdigit() and _NUMBER_CONTEXT_RE.match(m.string, m.end(1)))
+
 
 # Questions ABOUT THE DOCUMENT AS A WHOLE rather than about a span inside it:
 # "what is this book about", "who wrote this", "summarize this page", "where is
@@ -132,10 +142,10 @@ def parse(raw: str) -> ParsedQuery:
     filters = {k.lower(): v.strip('"') for k, v in _FILTER_RE.findall(text)}
     body = _FILTER_RE.sub("", text)
     exact = _QUOTED_RE.findall(body)
-    exclude = _NEGATED_RE.findall(body)
+    exclude = [m.group(1) for m in _NEGATED_RE.finditer(body) if _is_exclusion(m)]
 
     clean = _QUOTED_RE.sub(lambda m: m.group(1), body)
-    clean = _NEGATED_RE.sub("", clean)
+    clean = _NEGATED_RE.sub(lambda m: "" if _is_exclusion(m) else m.group(0), clean)
     clean = re.sub(r"\s{2,}", " ", clean).strip()
 
     # A fully-quoted query is an explicit demand for exactness — honor it and

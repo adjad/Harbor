@@ -800,6 +800,83 @@ class SearchRegexTests(LazyLexicalTests):
         self.assertEqual(qmod.parse(r"regex:a-b in:x").clean, "a-b")
 
 
+class SearchExclusionTests(unittest.TestCase):
+    # (chunk text, excluded term, chunk excluded?). A "-word" removes chunks that
+    # hold the word or a plain inflection of it, not every word it is part of.
+    CHUNKS = [
+        ("Retrievers are friendly dogs. Location matters; this application of breeding is old.", "cat", False),
+        ("This category of education does indicate a lot.", "cat", False),
+        ("The cat sat on the mat.", "cat", True),
+        ("Cats are independent animals.", "cat", True),
+        ("My cat's bowl is empty.", "cat", True),
+        ("My cat\u2019s bowl is empty.", "cat", True),
+        ("CAT scans are common.", "cat", True),
+        ("Use a Cat-5 cable.", "cat", True),
+        ("A catalog of parts.", "cat", False),
+        ("Range is -40 to 85 C. Founded in 1940.", "40", True),
+        ("Founded in 1940 with 400 staff.", "40", False),
+        ("It reached 40 degrees.", "40", True),
+        ("We visited the caf\u00e9 at noon.", "cafe", True),
+        ("We visited the cafe at noon.", "caf\u00e9", True),
+        ("The draft was rejected.", "draft", True),
+        ("Two drafts were rejected.", "draft", True),
+        ("She walked and kept walking.", "walk", True),
+        ("The football match was long.", "ball", False),
+        ("A well-known co-op shop.", "co-op", True),
+        ("A cooperative shop.", "co-op", False),
+        ("\u5c0f\u732b\u5f88\u53ef\u7231", "\u732b", True),
+        ("\u043a\u043e\u0448\u043a\u0438 \u0441\u043f\u044f\u0442", "\u043a\u043e\u0448\u043a", True),
+        ("Retrievers are friendly dogs.", "cat", False),
+        ("Error code 404 returned.", "404", True),
+        ("Error code 4040 returned.", "404", False),
+        ("Don't do that.", "don't", True),
+    ]
+    # (query, exclude, clean). A negative number is query text, not an exclusion,
+    # when a unit, a decimal or a range word follows it.
+    QUERIES = [
+        ("dog breeds -cat", ["cat"], "dog breeds"),
+        ("what happens at -40 degrees", [], "what happens at -40 degrees"),
+        ("range -40 to 85", [], "range -40 to 85"),
+        ("operating temperature -40\u00b0C to 85\u00b0C", [], "operating temperature -40\u00b0C to 85\u00b0C"),
+        ("between -40 and 85", [], "between -40 and 85"),
+        ("a low of -12.5 degrees", [], "a low of -12.5 degrees"),
+        ("-40 to 85 range", [], "-40 to 85 range"),
+        ("drops to -5% in winter", [], "drops to -5% in winter"),
+        ("scores -5 to 5", [], "scores -5 to 5"),
+        ("values above -10 and below 30", [], "values above -10 and below 30"),
+        ("report -2023", ["2023"], "report"),
+        ("photos -3d", ["3d"], "photos"),
+        ("notes -2fa", ["2fa"], "notes"),
+        ("error -404", ["404"], "error"),
+        ("taxes -2019 -2020", ["2019", "2020"], "taxes"),
+        ("x -y", ["y"], "x"),
+        ("well-known e-mail", [], "well-known e-mail"),
+        ("range 10-20", [], "range 10-20"),
+        ("temps -40", ["40"], "temps"),
+        ("-draft summary", ["draft"], "summary"),
+        ("budget -draft -old", ["draft", "old"], "budget"),
+        ("what is the low -40", ["40"], "what is the low"),
+        ("temperature is -3 at night", ["3"], "temperature is at night"),
+        ('"exact phrase" -noise', ["noise"], "exact phrase"),
+        ("in:notes -cat", ["cat"], ""),
+        ("coldest -40c", ["40c"], "coldest"),
+    ]
+
+    def test_excluded_word_matches_whole_words(self):
+        from service.search.chunker import Chunk
+        for text, term, expected in self.CHUNKS:
+            with self.subTest(text=text, term=term):
+                chunks = [Chunk(idx=0, text=text, start=0, end=len(text))]
+                self.assertEqual(engine._excluded(text, chunks, 0, [term]), expected)
+
+    def test_negative_number_is_not_an_exclusion(self):
+        from service.search import query as qmod
+        for raw, exclude, clean in self.QUERIES:
+            with self.subTest(query=raw):
+                pq = qmod.parse(raw)
+                self.assertEqual((pq.exclude, pq.clean), (exclude, clean))
+
+
 class UnicodeLexicalTests(unittest.TestCase):
     def test_non_latin_text_is_indexed(self):
         for word, other in (("\u043f\u0440\u0438\u0432\u0435\u0442", "\u043c\u0438\u0440"),
