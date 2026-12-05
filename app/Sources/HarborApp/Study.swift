@@ -1787,13 +1787,15 @@ enum StudyText {
         return formatter(pattern, calendar).string(from: date)
     }
 
-    /// "11:59 PM".
-    static func time(_ date: Date, calendar: Calendar) -> String {
-        formatter("h:mm a", calendar).string(from: date)
+    /// "11:59 PM", or "23:59" where `locale` keeps a 24-hour clock (the Mac's,
+    /// read as Day reads it: HarborClock.uses24Hour). The default is fixed.
+    static func time(_ date: Date, calendar: Calendar, locale: Locale = HarborClock.fixedLocale) -> String {
+        formatter(HarborClock.uses24Hour(locale) ? "HH:mm" : "h:mm a", calendar).string(from: date)
     }
 
     /// "Due today, 11:59 PM", "Due tomorrow", "Due Mon, Nov 16", "Missing since Nov 12", "No due date".
-    static func due(_ a: StudyAssignment, now: Date, calendar: Calendar) -> String {
+    /// The time follows `locale`'s clock, as in `time`.
+    static func due(_ a: StudyAssignment, now: Date, calendar: Calendar, locale: Locale = HarborClock.fixedLocale) -> String {
         if a.isMissing(now: now) {
             guard let date = a.dueDate else { return "Missing" }
             return "Missing since " + dayText(date, now: now, calendar: calendar, weekday: false)
@@ -1804,10 +1806,10 @@ enum StudyText {
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? today.addingTimeInterval(86_400)
         let dayAfter = calendar.date(byAdding: .day, value: 2, to: today) ?? today.addingTimeInterval(172_800)
         if date < tomorrow {
-            return a.allDay ? "Due today" : "Due today, " + time(date, calendar: calendar)
+            return a.allDay ? "Due today" : "Due today, " + time(date, calendar: calendar, locale: locale)
         }
         if date < dayAfter {
-            return a.allDay ? "Due tomorrow" : "Due tomorrow, " + time(date, calendar: calendar)
+            return a.allDay ? "Due tomorrow" : "Due tomorrow, " + time(date, calendar: calendar, locale: locale)
         }
         return "Due " + dayText(date, now: now, calendar: calendar, weekday: true)
     }
@@ -1815,13 +1817,14 @@ enum StudyText {
     /// The due list's right-hand column, where the row already says "due":
     /// "Today 11:59 PM", "Tomorrow", "Mon, Nov 16", "No date". Missing,
     /// submitted and graded work read as in `due`.
-    static func dueShort(_ a: StudyAssignment, now: Date, calendar: Calendar) -> String {
-        if a.isMissing(now: now) || (a.isDone && a.isPast(now: now)) { return due(a, now: now, calendar: calendar) }
+    static func dueShort(_ a: StudyAssignment, now: Date, calendar: Calendar,
+                         locale: Locale = HarborClock.fixedLocale) -> String {
+        if a.isMissing(now: now) || (a.isDone && a.isPast(now: now)) { return due(a, now: now, calendar: calendar, locale: locale) }
         guard let date = a.dueDate else { return "No date" }
         let today = calendar.startOfDay(for: now)
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? today.addingTimeInterval(86_400)
         let dayAfter = calendar.date(byAdding: .day, value: 2, to: today) ?? today.addingTimeInterval(172_800)
-        let at = a.allDay ? "" : " " + time(date, calendar: calendar)
+        let at = a.allDay ? "" : " " + time(date, calendar: calendar, locale: locale)
         if date < tomorrow { return "Today" + at }
         if date < dayAfter { return "Tomorrow" + at }
         return dayText(date, now: now, calendar: calendar, weekday: true)

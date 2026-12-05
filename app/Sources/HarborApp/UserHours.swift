@@ -93,9 +93,9 @@ struct UserHours: Equatable {
         return chosen.sorted()
     }
 
-    /// "9 AM, 1 PM and 5 PM".
-    static func clockList(_ minutes: [Int]) -> String {
-        let clocks = minutes.map(clock)
+    /// "9 AM, 1 PM and 5 PM" ("09:00, 13:00 and 17:00" on a 24-hour clock).
+    static func clockList(_ minutes: [Int], h24: Bool = false) -> String {
+        let clocks = minutes.map { clock($0, h24: h24) }
         guard let last = clocks.last else { return "" }
         return clocks.count == 1 ? last : clocks.dropLast().joined(separator: ", ") + " and " + last
     }
@@ -121,9 +121,12 @@ struct UserHours: Equatable {
         return times
     }
 
-    /// "9 AM", "5:30 PM", "Noon", "Midnight".
-    static func clock(_ minute: Int) -> String {
+    /// "9 AM", "5:30 PM", "Noon", "Midnight"; on a 24-hour clock (`h24`, the
+    /// Mac's setting as HarborClock.uses24Hour reads it) "09:00", "17:30",
+    /// "12:00", "00:00", as Day shows times.
+    static func clock(_ minute: Int, h24: Bool = false) -> String {
         let wrapped = ((minute % 1440) + 1440) % 1440
+        if h24 { return String(format: "%02d:%02d", wrapped / 60, wrapped % 60) }
         if wrapped == 0 { return "Midnight" }
         if wrapped == 720 { return "Noon" }
         let hour = wrapped / 60, rest = wrapped % 60
@@ -139,9 +142,13 @@ struct UserHours: Equatable {
     ]
 
     /// Getting to know you's last screen and About you say what these now do.
-    var summaryLine: String {
-        let plan = "I'll plan around \(Self.clock(working.start)) to \(Self.clock(working.end))"
-        return quietIsOff ? "\(plan)." : "\(plan), and stay quiet from \(Self.clock(quiet.start)) to \(Self.clock(quiet.end))."
+    var summaryLine: String { summaryLine(h24: false) }
+
+    /// The same, on the Mac's clock (`h24`, as `clock` takes it).
+    func summaryLine(h24: Bool) -> String {
+        let plan = "I'll plan around \(Self.clock(working.start, h24: h24)) to \(Self.clock(working.end, h24: h24))"
+        return quietIsOff ? "\(plan)."
+            : "\(plan), and stay quiet from \(Self.clock(quiet.start, h24: h24)) to \(Self.clock(quiet.end, h24: h24))."
     }
 }
 

@@ -1604,7 +1604,7 @@ struct ProactiveBriefSection: View, Equatable {
         let tag: String = BriefReady.dueTag(day: item.day) ?? ""
         // The tag says the day; the muted line says the time (none for an all-day item).
         let when: String = item.allDay ? "" : item.dueTS.map {
-            StudyText.time(Date(timeIntervalSince1970: $0), calendar: schoolCalendar)
+            StudyText.time(Date(timeIntervalSince1970: $0), calendar: schoolCalendar, locale: today.clockLocale)
         } ?? ""
         // The time first, so a long course name is what gets cut.
         let detail: String = [when, item.course].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -2495,7 +2495,7 @@ struct ProactiveBriefSection: View, Equatable {
     private func schoolRowButton(_ item: StudyDaySummary.Due) -> some View {
         let calendar = schoolCalendar
         let assignment = item.assignment
-        let due: String = StudyText.dueShort(assignment, now: today.now, calendar: calendar)
+        let due: String = StudyText.dueShort(assignment, now: today.now, calendar: calendar, locale: today.clockLocale)
         let spoken: String = ["School: " + assignment.title, item.course, "due " + due].filter { !$0.isEmpty }.joined(separator: ", ")
         return Button { model.tab = .study } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
