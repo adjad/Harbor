@@ -1839,17 +1839,35 @@ def _merge_results(results: list[tuple[str, str]]) -> str:
     """
     if len(results) == 1:
         return results[0][1]
-    seen: set[str] = set()
-    blocks: list[str] = []
+    # One block per TOOL, not per call: a tool called twice (two search_notes
+    # queries) would otherwise get two identically-labelled sections. Every
+    # distinct result goes in its block, and a retry that found something
+    # replaces the empty first try ("No notes found.") rather than hiding behind it.
+    grouped: dict[str, list[str]] = {}
     for name, result in results:
-        # One block per TOOL, not per call: a tool called twice (two search_notes
-        # queries) would otherwise get two identically-labelled sections.
-        if name in seen:
-            continue
-        seen.add(name)
+        texts = grouped.setdefault(name, [])
+        if (text := result.strip()) and text not in texts:
+            texts.append(text)
+    blocks: list[str] = []
+    for name, texts in grouped.items():
+        found = [text for text in texts if not _empty_read(name, text)]
         label = _SOURCE_LABELS.get(name, name)
-        blocks.append(f"**{label}:**\n{result.strip()}")
+        blocks.append(f"**{label}:**\n" + "\n\n".join(found or texts))
     return "\n\n".join(blocks)
+
+
+# A tool's own "nothing found" notice: "No notes found.", "(no matching
+# reminders)", "No files matched 'x'.". Content that merely starts with "No"
+# ("No meetings on Fridays.", "None of the results mention a date.") is not one.
+_EMPTY_READ_NOTICE = re.compile(
+    r"\(?(?:no|nothing)\b[^\n]*\b(?:found|match\w*|results?)\b", re.I)
+
+
+def _empty_read(name: str, text: str) -> bool:
+    """A one-line "nothing found" answer: "No notes found.", "(no matching reminders)"."""
+    return ("\n" not in text and len(text) <= 160
+            and (classify_tool_outcome(name, text).status == "no_match"
+                 or _EMPTY_READ_NOTICE.match(text) is not None))
 
 
 def _readable_results(results: list[tuple[str, str]]) -> list[tuple[str, str]]:
