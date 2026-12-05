@@ -561,7 +561,9 @@ def _bare_hour_on_a_day(hour: int, day: str, timeword: str | None) -> int:
 
     A part-of-day word decides the half of the day: "tomorrow morning at 7" is
     7 AM, "tomorrow evening at 8" and "tonight at 8" are 8 PM. "At 12" is noon,
-    except at night, where it is midnight (the caller picks which day's). With
+    except at night, where it is midnight (the caller picks which day's). A
+    night's 1 to 4 is the small hours after that midnight: "tonight at 1" is
+    1 AM, since 1 PM is no part of a night; 5 and later stay the evening. With
     no such word, an explicit day removes the "nearest future occurrence" trick
     (both readings are equally "in the future"), so fall back to how these
     actually get said out loud: a small bare hour named alongside a day is
@@ -571,6 +573,8 @@ def _bare_hour_on_a_day(hour: int, day: str, timeword: str | None) -> int:
     if hour == 12:
         return 0 if night else 12
     if hour == 0 or timeword == "morning":
+        return hour
+    if 1 <= hour <= 4 and (timeword == "night" or (day == "tonight" and timeword is None)):
         return hour
     if timeword in ("afternoon", "evening", "night") or day == "tonight":
         return hour + 12
@@ -622,7 +626,8 @@ def _resolve_day_clock(m: re.Match, now: datetime) -> datetime:
         else:
             h = _bare_hour_on_a_day(hour, day, timeword)
         dt = base.replace(hour=h, minute=minute)
-        if late and hour == 12 and not ampm:
+        # A night's 12 and its small hours (1 to 4) come after the midnight that ends it.
+        if late and not ampm and (hour == 12 or 1 <= h <= 4):
             dt += timedelta(days=1)
     elif timeword:
         dt = base.replace(hour=_TIME_WORD_HOURS[timeword], minute=0)

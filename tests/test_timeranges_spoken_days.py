@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from service.tools.timeranges import BadPeriod, resolve_period, resolve_span
+from service.tools.timeranges import BadPeriod, resolve_period, resolve_span, resolve_when
 
 THU = datetime(2026, 10, 29, 1, 30)   # the run's own date: Thursday
 SAT = datetime(2026, 10, 31, 10, 0)
@@ -431,3 +431,74 @@ def test_an_iso_timestamp_keeps_its_clock_time():
     assert datetime.fromtimestamp(s, zone).strftime("%Y-%m-%dT%H:%M") == "2026-11-15T14:30"
     assert datetime.fromtimestamp(e, zone).strftime("%Y-%m-%dT%H:%M") == "2026-11-16T00:00"
     assert "2:30 PM" in label
+
+
+# --- at night, a bare 1 to 4 is the small hours that follow, never the afternoon ---------------
+# "remind me tonight at 1" used to fire at 1 PM the same day. A night's 1 to 4 is
+# the morning after; 5 and later stay that evening, 12 stays midnight, and an
+# am/pm, a 24-hour hour or a day said without a night keeps its old reading.
+TUE = datetime(2026, 11, 10, 10, 30)       # a Tuesday morning
+FRI_LATE = datetime(2026, 11, 13, 23, 0)   # late on a Friday
+
+
+@pytest.mark.parametrize("phrase,now,expected", [
+    # Tuesday 10:30: the night that ends early on Wednesday.
+    ("tonight at 1", TUE, datetime(2026, 11, 11, 1, 0)),
+    ("tonight at 2", TUE, datetime(2026, 11, 11, 2, 0)),
+    ("tonight at 1:30", TUE, datetime(2026, 11, 11, 1, 30)),
+    ("tonight at 4", TUE, datetime(2026, 11, 11, 4, 0)),
+    ("tonight at 4:45", TUE, datetime(2026, 11, 11, 4, 45)),
+    ("today night at 2", TUE, datetime(2026, 11, 11, 2, 0)),
+    ("tuesday night at 3", TUE, datetime(2026, 11, 11, 3, 0)),
+    ("friday night at 2", TUE, datetime(2026, 11, 14, 2, 0)),
+    ("this friday night at 2", TUE, datetime(2026, 11, 14, 2, 0)),
+    ("tomorrow night at 1", TUE, datetime(2026, 11, 12, 1, 0)),
+    ("tomorrow night at 3", TUE, datetime(2026, 11, 12, 3, 0)),
+    # Said late on Friday, "friday night at 2" is a few hours away.
+    ("friday night at 2", FRI_LATE, datetime(2026, 11, 14, 2, 0)),
+    ("tonight at 1", FRI_LATE, datetime(2026, 11, 14, 1, 0)),
+    # Unchanged: 5 and later are still that evening, 12 still midnight.
+    ("tonight at 5", TUE, datetime(2026, 11, 10, 17, 0)),
+    ("tonight at 6", TUE, datetime(2026, 11, 10, 18, 0)),
+    ("tonight at 11", TUE, datetime(2026, 11, 10, 23, 0)),
+    ("friday night at 5", TUE, datetime(2026, 11, 13, 17, 0)),
+    ("tomorrow night at 10", TUE, datetime(2026, 11, 11, 22, 0)),
+    ("tonight at 12:30", TUE, datetime(2026, 11, 11, 0, 30)),
+    ("friday night at 12", TUE, datetime(2026, 11, 14, 0, 0)),
+    # Unchanged: an explicit am/pm or 24-hour hour, and a day said without a night.
+    ("tonight at 2pm", TUE, datetime(2026, 11, 10, 14, 0)),
+    ("tonight at 1am", TUE, datetime(2026, 11, 10, 1, 0)),
+    ("tomorrow night at 2am", TUE, datetime(2026, 11, 11, 2, 0)),
+    ("tonight at 13:00", TUE, datetime(2026, 11, 10, 13, 0)),
+    ("tonight at 0:30", TUE, datetime(2026, 11, 10, 0, 30)),
+    ("tomorrow at 2", TUE, datetime(2026, 11, 11, 14, 0)),
+    ("friday at 4", TUE, datetime(2026, 11, 13, 16, 0)),
+    ("tomorrow evening at 2", TUE, datetime(2026, 11, 11, 14, 0)),
+    ("tomorrow afternoon at 2", TUE, datetime(2026, 11, 11, 14, 0)),
+    ("tomorrow morning at 2", TUE, datetime(2026, 11, 11, 2, 0)),
+    ("tonight evening at 2", TUE, datetime(2026, 11, 10, 14, 0)),
+    ("tonight midnight at 2", TUE, datetime(2026, 11, 10, 14, 0)),
+    ("at 2", TUE, datetime(2026, 11, 10, 14, 0)),
+])
+def test_a_small_hour_at_night_is_after_midnight(phrase, now, expected):
+    assert resolve_when(phrase, now=now)[0] == expected
+
+
+def test_a_small_hour_at_night_names_the_morning_after():
+    assert resolve_when("tonight at 1", now=TUE)[1] == "Wednesday Nov 11 at 1:00 AM"
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("remind me tonight at 1 to take my meds", "2026-11-11T01:00"),
+    ("remind me friday night at 2 to check the oven", "2026-11-14T02:00"),
+    ("remind me tonight at 9 to lock up", "2026-11-10T21:00"),
+])
+def test_a_reminder_at_night_is_not_twelve_hours_early(text, expected):
+    from service.reminder_intent import resolve_alert_datetime
+    from service.tasks.compiler import compile_task
+
+    alert = resolve_alert_datetime(text, now=TUE)
+    assert alert is not None and alert.isoformat(timespec="minutes") == expected
+    plan = compile_task(text, now=TUE)
+    assert plan and (plan.intent, plan.status, plan.temporal.absolute_iso) == (
+        "reminder.create", "ready", expected)
