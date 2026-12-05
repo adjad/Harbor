@@ -101,8 +101,9 @@ def translate(exc: Exception, *, retry_omlx: _RetryHook = None, endpoint_name: s
         return str(exc), detail
 
     if isinstance(exc, NoPrivateProviderError):
-        # OpenRouter found no provider for the model that does not keep or train on
-        # inputs (Harbor asks for that on every request): say so, never fall back.
+        # OpenRouter's 404: no provider for the model that does not keep or train on
+        # inputs (Harbor asks for that on every request), or the model is not
+        # available. One sentence true for both; never fall back.
         from service.inference.remote_policy import OPENROUTER_NO_PRIVATE_PROVIDER
         return OPENROUTER_NO_PRIVATE_PROVIDER, detail
 

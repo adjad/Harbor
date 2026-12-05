@@ -69,8 +69,8 @@ MESSAGES = {
     "busy": "The Study model is busy right now. Try again in a minute.",
     "unreachable": "Couldn't reach the Study model. Check your connection and try again.",
     "bad_reply": "The Study model sent something Harbor couldn't use. Try again.",
-    "no_private_provider": ("No provider for this model promises not to keep your data. "
-                            "Pick another model or change your OpenRouter privacy setting."),
+    "no_private_provider": ("OpenRouter found no provider for this model that meets Harbor's request "
+                            "not to keep your data, or the model isn't available. Pick another model."),
 }
 
 
@@ -550,7 +550,7 @@ async def complete_json(system: str, user: str, *, max_tokens: int = 6000,
                 if status_code == 429:
                     raise StudyConnectorError("busy")
                 if status_code == 404 and provider == "openrouter":
-                    # No provider for the model meets that data policy: said plainly, no retry.
+                    # No provider meets that data policy, or the model is gone: said plainly, no retry.
                     raise StudyConnectorError("no_private_provider")
                 if status_code == 400 and field_retry:
                     dropped = _field_rejected(response.text[:4000], payload)

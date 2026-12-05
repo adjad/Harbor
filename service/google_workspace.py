@@ -426,8 +426,9 @@ def ensure_env() -> bool:
     """Point an existing server entry at Harbor's credentials folder, drop a
     fixed USER_GOOGLE_EMAIL (the account now comes from the user's choice), and
     pin an entry written before PACKAGE was. Harbor's own uvx entry also gets
-    Harbor's uv dirs and, when the app bundles uvx, that uvx (an entry written
-    from PATH or a moved app keeps working). True when mcp.json changed and
+    Harbor's uv dirs; in a packaged app it always names the bundle's uvx, even
+    when that file is missing (it fails closed, never falls back to PATH). Only
+    a source checkout keeps a uvx from PATH. True when mcp.json changed and
     the server needs a reload."""
     data = _read_file()
     entry = (data.get("servers") or {}).get(SERVER) if isinstance(data.get("servers"), dict) else None

@@ -29,7 +29,7 @@ class SanitizedHTTPStatusError(httpx.HTTPStatusError):
 
 
 class NoPrivateProviderError(SanitizedHTTPStatusError):
-    """OpenRouter's 404: no provider for the model meets its data policy (status only)."""
+    """OpenRouter's 404: no provider meets its data policy, or no such model (status only)."""
 
 
 from .inference_errors import (EngineGuardUnavailableError, ModelLoadError, ModelMemoryLimitError,

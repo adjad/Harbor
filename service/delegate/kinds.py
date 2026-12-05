@@ -83,7 +83,7 @@ LABELS = {
     AROUND_TODAY: "Whether you're around today",
     NOTIFY_FREE: "Tell them when you're free (today only)",
     LEAVE_NOTE: "Leave you a note",
-    REQUEST_MEETING: "Ask for a meeting (you approve each one)",
+    REQUEST_MEETING: "Ask for a meeting (you approve each one unless you let that person book without asking)",
     CANCEL_MEETING: "Cancel or move a meeting they booked through Harbor",
 }
 

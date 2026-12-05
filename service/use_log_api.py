@@ -26,6 +26,7 @@ def _state() -> dict:
 
 @router.get("/use_log")
 async def get_use_log() -> dict:
+    use_log.prune_now()               # days past the age cap go even when nothing is written
     return _state()
 
 

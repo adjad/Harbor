@@ -36,6 +36,8 @@ _TIMEOUT = 12
 # Attribution the data's licences ask for, carried in the tool's own text so it
 # reaches the answer (Open-Meteo: CC BY 4.0; Wikipedia: CC BY-SA 4.0).
 OPEN_METEO_ATTRIBUTION = "Weather data by Open-Meteo.com (CC BY 4.0)"
+# get_weather's own numbers come from wttr.in; only its place lookup is Open-Meteo's.
+OPEN_METEO_PLACE_ATTRIBUTION = "Place lookup by Open-Meteo.com (CC BY 4.0)"
 WIKIPEDIA_ATTRIBUTION = "Source: Wikipedia (CC BY-SA 4.0)"
 
 

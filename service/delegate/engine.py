@@ -426,11 +426,16 @@ def scope_label(platform: str, scope: str) -> str:
     return f"{noun} “{label}” ({scope})" if label else f"{noun} {scope}"
 
 
+# A display name in a notification is anyone's text: short, and marked as not verified.
+NOTICE_NAME_MAX = 20
+
+
 def who_line(platform: str, scope: str, asker_id: str, name: str) -> str:
-    """Fixed words first, then the stable id and where, then the display name quoted as data."""
-    shown = shown_name(name)
+    """Fixed words first, then the stable id and where, then the display name quoted as data,
+    cut short and marked as not verified (the asker chose it)."""
+    shown = shown_name(name, NOTICE_NAME_MAX)
     return (f"{APP_LABEL.get(platform, platform)} user {asker_id} in {scope_label(platform, scope)}"
-            + (f" (shown as “{shown}”)" if shown else ""))
+            + (f" (shown as “{shown}”, not verified)" if shown else ""))
 
 
 # --- one question -------------------------------------------------------------------------------
