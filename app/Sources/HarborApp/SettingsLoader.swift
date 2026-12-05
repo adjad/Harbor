@@ -1020,6 +1020,51 @@ final class SettingsLoader: ObservableObject {
         }
     }
 
+    /// Switches cloud kinds ("super_model" or a cloud role) off in the saved settings and
+    /// changes nothing else. The service's own saved values are sent back with those kinds
+    /// removed, never what is typed on Settings › Models, so the service stores them without
+    /// testing the provider (service/main.py _only_switches_cloud_kinds_off): an outage, a
+    /// rate limit or a half-typed key cannot keep a kind on. The request says it is only a
+    /// switch-off, and the service refuses it if the saved settings changed meanwhile.
+    /// `baseURL` is the provider the person was asked about (nil: whichever is saved).
+    /// True once nothing of those kinds goes to that provider: the saved settings show them
+    /// off, or the cloud was disconnected or pointed elsewhere in the meantime.
+    func switchOffCloudKinds(_ kinds: [String], baseURL: String? = nil) async -> Bool {
+        guard !cloudSaving, PendingCloudCredential.load() == nil,
+              let saved = try? await request("GET", path: "inference/cloud") else { return false }
+        guard saved["enabled"] as? Bool == true, let savedBase = saved["base_url"] as? String else { return true }
+        if let baseURL, CloudCredentialStore.normalizedBaseURL(savedBase)
+            != CloudCredentialStore.normalizedBaseURL(baseURL) { return true }
+        guard let provider = saved["provider"] as? String,
+              let prefix = saved["api_prefix"] as? String,
+              let model = saved["model_id"] as? String,
+              let window = saved["context_window"] as? Int,
+              let credential = saved["credential_name"] as? String,
+              let roles = saved["roles"] as? [String], !roles.contains("everything") else { return false }
+        let off = Set(kinds)
+        let superOn = saved["super_model_enabled"] as? Bool ?? false
+        let keptRoles = roles.filter { !off.contains($0) }
+        let keepSuper = superOn && !off.contains("super_model")
+        if keptRoles.count != roles.count || keepSuper != superOn {
+            // A save may have started on Settings › Models while the GET was in flight.
+            guard !cloudSaving else { return false }
+            cloudSaving = true
+            await PendingConfigWrites.shared.begin()
+            let body: [String: Any] = [
+                "provider": provider, "base_url": savedBase, "api_prefix": prefix, "model_id": model,
+                "context_window": window, "roles": keptRoles, "super_model_enabled": keepSuper,
+                "credential_name": credential, "only_off": true,
+            ]
+            _ = try? await request("POST", path: "inference/cloud", body: body)
+            await PendingConfigWrites.shared.end()
+            cloudSaving = false
+        }
+        // Whatever the POST answered, only the saved settings say whether they are off.
+        await refreshCloud()
+        return !cloudStateUnknown && savedCloudRoles.isDisjoint(with: off)
+            && !(off.contains("super_model") && superModelEnabled)
+    }
+
     func disconnectCloud() {
         guard !cloudStateUnknown, PendingCloudCredential.load() == nil else {
             cloudStatus = "Cloud settings or Keychain cleanup are not confirmed. Refresh models before changing them."

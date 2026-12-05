@@ -252,10 +252,15 @@ struct NotchSettingsCloud: View {
                                               provider: providerKey)
     }
 
-    /// No to kinds that were already on: switch them off and save that.
+    /// No to kinds that were already on: switched off in the saved settings, whatever is
+    /// typed on this page (SettingsLoader.switchOffCloudKinds), and said if it didn't take.
     private func turnOffExisting(_ kinds: [String]) {
-        for kind in kinds { apply(kind, on: false) }
-        settings.connectCloud()
+        Task { @MainActor in
+            if !(await settings.switchOffCloudKinds(kinds)) {
+                settings.cloudStatus = "Harbor couldn't switch that off. Switch it off below and choose "
+                    + "Test & Save, or choose Disconnect."
+            }
+        }
     }
 
     /// The provider the page is set to, by the name the person picked.

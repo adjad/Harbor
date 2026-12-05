@@ -331,8 +331,52 @@ def test_cloud_kinds_already_on_are_asked_about_when_the_page_opens():
     assert "settings.cloudConnected" in ask and "CloudConsent.missing(" in ask
     assert ".onAppear(perform: askAboutExisting)" in cloud
     assert "existing: true" in cloud and "turnOffExisting(kinds)" in cloud
+    off = _body(cloud, "private func turnOffExisting(_ kinds: [String])")
+    assert "settings.switchOffCloudKinds(kinds)" in off and "connectCloud()" not in off
     consent = _section_sources()["CloudConsent.swift"]
     assert "Harbor Research also uses it unless " in consent and "Research has its own model" in consent
+
+
+def test_cloud_kinds_already_on_are_asked_about_when_harbor_starts():
+    """Someone upgrading with a cloud kind already on is asked once the service is up, not
+    only when Settings > Models is next opened; no is a plain switch-off of the saved settings."""
+    delegate = _read("AppDelegate.swift")
+    up = delegate[delegate.index("backend.onReachabilityChange = "):][:2000]
+    assert "if up {" in up and up.index("if up {") < up.index("self.askAboutCloudKindsAlreadyOn()")
+    assert up.index("self.askAboutCloudKindsAlreadyOn()") < up.index("self.resyncAllReaders()")   # before the block's return
+    ask = _body(delegate, "private func askAboutCloudKindsAlreadyOn()")
+    assert "await settings.refreshCloud()" in ask and "CloudConsent.missing(" in ask
+    assert "settings.cloudConnected" in ask and "!settings.cloudStateUnknown" in ask
+    # A window like any other, with no default answer; never an app-modal alert.
+    assert "NonModalAlert(" in ask and "runModal(" not in ask and "NSAlert()" not in ask
+    assert 'buttonTitle: "Keep Sending"' in ask and 'off: "Switch Off"' in ask
+    # The yes is recorded by the first button (Keep Sending) only, never by Switch Off.
+    switch_off = ask[ask.index("other: ("):ask.index("\n            ) { [weak self] in")]
+    keep = ask[ask.index("\n            ) { [weak self] in"):]
+    assert "CloudConsent.record(" not in switch_off and ask.count("CloudConsent.record(") == 1
+    assert "CloudConsent.record(kinds, provider: provider)" in keep
+    assert 'place: "in Settings \\u{203A} Models"' in ask
+    assert '!settings.cloudRoles.contains("everything")' in ask
+    off = _body(delegate, "private func switchOffCloudKinds(")
+    assert "await self.settingsLoader.switchOffCloudKinds(kinds, baseURL: baseURL)" in off
+    assert "CloudConsent.record(" not in off and "connectCloud()" not in off
+    # A switch-off that didn't take is said, and asked about again.
+    assert "self.cloudConsentChecked = false" in off and "couldn't switch that off" in off
+    # The saved values go back with the kinds removed: never the page's fields or a typed key.
+    save = _body(_read("SettingsLoader.swift"),
+                 "func switchOffCloudKinds(_ kinds: [String], baseURL: String? = nil) async -> Bool")
+    assert 'request("GET", path: "inference/cloud")' in save and 'request("POST", path: "inference/cloud", body: body)' in save
+    for field in ("cloudAPIKey", "cloudModelID", "cloudContextWindow", "selectedPreset", "CloudCredentialStore.save"):
+        assert field not in save, field
+    assert '!roles.contains("everything")' in save and "PendingCloudCredential.load() == nil" in save
+    assert save.index("await refreshCloud()") > save.index('request("POST"')
+    assert "savedCloudRoles.isDisjoint(with: off)" in save and '"only_off": true' in save
+    # Checked again after the GET, right before the save starts.
+    assert save.count("!cloudSaving") == 2 and save.rindex("!cloudSaving") < save.index("cloudSaving = true")
+    alert = _read("NonModalAlert.swift")
+    assert 'keyEquivalent = ""' in alert and "#selector(closeOther)" in alert
+    consent = _section_sources()["CloudConsent.swift"]
+    assert 'off: String = "Cancel"' in consent and "\\(off) switches it off and saves." in consent
 
 
 def test_full_access_from_the_chat_window_asks_first_in_the_settings_words():

@@ -13,8 +13,10 @@ enum GeminiKeyTerms {
 /// The yes to sending one kind of work to one cloud provider: Super Model, or a
 /// cloud role (Reasoning, Coding, Research). Asked in place the first time that
 /// kind is switched on for a provider, and again before a save that would send it
-/// to a provider that hasn't had a yes. Kept on this Mac (UserDefaults), one entry
-/// per provider and kind; switching a kind off never asks.
+/// to a provider that hasn't had a yes. A kind an earlier version already switched on
+/// is asked about when Harbor starts, and keeps going to that provider until answered.
+/// Kept on this Mac (UserDefaults), one entry per provider and kind; switching a kind
+/// off never asks.
 enum CloudConsent {
     static let defaultsKey = "HarborCloudConsents"
     static let superModel = "super_model"
@@ -67,20 +69,21 @@ enum CloudConsent {
 
     /// What each kind sends, the provider's terms, and the free Gemini key's terms
     /// when the provider is the Gemini API.
-    static func message(_ kinds: [String], provider: String, gemini: Bool) -> String {
+    static func message(_ kinds: [String], provider: String, gemini: Bool, place: String = "here") -> String {
         var lines = kinds.map { sends($0, provider: provider) }
         lines.append("\(provider)'s terms for your API key apply, and it may charge for what you use. "
-                     + "Switch it off here at any time.")
+                     + "Switch it off \(place) at any time.")
         if gemini { lines.append(GeminiKeyTerms.freeTier) }
         return lines.joined(separator: " ")
     }
 
     /// The same question about kinds that were already on before Harbor asked:
-    /// says so, and that Cancel switches them off.
-    static func existingMessage(_ message: String, count: Int) -> String {
+    /// says so, and that `off` (the button that says no) switches them off. Asked when
+    /// Harbor starts (AppDelegate.askAboutCloudKindsAlreadyOn) and on Settings › Models.
+    static func existingMessage(_ message: String, count: Int, off: String = "Cancel") -> String {
         count > 1
-            ? "These were switched on before Harbor asked. " + message + " Cancel switches them off and saves."
-            : "This was switched on before Harbor asked. " + message + " Cancel switches it off and saves."
+            ? "These were switched on before Harbor asked. " + message + " \(off) switches them off and saves."
+            : "This was switched on before Harbor asked. " + message + " \(off) switches it off and saves."
     }
 
     private static func sends(_ kind: String, provider: String) -> String {

@@ -1382,6 +1382,13 @@ async def connect_cloud_inference(body: dict[str, Any]) -> dict[str, Any]:
     }
     probe = None
     from service.config import CLOUD_EVERYTHING, set_cloud_everything
+    # The app's "switch these kinds off" (a no to kinds that were already on) must never
+    # save anything else: if the saved settings changed since it read them, nothing is saved.
+    if body.get("only_off") is True and (
+            CLOUD_EVERYTHING in roles or not _only_switches_cloud_kinds_off(
+                endpoint_cfg, model_id.strip(), context_window, roles, super_model_enabled)):
+        raise HTTPException(status_code=409,
+                            detail="The saved cloud settings changed, so nothing was switched off.")
     if CLOUD_EVERYTHING in roles:
         try:
             checked = endpoint_from_config("cloud", endpoint_cfg)

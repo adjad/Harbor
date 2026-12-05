@@ -143,6 +143,11 @@ your device's IP address. There is no switch to turn web lookups off. The servic
 - **Stocks and prices:** Yahoo Finance, and other price pages Harbor opens.
 - **Your public IP address:** ipify, when you ask for it.
 
+Some of these services, among them Wikipedia and OpenStreetMap's Nominatim, ask apps to say who
+they are. Harbor's requests to them say that they come from Harbor, and most give this
+repository's address. That text is the same for everyone who uses Harbor; it does not identify you
+or your device.
+
 ### When you download a model
 
 The Mac app, the iPhone app and the Linux build download their AI models from **Hugging Face**
@@ -168,7 +173,9 @@ you: other people wrote them, and their text goes to the provider with the rest 
 - **Super Model and cloud roles** (Settings › Models, off by default) send only the kinds of work
   you switch on. Super Model sends questions an automatic check finds non-sensitive, with the
   public web results Harbor found; the check can miss something. Harbor asks before the first time
-  each kind goes to a provider.
+  each kind goes to a provider. A kind that an earlier version of Harbor already switched on keeps
+  going to that provider until you answer: Harbor asks about it the next time it starts (Switch Off
+  stops it) and on Settings › Models (Cancel stops it). If Harbor can't switch it off, it says so.
 - Before a request leaves the Mac, Harbor replaces email addresses, phone numbers, card-like
   numbers and the names it knows with placeholders. This works by pattern and can miss things. It
   reduces what is sent; it does not guarantee that nothing identifying is sent.

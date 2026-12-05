@@ -454,3 +454,16 @@ def test_switching_cloud_kinds_off_is_saved_without_testing_the_provider(monkeyp
         with pytest.raises(main.HTTPException):
             asyncio.run(main.connect_cloud_inference({**body, **changed}))
     assert len(probes) == 5 and len(saves) == 1
+    # The app's switch-off says so ("only_off"): it saves the same way, and anything that is
+    # no longer a plain switch-off of the saved settings is refused before any provider test.
+    asyncio.run(main.connect_cloud_inference({**body, "roles": [], "only_off": True}))
+    assert len(saves) == 2 and saves[1][0][3] == [] and len(probes) == 5
+    for changed in ({"model_id": "another/model"}, {"roles": ["reasoning", "coding"]}, {"roles": ["everything"]},
+                    {"super_model_enabled": True}):
+        with pytest.raises(main.HTTPException) as refused:
+            asyncio.run(main.connect_cloud_inference({**body, **changed, "only_off": True}))
+        assert refused.value.status_code == 409
+    saved_now["enabled"] = False                  # disconnected meanwhile: never connected again
+    with pytest.raises(main.HTTPException) as refused:
+        asyncio.run(main.connect_cloud_inference({**body, "only_off": True}))
+    assert refused.value.status_code == 409 and len(saves) == 2 and len(probes) == 5
