@@ -921,6 +921,8 @@ def own_switch_request(prompt: str) -> bool:
     text = " ".join((prompt or "").replace("’", "'").split())
     if not text or len(text) > 400 or _OWN_STATE_QUESTION.search(text):
         return False
+    if relayed := _OWN_RELAY.match(text):
+        text = text[relayed.end():]  # what is passed on, reminded or noted is not for Harbor
     named = _OWN_OTHER_ACCESS.sub(" ", text)
     return bool(_OWN_NAMED_REQUEST.search(named) or _OWN_ACT_REQUEST.search(text)
                 or _OWN_STANDING_REQUEST.search(text))
@@ -1216,6 +1218,20 @@ COMPOSE_ONLY_FORBIDDEN_CATEGORIES = frozenset({
 _CHANNEL_LEAD = r"^\W*(?:(?:please|pls|hey\s+harbor|harbor|ok(?:ay)?|can\s+you|could\s+you|quickly|just)[,\s]+)*"
 _EMAIL_SOMEONE = re.compile(_CHANNEL_LEAD + r"(?:send\s+(?:an?\s+)?e-?mail\s+to|e-?mail)\s+\w", re.I)
 _TEXT_SOMEONE = re.compile(_CHANNEL_LEAD + r"(?:send\s+(?:a\s+)?(?:text|i?message)\s+to|text|i?message)\s+\w", re.I)
+# own_switch_request: the message passed on to someone ("Tell mom to stop
+# asking me for money", "Text Jake: don't ask me again"), a reminder ("Remind
+# me to always allow 20 minutes") or a note, up to the end of its first clause.
+# "Tell Harbor to stop asking me" ("it", "the app", "my assistant") is for
+# Harbor ("Email IT ..." is the IT desk), and anything after the clause ("Text
+# Dana: late, and always allow texts to her") is still read.
+_OWN_RELAY = re.compile(
+    _CHANNEL_LEAD + r"(?:(?:text|i?message|e-?mail|tell|ask|reply\s+to|send\s+(?:an?\s+)?(?:text|i?message|e-?mail)\s+to)\s+"
+    r"(?!(?:me|myself|you|yourself|u|harbor|(?-i:[iI]t)|(?:this|the)\s+app|(?:my|the|this)\s+assistant|"
+    r"messages?|texts?|e-?mails?)\b)[\w'-]+(?:\s+(?!without\b)[\w'-]+){0,3}?"
+    r"(?::|\s+(?:that|to|saying|asking)\b)"
+    r"|remind\s+me\s+(?:to|that)\b|(?:add|make|create|write|take|save)\s+(?:a|an|the)?\s*(?:note|reminder)"
+    r"(?::|\s+(?:that|to|saying)\b))"
+    r"[^.?!;\n]*?(?=[.?!;\n]|,?\s+(?:and|also|then|plus)\b|$)", re.I)
 _EMAIL_WORD = re.compile(r"\be-?mail\w*|\bmail\b|\binbox\b", re.I)
 _TEXT_WORD = re.compile(r"\btext\w*|\bi?messag\w+|\bsms\b", re.I)
 

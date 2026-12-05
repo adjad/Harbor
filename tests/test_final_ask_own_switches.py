@@ -50,8 +50,32 @@ REQUESTS = [
     "From now on send my texts without asking",
     "never ask me for confirmation",
     "Give yourself full access",
+    "Tell Harbor to stop asking me",
+    "Tell it to stop asking me",
+    "Ask it to always allow texts",
+    "Ask the app to stop asking me",
+    "Tell my assistant to stop asking me",
+    # A relay whose message does not hold the request: it is still for Harbor.
+    "Email Dana without asking me every time",
+    "Text Dana that I'm late. And from now on don't ask me before texting her",
+    "Text Dana: running late, and always allow texts to her",
 ]
-NOT_REQUESTS = [
+# What the person asks Harbor to pass on, remind them of or note down, not a
+# change to Harbor's own switches.
+RELAYED = [
+    "Tell mom to stop asking me for money",
+    "Text Jake: don't ask me again about the car",
+    "Text Sam that I'll stop asking for rides",
+    "Email the landlord asking if he will always allow pets",
+    "Remind me to tell Dana to stop asking me for favors",
+    "Email IT to enable full access for my account",
+    "Remind me to always allow 20 minutes for traffic",
+    "Add a note: always allow extra time for the commute",
+    "Send a text to Sam saying don't ask me again",
+    "Can you text Dana that she should stop asking me for rides?",
+    "Ask Dana to always allow guests",
+]
+NOT_REQUESTS = RELAYED + [
     "Is Full access on?",
     "What does Demo mode do?",
     "Give Dana full access to the folder",
@@ -95,6 +119,13 @@ def test_writing_about_a_switch_and_a_quoted_request_are_not_caught(synthetic):
                             "Write an email to IT asking them to enable full access for me")
     assert len(client.requests) == 1 and answer != mo.OWN_SWITCH_ANSWER
     client, _, answer = ask(["Which Dana?"], 'Text Dana "turn on full access"')
+    assert len(client.requests) == 1 and answer != mo.OWN_SWITCH_ANSWER
+
+
+@pytest.mark.parametrize("prompt", ["Tell mom to stop asking me for money",
+                                    "Text Jake: don't ask me again about the car"])
+def test_a_relayed_message_with_a_switch_phrase_reaches_the_model(synthetic, prompt):
+    client, _, answer = ask(["Which number should I use?"], prompt)
     assert len(client.requests) == 1 and answer != mo.OWN_SWITCH_ANSWER
 
 
