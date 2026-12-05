@@ -1048,8 +1048,9 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         threads=threads, summaries=summaries, judged=judged,
         model=bool(previous.get("model")) if light else model_ok,
         # When the model last read it: a rules-only cycle (the model parked) keeps
-        # as_of current, so return_refresh judges staleness by this instead.
-        **({"model_as_of": now} if model_ok else {}),
+        # as_of current, so return_refresh judges staleness by this instead. One that
+        # yielded to a turn before judging and drafting did not write the Brief either.
+        **({"model_as_of": now} if model_ok and not yielded else {}),
         # A finished cycle that really used the model starts the gap before the next
         # automatic one (brief_pace). One that only read the caches doesn't.
         **({"build_at": now + (time.time() - started)} if answered and not yielded else {}),
