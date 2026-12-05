@@ -134,7 +134,9 @@ class Masker:
         return text
 
     def mask(self, text: str) -> str:
-        if not isinstance(text, str) or len(text) < 5:
+        # Three characters is the shortest name add_names keeps: a reply that is
+        # only "Ivo" or {"to": "Ivo"} must not leave as it is.
+        if not isinstance(text, str) or len(text) < 3:
             return text
         out = _DETECT.sub(self._replace, text)
         folded = out.casefold()
