@@ -152,16 +152,33 @@ reset pass and before anything finds the engine's folder:
    `~/.moe/.engine-moving-in`, links as links, and compares every file by SHA-256. That
    copy holds the engine's key, so like the engine's settings it is a credential root:
    a tool asks before it reads or writes there.
-3. It writes into the copy a note of those names and a mark that the state was moved in
-   (`.state-moved-in`, which names only those entries), and renames the copy to
-   `~/.moe/engine` in one step.
+3. It writes into the copy a note of what it copied (`.moved-in.json`: every folder, link
+   and file of those entries, with each file's size and SHA-256) and a mark that the state
+   was moved in (`.state-moved-in`, which names only those entries), and renames the copy
+   to `~/.moe/engine` in one step.
 4. Only then does it delete those entries outside, and then the note. The mark stays.
 
 Models, and anything else in the folder outside, are never moved or deleted. A start
 cut short before step 3 leaves the folder outside untouched, and the engine keeps using
 it; the next start throws the unfinished copy away and begins again. A start cut short
 after step 3 uses the copy inside, and the next start finishes the deleting from the
-note.
+note, but only of what is still the copy moved in. Before that start, an older Harbor or
+its engine may run and write the folder outside again (new settings and a new key, a
+longer log, files the move never saw), while the engine in the vault goes on rewriting its
+own pid file, log, settings and prompt cache there. So each of the engine's entries
+outside is deleted only when every folder, link and file in it is in the note, of the same
+kind, link target, size and SHA-256. What the cut already deleted doesn't count against
+it, and nothing in `~/.moe/engine` is compared. An entry holding anything else is left
+whole (all of `base/`, say, for a new `base/settings.json`), the service's log names what
+differs as a warning at every start, and the note stays: without it, the next start would
+take the mark alone as proof and erase that entry as a stale copy (below). It stays until
+those entries are deleted by hand, once nothing in them is needed; the next start then
+removes the note. Nothing is deleted while an engine may run from the folder outside, and
+that is asked again right before deleting, since comparing can take a while. A note an
+earlier build of this move wrote holds names only, and one that can't be read holds none:
+an entry outside is then deleted only when `~/.moe/engine` holds every folder and file of
+it as it is (the comparison below). This is stricter than the mark: once the note is gone,
+what an older Harbor writes outside is erased as a stale copy.
 
 If `~/.moe/engine` already exists without a note, the engine uses the folder in the
 vault, and nothing is moved into it or merged with it. The engine never reads the folder

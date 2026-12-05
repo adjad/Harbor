@@ -860,14 +860,171 @@ def test_deleting_outside_cut_short_finishes_at_the_next_start(user_home, unlock
 
 
 def test_the_note_only_ever_deletes_the_engines_own_state(user_home, unlocked):
+    """Only ENGINE_STATE names a note lists are ever deleted, and an entry the note doesn't
+    list is never the copy moved in. A names-only note proves base only through the vault's
+    own copy of it."""
     outside, _ = older_vault(user_home)
     inside = unlocked / "engine"
-    inside.mkdir()
+    copy_engine_state(outside, inside)
     (inside / vault.MOVED_IN).write_text(json.dumps(["models", "base", "../escape", "notes-the-person-left.txt"]))
-    assert vault.move_engine_state_in(user_home, engine_running=never_running) == "moved in"
+    outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
+    assert outcome == "left where it is: not proven to be the copy moved in: " + "; ".join(
+        f"{name} wasn't moved in" for name in vault.ENGINE_STATE if name != "base")
     assert not (outside / "base").exists()
     assert (outside / "models" / "Invented" / "tiny-model" / "model.safetensors").read_text() == "weights"
     assert (outside / "notes-the-person-left.txt").exists() and (outside / "engine.log").exists()
+    assert (inside / vault.MOVED_IN).is_file()
+
+
+def cut_short_move(user_home, monkeypatch, removed_before_stop=0):
+    """Runs the move on the folder outside as it is, cut short (a crash, a power cut) after
+    deleting ``removed_before_stop`` of the engine's entries there: the copy is in the vault,
+    with its note and mark, and the rest is still outside."""
+    inside = user_home / ".moe" / "engine"
+    real_remove, removed = vault._remove, []
+
+    def remove_then_stop(path):
+        if len(removed) == removed_before_stop:
+            raise KeyboardInterrupt
+        removed.append(path)
+        real_remove(path)
+
+    monkeypatch.setattr(vault, "_remove", remove_then_stop)
+    with pytest.raises(KeyboardInterrupt):
+        vault.move_engine_state_in(user_home, engine_running=never_running)
+    monkeypatch.setattr(vault, "_remove", real_remove)
+    assert (inside / vault.MOVED_IN).is_file() and (inside / vault.MOVED_MARK).is_file()
+    return inside
+
+
+@pytest.mark.parametrize("change", ["new settings and key", "same size, other bytes", "a new file",
+                                    "a record new since the move"])
+def test_a_note_never_deletes_what_was_written_outside_since_the_move(user_home, unlocked, monkeypatch, caplog, change):
+    """The move's deleting outside was cut short, then an older Harbor (or its engine) ran
+    before the next start and wrote fresh state outside: a new key, a log rewritten to the
+    same size, a file or a record the move never saw. The note records every file the move
+    copied with its size and SHA-256, so the next start deletes only what is still that copy.
+    The entry holding anything else stays, byte for byte, the note stays (a later start
+    goes through it again, never through the mark alone), and every start says so as a
+    warning."""
+    import logging
+    import shutil
+    outside, _ = older_vault(user_home)
+    if change == "a record new since the move":
+        (outside / "seeded_profiles.json").unlink()
+    inside = cut_short_move(user_home, monkeypatch)
+    if change == "new settings and key":
+        (outside / "base" / "settings.json").write_text('{"auth": {"api_key": "a new invented key written since"}}')
+        name, why = "base", "base/settings.json changed since the move"
+    elif change == "same size, other bytes":
+        log = outside / "engine.log"
+        log.write_text(log.read_text().upper())
+        name, why = "engine.log", "engine.log changed since the move"
+    elif change == "a new file":
+        (outside / "home" / "written-since.txt").write_text("invented")
+        name, why = "home", "home/written-since.txt wasn't moved in"
+    else:
+        (outside / "seeded_profiles.json").write_text('{"invented": 2}')
+        name, why = "seeded_profiles.json", "seeded_profiles.json wasn't moved in"
+    kept = {rel: v for rel, v in engine_state(outside).items() if rel.split("/")[0] == name}
+    kept_bytes = {rel: (outside / rel).read_bytes() for rel, v in kept.items() if v[0] == "file"}
+    for _ in range(2):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="service.vault"):
+            outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
+        assert outcome == "left where it is: not proven to be the copy moved in: " + why
+        assert [record.levelno for record in caplog.records if outcome in record.getMessage()] == [logging.WARNING]
+        assert engine_state(outside) == kept, "what is still the copy moved in goes; the rest stays"
+        assert {rel: (outside / rel).read_bytes() for rel in kept_bytes} == kept_bytes
+        assert (inside / vault.MOVED_IN).is_file(), "the note stays for a later start"
+    assert (outside / "models" / "Invented" / "tiny-model" / "model.safetensors").read_text() == "weights"
+    assert (outside / "notes-the-person-left.txt").read_text() == "not the engine's"
+    path = outside / name
+    shutil.rmtree(path) if path.is_dir() else path.unlink()      # deleted by hand once nothing in it is needed
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) == "moved in"
+    assert not (inside / vault.MOVED_IN).exists()
+
+
+@pytest.mark.parametrize("removed_before_stop", [0, 2])
+def test_a_note_finishes_deleting_the_copy_outside_though_the_engine_wrote_on_in_the_vault(
+        user_home, unlocked, monkeypatch, removed_before_stop):
+    """A cut erase still finishes: what is outside is checked against the note's own record of
+    what was copied, not against ~/.moe/engine, where the engine has since rewritten its pid
+    file, log and settings and added to its prompt cache. What the cut already deleted, part
+    of base included, never counts against it."""
+    import hashlib
+    outside, state = older_vault(user_home)
+    inside = cut_short_move(user_home, monkeypatch, removed_before_stop)
+    note = json.loads((inside / vault.MOVED_IN).read_text())
+    assert set(note["copied"]) == set(vault.ENGINE_STATE)
+    text = b"invented request text"
+    assert note["copied"]["engine.log"] == {"": ["file", len(text), hashlib.sha256(text).hexdigest()]}
+    assert note["copied"]["base"]["cache"] == ["folder"]
+    if removed_before_stop == 0:      # the cut came part way through deleting base
+        (outside / "base" / "cache" / "kv-0001.bin").unlink()
+        (outside / "base" / "logs" / "server.log").unlink()
+        (outside / "base" / "logs").rmdir()
+    (inside / "engine.pid").write_text("4242")
+    (inside / "engine.log").write_text("the engine went on writing its invented log")
+    (inside / "base" / "settings.json").write_text('{"auth": {"api_key": "another invented key"}}')
+    (inside / "base" / "cache" / "kv-0002.bin").write_text("an invented cache written since")
+    after = contents(inside)
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) == "moved in"
+    for name in vault.ENGINE_STATE:
+        assert not os.path.lexists(outside / name), name
+    assert not (inside / vault.MOVED_IN).exists()
+    assert contents(inside) == {rel: v for rel, v in after.items() if rel != vault.MOVED_IN}
+    assert (outside / "models" / "Invented" / "tiny-model" / "model.safetensors").read_text() == "weights"
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) is None
+
+
+def test_a_note_deletes_nothing_while_an_engine_may_run_from_outside(user_home, unlocked, monkeypatch):
+    """An older engine may be writing the folder outside: nothing there is deleted, and the note
+    stays, so a later start finishes. Comparing every file can take a while, so it is asked
+    again right before anything is deleted."""
+    outside, _ = older_vault(user_home)
+    inside = cut_short_move(user_home, monkeypatch)
+    before = engine_state(outside)
+    may_still_run = ("left where it is: ~/.moe/engine is already in the vault, and an engine may still run "
+                     "from the folder outside")
+    assert vault.move_engine_state_in(user_home, engine_running=lambda folder: True) == may_still_run
+    assert engine_state(outside) == before and (inside / vault.MOVED_IN).is_file()
+    asked = []
+
+    def started_meanwhile(folder):
+        asked.append(folder)
+        return len(asked) > 1
+
+    assert vault.move_engine_state_in(user_home, engine_running=started_meanwhile) == may_still_run
+    assert asked == [outside, outside]
+    assert engine_state(outside) == before and (inside / vault.MOVED_IN).is_file()
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) == "moved in"
+    for name in vault.ENGINE_STATE:
+        assert not os.path.lexists(outside / name), name
+    assert not (inside / vault.MOVED_IN).exists()
+
+
+@pytest.mark.parametrize("note", ["names only", "unreadable"])
+def test_a_note_without_sizes_and_digests_is_trusted_only_where_the_vault_holds_the_same(
+        user_home, unlocked, monkeypatch, note):
+    """A note an earlier build of the move wrote names only, and one that can't be read records
+    no file. An entry outside is then deleted only when ~/.moe/engine holds every folder and
+    file of it as it is (the listing match): one the engine has rewritten there since stays,
+    with the note, until it is deleted by hand."""
+    outside, _ = older_vault(user_home)
+    inside = cut_short_move(user_home, monkeypatch)
+    (inside / vault.MOVED_IN).unlink()
+    (inside / vault.MOVED_IN).write_text(json.dumps(list(vault.ENGINE_STATE)) if note == "names only" else "{torn")
+    (inside / "engine.log").write_text("the engine went on writing its invented log")
+    kept = {rel: v for rel, v in engine_state(outside).items() if rel == "engine.log"}
+    for _ in range(2):
+        assert vault.move_engine_state_in(user_home, engine_running=never_running) == \
+            "left where it is: not proven to be the copy moved in: engine.log differs in ~/.moe/engine"
+        assert engine_state(outside) == kept
+        assert (inside / vault.MOVED_IN).is_file()
+    (outside / "engine.log").unlink()
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) == "moved in"
+    assert not (inside / vault.MOVED_IN).exists()
 
 
 def test_nothing_moves_while_the_vault_is_locked_off_or_overridden(user_home, monkeypatch):

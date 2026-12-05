@@ -224,7 +224,10 @@ MOVING_IN = ".engine-moving-in"
 # The engine's prompt cache and logs inside base/: never moved in as links, or the engine
 # would go on writing them in plain files wherever the link points (HarborVault.engineLinksRefused).
 _LINKS_IN_BASE = ("base/cache", "base/logs")
-# In ~/.moe/engine once the copy is in place: what is still to delete from the folder outside.
+# In ~/.moe/engine once the copy is in place: what the move copied, every folder, link and file
+# of each entry with a file's size and SHA-256 ({"copied": {name: _listing}}), so that only
+# what is still that copy is deleted from the folder outside. An earlier build of the move
+# wrote a list of names only, which records no file (_read_note).
 MOVED_IN = ".moved-in.json"
 # In ~/.moe/engine for good once the engine's state there is proven to be the state that was
 # outside: written into the copy beside the note, so the rename puts both in place at once, or
@@ -245,9 +248,10 @@ def move_engine_state_in(user_home: Path | None = None, engine_running=None) -> 
     nothing unless the vault is on and unlocked and the folder outside is Harbor's
     own real folder. Any step can be cut short and run again. The state is copied
     into ~/.moe/.engine-moving-in and checked file by file (SHA-256). That copy is
-    renamed to ~/.moe/engine in one step, carrying a note of what to delete outside
-    and a mark that it was moved in (MOVED_MARK), and only then is the state outside
-    deleted; a start that finds the note finishes the deleting. Until the rename, the
+    renamed to ~/.moe/engine in one step, carrying a note of every file it copied (size
+    and SHA-256) and a mark that it was moved in (MOVED_MARK), and only then is the state
+    outside deleted; a start that finds the note finishes the deleting, of what is still
+    that copy only (_delete_outside). Until the rename, the
     engine keeps using the folder outside (engine_dir). Nothing moves while an engine
     may still run from there, or without the space for a second copy. A ~/.moe/engine
     made some other way is never moved over or merged into, and the state outside is
@@ -294,7 +298,7 @@ def _move_engine_state_in(user_home: Path | None, engine_running) -> str | None:
     # folder at its name is something made by hand: it proves no copy, so what follows asks
     # for the mark or the listing, as for a mark that isn't a plain file.
     if _plain_file(note):
-        return _delete_outside(outside, note)
+        return _delete_outside(outside, note, engine_running)
     if os.path.lexists(inside):
         return _erase_stale_outside(outside, inside, engine_running) if _holds_engine_state(outside) else None
     names = [name for name in ENGINE_STATE if os.path.lexists(outside / name)]
@@ -318,10 +322,12 @@ def _move_engine_state_in(user_home: Path | None, engine_running) -> str | None:
         stage.mkdir(mode=0o700)
         for name in names:
             _copy(outside / name, stage / name)
+        copied = {}
         for name in names:
-            if _listing(outside / name) != _listing(stage / name):
+            copied[name] = _listing(stage / name)
+            if _listing(outside / name) != copied[name]:
                 raise OSError(errno.EIO, f"the copy of {name} differs")
-        _write_note(stage / MOVED_IN, names)
+        _write_note(stage / MOVED_IN, {"copied": copied})
         _write_note(stage / MOVED_MARK, names)
         os.sync()
         os.rename(stage, inside)
@@ -331,7 +337,7 @@ def _move_engine_state_in(user_home: Path | None, engine_running) -> str | None:
             if os.path.lexists(stage):
                 _remove(stage)
         return f"not moved in ({type(exc).__name__}); the engine keeps using the folder outside"
-    return _delete_outside(outside, note)
+    return _delete_outside(outside, note, engine_running)
 
 
 def _harbors_own_folder(folder: Path, user_home: Path) -> bool:
@@ -398,35 +404,133 @@ def _reaches_outside(inside: Path, outside: Path) -> str | None:
     return None
 
 
-def _delete_outside(outside: Path, note: Path) -> str:
-    """The second half of a move: delete what the note lists from the folder outside,
-    then the note. Only names in ENGINE_STATE, so never a model, and nothing while the
-    engine may reach the folder outside through ~/.moe/engine (_reaches_outside): the
-    note stays, so a later start tries again."""
-    linked = _reaches_outside(note.parent, outside)
+def _delete_outside(outside: Path, note: Path, engine_running) -> str:
+    """The second half of a move: delete from the folder outside what the move copied into
+    ~/.moe/engine, then the note. It runs right after the rename and again at every start
+    that finds the note, since the deleting can be cut short (a crash, a power cut) and an
+    older Harbor or its engine may run before the next start and write the folder outside
+    again: fresh settings and a new key, a longer log, files the move never saw.
+
+    So an ENGINE_STATE entry outside is deleted only once it is proven to be the copy moved
+    in: every folder, link and file in it is in the note's record of what was copied, of the
+    same kind, link target, size and SHA-256 (what the move compared). What the cut already
+    deleted never counts against it, and nor does anything in ~/.moe/engine, where the engine
+    goes on writing its pid file, log, settings and prompt cache. A note an earlier build
+    wrote, names only, or one that can't be read, records no file: there ~/.moe/engine must
+    hold the entry as it is (the listing match, _first_not_held).
+
+    An entry holding anything else is left whole, named in the outcome, which the service
+    logs as a warning at every start, and the note stays: without it, the next start would
+    take the mark alone as proof and erase that entry as stale (_erase_stale_outside). It can
+    be deleted by hand once nothing in it is needed; the next start then removes the note.
+    Never a model, nothing while the engine may reach the folder outside through
+    ~/.moe/engine (_reaches_outside), and nothing while an engine may run from the folder
+    outside, asked again right before deleting since comparing can take a while: the note
+    stays, so a later start tries again."""
+    inside = note.parent
+    linked = _reaches_outside(inside, outside)
     if linked:
         return f"left where it is: {linked}"
-    try:
-        listed = json.loads(note.read_text())
-    except (OSError, ValueError):
-        listed = None
-    if not isinstance(listed, list):
-        listed = ENGINE_STATE     # the note is written before the rename: the copy is in place
-    names = [name for name in ENGINE_STATE if name in listed]
+    if engine_running(outside):
+        return _MAY_STILL_RUN
+    names, copied = _read_note(note)
+    proven, unproven = [], []
+    for name in ENGINE_STATE:
+        if os.path.lexists(outside / name):
+            why = _not_the_copy(outside, inside, name, names, copied)
+            if why:
+                unproven.append(why)
+            else:
+                proven.append(name)
+    if engine_running(outside):     # one may have started while every file was compared
+        return _MAY_STILL_RUN
     left = []
-    for name in names:
-        path = outside / name
-        if not os.path.lexists(path):
-            continue
+    for name in proven:
         try:
-            _remove(path)
+            _remove(outside / name)
+        except FileNotFoundError:
+            continue
         except OSError:
             left.append(name)
-    if left:
-        return "moved in; still to delete from the folder outside: " + ", ".join(left)
+    still = "still to delete from the folder outside: " + ", ".join(left) if left else ""
+    if unproven:
+        return "left where it is: not proven to be the copy moved in: " + "; ".join(unproven) + (
+            f"; {still}" if still else "")
+    if still:
+        return f"moved in; {still}"
     with contextlib.suppress(FileNotFoundError):
         note.unlink()
     return "moved in"
+
+
+def _read_note(note: Path) -> tuple[list[str], dict[str, dict[str, tuple]] | None]:
+    """The ENGINE_STATE names the move's note says were copied, and its record of each:
+    every folder, link and file under it by its path from it ("" for itself), as _entry
+    gives them. A note in the form an earlier build wrote, a list of names, has no record
+    (None); one that can't be read or isn't either form names everything and has none."""
+    try:
+        value = json.loads(note.read_text())
+    except (OSError, ValueError, RecursionError):
+        value = None
+    if isinstance(value, dict):
+        copied = _record(value.get("copied"))
+        if copied is not None:
+            return [name for name in ENGINE_STATE if name in copied], copied
+    if isinstance(value, list):
+        return [name for name in ENGINE_STATE if name in value], None
+    return list(ENGINE_STATE), None
+
+
+def _record(copied) -> dict[str, dict[str, tuple]] | None:
+    """A note's record of what was copied, as _listing gives it per name, or None unless every
+    entry in it is one _entry gives: a folder, a link and its target, a file's size and SHA-256."""
+    if not isinstance(copied, dict):
+        return None
+    record = {}
+    for name, listing in copied.items():
+        if not isinstance(listing, dict):
+            return None
+        record[name] = {}
+        for rel, entry in listing.items():
+            entry = tuple(entry) if isinstance(entry, list) else ()
+            if not (entry == ("folder",)
+                    or (len(entry) == 2 and entry[0] == "link" and isinstance(entry[1], str))
+                    or (len(entry) == 3 and entry[0] == "file" and type(entry[1]) is int
+                        and isinstance(entry[2], str))):
+                return None
+            record[name][rel] = entry
+    return record
+
+
+# Why an entry outside isn't proven the copy moved in, by the note's record, or, for a note
+# without one, by ~/.moe/engine.
+_NOT_RECORDED = {"missing": "wasn't moved in", "differs": "changed since the move", "unreadable": "can't be read"}
+_NOT_INSIDE = {"missing": "is missing from ~/.moe/engine", "differs": "differs in ~/.moe/engine",
+               "unreadable": "can't be read"}
+
+
+def _not_the_copy(outside: Path, inside: Path, name: str, names: list[str], copied) -> str | None:
+    """Why the ENGINE_STATE entry ``name`` in the folder outside isn't proven to be the copy
+    moved in, or None when it is (_delete_outside). Kinds, link targets and sizes are compared
+    first, and every file's SHA-256 only once all of them match."""
+    if name not in names:
+        return f"{name} wasn't moved in"
+    if copied is None:
+        def held(rel, _under, digest):
+            return _entry(inside / rel, digest=digest)
+        words = _NOT_INSIDE
+    else:
+        listing = copied[name]
+
+        def held(_rel, under, digest):
+            entry = listing[under]
+            return entry if digest or entry[0] != "file" else (*entry[:2], None)
+        words = _NOT_RECORDED
+    for digest in (False, True):
+        unlike = _first_unlike(outside / name, name, held, digest)
+        if unlike:
+            return f"{unlike[0]} {words[unlike[1]]}"
+    return None
 
 
 _MAY_STILL_RUN = ("left where it is: ~/.moe/engine is already in the vault, and an engine may still run "
@@ -621,26 +725,44 @@ def _first_not_held(outside: Path, inside: Path) -> str | None:
     them match, every file's SHA-256. A missing or resized file, a pid file the engine
     rewrote say, is found without reading any file. Each pass takes the single files before
     base, home and tmp (_FILES_FIRST)."""
+    def held(rel, _under, digest):
+        return _entry(inside / rel, digest=digest)
+
     for digest in (False, True):
         for name in _FILES_FIRST:
-            source = outside / name
-            if not os.path.lexists(source):
+            if os.path.lexists(outside / name):
+                unlike = _first_unlike(outside / name, name, held, digest)
+                if unlike:
+                    return f"{unlike[0]} {_NOT_HELD[unlike[1]]}"
+    return None
+
+
+_NOT_HELD = {"missing": "is missing there", "differs": "differs there", "unreadable": "can't be read"}
+
+
+def _first_unlike(source: Path, name: str, held, digest: bool) -> tuple[str, str] | None:
+    """The first folder, link or file at or under ``source``, the ENGINE_STATE entry ``name``
+    in the folder outside, that isn't as ``held`` has it: its path from the folder outside and
+    "missing", "differs" or "unreadable"; None when every one is. ``held(rel, under, digest)``
+    gives the entry at that path (``under`` is its path from ``source``) as _entry gives it,
+    raising KeyError, FileNotFoundError or NotADirectoryError when there is none. Without
+    ``digest``, kinds, link targets and sizes are compared and no file is read. Sockets and
+    pipes are not data. Read without following a link; what can't be read is "unreadable"."""
+    rel = name
+    try:
+        for path, under in _under(source):
+            rel = f"{name}/{under}" if under else name
+            there = _entry(path, digest=digest)
+            if there is None:
                 continue
-            rel = name
             try:
-                for path, under in _under(source):
-                    rel = f"{name}/{under}" if under else name
-                    there = _entry(path, digest=digest)
-                    if there is None:
-                        continue
-                    try:
-                        here = _entry(inside / rel, digest=digest)
-                    except (FileNotFoundError, NotADirectoryError):
-                        return f"{rel} is missing there"
-                    if here != there:
-                        return f"{rel} differs there"
-            except OSError:
-                return f"{rel} can't be read"
+                here = held(rel, under, digest)
+            except (KeyError, FileNotFoundError, NotADirectoryError):
+                return rel, "missing"
+            if here != there:
+                return rel, "differs"
+    except OSError:
+        return rel, "unreadable"
     return None
 
 
@@ -662,14 +784,14 @@ def _free(path: Path) -> int:
     return info.f_bavail * info.f_frsize
 
 
-def _write_note(path: Path, names: list[str]) -> None:
-    """A new file holding ``names`` (never over an entry already there, never through a
-    link), written and synced. One that can't be finished is removed, so a torn note or mark
+def _write_note(path: Path, value) -> None:
+    """A new file holding ``value`` as JSON (never over an entry already there, never through
+    a link), written and synced. One that can't be finished is removed, so a torn note or mark
     is never left for a later start to trust."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as out:
-            json.dump(names, out)
+            json.dump(value, out)
             out.flush()
             os.fsync(out.fileno())
     except BaseException:
