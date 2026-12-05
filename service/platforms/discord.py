@@ -224,8 +224,10 @@ class DiscordAdapter(PlatformAdapter):
         if self._rest is None or not self._status.connected:
             return []
         from service.platforms.discord_channels import discover
+        chosen = selection.selected(PLATFORM)
+        picked = {c.id: c.group_id for c in selection.discovered(PLATFORM) if c.id in chosen}
         try:
-            found = await discover(self._rest, self._bot_id)
+            found = await discover(self._rest, self._bot_id, picked)
         except AuthError:
             await self._fatal(BAD_TOKEN)
             raise
@@ -631,6 +633,10 @@ class DiscordAdapter(PlatformAdapter):
                                   dispatch_started=False, display=display)
             self._channels[target] = info
         if not info.can_send:
+            if info.archived:
+                return SendResult("not_sent", f"{channel.label} is an archived thread on Discord; "
+                                  "Harbor doesn't post to it.", dispatch_started=False,
+                                  display=display)
             return SendResult("not_sent", f"The bot isn't allowed to post in {channel.label}.",
                               dispatch_started=False, display=display)
         # No pings at all: not @everyone, @here or roles, and not a <@id>

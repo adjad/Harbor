@@ -1174,6 +1174,44 @@ async def test_a_server_the_bot_left_is_marked_not_found_not_erased(adapter, fak
     assert fake.posts() == []
 
 
+def _archive_thread(fake, *, gone: bool = False) -> None:
+    """The thread drops out of the active list: archived, or deleted (404)."""
+    original = fake.route
+
+    def route(method, path, body, request):
+        if path == f"/guilds/{G1}/threads/active":
+            return httpx.Response(200, json={"threads": [], "members": []})
+        if path == f"/channels/{THREAD}" and method == "GET":
+            if gone:
+                return httpx.Response(404, json={"message": "Unknown Channel", "code": 10003})
+            return httpx.Response(200, json={
+                "id": THREAD, "type": 11, "name": "plans", "parent_id": GENERAL, "guild_id": G1,
+                "thread_metadata": {"archived": True, "locked": False}})
+        return original(method, path, body, request)
+    fake.route = route
+
+
+async def test_a_picked_thread_that_archives_is_not_marked_not_found(adapter, fake):
+    await connected(adapter, pick=(GENERAL, THREAD))
+    _archive_thread(fake)
+    payload = await _refresh(adapter)
+    assert payload["missing"] == [] and THREAD in [c["id"] for c in payload["channels"]]
+    result = await adapter.send(THREAD, "Still on for Saturday?")
+    assert result.status == "not_sent" and result.dispatch_started is False
+    assert "archived" in result.error and fake.posts() == []
+    restarted = _fresh(fake)                         # after a restart, the one-channel check
+    await restarted.connect()
+    again = await restarted.send(THREAD, "Still on for Saturday?")
+    assert again.dispatch_started is False and "archived" in again.error
+
+
+async def test_a_picked_thread_that_was_deleted_is_marked_not_found(adapter, fake):
+    await connected(adapter, pick=(GENERAL, THREAD))
+    _archive_thread(fake, gone=True)
+    payload = await _refresh(adapter)
+    assert payload["missing"] == [THREAD]
+
+
 # --- review repairs: Gateway hosts (L5) -------------------------------------------
 
 @pytest.mark.parametrize("url,ok", [

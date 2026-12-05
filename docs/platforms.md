@@ -726,6 +726,12 @@ no Discord library.
     - A server the bot has left, seen in a complete listing, keeps its picked
       channels and their messages, marked not found, and nothing is sent to
       them.
+    - A picked channel missing from its server's listing is looked up
+      (`GET /channels/{id}`). A thread Discord archived because it went quiet
+      is left out of the active list but still exists, so it stays listed,
+      not marked not found. Harbor doesn't post to an archived thread, and
+      the refusal says it is archived. Only a 403 or 404 counts as gone; any
+      other failure leaves that server out of `complete_groups`.
 - **Reading**: Gateway intents `GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES |
   MESSAGE_CONTENT`. Only messages in picked channels are stored, and only
   picked channels' history is fetched.
