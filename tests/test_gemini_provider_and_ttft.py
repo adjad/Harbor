@@ -937,3 +937,22 @@ def test_switch_probe_refuses_a_bad_key_or_model(monkeypatch):
         with pytest.raises(HTTPException) as caught:
             asyncio.run(main_module._remote_only_switch_probe(checked, "gemini-3.8-flash", "k"))
         assert words in caught.value.detail and "secret echo" not in caught.value.detail
+
+
+def test_switch_probe_reads_gemini_s_400_for_an_invalid_or_expired_key_as_the_key(monkeypatch):
+    # Gemini answers a bad or expired key with 400 INVALID_ARGUMENT, not 401.
+    import asyncio
+    from fastapi import HTTPException
+    invalid = [{"error": {"code": 400, "status": "INVALID_ARGUMENT",
+                          "message": "API key not valid. Please pass a valid API key. secret echo",
+                          "details": [{"reason": "API_KEY_INVALID"}]}}]
+    expired = {"error": {"code": 400, "status": "INVALID_ARGUMENT",
+                         "message": "API key expired. Please renew the API key. secret echo"}}
+    unknown_model = {"error": {"code": 400, "status": "INVALID_ARGUMENT",
+                               "message": "models/gemini-0 is not found. secret echo"}}
+    for body, words in ((invalid, "rejected that key"), (expired, "rejected that key"),
+                        (unknown_model, "exact model ID")):
+        main_module, checked, _ = _switch_probe(monkeypatch, 400, body)
+        with pytest.raises(HTTPException) as caught:
+            asyncio.run(main_module._remote_only_switch_probe(checked, "gemini-3.8-flash", "k"))
+        assert words in caught.value.detail and "secret echo" not in caught.value.detail

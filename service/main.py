@@ -1258,10 +1258,14 @@ async def _remote_only_switch_probe(checked, model_id: str, key: str) -> None:
             response = await http.post(checked.api_prefix.rstrip("/") + "/chat/completions", json=payload)
             status = response.status_code
             body = response.json() if status == 200 else None
+            # Gemini answers an invalid or expired key with 400 INVALID_ARGUMENT, not
+            # 401. The body is only searched for that, never kept or echoed.
+            key_refused = status == 400 and any(
+                mark in response.text[:4096].casefold() for mark in ("api key", "api_key"))
     except Exception:  # noqa: BLE001 — never echo a provider error body
         raise HTTPException(status_code=400,
                             detail="The provider could not be reached or rejected the credential.") from None
-    if status in (401, 403):
+    if status in (401, 403) or key_refused:
         raise HTTPException(status_code=400, detail="The provider rejected that key.")
     if status in (400, 404):
         raise HTTPException(status_code=400,
