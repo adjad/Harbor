@@ -743,6 +743,9 @@ _LINUX_HIDDEN_ROUTES: dict[tuple[str, str], Any] = {
     ("POST", "/assistant/stale_reminders/delete"): "clear_reminders",
     ("POST", "/study/blocks/{block_id}/add"): "add_calendar_event",
     ("POST", "/study/blocks/{block_id}/undo"): "cancel_event",
+    ("POST", "/meetings/{meeting_id}/actions/{index}/reminder"): "add_reminder",
+    ("POST", "/assistant/attention/capture"): "add_calendar_event",   # the event, then its reminder
+    ("POST", "/assistant/text-me/test"): "send_message",              # Text me sends through Messages
     ("POST", "/assistant/proactive/cards/{card_id}/fire"): _fired_card_tool,
     ("POST", "/assistant/needs_you/{item_id}/done"): _needs_you_tool(_COMPLETE_TOOLS),
     ("POST", "/assistant/needs_you/{item_id}/cancel"): _needs_you_tool(_RETIRE_TOOLS),

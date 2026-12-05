@@ -5,7 +5,8 @@ routes call a tool's function, or its own verified native path, without that dis
 Each refuses with 409 and the tool's reason sentence before anything runs: the routes in
 service/main.py with _refuse_hidden_tool, the routes of other modules through one table
 (main._LINUX_HIDDEN_ROUTES) checked by main._LinuxHiddenRoutes. On macOS nothing changes.
-No sockets, no model; every value here is invented."""
+Every other route that changes something is listed as checked (UNGATED_CHANGES), so a new
+one fails here until someone decides. No sockets, no model; every value here is invented."""
 from __future__ import annotations
 
 import inspect
@@ -296,14 +297,44 @@ WHOLE_ROUTES = [
     ("/assistant/stale_reminders/delete", "clear_reminders"),
     ("/study/blocks/block-1/add", "add_calendar_event"),
     ("/study/blocks/block-1/undo", "cancel_event"),
+    ("/meetings/meeting-1/actions/0/reminder", "add_reminder"),
+    ("/assistant/attention/capture", "add_calendar_event"),
+    ("/assistant/text-me/test", "send_message"),
 ]
 
 
+@pytest.fixture
+def cores(monkeypatch):
+    """What a meeting's Remind me, a Caught for you Add and Text me's test reach first:
+    assistant_tools.add_reminder, the Calendar and Reminders writes, the Messages queue."""
+    from service import meetings, text_me
+    from service.assistant import attention_runner
+    reached = []
+
+    async def remind(meeting_id, index):
+        reached.append(("remind", meeting_id, index))
+        return {"id": meeting_id}
+
+    async def capture_one(source_id, fingerprint):
+        reached.append(("capture", source_id))
+        return {"state": "created", "detail": {"effects": {}}}
+
+    def offer_test():
+        reached.append(("text",))
+        return True
+    monkeypatch.setattr(meetings, "remind", remind)
+    monkeypatch.setattr(attention_runner, "capture_one", capture_one)
+    monkeypatch.setattr(text_me, "offer_test", offer_test)
+    return reached
+
+
 @pytest.mark.parametrize("path, tool", WHOLE_ROUTES)
-def test_linux_refuses_a_route_that_only_does_a_hidden_tools_work(as_linux, client, monkeypatch, path, tool):
+def test_linux_refuses_a_route_that_only_does_a_hidden_tools_work(as_linux, client, monkeypatch, cores,
+                                                                  path, tool):
     from service.assistant import email_reply_api
     monkeypatch.setattr(email_reply_api, "send_reviewed_reply", _never("send_reviewed_reply"))
     answer = _post(client, path)
+    assert cores == []
     assert answer.status_code == 409
     reason = hostplatform.MAC_ONLY_TOOLS[tool]
     if path == "/assistant/checkin/cancel_event":
@@ -323,6 +354,18 @@ def test_macos_reply_send_reaches_its_core(as_macos, client, monkeypatch):
     monkeypatch.setattr(email_reply_api, "send_reviewed_reply", send_reviewed_reply)
     answer = _post(client, "/assistant/email_reply/send", {"envelope": "fixture-envelope", "body": "Thanks!"})
     assert answer.status_code == 200 and calls == [("fixture-envelope", "Thanks!")]
+
+
+@pytest.mark.parametrize("path, body, reached", [
+    ("/meetings/meeting-1/actions/0/reminder", {}, ("remind", "meeting-1", 0)),
+    ("/assistant/attention/capture", {"source_id": "preview:fixture-1", "fingerprint": "0" * 64},
+     ("capture", "preview:fixture-1")),
+    ("/assistant/text-me/test", {}, ("text",)),
+])
+def test_macos_reaches_the_work_linux_refuses(as_macos, client, cores, path, body, reached):
+    answer = _post(client, path, body)
+    assert answer.status_code == 200, answer.text
+    assert cores == [reached]
 
 
 def _recorded(scope_path, method="POST"):
@@ -547,6 +590,155 @@ def test_every_table_entry_is_a_route_of_another_module():
         "/study/blocks/{block_id}/add", "/assistant/proactive/cards/{card_id}/fire",
         "/assistant/needs_you/{item_id}/done", "/assistant/needs_you/{item_id}/cancel",
         "/assistant/proactive/todos/{todo_id}/done"}
+
+
+# Every other route that changes something, by the module that serves it, each checked to do
+# no work of a tool in hostplatform.MAC_ONLY_TOOLS: no send, and no Calendar or Reminders
+# write. GET and HEAD only read (service/local_http.py's safe methods), so they are not here.
+UNGATED_CHANGES = {
+    # service/advanced_settings_api.py
+    "POST /settings/advanced",
+    # service/assistant/attention_api.py. Undo removes only what Caught for you added: a
+    # Harbor-only reminder stays removable; an Apple one exists only from a Mac's mail and
+    # messages, and its removal (assistant_tools._retire) fails without the app.
+    "PUT /assistant/attention/settings", "POST /assistant/attention/undo",
+    # service/assistant/checkin_api.py
+    "POST /assistant/checkin/carry_forward", "POST /assistant/checkin/complete",
+    "POST /assistant/checkin/goal", "POST /assistant/checkin/tasks/{task_id}",
+    # service/assistant/daily_workspace_api.py
+    "POST /assistant/today/workspace/availability", "POST /assistant/today/workspace/email/enable",
+    "POST /assistant/today/workspace/email/identity",
+    "POST /assistant/today/workspace/email/identity/begin",
+    "POST /assistant/today/workspace/email/pause", "POST /assistant/today/workspace/email/preview",
+    "POST /assistant/today/workspace/suggestions/remove",
+    "POST /assistant/today/workspace/suggestions/restore",
+    # service/assistant/email_reply_api.py: a draft from Harbor's mail cache; its send is gated.
+    "POST /assistant/email_reply/draft",
+    # service/assistant/hours_api.py
+    "PATCH /assistant/hours", "POST /assistant/hours/offer",
+    "POST /assistant/hours/offer/{offer_id}/accept",
+    "POST /assistant/hours/offer/{offer_id}/dismiss",
+    # service/assistant/needs_you_api.py
+    "POST /assistant/needs_you/{item_id}/clear",
+    # service/assistant/stale_reminders_api.py
+    "POST /assistant/stale_reminders/keep",
+    # service/assistant/today_api.py
+    "POST /assistant/today/replan", "POST /assistant/today/tasks",
+    "PATCH /assistant/today/tasks/{task_id}",
+    # service/attachment_api.py
+    "PUT /assistant/attachments/background",
+    # service/behavior_api.py. A nudge's action adds to Harbor's own schedule.
+    "POST /behavior/activity", "DELETE /behavior/data", "POST /behavior/email-history/control",
+    "POST /behavior/history/{source}/batch", "POST /behavior/history/{source}/control",
+    "POST /behavior/nudges/{nudge_id}/act", "POST /behavior/nudges/{nudge_id}/feedback",
+    "POST /behavior/nudges/{nudge_id}/undo", "POST /behavior/patterns/{pattern_id}",
+    "POST /behavior/reminder-facts", "POST /behavior/run", "PUT /behavior/settings",
+    "POST /behavior/settings/check", "PUT /behavior/signals", "POST /behavior/usage",
+    # service/corpus.py: through the tool dispatch.
+    "POST /corpus/run",
+    # service/corpus_prompts.py
+    "POST /corpus/prompts/import", "POST /corpus/prompts/resume",
+    "POST /corpus/prompts/retry-failed", "POST /corpus/prompts/start", "POST /corpus/prompts/stop",
+    # service/delegate/api.py. Decline only posts a chat reply. Approve books in Calendar, but a
+    # request is kept only after a synced calendar showed the time free, which needs a Mac.
+    "POST /delegate/asks/{ask_id}", "POST /delegate/log/clear", "POST /delegate/notes/clear",
+    "POST /delegate/people", "POST /delegate/requests/{request_id}", "POST /delegate/settings",
+    "POST /delegate/state/reset",
+    # service/engine/api.py
+    "POST /engine/mode",
+    # service/engine/downloads.py
+    "POST /engine/downloads", "POST /engine/downloads/cancel", "POST /engine/start",
+    # service/google_tasks_api.py
+    "POST /assistant/google/tasks/settings",
+    # service/harbor_reset.py
+    "POST /assistant/reset_harbor",
+    # service/ideate/api.py
+    "POST /ideate/ideas", "POST /ideate/ideas/{idea_id}/cancel",
+    "POST /ideate/ideas/{idea_id}/message",
+    # service/mail_memory/api.py
+    "POST /assistant/mail_memory/dismiss", "PUT /assistant/mail_memory/facts",
+    "POST /assistant/mail_memory/forget_facts", "PUT /assistant/mail_memory/settings",
+    "POST /assistant/sync/mail_memory",
+    # service/main.py. /agent, /chat and /agent/approve reach tools only through the dispatch,
+    # which never runs a hidden one; /assistant/sync/* store the Mac app's own reads; POST
+    # /assistant/commitments adds a Harbor-only item.
+    "POST /agent", "POST /agent/approve", "POST /assistant/action_result",
+    "POST /assistant/commitments", "POST /assistant/daily_summary",
+    "POST /assistant/events/{event_id}/ack", "POST /assistant/events/{event_id}/claim",
+    "POST /assistant/events/{event_id}/reconcile_reminder", "POST /assistant/gmail/connect",
+    "POST /assistant/gmail/disconnect", "POST /assistant/gmail/workspace",
+    "POST /assistant/google/workspace/disable", "POST /assistant/google/workspace/enable",
+    "POST /assistant/google/workspace/signin", "POST /assistant/onboarding/brief_ready",
+    "POST /assistant/scheduled_send/{sid}/ack", "POST /assistant/summary_schedule",
+    "POST /assistant/sync/browser_history", "POST /assistant/sync/calendar",
+    "POST /assistant/sync/emails", "POST /assistant/sync/messages", "POST /assistant/sync/notes",
+    "POST /chat", "POST /config", "POST /encoders/prewarm", "POST /idle_timeout",
+    "DELETE /inference/cloud", "POST /inference/cloud", "POST /inference/cloud/everything",
+    "DELETE /inference/local-provider", "POST /inference/local-provider",
+    "POST /inference/local-provider/probe", "POST /inference/local-provider/qualify",
+    "POST /inference/warm", "POST /mcp/reload", "POST /mode", "POST /model/prewarm",
+    "POST /permissions", "DELETE /permissions/{tool}", "POST /research/jobs",
+    "DELETE /research/jobs/{job_id}", "POST /research/jobs/{job_id}/cancel",
+    "PATCH /research/jobs/{job_id}/domains", "POST /research/jobs/{job_id}/pause",
+    "POST /research/jobs/{job_id}/pin", "PATCH /research/jobs/{job_id}/plan",
+    "POST /research/jobs/{job_id}/start", "POST /research/jobs/{job_id}/steer", "POST /search",
+    "POST /search/prewarm", "POST /search/warm", "DELETE /sessions/{sid}",
+    "POST /sessions/{sid}/effects/resolve", "POST /setup/apply", "POST /setup/start-engine",
+    "POST /shutdown_omlx", "POST /skills/install", "POST /skills/reload", "DELETE /skills/{name}",
+    "POST /skills/{name}/enable", "PUT /stage_mode", "POST /unload_agent", "POST /unload_all",
+    "POST /voice/transcribe",
+    # service/meetings_api.py
+    "POST /meetings", "DELETE /meetings/{meeting_id}", "POST /meetings/{meeting_id}/finish",
+    "POST /meetings/{meeting_id}/windows",
+    # service/memory/api.py
+    "POST /memory/backfill", "POST /memory/backfill/cancel", "POST /memory/capture",
+    "POST /memory/facts", "DELETE /memory/facts/{fid}", "POST /memory/facts/{fid}/pin",
+    "POST /memory/facts/{fid}/review", "POST /memory/investigations",
+    "POST /memory/investigations/{jid}/cancel", "POST /memory/retry",
+    # service/memory/profile_api.py
+    "DELETE /profile", "PATCH /profile", "POST /profile/complete", "POST /profile/dismiss",
+    # service/memory_saver_api.py
+    "POST /memory_saver",
+    # service/personal_style_api.py
+    "PUT /personal_style", "POST /personal_style/forget", "POST /personal_style/stop",
+    "POST /personal_style/train",
+    # service/platforms/api.py
+    "POST /platforms/{platform}/channels", "POST /platforms/{platform}/channels/refresh",
+    "POST /platforms/{platform}/connect", "POST /platforms/{platform}/disconnect",
+    "POST /platforms/{platform}/sync",
+    # service/power_api.py
+    "POST /power",
+    # service/proactive/api.py. Analyze adds nothing itself; adding on its own needs Act on,
+    # which only the Mac app's own process can switch on (PUT /assistant/proactive/act).
+    "PUT /assistant/proactive/act", "POST /assistant/proactive/act/asked",
+    "PUT /assistant/proactive/act/kind", "POST /assistant/proactive/analyze",
+    "POST /assistant/proactive/cards/{card_id}/dismiss", "POST /assistant/proactive/return",
+    "POST /assistant/proactive/threads/{thread_id}/clear",
+    "POST /assistant/proactive/todos/{todo_id}", "POST /assistant/proactive/todos/{todo_id}/clear",
+    # service/study/api.py
+    "POST /study/connector", "DELETE /study/data", "POST /study/generate", "POST /study/import",
+    "DELETE /study/materials/{material_id}", "POST /study/materials/{material_id}/attempt",
+    "POST /study/sample", "POST /study/settings", "DELETE /study/sources/{source_id}",
+    # service/study/drive_api.py
+    "POST /study/drive/account", "POST /study/drive/add",
+    # service/study/find_api.py
+    "POST /study/find/add", "POST /study/find/resolve",
+    # service/text_me_api.py: the setting; each text checks for the app again at Messages.
+    "PUT /assistant/text-me",
+    # service/use_log_api.py
+    "POST /use_log", "POST /use_log/delete",
+}
+
+
+def test_every_route_that_changes_something_is_gated_or_checked():
+    served = {f"{method.upper()} {path}" for path, methods in main.app.openapi()["paths"].items()
+              for method in methods if method.upper() not in {"GET", "HEAD"}}
+    gated = {f"{method} {path}" for method, path in [*GATED_ROUTES, *main._LINUX_HIDDEN_ROUTES]}
+    assert not gated & UNGATED_CHANGES
+    # A new route that does a hidden tool's work is gated: in its handler with
+    # main._refuse_hidden_tool, or in main._LINUX_HIDDEN_ROUTES. Any other is listed above.
+    assert sorted(served - gated - UNGATED_CHANGES) == []
+    assert sorted(UNGATED_CHANGES - served) == []
 
 
 def test_every_gated_tool_is_hidden_on_linux_with_a_reason():
