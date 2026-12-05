@@ -506,3 +506,55 @@ def test_a_dated_and_an_undated_match_ask_which(store, monkeypatch):
     when = time.strftime("%Y-%m-%dT%H:%M", time.localtime(time.time() + 86400))
     result = _update(monkeypatch, sent, _verified, title="plumber", when_iso=when)
     assert "Several reminders match" in result and "(no due date)" in result and sent == []
+
+
+# --- the native receipt for an undated update is recorded ----------------------------------
+
+def _claimed_undated_update(store, due):
+    import uuid
+    action_id = uuid.uuid4().hex[:12]
+    payload = store.calendar_payload("update_reminder", {
+        "type": "update_reminder", "action_id": action_id, "source_id": "u1",
+        "expected_title": "Water the ferns", "expected_due_ts": None,
+        "title": "Water the ferns", "due_ts": due})
+    event = store.enqueue_event(payload, dedupe_key="action:" + action_id,
+                                target={"type": "verified_reminder"},
+                                expires_at=time.time() + 600)
+    claim = store.claim_calendar_action(event["id"], "update_reminder", action_id, payload)
+    assert claim["execute"] is True
+    receipt = {"ok": True, "status": "succeeded", "error": "", "source_id": "u1",
+               "title": "Water the ferns", "due_ts": due}
+    return action_id, event["id"], claim["claim_token"], receipt
+
+
+def _active(store, source_id):
+    return [dict(r) for r in store._db.execute(
+        "SELECT title,when_ts FROM commitments WHERE source='reminders' AND source_id=? "
+        "AND status='active'", (source_id,)).fetchall()]
+
+
+def test_the_receipt_for_an_undated_update_is_recorded_and_the_reminder_becomes_dated(store):
+    assert _post(_body([_item("u1", "Water the ferns"), _item("u2", "Return the drill")])).status_code == 200
+    due = float(int((time.time() + 86400) // 60) * 60)
+    _, event_id, token, receipt = _claimed_undated_update(store, due)
+    assert store.complete_calendar_action(event_id, "update_reminder", token, receipt) is True
+    assert store.event(event_id)["result"]["status"] == "succeeded"
+    assert _titles(store) == ["Return the drill"]
+    assert store.undated_view()["stored"] == 1
+    assert _active(store, "u1") == [{"title": "Water the ferns", "when_ts": due}]
+    # A later complete read carries the now-dated reminder; it is synced, not skipped.
+    assert _post(_body([_item("u2", "Return the drill")],
+                       events=[_dated("u1", "Water the ferns", when=due)])).status_code == 200
+    assert _active(store, "u1") == [{"title": "Water the ferns", "when_ts": due}]
+
+
+def test_the_app_can_post_the_receipt_for_an_undated_update(store):
+    assert _post(_body([_item("u1", "Water the ferns")])).status_code == 200
+    due = float(int((time.time() + 86400) // 60) * 60)
+    action_id, event_id, token, receipt = _claimed_undated_update(store, due)
+    response = TestClient(main.app, raise_server_exceptions=False).post(
+        "/assistant/action_result",
+        json={"action_id": action_id, "event_id": event_id, "kind": "update_reminder",
+              "claim_token": token, "result": receipt})
+    assert response.status_code == 200, response.text
+    assert response.json()["recorded"] is True

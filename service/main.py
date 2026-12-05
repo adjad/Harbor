@@ -5143,7 +5143,7 @@ async def assistant_action_result(body: dict[str, Any]) -> dict[str, Any]:
         try:
             result = assistant_store.calendar_result(body["kind"], body["result"], row["payload"])
             assistant_store.complete_calendar_action(row["id"], body["kind"], body["claim_token"], result)
-        except (KeyError, ValueError) as exc:
+        except (KeyError, TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         needs_readback = (row["target"].get("type") == "verified_reminder"
                           and body["kind"] != "delete_reminder"
@@ -5200,7 +5200,7 @@ async def assistant_reconcile_reminder(event_id: str, body: dict[str, Any]) -> d
         result = assistant_store.calendar_result(body["kind"], body["result"], row["payload"])
         assistant_store.complete_calendar_action(event_id, body["kind"],
             body["claim_token"], result, reconcile=True)
-    except (KeyError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     from service.assistant.outbox import complete
     complete(body["action_id"], result)
