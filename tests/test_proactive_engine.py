@@ -217,6 +217,19 @@ def test_invented_source_ids_are_dropped(store):
     assert items[0]["quote"] in survivors[0]["item"]["lines"]
 
 
+def test_a_source_id_with_spaces_around_it_still_names_its_item():
+    sam = next(i for i in items_fixture() if i["who"] == "Sam Lee")
+    survivors = [{"item": sam, "result": FakeModel()._triage(sam["text"])}]
+    reply = json.dumps({"summary": "", "items": [
+        {"title": "Reply to Sam", "action": "reply", "why": "", "due": "", "sources": [" S1 "], "urgency": "high"}]})
+
+    async def padded(system, material, abort, tokens):
+        return reply
+    state, items, _ = asyncio.run(judge.judge(survivors, SCHEDULE, padded, lambda: False, now=NOW, tz=TZ))
+    assert state == "ok"
+    assert [i["sources"] for i in items if not i.get("unranked")] == [[sam["id"]]]
+
+
 def test_unparseable_judge_falls_back_to_rule_items(store):
     class Broken(FakeModel):
         def _judge(self, material):

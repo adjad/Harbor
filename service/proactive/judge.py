@@ -478,7 +478,7 @@ def validate(reply: str | None, ids: dict[str, dict], *, now: float, tz: str, sc
     for raw in data["items"][:MAX_ITEMS * 2]:
         if not isinstance(raw, dict) or not isinstance(raw.get("sources"), list):
             continue
-        known = [ids[s] for s in raw["sources"] if isinstance(s, str) and s.strip() in ids]
+        known = [ids[s.strip()] for s in raw["sources"] if isinstance(s, str) and s.strip() in ids]
         known = [k for k in known if k["kind"] in ("item", "reminder")]
         if not known:
             continue                                   # invented or calendar-only sources
