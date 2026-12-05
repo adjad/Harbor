@@ -1775,6 +1775,8 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
                 "app/Sources/HarborApp/QuickSettingsText.swift",
                 "app/Sources/HarborApp/StaleReminders.swift",
                 "app/Sources/HarborApp/NeedsYouActions.swift",
+                "app/Sources/HarborApp/NeedsYouSnooze.swift",
+                "app/Sources/HarborApp/UserHours.swift",
                 "app/Sources/HarborApp/Study.swift",
                 "app/Sources/HarborApp/WildcardTabs.swift", "app/Sources/HarborApp/IdeateKind.swift",
                 "app/Sources/HarborApp/TextMeFlow.swift",

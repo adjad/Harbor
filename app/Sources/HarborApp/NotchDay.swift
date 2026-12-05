@@ -81,21 +81,47 @@ struct NeedsYouInput: Equatable {
 
 /// What a Needs you row offers behind its ×. Clear only hides the row from
 /// Needs you (service/assistant/needs_you_api.py); the reminder itself stays.
-/// Mark done completes a reminder through the verified native path.
+/// Mark done completes a reminder through the verified native path. Later hides
+/// the row until tomorrow morning, on this Mac only (NeedsYouSnooze).
 enum NeedsYouRowAction: String, Equatable, CaseIterable {
-    case clear, markDone
+    case clear, markDone, later
 
-    var title: String { self == .clear ? "Clear" : "Mark done" }
+    var title: String {
+        switch self {
+        case .clear: return "Clear"
+        case .markDone: return "Mark done"
+        case .later: return "Later"
+        }
+    }
     /// Said while the service works on it.
-    var progress: String { self == .clear ? "Clearing…" : "Marking done…" }
-    /// The service path under /assistant/needs_you/<id>/.
-    var path: String { self == .clear ? "clear" : "done" }
+    var progress: String {
+        switch self {
+        case .clear: return "Clearing…"
+        case .markDone: return "Marking done…"
+        case .later: return "Hiding till tomorrow…"
+        }
+    }
+    /// The service path under /assistant/needs_you/<id>/. Later never posts.
+    var path: String {
+        switch self {
+        case .clear: return "clear"
+        case .markDone: return "done"
+        case .later: return ""
+        }
+    }
     func accessibilityLabel(_ text: String) -> String {
-        self == .clear ? "Clear \u{201C}\(text)\u{201D} from Needs you" : "Mark \u{201C}\(text)\u{201D} done in Reminders"
+        switch self {
+        case .clear: return "Clear \u{201C}\(text)\u{201D} from Needs you"
+        case .markDone: return "Mark \u{201C}\(text)\u{201D} done in Reminders"
+        case .later: return "Hide \u{201C}\(text)\u{201D} until tomorrow morning"
+        }
     }
     func help(_ text: String) -> String {
-        self == .clear ? "Hide this from Needs you. It stays in Reminders, and comes back if it changes."
-            : "Complete this reminder in Reminders"
+        switch self {
+        case .clear: return "Hide this from Needs you. It stays in Reminders, and comes back if it changes."
+        case .markDone: return "Complete this reminder in Reminders"
+        case .later: return "Later: hide this until tomorrow morning. It comes back by itself."
+        }
     }
 }
 
@@ -110,6 +136,10 @@ struct NeedsYouRow: Equatable, Identifiable {
     /// Where its answers go: <route>/<id>/clear|done. The Brief's Needs you
     /// rows by default; the proactive Brief's to-dos and threads have their own.
     var route = NeedsYouRow.needsYouRoute
+    /// What Later keys on when the row's wording isn't stable (`laterTied`);
+    /// nil keys it on `dismissalKey`, like Clear.
+    var laterKey: String? = nil
+
     /// A chat app's link that opens the chat this row is about, as the service sent it.
     var openURL: String? = nil
 
@@ -133,6 +163,27 @@ struct NeedsYouRow: Equatable, Identifiable {
 
     /// What a Clear hides: this id while it still says the same thing.
     var dismissalKey: String { id + "#" + (fingerprint ?? "") }
+
+    /// What a Later hides. A Needs you row's wording is built by rule from its
+    /// source ("2 texts from Mom", a reminder's title), so Later, like Clear,
+    /// lets it back early once it reads differently.
+    var snoozeKey: String { laterKey ?? dismissalKey }
+
+    /// This row with Later tied to its id and its own time (a to-do's due time,
+    /// a thread's last message) to the minute, not to its wording. The proactive
+    /// Brief's titles are written by the model and can be reworded by the next
+    /// cycle with nothing new; a new message or a moved due time still brings
+    /// the row back early. Clear keeps its own key.
+    func laterTied(to stamp: Double?) -> NeedsYouRow {
+        var row = self
+        row.laterKey = NeedsYouRow.laterKey(route: route, id: id, stamp: stamp)
+        return row
+    }
+
+    static func laterKey(route: String, id: String, stamp: Double?) -> String {
+        let minute = stamp.flatMap { $0.isFinite ? String(Int64(($0 / 60).rounded(.down))) : nil } ?? ""
+        return "later:" + route + "/" + id + "@" + minute
+    }
 
     /// The chat link to open, only when it is exactly the shape the service sends:
     /// a Slack message permalink, a Discord message link, or a whatsapp:// link.
