@@ -940,6 +940,40 @@ async def test_an_id_that_still_differs_after_a_refresh_is_failed(ticking, monke
     assert st.message("<lease-1@quayside.example>")["state"] == "done"      # the queue moved on
 
 
+async def test_an_id_that_matches_after_a_refresh_keeps_its_next_refresh(ticking, monkeypatch):
+    # <m5@x> read as another email once, the refresh fixed it, and its read then failed for
+    # another reason. When Mail's index moves again before the retry, that is a fresh move:
+    # it gets its own refresh instead of being charged as if the refresh had already run.
+    st = ticking
+    st.set_meta("last_index", str(NOW))
+    st.upsert_index([_row(5)], extract.tier, now=1)
+    own = RAW.replace(b"<lease-1@quayside.example>", b"<m5@x>")
+    bodies = [RAW, own, RAW]
+
+    async def index(days):
+        return [_row(5)], False
+
+    async def body(rowid):
+        return bodies.pop(0), ""
+
+    async def reply(msgs):
+        return "not json"
+
+    monkeypatch.setattr(runner, "read_index", index)
+    monkeypatch.setattr(runner, "read_body", body)
+    monkeypatch.setattr(runner, "_reply", reply)
+    await runner.tick(now=NOW + 1)                     # another email at ROWID 5: refresh
+    assert st.meta("last_index") == "0"
+    await runner.tick(now=NOW + 2)                     # the refresh
+    await runner.tick(now=NOW + 3)                     # <m5@x> itself, then a bad reply
+    assert st.message("<m5@x>")["attempts"] == 1 and st.meta("index_moved_key") == ""
+    later = st.message("<m5@x>")["next_at"] + 1
+    st.set_meta("last_index", str(later))
+    await runner.tick(now=later)                       # Mail's index moved again
+    assert st.meta("last_index") == "0"                # refreshed, not charged
+    assert st.message("<m5@x>")["attempts"] == 1
+
+
 async def test_reply_stands_down_for_remote_only_and_a_busy_model(monkeypatch, quiet):
     from service.inference import remote_policy
     monkeypatch.setattr(remote_policy, "remote_only_profile", lambda: object())
