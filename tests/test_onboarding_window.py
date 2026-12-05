@@ -498,7 +498,7 @@ def test_quit_and_reopen_from_system_settings_reopens_harbor_itself():
     # Every privacy page or prompt Harbor opens notes it first.
     perms = sources["Permissions.swift"]
     pane = _body(perms, "static func openSettingsPane(")
-    assert pane.index("PrivacyRelaunch.notePaneOpened()") < pane.index("NSWorkspace.shared.open(url)")
+    assert pane.index("PrivacyRelaunch.notePaneOpened(") < pane.index("NSWorkspace.shared.open(url)")
     for name, call in (("static func requestScreenRecording()", "CGRequestScreenCaptureAccess()"),
                        ("static func requestAccessibility()", "AXIsProcessTrustedWithOptions(")):
         body = _body(perms, name)

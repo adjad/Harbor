@@ -19,7 +19,7 @@ extension Notification.Name {
 ///     person to, so a switch that lands a moment later is caught.
 ///
 /// Read the current state with `AccessProbeMonitor.shared.state`. A change posts
-/// `.harborAccessProbeChanged`. After a return from System Settings where the probe
+/// `.harborAccessProbeChanged`. After a return from Full Disk Access's page where the probe
 /// still fails 10 seconds later, `reopenPromptVisible` turns on and the permission
 /// page offers a Reopen button (`reopenHarbor()`). Harbor never reopens on its own.
 @MainActor
@@ -98,8 +98,11 @@ final class AccessProbeMonitor: ObservableObject {
         guard let opened = PrivacyRelaunch.paneOpenedAt(), recent(opened),
               leftForSettingsFor == opened, returnHandledFor != opened else { return }
         returnHandledFor = opened
-        returnedAt = Date().timeIntervalSince1970
-        promptDismissed = false
+        // The prompt reads Full Disk Access's probe: only that page's trip arms it.
+        if PrivacyRelaunch.paneWasFullDiskAccess() {
+            returnedAt = Date().timeIntervalSince1970
+            promptDismissed = false
+        }
         for seconds in Self.returnChecks {
             Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
