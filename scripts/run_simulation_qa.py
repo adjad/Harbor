@@ -1083,6 +1083,8 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_packaging.py",
     "tests/test_linux_locks.py",
     "tests/test_linux_skips.py",
+    # Linux: routes that do a hidden Mac-only tool's work refuse before anything runs.
+    "tests/test_linux_hidden_routes.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",
