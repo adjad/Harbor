@@ -186,6 +186,86 @@ class PipelineTests(unittest.TestCase):
                     p.validate_structure(bundle, self.meta)
                 path.unlink()
 
+    # --- bytecode shipped in the bundle (pipeline.compile_bytecode) ---------------------
+
+    @staticmethod
+    def pyc_for(source: Path) -> Path:
+        # Spelled out, not cache_from_source: a PYTHONPYCACHEPREFIX in the test's own
+        # environment must not move where these bundle files go.
+        return source.parent / "__pycache__" / f"{source.stem}.{sys.implementation.cache_tag}.pyc"
+
+    def compiled(self, source: Path, mode):
+        import py_compile
+        return Path(py_compile.compile(str(source), cfile=str(self.pyc_for(source)),
+                                       invalidation_mode=mode, doraise=True))
+
+    def test_checked_hash_bytecode_beside_its_source_is_accepted(self):
+        import py_compile
+        bundle = self.fixture()
+        self.compiled(bundle / "Contents/Resources/backend/service/main.py",
+                      py_compile.PycInvalidationMode.CHECKED_HASH)
+        p.validate_structure(bundle, self.meta)
+
+    def test_bytecode_that_could_go_stale_or_stray_is_rejected(self):
+        import py_compile
+        for case in ("timestamp", "unchecked", "orphan", "outside backend", "loose"):
+            with self.subTest(case=case):
+                self.temp.cleanup()
+                self.temp = tempfile.TemporaryDirectory()
+                self.root = Path(self.temp.name)
+                bundle = self.fixture()
+                main = bundle / "Contents/Resources/backend/service/main.py"
+                if case in ("timestamp", "unchecked"):
+                    self.compiled(main, py_compile.PycInvalidationMode.TIMESTAMP if case == "timestamp"
+                                  else py_compile.PycInvalidationMode.UNCHECKED_HASH)
+                elif case == "orphan":
+                    self.compiled(main, py_compile.PycInvalidationMode.CHECKED_HASH).rename(
+                        main.parent / "__pycache__" / "gone.cpython-313.pyc")
+                elif case == "outside backend":
+                    other = bundle / "Contents/Resources/extra.py"
+                    other.write_text("x = 1\n")
+                    self.compiled(other, py_compile.PycInvalidationMode.CHECKED_HASH)
+                else:
+                    (main.parent / "main.pyc").write_bytes(b"\0" * 16)
+                with self.assertRaisesRegex(p.BuildError, "Unwanted bundle file"):
+                    p.validate_structure(bundle, self.meta)
+
+    def test_compile_bytecode_ships_checked_hash_bytecode_without_host_paths(self):
+        import marshal
+        backend = self.root / "Harbor.app/Contents/Resources/backend"
+        files = {"service/__init__.py": "", "service/mod.py": "VALUE = 'first'\n",
+                 ".venv/lib/python3.x/site-packages/dep/__init__.py": "X = 1\n",
+                 ".venv/lib/python3.x/site-packages/dep/tests/test_dep.py": "Y = 1\n",
+                 ".venv/lib/python3.x/site-packages/sympy/__init__.py": "Z = 1\n"}
+        for rel, text in files.items():
+            (backend / rel).parent.mkdir(parents=True, exist_ok=True)
+            (backend / rel).write_text(text)
+
+        class Runner:
+            def run(self, label, command, **_kw):
+                subprocess.run([str(c) for c in command], env=p.clean_env(), check=True,
+                               capture_output=True)
+        p.compile_bytecode(Runner(), Path(sys.executable), backend)
+
+        def pyc(rel):
+            return self.pyc_for(backend / rel)
+        for rel in ("service/mod.py", ".venv/lib/python3.x/site-packages/dep/__init__.py"):
+            data = pyc(rel).read_bytes()
+            self.assertEqual(int.from_bytes(data[4:8], "little"), 0b11, rel)      # checked-hash
+            filename = marshal.loads(data[16:]).co_filename
+            self.assertTrue(filename.startswith(p.BYTECODE_DISPLAY_ROOT + "/"), filename)
+            self.assertNotIn(str(self.root), filename)
+            self.assertIsNone(p.bundled_bytecode_problem(pyc(rel), self.root / "Harbor.app"))
+        for rel in (".venv/lib/python3.x/site-packages/dep/tests/test_dep.py",
+                    ".venv/lib/python3.x/site-packages/sympy/__init__.py"):
+            self.assertFalse(pyc(rel).exists(), rel)
+        # A source that changed after the build runs as written, not from the old bytecode.
+        (backend / "service/mod.py").write_text("VALUE = 'second'\n")
+        out = subprocess.run([sys.executable, "-c", "import service.mod as m; print(m.VALUE)"], cwd=backend,
+                             env={**p.clean_env(), "PYTHONDONTWRITEBYTECODE": "1"},
+                             capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(out, "second")
+
     def test_version_mismatch(self):
         bundle = self.fixture()
         with self.assertRaisesRegex(p.BuildError, "Info.plist mismatch"):

@@ -669,6 +669,69 @@ def source_files() -> list[Path]:
     return result
 
 
+# Bytecode shipped inside the signed bundle, beside the sources it was compiled from.
+#
+# The backend runs with PYTHONDONTWRITEBYTECODE=1 and no cache prefix
+# (BackendManager.backendEnvironment): a .pyc written beside the packaged sources would
+# break the signature, and a cache outside the bundle is a folder any program of this
+# user can write. Without bytecode, though, every start compiled the service, the
+# standard library and every dependency again: about 1 s of the service's ~1.5 s import
+# (docs/performance.md). Compiling here puts the .pyc files under the bundle's seal like
+# the .py files themselves, so nothing new is trusted. They are checked-hash .pyc:
+# Python hashes the source and uses the .pyc only when it matches, so a source that
+# differs is compiled from the source as before, never run from stale bytecode. The
+# names inside them are bundle paths, never this host's.
+BYTECODE_TREES = ("service", ".venv/lib")
+BYTECODE_DISPLAY_ROOT = "Harbor.app/Contents/Resources/backend"
+# Left source-only in the runtime: test suites, tools nothing imports, and the large
+# packages only the cloud Super Model's converter brings in (sympy alone would be
+# 40 MB of bytecode). They compile at first use, exactly as every module did before.
+BYTECODE_SKIP = (r"/(?:tests?|idlelib|tkinter|turtledemo|ensurepip|pydoc_data|lib2to3|pip|setuptools"
+                 r"|sympy|mpmath|coremltools|numpy|huggingface_hub)/")
+_COMPILE_BYTECODE = """
+import compileall, py_compile, re, sys
+root, display, skip = sys.argv[1], sys.argv[2], re.compile(sys.argv[3])
+mode = py_compile.PycInvalidationMode.CHECKED_HASH
+for tree in sys.argv[4:]:
+    ok = compileall.compile_dir(f"{root}/{tree}", ddir=f"{display}/{tree}", quiet=1,
+                                rx=None if tree == "service" else skip,
+                                invalidation_mode=mode, workers=1)
+    # A dependency file the interpreter cannot compile just stays source-only;
+    # every service module must compile.
+    if not ok and tree == "service":
+        sys.exit("service bytecode failed to compile")
+"""
+
+
+def compile_bytecode(runner, python, backend):
+    # -P -s rather than -I: the runner's clean environment is wanted here, for its
+    # PYTHONHASHSEED=0 (set and frozenset constants keep one order from build to build).
+    runner.run("compile-bytecode", [python, "-P", "-s", "-W", "ignore::SyntaxWarning", "-c", _COMPILE_BYTECODE, backend,
+                                    BYTECODE_DISPLAY_ROOT, BYTECODE_SKIP, *BYTECODE_TREES])
+
+
+def bundled_bytecode_problem(path: Path, bundle: Path) -> str | None:
+    """None when `path` (a .pyc or __pycache__ inside the bundle) is bytecode the build
+    put there: under the backend, in a __pycache__ beside its source, and checked-hash.
+    Anything else is a reason to refuse the bundle."""
+    backend = bundle / "Contents/Resources/backend"
+    if not path.is_relative_to(backend):
+        return "bytecode outside the backend"
+    if path.name == "__pycache__":
+        return None if path.is_dir() and not path.is_symlink() else "unexpected __pycache__ entry"
+    if path.parent.name != "__pycache__" or path.is_symlink() or not path.is_file():
+        return "bytecode outside a __pycache__ folder"
+    source = path.parent.parent / (path.name.split(".", 1)[0] + ".py")
+    if not source.is_file():
+        return "bytecode without its source"
+    with path.open("rb") as f:
+        header = f.read(16)
+    # PEP 552: flags 0b11 = hash-based and checked against the source at every import.
+    if len(header) < 16 or int.from_bytes(header[4:8], "little") != 0b11:
+        return "bytecode that is not checked-hash"
+    return None
+
+
 def assemble(runner, binary, destination, meta, offline=False, engine_app=None, google_client=None,
              uv_archive=None):
     bundle = destination / "Harbor.app"
@@ -719,6 +782,7 @@ def assemble(runner, binary, destination, meta, offline=False, engine_app=None, 
             entry.unlink()
     if not (embedded / "bin/python").exists():
         (embedded / "bin/python").symlink_to("python3")
+    compile_bytecode(runner, python, backend)
     docs = resources / "Documentation"
     docs.mkdir()
     for name in ("CHANGELOG.md", "docs/build-release.md"):
@@ -790,7 +854,10 @@ def validate_structure(bundle: Path, meta: dict):
                 raise BuildError(f"Non-relocatable symlink: {path.relative_to(bundle)}")
         elif path.is_file() and (path.stat().st_mode & 0o6000):
             raise BuildError("setuid/setgid file in artifact")
-        if path.name in (".DS_Store", "__pycache__", "pyvenv.cfg", ".env", ".git") or path.suffix in (".db", ".pyc", ".p12", ".p8"):
+        if path.name == "__pycache__" or path.suffix == ".pyc":
+            if (problem := bundled_bytecode_problem(path, bundle)) is not None:
+                raise BuildError(f"Unwanted bundle file ({problem}): {path.relative_to(bundle)}")
+        elif path.name in (".DS_Store", "pyvenv.cfg", ".env", ".git") or path.suffix in (".db", ".p12", ".p8"):
             raise BuildError(f"Unwanted bundle file: {path.relative_to(bundle)}")
     for name in ("Contents/MacOS/Harbor", "Contents/Resources/backend/.venv/bin/python"):
         if not os.access(bundle / name, os.X_OK):
