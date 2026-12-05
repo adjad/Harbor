@@ -381,13 +381,34 @@ def _light_candidates(items: list[dict], store) -> list[dict]:
     return out
 
 
-async def _light_add(items: list[dict], sched: dict, *, now: float, tz: str, store, abort) -> None:
-    """Auto-add in a light cycle (autoadd.step, texts only). Never fails the cycle."""
+def _read_chats(read, now: float, own: str) -> list[dict]:
+    """The picked chats' items (sources.chat_items), or none. Never fails the cycle."""
+    if read is None:
+        return []
+    try:
+        return [i for i in (read(now, own=own) or []) if isinstance(i, dict) and i.get("source") == "chats"]
+    except Exception:  # noqa: BLE001 — no chats this time; mail and texts stand
+        traceback.print_exc()
+        return []
+
+
+def _chat_candidates(chats) -> list[dict]:
+    """What auto-add may look at from the picked chats: each item `add_only`, with the neutral
+    reading. Never triaged, so never a card, a thread, a summary or a reply; plan_for's own
+    code decides everything (a line written to the owner, an explicit date in the sender's
+    words, after the yes to "add_chats", not withheld, secret or sensitive)."""
+    neutral = {"junk": False, "sensitive": False, "title": "", "summary": "", "asks_of_me": "", "fallback": True}
+    return [{"item": item, "add_only": True, "result": dict(neutral)} for item in chats or ()]
+
+
+async def _light_add(items: list[dict], sched: dict, *, now: float, tz: str, store, abort,
+                     chats: list[dict] = ()) -> None:
+    """Auto-add in a light cycle (autoadd.step, texts and picked chats only). Never fails the cycle."""
     try:
         from service.proactive import autoadd
         if not autoadd.enabled():
             return
-        candidates = _light_candidates(items, store)
+        candidates = _light_candidates(items, store) + _chat_candidates(chats)
         if not candidates or abort():
             return
         out = await autoadd.step(candidates, sched, now=now, tz=tz, store=store, abort=abort)
@@ -718,7 +739,7 @@ async def run_cycle(*, now: float | None = None, tz: str | None = None, account:
                     force: bool = False, patient: bool = False, reply_fn=None, abort=None,
                     collect=None, schedule_fn=None, store=None, resolve=None, linked: set[str] | None = None,
                     own: str | None = None, allowed: set[str] | None = None, freeze=None,
-                    deadline_fn=None, autoadd_fn=None, light: bool = False) -> dict:
+                    deadline_fn=None, autoadd_fn=None, light: bool = False, chat_collect=None) -> dict:
     """One full cycle. Every dependency can be injected (tests use a fake model
     and fixture sources); production reads the caches and the resident model.
     `light` makes no model call and leaves what the model wrote in place."""
@@ -733,7 +754,8 @@ async def run_cycle(*, now: float | None = None, tz: str | None = None, account:
                             deadline_fn=deadline_fn if deadline_fn is not None else
                             (_default_deadlines if schedule_fn is None else None),
                             autoadd_fn=autoadd_fn if autoadd_fn is not None else
-                            (_default_autoadd if schedule_fn is None else None), light=light)
+                            (_default_autoadd if schedule_fn is None else None), light=light,
+                            chat_collect=chat_collect)
     except Exception as exc:  # noqa: BLE001 — a failed cycle leaves the last good output in place
         traceback.print_exc()
         _status.update(state="error", error=type(exc).__name__, finished_at=time.time())
@@ -743,7 +765,8 @@ async def run_cycle(*, now: float | None = None, tz: str | None = None, account:
 
 
 async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, schedule_fn, store, resolve,
-                 linked, own, allowed, freeze, deadline_fn=None, autoadd_fn=None, light=False) -> dict:
+                 linked, own, allowed, freeze, deadline_fn=None, autoadd_fn=None, light=False,
+                 chat_collect=None) -> dict:
     from service.proactive.store import store as default_store
     store = store or default_store()
     now = time.time() if now is None else now
@@ -775,6 +798,10 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         except Exception:  # noqa: BLE001 — no list means the item stands
             pass
     items = await asyncio.to_thread(collect or (lambda n, z: sources.collect(n, z, counts=looked)), now, tz)
+    # Picked WhatsApp, Slack and Discord chats: auto-add only (_chat_candidates), never triage or a card.
+    # An injected collect (tests) reads none unless chat_collect is injected too.
+    chats = await asyncio.to_thread(_read_chats, chat_collect if chat_collect is not None else
+                                    (None if collect is not None else sources.chat_items), now, own)
     if account:
         items.sort(key=lambda i: str(i.get("account", "")).casefold() != account.casefold())
 
@@ -1000,7 +1027,8 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
     # on Calendar/Reminders through the verified writes, then a "Harbor did this"
     # card leads. Never once a turn has started; every write re-checks it.
     if not light:      # adding from mail and texts waits for a build
-        await _auto_add(cards_by_account, accounts, own, _add_candidates(items, actionable, store), sched,
+        await _auto_add(cards_by_account, accounts, own,
+                        _add_candidates(items, actionable, store) + _chat_candidates(chats), sched,
                         now=now, tz=tz, store=store,
                         abort=abort, autoadd_fn=None if yielded or abort() else autoadd_fn)
     else:
@@ -1008,7 +1036,7 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         # build. What it added, and an hour it just held (step 3), show their "Harbor did this"
         # card with Undo now, not at the next build.
         if autoadd_fn is not None and not (yielded or abort()):
-            await _light_add(items, sched, now=now, tz=tz, store=store, abort=abort)
+            await _light_add(items, sched, now=now, tz=tz, store=store, abort=abort, chats=chats)
         _merge_done(cards_by_account, accounts, own, store, now)
     # What Harbor looked at, bulk mail it skipped included. An injected collect
     # (tests) reports nothing (at most the reminders cap), so its items stand in.
@@ -1202,7 +1230,7 @@ def _default_deadlines(now: float, tz: str, skip: set[str], own: str, linked: se
     return deadlines.deadline_cards(rows, deadlines.default_day_state, now, tz, skip=skip)
 
 
-_OWNER_ONLY = ("messages", "notes", "reminders")
+_OWNER_ONLY = ("messages", "notes", "reminders", "chats")
 
 
 def account_list(own: str, linked: set[str], seen) -> list[str]:
