@@ -624,6 +624,51 @@ def test_a_clocked_deadline_is_reminded_the_morning_of_and_three_hours_before(st
     assert deleted == [("R-1", at(10, 30, 9)), ("R-2", at(10, 30, 20, 59))]
 
 
+@pytest.mark.parametrize("second", [{"ok": False, "status": "blocked", "error": "a turn started"},
+                                    {"ok": False, "status": "failed", "error": "app disconnected"}])
+@pytest.mark.usefixtures("mail_acts")
+def test_a_deadline_whose_second_alert_misses_keeps_the_first_as_harbors_with_undo(store, monkeypatch, second):
+    item = mail("Ed Park", "ed@nsu.example", "CMP 22 homework", "Hi all, HW4 due Friday Oct 30 11:59 PM. Good luck!")
+    sent, deleted = [], []
+
+    async def fake_request(kind, payload, **_):
+        if kind == "create_reminder":
+            sent.append(payload["due_ts"])
+            if len(sent) == 1:
+                return {"ok": True, "status": "succeeded", "source_id": "R-1", "title": payload["title"]}
+            return dict(second)
+        deleted.append((payload["source_id"], payload["expected_due_ts"]))
+        return {"ok": True, "status": "succeeded"}
+
+    import service.assistant.outbox as outbox
+    monkeypatch.setattr(outbox, "request", fake_request)
+    monkeypatch.setattr(autoadd, "_app_connected_now", lambda: True)
+    monkeypatch.setattr(autoadd, "_reminder_problem", lambda: None, raising=False)
+    monkeypatch.setattr(executor, "_reminder_problem", lambda: None)
+
+    class Real(Writers):
+        async def reminder(self, plan):
+            self.calls.append(("reminder", dict(plan)))
+            return await autoadd.create_reminder(plan)
+
+    out = step(store, survivors(item), Real())
+    assert sent == [at(10, 30, 9), at(10, 30, 20, 59)]
+    [record] = store.auto_added().values()
+    # The 9 AM reminder landed: it is Harbor's, shown with Undo, and never written again.
+    assert record["status"] == "added" and record["source_id"] == "R-1"
+    assert [r["source_id"] for r in record["reminders"]] == ["R-1"]
+    assert out["added"]
+    [card] = autoadd.done_cards(store, NOW)
+    assert card["meta"] == "ADDED · REMINDER"
+    assert "It's due Fri, Oct 30 at 11:59 PM; I'll remind you Fri, Oct 30 at 9 AM." in card["body"]
+    again = Real()
+    step(store, survivors(item), again,
+         existing=lambda n: [{"title": record["title"], "when_ts": at(10, 30, 9), "source": "reminders"}])
+    assert again.calls == [] and len(sent) == 2
+    assert asyncio.run(autoadd.undo(card, store))["ok"]
+    assert deleted == [("R-1", at(10, 30, 9))]
+
+
 # --- only what arrives after the yes --------------------------------------------------------
 
 def test_a_message_from_before_the_yes_stays_a_tap_card(store):

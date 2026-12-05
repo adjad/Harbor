@@ -910,6 +910,11 @@ async def create_reminder(plan: dict, *, action: str = "add") -> dict:
                                before_dispatch=check)
         result = result if isinstance(result, dict) else {"ok": False, "status": "unknown", "error": "unreadable"}
         if result.get("ok") is not True or not str(result.get("source_id") or "").strip():
+            if made and result.get("status") != "unknown":
+                # This alert surely did not land, but an earlier one did: that one is Harbor's
+                # add, with its card and an Undo that deletes exactly what landed.
+                return {**result, "ok": True, "status": "succeeded", "source_id": made[0]["source_id"],
+                        "title": made[0]["title"], "reminders": made, "partial": True}
             # One that landed before this miss is still Harbor's: undo finds it.
             return {**result, "ok": False, "reminders": made}
         made.append({"source_id": str(result["source_id"]).strip(), "due_ts": float(when),
@@ -1011,8 +1016,10 @@ def done_card(record: dict, now: float) -> dict:
         did = f"I added it for {when}."
     else:
         meta, title = "ADDED · REMINDER", f"Added {record['title']} to your reminders"
-        alerts = [r.get("due_ts") for r in record.get("reminders") or [] if isinstance(r, dict)]
-        if len(alerts) > 1:
+        alerts = [r.get("due_ts") for r in record.get("reminders") or []
+                  if isinstance(r, dict) and r.get("due_ts") is not None]
+        # Name the alerts whenever they differ from the deadline itself, even a lone 9 AM one.
+        if alerts and alerts != [record.get("due_ts")]:
             did = f"It's due {when}; I'll remind you {_alert_words(alerts, tz)}."
         else:
             did = f"I set a reminder for {when}."
