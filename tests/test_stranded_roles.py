@@ -40,6 +40,17 @@ def test_the_pre_release_folder_counts_as_the_tuned_gemma(engine):
     assert _resolved()["fast"] == PRE
 
 
+def test_an_8gb_mac_with_only_e2b_moves_the_base_roles_to_it(engine):
+    engine(catalog.GEMMA_E2B_MTP.id, owner="Jundot")
+    assert _resolved()["agent"] == catalog.GEMMA_E2B_MTP.id
+
+
+def test_the_tuned_gemma_wins_over_e2b_when_both_are_there(engine):
+    engine(catalog.GEMMA_E2B_MTP.id, owner="Jundot")
+    engine(TUNED)
+    assert _resolved()["agent"] == TUNED
+
+
 def test_base_on_disk_keeps_base(engine):
     engine(TUNED)
     engine(BASE, owner="Jundot")
@@ -85,3 +96,13 @@ def test_setup_token_and_the_apply_precondition_see_the_same_roles(engine, tmp_p
             config.set_roles({"fast": TUNED}, expected_configuration=expected, available_models=[])
     finally:
         config.models_config.cache_clear()
+
+
+def test_e2b_follows_e4b_thinking_rules():
+    # Same chat template bytes as E4B, so the same two rules: thinking off is honored on
+    # summaries, and the step after a tool result keeps thinking on.
+    e2b, e4b = catalog.GEMMA_E2B_MTP.id, catalog.GEMMA_E4B_MTP.id
+    template = lambda files: next(f for f in files if f[0] == "chat_template.jinja")   # noqa: E731
+    assert template(catalog.GEMMA_E2B_FILES) == template(catalog.GEMMA_HARBOR_FILES)
+    assert config.thinking_after_tool_required(e2b) and config.thinking_after_tool_required(e4b)
+    assert config.no_thinking_kwargs(e2b) == config.no_thinking_kwargs(e4b) != {}

@@ -1,6 +1,7 @@
 """What Mac Harbor is running on, so setup can recommend a model that fits."""
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -51,12 +52,32 @@ def _linux_hardware(proc: Path = Path("/proc")) -> Hardware:
     return Hardware(chip=chip or "Unknown CPU", ram_gb=max(ram_gb, 0))
 
 
+# Testing only: HARBOR_SIMULATE_MEMORY_GB=8 makes Harbor size itself as if the Mac had
+# that much memory (setup's model choice, the engine's memory ceiling, the memory
+# saver), so the 8 GB tier can be tried on a bigger Mac. It never raises a reading:
+# a value above the real memory is ignored.
+SIMULATE_MEMORY_ENV = "HARBOR_SIMULATE_MEMORY_GB"
+
+
+def simulated_memory_bytes(real_bytes: int) -> int:
+    """`real_bytes`, or less when HARBOR_SIMULATE_MEMORY_GB asks for a smaller Mac. Pure
+    apart from the environment read."""
+    raw = os.environ.get(SIMULATE_MEMORY_ENV, "").strip()
+    try:
+        wanted = int(raw) * 2**30 if raw else 0
+    except ValueError:
+        return real_bytes
+    if wanted <= 0 or (real_bytes > 0 and wanted >= real_bytes):
+        return real_bytes
+    return wanted
+
+
 def detect_hardware(run: Runner = _sysctl) -> Hardware:
     """Never raises: an unreadable value degrades to the most cautious tier."""
     if hostplatform.IS_LINUX and run is _sysctl:
         return _linux_hardware()
     try:
-        ram_gb = round(int(run(["hw.memsize"])) / 2**30)
+        ram_gb = round(simulated_memory_bytes(int(run(["hw.memsize"]))) / 2**30)
     except (ValueError, OSError, subprocess.SubprocessError):
         ram_gb = 0
     try:

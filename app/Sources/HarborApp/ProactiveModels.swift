@@ -1135,8 +1135,8 @@ extension BriefReady {
     static let thisWeekWindow: Double = 7 * 86_400
     /// An email to read this recent stays in This week; older, Whenever.
     static let freshReadWindow: Double = 2 * 86_400
-    /// Rows a column shows before its "+N more".
-    static let columnRows = 6
+    /// Rows a column shows at once; the rest scroll, under an "N more" button.
+    static let columnRows = 3
 
     /// A drafted reply always waits on you: Act now.
     static func column(card: ProactiveCard) -> EmailColumn { .actNow }
