@@ -608,12 +608,15 @@ struct ProactiveBriefSection: View, Equatable {
         }
     }
 
-    /// On the Emails tab the board takes the whole width: YOUR LISTS (the
-    /// calendar line, to-dos, school, texts) is Day's, so only the mail's own
-    /// foot stays: how many the service left out, and the skipped newsletters.
+    /// On the Emails tab the person chose, the board takes the whole width:
+    /// YOUR LISTS (the calendar line, to-dos, school, texts) is Day's, so only
+    /// the mail's own foot stays: how many the service left out, and the
+    /// skipped newsletters. Shown because nothing else is ready, the board sits
+    /// beside YOUR LISTS, as texts live nowhere else (BriefReady.emailsAlone).
     @ViewBuilder private func zonePair(_ shown: ProactiveState) -> some View {
         let held: Ready = ready(shown)
-        let emails: Bool = chosenTab(held) == .emails
+        let emails: Bool = BriefReady.emailsAlone(chosen: actions.readyTab.flatMap(BriefReady.Tab.init(rawValue:)),
+                                                  shown: chosenTab(held))
         Group {
             if emails {
                 VStack(alignment: .leading, spacing: 10) {

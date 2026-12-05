@@ -1119,6 +1119,12 @@ extension BriefReady {
         return chosen ?? .ready
     }
 
+    /// Whether the Emails tab has the Brief to itself, YOUR LISTS and the footer
+    /// left out: only when it is showing because the person chose it. Shown
+    /// because nothing else is ready, it sits beside YOUR LISTS, so texts,
+    /// to-dos and school stay in reach.
+    static func emailsAlone(chosen: Tab?, shown: Tab?) -> Bool { chosen == .emails && shown == .emails }
+
     /// REPLY when it needs an answer, else TO READ.
     static func emailTag(_ thread: ProactiveThread) -> String { thread.needsReply ? "REPLY" : "TO READ" }
 

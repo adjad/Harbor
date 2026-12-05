@@ -584,6 +584,18 @@ struct ProactiveChecks {
         check(BriefReady.otherTodos(todoAll).map { $0.id } == ["q4"], "otherTodos keeps only the non-email to-dos")
         check(BriefReady.tab(chosen: nil, readyItems: 0, emails: 1) == .emails && BriefReady.tab(chosen: .ready, readyItems: 0, emails: 1) == .emails,
               "one drafted email is enough for the tabs; with Ready empty, Emails is the default")
+        // Shown because nothing else is ready, the Emails tab sits beside YOUR LISTS, so texts,
+        // to-dos and school stay in reach; only an Emails tab the person chose has the Brief to itself.
+        let forcedTab = BriefReady.tab(chosen: .ready, readyItems: 0, emails: 1)
+        check(forcedTab == .emails && !BriefReady.emailsAlone(chosen: .ready, shown: forcedTab)
+                && !BriefReady.emailsAlone(chosen: nil, shown: BriefReady.tab(chosen: nil, readyItems: 0, emails: 1)),
+              "an Emails tab shown because Ready is empty keeps YOUR LISTS and the footer")
+        check(BriefReady.emailsAlone(chosen: .emails, shown: BriefReady.tab(chosen: .emails, readyItems: 3, emails: 2))
+                && BriefReady.emailsAlone(chosen: .emails, shown: BriefReady.tab(chosen: .emails, readyItems: 0, emails: 2)),
+              "a chosen Emails tab has the Brief to itself")
+        check(!BriefReady.emailsAlone(chosen: .emails, shown: BriefReady.tab(chosen: .emails, readyItems: 3, emails: 0))
+                && !BriefReady.emailsAlone(chosen: .ready, shown: .ready),
+              "with no email open, or Ready showing, the lists stay")
 
         // The Emails tab as a board: Act now, This week, Whenever.
         let boardNow: Double = 1_800_000_000
