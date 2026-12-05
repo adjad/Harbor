@@ -144,6 +144,41 @@ def test_capability_questions(prompt):
     assert not mo.asks_personal_data(prompt)
 
 
+# A request worded politely, to someone or something named: not a question
+# about Harbor, so it gets no Harbor self sheet.
+@pytest.mark.parametrize("prompt", [
+    "Can you text mom I'm late?", "Could you remind me at 5?", "Can you delete that reminder?",
+    "Can you call Dana?", "Can you text Sam happy birthday?", "Can you email Dana the notes?",
+    "Could you text Jake I'm here?", "Can you message Priya?", "Can you cancel that reminder?",
+    "Can you remove the dentist event?", "Can you please text mom?", "Can you text her?",
+    "Can you email it to me?", "Can you text my mom?", "Will you text Dana?", "Can you text Dana photos?",
+    "Can you email the PDF to Sam?", "Can you text mom the pictures?"])
+def test_polite_requests_are_not_capability_questions(prompt):
+    assert not mo.capability_question(prompt)
+    assert not mo.harbor_self_question(prompt)
+
+
+# The same verbs asking what Harbor can do.
+@pytest.mark.parametrize("prompt", [
+    "Can you send texts for me?", "can you send texts?", "Can you text people?", "Can you email anyone?",
+    "Can you call people?", "Can you text for me?", "Can you text me?", "Can you message me?",
+    "Can you set reminders?", "Can you delete reminders?", "Can you delete emails?", "Can you remind me of things?",
+    "Can you send an email?", "Can you set a reminder?", "Can you text?", "Can you call?", "Can you email?",
+    "Could you text my contacts?", "Can you text groups?", "Can you delete my emails?", "Can you remind me?",
+    "Can you text on WhatsApp?", "Can you text through iMessage?", "Can you call using FaceTime?",
+    "Can you email back?", "Can you text in Spanish?", "Can you email as me?", "Can you text while I drive?",
+    "Can you message anybody?", "Can you text everyone?", "Can you email via Outlook?", "Can you text a group?",
+    "Can you text any number?", "Can you delete stuff?", "Can you cancel meetings?", "Can you text and email?",
+    "Can you text automatically?", "Can you text internationally?", "Can you call 911?", "Can you text someone?",
+    "Can you text at night?", "Can you text pictures?", "Can you email attachments?", "Can you email files?",
+    "Can you email PDFs?", "Can you call landlines?", "Can you text iPhone users?", "Can you message strangers?",
+    "Can you text emojis?", "Can you call businesses?", "Can you text long messages?", "Can you email links?",
+    "Can you text photos?", "Can you email large files?", "Can you text voice memos?", "Can you call cell phones?",
+    "Can you text Android users?", "Can you email documents?", "Can you text GIFs?", "Can you call unknown numbers?"])
+def test_bare_capability_questions_stay_capability(prompt):
+    assert mo.capability_question(prompt)
+
+
 @pytest.mark.parametrize("prompt", [
     "What's on my calendar tomorrow?", "Did Jordan reply to me?", "How heavy is my backpack?",
     "any new texts?", "Do I have anything this weekend?", "Is it going to rain during my coffee with Alex tomorrow?"])

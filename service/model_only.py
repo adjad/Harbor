@@ -1785,6 +1785,24 @@ _DATA_REQUEST = re.compile(
     re.I)
 
 
+# "Can you text mom I'm late?", "Could you remind me at 5?", "Can you delete
+# that reminder?": a request worded politely, aimed at someone or something
+# named. Short, so the last rule of capability_question took them for questions
+# about Harbor. "Can you text people?", "Can you remind me?" and "Can you
+# delete reminders?" still ask what Harbor can do, as do a kind of thing or of
+# person as the object ("Can you email PDFs?", "Can you text iPhone users?",
+# "Can you text long messages?").
+_POLITE_REQUEST = re.compile(
+    r"^(?:can|could|will|would)\s+(?:you|u)\s+(?:please\s+)?"
+    r"(?:(?:text|i?message|e-?mail|call)\s+(?!(?:me|myself|us|people|anyone|anybody|someone|somebody|others|"
+    r"everyone|everybody|contacts?|groups?|texts?|messages?|e-?mails?|for|from|on|in|at|with|through|using|via|"
+    r"over|as|while|when|if|back|again|and|or|automatically|internationally|a|an|any|my\s+contacts|"
+    r"pictures?|photos?|pics?|images?|videos?|files?|attachments?|links?|pdfs?|documents?|docs?|emojis?|gifs?|"
+    r"landlines?|numbers?|strangers?|business(?:es)?|users?|phones?|iphones?|androids?|cell|mobile|voice|"
+    r"long|short|large|big|international|foreign|unknown|multiple|several|many)\b)[a-z]"
+    r"|remind\s+me\s+(?:at|in|on|to|that)\b|(?:delete|remove|cancel)\s+(?:that|this|the)\b)", re.I)
+
+
 def data_request(prompt: str) -> bool:
     """A polite request for the user's own data ("Can you check my notes?",
     "What can you find in my emails?"), not a question about Harbor."""
@@ -1812,6 +1830,8 @@ def capability_question(prompt: str) -> bool:
     if re.search(r"\bwhat\s+are\s+you\s+(?:able|good|capable)\b|\bwhat\s+do\s+you\s+(?:do|know how)\b"
                  r"|\b(?:do|does)\s+(?:you|harbor)\s+have\s+access\b|\bare\s+you\s+able\s+to\b", text):
         return True
+    if _POLITE_REQUEST.match(text):
+        return False
     words = re.findall(r"[a-z']+", text)
     return bool(re.match(r"^(?:can|could|will|do|are)\s+you\b", text) and len(words) <= 6
                 and not _TIME_WORDS.search(text))
