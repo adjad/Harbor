@@ -949,14 +949,22 @@ def _hm(when: datetime) -> str:
     return when.strftime("%H:%M" if _uses_24_hour() else "%-I:%M %p")
 
 def _clock(ts: float, now: float) -> str:
-    """A wall-clock time, marked "Yesterday" when it isn't today's.
+    """A wall-clock time, with its day when it isn't today's: "Yesterday",
+    the weekday within the last week, else the date.
 
-    The mail and message windows are the last 24 HOURS, so a bare "10:53 PM"
-    sat in the same list as this morning's rows with nothing to separate them.
+    The Messages section reaches back days (a week for an unanswered text), so
+    a bare "10:53 PM" or a blanket "Yesterday" would misdate older rows.
     """
     when = datetime.fromtimestamp(ts)
     label = _hm(when)
-    return label if when.date() == datetime.fromtimestamp(now).date() else f"Yesterday {label}"
+    days = (datetime.fromtimestamp(now).date() - when.date()).days
+    if days == 0:
+        return label
+    if days == 1:
+        return f"Yesterday {label}"
+    if 1 < days < 7:
+        return f"{when.strftime('%A')} {label}"
+    return f"{when.strftime('%b')} {when.day} {label}"
 
 
 def _kinds(item: dict) -> set[str]:
