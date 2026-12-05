@@ -1823,6 +1823,17 @@ struct DayTimeline: Equatable {
         return due
     }
 
+    /// The one red line under a Day row whose own button didn't go through: Done
+    /// on a reminder (Needs you; a failed one also takes Done away), Done or Plan
+    /// time on a to-do, or Cancel's Delete. The first with something to say, in
+    /// that order; nil when nothing failed.
+    static func actionFailure(needFailure: String?, todoError: String?, cancelFailure: String?) -> String? {
+        for text in [needFailure, todoError, cancelFailure] {
+            if let text, !text.isEmpty { return text }
+        }
+        return nil
+    }
+
     /// Whether the day already has an active task for this need (its title, or
     /// "Review: " and its title), so a second Plan time can't add a duplicate.
     static func alreadyPlanned(_ title: String, tasks: [(title: String, active: Bool)]) -> Bool {

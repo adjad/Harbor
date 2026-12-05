@@ -208,6 +208,9 @@ struct NotchDayView: View {
             guard !before.isSubset(of: now) else { return }
             Task { await today.refresh(afterMutation: true); model.onResize() }
         }
+        // A row's Done or Plan time that failed grows the row by its red line.
+        .onChange(of: needActions.failures) { _, _ in model.onResize() }
+        .onChange(of: proactive.todoErrors) { _, _ in model.onResize() }
     }
 
     /// Above everything, the whole width: notices, the check-in.
@@ -857,9 +860,18 @@ struct NotchDayView: View {
     private func fitRow(_ row: DayFitRow) -> some View {
         let todo = proactiveTodo(row.todoID)
         let busy = row.todoID.map { proactive.todoBusy.contains($0) } ?? false
+        // Why its Done or Add to Day didn't go through.
+        let failure: String? = row.todoID.flatMap { proactive.todoErrors[$0] }
+            ?? (row.taskID != nil ? proactive.todoErrors[row.id] : nil)
         return HStack(alignment: .center, spacing: 9) {
             Image(systemName: row.symbol).font(.harbor(size: 11)).foregroundStyle(Theme.textMuted).frame(width: 15)
-            fitText(row)
+            VStack(alignment: .leading, spacing: 1) {
+                fitText(row)
+                if let failure {
+                    Text(failure).font(.harbor(size: 11)).foregroundStyle(Theme.bad)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Spacer(minLength: 6)
             if let todo {
                 if busy {
@@ -1100,6 +1112,7 @@ struct NotchDayView: View {
     /// beyond what it is: nil for a row with nothing to report.
     private func laterStatus(_ item: DayItem) -> (text: String, failed: Bool)? {
         if let status = cancelStatus(item) { return status }
+        if let failure = actionFailure(item) { return (failure, true) }
         if let id = item.blockID, let block = plan?.displayBlocks.first(where: { $0.id == id }),
            let warning = block.warnings.lazy.compactMap(DayTimeline.plainWarning).first {
             return (warning, false)
@@ -1458,6 +1471,13 @@ struct NotchDayView: View {
                     .lineLimit(1).truncationMode(.tail)
                     .transition(.opacity)
             }
+            // Why the row's own Done, Plan time or Cancel didn't go through.
+            if let failure = actionFailure(item) {
+                Text(failure).font(.harbor(.footnote))
+                    .foregroundStyle(Theme.bad)
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    .transition(.opacity)
+            }
         }
         .animation(Theme.Motion.panel(reduceMotion: reduceMotion), value: calendarShow(item))
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1474,6 +1494,7 @@ struct NotchDayView: View {
         if !what.isEmpty { parts.append(what) }
         if let covers = schoolCovers(item), !covers.isEmpty { parts.append(covers) }
         if let line = calendarLine(item), !line.text.isEmpty { parts.append(line.text) }
+        if let failure = actionFailure(item) { parts.append(failure) }
         var spoken: String = parts.joined(separator: ", ")
         if item.members.count > 1 {
             let titles: [String] = item.members.map(\.title)
@@ -1854,6 +1875,15 @@ struct NotchDayView: View {
         guard let need = need(for: item),
               DayReminderCancel.isCancellable(id: need.id, source: need.source, due: need.due_ts) else { return nil }
         return need
+    }
+
+    /// Why the row's own Done, Plan time or Cancel didn't go through, or nil
+    /// (DayTimeline.actionFailure). The same models as the Brief's, so a Done
+    /// that failed there, and took Day's Done away, says why here too.
+    private func actionFailure(_ item: DayItem) -> String? {
+        DayTimeline.actionFailure(needFailure: item.needID.flatMap { needActions.failures[$0] },
+                                  todoError: item.todoID.flatMap { proactive.todoErrors[$0] },
+                                  cancelFailure: cancellableReminder(item).flatMap { cancelFailed[$0.id] })
     }
 
     /// Cancel's one question, in the row: nothing is deleted until Delete.

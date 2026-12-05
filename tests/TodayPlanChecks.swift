@@ -991,6 +991,24 @@ struct TodayPlanChecks {
               "A confirmed delete is quiet; anything else says why")
     }
 
+    /// A Day row whose own Done, Plan time or Cancel failed says why in one red line;
+    /// a failed Done otherwise just lost its button.
+    @MainActor static func dayActionFailureChecks() {
+        let unknown = "Harbor didn't hear back, so it may or may not be done. Check Reminders."
+        check(DayTimeline.actionFailure(needFailure: nil, todoError: nil, cancelFailure: nil) == nil,
+              "a row whose buttons all went through has no failure line")
+        check(DayTimeline.actionFailure(needFailure: unknown, todoError: nil, cancelFailure: nil) == unknown,
+              "a reminder's Done that ended unknown says to check Reminders")
+        check(DayTimeline.actionFailure(needFailure: nil, todoError: "That didn't save.", cancelFailure: nil) == "That didn't save.",
+              "a to-do's Done or Plan time that failed says so")
+        check(DayTimeline.actionFailure(needFailure: nil, todoError: nil, cancelFailure: "Reminders didn't confirm the delete (500).")
+              == "Reminders didn't confirm the delete (500).", "a Cancel that failed says so beyond its tooltip")
+        check(DayTimeline.actionFailure(needFailure: unknown, todoError: "That didn't save.", cancelFailure: "x") == unknown,
+              "one line: the reminder's Done first")
+        check(DayTimeline.actionFailure(needFailure: "", todoError: nil, cancelFailure: "Not deleted.") == "Not deleted.",
+              "an empty message is no failure")
+    }
+
     @MainActor static func dayPlanHoldChecks() {
         check(DayPlanHold.pick(cached: "wed", previous: "tue") == "wed"
               && DayPlanHold.pick(cached: nil, previous: "tue") == "tue"
@@ -1484,6 +1502,7 @@ struct TodayPlanChecks {
 
     static func main() async throws {
         await reminderCancelChecks()
+        await dayActionFailureChecks()
         try await cacheFirstChecks()
         await dayPlanHoldChecks()
         try diskCacheWriteChecks()
