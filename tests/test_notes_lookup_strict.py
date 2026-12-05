@@ -150,6 +150,33 @@ def test_strict_does_not_match_a_term_inside_another_word():
     assert "Border notes" not in search(query="order", strict=True)
 
 
+# A word written with a hyphen is the same word as its joined spelling, both
+# ways (phones autocorrect "wifi" to "Wi-Fi"); "order" still never meets "border".
+HYPHEN_WIFI = (NOW - 600, "Home", "House", "Wi-Fi password: blue-otter-42")
+JOINED_WIFI = (NOW - 600, "Home", "House", "wifi password: blue-otter-42")
+
+
+@pytest.mark.parametrize("note,query", [
+    (HYPHEN_WIFI, "wifi password"),
+    (JOINED_WIFI, "Wi-Fi password"),
+    (HYPHEN_WIFI, "Wi-Fi password"),
+    ((NOW - 600, "Home", "House", "Wi Fi password: blue-otter-42"), "Wi-Fi password"),
+])
+def test_a_hyphenated_word_meets_its_joined_spelling(note, query):
+    load(note, RECENT_GROCERY)
+    out = search(query=query, strict=True)
+    assert "Title: Home" in out and "blue-otter-42" in out
+    assert "Groceries" not in out
+
+
+def test_email_meets_e_mail_and_order_still_misses_border():
+    assert notes_tools.all_terms_match(notes_tools.significant_terms("email"), "x", "", "E-mail from Lee")
+    assert notes_tools.all_terms_match(notes_tools.significant_terms("e-mail"), "x", "", "email from Lee")
+    assert not notes_tools.all_terms_match(["order"], "x", "", "cross-border trip")
+    # A joined query word is one word: "wifi" needs both halves, not either.
+    assert not notes_tools.all_terms_match(notes_tools.significant_terms("Wi-Fi"), "x", "", "Hi-Fi speaker")
+
+
 def test_vague_browse_request_still_lists_recent_notes():
     load(OLD_ORDER, RECENT_GROCERY, RECENT_TRIP)
     out = search(query="recent notes", strict=True)

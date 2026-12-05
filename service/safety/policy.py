@@ -520,6 +520,9 @@ def _path_forms(raw: str) -> list[str]:
     directory because tools resolve them against the latter). macOS's /etc, /var
     and /tmp are links into /private, so a resolved path also gets its /private
     prefix removed, which is the spelling the rules are written in.
+    /System/Volumes/Data/... is a firmlink to the same file as /..., in any
+    letter case, and resolving keeps it as written, so it is also judged
+    without that prefix.
     """
     forms = {raw}
     expanded = os.path.expanduser(raw)
@@ -533,6 +536,12 @@ def _path_forms(raw: str) -> list[str]:
         forms.add(resolved)
         if resolved.startswith("/private/"):
             forms.add(resolved[len("/private"):])
+    for form in list(forms):
+        if form.casefold().startswith("/system/volumes/data/"):
+            bare = form[len("/System/Volumes/Data"):]
+            forms.add(bare)
+            if bare.casefold().startswith("/private/"):
+                forms.add(bare[len("/private"):])
     return sorted(forms)
 
 
@@ -572,6 +581,18 @@ def _speech_save_problem(args: dict) -> str | None:
     return None
 
 
+def office_output_path(target: Path, suffix: str) -> Path:
+    """The file write_document/spreadsheet_ops save for `target`: `suffix` in
+    place of a real extension ("notes.txt"), added after a name that only has a
+    dot in it ("Notes for Dr. Kim", "Plan v2.1 draft"). Shared by the tools and
+    the floor so both judge the same file."""
+    if target.suffix.lower() == suffix:
+        return target
+    if re.fullmatch(r"\.(?=[0-9]*[A-Za-z])[A-Za-z0-9]{1,5}", target.suffix):
+        return target.with_suffix(suffix)
+    return target.with_name(target.name + suffix)
+
+
 def _derived_path_operands(tool: str | None, args: dict):
     """Mirror deterministic output naming, without importing/executing tools.
 
@@ -593,9 +614,7 @@ def _derived_path_operands(tool: str | None, args: dict):
             return
         target = Path(args["path"]).expanduser()
         suffix = ".docx" if tool == "write_document" else ".xlsx"
-        if target.suffix.lower() != suffix:
-            target = target.with_suffix(suffix)
-        yield "derived output", str(target)
+        yield "derived output", str(office_output_path(target, suffix))
     elif tool == "move_path":
         if not isinstance(args.get("source"), str) or not isinstance(args.get("destination"), str):
             return
@@ -1662,6 +1681,9 @@ _UNGRANTABLE_SHELL_PROGRAMS = frozenset({
     "uv", "uvx", "pipx", "curl", "wget", "open", "env", "xargs", "exec", "command",
     "nohup", "time", "nice", "eval", "source", ".", "find", "awk", "make", "shortcuts",
     "automator", "sudo", "doas", "su",
+    # Wrappers that start the command after them (the never-run unwrapper's list).
+    "caffeinate", "arch", "timeout", "gtimeout", "watch", "busybox", "builtin", "script",
+    "sandbox-exec", "stdbuf", "unbuffer", "chronic", "pkexec", "noglob",
 })
 
 

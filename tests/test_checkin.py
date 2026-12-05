@@ -459,6 +459,15 @@ def test_move_suggestions_find_free_time_around_the_day(store):
     assert len(got) == 3 and got[2][0].startswith("Wednesday")
 
 
+def test_move_suggestion_reason_never_names_the_event_being_moved(store):
+    """The slot that opens right where the event ends is not "after" the event itself."""
+    monday = "2026-10-19"
+    events(store, ("oh", "Office Hours", at(monday, 9, 30), at(monday, 10, 30)))
+    result = C.move_suggestions(store, C.find_event(store, "oh", monday, ZONE), ZONE, now=at("2026-10-18", 18))
+    got = [(s["label"], s["reason"]) for s in result["suggestions"]]
+    assert got[0] == ("Monday 10:30 AM", "Later that day")
+
+
 def test_move_suggestions_respect_working_hours_and_learned_windows(store):
     monday = "2026-10-19"
     events(store, ("oh", "Office Hours", at(monday, 16), at(monday, 17)))

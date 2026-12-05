@@ -161,13 +161,13 @@ class GeminiProfile(RemoteFixture):
 
     def test_connect_accepts_gemini_and_its_listing_proves_the_key(self):
         from service import main
-        from tests.test_cloud_probe_openrouter import Probe
+        from tests.test_cloud_probe_openrouter import Probe, status_error
         probe = Probe("gemini")
         self.assertTrue(asyncio.run(main._cloud_model_answers(probe, "gemini-3.8-flash",
                                                               ["models/gemini-3.8-flash"])))
         self.assertTrue(asyncio.run(main._cloud_model_answers(probe, "gemini-3.8-flash", ["gemini-3.8-flash"])))
         self.assertEqual(probe.chats, 0)
-        bad = Probe("gemini", answer=False)
+        bad = Probe("gemini", answer=status_error(404))      # an unlisted id it does not serve
         self.assertFalse(asyncio.run(main._cloud_model_answers(bad, "gemini-3.8-flash", [])))
         from fastapi import HTTPException
         body = {"provider": "gemini", "base_url": "https://evil.example", "api_prefix": GEMINI_API_PREFIX,
@@ -934,6 +934,25 @@ def test_switch_probe_refuses_a_bad_key_or_model(monkeypatch):
     for status, words in ((401, "rejected that key"), (403, "rejected that key"),
                           (404, "exact model ID"), (500, "could not be reached")):
         main_module, checked, _ = _switch_probe(monkeypatch, status, {"error": {"message": "secret echo"}})
+        with pytest.raises(HTTPException) as caught:
+            asyncio.run(main_module._remote_only_switch_probe(checked, "gemini-3.8-flash", "k"))
+        assert words in caught.value.detail and "secret echo" not in caught.value.detail
+
+
+def test_switch_probe_reads_gemini_s_400_for_an_invalid_or_expired_key_as_the_key(monkeypatch):
+    # Gemini answers a bad or expired key with 400 INVALID_ARGUMENT, not 401.
+    import asyncio
+    from fastapi import HTTPException
+    invalid = [{"error": {"code": 400, "status": "INVALID_ARGUMENT",
+                          "message": "API key not valid. Please pass a valid API key. secret echo",
+                          "details": [{"reason": "API_KEY_INVALID"}]}}]
+    expired = {"error": {"code": 400, "status": "INVALID_ARGUMENT",
+                         "message": "API key expired. Please renew the API key. secret echo"}}
+    unknown_model = {"error": {"code": 400, "status": "INVALID_ARGUMENT",
+                               "message": "models/gemini-0 is not found. secret echo"}}
+    for body, words in ((invalid, "rejected that key"), (expired, "rejected that key"),
+                        (unknown_model, "exact model ID")):
+        main_module, checked, _ = _switch_probe(monkeypatch, 400, body)
         with pytest.raises(HTTPException) as caught:
             asyncio.run(main_module._remote_only_switch_probe(checked, "gemini-3.8-flash", "k"))
         assert words in caught.value.detail and "secret echo" not in caught.value.detail

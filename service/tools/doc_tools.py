@@ -50,6 +50,7 @@ def _default_name(title: str, fallback: str) -> str:
 )
 def write_document(path: str, title: str, paragraphs: list[str] | None = None,
                    bullets: list[str] | None = None) -> str:
+    from service.safety.policy import office_output_path
     from service.tools.builtin import _wrong_account_path
 
     if (msg := _wrong_account_path(path)):
@@ -61,8 +62,7 @@ def write_document(path: str, title: str, paragraphs: list[str] | None = None,
         # A folder is not a file name: save inside it instead of turning
         # "~/Desktop" into "~/Desktop.docx".
         p = p / (_default_name(title, "Document") + ".docx")
-    if p.suffix.lower() != ".docx":
-        p = p.with_suffix(".docx")
+    p = office_output_path(p, ".docx")
     if p.exists():
         return f"(refusing to overwrite {p} — it already exists. Pick a different name.)"
 
@@ -102,6 +102,7 @@ def write_document(path: str, title: str, paragraphs: list[str] | None = None,
              "create an xlsx with these columns", "put this data in a spreadsheet"],
 )
 def spreadsheet_ops(path: str, headers: list[str], rows: list[list] | None = None) -> str:
+    from service.safety.policy import office_output_path
     from service.tools.builtin import _wrong_account_path
 
     if (msg := _wrong_account_path(path)):
@@ -111,8 +112,7 @@ def spreadsheet_ops(path: str, headers: list[str], rows: list[list] | None = Non
     p = Path(path).expanduser()
     if _is_dir_target(path, p):
         p = p / "Spreadsheet.xlsx"
-    if p.suffix.lower() != ".xlsx":
-        p = p.with_suffix(".xlsx")
+    p = office_output_path(p, ".xlsx")
     if p.exists():
         return f"(refusing to overwrite {p} — it already exists. Pick a different name.)"
     if not headers:

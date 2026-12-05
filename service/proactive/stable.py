@@ -99,7 +99,7 @@ def _stale_reply(card: dict, item: dict | None, now: float, tz: str | None) -> b
 
 def carry(previous: list[dict], fresh: list[dict], *, items: dict[str, dict], withheld: set[str],
           gone: set[str], suppressed: set[str], done_todos: set[str], now: float, since: float,
-          limit: int, tz: str | None = None) -> list[dict]:
+          limit: int, tz: str | None = None, new_since: float | None = None) -> list[dict]:
     """The cards to show: every earlier card whose ask still stands (refreshed
     from this cycle's card for the same item when there is one), then this
     cycle's new cards, alerts first and replies before the rest, cut to `limit`.
@@ -111,6 +111,8 @@ def carry(previous: list[dict], fresh: list[dict], *, items: dict[str, dict], wi
     done_todos  to-do ids marked done.
     since       when the earlier cards were last known good (for a source that
                 is missing now, the grace runs from here).
+    new_since   when the cards were last built: an ask that arrived after it is
+                new to them and may take a NEW_CARD_SLOTS slot (default: since).
     tz          the Brief's zone: with it, a reply card drafted on the day its
                 message arrived ("see you at 5 today") is not kept once that
                 day has passed.
@@ -189,9 +191,11 @@ def carry(previous: list[dict], fresh: list[dict], *, items: dict[str, dict], wi
     # that arrived since the cards were last shown (this cycle's are in the judge's order,
     # most important first); then the rest in tier order. Cards for asks that were already
     # there keep the no-reshuffle rule. A card left out is still the user's to-do.
+    cutoff = since if new_since is None else new_since
+
     def arrived_since(card: dict) -> bool:
         ts = (items.get(card_ref(card)) or {}).get("received_ts")
-        return isinstance(ts, (int, float)) and not isinstance(ts, bool) and ts > since
+        return isinstance(ts, (int, float)) and not isinstance(ts, bool) and ts > cutoff
     chosen = {id(c) for c in [c for c in merged if c.get("critical")][:limit]}
     for card in [c for c in new_cards if arrived_since(c)][:NEW_CARD_SLOTS]:
         if len(chosen) >= limit:

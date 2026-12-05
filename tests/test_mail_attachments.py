@@ -186,6 +186,31 @@ async def test_both_merged_once_keeping_both_references(world):
     assert out.count("Email ") == 1 and "Apple Mail + Gmail" in out
 
 
+async def test_one_email_in_sent_and_inbox_lists_its_file_once(world):
+    # Mail keeps a copy of a message sent to yourself in Sent and in the Inbox: two row ids, one Message-ID.
+    sent = dict(row(rowid=10, name="lease.pdf", rfc="self@x.com", on_disk=False, attachment_id="2"), box="sent")
+    inbox = row(rowid=11, name="lease.pdf", rfc="self@x.com", attachment_id="2")
+    merged = ma._merge([sent, inbox], [])
+    assert len(merged) == 1 and [(f.name, f.nth) for f in merged[0].files] == [("lease.pdf", 1)]
+    f = merged[0].files[0]
+    assert (f.rowid, f.on_disk) == (11, True)            # the copy saved on this Mac is the one read
+    world.apple_rows = [sent, inbox]
+    world.local_files[(11, "2")] = PDF + b" the lease terms"
+    out = await ma.run(query="lease")
+    assert out.count("the lease terms") == 1
+    assert world.kinds("local") == [("local", 11, "2")]
+
+
+def test_two_emails_without_message_id_keep_their_same_name_files():
+    # Two scanner emails titled "Scan", 30 s apart, with no Message-ID: one weak key, but two messages.
+    t = (NOW - DAY) // 120 * 120 + 10
+    first = row(rowid=10, name="scan.pdf", rfc="", ts=t, subject="Scan", attachment_id="2")
+    second = row(rowid=11, name="scan.pdf", rfc="", ts=t + 30, subject="Scan", attachment_id="2")
+    merged = ma._merge([first, second], [])
+    assert len(merged) == 1
+    assert [(f.name, f.nth, f.rowid) for f in merged[0].files] == [("scan.pdf", 1, 10), ("scan.pdf", 2, 11)]
+
+
 async def test_local_copy_used_over_gmail(world):
     world.apple_rows = [row()]
     world.gmail = {"me@gmail.com": [gmsg()]}

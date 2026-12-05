@@ -807,20 +807,44 @@ _REMINDER_CLAIM = re.compile(
     # "Reminder set for 8 PM.", "Your reminder is set.", "The reminder to pack is now set."
     r"|\breminders?\s+(?:(?:is|was|are|has\s+been|have\s+been)\s+)?(?:now\s+|all\s+)?"
     r"(?:set|created|added|scheduled|saved)\b"
-    r"|\breminders?\b[^.!?]{1,60}?\b(?:is|are|has\s+been|have\s+been)\s+(?:now\s+|all\s+)?"
-    r"(?:set|created|added|scheduled|saved)\b"
     # "Set a reminder for 8 PM.", "…and added the reminder."
     r"|\b(?:set|created|added|scheduled|saved)\s+(?:up\s+)?(?:a|an|the|your|that|this|another)\s+"
     r"(?:\w+\s+)?reminders?\b"
     # "You'll be reminded at 8.", "You'll get a reminder…", "It's in Apple Reminders."
     r"|\byou(?:'ll|\s+will)\s+(?:be\s+reminded|(?:get|receive|see)\s+(?:a|the|your|that)\s+reminder)"
     r"|\bapple\s+reminders\b", re.I)
+# "The reminder to pack is now set." claims the new one, but "Your reminder to
+# pay rent is set for 9 AM." may report one the read returned: without "now",
+# "all" or "has been", it is a claim only if it names the new reminder.
+_REMINDER_NAMED_CLAIM = re.compile(
+    r"\breminders?\b([^.!?]{1,60}?)\b(?:is|are|(has|have)\s+been)\s+(now\s+|all\s+)?"
+    r"(?:set|created|added|scheduled|saved)\b", re.I)
+_TITLE_FILLER = frozenset({"the", "and", "for", "you", "your", "our", "with", "from", "that",
+                           "this", "about", "reminder", "reminders"})
 
 
-def _answer_beside_reminder(text: str) -> str:
+def _title_words(text: str) -> set[str]:
+    return {word for word in re.findall(r"[a-z0-9]+", text.lower())
+            if len(word) >= 3 and word not in _TITLE_FILLER}
+
+
+def _new_reminder_claim(sentence: str, titles: tuple[str, ...]) -> bool:
+    if _REMINDER_CLAIM.search(sentence):
+        return True
+    named = _REMINDER_NAMED_CLAIM.search(sentence)
+    if named is None:
+        return False
+    if named.group(2) or named.group(3) or not titles:
+        return True
+    return bool(_title_words(named.group(1)) & set().union(*map(_title_words, titles)))
+
+
+def _answer_beside_reminder(text: str, *, titles: tuple[str, ...] = ()) -> str:
     """The part of a reply that answers the question asked alongside a reminder
     ("What's on tomorrow? Also remind me to pack."). Sentences about what
-    happened to the reminder are dropped: only the tool's receipt says that."""
+    happened to the reminder are dropped: only the tool's receipt says that.
+    `titles`: the reminders made this turn; with none, any "is set" sentence
+    is dropped."""
     kept: list[str] = []
     for line in (text or "").splitlines():
         if not line.strip():
@@ -830,7 +854,7 @@ def _answer_beside_reminder(text: str) -> str:
         indent = line[:len(line) - len(line.lstrip())]
         rest = " ".join(
             sentence for sentence in re.split(r"(?<=[.!?])\s+", line.strip())
-            if not _REMINDER_CLAIM.search(sentence.replace("\u2019", "'")))
+            if not _new_reminder_claim(sentence.replace("\u2019", "'"), titles))
         if re.search(r"\w", rest):
             kept.append(indent + rest)
     return "\n".join(kept).strip()
@@ -1839,17 +1863,35 @@ def _merge_results(results: list[tuple[str, str]]) -> str:
     """
     if len(results) == 1:
         return results[0][1]
-    seen: set[str] = set()
-    blocks: list[str] = []
+    # One block per TOOL, not per call: a tool called twice (two search_notes
+    # queries) would otherwise get two identically-labelled sections. Every
+    # distinct result goes in its block, and a retry that found something
+    # replaces the empty first try ("No notes found.") rather than hiding behind it.
+    grouped: dict[str, list[str]] = {}
     for name, result in results:
-        # One block per TOOL, not per call: a tool called twice (two search_notes
-        # queries) would otherwise get two identically-labelled sections.
-        if name in seen:
-            continue
-        seen.add(name)
+        texts = grouped.setdefault(name, [])
+        if (text := result.strip()) and text not in texts:
+            texts.append(text)
+    blocks: list[str] = []
+    for name, texts in grouped.items():
+        found = [text for text in texts if not _empty_read(name, text)]
         label = _SOURCE_LABELS.get(name, name)
-        blocks.append(f"**{label}:**\n{result.strip()}")
+        blocks.append(f"**{label}:**\n" + "\n\n".join(found or texts))
     return "\n\n".join(blocks)
+
+
+# A tool's own "nothing found" notice: "No notes found.", "(no matching
+# reminders)", "No files matched 'x'.". Content that merely starts with "No"
+# ("No meetings on Fridays.", "None of the results mention a date.") is not one.
+_EMPTY_READ_NOTICE = re.compile(
+    r"\(?(?:no|nothing)\b[^\n]*\b(?:found|match\w*|results?)\b", re.I)
+
+
+def _empty_read(name: str, text: str) -> bool:
+    """A one-line "nothing found" answer: "No notes found.", "(no matching reminders)"."""
+    return ("\n" not in text and len(text) <= 160
+            and (classify_tool_outcome(name, text).status == "no_match"
+                 or _EMPTY_READ_NOTICE.match(text) is not None))
 
 
 def _readable_results(results: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -2154,7 +2196,12 @@ async def run_agent(
         include_memory_context = False
         allow_skill_context = False
         active_skill = ""
+    # Keyed "<tool>:<n>" so a second news search adds its headlines instead
+    # of replacing the first one's.
     news_displays: dict[str, str] = {}
+
+    def _news_display_tools() -> set[str]:
+        return {key.split(":", 1)[0] for key in news_displays}
     # A capability pasted/replayed from a transcript is not a continuation
     # grant. Only this turn's local planner may put one in ephemeral context.
     messages = _meeting_safe(messages)
@@ -2737,7 +2784,7 @@ async def run_agent(
         if isinstance(result, DisplayOnlyToolResult):
             if (not public_web_synthesis or tool.name != "web_search"
                     or _cloud_web_search_has_sources(result.model_text)):
-                news_displays[tool.name] = str(result)
+                news_displays[f"{tool.name}:{len(news_displays)}"] = str(result)
             if public_web_synthesis:
                 return result.model_text
             return DisplayOnlyToolResult.model_text
@@ -3371,6 +3418,14 @@ async def run_agent(
             # always narrated, never shown as a terminal "no match" answer.
             from dataclasses import replace
             outcome = replace(outcome, status="succeeded")
+        from service.tools.registry import not_done_receipt
+        if (outcome.status == "needs_input" and not planned and not denied
+                and not_done_receipt(get_tool(name), result)):
+            # The tool's proven "Which one?" before any write: what the person
+            # reads is its question, as _stopped_text says it, not a failure.
+            from dataclasses import replace
+            outcome = replace(outcome, facts={
+                **outcome.facts, "question": result.question or _user_facing_failure(result)})
         if model_led_discovery and str(result).startswith((
                 "(error: Action was attempted but", "(error: Action did not return a verified")):
             from dataclasses import replace
@@ -3520,6 +3575,8 @@ async def run_agent(
         for _, outcome in actions:
             if outcome.status == "succeeded" and outcome.text.startswith("Reminder updated:"):
                 receipts.append(outcome.text)
+            elif outcome.status == "needs_input" and outcome.facts.get("question"):
+                receipts.append(outcome.facts["question"])
             else:
                 incomplete = True
                 if (outcome.status in {"failed", "denied", "needs_input", "no_match", "unsupported"}
@@ -3645,7 +3702,9 @@ async def run_agent(
                   and all(outcome.status == "succeeded" for _, outcome in actions)
                   and any(outcome.effect == "read" and outcome.status in {"succeeded", "no_match"}
                           for _, outcome in tool_outcomes)
-                  and (beside := _answer_beside_reminder(text))):
+                  and (beside := _answer_beside_reminder(text, titles=tuple(
+                      title for _, outcome in actions
+                      for title in re.findall(r"\u201c([^\u201d]+)\u201d", outcome.text))))):
                 # "What's on my calendar tomorrow? Also remind me to pack." read
                 # the calendar too, and the receipt alone dropped that answer.
                 # The receipt stays first, and nothing the model says about the
@@ -4001,7 +4060,7 @@ async def run_agent(
             and (short_circuit_tools or (news_displays and not public_web_synthesis))
             and len(direct_calls) == 1
             and direct_calls[0][0] in (set(short_circuit_tools or ()) |
-                (set(news_displays) if not public_web_synthesis else set()))
+                (_news_display_tools() if not public_web_synthesis else set()))
             and not multi_round
             and _unmet_group() is None
             and last_tier is Tier.ALLOW and last_tool_result.strip()
@@ -6324,7 +6383,7 @@ async def run_agent(
         if ((short_circuit_tools or (news_displays and not public_web_synthesis))
                 and len(tool_calls) == 1
                 and _sc_name in (set(short_circuit_tools or ()) |
-                    (set(news_displays) if not public_web_synthesis else set()))
+                    (_news_display_tools() if not public_web_synthesis else set()))
                 and not multi_round
                 and _unmet_group() is None
                 and tools_answered <= {_sc_name}

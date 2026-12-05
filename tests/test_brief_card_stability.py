@@ -460,3 +460,19 @@ def test_standing_reply_cards_do_not_starve_a_new_ask(store):
     assert len(shown) == 5 and "Quinn" in {c["sources"][0]["who"] for c in shown}
     assert [c["id"] for c in shown if c["id"] in first] == [i for i in first if i in {c["id"] for c in shown}]
     assert len(set(first) & {c["id"] for c in shown}) == 4
+
+
+def test_a_new_ask_keeps_its_slot_when_light_cycles_ran_since_the_last_build(store):
+    """Light cycles between builds stamp the state's as_of but never build cards: an ask
+    that arrived after the last build is still new to the cards at the next one."""
+    model = Reshuffling()
+    five = [(NOW - 7200 - 600 * n, name, f"{name}: can you call me tonight?") for n, name in enumerate(PEOPLE[:5])]
+    run(store, model, items_for(rows=[], texts=five), force=True, resolve=anyone, now=NOW - 3600)
+    assert len(cards(store)) == 5
+    newcomer = (NOW - 1800, "Quinn", "Quinn: can you call me tonight?")
+    with_quinn = items_for(rows=[], texts=five + [newcomer])
+    run(store, model, with_quinn, resolve=anyone, now=NOW - 60, light=True)
+    assert store.state()["as_of"] == NOW - 60
+    run(store, model, with_quinn, force=True, resolve=anyone)
+    shown = cards(store)
+    assert len(shown) == 5 and "Quinn" in {c["sources"][0]["who"] for c in shown}

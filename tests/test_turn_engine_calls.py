@@ -737,6 +737,30 @@ def test_a_hung_status_read_falls_back_to_the_full_path(engine, monkeypatch):
     assert "Starting the AI engine…" in [e.get("text") for e in events if e["type"] == "status"]
 
 
+def test_a_cloud_turn_never_says_the_local_engine_is_starting():
+    from types import SimpleNamespace
+    ready, events = [], []
+
+    async def cloud_ready():
+        ready.append(True)
+
+    async def emit(event):
+        events.append(event)
+
+    async def ensure_only(model, **kwargs):
+        return None
+
+    cloud = SimpleNamespace(managed=False, ensure_only=ensure_only,
+                            target=SimpleNamespace(endpoint=SimpleNamespace(readiness_timeout=5.0)))
+
+    async def go():
+        turn = TurnInferenceClient(cloud, cloud_ready, emit=emit)
+        await turn.ensure_only("cloud-model")
+    asyncio.run(go())
+    assert ready == [True]                    # the provider check still runs
+    assert [e for e in events if e["type"] == "status"] == []
+
+
 def test_a_failed_residency_check_leaves_no_proof(engine):
     async def go():
         turn = TurnInferenceClient(engine.client, main.ensure_omlx)

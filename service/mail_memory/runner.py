@@ -74,7 +74,7 @@ from zoneinfo import ZoneInfo
 
 from service import idle
 from service.mail_memory import extract, importance, profile_facts
-from service.mail_memory.bridge import BridgeError, read_body, read_index
+from service.mail_memory.bridge import BridgeError, norm_rfc, read_body, read_index
 from service.mail_memory.store import store
 from service.paths import MOE_DIR
 
@@ -647,8 +647,19 @@ async def tick(*, now: float | None = None) -> float:
         else:
             st.fail(row["key"], f"parse:{type(exc).__name__}", now)
         return gap
-    if row.get("rfc_message_id") and email.message_id and email.message_id != row["rfc_message_id"]:
+    if (row.get("rfc_message_id") and email.message_id
+            and norm_rfc(email.message_id) != norm_rfc(row["rfc_message_id"])):
+        # Compared without brackets or case: Mail stores some Message-IDs bare.
+        if st.meta("index_moved_key") == row["key"]:
+            # Still another email after a refresh: charge this one, so it can't hold the queue.
+            st.set_meta("index_moved_key", "")
+            if facts_only:
+                st.set_facts_state(row["key"], "failed")
+            else:
+                st.fail(row["key"], "id_mismatch", now)
+            return gap
         # Mail rebuilt its index since the last refresh: this ROWID is another email now.
+        st.set_meta("index_moved_key", row["key"])
         st.set_meta("last_index", "0")
         log.info("mail memory: index moved under us; refreshing")
         return gap

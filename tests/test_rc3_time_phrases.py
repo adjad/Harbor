@@ -152,3 +152,46 @@ def test_a_clock_that_is_title_text_keeps_the_day_default(text):
     plan = compile_reminder_create(text, now=AFTERNOON)
     assert plan is not None and plan.status == "ready"
     assert plan.temporal.absolute_iso == "2026-11-11T09:00"
+
+
+@pytest.mark.parametrize("text, expected", [
+    # A part of day said with its own clock is that clock, not the default hour.
+    ("remind me this evening at 8", datetime(2026, 11, 10, 20, 0)),
+    ("remind me this evening at 8pm to call", datetime(2026, 11, 10, 20, 0)),
+    ("remind me this evening at 8:30", datetime(2026, 11, 10, 20, 30)),
+    ("remind me this afternoon at 3", datetime(2026, 11, 10, 15, 0)),
+    ("remind me later this evening at 9", datetime(2026, 11, 10, 21, 0)),
+    # Already past today: the next one, as the bare part of day already does.
+    ("remind me in the morning at 7", datetime(2026, 11, 11, 7, 0)),
+    ("remind me next evening at 8", datetime(2026, 11, 11, 20, 0)),
+    # The clock may come before the word.
+    ("yes remind me at 8pm this evening", datetime(2026, 11, 10, 20, 0)),
+    ("remind me at 8 this evening", datetime(2026, 11, 10, 20, 0)),
+    ("remind me at 3pm this afternoon", datetime(2026, 11, 10, 15, 0)),
+])
+def test_a_part_of_day_with_its_own_clock_is_that_clock(text, expected):
+    assert resolve_alert_datetime(text, now=NOW) == expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("remind me on September 15 at 3pm to renew the permit", datetime(2027, 9, 15, 15, 0)),
+    ("yes remind me on September 15 at 3pm", datetime(2027, 9, 15, 15, 0)),
+    ("remind me nov 28 at 7pm to call", datetime(2026, 11, 28, 19, 0)),
+    ("remind me on dec 3 at 5", datetime(2026, 12, 3, 17, 0)),
+    ("remind me at 3pm on September 15", datetime(2027, 9, 15, 15, 0)),
+])
+def test_a_named_date_is_kept_on_the_rules_path(text, expected):
+    assert resolve_alert_datetime(text, now=NOW) == expected
+    assert resolve_named_time(text, now=NOW) == (expected, "")
+
+
+@pytest.mark.parametrize("text, expected", [
+    # A date inside the title is not the alert day: the said day wins.
+    ("yes remind me friday at 3pm about the oct 30 form", datetime(2026, 11, 13, 15, 0)),
+    ("yes remind me tomorrow at 9am about the nov 15 deadline", datetime(2026, 11, 11, 9, 0)),
+    ("remind me tonight at 9 about the dec 3 filing", datetime(2026, 11, 10, 21, 0)),
+    # A date with no clock attached to it is title text too.
+    ("remind me at 3pm about the oct 30 form", datetime(2026, 11, 10, 15, 0)),
+])
+def test_a_date_in_the_title_is_not_the_alert_day(text, expected):
+    assert resolve_alert_datetime(text, now=NOW) == expected

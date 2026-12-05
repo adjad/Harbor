@@ -146,7 +146,9 @@ def test_questions_about_harbor_acting_are_answered_by_its_own_report(synthetic,
     assert client.requests == [] and not effects          # no model step, no dead end
     assert answer == harbor_about.own_answer(kind) and published(events) == [answer]
     assert "Which source" not in answer
-    assert "|" not in answer and "- **" in answer         # a list with bold labels, no table
+    assert "|" not in answer and "\n- " in answer          # a list, no table
+    if kind != "whats_new":                               # release-note headlines are plain
+        assert "- **" in answer                           # bold labels
 
 
 @pytest.mark.parametrize("prompt", [
@@ -195,10 +197,23 @@ def test_replies_leaves_and_whats_new_carry_their_facts(monkeypatch):
     leaves = harbor_about.leaves()
     assert "a web lookup sends only its search words" in leaves
     assert leaves.splitlines()[0] == harbor_about.privacy().splitlines()[0]   # the live local/cloud line
-    new = harbor_about.whats_new()
-    for label in ("Acting for you", "Gemma Harbor", "Demo mode", "Web privacy"):
-        assert f"**{label}**" in new
-    assert "Harbor never sends anything by itself" in new and "at most" not in new
+
+
+def test_whats_new_reads_this_builds_release_notes(monkeypatch, tmp_path):
+    # Not a fixed list from an old release: the notes this build ships with.
+    from service.tools import misc_t1
+    notes = tmp_path / "docs" / "releases"
+    notes.mkdir(parents=True)
+    (tmp_path / "build-support").mkdir()
+    (tmp_path / "build-support" / "toolchain.json").write_text('{"version": "9.8.7"}')
+    (notes / "9.8.7.md").write_text("# Harbor 9.8.7\n\n## What's new\n\n### Lanterns\n\n"
+                                     "- **Lantern mode** lights the notch at dusk.\n")
+    monkeypatch.setattr(misc_t1, "_resources", lambda: tmp_path)
+    new = harbor_about.own_answer("whats_new")
+    assert new == misc_t1.whats_new()
+    assert "Harbor 9.8.7" in new and "Lantern mode lights the notch at dusk" in new
+    for stale in ("Gemma Harbor", "Demo mode", "Find materials"):
+        assert stale not in new
 
 
 def test_the_self_hint_carries_the_acting_facts_for_other_wordings():

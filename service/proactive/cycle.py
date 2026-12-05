@@ -857,10 +857,14 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         last = judged.get(acct) or {}
         if not force and last.get("key") == key and now - float(last.get("at") or 0) < JUDGE_EVERY_S:
             continue
-        # What the model sees (not what the user dismissed, not the clock): when
-        # that is unchanged its earlier reply is validated again against now
-        # instead of asking the model for a ranking that may come out different.
-        rkey = _digest({"s": _key_items(mine), "c": [r["id"] for r in acct_sched["calendar"]],
+        # What the model sees (not the clock): when that is unchanged its earlier
+        # reply is validated again against now instead of asking the model for a
+        # ranking that may come out different. The items in the order the prompt
+        # numbers them (S1, S2, …, dismissed ones left out): the reply names them
+        # by those numbers, so a dismissal that shifts them must not reuse it.
+        rkey = _digest({"s": [f"{s['item']['id']}:{s['item']['hash']}:{_digest(s['result'])}"
+                              for s in judge_mod.numbered(mine, suppressed)],
+                        "c": [r["id"] for r in acct_sched["calendar"]],
                         "r": [r["id"] for r in acct_sched["reminders"]],
                         "p": [r["id"] for r in acct_sched["past_calendar"]],
                         "day": datetime.fromtimestamp(now, ZoneInfo(tz)).date().isoformat()})
@@ -927,7 +931,10 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         # changed; this cycle's cards are added after it, never reshuffled.
         cards = stable.carry(shown, cards, items=items_by_id, withheld=withheld_ids, gone=dismissed,
                              suppressed=suppressed_now, done_todos=set(decided["done"]), now=now,
-                             since=float(previous.get("as_of") or now), limit=prepare_mod.MAX_CARDS, tz=tz)
+                             since=float(previous.get("as_of") or now), limit=prepare_mod.MAX_CARDS, tz=tz,
+                             # A light cycle stamps as_of but builds no cards: an ask is new
+                             # to the cards if it arrived after this account's last build.
+                             new_since=float(last.get("at") or previous.get("as_of") or now))
         for card in cards:
             if store.locked(card, now):
                 card["action"]["locked"] = "unknown"     # an unconfirmed send is never offered again
@@ -1041,8 +1048,9 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         threads=threads, summaries=summaries, judged=judged,
         model=bool(previous.get("model")) if light else model_ok,
         # When the model last read it: a rules-only cycle (the model parked) keeps
-        # as_of current, so return_refresh judges staleness by this instead.
-        **({"model_as_of": now} if model_ok else {}),
+        # as_of current, so return_refresh judges staleness by this instead. One that
+        # yielded to a turn before judging and drafting did not write the Brief either.
+        **({"model_as_of": now} if model_ok and not yielded else {}),
         # A finished cycle that really used the model starts the gap before the next
         # automatic one (brief_pace). One that only read the caches doesn't.
         **({"build_at": now + (time.time() - started)} if answered and not yielded else {}),

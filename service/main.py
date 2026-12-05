@@ -1258,10 +1258,14 @@ async def _remote_only_switch_probe(checked, model_id: str, key: str) -> None:
             response = await http.post(checked.api_prefix.rstrip("/") + "/chat/completions", json=payload)
             status = response.status_code
             body = response.json() if status == 200 else None
+            # Gemini answers an invalid or expired key with 400 INVALID_ARGUMENT, not
+            # 401. The body is only searched for that, never kept or echoed.
+            key_refused = status == 400 and any(
+                mark in response.text[:4096].casefold() for mark in ("api key", "api_key"))
     except Exception:  # noqa: BLE001 — never echo a provider error body
         raise HTTPException(status_code=400,
                             detail="The provider could not be reached or rejected the credential.") from None
-    if status in (401, 403):
+    if status in (401, 403) or key_refused:
         raise HTTPException(status_code=400, detail="The provider rejected that key.")
     if status in (400, 404):
         raise HTTPException(status_code=400,
@@ -1280,10 +1284,21 @@ async def _cloud_model_answers(probe, model_id: str, available: list[str]) -> bo
     listed_proves_key = getattr(getattr(probe, "provider", None), "name", None) != "openrouter"
     if listed_proves_key and (model_id in available or f"models/{model_id}" in available):
         return True
+    import httpx
     try:
         response = await probe.chat(model_id, [{"role": "user", "content": "Reply with OK."}], max_tokens=16)
-    except Exception:  # noqa: BLE001 — any failure means "not served"
-        return False
+    except httpx.HTTPStatusError as error:
+        # The same mapping as _remote_only_switch_probe: only the status, never the body.
+        status = getattr(error.response, "status_code", None)
+        if status in (401, 403):
+            raise HTTPException(status_code=400, detail="The provider rejected that key.") from None
+        if status in (400, 404):
+            return False
+        raise HTTPException(status_code=400,
+                            detail="The provider could not be reached or rejected the credential.") from None
+    except Exception:  # noqa: BLE001 — never echo a provider error
+        raise HTTPException(status_code=400,
+                            detail="The provider could not be reached or rejected the credential.") from None
     return bool((response or {}).get("choices"))
 
 
@@ -2122,11 +2137,43 @@ def _voice_timeout_detail(error: BaseException) -> str:
 
 @app.post("/unload_all")
 async def unload_all() -> dict[str, Any]:
-    """Free memory/power: unload every resident model from oMLX."""
-    loaded = await client.loaded_models()
-    for m in loaded:
-        await client.unload(m)
-    return {"unloaded": loaded}
+    """Free memory/power: unload every resident model from oMLX.
+
+    POST /unload aborts running requests, so each model follows the notch X's rule
+    (/unload_agent): one that is generating, or on the user's oMLX.app is not Harbor's
+    to unload, stays and is named under `held`. One failed unload does not keep the
+    rest loaded. When models were resident but none could be unloaded the route fails
+    (503 if an unload failed, else 409), so Settings says it couldn't unload instead
+    of "Models unloaded"; a partial unload still answers 200."""
+    from service import memory_saver as saver
+    on_omlx_app = saver.omlx_app(client)
+    unloaded: list[str] = []
+    held: dict[str, str] = {}
+    for m in await client.loaded_models():
+        try:
+            reason = await (saver.omlx_x_hold(client, m) if on_omlx_app else saver.x_hold(m))
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — activity that can't be read is a no
+            reason = "unknown"
+        if reason is not None:
+            held[m] = reason
+            continue
+        try:
+            await client.unload(m)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — one refusal must not keep the rest loaded
+            held[m] = "failed"
+            continue
+        unloaded.append(m)
+    if held and not unloaded:
+        failed = "failed" in held.values()
+        raise HTTPException(
+            status_code=503 if failed else 409,
+            detail=("The engine refused to unload the models." if failed
+                    else "The models are busy, so they stay loaded."))
+    return {"unloaded": unloaded, "held": held}
 
 
 @app.get("/models/memory")
@@ -4634,7 +4681,14 @@ async def assistant_sync_calendar(body: dict[str, Any]) -> dict[str, Any]:
         # The app lists them apart; one that still arrives marked is dropped here.
         from service.assistant import harbor_events
         if "harbor_events" in body:
-            harbor_events.record(body.get("harbor_events"))
+            # A partial read (only some calendars loaded) lists only their events: the
+            # others' stay remembered, as their rows do in sync_source.
+            reported = None
+            if diagnostics.get("partial") is True:
+                listed = diagnostics.get("reported_calendars")
+                reported = {str(c.get("context") or "") for c in listed
+                            if isinstance(c, dict)} if isinstance(listed, list) else set()
+            harbor_events.record(body.get("harbor_events"), reported)
         events = [e for e in events if isinstance(e, dict) and not harbor_events.is_marked(e)]
     items = []
     for e in events:
@@ -5143,7 +5197,7 @@ async def assistant_action_result(body: dict[str, Any]) -> dict[str, Any]:
         try:
             result = assistant_store.calendar_result(body["kind"], body["result"], row["payload"])
             assistant_store.complete_calendar_action(row["id"], body["kind"], body["claim_token"], result)
-        except (KeyError, ValueError) as exc:
+        except (KeyError, TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         needs_readback = (row["target"].get("type") == "verified_reminder"
                           and body["kind"] != "delete_reminder"
@@ -5200,7 +5254,7 @@ async def assistant_reconcile_reminder(event_id: str, body: dict[str, Any]) -> d
         result = assistant_store.calendar_result(body["kind"], body["result"], row["payload"])
         assistant_store.complete_calendar_action(event_id, body["kind"],
             body["claim_token"], result, reconcile=True)
-    except (KeyError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     from service.assistant.outbox import complete
     complete(body["action_id"], result)

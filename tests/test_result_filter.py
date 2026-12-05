@@ -389,3 +389,40 @@ def test_digest_shaper_never_touches_fenced_text():
     text = (f"{begin_marker(EMAIL_BODY)}\n" + "\n".join(f"- row {i} " + "y" * 80 for i in range(120))
             + f"\n{end_marker(EMAIL_BODY)}")
     assert shape_result(text, "summarize_emails", LIMIT, "row 7") == text
+
+
+def test_merged_fallback_shows_the_retry_that_found_the_note_not_the_empty_first_try():
+    from service.agent.loop import _merge_results
+    out = _merge_results([("search_notes", "No notes found."),
+                          ("search_notes", "Title: Dentist\nTue 3 PM at the Elm Street office")])
+    assert out == "**From your notes:**\nTitle: Dentist\nTue 3 PM at the Elm Street office"
+
+
+def test_merged_fallback_keeps_two_reads_of_one_tool_under_one_label():
+    from service.agent.loop import _merge_results
+    out = _merge_results([("read_file", "Alpha plan: ship in May."),
+                          ("get_upcoming", "Workshop at 14:00"),
+                          ("read_file", "Beta plan: ship in June."),
+                          ("read_file", "Alpha plan: ship in May.")])
+    assert out == ("**File contents:**\nAlpha plan: ship in May.\n\nBeta plan: ship in June.\n\n"
+                   "**From your calendar and reminders:**\nWorkshop at 14:00")
+
+
+def test_merged_fallback_still_says_when_every_try_came_back_empty():
+    from service.agent.loop import _merge_results
+    out = _merge_results([("search_notes", "No notes found."),
+                          ("search_notes", "No notes found."),
+                          ("get_upcoming", "Workshop at 14:00")])
+    assert out == ("**From your notes:**\nNo notes found.\n\n"
+                   "**From your calendar and reminders:**\nWorkshop at 14:00")
+
+
+def test_merged_fallback_keeps_a_read_that_only_starts_with_no():
+    from service.agent.loop import _merge_results
+    out = _merge_results([("read_file", "No meetings on Fridays."),
+                          ("read_file", "Alpha plan: ship in May.")])
+    assert out == "**File contents:**\nNo meetings on Fridays.\n\nAlpha plan: ship in May."
+    out = _merge_results([("web_search", "None of the results mention a date."),
+                          ("web_search", "Example Gazette: the fair opens Saturday.")])
+    assert "None of the results mention a date." in out
+    assert "Example Gazette: the fair opens Saturday." in out

@@ -387,6 +387,33 @@ async def test_gmail_tab_ids_cover_every_account_or_none(monkeypatch):
     assert await G.tab_message_ids(90) is None
 
 
+async def test_gmail_tab_ids_skip_an_account_whose_sign_in_expired(monkeypatch):
+    from service import gmail_source as G
+    accounts = {"a@x": {"auth_expired": True}, "b@x": {}}
+    monkeypatch.setattr(G, "connected_accounts", lambda: dict(accounts))
+    asked = []
+
+    async def list_ids(http, limit, *, query=""):
+        account = G._context.get()[0]
+        asked.append(account)
+        if account == "a@x":
+            raise G.GmailError("Google sign-in expired")
+        return ["1"]
+
+    async def ensure_meta(http, ids):
+        account = G._context.get()[0]
+        for i in ids:
+            G._meta[(account, i)] = {"message_id": f"<{account}-{i}@x>"}
+
+    monkeypatch.setattr(G, "_list_ids", list_ids)
+    monkeypatch.setattr(G, "_ensure_meta", ensure_meta)
+    monkeypatch.setattr(G, "_meta", {})
+    assert await G.tab_message_ids(90) == {"<b@x-1@x>"}     # the healthy account keeps its exclusions
+    assert asked == ["b@x"]
+    accounts["b@x"] = {"auth_expired": True}
+    assert await G.tab_message_ids(90) is None             # nothing could be asked: unknown, not empty
+
+
 async def test_gmail_exclusion_failure_falls_back_to_mail_categories(monkeypatch):
     from service import gmail_source as G
 
@@ -849,6 +876,51 @@ async def test_a_moved_rowid_refreshes_the_index_instead(ticking, monkeypatch):
     monkeypatch.setattr(runner, "read_body", body)
     assert await runner.tick(now=NOW + 1) == runner.BETWEEN_GAP_S
     assert st.meta("last_index") == "0" and st.message("<m5@x>")["state"] == "pending"
+
+
+@pytest.mark.parametrize("stored", ["lease-1@quayside.example", "<Lease-1@Quayside.example>"])
+async def test_an_id_mail_spells_differently_is_still_read(ticking, monkeypatch, stored):
+    st = ticking
+    st.set_meta("last_index", str(NOW + 86400))       # no index read inside this walk
+    st.upsert_index([_row(5, mid=stored)], extract.tier, now=1)
+
+    async def body(rowid):
+        return RAW, ""                                 # Message-ID: <lease-1@quayside.example>
+
+    async def reply(msgs):
+        return '{"items": []}'
+
+    monkeypatch.setattr(runner, "read_body", body)
+    monkeypatch.setattr(runner, "_reply", reply)
+    assert await runner.tick(now=NOW + 1) == runner.BETWEEN_GAP_S
+    assert st.message(stored)["state"] == "done"
+    assert st.meta("last_index") == str(NOW + 86400)   # no index refresh for a cosmetic difference
+
+
+async def test_an_id_that_still_differs_after_a_refresh_is_failed(ticking, monkeypatch):
+    st = ticking
+    st.upsert_index([_row(5, ts=2.0), _row(6, mid="<lease-1@quayside.example>", ts=1.0)], extract.tier, now=1)
+    st.set_meta("last_index", str(NOW))
+    index_reads = []
+
+    async def index(days):
+        index_reads.append(days)                       # Mail's index still says <m5@x> is ROWID 5
+        return [_row(5, ts=2.0), _row(6, mid="<lease-1@quayside.example>", ts=1.0)], False
+
+    async def body(rowid):
+        return RAW, ""                                 # ...but ROWID 5 reads as the lease, every time
+
+    async def reply(msgs):
+        return '{"items": []}'
+
+    monkeypatch.setattr(runner, "read_index", index)
+    monkeypatch.setattr(runner, "read_body", body)
+    monkeypatch.setattr(runner, "_reply", reply)
+    for i in range(1, 7):
+        await runner.tick(now=NOW + i)
+    assert len(index_reads) == 1                       # one refresh, not one every other tick
+    assert st.message("<m5@x>")["attempts"] == 1 and st.message("<m5@x>")["next_at"] > NOW + 6
+    assert st.message("<lease-1@quayside.example>")["state"] == "done"      # the queue moved on
 
 
 async def test_reply_stands_down_for_remote_only_and_a_busy_model(monkeypatch, quiet):
@@ -1503,7 +1575,7 @@ def test_wiring():
 def test_about_explains_mail_suggestions():
     from service import harbor_about
     got = harbor_about.howto("how do I turn off mail suggestions")
-    assert got.startswith("- **Mail suggestions**") and "Privacy & Access" in got and "Promotions" in got
+    assert got.startswith("- **Mail suggestions**") and "Settings › Advanced" in got and "Promotions" in got
 
 
 @pytest.mark.parametrize("filler", [b"\n" * 250_000, b" \n" * 125_000, b"<td> </td>\n" * 20_000,

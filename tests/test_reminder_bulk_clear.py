@@ -101,6 +101,40 @@ def main() -> int:
               {r["title"] for r in remaining} == {
                   "Old personal reminder", "Call dentist", "Lunch with Alex"},
               str(remaining))
+
+        # A Harbor-only reminder that shares its title and minute with a
+        # Calendar event collapses into one row with the event as its twin.
+        # Clearing reminders removes the reminder and never cancels the event.
+        sync_at = tomorrow.replace(hour=11)
+        store.add_manual("Team sync", sync_at.timestamp())
+        store.sync_source("calendar", [
+            {"source_id": "cal-lunch", "kind": "meeting", "title": "Lunch with Alex",
+             "when_ts": today.timestamp()},
+            {"source_id": "cal-sync", "kind": "meeting", "title": "Team sync",
+             "when_ts": sync_at.timestamp()},
+        ])
+        sync_rows = assistant_tools.reminders_matching("tomorrow", "team sync",
+                                                       now=now.timestamp())
+        check("manual reminder collapses with its calendar twin",
+              [(r["source"], r.get("duplicate_sources")) for r in sync_rows]
+              == [("manual", ["calendar"])], str(sync_rows))
+        bridge_calls: list[str] = []
+
+        async def record_request(kind, payload, *args, **kwargs):
+            bridge_calls.append(kind)
+            return {"ok": True, "status": "succeeded"}
+
+        with patch.object(outbox, "request", record_request):
+            result = asyncio.run(assistant_tools.clear_reminders(
+                "tomorrow", "team sync", expected_ids=[r["id"] for r in sync_rows]))
+        check("clearing a reminder with a calendar twin reports one reminder",
+              result == "Cleared 1 reminder(s) for tomorrow matching 'team sync'.", result)
+        check("clearing reminders sends no calendar cancellation",
+              bridge_calls == [], str(bridge_calls))
+        remaining = store.active_between()
+        sync_left = [(r["source"], r["title"]) for r in remaining if r["title"] == "Team sync"]
+        check("the calendar event stays and the reminder is gone",
+              sync_left == [("calendar", "Team sync")], str(sync_left))
     finally:
         assistant_tools.assistant_store = real
         shutil.rmtree(SCRATCH, ignore_errors=True)

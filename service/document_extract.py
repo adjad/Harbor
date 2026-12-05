@@ -450,7 +450,10 @@ def _html(data: bytes) -> str:
 def _plain_text(data: bytes) -> str:
     if b"\x00" in data[:8192] and not data.startswith((b"\xff\xfe", b"\xfe\xff")):
         raise ValueError("That file isn't a document Harbor can read.")
-    for encoding in ("utf-8-sig", "utf-16"):
+    # Only a BOM marks UTF-16: BOM-less UTF-16 has NULs (refused above), and trying
+    # it blind turns any even-length 8-bit file into CJK-looking garbage.
+    encodings = ("utf-16",) if data.startswith((b"\xff\xfe", b"\xfe\xff")) else ("utf-8-sig", "cp1252")
+    for encoding in encodings:
         try:
             return data.decode(encoding)
         except UnicodeDecodeError:

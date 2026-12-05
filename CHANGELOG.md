@@ -10,6 +10,59 @@ All notable changes to Harbor are documented here.
 - **Gemma 4 E2B on iPhone**: the iPhone app can run Gemma 4 E2B on the phone itself, so iPhones with 8 GB of memory (iPhone 15 Pro and later) can chat with no Mac nearby. Download it in Settings straight from Hugging Face (3.8 GB, every file checked) or copy it from your Mac as before. Ling stays available on 12 GB iPhones.
 
 ### Fixed
+- Harbor now asks before reading a key, token or private file even when the path is written with the /System/Volumes/Data prefix.
+- With a cloud model on, a short first name sent on its own (for example a one-word reply) is now hidden from the provider like any other known name.
+- Always allow is no longer offered for launcher commands such as caffeinate or timeout, which could otherwise start any other program without asking.
+- A document or spreadsheet whose name has a dot but no extension, like "Notes for Dr. Kim", is now saved under its full name instead of a cut-off one.
+- Resetting Harbor with the encrypted vault on no longer stops Harbor from opening its vault afterwards.
+- With the encrypted vault on, Reset Harbor now also deletes the engine's request log and prompt cache, and says so if it can't.
+- Giving a reminder with no due date a due time now sticks: it shows up as dated in Day and no longer vanishes or reports an unknown outcome.
+- Free-time answers no longer treat holidays from a subscribed holiday calendar as a fully booked day.
+- Unload in Settings no longer cuts off a reply that is still being written, and one model that fails to unload no longer keeps the others loaded.
+- Connecting a cloud provider with a mistyped or revoked key now says the key was rejected instead of blaming the model ID.
+- Turning on Gemini for everything with an expired or invalid Gemini key now says the key was rejected.
+- Day blocks written to a Google-synced calendar no longer show up a second time as meetings after the Mac wakes.
+- Clearing your reminders no longer deletes a Calendar event that has the same title and time as one of them.
+- A suggested new time for a check-in event no longer says it comes 'after' the event you are moving.
+- Reminders such as 'remind me on September 15 at 3pm' or 'this evening at 8' now get the date and hour you said.
+- Your own texts, like telling someone a plan moved, no longer appear in Needs you as a text from that person or group.
+- The Brief's Messages list now shows the real day for older texts, such as 'Thursday 6:30 PM', instead of calling them all 'Yesterday'.
+- After a quiet day with no new mail, the morning Today notification no longer counts older mail as if it had just arrived.
+- After you dismiss a Brief card, the remaining cards keep the right priority and action instead of picking up another conversation's ranking.
+- A new message that arrives between Brief updates now gets its own card even when older cards already fill the Brief.
+- The Brief no longer fails to update when the model writes an item reference with extra spaces.
+- If you start typing while the Brief is updating after time away, the catch-up now still runs afterwards instead of leaving the old cards in place.
+- When Harbor adds a deadline and only the first of its two reminders goes through, that reminder now shows as added with an Undo.
+- Text me no longer counts a text that Messages marked Not Delivered as sent.
+- A Brief text reply that Messages marks Not Delivered now says to check Messages instead of offering to send it again.
+- Telling Harbor it always gives short (or detailed) answers, or complaining about it, no longer saves that style to About you or carries it through the chat.
+- The Brief's Keeping in mind section no longer links a struggle to a theme because of 'rest' inside 'interesting' or 'start' inside 'startup'.
+- Mail memory no longer gets stuck rereading one email whose Message-ID Mail stores without brackets or in different case; the rest of the mail is read again.
+- A slow Gmail body download no longer makes freshly synced Gmail headers show as timed out or stale.
+- With two Google accounts linked and one signed out, mail memory still skips the other account's Promotions and Social mail.
+- Text, CSV and web-page files saved in Windows or Latin-1 encodings are now read correctly instead of coming out as garbled characters.
+- A file in an email you sent to yourself is now listed once and can be saved, instead of Harbor asking which of two identical copies you meant.
+- Asking about a small emailed spreadsheet, such as which month had the highest sales, now shows Harbor every row so it can answer.
+- Searching inside files Harbor has already read now finds files from Apple Mail even when you name an account.
+- Adding to a note now works when another note's title contains its title, for example "Groceries" next to "Groceries 2025".
+- Deleting a note now works when it is in a folder that shares its name with a folder in another account, such as a second account's "Notes" folder.
+- Searching notes for "wifi" now finds a note that says "Wi-Fi", and the same goes for other hyphenated words like "e-mail".
+- When one question searches the news twice, the reply now shows the headlines from both searches instead of only the last one.
+- When Harbor has to fall back to raw results, a search that found nothing at first and then found the item on retry now shows what was found.
+- When you add a reminder and ask what is coming up, Harbor no longer leaves out existing reminders it found, such as "Your reminder to pay rent is set for 9 AM".
+- When several reminders match the one you asked to move, Harbor now just asks which one you mean instead of reporting a failed change.
+- Harbor no longer points its models at a Gemma download that setup has already rejected as not matching the tested files.
+- On an 8 GB Mac that has both Gemma Harbor and Gemma 4 E2B installed, Harbor now falls back to E2B, the one that fits.
+- When the built-in engine fails to start with the encrypted vault on, the message now points at the log file's real location.
+- A model that is slow to load now shows a plain 'didn't finish loading, try again in a moment' message instead of a technical timeout.
+- Cloud turns no longer flash 'Starting the AI engine…' when no local engine is involved.
+- The tool-calling test now tells you to raise Harbor's own Context window setting, rather than blaming the app, when that setting is below 8,192.
+- When you have let Harbor act for you, its privacy answer now says it may add dates from texts, group chats and verified emails, not only from iMessages.
+- With cloud Everything on, Harbor's how-to now says your voice recording is sent to the cloud model, instead of saying it never leaves your Mac.
+- "What's new in Harbor?" now answers from this version's release notes instead of an old list of first-release features.
+- Harbor's explanation of Mail suggestions now says promotional mail about a bill or deadline, and Gmail Forums mail, is still read.
+- Harbor's how-to answers now send you to Settings sections that exist (Privacy and Advanced) instead of old Google and Privacy & Access sections.
+- With Text me on, Harbor's privacy answer now says it texts your chosen reminders and alerts to your own phone without asking each time.
 - **Text me now turns on.** Turning it on before saving a number sent an empty number, Harbor refused it and the switch flipped back off, so it looked like nothing happened. Now the switch stays on and asks for your number; Save or Return finishes. A number typed but not saved is saved when you turn it on. Your Apple ID is named as a suggestion instead of sitting grey in the field, where it looked filled in, and any refusal is shown in words under the number.
 
 ## [0.1.10] - 2026-12-04

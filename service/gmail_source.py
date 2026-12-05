@@ -1595,14 +1595,19 @@ async def _ensure_meta(http, ids: list[str]) -> list[str]:
 async def tab_message_ids(days: int, tabs: tuple[str, ...] = ("promotions", "social", "forums"),
                           limit: int = 2000) -> set[str] | None:
     """RFC Message-IDs of inbox mail Gmail filed under `tabs` in the last `days`, across
-    every connected account. None when no account is connected or any read failed:
+    every connected account whose sign-in hasn't expired. None when there is no such
+    account or any read failed:
     unknown, never an empty set that would read as "nothing to exclude"."""
     accounts = connected_accounts()
     if not accounts:
         return None
     query = f"newer_than:{int(days)}d {{" + " ".join(f"category:{t}" for t in tabs) + "}"
     found: set[str] = set()
+    asked = False
     for account, cfg in accounts.items():
+        if cfg.get("auth_expired"):
+            continue   # its sign-in is dead: don't lose the other accounts' tabs to it
+        asked = True
         token = _context.set((account, dict(cfg), _epochs.get(account, 0)))
         try:
             async with httpx.AsyncClient(timeout=10) as http:
@@ -1618,7 +1623,7 @@ async def tab_message_ids(days: int, tabs: tuple[str, ...] = ("promotions", "soc
             return None
         finally:
             _context.reset(token)
-    return found
+    return found if asked else None
 
 
 def _lines(ids: list[str], unread_ids: set[str], account: str) -> str:
@@ -1941,11 +1946,15 @@ async def refresh_if_stale(max_age: float = 60.0, timeout: float = 12.0,
                        not 0 <= time.time() - _last[account][part] <= max_age)
         if not needed:
             return
+        # Each part has its own timeout: a slow body fetch must not mark headers that
+        # already arrived as timed out.
+        await asyncio.gather(*(one(account, part) for part in needed))
+
+    async def one(account, part):
         try:
-            await asyncio.wait_for(_sync_account(account, needed), timeout)
+            await asyncio.wait_for(_sync_account(account, (part,)), timeout)
         except asyncio.TimeoutError:
-            for part in needed:
-                E.external_email_error(account, part, "Google refresh timed out; showing the last available cache")
+            E.external_email_error(account, part, "Google refresh timed out; showing the last available cache")
 
     await asyncio.gather(*(refresh(account) for account in accounts))
 

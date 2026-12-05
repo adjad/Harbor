@@ -1063,6 +1063,28 @@ def test_lines_a_read_returned_are_kept(line):
     assert loop._answer_beside_reminder(line) == line
 
 
+@pytest.mark.parametrize("sentence", [
+    "I've set a reminder for 8 PM.", "Reminder set for 8 PM.", "Your reminder is set.",
+    "The reminder to pack your laptop is now set.", "Your reminder to pack is set for 8 PM.",
+    "The laptop reminder has been scheduled for 8 PM.", "It is in Apple Reminders."])
+def test_sentences_about_the_named_new_reminder_are_dropped(sentence):
+    assert loop._answer_beside_reminder(f"Workshop at 14:00. {sentence}",
+                                        titles=("Pack my laptop",)) == "Workshop at 14:00."
+
+
+@pytest.mark.parametrize("line", [
+    "Your reminder to pay rent is scheduled for 9 AM tomorrow.",
+    "Tomorrow you have a dentist visit at 3 PM. Your reminder to call the bank is set for 10 AM."])
+def test_an_existing_reminder_the_read_returned_is_kept(line):
+    assert loop._answer_beside_reminder(line, titles=("Pack my laptop",)) == line
+
+
+def test_question_asked_with_a_reminder_keeps_an_existing_reminder_it_reported(synthetic):
+    said = "Tomorrow you have a dentist visit at 3 PM. Your reminder to pay rent is scheduled for 9 AM."
+    answer = _read_and_remind(synthetic, said + " I’ve set a reminder to pack your laptop.")
+    assert answer == _PACK + "\n\n" + said
+
+
 def test_open_my_calendar_keeps_its_reply(synthetic):
     effects, _ = synthetic
     _action_tool(synthetic, "open_app", "apps", "app_control", "Opened Calendar.", ("name",))

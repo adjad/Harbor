@@ -229,13 +229,43 @@ _KEEP_OBJECT = re.compile(
     r"succinct|detailed|longer|thorough|things)\b)\w+")
 
 
-def _addresses_harbor(clause: str) -> bool:
+# "You always give me short answers and I hate it": a description of how Harbor
+# answers now, not a request. Only a clause that is nothing but that
+# description matches, so anything else in it ("..., keep it short", "from now
+# on", "please", "and I love it") leaves the clause to the usual rules.
+_DESCRIBES_HARBOR = re.compile(
+    r"^(?:(?:ugh+|no|nope|stop|honestly|seriously|be honest|come on|sigh|jeez|geez),? )?"
+    r"(?:(?P<complaint>i (?:really |just )?(?:hate|dislike|don't like|do not like|can't stand|cannot stand) "
+    r"(?:it )?(?:that|how) |it (?:annoys|bugs|irritates|frustrates) me (?:that|how) )"
+    r"|i(?:'ve| have)? noticed (?:that )?)?"
+    r"you(?:'re| are)? (?:just |literally |basically |still |really |almost )?(?:always )?(?:give|gave|giving) "
+    r"(?:me |us )?(?:(?:such|really|very|so|super|way too|too|these|those|the|pretty|overly|kind of|kinda) )*"
+    r"(?:short|shorter|brief|briefer|concise|succinct|terse|detailed|thorough|in-?depth|longer|"
+    rf"comprehensive|fuller|full|complete|direct|blunt) (?:{_ANSWER_NOUN}|ones)"
+    r"(?: every (?:single )?time| all the time| lately)?"
+    r"(?P<grumble>,? (?:and |which )?(?:i (?:really |just )?(?:hate|dislike|can't stand|don't like|do not like) "
+    r"(?:it|that)|it(?:'s| is) (?:so |really )?(?:annoying|frustrating|irritating)"
+    r"|(?:it|that) (?:annoys|bugs|frustrates|irritates) me))?"
+    r"[\s.!]*$")
+
+
+def _describes_harbor(clause: str, alone: bool) -> bool:
+    """A complaint about Harbor's answers never counts. A plain description
+    ("You always give detailed answers.") counts only when it is the whole
+    message: "You always give short answers. Keep it that way." is left to the
+    usual rules."""
+    match = _DESCRIBES_HARBOR.match(clause)
+    return bool(match and (alone or match.group("complaint") or match.group("grumble")))
+
+
+def _addresses_harbor(clause: str, alone: bool = False) -> bool:
     """`clause` is normalised. True only when it is an instruction to Harbor
     about its own answers: an imperative with no other subject, or an explicit
     target (you, your answers, with me), or a wish about the answers, or a bare
     style fragment. A first- or third-person statement about someone else, a
-    setting ("in meetings"), a condition, or one topic is not."""
-    if _NOT_FOR_HARBOR.search(clause):
+    setting ("in meetings"), a condition, one topic, or a description of how
+    Harbor answers now is not. `alone`: the clause is the whole message."""
+    if _NOT_FOR_HARBOR.search(clause) or _describes_harbor(clause, alone):
         return False
     core = _core(clause)
     if _KEEP_OBJECT.match(core):
@@ -256,12 +286,13 @@ def standing_style(text: str) -> dict:
         return {}
     patch: dict = {}
     blocked: set[str] = set()
-    for raw in _clauses(text):
+    clauses = _clauses(text)
+    for raw in clauses:
         clause = _norm(raw)
         if not _STANDING.search(clause) or _PAST.search(clause) or _is_question(clause):
             continue
         hits = {field: _axis_hits(clause, table) for field, table in (("detail", _DETAIL), ("tone", _TONE))}
-        if not any(hits.values()) or not _addresses_harbor(clause):
+        if not any(hits.values()) or not _addresses_harbor(clause, len(clauses) == 1):
             continue
         for field, found in hits.items():
             if len(found) == 1:
@@ -353,7 +384,7 @@ def _clause_values(clause: str) -> dict[str, str]:
     return {axis: value for axis, value in values.items() if (axis, value) in _CANON}
 
 
-def _session_clause(raw: str) -> dict[str, str] | None:
+def _session_clause(raw: str, alone: bool = False) -> dict[str, str] | None:
     clause = _norm(raw)
     if (not clause or len(raw) > _CLAUSE_MAX or _is_question(clause) or _PAST.search(clause)
             or _ACTIONY.search(clause)):
@@ -365,7 +396,7 @@ def _session_clause(raw: str) -> dict[str, str] | None:
     # "stop"/"no more" forms carry on their own; a bare style word needs a marker.
     if not standing and not re.search(r"\b(?:stop|no more|no emojis?|don'?t use)\b", clause):
         return None
-    if not _addresses_harbor(clause):
+    if not _addresses_harbor(clause, alone):
         return None
     return values
 
@@ -380,8 +411,9 @@ def session_style_instructions(user_texts: list[str]) -> list[str]:
     for text in user_texts or []:
         if not isinstance(text, str) or _excluded(_norm(text)):
             continue
-        for raw in _clauses(text):
-            item = _session_clause(raw)
+        clauses = _clauses(text)
+        for raw in clauses:
+            item = _session_clause(raw, len(clauses) == 1)
             if item:
                 found.append(item)
     picked: list[str] = []
