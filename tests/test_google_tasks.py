@@ -424,6 +424,46 @@ def test_the_brief_lists_google_tasks_due_today_and_overdue(world, monkeypatch, 
     store._db.close()
 
 
+class _OneEventStore:
+    def __init__(self, event):
+        self.event = event
+
+    def calendar_events_overlapping(self, start, end):
+        return [dict(self.event)]
+
+    def active_between(self, start, end, now=None):
+        return []
+
+    def upcoming(self, now=0, days=7):
+        return []
+
+
+@pytest.mark.parametrize("several", [False, True])
+def test_the_brief_names_a_google_account_only_when_several_have_tasks(monkeypatch, several):
+    from service.assistant import brief, sync_status
+    from service.tools.assistant_tools import _local_day_bounds
+    now = datetime(2026, 10, 14, 9, 0).timestamp()
+    day_start, _ = _local_day_bounds(now)
+    event = {"source": "calendar", "kind": "event", "id": "ev-1", "title": "Standup",
+             "when_ts": now + 7200, "end_ts": now + 9000, "account": "iCloud"}
+    monkeypatch.setattr(brief, "assistant_store", _OneEventStore(event))
+    monkeypatch.setattr(sync_status, "source_status", lambda source: {"state": "ready"})
+    tasks = [{"id": "gt-1", "source": "google_tasks", "kind": "reminder", "title": "Return the atlas",
+              "when_ts": day_start + 600, "all_day": True, "account": PAT,
+              "account_label": PAT if several else ""}]
+    if several:
+        tasks.append({**tasks[0], "id": "gt-2", "title": "Book the van", "account": SAM, "account_label": SAM})
+    monkeypatch.setattr(T, "brief_items", lambda day_end, now: [dict(t) for t in tasks])
+    section = brief._schedule_section(now)
+    assert "Return the atlas (Google Tasks)" in section
+    if several:
+        assert "(Google Tasks) (pat.rowe@example.test)" in section
+        assert "(Google Tasks) (sam.okafor@example.test)" in section
+    else:
+        assert "Standup —" in section and "(iCloud)" not in section
+        assert "pat.rowe" not in section
+
+
 # --- settings, status and erase -----------------------------------------------------------------
 
 def test_the_settings_route_is_native_only_and_changes_one_account(world):
