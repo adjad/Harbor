@@ -67,7 +67,7 @@ struct NotchSettingsLocalApp: View {
             NotchSettingsRow("Local",
                              help: "An app on this Mac that serves models, such as Ollama or LM Studio.",
                              detailLines: nil) {
-                Text("Connect Ollama, LM Studio, llama.cpp, Ling, or another OpenAI-compatible app running on this Mac.")
+                Text("Connect Ollama, LM Studio, llama.cpp or another OpenAI-compatible app running on this Mac.")
             } control: {
                 NotchSettingsChrome.status(
                     settings.localProviderDisplayStatus,
@@ -225,10 +225,65 @@ struct NotchSettingsCloud: View {
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool
     @State private var confirmingDisconnect = false
+    /// The kind (CloudConsent: Super Model or a role) switched on for a provider that
+    /// hasn't had a yes for it: asked in place of its row.
+    @State private var askingKind: String?
+    /// The kinds a save would send to a provider that hasn't had a yes for them
+    /// (the provider changed after they were switched on): asked before saving.
+    @State private var askingSave: [String] = []
 
     init(settings: SettingsLoader, refreshes: Bool) {
         self.settings = settings
         self.refreshes = refreshes
+    }
+
+    /// The provider the page is set to, by the name the person picked.
+    private var providerName: String {
+        CloudConsent.providerName(preset: settings.cloudPreset,
+                                  label: settings.cloudPresets.first(where: { $0.id == settings.cloudPreset })?.label,
+                                  baseURL: settings.cloudBaseURL)
+    }
+
+    private var providerKey: String {
+        CloudConsent.providerKey(preset: settings.cloudPreset, baseURL: settings.cloudBaseURL)
+    }
+
+    private var isGemini: Bool { settings.cloudPreset == "gemini" }
+
+    /// Turning a kind on asks first, once per provider; turning it off never asks.
+    private func switchKind(_ kind: String, on: Bool) {
+        if on && !CloudConsent.given(kind, provider: providerKey) {
+            askingKind = kind
+            return
+        }
+        apply(kind, on: on)
+    }
+
+    private func apply(_ kind: String, on: Bool) {
+        if kind == CloudConsent.superModel {
+            settings.superModelEnabled = on
+        } else {
+            settings.setCloudRole(kind, enabled: on)
+        }
+    }
+
+    /// Test & Save: first a yes for anything switched on that this provider hasn't had one for.
+    private func save() {
+        guard refreshes else { return }
+        let missing = CloudConsent.missing(roles: settings.cloudRoles, superModel: settings.superModelEnabled,
+                                           provider: providerKey)
+        if !missing.isEmpty {
+            askingSave = missing
+            return
+        }
+        settings.connectCloud()
+    }
+
+    private func consentConfirm(_ kinds: [String], confirm: @escaping () -> Void,
+                                cancel: @escaping () -> Void) -> some View {
+        NotchSettingsChrome.confirm(CloudConsent.title(kinds, provider: providerName),
+                                    message: CloudConsent.message(kinds, provider: providerName, gemini: isGemini),
+                                    confirmTitle: "Turn on", confirm: confirm, cancel: cancel)
     }
 
     private var statusUnknown: Bool { settings.cloudStateUnknown || settings.cloudTestOutcomeUnknown }
@@ -257,6 +312,11 @@ struct NotchSettingsCloud: View {
         }
         .onChange(of: settings.cloudConnected) { _, connected in
             if !connected { confirmingDisconnect = false }
+        }
+        // A question about one provider is never answered for another.
+        .onChange(of: providerKey) { _, _ in
+            askingKind = nil
+            askingSave = []
         }
     }
 
@@ -293,6 +353,11 @@ struct NotchSettingsCloud: View {
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Provider")
+            }
+            if isGemini {
+                NotchSettingsChrome.note(GeminiKeyTerms.freeTier, tone: .warn)
+            } else if settings.cloudPreset == "openrouter" {
+                NotchSettingsChrome.note(CloudConsent.openRouterNote)
             }
             NotchSettingsChrome.hairline
             NotchSettingsRow("HTTPS endpoint", help: "The provider's address.") {
@@ -336,13 +401,27 @@ struct NotchSettingsCloud: View {
 
     private var workloads: some View {
         VStack(alignment: .leading, spacing: 0) {
-            NotchSettingsRow("Super Model", help: "Sends non-sensitive questions to the cloud model.",
-                             detailLines: nil) {
-                Text("Use this cloud model for non-sensitive questions and public web synthesis. Private data, context-dependent follow-ups, Mac access, and outbound actions stay local. Other apps and windows remain open.")
-            } control: {
-                Toggle("Super Model", isOn: $settings.superModelEnabled)
-                    .toggleStyle(NotchSwitch(amber: true))
-                    .disabled(settings.cloudStateUnknown)
+            if askingKind == CloudConsent.superModel {
+                consentConfirm([CloudConsent.superModel], confirm: {
+                    CloudConsent.record([CloudConsent.superModel], provider: providerKey)
+                    askingKind = nil
+                    apply(CloudConsent.superModel, on: true)
+                }, cancel: { askingKind = nil })
+            } else {
+                NotchSettingsRow("Super Model",
+                                 help: "Sends questions an automatic check finds non-sensitive to the cloud model.",
+                                 detailLines: nil) {
+                    Text("Sends questions to \(providerName) when an automatic check finds them non-sensitive, "
+                         + "and uses it to write up public web results. Requests the check detects as private "
+                         + "stay on this Mac, and so do follow-ups that depend on the conversation, Mac access "
+                         + "and outbound actions. Other apps and windows remain open.")
+                } control: {
+                    Toggle("Super Model", isOn: Binding(
+                        get: { settings.superModelEnabled },
+                        set: { switchKind(CloudConsent.superModel, on: $0) }))
+                        .toggleStyle(NotchSwitch(amber: true))
+                        .disabled(settings.cloudStateUnknown)
+                }
             }
             NotchSettingsChrome.hairline
             Text("Use cloud model for").font(.harbor(.reading, weight: .medium)).foregroundStyle(Theme.textPrimary)
@@ -350,14 +429,22 @@ struct NotchSettingsCloud: View {
                 .padding(.horizontal, NotchSettingsChrome.inset).padding(.top, 11)
                 .accessibilityAddTraits(.isHeader)
             ForEach(settings.cloudRoleOptions, id: \.id) { role in
-                NotchSettingsRow(role.label, help: "Send \(role.label) prompts to the cloud model.") {
-                    EmptyView()
-                } control: {
-                    Toggle(role.label, isOn: Binding(
-                        get: { settings.cloudRoles.contains(role.id) },
-                        set: { settings.setCloudRole(role.id, enabled: $0) }))
-                    .toggleStyle(NotchSwitch(amber: true))
-                    .disabled(settings.superModelEnabled || settings.cloudStateUnknown)
+                if askingKind == role.id {
+                    consentConfirm([role.id], confirm: {
+                        CloudConsent.record([role.id], provider: providerKey)
+                        askingKind = nil
+                        apply(role.id, on: true)
+                    }, cancel: { askingKind = nil })
+                } else {
+                    NotchSettingsRow(role.label, help: "Send \(role.label) prompts to \(providerName).") {
+                        EmptyView()
+                    } control: {
+                        Toggle(role.label, isOn: Binding(
+                            get: { settings.cloudRoles.contains(role.id) },
+                            set: { switchKind(role.id, on: $0) }))
+                        .toggleStyle(NotchSwitch(amber: true))
+                        .disabled(settings.superModelEnabled || settings.cloudStateUnknown)
+                    }
                 }
             }
             NotchSettingsChrome.note(rolesText)
@@ -368,7 +455,7 @@ struct NotchSettingsCloud: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: "lock.shield").font(.harbor(size: Theme.iconGlyphSize, weight: .medium))
                 .accessibilityHidden(true)
-            Text("Selected prompts and their conversation context are sent to the provider and may incur charges. Your API key stays in macOS Keychain.")
+            Text("Selected prompts and their conversation context are sent to \(providerName) and may incur charges. Your API key stays in macOS Keychain.")
                 .font(.harbor(.footnote))
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -387,6 +474,12 @@ struct NotchSettingsCloud: View {
                     settings.disconnectCloud()
                 },
                 cancel: { confirmingDisconnect = false })
+        } else if !askingSave.isEmpty {
+            consentConfirm(askingSave, confirm: {
+                CloudConsent.record(askingSave, provider: providerKey)
+                askingSave = []
+                settings.connectCloud()
+            }, cancel: { askingSave = [] })
         } else {
             HStack(spacing: 8) {
                 if settings.cloudConnected {
@@ -397,8 +490,7 @@ struct NotchSettingsCloud: View {
                 Spacer(minLength: 8)
                 if settings.cloudSaving { NotchSettingsChrome.spinner }
                 NotchSettingsChrome.pill(settings.cloudConnected ? "Test & Save" : "Connect", primary: true) {
-                    guard refreshes else { return }
-                    settings.connectCloud()
+                    save()
                 }
                 .disabled(connectDisabled)
                 .connectionDimmed(connectDisabled)

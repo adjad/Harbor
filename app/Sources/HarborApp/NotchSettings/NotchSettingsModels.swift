@@ -31,7 +31,7 @@ struct NotchSettingsModels: View {
         + "your questions, your voice recordings and meeting audio, and the mail, messages, "
         + "calendar, reminders, notes, files, pictures and screen captures it uses for them, "
         + "plus what it reads in the background for the Brief and Day. Google's terms for your "
-        + "API key apply. Turn it off to go back to the on-device model, which stays installed "
+        + "API key apply. " + GeminiKeyTerms.freeTier + " Turn it off to go back to the on-device model, which stays installed "
         + "(cloud roles or Super Model you set in Models › Cloud keep using the cloud). "
         + "Read-aloud stays on this Mac."
 
@@ -113,7 +113,7 @@ struct NotchSettingsModels: View {
         NotchSettingsChrome.groupTitle("Connections")
         NotchSettingsChrome.card {
             connectionRow("Local app",
-                          help: "Connect Ollama, LM Studio, llama.cpp, Ling, or another OpenAI-compatible app running on this Mac.",
+                          help: "Connect Ollama, LM Studio, llama.cpp or another OpenAI-compatible app running on this Mac.",
                           status: settings.localProviderDisplayStatus,
                           unknown: settings.localProviderStateUnknown) { page = .local }
             NotchSettingsChrome.hairline

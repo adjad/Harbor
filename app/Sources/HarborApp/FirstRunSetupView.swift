@@ -467,8 +467,9 @@ enum FirstRunBrain: Equatable {
         remoteOnly
             ? "Harbor already answers with the model you set up, so there's nothing to download here."
             : "The AI model runs on this Mac. Your mail, calendar and messages stay here; when you ask "
-                + "for something from the web, only the search terms are sent. First Harbor needs to "
-                + "download that model once."
+                + "for something from the web, only what that request needs, like the search terms or a "
+                + "town for the weather, goes to the site that answers it, such as DuckDuckGo, "
+                + "Wikipedia or Open-Meteo. First Harbor needs to download that model once."
     }
 
     /// `stillLooking`: the person's own oMLX is still inside its search window
@@ -2111,6 +2112,17 @@ struct FirstRunSetupView: View {
         VStack(alignment: .leading, spacing: 0) {
             OnboardingHeading(title: "Welcome to Harbor",
                               subtitle: FirstRunBrain.welcomeSubtitle(remoteOnly: setup.status?.remoteOnly == true))
+            // What Harbor keeps, where it goes and how to delete it, in full. Opens in the browser.
+            Button {
+                NSWorkspace.shared.open(HarborLinks.privacyPolicy)
+            } label: {
+                Label("Privacy policy", systemImage: "hand.raised")
+                    .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+            }
+            .buttonStyle(.plain)
+            .help("Opens Harbor's privacy policy in your browser")
+            .accessibilityHint("Opens Harbor's privacy policy in your browser")
+            .padding(.top, -10).padding(.bottom, 14)
             if let hw = setup.status?.hardware {
                 OnboardingCard(icon: "cpu", title: "Picked for your Mac",
                                detail: "\(hw.chip) · \(hw.ramGb > 0 ? "\(hw.ramGb) GB memory" : "memory unknown")") {
@@ -2638,13 +2650,14 @@ struct FirstRunSetupView: View {
             Text("What Harbor is for").font(.system(size: 13, weight: .medium)).padding(.top, 4).padding(.bottom, 4)
             Text(Self.purposeLine).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
-            Text("Harbor keeps a private log on this Mac to learn from your use. Turn it off in Settings \u{203A} Models.")
+            Text(Self.useLogLine)
                 .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true).padding(.bottom, 10)
             ForEach(Self.helpsYourDay, id: \.title) { item in
                 OnboardingCard(icon: item.icon, title: item.title,
-                               detail: Self.helpLine(title: item.title, line: item.line,
-                                                     voiceKeyRegistered: voiceKeyRegistered)) { EmptyView() }
+                               detail: Self.privacyLine(title: item.title, remoteOnly: setup.status?.remoteOnly == true)
+                                   ?? Self.helpLine(title: item.title, line: item.line,
+                                                    voiceKeyRegistered: voiceKeyRegistered)) { EmptyView() }
             }
             OnboardingHeading(title: "Harbor lives at the top of your screen",
                               subtitle: "No window to find. It's always one gesture away.")
@@ -2759,9 +2772,24 @@ struct FirstRunSetupView: View {
         ("brain", "Remembers for you", "It slowly learns the people and plans in your mail, and the facts you tell it. "
             + "You can see and remove anything in Memory."),
         ("waveform", voiceTitle, voiceLine(registered: true)),
-        ("lock.shield", "Private by design", "Harbor's model runs on this Mac, so what it reads stays here "
+        ("lock.shield", privacyTitle, "Harbor's model runs on this Mac, so what it reads stays here "
             + "unless you choose a cloud model in Settings."),
     ]
+
+    nonisolated static let privacyTitle = "Private by design"
+
+    /// The "Private by design" card's line when Harbor answers with a model that isn't
+    /// on this Mac (a remote-only setup, as welcomeSubtitle knows it); nil for every
+    /// other card and for a local setup, which keep their own line.
+    nonisolated static func privacyLine(title: String, remoteOnly: Bool) -> String? {
+        guard remoteOnly, title == privacyTitle else { return nil }
+        return "Harbor answers with the model you set up, which isn't on this Mac, so what it reads "
+            + "to answer you goes to that model's provider. Change it in Settings \u{203A} Models."
+    }
+
+    /// How to use's line on Learn from my use: what it records, where, for how long,
+    /// and where its switch is.
+    nonisolated static let useLogLine = UseLogCopy.firstRunLine
 
     nonisolated static let voiceTitle = "Voice"
 

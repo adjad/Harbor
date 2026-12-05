@@ -734,7 +734,8 @@ enum StudyRefusal {
 
     /// Codes the app has its own sentence for.
     static let knownCodes: Set<String> = ["missing", "rejected", "busy", "unreachable", "bad_reply",
-                                          "google_missing", "google_error", "too_large"]
+                                          "google_missing", "google_error", "too_large",
+                                          "no_private_provider"]
 
     /// Codes whose server sentence is shown in place of the app's own.
     static let serverWords: Set<String> = ["google_error", "drive_off"]
@@ -1566,6 +1567,19 @@ enum StudyText {
     // Connector
     static let connectorTitle = "Study model"
     static let connectorIntro = "Study uses its own cloud model. Your key is kept in the Keychain and used for Study only."
+    /// Names who receives what Study reads, for the provider chosen in the connector.
+    static func connectorSends(providerID: String, label: String) -> String {
+        let gemini = providerID == "gemini"
+        let name = gemini ? "the Gemini API" : label
+        let terms = gemini ? "Google's" : "\(label)'s"
+        return "The course page text, assignment titles and grades Study reads are sent to \(name) "
+            + "to write your study material, under \(terms) terms."
+    }
+    static let geminiFreeKey = "On a free Gemini API key (outside the EU, UK and Switzerland), Google may use what Harbor "
+        + "sends to improve its products, and people at Google may read it. Use a key with billing turned on to avoid this."
+    static let providerAge = "Each cloud provider sets its own minimum age. For the Gemini API it is 18."
+    /// On every Study material header: it was written by a model, not checked by a person.
+    static let aiMadeNote = "AI-made from your course pages. Check it against your materials."
     static let connectorFallback = "Study is using this Mac's cloud connection. Add a Study key to keep them separate."
     static let connectorReady = "Study is ready."
     static let keyKept = "A key is saved. Leave this empty to keep it."
@@ -1736,6 +1750,9 @@ enum StudyText {
         case "busy": return "The Study model is busy right now. Try again in a minute."
         case "unreachable": return "Harbor couldn't reach the Study model. Check your connection and try again."
         case "bad_reply": return "The Study model sent back something Harbor couldn't use. Try again."
+        case "no_private_provider":
+            return "No provider for this model promises not to keep your data. "
+                + "Pick another model or change your OpenRouter privacy setting."
         case "not_found": return "That isn't here anymore."
         case "google_missing": return driveConnectHint
         case "google_error": return "Google Drive didn't answer. Try again in a moment."

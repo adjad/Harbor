@@ -105,12 +105,12 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
     /// alone doesn't say where Text size went.
     var contents: String {
         switch self {
-        case .general: return "Open at login, Text size, Read answers aloud, Voice, Speaking rate and Tabs"
+        case .general: return "Open at login, Text size, Read answers aloud, Voice, Speaking rate, Tabs, and About Harbor: version, help and the privacy policy"
         case .brief: return "Daily summary, Brief updates, your working and quiet hours, and Harbor's plan on your calendar"
         case .models: return "The engine, the model for each kind of work, Save power, Save memory, local apps, cloud keys, "
             + "the setup guide, and model folders and GPU power limits"
         case .apps: return "WhatsApp, Slack and Discord: connect, pick the chats Harbor reads, and disconnect and erase"
-        case .privacy: return "Full access, acting for you, your Google accounts and Mac permissions"
+        case .privacy: return "Full access, acting for you, your Google accounts, Mac permissions and the privacy policy"
         case .advanced: return "Sampling, idle unloading and Model memory; standing rules, what Harbor reads and learns, "
             + "and the encrypted vault; reply details and human-sounding replies; background activity; "
             + "Setup and Memory; the chat debug log, reporting a problem and Reset Harbor"
@@ -199,11 +199,20 @@ enum QuickSettingsText {
     static func fullAccess(on: Bool?, pending: Bool) -> (status: String?, rest: String) {
         if pending { return (nil, "Updating · waiting for confirmation…") }
         switch on {
-        case true?: return ("On", "Harbor acts without asking first")
+        case true?: return ("On", "Commands and file changes run without asking")
         case false?: return ("Off", "Risky actions wait for you")
         case nil: return (nil, "Not confirmed · Harbor may still act without asking")
         }
     }
+
+    /// Asked in the row before Full access turns on. What runs without asking and
+    /// what still asks follow service/safety/policy.py's Full access rules.
+    static let fullAccessConfirmTitle = "Turn on Full access?"
+    static let fullAccessConfirm = "Harbor will run commands on this Mac, change and move files, write drafts "
+        + "and tidy your mailbox (archive, mark as read) without asking. It still asks before it sends "
+        + "anything as you, changes your calendar or contacts, deletes a folder or many files at once, "
+        + "runs AppleScript, a skill or an MCP tool, or touches saved sign-ins and keys. "
+        + "You can turn it off here at any time."
 
     /// "Save power"'s line. Neutral wording in every state: it is a
     /// preference, not a warning (red/amber stays for status). `applies` is the

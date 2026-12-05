@@ -230,6 +230,8 @@ struct ResearchView: View {
                                     Button { model.subquestions.remove(at: i) } label: {
                                         Image(systemName: "minus.circle").foregroundStyle(Theme.textMuted)
                                     }.buttonStyle(.plain)
+                                    .help("Remove this question")
+                                    .accessibilityLabel("Remove question \(i + 1)")
                                 }
                             }
                         }

@@ -763,6 +763,10 @@ private struct StudyMaterialPage<Notice: View>: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             Text(metaLine).font(.harbor(.caption)).foregroundStyle(Theme.textMuted)
+            if !material.sample {
+                Text(StudyText.aiMadeNote).font(.harbor(.caption)).foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 

@@ -840,9 +840,9 @@ final class SettingsLoader: ObservableObject {
         if superModelEnabled {
             let routerStatus = object["super_model_router"] as? String
             if routerStatus == "unavailable" {
-                cloudStatus += ". Laya is unavailable on this Mac; Super Model requests stay local"
+                cloudStatus += ". Super Model's privacy check is unavailable on this Mac, so Super Model requests stay local"
             } else if routerStatus != "ready" {
-                cloudStatus += ". Laya is preparing; requests stay local until it is ready"
+                cloudStatus += ". Super Model's privacy check is getting ready; requests stay local until it is"
             }
         }
         if let warning = reconcilePendingCredential(with: object) {
@@ -996,7 +996,7 @@ final class SettingsLoader: ObservableObject {
                     NotificationCenter.default.post(name: .harborRestartBackend, object: nil)
                 }
                 if requestedSuperModel, object["super_model_router"] as? String != "ready" {
-                    cloudStatus += ". Laya is preparing; requests stay local until it is ready"
+                    cloudStatus += ". Super Model's privacy check is getting ready; requests stay local until it is"
                 }
                 if !previousBase.isEmpty
                     && (previousBase != requestedBase || previousCredentialName != requestedCredentialName) {
@@ -1430,7 +1430,8 @@ final class SettingsLoader: ObservableObject {
         guard let on = fullAccess else {
             return "Full access hasn't been confirmed. Harbor may still be acting without asking. Check status or turn it off."
         }
-        let state = on ? "Actions run automatically with no confirmation."
+        let state = on ? "Commands, file changes, drafts and mailbox tidying run without asking. Sending, "
+                           + "calendar and contacts changes, deleting folders, AppleScript, skills and MCP tools still ask."
                        : "Risky actions pause for your confirmation."
         guard let problem = fullAccessSaveProblem else { return state }
         return state + " " + problem
