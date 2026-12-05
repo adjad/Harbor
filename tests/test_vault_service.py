@@ -1004,6 +1004,53 @@ def test_a_note_deletes_nothing_while_an_engine_may_run_from_outside(user_home, 
     assert not (inside / vault.MOVED_IN).exists()
 
 
+def test_a_note_never_costs_the_only_settings_once_the_folder_in_the_vault_was_emptied(
+        user_home, unlocked, monkeypatch, caplog):
+    """`rm -rf ~/.moe/engine/*` skips dot files, so the note and the mark outlive it. What is
+    outside still matches the note, but its settings and key are now the only ones: base stays,
+    with a warning at every start, until the folder in the vault has a settings file again."""
+    outside, _ = older_vault(user_home)
+    inside = cut_short_move(user_home, monkeypatch)
+    for entry in inside.iterdir():
+        if not entry.name.startswith("."):
+            vault._remove(entry)
+    base = engine_state(outside / "base")
+    left = "left where it is: not proven to be the copy moved in: base/settings.json is missing from ~/.moe/engine"
+    for _ in range(2):
+        with caplog.at_level("WARNING"):
+            assert vault.move_engine_state_in(user_home, engine_running=never_running) == left
+        assert engine_state(outside / "base") == base and (inside / vault.MOVED_IN).is_file()
+    (inside / "base").mkdir()
+    (inside / "base" / "settings.json").write_text("{}")
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) == "moved in"
+    assert not os.path.lexists(outside / "base") and not (inside / vault.MOVED_IN).exists()
+
+
+def test_a_note_stays_for_what_appears_outside_while_the_rest_is_compared(user_home, unlocked, monkeypatch):
+    """A file written outside after the comparison was never compared. The note stays, so the
+    next start compares it and keeps it, instead of the mark erasing it one start later."""
+    outside, _ = older_vault(user_home)
+    (outside / "model_dirs.json").unlink(missing_ok=True)
+    inside = cut_short_move(user_home, monkeypatch)
+    asked = []
+
+    def writes_on_the_second_ask(folder):
+        asked.append(folder)
+        if len(asked) == 2:
+            (outside / "model_dirs.json").write_text('{"invented": true}')
+        return False
+
+    outcome = vault.move_engine_state_in(user_home, engine_running=writes_on_the_second_ask)
+    assert outcome == ("left where it is: not proven to be the copy moved in: "
+                       "model_dirs.json appeared outside while it was compared")
+    assert (inside / vault.MOVED_IN).is_file()
+    for _ in range(2):
+        assert vault.move_engine_state_in(user_home, engine_running=never_running).startswith(
+            "left where it is: not proven to be the copy moved in: model_dirs.json")
+        assert (outside / "model_dirs.json").read_text() == '{"invented": true}'
+        assert (inside / vault.MOVED_IN).is_file()
+
+
 @pytest.mark.parametrize("note", ["names only", "unreadable"])
 def test_a_note_without_sizes_and_digests_is_trusted_only_where_the_vault_holds_the_same(
         user_home, unlocked, monkeypatch, note):

@@ -438,6 +438,12 @@ def _delete_outside(outside: Path, note: Path, engine_running) -> str:
     for name in ENGINE_STATE:
         if os.path.lexists(outside / name):
             why = _not_the_copy(outside, inside, name, names, copied)
+            if (not why and name == "base" and os.path.lexists(outside / "base" / "settings.json")
+                    and not _plain_file(inside / "base" / "settings.json")):
+                # ~/.moe/engine was emptied since the move (by hand: the note and the mark,
+                # dot files, outlive `rm -rf engine/*`): the settings and key outside are
+                # the only ones left, as on the mark (_erase_stale_outside).
+                why = "base/settings.json is missing from ~/.moe/engine"
             if why:
                 unproven.append(why)
             else:
@@ -458,6 +464,12 @@ def _delete_outside(outside: Path, note: Path, engine_running) -> str:
             f"; {still}" if still else "")
     if still:
         return f"moved in; {still}"
+    arrived = [name for name in ENGINE_STATE if os.path.lexists(outside / name)]
+    if arrived:
+        # Written outside while the rest was compared and deleted: never compared, so the
+        # note stays and the next start compares it, instead of the mark erasing it as stale.
+        return ("left where it is: not proven to be the copy moved in: "
+                + "; ".join(f"{name} appeared outside while it was compared" for name in arrived))
     with contextlib.suppress(FileNotFoundError):
         note.unlink()
     return "moved in"

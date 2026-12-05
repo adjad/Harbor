@@ -156,7 +156,8 @@ reset pass and before anything finds the engine's folder:
    and file of those entries, with each file's size and SHA-256) and a mark that the state
    was moved in (`.state-moved-in`, which names only those entries), and renames the copy
    to `~/.moe/engine` in one step.
-4. Only then does it delete those entries outside, and then the note. The mark stays.
+4. Only then does it delete those entries outside that are still the copy it made, and
+   then the note (kept while anything is left, below). The mark stays.
 
 Models, and anything else in the folder outside, are never moved or deleted. A start
 cut short before step 3 leaves the folder outside untouched, and the engine keeps using
@@ -175,10 +176,15 @@ take the mark alone as proof and erase that entry as a stale copy (below). It st
 those entries are deleted by hand, once nothing in them is needed; the next start then
 removes the note. Nothing is deleted while an engine may run from the folder outside, and
 that is asked again right before deleting, since comparing can take a while. A note an
-earlier build of this move wrote holds names only, and one that can't be read holds none:
+earlier build of this move wrote holds names only, and one that can't be read is taken to
+name every one of them, with no record:
 an entry outside is then deleted only when `~/.moe/engine` holds every folder and file of
-it as it is (the comparison below). This is stricter than the mark: once the note is gone,
-what an older Harbor writes outside is erased as a stale copy.
+it as it is (the comparison below). As on the mark, `base/` outside is also left while
+`~/.moe/engine` has no settings file of its own (the folder in the vault was emptied by
+hand), and an entry that appears outside while the rest is compared keeps the note for the
+next start. Apart from that, the note is stricter than the mark: once the note is gone,
+what an older Harbor writes outside is erased as a stale copy. A write that lands outside
+between an entry's comparison and its deletion is not seen.
 
 If `~/.moe/engine` already exists without a note, the engine uses the folder in the
 vault, and nothing is moved into it or merged with it. The engine never reads the folder
