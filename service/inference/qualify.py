@@ -312,15 +312,23 @@ async def qualify(ep: Endpoint, model: str, claimed_context: int) -> Report:
                                "Without measured token counts Harbor cannot verify the context "
                                "required for tool workloads.")
             elif effective < MIN_TOOL_CONTEXT:
+                own_setting = how == "measured" and claimed_context < MIN_TOOL_CONTEXT
                 if how == "rejected":
                     detail = (f"The app refuses prompts longer than about {effective:,} tokens; Harbor's "
                               f"tool instructions need at least {MIN_TOOL_CONTEXT:,}.")
+                elif own_setting:
+                    # The app held the whole probe: Harbor's own setting is the limit.
+                    detail = (f"Harbor's Context window setting is {claimed_context:,} tokens; "
+                              f"its tool instructions need at least {MIN_TOOL_CONTEXT:,}.")
                 else:
                     detail = (f"The app is silently cutting prompts to about {effective:,} tokens; Harbor's "
                               f"tool instructions need at least {MIN_TOOL_CONTEXT:,}.")
                 report.checks.append(Check(
                     "context", f"Context window of at least {MIN_TOOL_CONTEXT:,} tokens", False, detail))
-                report.hint = context_hint(ep.base_url, effective)
+                report.hint = (
+                    f"Raise Context window in Settings > Models > Local app to at least "
+                    f"{MIN_TOOL_CONTEXT:,} ({RECOMMENDED_CONTEXT:,} recommended), then test again."
+                    if own_setting else context_hint(ep.base_url, effective))
             else:
                 report.checks.append(Check(
                     "context", f"Context window of at least {MIN_TOOL_CONTEXT:,} tokens", True,

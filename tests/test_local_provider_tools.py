@@ -316,6 +316,20 @@ def test_a_window_below_the_minimum_fails_in_plain_language(engine_factory, knob
     assert "16384" in report.hint
 
 
+@pytest.mark.parametrize("claimed", [2048, 4096, 6000])
+def test_a_context_setting_below_the_minimum_blames_the_setting_not_the_app(engine_factory, claimed):
+    """The app holds the whole probe; Harbor's own Context window field is what is too small."""
+    _, ep = engine_factory(ctx=1_000_000)
+    report = run(q.qualify(ep, "fake-model", claimed))
+    assert not report.qualified and report.effective_context <= claimed
+    detail = report.checks[0].detail
+    assert "silently cutting" not in detail and "Context window" in detail, detail
+    assert f"at least {q.MIN_TOOL_CONTEXT:,}" in detail
+    assert "Settings" in report.hint and "Context window" in report.hint, report.hint
+    assert "Restart" not in report.hint and "OLLAMA" not in report.hint and "16384" not in report.hint
+    assert f"{q.RECOMMENDED_CONTEXT:,}" in report.hint
+
+
 def test_a_smaller_claim_is_never_recorded_above_itself(engine_factory):
     _, ep = engine_factory()
     report = run(q.qualify(ep, "fake-model", 12000))
