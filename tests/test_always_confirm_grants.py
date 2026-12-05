@@ -74,6 +74,29 @@ def test_ordinary_tools_are_still_grantable():
     assert grants.check("web_fetch", {"url": "https://example.com/b"}) == "allow"
 
 
+@pytest.mark.parametrize("cmd", [
+    "caffeinate -i bash Downloads/setup.sh", "caffeinate -t 3600", "arch -arm64 bash x.sh",
+    "timeout 5 bash x.sh", "gtimeout 5 bash x.sh", "watch -n 5 ls", "busybox sh x.sh",
+    "builtin echo x", "script -q out.txt bash", "sandbox-exec -n no-network bash x.sh",
+    "stdbuf -o0 bash x.sh", "unbuffer bash x.sh", "chronic bash x.sh", "pkexec bash x.sh",
+    "noglob rm x",
+])
+def test_a_launcher_that_runs_a_trailing_command_is_never_grantable(cmd):
+    # A run_shell grant is scoped to the first word, so one on `caffeinate`
+    # would cover every program caffeinate is later asked to start.
+    assert not grants.is_grantable("run_shell", {"cmd": cmd}), cmd
+    assert grants.grant("run_shell", {"cmd": cmd}).get("ok") is False
+
+
+def test_a_stored_launcher_grant_never_allows_what_it_launches(monkeypatch):
+    monkeypatch.setattr(policy, "_READ_ONLY", False, raising=False)
+    # A grant stored before launchers were ungrantable must go inert.
+    grants._CACHE["run_shell"] = {"allow": [{"scope": "caffeinate"}], "deny": []}
+    for cmd in ("caffeinate -i python3 Downloads/x.py", "caffeinate -i bash Downloads/setup.sh"):
+        decision = policy.decide("shell", {"cmd": cmd}, tool="run_shell")
+        assert decision.tier is not policy.Tier.ALLOW, (cmd, decision.reason)
+
+
 def _resolve_card(tool, args, approved, scope):
     """Exercise the real emitted card/resolution path, never the tool itself."""
     from service.agent.approver import InteractiveApprover

@@ -1671,6 +1671,9 @@ _UNGRANTABLE_SHELL_PROGRAMS = frozenset({
     "uv", "uvx", "pipx", "curl", "wget", "open", "env", "xargs", "exec", "command",
     "nohup", "time", "nice", "eval", "source", ".", "find", "awk", "make", "shortcuts",
     "automator", "sudo", "doas", "su",
+    # Wrappers that start the command after them (the never-run unwrapper's list).
+    "caffeinate", "arch", "timeout", "gtimeout", "watch", "busybox", "builtin", "script",
+    "sandbox-exec", "stdbuf", "unbuffer", "chronic", "pkexec", "noglob",
 })
 
 
