@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import SwiftUI
 
 // System-wide hotkey via Carbon (works without Accessibility permission).
 final class GlobalHotKey {
@@ -101,5 +102,32 @@ final class AskShortcutCenter: ObservableObject {
         self.current = current
         self.askRegistered = askRegistered
         self.voiceRegistered = voiceRegistered
+    }
+}
+
+/// The Ask key and its voice key as Harbor holds them now, for views that only
+/// name them (the panel's status chip and tooltips): redrawn when the shortcut
+/// changes in Settings › General. Each is nil while Harbor doesn't hold it (another
+/// app owns it, or voice has no key), so nothing teaches a key that does nothing.
+struct AskShortcutReader<Content: View>: View {
+    @ObservedObject private var keys = AskShortcutCenter.shared
+    private let content: (_ ask: AskShortcut?, _ voice: AskShortcut?) -> Content
+
+    init(@ViewBuilder _ content: @escaping (_ ask: AskShortcut?, _ voice: AskShortcut?) -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        content(keys.askRegistered ? keys.current : nil, keys.voiceRegistered ? keys.current.voice : nil)
+    }
+}
+
+/// A tooltip that names the Ask shortcut as Harbor holds it now (AskShortcutReader's rule).
+struct AskShortcutHelp: ViewModifier {
+    @ObservedObject private var keys = AskShortcutCenter.shared
+    let text: (_ ask: AskShortcut?, _ voice: AskShortcut?) -> String
+
+    func body(content: Content) -> some View {
+        content.help(text(keys.askRegistered ? keys.current : nil, keys.voiceRegistered ? keys.current.voice : nil))
     }
 }

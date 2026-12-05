@@ -202,19 +202,29 @@ def test_the_voice_card_and_ready_notice_teach_only_keys_harbor_holds():
     assert "title == voiceTitle ? voiceLine(registered: voiceKeyRegistered) : line" in _body(
         setup, "nonisolated static func helpLine(title: String, line: String, voiceKeyRegistered: Bool) -> String")
 
+    # The ready notice names the Ask shortcut in use (Settings › General), passed in
+    # as written, or no key at all when another app owns it.
     notice = _body(_read("OnboardingFollowUps.swift"), "enum ReadyNotice")
     assert "static let body" not in notice and "static let notchLine" not in notice
+    assert 'static let standardKey = "⌥ Space"' in notice
     for name in ("body", "notchLine"):
-        said = _body(notice, f"static func {name}(askKeyRegistered: Bool) -> String")
+        said = _body(notice, f"static func {name}(askKey: String?) -> String")
         with_key, without_key = said.split("\n")[1:3]
-        assert "askKeyRegistered ?" in with_key and "⌥ Space" in with_key, (name, with_key)
-        assert without_key.strip().startswith(":") and "⌥" not in without_key and "top of" in without_key, (name, without_key)
+        assert with_key.strip().startswith("if let askKey { return") and "⌥" not in with_key, (name, with_key)
+        assert without_key.strip().startswith("return") and "⌥" not in without_key and "top of" in without_key, (name, without_key)
+    assert 'notchLead = "Harbor is ready. Ask about your day here, or press "' in notice
+    assert 'notchTail = " any time."' in notice
+    # The ready line is known whatever key it named: fixed parts, not one exact string.
+    known = _body(notice, "static func isNotchLine(_ text: String?) -> Bool")
+    assert "text.hasPrefix(notchLead) && text.hasSuffix(notchTail)" in known
+    assert "text == notchLine(askKey: nil)" in known
 
     app = _read("AppDelegate.swift")
     tell = _body(app, "private func tellReady()")
-    assert tell.index("let askKey = hotKey?.registered ?? false") < tell.index("Task { @MainActor [weak self] in")
-    assert "body: ReadyNotice.body(askKeyRegistered: askKey)" in tell
-    assert "ReadyNotice.notchLine(askKeyRegistered: askKey)" in tell
+    assert tell.index("let askKey = hotKey?.registered == true ? askShortcut.display : nil") \
+        < tell.index("Task { @MainActor [weak self] in")
+    assert "body: ReadyNotice.body(askKey: askKey)" in tell
+    assert "ReadyNotice.notchLine(askKey: askKey)" in tell
     # Opening the panel still shortens whichever wording is up, and re-shows that same one.
     seen = _body(app, "private func readyLineSeen()")
     assert "guard let line = model.transientNotice, ReadyNotice.isNotchLine(line) else { return }" in seen

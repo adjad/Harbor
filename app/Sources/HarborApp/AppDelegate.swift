@@ -968,17 +968,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// says it instead: a dot on the closed bar and a line in the open panel,
     /// until the person has opened it.
     private func tellReady() {
-        // ⌥ Space is taught only when it is Harbor's: another app may own the key.
-        let askKey = hotKey?.registered ?? false
+        // The Ask key is taught only when it is Harbor's: another app may own it.
+        let askKey = hotKey?.registered == true ? askShortcut.display : nil
         Task { @MainActor [weak self] in
             let shown = await Notifications.postIfAllowed(id: Notifications.readyId, title: ReadyNotice.title,
-                                                          body: ReadyNotice.body(askKeyRegistered: askKey))
+                                                          body: ReadyNotice.body(askKey: askKey))
             OnboardingTimeline.record(shown ? "ready notice delivered" : "ready notice fell back to notch")
             guard !shown, let self else { return }
             self.readyLineUnseen = true
             // An open setup card is left to its Done.
             if self.model.setupCard == .hidden { self.model.setupCard = .ready }
-            self.model.showTransientNotice(ReadyNotice.notchLine(askKeyRegistered: askKey),
+            self.model.showTransientNotice(ReadyNotice.notchLine(askKey: askKey),
                                            duration: ReadyNotice.unseenFor, info: true)
             if self.presentation.desired == .chat { self.readyLineSeen() }
         }
@@ -1444,7 +1444,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// previous shortcut is registered again, so Ask never loses a working key.
     private func changeAskShortcut(to shortcut: AskShortcut) -> AskShortcutCenter.Outcome {
         let previous = askShortcut
-        if shortcut == previous, hotKey?.registered == true { return .applied }
+        if shortcut == previous, hotKey?.registered == true {
+            // The same key, perhaps named on another layout now: keep the new name.
+            if shortcut.label != previous.label {
+                askShortcut = shortcut
+                shortcut.save()
+                reportAskKeys()
+            }
+            return .applied
+        }
         // Both go first, so the new key may be the old voice key (or the other way round).
         hotKey?.unregister(); voiceHotKey?.unregister()
         hotKey = nil; voiceHotKey = nil

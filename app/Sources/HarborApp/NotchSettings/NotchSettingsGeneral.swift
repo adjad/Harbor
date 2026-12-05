@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import ServiceManagement
 import SwiftUI
 
@@ -154,8 +155,8 @@ struct NotchSettingsGeneral: View {
 
     private func recordAskShortcut() {
         askKeyNote = nil
-        recorder.start { keyCode, modifiers in
-            switch AskShortcut.validate(keyCode: keyCode, modifiers: modifiers) {
+        recorder.start { keyCode, modifiers, label in
+            switch AskShortcut.validate(keyCode: keyCode, modifiers: modifiers, label: label) {
             case .failure(let refusal): askKeyNote = refusal.note
             case .success(let shortcut): applyAskShortcut(shortcut)
             }
@@ -294,39 +295,96 @@ struct NotchSettingsGeneral: View {
 /// Records one key combination for the Ask shortcut: the next key down in
 /// Harbor, with its modifiers, is the answer; Esc alone cancels. Harbor's own
 /// hot keys let go meanwhile (AskShortcutCenter.pause), so ⌥ Space is recorded
-/// rather than opening Ask.
+/// rather than opening Ask. Recording also stops, giving the keys back, when
+/// Harbor or the panel loses focus, the row goes away, or no key comes within
+/// `idleLimit`: Harbor is never left without its keys.
 @MainActor
 final class AskShortcutRecorder: ObservableObject {
     @Published private(set) var recording = false
     private var monitor: Any?
-    private var onKey: ((UInt32, UInt32) -> Void)?
+    private var onKey: ((UInt32, UInt32, String?) -> Void)?
+    private var observers: [NSObjectProtocol] = []
+    private var idleTimer: Timer?
 
-    func start(onKey: @escaping (_ keyCode: UInt32, _ carbonModifiers: UInt32) -> Void) {
+    /// How long recording waits for a key before giving up.
+    static let idleLimit: TimeInterval = 10
+
+    func start(onKey: @escaping (_ keyCode: UInt32, _ carbonModifiers: UInt32, _ label: String?) -> Void) {
         guard !recording else { return }
         self.onKey = onKey
         recording = true
         AskShortcutCenter.shared.pause?(true)
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.recording else { return event }
+            let keyCode = UInt32(event.keyCode)
             let modifiers = Self.carbonModifiers(event.modifierFlags)
+            let label = Self.layoutLabel(keyCode: keyCode)
             let callback = self.onKey
             // Hot keys come back before the new one is applied, so the old pair is
             // there to let go of (or to keep, when the new one is refused).
             self.stop()
-            if UInt32(event.keyCode) != AskShortcut.escapeKey || modifiers != 0 {
-                callback?(UInt32(event.keyCode), modifiers)
+            if keyCode != AskShortcut.escapeKey || modifiers != 0 {
+                callback?(keyCode, modifiers, label)
             }
             return nil
         }
+        // Harbor losing focus ends it, and so does the panel losing key: it takes
+        // keys without making Harbor the active app.
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification,
+                                            object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stop() }
+        })
+        if let window = NSApp.keyWindow {
+            observers.append(center.addObserver(forName: NSWindow.didResignKeyNotification,
+                                                object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.stop() }
+            })
+        }
+        idleTimer = Timer.scheduledTimer(withTimeInterval: Self.idleLimit, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stop() }
+        }
     }
 
+    /// Ends recording and gives the hot keys back. Safe to call any number of
+    /// times: only the call that ends a recording restores them.
     func stop() {
         guard recording else { return }
+        recording = false
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         onKey = nil
-        recording = false
+        idleTimer?.invalidate()
+        idleTimer = nil
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers = []
         AskShortcutCenter.shared.pause?(false)
+    }
+
+    /// The key's name on the keyboard layout in use ("Q" for the key a US keyboard
+    /// calls A, on AZERTY), for keys that type a character; nil for the rest, or
+    /// when the layout can't say, so the US name stands (AskShortcut.cleanLabel).
+    static func layoutLabel(keyCode: UInt32) -> String? {
+        guard AskShortcut.characterKeyNames[keyCode] != nil else { return nil }
+        // The layout in use, then the ASCII-capable one an input method (Kana, Pinyin…) types with.
+        let sources = [TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+                       TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue()]
+        for case let source? in sources {
+            guard let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { continue }
+            let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue()
+            guard let bytes = CFDataGetBytePtr(data) else { continue }
+            let layout = UnsafeRawPointer(bytes).assumingMemoryBound(to: UCKeyboardLayout.self)
+            var deadKeys: UInt32 = 0
+            var length = 0
+            var chars = [UniChar](repeating: 0, count: 4)
+            let status = UCKeyTranslate(layout, UInt16(keyCode), UInt16(kUCKeyActionDisplay), 0,
+                                        UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysMask),
+                                        &deadKeys, chars.count, &length, &chars)
+            guard status == noErr, length > 0 else { continue }
+            // The US name, or nothing usable, comes back as nil: the US name stands.
+            return AskShortcut.cleanLabel(String(utf16CodeUnits: chars, count: length), keyCode: keyCode)
+        }
+        return nil
     }
 
     static func carbonModifiers(_ flags: NSEvent.ModifierFlags) -> UInt32 {

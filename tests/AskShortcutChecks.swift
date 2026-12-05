@@ -98,6 +98,76 @@ struct AskShortcutChecks {
               && AskShortcut.decode(keyCode: 0x1_0000, modifiers: controlKey) == standard,
               "An out-of-range key code falls back")
 
+        // Layout names: the key that fires is the code; the label only names it.
+        let azertyA = shortcut(kVK_ANSI_Q, controlKey | optionKey)
+        check(AskShortcut(keyCode: UInt32(kVK_ANSI_Q), modifiers: UInt32(controlKey | optionKey), label: "a")
+              .display == "⌃ ⌥ A", "A layout's name is shown, upper-cased (AZERTY's A on the US Q key)")
+        check(AskShortcut(keyCode: UInt32(kVK_ANSI_Q), modifiers: UInt32(controlKey | optionKey), label: "a") == azertyA,
+              "Same key, same shortcut, whatever it is called")
+        check(AskShortcut(keyCode: UInt32(kVK_ANSI_Y), modifiers: UInt32(controlKey), label: "z").compact == "⌃Z",
+              "QWERTZ's Z on the US Y key")
+        check(AskShortcut(keyCode: UInt32(kVK_ANSI_K), modifiers: UInt32(controlKey), label: "k").label == nil,
+              "The US name is not kept as a label")
+        check(AskShortcut(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey), label: "x").display == "⌥ Space"
+              && AskShortcut(keyCode: UInt32(kVK_F5), modifiers: UInt32(optionKey), label: "q").keyName == "F5"
+              && AskShortcut(keyCode: UInt32(kVK_Return), modifiers: UInt32(controlKey), label: "r").keyName == "↩",
+              "Space, F-keys and ↩ keep their fixed names")
+        for bad in ["", " ", "\n", "ABCD", "\u{0007}"] {
+            check(AskShortcut.cleanLabel(bad, keyCode: UInt32(kVK_ANSI_Q)) == nil, "Unusable label dropped: \(bad.debugDescription)")
+        }
+        check(AskShortcut.cleanLabel("é", keyCode: UInt32(kVK_ANSI_2)) == "É" && AskShortcut.cleanLabel("&", keyCode: UInt32(kVK_ANSI_1)) == "&",
+              "AZERTY's digit row names are kept")
+        let labelled = AskShortcut(keyCode: UInt32(kVK_ANSI_Q), modifiers: UInt32(controlKey), label: "a")
+        check(labelled.voice?.display == "⌃ ⇧ A", "The voice key carries the layout name")
+        check(AskShortcut.labelKey.hasPrefix("harbor.askShortcut."), "Saved beside the code, cleared by a reset")
+        check(AskShortcut.decode(keyCode: kVK_ANSI_Q, modifiers: controlKey, label: "A").keyName == "A",
+              "A saved label is read back")
+        check(AskShortcut.decode(keyCode: kVK_ANSI_Q, modifiers: controlKey).keyName == "Q"
+              && AskShortcut.decode(keyCode: kVK_ANSI_Q, modifiers: controlKey, label: 7).keyName == "Q"
+              && AskShortcut.decode(keyCode: kVK_ANSI_Q, modifiers: controlKey, label: "").keyName == "Q",
+              "No label, or a bad one: the US name")
+        check(AskShortcut.decode(keyCode: kVK_ANSI_K, modifiers: 0, label: "Q") == standard
+              && AskShortcut.decode(keyCode: kVK_ANSI_K, modifiers: 0, label: "Q").label == nil,
+              "A label never rescues a refused key")
+
+        // Saving through UserDefaults: ⌥ Space leaves nothing; a label goes and comes back.
+        let suite = "harbor.askShortcutChecks.\(UInt32.random(in: 0...UInt32.max))"
+        if let defaults = UserDefaults(suiteName: suite) {
+            defer { defaults.removePersistentDomain(forName: suite) }
+            labelled.save(defaults)
+            check(defaults.string(forKey: AskShortcut.labelKey) == "A", "The label is saved")
+            let back = AskShortcut.stored(defaults)
+            check(back == labelled && back.label == "A" && back.display == "⌃ A", "Read back with its name")
+            shortcut(kVK_ANSI_K, controlKey).save(defaults)
+            check(defaults.object(forKey: AskShortcut.labelKey) == nil, "No label: a stale one is removed")
+            labelled.save(defaults)
+            AskShortcut.standard.save(defaults)
+            check(defaults.object(forKey: AskShortcut.keyCodeKey) == nil && defaults.object(forKey: AskShortcut.modifiersKey) == nil
+                  && defaults.object(forKey: AskShortcut.labelKey) == nil && AskShortcut.stored(defaults) == standard,
+                  "⌥ Space stores nothing")
+        } else {
+            check(false, "A scratch defaults suite")
+        }
+
+        // The ISO key beside left ⇧ and the JIS ¥ and _ keys may be the shortcut too.
+        for (code, us) in [(kVK_ISO_Section, "§"), (kVK_JIS_Yen, "¥"), (kVK_JIS_Underscore, "_")] {
+            check(refusal(code, controlKey | optionKey) == nil && shortcut(code, controlKey).keyName == us,
+                  "Accepted and named: \(us)")
+        }
+        check(AskShortcut.cleanLabel("<", keyCode: UInt32(kVK_ISO_Section)) == "<", "The ISO key takes the layout's name")
+
+        // The panel's tooltips name the keys Harbor holds, and none it doesn't.
+        check(AskShortcut.notchHelp(ask: standard) == "Harbor — hover to open (⌥Space)", "Default notch tooltip as before")
+        check(AskShortcut.notchHelp(ask: shortcut(kVK_ANSI_K, controlKey | optionKey)) == "Harbor — hover to open (⌃⌥K)",
+              "A changed key in the notch tooltip")
+        check(AskShortcut.notchHelp(ask: nil) == "Harbor — hover to open", "Another app owns it: no key")
+        check(AskShortcut.voiceHelp(voice: standard.voice) == "Ask about your day by voice (⌥⇧Space)",
+              "Default mic tooltip as before")
+        check(AskShortcut.voiceHelp(voice: controlSpace.voice) == "Ask about your day by voice (⌃⇧Space)",
+              "The mic tooltip follows the Ask key")
+        check(AskShortcut.voiceHelp(voice: withShift.voice) == "Ask about your day by voice",
+              "No voice key: the tooltip names none")
+
         print("AskShortcutChecks passed")
     }
 }

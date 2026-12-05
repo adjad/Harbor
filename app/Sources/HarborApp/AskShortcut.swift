@@ -11,10 +11,25 @@ struct AskShortcut: Equatable, Hashable {
     let keyCode: UInt32
     /// Carbon modifier bits (cmdKey, shiftKey, optionKey, controlKey) only.
     let modifiers: UInt32
+    /// What the key is called on the keyboard layout it was recorded with ("Q"
+    /// on AZERTY where a US keyboard has A). Nil for keys with fixed names
+    /// (Space, ↩, F5…) and when the layout said nothing; the US name stands then.
+    /// Only for writing it down: two shortcuts on the same key are the same.
+    let label: String?
 
-    init(keyCode: UInt32, modifiers: UInt32) {
+    init(keyCode: UInt32, modifiers: UInt32, label: String? = nil) {
         self.keyCode = keyCode
         self.modifiers = modifiers & Self.modifierMask
+        self.label = Self.cleanLabel(label, keyCode: keyCode)
+    }
+
+    static func == (lhs: AskShortcut, rhs: AskShortcut) -> Bool {
+        lhs.keyCode == rhs.keyCode && lhs.modifiers == rhs.modifiers
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(keyCode)
+        hasher.combine(modifiers)
     }
 
     // MARK: Carbon modifier bits (the same values as Carbon.HIToolbox's)
@@ -44,14 +59,14 @@ struct AskShortcut: Equatable, Hashable {
     /// holds ⇧, or when adding it lands on another Harbor key.
     var voice: AskShortcut? {
         guard !hasShift else { return nil }
-        let candidate = AskShortcut(keyCode: keyCode, modifiers: modifiers | Self.shift)
+        let candidate = AskShortcut(keyCode: keyCode, modifiers: modifiers | Self.shift, label: label)
         return Self.harborUse(of: candidate) == nil ? candidate : nil
     }
 
     /// The line under the setting when voice has no key of its own; nil when it has one.
     var voiceNote: String? {
         if hasShift { return "Ask by voice has no shortcut while this one uses \u{21E7}. Use the mic in Ask." }
-        let added = AskShortcut(keyCode: keyCode, modifiers: modifiers | Self.shift)
+        let added = AskShortcut(keyCode: keyCode, modifiers: modifiers | Self.shift, label: label)
         if let use = Self.harborUse(of: added) {
             return "Ask by voice has no shortcut: \(added.display) is \(use)'s. Use the mic in Ask."
         }
@@ -75,27 +90,49 @@ struct AskShortcut: Equatable, Hashable {
         return out
     }
 
-    var keyName: String { Self.keyNames[keyCode] ?? "Key \(keyCode)" }
+    var keyName: String { label ?? Self.keyNames[keyCode] ?? "Key \(keyCode)" }
 
-    /// The keys a shortcut may end on, by ANSI virtual key code. Letters and
-    /// punctuation are named as on a US keyboard.
+    /// Keys that type a character, so their name depends on the keyboard layout:
+    /// letters, digits and punctuation, by ANSI virtual key code and named here as
+    /// on a US keyboard, plus the ISO key beside left ⇧ (§ on a UK Mac) and the
+    /// JIS ¥ and _ keys. The recorder takes the layout's own name for these.
+    static let characterKeyNames: [UInt32: String] = [
+        0x00: "A", 0x01: "S", 0x02: "D", 0x03: "F", 0x04: "H", 0x05: "G", 0x06: "Z", 0x07: "X",
+        0x08: "C", 0x09: "V", 0x0B: "B", 0x0C: "Q", 0x0D: "W", 0x0E: "E", 0x0F: "R", 0x10: "Y",
+        0x11: "T", 0x12: "1", 0x13: "2", 0x14: "3", 0x15: "4", 0x16: "6", 0x17: "5", 0x18: "=",
+        0x19: "9", 0x1A: "7", 0x1B: "-", 0x1C: "8", 0x1D: "0", 0x1E: "]", 0x1F: "O", 0x20: "U",
+        0x21: "[", 0x22: "I", 0x23: "P", 0x25: "L", 0x26: "J", 0x27: "'", 0x28: "K", 0x29: ";",
+        0x2A: "\\", 0x2B: ",", 0x2C: "/", 0x2D: "N", 0x2E: "M", 0x2F: ".", 0x32: "`",
+        0x0A: "\u{00A7}", 0x5D: "\u{00A5}", 0x5E: "_",
+    ]
+
+    /// The keys a shortcut may end on: the character keys above, and keys whose
+    /// names are the same on every layout (Space, ↩, ⇥, ⌫, arrows, F1–F20…).
     static let keyNames: [UInt32: String] = {
-        var names: [UInt32: String] = [
-            0x00: "A", 0x01: "S", 0x02: "D", 0x03: "F", 0x04: "H", 0x05: "G", 0x06: "Z", 0x07: "X",
-            0x08: "C", 0x09: "V", 0x0B: "B", 0x0C: "Q", 0x0D: "W", 0x0E: "E", 0x0F: "R", 0x10: "Y",
-            0x11: "T", 0x12: "1", 0x13: "2", 0x14: "3", 0x15: "4", 0x16: "6", 0x17: "5", 0x18: "=",
-            0x19: "9", 0x1A: "7", 0x1B: "-", 0x1C: "8", 0x1D: "0", 0x1E: "]", 0x1F: "O", 0x20: "U",
-            0x21: "[", 0x22: "I", 0x23: "P", 0x25: "L", 0x26: "J", 0x27: "'", 0x28: "K", 0x29: ";",
-            0x2A: "\\", 0x2B: ",", 0x2C: "/", 0x2D: "N", 0x2E: "M", 0x2F: ".", 0x32: "`",
+        var names = characterKeyNames.merging([
             0x24: "\u{21A9}", 0x30: "\u{21E5}", 0x31: "Space", 0x33: "\u{232B}", 0x75: "\u{2326}",
             0x73: "\u{2196}", 0x77: "\u{2198}", 0x74: "\u{21DE}", 0x79: "\u{21DF}",
             0x7B: "\u{2190}", 0x7C: "\u{2192}", 0x7D: "\u{2193}", 0x7E: "\u{2191}",
-        ]
+        ]) { us, _ in us }
         let functionKeys: [UInt32] = [0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D,
                                       0x67, 0x6F, 0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A]
         for (index, code) in functionKeys.enumerated() { names[code] = "F\(index + 1)" }
         return names
     }()
+
+    /// A layout's name for a key, as it may be saved and shown: upper-cased,
+    /// one to three visible characters, and only for a character key. Nil
+    /// (the US name stands) for anything else, or when it is the US name already.
+    static func cleanLabel(_ raw: String?, keyCode: UInt32) -> String? {
+        guard let us = characterKeyNames[keyCode], let raw else { return nil }
+        let name = raw.uppercased()
+        guard (1...3).contains(name.count), name != us,
+              name.unicodeScalars.allSatisfy({ !CharacterSet.whitespacesAndNewlines.contains($0)
+                                               && !CharacterSet.controlCharacters.contains($0)
+                                               && !CharacterSet.illegalCharacters.contains($0) })
+        else { return nil }
+        return name
+    }
 
     // MARK: What a recorded shortcut may be
 
@@ -124,8 +161,9 @@ struct AskShortcut: Equatable, Hashable {
     }
 
     /// The shortcut a key press makes, or why it can't be the Ask key.
-    static func validate(keyCode: UInt32, modifiers: UInt32) -> Result<AskShortcut, Refusal> {
-        let shortcut = AskShortcut(keyCode: keyCode, modifiers: modifiers)
+    /// `label` is the key's name on the layout it was pressed on, when known.
+    static func validate(keyCode: UInt32, modifiers: UInt32, label: String? = nil) -> Result<AskShortcut, Refusal> {
+        let shortcut = AskShortcut(keyCode: keyCode, modifiers: modifiers, label: label)
         guard shortcut.modifiers & (command | option | control) != 0 else { return .failure(.needsModifier) }
         guard shortcut.modifiers != command else { return .failure(.commandAlone) }
         guard keyNames[keyCode] != nil else { return .failure(.unsupportedKey) }
@@ -137,21 +175,26 @@ struct AskShortcut: Equatable, Hashable {
 
     static let keyCodeKey = "harbor.askShortcut.keyCode"
     static let modifiersKey = "harbor.askShortcut.modifiers"
+    /// The key's name on the layout it was recorded with; absent for the US name.
+    static let labelKey = "harbor.askShortcut.label"
 
     var encoded: [String: Int] { [Self.keyCodeKey: Int(keyCode), Self.modifiersKey: Int(modifiers)] }
 
     /// What was saved, read back. Nothing saved, or anything that would not pass
     /// `validate` today, is ⌥ Space: a bad value never leaves Ask without a key.
-    static func decode(keyCode: Any?, modifiers: Any?) -> AskShortcut {
+    /// A missing or unusable label just leaves the US name.
+    static func decode(keyCode: Any?, modifiers: Any?, label: Any? = nil) -> AskShortcut {
         guard let code = (keyCode as? NSNumber)?.intValue, let mods = (modifiers as? NSNumber)?.intValue,
               (0...0xFF).contains(code), (0...Int(UInt32.max)).contains(mods),
-              case .success(let shortcut) = validate(keyCode: UInt32(code), modifiers: UInt32(mods))
+              case .success(let shortcut) = validate(keyCode: UInt32(code), modifiers: UInt32(mods),
+                                                     label: label as? String)
         else { return .standard }
         return shortcut
     }
 
     static func stored(_ defaults: UserDefaults = .standard) -> AskShortcut {
-        decode(keyCode: defaults.object(forKey: keyCodeKey), modifiers: defaults.object(forKey: modifiersKey))
+        decode(keyCode: defaults.object(forKey: keyCodeKey), modifiers: defaults.object(forKey: modifiersKey),
+               label: defaults.object(forKey: labelKey))
     }
 
     /// ⌥ Space is saved as nothing, so a later default could still reach it.
@@ -159,8 +202,24 @@ struct AskShortcut: Equatable, Hashable {
         if isStandard {
             defaults.removeObject(forKey: Self.keyCodeKey)
             defaults.removeObject(forKey: Self.modifiersKey)
+            defaults.removeObject(forKey: Self.labelKey)
         } else {
             for (key, value) in encoded { defaults.set(value, forKey: key) }
+            if let label { defaults.set(label, forKey: Self.labelKey) } else { defaults.removeObject(forKey: Self.labelKey) }
         }
+    }
+
+    // MARK: Where the panel names it
+
+    /// The closed notch's tooltip; the key only when Harbor holds it.
+    static func notchHelp(ask: AskShortcut?) -> String {
+        guard let ask else { return "Harbor \u{2014} hover to open" }
+        return "Harbor \u{2014} hover to open (\(ask.compact))"
+    }
+
+    /// The Brief and Day mic's tooltip; the voice key only when Harbor holds one.
+    static func voiceHelp(voice: AskShortcut?) -> String {
+        guard let voice else { return "Ask about your day by voice" }
+        return "Ask about your day by voice (\(voice.compact))"
     }
 }
