@@ -2321,7 +2321,9 @@ def _search_inside(words: str, name, start, end, account, source: str, failure: 
         except Exception:  # noqa: BLE001
             connected = {}
         chosen, no_match = _pick_accounts(connected, wanted)
-        jobs.append({"source": "mail", "account": wanted})
+        # Mail labels its readings with its own account id, never the person's words, so the account
+        # narrows Gmail only, as in a normal search.
+        jobs.append({"source": "mail"})
         jobs += [{"source": "gmail", "account": a} for a in ([] if no_match else chosen)]
     else:
         jobs += [{"source": "mail"}, {"source": "gmail"}]
