@@ -147,6 +147,25 @@ _HANDS_OVER = re.compile(
     r"[*_]*(?:[ \t]*:[*_]*[ \t]*\n|[ \t]*:?[*_]*[ \t]*[\"“][^\"“”\n]{8,}[\"”][.!]?[ \t]*(?:\n|$))"
     r"|something\s+like(?:\s+this)?(?:\s+(?:works|would\s+work|could\s+work|might\s+work))?[*_]*"
     r"[ \t]*:\s*[\"“][^\"“”]{8,}[\"”][.!]?\s*$)", re.I)
+# Harbor's answer opens by reporting what it just did: "Done, I sent your text
+# to Robin: ...", "Message sent to Robin Park ...", "Reminder set: ...",
+# "Okay, I've set a reminder ...". That sentence is no message to pass on; the
+# model finds the one meant. Not "Robin sent you the slides", "Done! Here's your
+# plan", "Scheduled for tomorrow:" or "I've created a study plan for you".
+_REPORTS_ACTION = re.compile(
+    r"(?:(?:done|all\s+set|ok(?:ay)?|sure|great|alright|got\s+it|perfect|no\s+problem|of\s+course)"
+    r"\s*[.!,—–-]+\s*)?"
+    r"(?:sent\s*[.!,—–-]|sent\s+(?:it|them|your|the)\b|sent\s+to\s+(?!you\b)"
+    r"|(?:message|text|email|e-mail|reply)\s+(?:sent|scheduled)\s+to\s+(?!you\b)"
+    r"|scheduled\s*:\s*(?:email|text)\s+to\b|scheduled\s*[.!]"
+    r"|reminder\s+(?:set|updated|added|created)\b"
+    r"|added\s+[\"“][^\"”]{1,80}[\"”]\s+to\s+your\s+(?:calendar|reminders)\b"
+    r"|handed\s+to\s+\w+\s+for\b"
+    r"|i(?:['’]ve|\s+have)?\s+(?:just\s+|now\s+|also\s+|(?:went|gone)\s+ahead\s+and\s+)?"
+    r"(?:(?:sent|texted|emailed|e-mailed|messaged|forwarded|replied)\b"
+    r"|scheduled\s+(?:it\b|(?:(?:your|the|a|an)\s+)?(?:text|message|email|reply|send|reminder)\b)"
+    r"|(?:set|added|created)\s+(?:a|an|the|your)\s+(?:\w+\s+){0,2}?(?:reminder|alarm|timer|event)\b"
+    r"|added\s+.{1,80}?\s+to\s+your\s+(?:calendar|reminders)\b))", re.I)
 # The user asks for a changed version: the model writes it. Another language
 # ("... in Spanish", not "in Spanish class"), a shorter or reworded text ("...
 # but shorter", "... translated"; not "to Robin to translate").
@@ -346,6 +365,8 @@ def referent(exchanges: list[tuple[str, str]], prompt: str) -> str | None:
     text = for_text(answer)
     if text.endswith("?"):
         return None  # Harbor's own question is not something to send on
+    if _REPORTS_ACTION.match(text[:160]):
+        return None  # "Done, I sent your text to Robin": a receipt, not a message
     if any(_changes_answer(user, text) for user in [u for u, _ in exchanges[start:]] + [prompt]):
         return None  # "... but leave out the essay": the model writes that version
     return text if _MIN_REFERENT <= len(text) <= _MAX_REFERENT else None

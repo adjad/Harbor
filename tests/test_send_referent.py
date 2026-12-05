@@ -521,6 +521,85 @@ def test_other_requests_send_the_answer_as_before(prompt):
     assert sr.referent([("what's tomorrow", PLAN)], prompt) == sr.for_text(PLAN)
 
 
+# ---- "forward that to Sam" after Harbor reported a send or a reminder --------
+# The receipt is no message to pass on: the model finds the one meant.
+DICTATED_RECEIPT = 'Done, I sent your text to Robin Park: "I\'m running 10 minutes late."'
+RECEIPTS = [
+    DICTATED_RECEIPT,
+    "Done! I've set a reminder for 5:00 PM today to call the dentist.",
+    "Message sent to Robin Park (...0123). Messages shows it as delivered.",
+    "Email sent to robin@example.com, sam@example.com and lee@example.com.",
+    "Scheduled: text to Robin Park on Fri Dec 5 at 9:00 AM (id 3). It sends automatically — Harbor needs "
+    "to be running at that time. Use cancel_scheduled_send to call it off.",
+    "Reminder set: “call the dentist” — today at 5:00 PM in Apple Reminders and Harbor.",
+    "Added “Dinner with Sam” to your calendar for Fri Dec 5, 7:00–8:00 PM.",
+    "Handed to Messages for Robin Park. Messages has it, but delivery isn't confirmed yet.",
+    "I've sent your text to Robin Park: \"Running about 10 minutes late, sorry!\"",
+    "I sent your message to Robin Park, and Messages shows it as delivered.",
+    "I've set a reminder for 5 PM today to call the dentist about the cleaning.",
+    "All set! I added dinner with Sam to your calendar for Friday at 7 PM.",
+    "Sent! Robin will get: \"Running about 10 minutes late, sorry, save me a seat!\"",
+    "Okay, I've texted Robin: \"Running about 10 minutes late, sorry, save me a seat!\"",
+    "Got it — I've scheduled the text to Robin for 9 AM tomorrow, Harbor must be running.",
+    "Sure! I just emailed Professor Lee asking for two more days on the essay draft.",
+    "Sent to Robin Park. Messages shows it as delivered, and she usually replies fast.",
+    "I went ahead and sent the plan to Robin Park; Messages shows it as delivered.",
+    "I've created a reminder to call the dentist tomorrow at 5:00 PM in Apple Reminders.",
+    "Reminder updated: “call the dentist” — tomorrow at 9:00 AM in Harbor.",
+    "**Done!** I've set a reminder for 5:00 PM today to call the dentist.",
+    "Done. I forwarded Robin's email about the slides to Sam at sam@example.com.",
+]
+
+
+@pytest.mark.parametrize("receipt", RECEIPTS)
+def test_harbors_report_of_what_it_did_is_not_sent_on(receipt):
+    assert sr.referent([("text Robin that I'm running 10 minutes late", receipt)], "forward that to Sam") is None
+
+
+def test_the_dictated_text_receipt_after_a_plan_is_not_sent_on():
+    history = [("what's tomorrow", PLAN), ("text Robin that I'm running 10 minutes late", DICTATED_RECEIPT)]
+    assert sr.referent(history, "send that to Sam too") is None
+    # After a send of the plan itself, "send that to Sam too" still means the plan.
+    history = [("what's tomorrow", PLAN), ("send this to Robin", DICTATED_RECEIPT)]
+    assert sr.referent(history, "send that to Sam too") == sr.for_text(PLAN)
+
+
+# Answers that only mention a send, or open like a receipt without one, go as before.
+NOT_RECEIPTS = [
+    "Robin sent you the slides for Monday's review and asked if the new deadline works for the team.",
+    "Sent items: 3 emails to Robin this week, the last one about the slides for Monday.",
+    "Scheduled for tomorrow:\n- standup at 9\n- dentist at 2\n- dinner with Sam at 7",
+    "I found three emails from Robin about the deck: the draft, the notes and the final version.",
+    "I checked your calendar: tomorrow you have standup at 9, the dentist at 2 and dinner at 7.",
+    "I've put together a plan for tomorrow:\n- 9 AM essay\n- 11 AM problem set\n- 2 PM gym",
+    "I've created a study plan for you:\n- Mon: essay draft\n- Tue: problem set\n- Wed: review",
+    "I set aside two hours for the essay tomorrow morning, then the problem set after lunch.",
+    "Done with the essay? Then tomorrow is mostly free: dinner with Sam at 7 at Rosa's.",
+    "All set for tomorrow: standup at 9, the dentist at 2 and dinner with Sam at 7 at Rosa's.",
+    "Sent to you by Robin yesterday: \"The slides are in the shared folder, final version.\"",
+    "You sent Robin the slides on Monday, and she replied that the deadline works for the team.",
+    "Your text to Robin was delivered at 9:02, and she replied \"See you at the cafe at noon!\"",
+    "Message from Robin: \"Running late, save me a seat at the cafe, be there by 12:15.\"",
+    "Email from Professor Lee: the essay deadline moved to Friday at 5 PM, no extensions.",
+    "Reminders for today:\n- call the dentist at 5\n- pick up the dry cleaning before 6",
+    "Added up, you spent $120 on food and $40 on transport this week, a bit over budget.",
+    "Okay, here's your plan for tomorrow: standup at 9, the dentist at 2 and dinner at 7.",
+    "Scheduled sends: one text to Robin at 9 AM tomorrow and an email to Sam on Friday.",
+    "I scheduled nothing for Friday yet, so the whole day is open apart from dinner at 7.",
+    "Text from Sam: \"Can you pick up milk on the way home tonight?\" sent at 5:40 PM.",
+    "Handed in: your essay draft for HIST 2 was submitted on Canvas at 11:58 PM last night.",
+    "Done list for today:\n- essay draft\n- problem set 4\n- gym at 6",
+    "Reminder: the essay draft for HIST 2 is due Friday at 5 PM, and the problem set Monday.",
+    "Done! Here's your plan for tomorrow: standup at 9, the dentist at 2 and dinner at 7.",
+    "All set! Here's the summary: Robin wants the deck by Friday and Sam will book the room.",
+]
+
+
+@pytest.mark.parametrize("answer", NOT_RECEIPTS)
+def test_an_answer_that_is_no_receipt_is_sent_on_as_before(answer):
+    assert sr.referent([("what's new", answer)], "forward this to mom") == sr.for_text(answer)
+
+
 def test_the_chain_is_short_lived():
     history = [("what's tomorrow", PLAN), ("send this to robn", ASK_WHO),
                ("robin", "Text or email?"), ("text", "Which number?"), ("the mobile", "Home or work?")]
