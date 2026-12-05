@@ -41,7 +41,11 @@ System packages:
   normal Ubuntu desktop has. `harbor doctor` lists anything missing.
 - The window needs GTK 4 and PyGObject for the system Python:
   `sudo apt install python3-gi gir1.2-gtk-4.0`. Without them, `harbor` falls back to the
-  terminal chat.
+  terminal chat, and `harbor window` says what is missing.
+
+The `harbor` command itself runs on `/usr/bin/python3`, because that is the Python those
+packages are installed for; a pyenv, conda or venv `python3` earlier in your `PATH` is not
+used. `harbor doctor` shows which Python is running it.
 
 ## Commands
 
@@ -57,12 +61,14 @@ System packages:
 
 `ask` and `chat` exit with 0 for an answer, 1 for an empty answer, 2 when the service
 reported an error, 3 when the answer was cut off, and 4 when the engine or the service
-could not start (the last lines of its log are printed).
+could not start (the last lines of its log are printed). `harbor window` also exits with 4
+when the window cannot open.
 
 ## Where things are kept
 
 - Data: `~/.moe`, or the folder named by `HARBOR_HOME`. Logs are in its `logs/` folder.
-- The model: `<data>/engine/models/`, or the folder named by `HARBOR_MODEL_DIR`.
+- The model: `<data>/engine/models/`, or the folder named by `HARBOR_MODEL_DIR`. Only one
+  `harbor` downloads it at a time; a second one started meanwhile waits for the first.
 - Per-launch keys: `$XDG_RUNTIME_DIR/harbor` (or `<data>/run`), mode 0700, removed on exit.
 
 ## How it starts
@@ -71,7 +77,9 @@ could not start (the last lines of its log are printed).
 private file, waits until the engine reports healthy, then starts the service and hands
 it the engine's address and key file. The service gets its own per-launch key on a
 private pipe, the same way the Mac app does it, and every request from the window or
-the terminal carries that key. Closing Harbor stops the service and then the engine.
+the terminal carries that key. Closing Harbor stops the service and then the engine. If
+either of them dies while the window is open, the window says which one and why at your
+next question, stops the other, and asks you to start Harbor again.
 
 Before every request to the engine, the service reads the kernel's list of listening
 sockets (`/proc/net/tcp` and `/proc/net/tcp6`) and sends nothing unless this user owns
