@@ -96,7 +96,7 @@ re-built from the allowed fields only. Unknown fields are dropped, never forward
 | `GET /phone/v1/sessions` | `GET /sessions` | Pass-through JSON. |
 | `GET /phone/v1/sessions/{sid}` | `GET /sessions/{sid}` | `sid` must match `[A-Za-z0-9_-]{1,64}`. |
 | `DELETE /phone/v1/sessions/{sid}` | `DELETE /sessions/{sid}` | Same `sid` rule. |
-| `GET /phone/v1/today` | `GET /assistant/today` | Pass-through JSON (Today/Day plan). |
+| `GET /phone/v1/today?day=<YYYY-MM-DD>&timezone=<IANA zone>` | `GET /assistant/today?day=&timezone=` | Pass-through JSON (Today/Day plan). Both query parameters are required and checked (a real date, a known zone); only these two are forwarded. |
 | `GET /phone/v1/models` | — | On-device model bundles this Mac offers the phone (below). |
 | `GET /phone/v1/models/{id}/files/{name}` | — | Streams one file. Supports `Range: bytes=a-b` (`206`) and `HEAD`. |
 

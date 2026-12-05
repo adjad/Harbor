@@ -72,6 +72,9 @@ class Upstream:
         if path.startswith("/sessions/"):
             return httpx.Response(200, json={"id": path.rsplit("/", 1)[1], "method": request.method})
         if key == ("GET", "/assistant/today"):
+            # Like service/assistant/today_api.py: day and timezone are required.
+            if "day" not in request.url.params or "timezone" not in request.url.params:
+                return httpx.Response(422, json={"detail": [{"loc": ["query", "day"], "msg": "Field required"}]})
             return httpx.Response(200, json={"plan": []})
         return httpx.Response(404, json={"detail": "nope"})
 
@@ -486,9 +489,12 @@ def test_approve_requires_every_field(env):
 
 # ---------------------------------------------------------------- sessions / today
 
+TODAY = "/phone/v1/today?day=2030-03-14&timezone=Europe/Paris"
+
+
 def test_sessions_and_today_pass_through(env):
     assert env.client.get("/phone/v1/sessions", headers=env.auth).json() == [{"id": "s1"}]
-    assert env.client.get("/phone/v1/today", headers=env.auth).json() == {"plan": []}
+    assert env.client.get(TODAY, headers=env.auth).json() == {"plan": []}
     assert env.upstream.requests[-1].url.path == "/assistant/today"
     r = env.client.get("/phone/v1/sessions/abc-1_Z", headers=env.auth)
     assert r.json() == {"id": "abc-1_Z", "method": "GET"}
@@ -499,6 +505,45 @@ def test_sessions_and_today_pass_through(env):
 def test_query_strings_are_not_forwarded(env):
     env.client.get("/phone/v1/sessions?limit=5&x=../../etc", headers=env.auth)
     assert env.upstream.requests[-1].url.query == b""
+
+
+def test_today_forwards_only_the_day_and_timezone(env):
+    # The backend reads the Day plan for a day and zone and refuses a request without them.
+    r = env.client.get(TODAY + "&debug=true&x=../../etc", headers=env.auth)
+    assert r.status_code == 200 and r.json() == {"plan": []}
+    sent = env.upstream.requests[-1]
+    assert sent.url.path == "/assistant/today"
+    assert dict(sent.url.params) == {"day": "2030-03-14", "timezone": "Europe/Paris"}
+
+
+@pytest.mark.parametrize("zone", ["UTC", "Etc/GMT+5", "America/Port-au-Prince", "America/Argentina/Buenos_Aires"])
+def test_today_accepts_iana_zone_names(env, zone):
+    r = env.client.get("/phone/v1/today", params={"day": "2030-12-31", "timezone": zone}, headers=env.auth)
+    assert r.status_code == 200
+    assert dict(env.upstream.requests[-1].url.params) == {"day": "2030-12-31", "timezone": zone}
+
+
+@pytest.mark.parametrize("query", [
+    {}, {"day": "2030-03-14"}, {"timezone": "Europe/Paris"},
+    {"day": "", "timezone": "Europe/Paris"}, {"day": "2030-02-30", "timezone": "Europe/Paris"},
+    {"day": "2030-3-14", "timezone": "Europe/Paris"}, {"day": "14/03/2030", "timezone": "Europe/Paris"},
+    {"day": "2030-03-14T09:00", "timezone": "Europe/Paris"}, {"day": "0000-01-01", "timezone": "Europe/Paris"},
+    {"day": "\u0662\u0660\u0663\u0660-03-14", "timezone": "Europe/Paris"},
+    {"day": "2030-03-14", "timezone": ""}, {"day": "2030-03-14", "timezone": "Not/AZone"},
+    {"day": "2030-03-14", "timezone": "../../etc/passwd"}, {"day": "2030-03-14", "timezone": "/etc/localtime"},
+    {"day": "2030-03-14", "timezone": "Europe//Paris"}, {"day": "2030-03-14", "timezone": "Europe/Paris/"},
+    {"day": "2030-03-14", "timezone": " Europe/Paris"}, {"day": "2030-03-14", "timezone": "America"},
+    {"day": "2030-03-14", "timezone": "Europe/" + "x" * 80}])
+def test_today_validation_422(env, query):
+    r = env.client.get("/phone/v1/today", params=query, headers=env.auth)
+    assert r.status_code == 422
+    assert env.upstream.requests == []
+
+
+def test_today_checks_auth_before_the_query(env):
+    assert env.client.get("/phone/v1/today").status_code == 401
+    assert env.client.get("/phone/v1/today?day=bad").status_code == 401
+    assert env.upstream.requests == []
 
 
 @pytest.mark.parametrize("sid", ["a b", "x" * 65, "a.b", "a%00", "a%24b", "%E2%82%AC"])
@@ -522,7 +567,7 @@ def test_upstream_status_passes_through(env):
 
 @pytest.mark.parametrize("method,path,body", [
     ("get", "/phone/v1/sessions", None), ("get", "/phone/v1/sessions/abc", None),
-    ("delete", "/phone/v1/sessions/abc", None), ("get", "/phone/v1/today", None),
+    ("delete", "/phone/v1/sessions/abc", None), ("get", TODAY, None),
     ("post", "/phone/v1/agent/approve", GOOD_APPROVE)])
 def test_upstream_down_is_502(env, method, path, body):
     env.upstream.down = True
@@ -793,7 +838,7 @@ def test_forwarded_requests_carry_the_gateway_link_key(tmp_path, monkeypatch):
                  ("post", "/phone/v1/agent/approve", {"session_id": "s1", "action_id": "a",
                                                       "approved": True, "scope": "once"}),
                  ("get", "/phone/v1/sessions", None), ("get", "/phone/v1/sessions/s1", None),
-                 ("delete", "/phone/v1/sessions/s1", None), ("get", "/phone/v1/today", None)]
+                 ("delete", "/phone/v1/sessions/s1", None), ("get", TODAY, None)]
         for verb, path, body in calls:
             kwargs = {"json": body} if body is not None else {}
             assert getattr(env.client, verb)(path, headers=env.auth, **kwargs).status_code == 200
