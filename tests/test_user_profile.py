@@ -333,6 +333,122 @@ def test_keeping_in_mind_fires_on_evidence_only():
     assert text.count("\n- ") == 4
 
 
+# The theme keeping_in_mind gives one struggle, read off the line it writes
+# when the day shows that theme's evidence; None when no theme fires.
+_THEME_PROBES = {
+    "full_day": ({"events_today": 5}, "events today. You said"),
+    "slipped": ({"events_today": 1, "overdue_reminders": 2}, "slipped past their time"),
+    "mail_waiting": ({"events_today": 1, "mail_from_people": 2}, "from people are waiting"),
+    "clear_day": ({"events_today": 0}, "calendar is clear"),
+    "early_start": ({"events_today": 1, "first_event_hour": 8}, "first event is before 9"),
+}
+
+
+def _struggle_theme(struggle):
+    profile = P.empty() | {"struggles": [struggle]}
+    fired = [theme for theme, (kwargs, line) in _THEME_PROBES.items()
+             if line in P.keeping_in_mind(profile, 0.0, **kwargs)]
+    assert len(fired) <= 1
+    return fired[0] if fired else None
+
+
+# "start" and "rest" inside another word (startup, startled, interesting,
+# forest, wrestling) no longer pick a theme; a later theme the struggle really
+# names can fire instead.
+@pytest.mark.parametrize("struggle,theme", [
+    ("Chasing too many interesting side projects", None),
+    ("Working at a startup eats my evenings", None),
+    ("Walking in the forest is my reset", None),
+    ("Losing interest in my goals", None),
+    ("Too many startup ideas", None),
+    ("Uninteresting work drains me", None),
+    ("Interested in too many things", None),
+    ("Restaurants every night blow my budget", None),
+    ("Getting startled by notifications", None),
+    ("Wrestling with deadlines", None),
+    ("Prestige projects eat my time", None),
+    ("Startup life means I skip sleep", "early_start"),
+    ("Startup hours wreck my sleep", "early_start"),
+    # Before, only the "rest" inside "interesting" or "wrestling" picked
+    # early_start here; "late at night" and "insomnia" are not theme words.
+    ("Interesting projects keep me up late at night", None),
+    ("Wrestling with insomnia", None),
+])
+def test_struggle_themes_ignore_start_and_rest_inside_other_words(struggle, theme):
+    assert _struggle_theme(struggle) == theme
+
+
+# Everything else gets the theme it got before, including every form of
+# "start" and "rest" that is the word itself and every other theme's words.
+@pytest.mark.parametrize("struggle,theme", [
+    ("Replying to people on time", "mail_waiting"),
+    ("I never feel rested", "early_start"),
+    ("Tiredness all day", "early_start"),
+    ("Feeling unfocused", "clear_day"),
+    ("Oversleeping", "early_start"),
+    ("Always overtired", "early_start"),
+    ("Keeping up with my reading list", None),
+    ("Starting things late", "slipped"),
+    ("I procrastinate on taxes", "slipped"),
+    ("Not getting enough rest", "early_start"),
+    ("Too many late nights", "early_start"),
+    ("Mornings are hard", "early_start"),
+    ("I forget to follow up", "mail_waiting"),
+    ("Staying focused", "clear_day"),
+    ("Restless nights", "early_start"),
+    ("Restlessness", "early_start"),
+    ("Not resting enough", "early_start"),
+    ("Never well-rested", "early_start"),
+    ("Unrested most days", "early_start"),
+    ("Rarely feel restful", "early_start"),
+    ("Rest days never happen", "early_start"),
+    ("The rest of the day slips away", "early_start"),
+    ("Unrest at home", "early_start"),
+    ("Restoring my energy after work", "early_start"),
+    ("Restorative breaks", "early_start"),
+    ("Bedrest after surgery", "early_start"),
+    ("Skipping rests between sets", "early_start"),
+    ("Restarting after a break", "slipped"),
+    ("Kickstarting my mornings", "slipped"),
+    ("Jumpstarting projects", "slipped"),
+    ("Hard to get started", "slipped"),
+    ("Starts are hard", "slipped"),
+    ("Not a self-starter", "slipped"),
+    ("Getting a head start on work", "slipped"),
+    ("Start-up costs", "slipped"),
+    ("Starting is the hardest part", "slipped"),
+    ("Re-starting habits", "slipped"),
+    ("Unstarted projects pile up", "slipped"),
+    ("Restively pacing the hall", "early_start"),
+    ("Interesting emails pile up", "mail_waiting"),
+    ("Getting distracted by interesting articles", "clear_day"),
+    ("Refocusing after meetings", "clear_day"),
+    ("Forgetful about replies", "mail_waiting"),
+    ("Emails pile up", "mail_waiting"),
+    ("Followups slip", "mail_waiting"),
+    ("Overcommitting", "full_day"),
+    ("Overscheduling my week", "full_day"),
+    ("Avoidance", "slipped"),
+    ("Unavoidable meetings", "slipped"),
+    ("Since I retired my days blur", "early_start"),
+    ("Sleepless nights", "early_start"),
+    ("Waking up early", "early_start"),
+    ("Night owl habits", "early_start"),
+    ("Scattered thinking", "clear_day"),
+    ("Deep work is hard", "clear_day"),
+    ("Concentrating in the afternoon", "clear_day"),
+    ("Saying yes to everything", "full_day"),
+    ("Putting things off", "slipped"),
+    ("Distractions everywhere", "clear_day"),
+    ("Inbox zero never happens", "mail_waiting"),
+    ("Letting email pile up", "mail_waiting"),
+    ("Overcommitting to too much", "full_day"),
+    ("Spread thin across teams", "full_day"),
+])
+def test_struggle_themes_keep_their_own_words(struggle, theme):
+    assert _struggle_theme(struggle) == theme
+
+
 def test_keeping_in_mind_clear_day_points_at_the_goal():
     profile = P.empty() | {"goals": ["Finish the thesis"], "struggles": ["Staying focused"]}
     text = P.keeping_in_mind(profile, 0.0, events_today=0)

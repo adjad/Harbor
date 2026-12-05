@@ -643,12 +643,20 @@ def goal_in_focus(profile: dict, now: float) -> str:
 # theme with no matching signal says nothing: an observation the day does not
 # support would read as nagging, which is the one thing this section must
 # never do.
+#
+# "start" and "rest" are short enough to sit inside unrelated words (startup,
+# startled, interesting, forest, wrestling), so those two match only as their
+# own word family: start/starts/started/starting/starter with re-, un-, kick-,
+# jump- or head- in front; rest/rests/rested/resting/restive/restless/restful/
+# restore with un- or bed- in front. Every other theme word is unchanged.
+_START_WORD = r"\b(?:re|un|kick|jump|head)?start(?:s|ed|ing|ers?)?\b"
+_REST_WORD = r"\b(?:un|bed)?rest(?:s|ed|ing|ive\w*|less\w*|ful\w*|or\w*)?\b"
 _STRUGGLE_THEMES: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(r"overcommit|too much|saying yes|say yes|over-?schedul|spread thin|overbook", re.I), "full_day"),
-    (re.compile(r"procrastinat|put(ting)? (things|it) off|start(ing)?|avoid", re.I), "slipped"),
+    (re.compile(r"procrastinat|put(ting)? (things|it) off|" + _START_WORD + r"|avoid", re.I), "slipped"),
     (re.compile(r"e-?mail|inbox|repl(y|ies)|follow[- ]?up|forget", re.I), "mail_waiting"),
     (re.compile(r"focus|distract|scatter|deep work|concentrat", re.I), "clear_day"),
-    (re.compile(r"sleep|late night|night owl|morning|wak(e|ing) up|tired|rest", re.I), "early_start"),
+    (re.compile(r"sleep|late night|night owl|morning|wak(e|ing) up|tired|" + _REST_WORD, re.I), "early_start"),
 )
 
 
