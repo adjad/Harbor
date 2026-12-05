@@ -203,6 +203,18 @@ def test_know_you_is_a_window_step_not_a_notch_offer():
     assert "startKnowYou" not in finish and "tellHarborAboutYou" not in finish
 
 
+def test_know_you_summary_greets_only_a_saved_name():
+    """The name field is prefilled with a suggestion that is never saved; Skip
+    leaves it there. The last screen must greet only the name the service kept."""
+    view = _sources()["KnowYouView.swift"]
+    load = _body(view, "func load() async")
+    assert load.index("savedName = envelope.profile.name") < load.index("UserProfile.suggestedName(")
+    apply = _body(view, "private func apply(_ envelope: ProfileEnvelope, step: KnowYouStep)")
+    assert re.search(r"case \.name: profile\.name = saved\.name; savedName = saved\.name", apply)
+    title = _body(view, "private func title(for step: KnowYouStep) -> String")
+    assert "model.savedName" in title and "model.profile.name" not in title
+
+
 def test_reopened_window_leaves_the_model_alone():
     """Opened again from Permissions… or a Brief link, the window must not
     switch the model or run its test by itself."""
