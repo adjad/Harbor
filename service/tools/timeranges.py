@@ -179,7 +179,7 @@ def _weekday(word: str) -> int | None:
 
 
 def resolve_period(period: str, *, now: datetime | None = None, forward: bool = False,
-                   extended: bool = True) -> tuple[float, float, str]:
+                   extended: bool = True, _range_end: bool = False) -> tuple[float, float, str]:
     """(start_epoch, end_epoch, human_label) for `period`; end is EXCLUSIVE.
 
     `now` is injectable so the tests don't depend on today's date. `forward`
@@ -188,6 +188,8 @@ def resolve_period(period: str, *, now: datetime | None = None, forward: bool = 
     False (the default) for history ("emails from Friday" = the last one).
     Today always counts as either. `extended=False` keeps the original
     vocabulary only (weather has whole-day forecasts and refuses dayparts).
+    `_range_end` is set by resolve_span for one end of a compound range, and
+    for its `bare_day_this_month`.
     """
     now = now or datetime.now()
     today = datetime(now.year, now.month, now.day, tzinfo=now.tzinfo)
@@ -269,9 +271,12 @@ def resolve_period(period: str, *, now: datetime | None = None, forward: bool = 
             while n > calendar.monthrange(nxt.year, nxt.month)[1]:
                 nxt = _add_month(nxt, 1)
             return day_win(datetime(nxt.year, nxt.month, n, tzinfo=today.tzinfo))
-        # Looking back, "the 31st" in February is January's: the last month
-        # that has that day (dev8 delta review; it used to name a missing date).
-        if not forward and n > calendar.monthrange(today.year, today.month)[1]:
+        # Looking back, a day later than today is an earlier month's: "the 28th"
+        # said on the 4th is last month's, and "the 31st" in February is
+        # January's, the last month that has that day. One end of a range
+        # ("the 1st to the 5th") steps back only for a day this month lacks.
+        latest = calendar.monthrange(today.year, today.month)[1] if _range_end else today.day
+        if not forward and n > latest:
             prev = _add_month(today.replace(day=1), -1)
             while n > calendar.monthrange(prev.year, prev.month)[1]:
                 prev = _add_month(prev, -1)
@@ -400,7 +405,7 @@ _HAS_CLOCK_RE = re.compile(r"\d[t ]\d{1,2}:\d{2}")
 
 
 def resolve_span(period: str, *, now: datetime | None = None, forward: bool = False,
-                 extended: bool = True) -> tuple[float, float, str]:
+                 extended: bool = True, bare_day_this_month: bool = False) -> tuple[float, float, str]:
     """Like resolve_period, but also accepts a COMPOUND range joined by "and"
     or "to" — "this month and last month", "last month to this month".
 
@@ -408,13 +413,19 @@ def resolve_span(period: str, *, now: datetime | None = None, forward: bool = Fa
     did this month and last month". Resolving each side and taking the union
     (rather than making the model issue two calls and merge them) keeps it to
     one tool call and one coherent label.
+
+    `bare_day_this_month` is for a caller that refuses a window that has ended
+    (priorities): looking back, a bare "the 5th" said on the 4th stays this
+    month's, as each end of a range does, instead of last month's.
     """
     p = " ".join((period or "").strip().lower().split())
     parts = re.split(r"\s+(?:and|to|through|thru|until|\-\-|:)\s+|\s*\.\.\s*", p)
     parts = [x for x in (s.strip() for s in parts) if x]
     if len(parts) < 2:
-        return resolve_period(period, now=now, forward=forward, extended=extended)
-    windows = [resolve_period(x, now=now, forward=forward, extended=extended) for x in parts]
+        return resolve_period(period, now=now, forward=forward, extended=extended,
+                              _range_end=bare_day_this_month)
+    windows = [resolve_period(x, now=now, forward=forward, extended=extended, _range_end=True)
+               for x in parts]
     start = min(w[0] for w in windows)
     end = max(w[1] for w in windows)
     # Label from the outermost pair, in chronological order.
