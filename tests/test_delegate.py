@@ -327,6 +327,47 @@ def test_earliest_hours_busyness_and_around(world):
     assert say("is Sam around?") == "Sam isn't working today."
 
 
+# "is Sam working on Friday?" asks whether Sam works that day; what Sam is working on is
+# still never answered. Every other reading is what it was before.
+WORKING_ON = {
+    "is Sam working on Friday?": (K.AROUND_TODAY, date(2026, 12, 11)),
+    "is Sam working on Saturday?": (K.AROUND_TODAY, date(2026, 12, 12)),
+    "Is Sam working on friday": (K.AROUND_TODAY, date(2026, 12, 11)),
+    "is sam working on next monday?": (K.AROUND_TODAY, date(2026, 12, 14)),
+    "will Sam be working on Friday?": (K.AROUND_TODAY, date(2026, 12, 11)),
+    "is Sam working on fri?": (K.AROUND_TODAY, date(2026, 12, 11)),
+    "will Sam be working on this saturday": (K.AROUND_TODAY, date(2026, 12, 12)),
+    "is Sam working on Friday?!": (K.AROUND_TODAY, date(2026, 12, 11)),
+    "is Sam working today?": (K.AROUND_TODAY, date(2026, 12, 9)),
+    "is Sam in the office on Friday?": (K.AROUND_TODAY, date(2026, 12, 11)),
+    "is Sam working friday?": None,
+    **{text: (K.OTHER, None) for text in (
+        "are you working on Friday?", "what is Sam working on?", "what's Sam working on this week",
+        "what is Sam working on Friday?", "is Sam working on the report?", "is Sam working on Friday's launch?",
+        "is Sam working on friday on the budget?", "is Sam working on Friday or Monday?",
+        "is Sam busy with something on Friday?", "what is Sam doing on Friday?",
+        "is Sam working on something friday?", "Sam working on Friday?", "is Sam working on Friday at 2pm?",
+        "is who working on friday", "is Sam still working on Friday?", "is Sam working on the weekend?",
+        "is Sam working on today?", "is Sam working on Friday, and who with?", "is Sam working on dec 11?",
+        "what is Sam working on tomorrow?", "is the team working on Friday?")},
+}
+
+
+@pytest.mark.parametrize("text", WORKING_ON)
+def test_working_on_a_day_is_asking_about_that_day(text):
+    parsed = parse.classify(text, date(2026, 12, 9))
+    want = WORKING_ON[text]
+    assert (parsed and (parsed.kind, parsed.day)) == (want and want)
+
+
+def test_is_sam_working_on_friday_is_answered(world):
+    turn_on()
+    approve()
+    assert say("is Sam working on Saturday?") == say("is Sam in the office on Saturday?")
+    assert say("is Sam working on Friday?") == say("is Sam in the office on Friday?")
+    assert say("what is Sam working on?") == other_line()
+
+
 def test_notify_when_free_once_per_asker_and_expires(world):
     turn_on()
     approve()

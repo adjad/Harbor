@@ -88,6 +88,10 @@ _MONTHS = {"january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3
            "nov": 11, "december": 12, "dec": 12}
 _WEEKDAY = re.compile(r"\b(this |next |on )?(" + "|".join(sorted(_WEEKDAYS, key=len, reverse=True))
                       + r")\b\.?", re.I)
+# "is Sam working on Friday?": whether Sam works that day, the whole question and nothing
+# else. "working on" is denied everywhere else ("what is Sam working on").
+_WORKING_ON_DAY = re.compile(r"^(?:is (\w+)|will (\w+) be) working on (?:this |next )?(?:"
+                             + "|".join(sorted(_WEEKDAYS, key=len, reverse=True)) + r")\b\W*$", re.I)
 _MONTH_DAY = re.compile(r"\b(" + "|".join(sorted(_MONTHS, key=len, reverse=True))
                         + r")\.? (\d{1,2})(?:st|nd|rd|th)?\b", re.I)
 _DAY_MONTH = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)? (?:of )?("
@@ -405,6 +409,9 @@ def classify(text: str, today: date) -> Parsed | None:
         return Parsed(K.LEAVE_NOTE, note=body)
     if len(clean) > MAX_TEXT:
         return Parsed(K.OTHER)
+    working = _WORKING_ON_DAY.match(clean)
+    if working and not denied(working.group(1) or working.group(2)):
+        return Parsed(K.AROUND_TODAY, day=find_day(clean, today)[0])
     if denied(clean):
         return Parsed(K.OTHER)
     if _HELP.match(clean):
