@@ -105,6 +105,25 @@ def test_a_partial_read_replaces_only_the_calendars_it_reported(store):
     assert harbor_events.recorded_keys() == set()
 
 
+def test_a_kept_block_with_no_end_still_ages_out_by_its_start(store):
+    long_ago, soon = time.time() - 4 * 86400, time.time() + 7200
+    harbor_events.record([{"block_id": "task:old", "title": "Old essay", "when_ts": long_ago, "calendar": "Sam"},
+                          {"block_id": "task:new", "title": "Lab report", "when_ts": soon, "calendar": "Sam"}])
+    assert {r["block_id"] for r in harbor_events.recorded()} == {"task:old", "task:new"}
+    harbor_events.record([], reported_calendars={"Work"})        # Sam's calendar did not load
+    assert [r["block_id"] for r in harbor_events.recorded()] == ["task:new"]
+
+
+def test_a_block_a_partial_read_reports_again_is_not_kept_twice(store):
+    # The block moved from Sam's calendar to Work, and only Work loaded.
+    now = time.time() + 7200
+    def block(calendar):
+        return {"block_id": "task:t1", "title": "Homework 3", "when_ts": now, "end_ts": now + 3600, "calendar": calendar}
+    harbor_events.record([block("Sam")])
+    harbor_events.record([block("Work")], reported_calendars={"Work"})
+    assert [(r["block_id"], r["calendar"]) for r in harbor_events.recorded()] == [("task:t1", "Work")]
+
+
 def google(title, when, *, end=None, calendar="Sam", sid="g1"):
     return {"source_id": "gcal:sam@example.com:" + sid, "kind": "meeting", "title": title, "when_ts": when,
             "end_ts": when + 3600 if end is None else end, "context": calendar, "account": "sam@example.com"}
