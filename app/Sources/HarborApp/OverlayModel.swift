@@ -2387,8 +2387,11 @@ final class OverlayModel: ObservableObject {
             pending = nil
             let gotNothing = answer.isEmpty && activity.isEmpty && role.isEmpty
             let notReady = AskNotReady.classify(code: ev.str("code"), message: ev.str("message"))
+            // A box in use (typed text, an attachment, a file still being read)
+            // is the person's next question: it is never replaced.
             if let notReady, answer.isEmpty, activity.isEmpty,
-               input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !hasAttachment,
+               attachmentReadTask == nil,
                let back = submissionState.dropForRetry(dispatchID) {
                 // The model isn't ready and nothing ran: not an error. The question
                 // goes back in the box, the user bubble goes, and Ask says plainly
@@ -2409,10 +2412,13 @@ final class OverlayModel: ObservableObject {
                 if let id = turnTraceID { lastDroppedReport?["trace_id"] = id }
                 // One key per dropped turn, so reopening its report keeps the note.
                 lastDroppedReportKey = "chat:dropped:" + (turnTraceID ?? UUID().uuidString)
-                // Text typed meanwhile stays in the box. A prompt the server never
-                // ran then waits first in line; one whose stream had begun (a tool
-                // may have run) is only set aside, never queued to send again.
-                let typed = !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                // Text typed meanwhile stays in the box, and so does an attachment
+                // added (or still being read) for the next question. A prompt the
+                // server never ran then waits first in line; one whose stream had
+                // begun (a tool may have run) is only set aside, never queued to
+                // send again.
+                let typed = !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAttachment
+                    || attachmentReadTask != nil
                 let unsent = ev.bool("unsent")
                 var place = AgentSend.Place.box
                 if typed && unsent {

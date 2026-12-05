@@ -170,3 +170,23 @@ def test_a_starter_never_replaces_the_box_or_takes_its_attachment():
     # Both rows of starters (the empty Ask grid and Try another) go through pick().
     view = swift("OverlayView.swift")
     assert view.count("model.pick(s)") == 2
+
+
+def test_a_dropped_turn_never_takes_the_place_of_an_attachment_added_meanwhile():
+    """Putting a dropped or not-ready question back in the box replaced the
+    attachment added during the reply (or cancelled a file still being read).
+    A box holding an attachment counts as in use, as typed text does."""
+    model = swift("OverlayModel.swift")
+    error = model[model.index('        case "error":'):model.index('        case "done":')]
+    not_ready = error[error.index("if let notReady,"):error.index("let back = submissionState.dropForRetry(dispatchID)")]
+    assert "input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty" in not_ready
+    assert "!hasAttachment" in not_ready and "attachmentReadTask == nil" in not_ready
+    dropped = error[error.index('} else if ev.bool("dropped") && gotNothing {'):]
+    typed = dropped[dropped.index("let typed = "):]
+    typed = typed[:typed.index("let unsent = ")]
+    assert "hasAttachment" in typed and "attachmentReadTask != nil" in typed
+    # Only an unused box takes the question back.
+    restore = dropped[dropped.index("} else if let retry = submissionState.dropForRetry(dispatchID) {"):]
+    assert restore.index("restoreAttachment(from: retry)") < restore.index("syncQueue()")
+    assert dropped.index("if typed && unsent {") < dropped.index("} else if typed {") \
+        < dropped.index("} else if let retry = submissionState.dropForRetry(dispatchID) {")
