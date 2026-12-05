@@ -128,24 +128,46 @@ def public_release_archive(assets, meta):
             os.fstat(descriptor).st_size)
 
 
-# Shown directly under the download link: the public ZIP is ad-hoc signed, not notarized.
-# On macOS 15 and later Control-click > Open no longer unblocks it; Open Anyway does.
-FIRST_LAUNCH_NOTE = (
+# Shown directly under the download link. Only an ad-hoc build gets the Gatekeeper workaround,
+# and it comes with a plain warning and a way to check the download first. On macOS 15 and
+# later Control-click > Open no longer unblocks an ad-hoc app; Open Anyway does.
+AD_HOC_FIRST_LAUNCH_NOTE = (
+    "**This build is ad-hoc signed and not notarized by Apple.** macOS cannot tell who made it, "
+    "so check the download before you open it. In Terminal, `shasum -a 256 <path to the ZIP>` "
+    "must print `{sha256}`. With the GitHub CLI you can also run "
+    "`gh attestation verify <path to the ZIP> -R {repository}`.\n\n"
     "First launch: open Harbor once (macOS will block it), then go to System Settings > Privacy & Security, "
     "scroll down, click Open Anyway next to the Harbor message, and confirm. "
     "On macOS 14 and earlier, Control-click Harbor.app and choose Open instead.\n"
     "If macOS still blocks it, run `xattr -dr com.apple.quarantine <path to Harbor.app>` in Terminal "
-    "(for example /Applications/Harbor.app).\n\n")
+    "(for example /Applications/Harbor.app). Only do this for a download whose checksum matched.\n\n")
+
+# A Developer ID build is notarized and stapled, so it opens like any other app. Moving from an
+# ad-hoc build changes the app's code requirement, which macOS ties every privacy grant and
+# Keychain approval to, so they are asked for once more.
+NOTARIZED_FIRST_LAUNCH_NOTE = (
+    "Signed with a Developer ID and notarized by Apple: open it like any other app.\n"
+    "If you used an earlier Harbor that was not notarized, macOS asks once more for Calendar, "
+    "Reminders, Contacts, Full Disk Access, Accessibility, Screen Recording and Automation, and may "
+    "ask you to allow Keychain access. Later updates keep them.\n\n")
 
 
-def create_public_draft(runner, assets, env, tag, meta):
+def first_launch_note(*, notarized, sha256, repository):
+    if notarized:
+        return NOTARIZED_FIRST_LAUNCH_NOTE
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256 or ""):
+        raise BuildError("Ad-hoc release notes need the app download's SHA-256")
+    return AD_HOC_FIRST_LAUNCH_NOTE.format(sha256=sha256, repository=repository)
+
+
+def create_public_draft(runner, assets, env, tag, meta, *, notarized):
     """Put the app first on the release page; notes stay in the page body."""
     app_asset = public_release_archive(assets, meta)
     repository = "/".join(quote(part, safe="") for part in env["GH_REPO"].split("/"))
     download = (f"https://github.com/{repository}/releases/download/"
                 f"{quote(tag, safe='')}/{quote(app_asset[0], safe='')}")
     body = (f"**[Download Harbor for Mac (Apple silicon)]({download})**\n\n".encode()
-            + FIRST_LAUNCH_NOTE.encode()
+            + first_launch_note(notarized=notarized, sha256=app_asset[3], repository=repository).encode()
             + assets.read_bytes("release-notes.md"))
     with tempfile.TemporaryFile() as notes:
         notes.write(body)
@@ -193,7 +215,7 @@ def release_ad_hoc(runner, args):
                    GH_REPO=os.environ["GITHUB_REPOSITORY"])
         if github_release_for_tag(env, tag):
             raise BuildError("Release already exists; refusing to modify it")
-        app_asset = create_public_draft(runner, assets, env, tag, meta)
+        app_asset = create_public_draft(runner, assets, env, tag, meta, notarized=False)
         release_id = created_draft_release_id(env, tag)
         uploader = GitHubReleaseUploader(env["GH_REPO"], release_id, env["GH_TOKEN"])
         assets.assert_paths_unchanged()
@@ -573,6 +595,77 @@ def install_then_publish(runner, prepared, destination, tag, env):
     runner.run("publish-release", ["gh", "release", "edit", tag, "--draft=false"], env=env)
 
 
+def require_engine_smoke_host(bundle):
+    """Fail before any credential is read when this host cannot start the bundled engine.
+
+    Signing applies the hardened runtime and build-support/engine.entitlements to the engine,
+    and only starting it under that signature proves they are enough, so a Developer ID build
+    never skips the engine smoke (relocation_smoke(require_engine_smoke=True) checks it again
+    after signing). The engine needs macOS 26.2 or later (engine.lock.json), so the hosted
+    macos-15 runner cannot do this."""
+    if engine_build.read_engine_json(bundle) is None:
+        return
+    plan = engine_build.smoke_plan(bundle)
+    if plan["mode"] != "run":
+        raise BuildError("A Developer ID build must start the signed engine, and this host cannot: "
+                         + plan["reason"])
+
+
+def sign_notarize_and_staple(runner, private, prepared, bundle, expected_inventory, unsigned_identity,
+                             meta, entitlements, evidence_path):
+    """Developer ID signing, verification, engine smoke, notarization and stapling of the private
+    copy, with the identity in an ephemeral keychain. Shared by release() and notarize_dry_run().
+    Publishes nothing; returns the sanitized notarization receipt."""
+    # Ephemeral keychain only. Never change default keychain or global search list.
+    keychain = private / "release.keychain-db"
+    p12 = private / "identity.p12"
+    api_key = private / "AuthKey.p8"
+    keychain_password = secrets.token_urlsafe(32)
+    created = False
+    try:
+        for path, var in ((p12, "HARBOR_SIGNING_P12_BASE64"), (api_key, "HARBOR_APPLE_API_KEY_BASE64")):
+            path.write_bytes(base64.b64decode(os.environ[var], validate=True))
+            path.chmod(0o600)
+        secret_run(["security", "create-keychain", "-p", keychain_password, keychain])
+        created = True
+        secret_run(["security", "set-keychain-settings", "-lut", "3600", keychain])
+        secret_run(["security", "unlock-keychain", "-p", keychain_password, keychain])
+        secret_run(["security", "import", p12, "-k", keychain, "-P", os.environ["HARBOR_SIGNING_P12_PASSWORD"], "-T", "/usr/bin/codesign"])
+        secret_run(["security", "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", keychain_password, keychain])
+        identity = os.environ["HARBOR_SIGNING_IDENTITY"]
+        if inventory(bundle) != expected_inventory:
+            raise BuildError("Private signing bundle changed immediately before signing")
+        developer_sign(runner, bundle, identity, keychain, entitlements)
+        if signature_insensitive_inventory(bundle) != unsigned_identity:
+            raise BuildError("Developer signing changed release payload content")
+        validate_structure(bundle, meta)
+        validate_native(runner, bundle, meta)
+        # The engine's hardened-runtime entitlements (build-support/engine.entitlements) are only
+        # proven by starting the engine under this signature, so a signed build never skips it.
+        relocation_smoke(runner, bundle, require_engine_smoke=True)
+        submission = private / "notarization.zip"
+        archive(bundle, submission, meta["source_epoch"])
+        # API key content and private args never appear in command/output logs.
+        try:
+            result = subprocess.run(["xcrun", "notarytool", "submit", str(submission), "--key", str(api_key),
+                "--key-id", os.environ["HARBOR_APPLE_KEY_ID"], "--issuer", os.environ["HARBOR_APPLE_ISSUER_ID"],
+                "--wait", "--timeout", "30m", "--output-format", "json"], env=clean_env(), capture_output=True, text=True, timeout=1900)
+        except (subprocess.SubprocessError, OSError):
+            raise BuildError("Notarization did not complete; inspect Apple's submission history before retrying") from None
+        safe_receipt = record_notarization(prepared, result, evidence_path)
+        runner.run("staple-ticket", ["xcrun", "stapler", "staple", bundle])
+        runner.run("validate-ticket", ["xcrun", "stapler", "validate", bundle])
+        runner.run("gatekeeper", ["spctl", "--assess", "--type", "execute", "--verbose=2", bundle])
+        runner.run("verify-stapled-signature", ["codesign", "--verify", "--deep", "--strict", bundle])
+        if signature_insensitive_inventory(bundle) != unsigned_identity:
+            raise BuildError("Stapling changed release payload content")
+        verify_signed_entitlements(bundle, entitlements)
+    finally:
+        if created:
+            secret_run(["security", "delete-keychain", keychain])
+    return safe_receipt
+
+
 def release(runner, args):
     # All validation and credential checks precede any signing/upload/publication.
     preflight(args)
@@ -614,6 +707,7 @@ def release(runner, args):
             bundle, expected_inventory, unsigned_identity = prepare_private_candidate(
                 candidate, prepared, candidate_assets)
             candidate_checksum = candidate_assets.digests["SHA256SUMS"]
+        require_engine_smoke_host(bundle)
         # Re-establish raw equivalence immediately before any GitHub or signing
         # credential is read. The private parent remains mode 0700 thereafter.
         if inventory(bundle) != expected_inventory:
@@ -624,51 +718,9 @@ def release(runner, args):
             tag = "v" + CONFIG["version"]
             if github_release_for_tag(env, tag):
                 raise BuildError("Release already exists; recover the existing draft manually after review")
-            # Ephemeral keychain only. Never change default keychain or global search list.
-            keychain = private / "release.keychain-db"
-            p12 = private / "identity.p12"
-            api_key = private / "AuthKey.p8"
-            keychain_password = secrets.token_urlsafe(32)
-            created = False
-            try:
-                for path, var in ((p12, "HARBOR_SIGNING_P12_BASE64"), (api_key, "HARBOR_APPLE_API_KEY_BASE64")):
-                    path.write_bytes(base64.b64decode(os.environ[var], validate=True))
-                    path.chmod(0o600)
-                secret_run(["security", "create-keychain", "-p", keychain_password, keychain])
-                created = True
-                secret_run(["security", "set-keychain-settings", "-lut", "3600", keychain])
-                secret_run(["security", "unlock-keychain", "-p", keychain_password, keychain])
-                secret_run(["security", "import", p12, "-k", keychain, "-P", os.environ["HARBOR_SIGNING_P12_PASSWORD"], "-T", "/usr/bin/codesign"])
-                secret_run(["security", "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", keychain_password, keychain])
-                identity = os.environ["HARBOR_SIGNING_IDENTITY"]
-                if inventory(bundle) != expected_inventory:
-                    raise BuildError("Private signing bundle changed immediately before signing")
-                developer_sign(runner, bundle, identity, keychain, entitlements)
-                if signature_insensitive_inventory(bundle) != unsigned_identity:
-                    raise BuildError("Developer signing changed release payload content")
-                validate_structure(bundle, meta)
-                validate_native(runner, bundle, meta)
-                relocation_smoke(runner, bundle)
-                submission = private / "notarization.zip"
-                archive(bundle, submission, meta["source_epoch"])
-                # API key content and private args never appear in command/output logs.
-                try:
-                    result = subprocess.run(["xcrun", "notarytool", "submit", str(submission), "--key", str(api_key),
-                        "--key-id", os.environ["HARBOR_APPLE_KEY_ID"], "--issuer", os.environ["HARBOR_APPLE_ISSUER_ID"],
-                        "--wait", "--timeout", "30m", "--output-format", "json"], env=clean_env(), capture_output=True, text=True, timeout=1900)
-                except (subprocess.SubprocessError, OSError):
-                    raise BuildError("Notarization did not complete; inspect Apple's submission history before retrying") from None
-                safe_receipt = record_notarization(prepared, result, evidence_path)
-                runner.run("staple-ticket", ["xcrun", "stapler", "staple", bundle])
-                runner.run("validate-ticket", ["xcrun", "stapler", "validate", bundle])
-                runner.run("gatekeeper", ["spctl", "--assess", "--type", "execute", "--verbose=2", bundle])
-                runner.run("verify-stapled-signature", ["codesign", "--verify", "--deep", "--strict", bundle])
-                if signature_insensitive_inventory(bundle) != unsigned_identity:
-                    raise BuildError("Stapling changed release payload content")
-                verify_signed_entitlements(bundle, entitlements)
-            finally:
-                if created:
-                    secret_run(["security", "delete-keychain", keychain])
+            safe_receipt = sign_notarize_and_staple(
+                runner, private, prepared, bundle, expected_inventory, unsigned_identity,
+                meta, entitlements, evidence_path)
         json_write(prepared / "bundle-manifest.json", inventory(bundle))
         provenance.update(signature="Developer ID Application", notarized=True,
                           notarization=safe_receipt, candidate_sha256=candidate_checksum)
@@ -682,7 +734,7 @@ def release(runner, args):
                                    archive_descriptor=archive_descriptor)
             assets.write_checksums(exclude={"release-notes.md"})
             verify_artifacts(prepared, bound_assets=assets, publication_asset_set=True)
-            app_asset = create_public_draft(runner, assets, env, tag, meta)
+            app_asset = create_public_draft(runner, assets, env, tag, meta, notarized=True)
             release_id = created_draft_release_id(env, tag)
             uploader = GitHubReleaseUploader(env["GH_REPO"], release_id, env["GH_TOKEN"])
             assets.assert_paths_unchanged()
@@ -690,3 +742,78 @@ def release(runner, args):
             assets.assert_paths_unchanged()
         install_then_publish(runner, prepared, destination, tag, env)
     print(f"Published verified release {tag}; signed artifacts: {destination}")
+
+
+DRY_RUN_SECRETS = tuple(name for name in REQUIRED_SECRETS if name != "GH_TOKEN")
+
+
+def dry_run_preflight(args, env=None):
+    """The release preflight without anything GitHub: no tag, no token, no workflow dispatch.
+
+    Signing and notarization credentials are still required, from the protected CI job or, run by
+    hand, from the environment of the person holding them."""
+    env = os.environ if env is None else env
+    if args.allow_dirty or args.test_python or args.offline:
+        raise BuildError("The notarization dry run does not accept preview, audit-interpreter or offline flags")
+    missing = [name for name in DRY_RUN_SECRETS if not env.get(name)]
+    if missing:
+        raise BuildError("Missing signing or notarization credentials: " + ", ".join(missing))
+    if not env["HARBOR_SIGNING_IDENTITY"].startswith("Developer ID Application:"):
+        raise BuildError("Signing identity must be a Developer ID Application certificate")
+    if not args.output:
+        raise BuildError("notarize-dry-run requires --output pointing to the verified candidate directory")
+
+
+def notarize_dry_run(runner, args):
+    """Everything release() does up to a stapled, Gatekeeper-assessed app, then stop.
+
+    No GitHub call, no draft, no upload. The signed app and the notarization receipt are kept in
+    <candidate>-notarize-dry-run/ so a person can launch it once and try Apple Events, the
+    microphone and a local model answer before the first notarized release. Differences from
+    release(): no tag, no GitHub token, and the candidate may have been built without
+    --strict-toolchain, because the pinned Xcode is not available on the macOS 26.2 hosts that can
+    run the engine smoke. The receipt records which."""
+    dry_run_preflight(args)
+    candidate = args.output.resolve()
+    if not candidate.is_relative_to((ROOT / "dist").resolve()):
+        raise BuildError("Dry-run input must be beneath this checkout's dist/")
+    destination = candidate.parent / (candidate.name + "-notarize-dry-run")
+    evidence_path = candidate.parent / (candidate.name + "-notarize-dry-run-evidence.json")
+    for path in (destination, evidence_path):
+        if path.exists() or path.is_symlink():
+            raise BuildError(f"Dry-run output already exists: {path.name}")
+    with tempfile.TemporaryDirectory(prefix=".harbor-signing-", dir=candidate.parent) as tmp:
+        private = Path(tmp)
+        private.chmod(0o700)
+        prepared = private / "release"
+        with BoundReleaseAssets(candidate) as candidate_assets:
+            verify_artifacts(candidate, bound_assets=candidate_assets)
+            try:
+                provenance = json.loads(candidate_assets.read_text("provenance.json"))
+                meta = provenance["source"]
+            except (KeyError, ValueError, TypeError):
+                raise BuildError("Candidate provenance is invalid") from None
+            if provenance.get("signature") != "ad-hoc" or provenance.get("notarized") is not False:
+                raise BuildError("The dry run requires a verified local ad-hoc candidate")
+            if meta["dirty"] or meta["commit"] != git("rev-parse", "HEAD") or git("status", "--porcelain"):
+                raise BuildError("Dry-run candidate must match this clean checkout exactly")
+            if any(row["exit_code"] and not row.get("optional") for row in provenance["tests"]):
+                raise BuildError("Dry-run candidate contains failed validation steps")
+            bundle, expected_inventory, unsigned_identity = prepare_private_candidate(
+                candidate, prepared, candidate_assets)
+        require_engine_smoke_host(bundle)
+        if inventory(bundle) != expected_inventory:
+            raise BuildError("Private signing bundle changed before credential use")
+        with BoundEntitlements(meta["commit"], private / "entitlements") as entitlements:
+            safe_receipt = sign_notarize_and_staple(
+                runner, private, prepared, bundle, expected_inventory, unsigned_identity,
+                meta, entitlements, evidence_path)
+        provenance.update(signature="Developer ID Application", notarized=True, notarization=safe_receipt,
+                          dry_run=True, published=False)
+        json_write(prepared / "provenance.json", provenance)
+        json_write(prepared / "bundle-manifest.json", inventory(bundle))
+        try:
+            os.replace(prepared, destination)
+        except OSError:
+            raise BuildError("Could not keep the dry-run output") from None
+    print(f"Notarization dry run passed; nothing was published. Signed app: {destination / 'Harbor.app'}")

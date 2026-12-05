@@ -1,0 +1,58 @@
+name: Security scans
+
+# Two cheap checks on Linux that need no build:
+# - the Python dependency locks against the OSV vulnerability database (pull requests, main, and
+#   weekly, since a new advisory can appear for an unchanged lock);
+# - a pull request's added lines for credentials and its commits for an unconfigured git identity.
+# The built app (service runtime plus bundled engine) is scanned in harbor-build.yml.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-scans-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  dependency-scan:
+    name: Dependency vulnerability scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      # Stdlib only, nothing installed. Sends package names and versions to api.osv.dev.
+      # Fails on HIGH or CRITICAL advisories that build-support/osv-allowlist.json does not excuse.
+      - name: Check the Python locks against OSV
+        run: >-
+          python3 -I -B build-support/osv_scan.py
+          --lock build-support/requirements-runtime.lock
+          --lock build-support/requirements-test.lock
+          --lock build-support/requirements-linux-runtime.lock
+          --lock build-support/requirements-linux-test.lock
+
+  hygiene-scan:
+    name: Secret and identity scan (PR)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check added lines and commit identities
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 -I -B build-support/hygiene_scan.py --base "$BASE_SHA" --head "$HEAD_SHA"
