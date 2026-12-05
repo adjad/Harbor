@@ -82,6 +82,7 @@ def main():
             ("backend-credentials", ["BackendCredentials.swift"], "BackendCredentialChecks.swift"),
             ("backend-recovery", ["BackendCredentials.swift", "BackendManager.swift", "PortGuard.swift", "BackendOwnership.swift", "BackendTrust.swift"], "BackendRecoveryChecks.swift"),
             ("prompt-queue", ["PromptQueue.swift", "AgentSend.swift"], "PromptQueueChecks.swift"),
+            ("ask-recall", ["AskRecall.swift", "PromptQueue.swift", "AgentSend.swift"], "AskRecallChecks.swift"),
             ("google-connect", ["GoogleAccountState.swift"], "GoogleConnectChecks.swift"),
             ("calendar-reader", ["HarborClient.swift", "ResearchExportName.swift", "AgentSend.swift", "AssistantDelivery.swift", "CalendarReader.swift",
                                  "CalendarMove.swift", "RemindersWriter.swift", "ReminderActionLedger.swift"], "CalendarReaderChecks.swift"),
