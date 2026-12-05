@@ -1124,28 +1124,41 @@ def _credential_roots() -> list[Path]:
     # sandbox from these roots (service/documents.child_profile).
     global _vault_roots_warned
     vault_dir = home / "Library" / "Application Support" / "Harbor" / "Vault"
+    failed = None
     try:
+        # On its own, before service/vault.py is asked: the engine folder found at start is
+        # cached, and stays a root even if that module can no longer be imported.
         from service.engine.mode import engine_data_dir
+        roots.append(engine_data_dir() / "base" / "settings.json")
+    except Exception as exc:  # noqa: BLE001 - every root is kept, never lost to a raise
+        failed = exc
+    try:
         from service.vault import outside_engine_dir, support_dir
         vault_dir = support_dir(home)
-        roots.append(engine_data_dir() / "base" / "settings.json")
         outside = outside_engine_dir(home)
         if outside is not None:
             roots.append(outside / "base" / "settings.json")
     except Exception as exc:  # noqa: BLE001 - every root is kept, never lost to a raise
+        failed = exc
+    if failed is not None:
+        # Only the app's own folder outside is covered then, not one a record names elsewhere.
         roots.append(vault_dir.parent / "engine" / "base" / "settings.json")
         if not _vault_roots_warned:
             _vault_roots_warned = True
             import logging
             logging.getLogger("harbor.policy").warning(
                 "service/vault.py couldn't say where the engine's key and the vault's record are "
-                "(%s); their default places are guarded instead", type(exc).__name__)
+                "(%s); their default places are guarded instead", type(failed).__name__)
     roots.append(vault_dir)
     for moe in dict.fromkeys((MOE_DIR, home / ".moe")):
         roots += [moe / "engine" / "base" / "settings.json",
                   # An older layout's engine state on its way into the vault, its key included
                   # (service/vault.MOVING_IN); a start cut short can leave it for a later one.
                   moe / ".engine-moving-in",
+                  # The move's note and its lasting mark (service/vault.MOVED_IN, MOVED_MARK):
+                  # either one, written by hand, has the next start erase the engine's settings
+                  # and key in the folder outside the vault.
+                  moe / "engine" / ".moved-in.json", moe / "engine" / ".state-moved-in",
                   moe / "gmail.json", moe / "mcp.json", moe / "google_workspace",
                   moe / "grants.json", moe / "access_mode.json",
                   # "Let Harbor act for me" (service/proactive/acting.py): writing it would give, or
@@ -1169,6 +1182,7 @@ _SHELL_SECRET = [
     r"(?<![\w-])\.(?:npmrc|pypirc|git-credentials|bash_history|zsh_history)(?![\w-])",
     r"(?<![\w-])\.(?:docker/config\.json|kube/config)\b", r"\.omlx/settings\.json\b",
     r"\bengine/base/settings\.json\b", r"\.engine-moving-in\b",
+    r"\.moved-in\.json\b", r"\.state-moved-in\b",
 ]
 # The ~/.moe folder itself (not a file in it): moving or replacing it swaps
 # grants.json and access_mode.json without naming them (#409 audit). Any run

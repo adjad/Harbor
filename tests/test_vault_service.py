@@ -400,6 +400,12 @@ def test_the_copy_moving_in_is_a_credential_root_too(user_home, monkeypatch):
                 "cd ~/.moe && tar cf - .engine-moving-in"):
         assert policy.shell_secret_hit({"cmd": cmd}), cmd
     assert policy.shell_secret_hit({"cmd": "ls ~/Documents/engine-moving-in-notes"}) is None
+    # The move's note and mark: written by hand, either has the next start erase the engine's
+    # key outside the vault, so a tool asks before it writes one.
+    assert vault.MOVED_IN == ".moved-in.json" and vault.MOVED_MARK == ".state-moved-in"
+    for name in (vault.MOVED_IN, vault.MOVED_MARK):
+        assert moe / "engine" / name in policy._credential_roots()
+        assert policy.shell_secret_hit({"cmd": f"touch ~/.moe/engine/{name}"}), name
 
 
 def _swift(rel):
@@ -1061,6 +1067,23 @@ def test_a_mark_that_isnt_a_plain_file_proves_nothing(user_home, unlocked):
     (inside / vault.MOVED_MARK).mkdir()
     outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
     assert outcome == f"left where it is: ~/.moe/engine/{vault.MOVED_MARK} can't be written (FileExistsError)"
+    assert engine_state(outside) == state
+
+
+@pytest.mark.parametrize("kind", ["a dangling link", "a folder"])
+def test_a_note_that_isnt_a_plain_file_proves_nothing(user_home, unlocked, kind):
+    """The move's note is always a regular file. A link or a folder at its name was made by
+    hand and proves no copy: the state outside stays, as with a mark that isn't a plain file."""
+    outside, state = older_vault(user_home)
+    inside = unlocked / "engine"
+    inside.mkdir()
+    if kind == "a folder":
+        (inside / vault.MOVED_IN).mkdir()
+    else:
+        (inside / vault.MOVED_IN).symlink_to(inside / "nothing-here")
+    outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
+    assert outcome == "left where it is: ~/.moe/engine was made without moving the engine's state in, " \
+                      "and engine.log is missing there"
     assert engine_state(outside) == state
 
 

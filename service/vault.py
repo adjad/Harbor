@@ -290,7 +290,10 @@ def _move_engine_state_in(user_home: Path | None, engine_running) -> str | None:
             # it: what is there may be live, never a stale copy, and no note seen through it counts.
             return f"left where it is: {odd}" if _holds_engine_state(outside) else None
     note = inside / MOVED_IN
-    if os.path.lexists(note):
+    # Only the note the move wrote counts, and that is always a regular file. A link or a
+    # folder at its name is something made by hand: it proves no copy, so what follows asks
+    # for the mark or the listing, as for a mark that isn't a plain file.
+    if _plain_file(note):
         return _delete_outside(outside, note)
     if os.path.lexists(inside):
         return _erase_stale_outside(outside, inside, engine_running) if _holds_engine_state(outside) else None

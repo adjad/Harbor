@@ -809,13 +809,16 @@ def test_the_engine_key_and_the_vault_record_stay_credential_paths_when_the_vaul
             monkeypatch.setattr(vault, name, broken)
     else:
         monkeypatch.setitem(sys.modules, "service.vault", None)
-    monkeypatch.setattr(policy, "_vault_roots_warned", False)
+    monkeypatch.setattr(policy, "_vault_roots_warned", False, raising=False)
     harbor = home / "Library" / "Application Support" / "Harbor"
     key, record = harbor / "engine" / "base" / "settings.json", harbor / "Vault" / "vault.json"
     with caplog.at_level("WARNING", logger="harbor.policy"):
         for _ in range(2):
             for target in (str(key), str(record)):
                 assert policy.credential_path_hit({"path": target}, "read_file") == target
+            # The roots listed after the vault's are all still there.
+            for kept in (home / ".moe" / "grants.json", home / ".moe" / ".engine-moving-in"):
+                assert policy.credential_path_hit({"path": str(kept)}, "read_file") == str(kept)
         profile = documents.child_profile(None)
     deny = next(line for line in profile.splitlines() if line.startswith("(deny file-read*"))
     assert f'(subpath "{key}")' in deny and f'(subpath "{harbor / "Vault"}")' in deny
