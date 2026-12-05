@@ -91,6 +91,13 @@ enum TextMeFlow {
         }
     }
 
+    /// The card's line after Check read the service again. Once a read gets through, the rows
+    /// show what the service confirmed, so "couldn't confirm" no longer applies; a failed read
+    /// keeps it, and any other line stays.
+    static func lineAfterCheck(_ line: String?, readOK: Bool) -> String? {
+        readOK && line == unconfirmedLine ? nil : line
+    }
+
     /// After the number or the switch is saved and on: where texts go, in the form the
     /// service stored, so a half-typed number stands out.
     static func savedLine(handle: String) -> String {

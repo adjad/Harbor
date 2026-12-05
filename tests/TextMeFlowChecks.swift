@@ -69,6 +69,15 @@ func textMeFlowChecks(_ check: (Bool, String) -> Void) {
     check(!TextMeFlow.lostReplyLine(.unchanged)!.contains("reach"), "the service answered, so never 'couldn't reach'")
     check(TextMeFlow.lostReplyLine(.unconfirmed) == TextMeFlow.unconfirmedLine, "a failed re-read says to check again")
     check(TextMeFlow.lostReplyLine(.saved) == nil, "a write that landed shows the saved line, not an error")
+    // Check read the service again: the rows now show what it confirmed, so "couldn't confirm"
+    // goes; a failed read keeps it, and any other line is left alone.
+    check(TextMeFlow.lineAfterCheck(TextMeFlow.unconfirmedLine, readOK: true) == nil,
+          "a Check that reads the service clears 'Couldn't confirm the change'")
+    check(TextMeFlow.lineAfterCheck(TextMeFlow.unconfirmedLine, readOK: false) == TextMeFlow.unconfirmedLine,
+          "a Check that fails keeps saying to check again")
+    check(TextMeFlow.lineAfterCheck(TextMeFlow.notSavedLine, readOK: true) == TextMeFlow.notSavedLine,
+          "a Check leaves any other line alone")
+    check(TextMeFlow.lineAfterCheck(nil, readOK: true) == nil, "no line stays no line")
     check(TextMeFlow.afterLostReply(enabled: true, handle: "+15550100199", kinds: ["events": true],
                                     reread: (enabled: true, handle: "+15550100199", kinds: ["events": true, "urgent": true]))
           == .saved, "a kind that landed is saved")

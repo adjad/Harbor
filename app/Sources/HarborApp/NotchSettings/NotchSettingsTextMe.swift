@@ -144,6 +144,11 @@ struct NotchSettingsTextMe: View {
         guard !saving else { return }
         state = confirmed
         if let confirmed, handleDraft.isEmpty { handleDraft = confirmed.handle }
+        let line = TextMeFlow.lineAfterCheck(message, readOK: confirmed != nil)
+        if line != message {
+            message = line
+            messageIsError = false
+        }
     }
 
     /// One change at a time; the rows show what the service confirmed. A refusal keeps the

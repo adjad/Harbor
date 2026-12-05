@@ -828,6 +828,15 @@ def test_turning_on_without_a_number_waits_for_one_instead_of_snapping_back(clie
     assert client.post("/assistant/text-me/test", json={}).status_code == 200
 
 
+def test_a_check_that_reads_the_service_clears_couldnt_confirm():
+    """After a lost save, Check brought the rows back but left the red "Couldn't confirm the
+    change. Check again." under them. The rule is in TextMeFlow (tests/TextMeFlowChecks.swift)."""
+    view = (ROOT / "app/Sources/HarborApp/NotchSettings/NotchSettingsTextMe.swift").read_text()
+    refresh = view.split("private func refresh() async {", 1)[1].split("\n    }\n", 1)[0]
+    assert "TextMeFlow.lineAfterCheck(message, readOK: confirmed != nil)" in refresh
+    assert "messageIsError = false" in refresh
+
+
 def test_a_held_back_lead_time_text_says_how_long_is_left_when_it_goes(home):
     on(events=True)
     text_me.offer_reminder(note(kind="meeting", when_ts=NOW + 1800, stage="T-30m", when_label="in 30 min",
