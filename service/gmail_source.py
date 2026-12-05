@@ -1941,11 +1941,15 @@ async def refresh_if_stale(max_age: float = 60.0, timeout: float = 12.0,
                        not 0 <= time.time() - _last[account][part] <= max_age)
         if not needed:
             return
+        # Each part has its own timeout: a slow body fetch must not mark headers that
+        # already arrived as timed out.
+        await asyncio.gather(*(one(account, part) for part in needed))
+
+    async def one(account, part):
         try:
-            await asyncio.wait_for(_sync_account(account, needed), timeout)
+            await asyncio.wait_for(_sync_account(account, (part,)), timeout)
         except asyncio.TimeoutError:
-            for part in needed:
-                E.external_email_error(account, part, "Google refresh timed out; showing the last available cache")
+            E.external_email_error(account, part, "Google refresh timed out; showing the last available cache")
 
     await asyncio.gather(*(refresh(account) for account in accounts))
 

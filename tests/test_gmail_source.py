@@ -449,6 +449,18 @@ class GmailSource(unittest.TestCase):
         self.assertIn("timed out", E.email_freshness_warning())
         self.assertIn("Cached email", E._headers)
 
+    def test_a_slow_body_fetch_does_not_mark_fresh_headers_timed_out(self):
+        async def quick(http, account):
+            self.publish(account, headers=header(subject="Just fetched"))
+        async def slow(*args):
+            await asyncio.sleep(10)
+        with patch.object(G, "_sync_headers", quick), patch.object(G, "_sync_raw", slow):
+            asyncio.run(G.refresh_if_stale(timeout=0.05, parts=("headers", "raw")))
+        headers = E.email_source_details(part="headers")[0]
+        self.assertEqual(headers["error"], "")
+        self.assertTrue(headers["fresh"])
+        self.assertIn("timed out", E.email_source_details(part="raw")[0]["error"])
+
     def test_fresh_empty_provider_is_distinct_from_stale_empty(self):
         self.publish(headers="")
         E._headers_sync_generation = 1
