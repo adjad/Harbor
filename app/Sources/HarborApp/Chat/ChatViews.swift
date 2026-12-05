@@ -752,7 +752,8 @@ struct ChatMessageRow: View {
                     Text(message.status).font(.harbor(.footnote, on: .window)).foregroundStyle(ChatTheme.text3)
                 }
                 let copyText = AnswerCopy.text(message.text, finished: message.phase == .done, isError: message.isError,
-                                               awaitsDecision: message.approval != nil || message.draft != nil)
+                                               awaitsDecision: message.approval?.state == .pending
+                                                   || (message.draft.map { !$0.sent && !$0.discarded } ?? false))
                 let meta = (message.phase == .done || message.phase == .failed) ? message.meta.flatMap { $0.model.isEmpty ? nil : $0 } : nil
                 if copyText != nil || meta != nil {
                     HStack(spacing: 12) {
