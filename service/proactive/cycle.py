@@ -1387,8 +1387,15 @@ async def _light_tick() -> None:
     while _rerun is not None:
         # Analyze now was pressed while this light cycle ran: the full cycle it asked for runs now.
         request, _rerun = _rerun, None
-        _log("analyze: starting (it was queued)")
-        await run_cycle(force=True, patient=True, account=request.get("account"))
+        await _queued_analyze(request)
+
+
+async def _queued_analyze(request: dict) -> None:
+    """An Analyze now that waited behind a tick: the model is brought up as the
+    user asking, as analyze() does, before its full cycle."""
+    _log("analyze: starting (it was queued)")
+    await load_model_for_brief(asked=True)
+    await run_cycle(force=True, patient=True, account=request.get("account"))
 
 
 async def _build_tick() -> None:
@@ -1436,8 +1443,7 @@ async def _tick() -> None:
     _next_tick_at = time.time() + (TICK_GAP_S if result.get("status") in ("yielded",) else IDLE_GAP_S)
     while _rerun is not None:
         request, _rerun = _rerun, None
-        _log("analyze: starting (it was queued)")
-        await run_cycle(force=True, patient=True, account=request.get("account"))
+        await _queued_analyze(request)
 
 
 async def _sweep_handled() -> None:
