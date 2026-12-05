@@ -425,6 +425,55 @@ def test_n4_dates_and_dashless_codes_are_backfilled():
     assert "Nov 30, 2026" in tail and "ABC12345" in tail and "12/15" in tail
 
 
+_RUN_ON = ("Plan for the trip: pack warm clothes, bring snacks and water, wear comfortable shoes, "
+           "check the weather forecast, arrive early at the school, the bus leaves the north lot at "
+           "7:45 am sharp, and the deposit of $120 is due by the gate, gate code 4471#, bring a "
+           "signed form, keep your phone charged, and meet at the main hall afterward")
+
+
+def _bullets(tail):
+    return tail.split("Also in the email, verbatim:\n")[1].split("\n")
+
+
+@pytest.mark.parametrize("body, details", [
+    # Details past the first 200 chars of a paragraph with no ". " in it.
+    ("Hi team. Thanks for coming.\n" + _RUN_ON + "\nBye. See you.", ("7:45 am", "$120", "4471#")),
+    (_RUN_ON + "\nBye.", ("7:45 am", "$120", "4471#")),
+    # No sentence break in reach at all: never the email's head instead.
+    ("Hi team, thanks for coming, " + "word " * 70 + "the fee is $45 and the code is ZX-9912 "
+     + "more " * 50, ("$45", "ZX-9912")),
+    ("Hello. " + "k" * 250 + " fee $77 due", ("$77",)),
+    (", ".join(f"item {i} costs ${i}0" for i in range(1, 25)), ("$10", "$120", "$240")),
+])
+def test_details_deep_in_a_long_run_are_quoted_with_the_text_around_them(body, details):
+    bullets = _bullets(D._backfill("A trip email.", body))
+    assert all(b.startswith("- ") and b[2:] in body and len(b) <= 202 for b in bullets)
+    for detail in details:
+        assert any(detail in b for b in bullets), detail
+    assert len(bullets) == len(set(bullets))
+    assert not any("Thanks for coming" in b or "thanks for coming" in b for b in bullets)
+
+
+@pytest.mark.parametrize("body, bullets", [
+    # A sentence that already holds the detail is quoted as before, once.
+    (_long_body("Your confirmation code is TKT-88231 and pickup is 4:30 pm."),
+     ["- Your confirmation code is TKT-88231 and pickup is 4:30 pm."]),
+    (_long_body("Renewal is due Nov 30, 2026 (ref ABC12345); call before 12/15."),
+     ["- Renewal is due Nov 30, 2026 (ref ABC12345); call before 12/15."]),
+    ("Filler words here. Pay $45 by Friday. The room is B-1203 at 9:15 am. Bye.",
+     ["- Pay $45 by Friday.", "- The room is B-1203 at 9:15 am."]),
+    ("Your code is TKT-88231. " + "Nothing else matters here. " * 10, ["- Your code is TKT-88231."]),
+    ("Call (925) 555-0100 or 925.555.0101 for help. Thanks.",
+     ["- Call (925) 555-0100 or 925.555.0101 for help."]),
+    ("Rates rose 4.5% and fees by 12%. Thanks.", ["- Rates rose 4.5% and fees by 12%."]),
+    ("Code TKT-88231 again. " * 3, ["- Code TKT-88231 again."]),
+    ("Your code is TKT-88231 and " + "the rest is long " * 30,
+     ["- Your code is TKT-88231 and" + " the rest is long" * 6 + " the rest is l"]),
+])
+def test_a_detail_inside_its_sentence_is_quoted_once_as_before(body, bullets):
+    assert _bullets(D._backfill("A digest that keeps nothing.", body)) == bullets
+
+
 def test_n5_expired_entries_are_pruned_and_raw_changes_clear_the_cache(monkeypatch):
     D._cache_put(("old",), "x", "digest", -1)
     assert D._cache_get(("other",)) is None and ("old",) not in D._cache
