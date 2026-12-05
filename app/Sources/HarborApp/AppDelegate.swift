@@ -284,6 +284,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The full launch ran. Until then (a second copy waiting for the first to
     /// quit) a Dock click or a quit does nothing of Harbor's own.
     private var launched = false
+    /// This launch prepared the encrypted vault (HarborVaultLaunch.prepare), so a way out
+    /// that skips the quit path locks it too (terminateWithoutShutdown). Never set by a copy
+    /// that only hands over to a running one, or moves itself to Applications.
+    private var vaultPrepared = false
 
     private func yield(to peers: [NSRunningApplication]) {
         peers.first { !$0.isTerminated }?.activate(options: [])
@@ -308,6 +312,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             terminateWithoutShutdown()
             return
         }
+        vaultPrepared = true
         #endif
         // One-time fresh start for this release (FreshStart): settings back to a first run,
         // everything moved to a backup first. Before the service starts and before any setting
@@ -2845,6 +2850,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         await client.shutdownOMLX()
         await BrowserBridgeActivation.shared.shutdown()
         await backend.stopAndWait()
+        // The vault this launch opened is locked as at quit (never forced), so a relaunch
+        // that never comes leaves it locked. The relaunched Harbor unlocks it in prepare(),
+        // before it reads the reset marker.
+        #if !HARBOR_NOTCH_QA
+        if vaultPrepared { HarborVaultLaunch.lock() }
+        #endif
         // Open again once this process is gone; that launch finishes the reset.
         if let arguments = HarborReset.relaunchArguments(pid: ProcessInfo.processInfo.processIdentifier,
                                                         app: Bundle.main.bundleURL) {
@@ -2888,6 +2899,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // alive: signal it so it does not outlive Harbor. Only the process this app
         // spawned; with none (a hand-over, a port conflict at launch) this does nothing.
         backend.stop()
+        // A vault this launch opened (Quit Harbor on the port-conflict or refusal alert) is
+        // locked as at quit: never forced, and noted for Settings if it stays open. A
+        // hand-over or a move to Applications ends before prepare(), so the vault a running
+        // copy uses is never touched.
+        #if !HARBOR_NOTCH_QA
+        if vaultPrepared { HarborVaultLaunch.lock() }
+        #endif
         exitNow()
     }
 

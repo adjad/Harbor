@@ -3,6 +3,7 @@ it is locked, find the engine outside it. Synthetic homes only, never ~/.moe."""
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -82,21 +83,277 @@ def test_another_mountpoint_refuses(user_home, monkeypatch):
 
 
 def test_harbor_home_override_is_never_the_vault(user_home, monkeypatch):
-    write_state(user_home)
+    write_state(user_home, engine=str(outside_engine(user_home)))
     monkeypatch.setenv("HARBOR_HOME", str(user_home / "sandbox"))
     assert vault.locked_reason(user_home) is None
     assert vault.engine_dir(Path("/default/engine"), user_home) == Path("/default/engine")
+    assert vault.models_dir(Path("/default/engine/models"), user_home) == Path("/default/engine/models")
+    assert vault.outside_engine_dir(user_home) is None
 
 
-def test_engine_outside_the_vault_only_when_active(user_home):
+def outside_engine(user_home):
+    return user_home / "Library" / "Application Support" / "Harbor" / "engine"
+
+
+def old_layout(folder):
+    """What an older Harbor moved out of the vault: the whole engine folder."""
+    for rel, text in (("engine.log", "invented request text"), ("engine.log.1", "older invented text"),
+                      ("engine.pid", ""), ("base/settings.json", '{"auth": {"api_key": "invented"}}'),
+                      ("base/cache/kv-0001.bin", "invented prompt cache"), ("base/logs/server.log", "x"),
+                      ("home/.config/state.json", "{}"), ("tmp/scratch.txt", "x"),
+                      ("memory_guard.json", "{}"), ("model_dirs.json", "[]"), ("seeded_profiles.json", "{}"),
+                      ("models/Invented/tiny-model/model.safetensors", "weights")):
+        path = folder / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+
+def test_the_folder_outside_counts_only_while_the_vault_is_on(user_home):
     default = user_home / ".moe" / "engine"
-    assert vault.engine_dir(default, user_home) == default
+    assert vault.outside_engine_dir(user_home) is None
+    assert vault.models_dir(default / "models", user_home) == default / "models"
     write_state(user_home, state="migrating", engine="/elsewhere/engine")
-    assert vault.engine_dir(default, user_home) == default
+    assert vault.outside_engine_dir(user_home) is None
+    assert vault.models_dir(default / "models", user_home) == default / "models"
     write_state(user_home, engine="/elsewhere/engine")
-    assert vault.engine_dir(default, user_home) == Path("/elsewhere/engine")
+    assert vault.outside_engine_dir(user_home) == Path("/elsewhere/engine")
+    assert vault.models_dir(default / "models", user_home) == Path("/elsewhere/engine/models")
     write_state(user_home, engine="relative/engine")
+    assert vault.outside_engine_dir(user_home) is None
+    assert vault.models_dir(default / "models", user_home) == default / "models"
+
+
+def test_a_vault_turned_on_before_the_engine_had_a_folder_still_keeps_models_outside(user_home):
+    """An older Harbor recorded the folder outside only when it moved an engine folder
+    there, so a vault turned on before the engine's first start named none, and every
+    model downloaded since landed inside the vault. Such a record means the app's own
+    folder outside, where every later download goes; models already downloaded inside
+    are used where they are, as a second folder."""
+    default = user_home / ".moe" / "engine"
+    outside = outside_engine(user_home)
+    write_state(user_home)                     # active, no engine: what that older Harbor wrote
+    assert vault.outside_engine_dir(user_home) == outside
+    assert vault.models_dir(default / "models", user_home) == outside / "models"
+    assert vault.models_left_inside(default / "models", user_home) is None
     assert vault.engine_dir(default, user_home) == default
+    (default / "models").mkdir(parents=True)
+    (default / "models" / ".DS_Store").write_text("")
+    assert vault.models_left_inside(default / "models", user_home) is None, "an empty folder holds no models"
+    (default / "models" / "Invented-model").mkdir()
+    assert vault.models_dir(default / "models", user_home) == outside / "models", \
+        "a model already in the vault never draws the next download into it"
+    assert vault.models_left_inside(default / "models", user_home) == default / "models", \
+        "and it is never stranded or downloaded again"
+    write_state(user_home, engine=str(outside))  # what the app records from now on, models or none
+    assert vault.models_dir(default / "models", user_home) == outside / "models"
+    assert vault.models_left_inside(default / "models", user_home) == default / "models"
+    write_state(user_home, engine=None)          # an explicit null reads the same as no engine
+    assert vault.outside_engine_dir(user_home) == outside
+    write_state(user_home, state="migrating")
+    assert vault.outside_engine_dir(user_home) is None
+    assert vault.models_dir(default / "models", user_home) == default / "models"
+    assert vault.models_left_inside(default / "models", user_home) is None
+
+
+def test_models_left_inside_the_vault_are_listed_found_and_never_fetched_again(user_home, monkeypatch):
+    """The engine lists the folder inside after the one outside, and setup's disk scan
+    and the download checks find a model there, so it is never downloaded again; a new
+    download still goes outside."""
+    from types import SimpleNamespace
+    from service.engine import downloads, manager, mode, runtime
+    inside, outside = user_home / ".moe" / "engine", outside_engine(user_home)
+    (inside / "models" / "Invented" / "kept-model").mkdir(parents=True)
+    (inside / "models" / "Invented" / "kept-model" / "config.json").write_text("{}")
+    (inside / "models" / "Invented" / "kept-model" / "model.safetensors").write_text("invented weights")
+    write_state(user_home)
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setattr(mode, "engine_data_dir", lambda: inside)
+    assert mode.engine_model_dirs() == [outside / "models", inside / "models"]
+    layout = manager.EngineLayout(Path("/invented/code"), inside)
+    assert layout.model_folders == [outside / "models", inside / "models"]
+    engine = manager.EngineManager(layout, api_key="k" * 40, extra_model_dirs=[inside / "models", user_home / "x"])
+    assert engine.model_dirs() == [outside / "models", inside / "models", user_home / "x"]
+    engine.prepare()
+    settings = json.loads(layout.settings_path.read_text())
+    assert settings["model"]["model_dirs"][:2] == [str(outside / "models"), str(inside / "models")]
+    assert settings["model"]["model_dir"] == str(outside / "models"), "downloads go outside"
+
+    monkeypatch.setattr(runtime, "_manager", SimpleNamespace(layout=layout))
+    kept = SimpleNamespace(repo="Invented/kept-model", pinned_files=())
+    new = SimpleNamespace(repo="Invented/new-model", pinned_files=())
+    assert downloads.models_dir() == outside / "models"
+    assert downloads._model_folder(kept) == inside / "models" / "Invented" / "kept-model"
+    assert downloads._located(kept) == (inside / "models", inside / "models" / "Invented" / "kept-model")
+    assert downloads._contained_folder(kept) == inside / "models" / "Invented" / "kept-model"
+    assert downloads._model_folder(new) == outside / "models" / "Invented" / "new-model"
+    (outside / "models" / "Invented" / "kept-model").mkdir(parents=True)
+    assert downloads._model_folder(kept) == outside / "models" / "Invented" / "kept-model", \
+        "a fresh download outside is the one checked, as the engine lists that folder first"
+
+    # Setup's disk scans (service.main can't be imported here: its first lines stop at
+    # this synthetic locked vault).
+    assert "catalogue_models_on_disk(engine_model_dirs())" in (ROOT / "service" / "main.py").read_text()
+    assert "catalogue_models_on_disk(mode.engine_model_dirs()," in (ROOT / "service/config/__init__.py").read_text()
+
+    for item in (inside / "models").iterdir():
+        item.rename(user_home / item.name)   # moved away by hand: the folder inside is no longer listed
+    assert mode.engine_model_dirs() == [outside / "models"]
+    assert layout.model_folders == [outside / "models"]
+
+
+def test_a_broken_model_left_inside_is_fetched_outside_and_the_folder_is_listed(user_home, monkeypatch):
+    """The check, Retry's deletion plan and the download agree on one folder. A model left
+    inside the vault is used there only while it passes the cached check; an incomplete or
+    differing copy there is not, so the check looks outside, Retry deletes nothing inside
+    and the download lands outside. Settings › Advanced lists the folder left inside, so the
+    person can see that copy and remove it."""
+    from types import SimpleNamespace
+    from service import advanced_settings
+    from service.engine import downloads, manager, mode, runtime
+    inside, outside = user_home / ".moe" / "engine", outside_engine(user_home)
+    write_state(user_home)
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setattr(mode, "engine_data_dir", lambda: inside)
+    layout = manager.EngineLayout(Path("/invented/code"), inside)
+    monkeypatch.setattr(runtime, "_manager", SimpleNamespace(layout=layout))
+    model = SimpleNamespace(repo="Invented/partial-model", pinned_files=())
+    folder = inside / "models" / "Invented" / "partial-model"
+    folder.mkdir(parents=True)
+    (folder / "config.json").write_text("{}")             # the weights never arrived
+    fresh = outside / "models" / "Invented" / "partial-model"
+    assert downloads._located(model) == (outside / "models", fresh)
+    assert downloads._model_folder(model) == fresh, "checked where the download goes"
+    assert downloads._contained_folder(model) is None, "Retry deletes nothing in the vault"
+    (folder / "model.safetensors").write_text("invented weights")
+    assert downloads._located(model) == (inside / "models", folder), "a complete copy is used where it is"
+    (folder / "unexpected.bin").write_text("x")
+    pinned = SimpleNamespace(repo="Invented/partial-model",
+                             pinned_files=(("model.safetensors", "0" * 64, len("invented weights")),))
+    assert downloads._located(pinned) == (outside / "models", fresh), "a pinned copy that differs is not used"
+
+    rows = advanced_settings.folder_listing(path=user_home / "advanced-settings.json")
+    assert rows[0]["path"] == str(outside / "models") and rows[0]["own"]
+    assert {"path": str(inside / "models"), "own": True, "available": True} == \
+        {k: v for k, v in rows[-1].items() if k != "models"}
+    assert advanced_settings.folder_listing(own=Path("/invented/own"), path=user_home / "none.json")[-1]["path"] \
+        != str(inside / "models"), "an explicit folder (tests) lists only what it is given"
+
+
+def test_settings_calls_only_the_first_of_harbors_own_folders_its_downloads():
+    """folder_listing puts the folder downloads go to first and the one left inside the
+    vault last, both marked own. Only the first is titled Harbor's downloads: downloads
+    never go to the other, which is the copy the docs tell the person to find and delete."""
+    title = _body(_swift("NotchSettings/NotchSettingsModelsAdvanced.swift"), "private func folderTitle(", "\n    }\n")
+    own = title[title.index("if folder.own {"):]
+    assert own.index("index == 0") < own.index('"Harbor\'s downloads"') < own.index(
+        '"Left in the vault (not used for downloads)"') < own.index('index == 1 ? "Model folder"')
+    assert "Left in the vault (not used for downloads)" in (ROOT / "docs/vault.md").read_text()
+
+
+def test_with_no_engine_folder_turning_on_records_and_makes_the_folder_outside():
+    """HarborVault.enable names and makes the folder outside whether or not there are
+    models to move (the native contract, scripts/test_vault_contract.sh, runs it)."""
+    source = (ROOT / "app/Sources/HarborApp/HarborVault.swift").read_text()
+    enable = source[source.index("static func enable("):source.index("static func eraseLeftoverPlainCopy(")]
+    recorded = enable.index("state.engine = layout.engine.path")
+    made = enable.index("try manager.createDirectory(at: layout.engine,")
+    moved = enable.index("if present(modelsInside) {")
+    assert recorded < made < moved, "the folder outside is recorded and made before, not only when, models move"
+    checks = (ROOT / "tests/HarborVaultChecks.swift").read_text()
+    assert "no-engine: the record names the folder outside" in checks
+
+
+def test_only_the_models_live_outside_the_vault(user_home):
+    """The engine's log, prompt cache, settings and key, HOME and TMPDIR stay in
+    ~/.moe/engine, so inside the vault; only its models live in the folder outside."""
+    inside, outside = user_home / ".moe" / "engine", outside_engine(user_home)
+    (outside / "models").mkdir(parents=True)
+    write_state(user_home, engine=str(outside))
+    assert vault.engine_dir(inside, user_home) == inside
+    assert vault.models_dir(inside / "models", user_home) == outside / "models"
+    inside.mkdir()
+    assert vault.engine_dir(inside, user_home) == inside
+
+
+def test_an_older_layout_is_used_where_it_is_until_it_moves_in(user_home):
+    """An older Harbor moved the whole engine folder out of the vault. Until its state
+    moves in, the engine keeps using it there, models included."""
+    inside, outside = user_home / ".moe" / "engine", outside_engine(user_home)
+    old_layout(outside)
+    write_state(user_home, engine=str(outside))
+    assert vault.engine_dir(inside, user_home) == outside
+    assert vault.models_dir(outside / "models", user_home) == outside / "models"
+    inside.mkdir()
+    assert vault.engine_dir(inside, user_home) == inside, "once moved in, the vault's copy is the one used"
+    assert vault.models_dir(inside / "models", user_home) == outside / "models"
+
+
+def test_the_services_engine_keeps_its_state_inside_and_its_models_outside(user_home, monkeypatch):
+    from service.engine import manager, mode
+    inside, outside = user_home / ".moe" / "engine", outside_engine(user_home)
+    (outside / "models").mkdir(parents=True)
+    write_state(user_home, engine=str(outside))
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setattr(mode, "engine_data_dir", lambda: inside)
+    assert mode.engine_models_dir() == outside / "models"
+    layout = manager.EngineLayout(Path("/invented/code"), mode.engine_data_dir())
+    assert layout.models_dir == outside / "models"
+    for path in (layout.log_path, layout.base_path, layout.settings_path, layout.home, layout.pid_path,
+                 layout.memory_guard_record):
+        assert inside in path.parents, path
+    engine = manager.EngineManager(layout, api_key="k" * 40)
+    assert engine.model_dirs()[0] == outside / "models"
+    assert engine.environment()["TMPDIR"] == str(inside / "tmp")
+    assert engine.environment()["HOME"] == str(inside / "home")
+    assert engine.command()[-1] == str(inside / "base")
+    # Any other layout (tests, the engine smoke script) keeps its models beside its state.
+    other = manager.EngineLayout(Path("/invented/code"), user_home / "scratch")
+    assert other.models_dir == user_home / "scratch" / "models"
+
+
+def test_the_engine_never_holds_the_vault_open_by_its_working_folder():
+    """Its log and cache are inside the vault; its working folder isn't, so a quit that
+    stops it (HarborVault.lockAtQuit) leaves nothing of it holding the volume."""
+    from service.engine import manager
+    source = (ROOT / "service" / "engine" / "manager.py").read_text()
+    start = source[source.index("    def _start(self)"):source.index("    def _record_incarnation(")]
+    assert 'cwd="/"' in start and "cwd=str(self.layout" not in start
+    swift = (ROOT / "app/Sources/HarborApp/HarborVaultLaunch.swift").read_text()
+    assert "HarborVault.lockAtQuit()" in swift and "lockIfActive" not in swift
+    assert manager.CACHE_CAP_TEXT == "2GB"
+
+
+def test_a_first_engine_start_caps_the_prompt_cache(user_home, monkeypatch):
+    """Inside the vault oMLX's "auto" size follows the image's free space (up to 256 GB),
+    so the settings a first start writes already carry Harbor's 2 GB cap; a size already
+    there (oMLX's own, lowered by omlx_cache.ensure_cap, or the person's) is kept."""
+    from service.engine import manager, mode
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setattr(mode, "engine_data_dir", lambda: user_home / ".moe" / "engine")
+    assert f'CAP_TEXT = "{manager.CACHE_CAP_TEXT}"' in (ROOT / "service" / "omlx_cache.py").read_text()
+    layout = manager.EngineLayout(Path("/invented/code"), user_home / "scratch" / "engine")
+    engine = manager.EngineManager(layout, api_key="k" * 40)
+    engine.prepare()
+    settings = json.loads(layout.settings_path.read_text())
+    assert settings["cache"]["ssd_cache_max_size"] == "2GB"
+    settings["cache"] = {"ssd_cache_max_size": "1GB", "ssd_cache_dir": "/invented/cache"}
+    layout.settings_path.write_text(json.dumps(settings))
+    engine.prepare()
+    assert json.loads(layout.settings_path.read_text())["cache"] == {"ssd_cache_max_size": "1GB",
+                                                                     "ssd_cache_dir": "/invented/cache"}
+
+
+def test_every_reader_of_harbors_model_folder_asks_the_vault(user_home, monkeypatch):
+    from service import advanced_settings
+    from service.engine import downloads, mode, runtime
+    monkeypatch.setattr(mode, "engine_models_dir", lambda: Path("/invented/outside/models"))
+    monkeypatch.setattr(runtime, "_manager", None)
+    assert advanced_settings.own_folder() == Path("/invented/outside/models")
+    assert downloads.models_dir() == Path("/invented/outside/models")
+    for rel in ("service/main.py", "service/advanced_settings.py", "service/config/__init__.py",
+                "service/engine/downloads.py"):
+        text = (ROOT / rel).read_text()
+        assert 'engine_data_dir() / "models"' not in text, rel
 
 
 def test_the_vault_record_is_a_credential_root(user_home, monkeypatch):
@@ -104,6 +361,295 @@ def test_the_vault_record_is_a_credential_root(user_home, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: user_home))
     roots = policy._credential_roots()
     assert vault.support_dir(user_home) in roots
+
+
+def test_the_engine_key_is_a_credential_root_wherever_it_is(user_home, monkeypatch):
+    """Inside the vault, and in the folder outside while an older layout is still there."""
+    from service.engine import mode
+    from service.safety import policy
+    inside, outside = user_home / ".moe" / "engine", outside_engine(user_home)
+    write_state(user_home, engine=str(outside))
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: user_home))
+    monkeypatch.setattr(mode, "engine_data_dir", lambda: inside)
+    roots = policy._credential_roots()
+    assert inside / "base" / "settings.json" in roots
+    assert outside / "base" / "settings.json" in roots
+
+
+def test_the_copy_moving_in_is_a_credential_root_too(user_home, monkeypatch):
+    """While an older layout moves in, ~/.moe/.engine-moving-in holds a copy of the engine's
+    settings and key; a start cut short can leave it there until a later start."""
+    from service.safety import policy
+    import service.paths
+    moe = user_home / ".moe"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: user_home))
+    monkeypatch.setattr(service.paths, "MOE_DIR", moe)
+    assert moe / vault.MOVING_IN in policy._credential_roots()
+    for cmd in ("cat ~/.moe/.engine-moving-in/base/settings.json", "cp -R ~/.moe/.engine-moving-in /tmp/x",
+                "cd ~/.moe && tar cf - .engine-moving-in"):
+        assert policy.shell_secret_hit({"cmd": cmd}), cmd
+    assert policy.shell_secret_hit({"cmd": "ls ~/Documents/engine-moving-in-notes"}) is None
+
+
+def _swift(rel):
+    return (ROOT / "app/Sources/HarborApp" / rel).read_text()
+
+
+def _body(source, start, end):
+    return source[source.index(start):source.index(end, source.index(start))]
+
+
+def test_a_key_that_cant_be_read_still_offers_the_recovery_key():
+    """The key now lives in the login keychain, whose read can be refused (Deny on the
+    prompt after an update) or locked away (a login password reset). Launch then offers
+    the recovery key beside Try Again, as it does for a missing key, and the old
+    data-protection place never hides that prompt (the native contract checks the rules)."""
+    vault_swift = _swift("HarborVault.swift")
+    launch = _swift("HarborVaultLaunch.swift")
+    assert "case keyUnreadable(OSStatus)" in vault_swift
+    helps = _body(vault_swift, "static func recoveryHelps(", "\n    }\n")
+    for case in (".keyMissing", ".keyUnreadable", ".wrongKey"):
+        assert case in helps, case
+    lookup = _body(vault_swift, "static func lookup(", "\n        }\n")
+    assert "location == .login ? .unreadable : .absent" in lookup
+    old = _body(vault_swift, "private static func readOldPlace(", "\n        }\n")
+    assert "throw" not in old and "NSLog" in old, "any answer from the old place is no key there, and logged"
+    retry = _body(launch, "private static func retry(after", "\n    }\n")
+    assert '"Enter Recovery Key…"' in retry and "HarborVault.recoveryHelps(error)" in retry
+    prepare = _body(launch, "static func prepare()", "\n    }\n")
+    assert prepare.count("HarborVault.unlock(withRecovery:") == 1
+    assert prepare.count("case .recoveryKey:") == 2
+    checks = (ROOT / "tests/HarborVaultChecks.swift").read_text()
+    assert "key: a refused or locked login keychain can't be read" in checks
+    assert "key: any answer from the old place is no key there" in checks
+    assert "key: the recovery key is offered when the key can't be read" in checks
+
+
+def test_a_vault_opened_at_launch_is_never_left_open_when_harbor_does_not_start():
+    """A recovery key that opened the vault but couldn't be saved (the login keychain's
+    update denied, or the keychain locked) keeps it open for this run, as docs/vault.md
+    says, instead of an alert whose Quit left it open. Every way launch refuses to start
+    Harbor locks the vault first: AppDelegate then exits without the quit path, which is
+    where the vault is otherwise locked."""
+    launch = _swift("HarborVaultLaunch.swift")
+    prepare = _body(launch, "static func prepare()", "\n    }\n")
+    recovered = prepare[prepare.index("try HarborVault.unlock(withRecovery: typed)"):]
+    kept_open = recovered.index("} catch let error where HarborVault.isUnlocked(.standard) {")
+    assert kept_open < recovered.index("} catch {") and "return true" in recovered[kept_open:recovered.index("} catch {")]
+    assert "return false" not in prepare, "every refusal goes through refuse()"
+    assert prepare.count("return refuse()") == 3
+    assert "guard let typed = askForRecoveryKey(message: message) else { return refuse() }" in prepare
+    refuse = _body(launch, "private static func refuse()", "\n    }\n")
+    assert refuse.index("HarborVault.lockAtQuit()") < refuse.index("return false")
+    delegate = (ROOT / "app/Sources/HarborApp/AppDelegate.swift").read_text()
+    assert "guard HarborVaultLaunch.prepare() else {\n            terminateWithoutShutdown()" in delegate
+
+
+def test_a_vault_the_recovery_key_opened_at_launch_still_erases_the_plain_copy_left_behind():
+    """prepareAtLaunch erases the plain copy an earlier erase left behind once the vault is
+    unlocked. The recovery key's two ways of opening it at launch, saved again in the login
+    keychain or not, return before that, so each erases it itself: the vault is unlocked
+    there, the same proof. Otherwise a login keychain that keeps refusing the save would
+    leave ~/.moe-vault-migrating unencrypted at every launch."""
+    prepare = _body(_swift("HarborVaultLaunch.swift"), "static func prepare()", "\n    }\n")
+    recovered = prepare[prepare.index("try HarborVault.unlock(withRecovery: typed)"):prepare.index("} catch {")]
+    assert recovered.count("return true") == 2
+    for part in recovered.split("return true")[:2]:
+        assert part.rstrip().endswith("HarborVault.eraseLeftoverPlainCopy(.standard)"), part
+    erase = _body(_swift("HarborVault.swift"), "static func eraseLeftoverPlainCopy(", "\n    }\n")
+    assert 'state.state == "active", state.erase_pending == true' in erase
+    checks = (ROOT / "tests/HarborVaultChecks.swift").read_text()
+    assert "recovery-erase \\(saves): the plain copy is erased" in checks
+
+
+def test_quit_on_an_alert_after_launch_opened_the_vault_locks_it():
+    """The port-conflict alert ("Harbor can't start its service") and the refusal alert with
+    no service of this app's running end in terminateWithoutShutdown, which skips the quit
+    path where the vault is locked. A vault this launch prepared is locked there too, after
+    this app's own backend is signalled. A hand-over to a running copy and a move to
+    Applications run before prepare(), so they never lock a vault that copy may be using."""
+    delegate = (ROOT / "app/Sources/HarborApp/AppDelegate.swift").read_text()
+    launch = _body(delegate, "    private func launch() {", "\n    }\n")
+    prepared = launch.index("guard HarborVaultLaunch.prepare() else {")
+    assert launch.index("MoveToApplications.offerIfNeeded()") < prepared
+    assert launch.index("vaultPrepared = true", prepared) < launch.index("#endif", prepared)
+    quit_alone = _body(delegate, "    private func terminateWithoutShutdown() {", "\n    }\n")
+    locked = quit_alone.index("if vaultPrepared { HarborVaultLaunch.lock() }")
+    assert quit_alone.index("backend.stop()") < locked < quit_alone.index("exitNow()")
+    assert "#if !HARBOR_NOTCH_QA" in quit_alone[:locked]
+    hand_over = _body(delegate, "    private func yield(to peers:", "\n    }\n")
+    assert "terminateWithoutShutdown()" in hand_over and "vaultPrepared" not in hand_over
+    for alert in ("private func presentPortConflict(", "private func presentBackendRefusal("):
+        assert "terminateWithoutShutdown()" in _body(delegate, alert, "\n    }\n"), alert
+    docs = " ".join((ROOT / "docs/vault.md").read_text().split())
+    assert "the one for another program on Harbor's port" in docs
+
+
+def test_reset_harbor_locks_the_vault_this_launch_opened_before_it_exits():
+    """Reset Harbor ends in exit(0), not the quit path, and counted on the relaunched Harbor
+    to go on using the open vault: with no .app to reopen, a helper that couldn't start, or
+    an open that failed, the vault stayed decrypted with Harbor closed. It is locked once the
+    service and engine have stopped, as at quit; the relaunched Harbor unlocks it again in
+    prepare(), before anything reads the reset marker in ~/.moe."""
+    delegate = (ROOT / "app/Sources/HarborApp/AppDelegate.swift").read_text()
+    reset = _body(delegate, "    func performHarborReset() async -> String {", "\n    }\n")
+    locked = reset.index("if vaultPrepared { HarborVaultLaunch.lock() }")
+    assert reset.index("await backend.stopAndWait()") < locked < reset.index("relaunch.run()") < reset.index("exit(0)")
+    assert reset.rindex("#if !HARBOR_NOTCH_QA", 0, locked) > reset.index("await backend.stopAndWait()")
+    assert reset.index("#endif", locked) < reset.index("relaunch.run()")
+    launch = _body(delegate, "    private func launch() {", "\n    }\n")
+    assert launch.index("guard HarborVaultLaunch.prepare() else {") < launch.index("HarborReset.readMarker()")
+    assert delegate.index("    private func launch() {") < delegate.index("HarborReset.readMarker()")
+
+
+def test_turning_on_says_a_backup_with_the_login_keychain_is_only_as_safe_as_its_password():
+    text = _body(_swift("NotchSettings/NotchSettingsVault.swift"), "static let turnOnMessage", "static let showKeyMessage")
+    message = re.sub(r'"\s*\+\s*"', "", text)
+    # The key is in the login keychain, so the commonest loss is on this Mac: a login password
+    # reset that makes a new keychain. The docs say the same.
+    lost = "without it, the data can't be opened on another Mac or after your login password is reset."
+    assert lost in message
+    assert "or after a login password reset that makes a new login keychain" in (ROOT / "docs/vault.md").read_text()
+    assert "A backup that also holds your login keychain is only as safe as your Mac's login password." in message
+
+
+def test_turning_on_refuses_a_linked_cache_and_is_never_stopped_by_a_stale_engine_socket():
+    """A link at base/cache or base/logs would leave the engine writing its prompt cache or
+    logs in plain files outside the vault, so turning on refuses it as it refuses a linked
+    base. A socket a force-stopped engine left in its TMPDIR is not data: it is removed
+    rather than refusing the move-in. The native contract (scripts/test_vault_contract.sh)
+    runs both, and its quit-note check can no longer be skipped."""
+    swift = _swift("HarborVault.swift")
+    assert 'static let engineLinksRefused = engineStateHeld + ["base/cache", "base/logs"]' in swift
+    enable = _body(swift, "static func enable(", "static func eraseLeftoverPlainCopy(")
+    assert "for name in engineLinksRefused {" in enable
+    space = enable.index("throw Failure.notEnoughSpace")
+    sockets = enable.index('removeStaleSockets(engineInside.appendingPathComponent("tmp"))')
+    special = enable.index("firstSpecialEntry(")
+    assert space < sockets < special < enable.index("try keys.load()")
+    remove = _body(swift, "static func removeStaleSockets(", "\n    }\n")
+    assert "S_IFSOCK" in remove and "unlink(" in remove and "st_dev" in remove
+    checks = (ROOT / "tests/HarborVaultChecks.swift").read_text()
+    for name in ('"cache-link"', '"logs-link"', '"socket"', "stale-socket: the socket is gone"):
+        assert name in checks, name
+    quit_note = _body(checks, "// A quit that can't lock", 'print("\\(passed) passed')
+    assert "if !first" not in quit_note and 'check(!first, "quit-note: a vault in use stays open")' in quit_note
+
+
+def test_a_rollback_cut_short_after_the_plain_copy_came_back_finishes_at_the_next_launch(user_home):
+    """rollBack records "rolling-back" before the plain copy moves back, with the step it
+    replaces and the plain copy's folder. A launch that finds that step with no plain copy
+    waiting carries on with the models, image, key and record once that copy is back in
+    ~/.moe, instead of refusing at every launch (step staged or mounted) or recording the
+    vault on over a plain ~/.moe (step copied). The service refuses to start meanwhile: the
+    record still says migrating."""
+    write_state(user_home, state="migrating", step="rolling-back")
+    assert vault.locked_reason(user_home) == "Harbor is still moving its data into the vault"
+    roll = _body(_swift("HarborVault.swift"), "static func rollBack(", "\n    }\n")
+    recorded = roll.index('state.step = "rolling-back"')
+    moved = roll.index("try manager.moveItem(at: layout.staging, to: layout.home)")
+    assert roll.index("if mountedOn(layout.home), !detach(layout)") < recorded < moved
+    assert roll.index("state.rollback_from = state.step") < recorded
+    assert recorded < roll.index("state.plain_copy_inode = folder") < roll.index("try writeState(state, layout)", recorded) < moved
+    assert roll.index('if step == "rolling-back"') < roll.index('"copied"].contains(step)')
+    checks = (ROOT / "tests/HarborVaultChecks.swift").read_text()
+    assert 'for cut in ["rolling-back", "restored"]' in checks
+
+
+def test_a_rollback_that_refuses_never_leaves_a_half_made_vault_mounted():
+    """Both refusals with the plain copy missing (mid-move after staged or mounted, and a cut
+    rollback before the copy was verified) used to throw before rollBack's detach, and the
+    launch's Quit locks only an active vault: a crash after the attach left the decrypted
+    partial copy, by then the only one, mounted until logout with Harbor closed. Each now
+    locks it first, never forced, deleting nothing: the image and key stay."""
+    roll = _body(_swift("HarborVault.swift"), "static func rollBack(", "\n    }\n")
+    refusals = [roll.index("throw Failure.unavailable(missingMidRollback(layout))"),
+                roll.index('throw Failure.unavailable("Harbor\'s plain copy is missing mid-move;')]
+    for refused in refusals:
+        guard = roll.rindex("else {", 0, refused)
+        assert "detach(layout)" in roll[guard:refused], roll[guard:refused]
+        assert "removeItem" not in roll[guard:refused] and "keys.remove" not in roll[guard:refused]
+    checks = (ROOT / "tests/HarborVaultChecks.swift").read_text()
+    for name in ("gone-mid-move \\(step): the half-made vault is locked",
+                 "rollback-gone mounted: a vault opened by hand is locked again"):
+        assert name in checks, name
+
+
+def test_settings_says_an_interrupted_turn_on_until_the_recovery_key_is_shown():
+    """The note that an interrupted turn-on left the vault on was never cleared: only a later
+    turn-on cleared notes, and a clean quit only the stayed-open one. Clearing it as the
+    Settings row appeared lost it too: the row is the last card of a group opened for other
+    reasons, often below the fold. The note asks the person to write down the recovery key,
+    which nothing showed for this vault, so it stays until the key has been shown, never
+    cleared at the next quit; the stayed-open note still holds until a quit locks."""
+    swift = _swift("HarborVault.swift")
+    shown = _body(swift, "static func problemToShow(", "\n    }\n")
+    assert "noteProblem" not in shown and "lastProblem(layout)" in shown
+    done = _body(swift, "static func recoveryKeyShown(", "\n    }\n")
+    assert "if lastProblem(layout) == rollbackTurnedOnProblem { noteProblem(nil, layout) }" in done
+    assert "stayedOpenProblem" not in shown + done
+    note = re.sub(r'"\s*\+\s*"', "", _body(swift, "static let rollbackTurnedOnProblem", "\n\n"))
+    assert "Recovery Key…" in note
+    view = _swift("NotchSettings/NotchSettingsVault.swift")
+    refresh = _body(view, "private func refresh()", "\n    }\n")
+    assert "HarborVault.problemToShow(.standard)" in refresh and "lastProblem" not in refresh
+    show = _body(view, "private func showKey()", "\n    }\n")
+    assert show.index("recovery = HarborVault.recoveryKey(key)") < show.index("HarborVault.recoveryKeyShown(.standard)")
+    assert show.count("recoveryKeyShown") == 1
+    checks = (ROOT / "tests/HarborVaultChecks.swift").read_text()
+    assert "rollback-gone copied: Settings says it until the recovery key is shown" in checks
+    assert "rollback-gone copied: cleared once the recovery key is shown" in checks
+    assert "quit-note: showing the recovery key keeps it" in checks
+
+
+def test_a_cut_rollback_deletes_the_image_and_key_only_once_the_plain_copy_is_back():
+    """The bare mount point the move-in left at ~/.moe also exists and isn't mounted, so that
+    never proves the plain copy came back: a rollback cut short whose ~/.moe-vault-migrating
+    then disappeared would delete the image, by then the only full copy, and its key. Only
+    ~/.moe being the very folder that waited there (its inode number, which a rename keeps)
+    proves it. Otherwise the image and key stay: a copy verified whole ("copied") is simply
+    on, as when the plain copy goes missing mid-move, and the person is told; anything
+    earlier refuses at every launch and says the image and key are kept."""
+    swift = _swift("HarborVault.swift")
+    roll = _body(swift, "static func rollBack(", "\n    }\n")
+    deleted = roll.index("try manager.removeItem(at: layout.bundle)")
+    assert roll.index("plainCopyIsBack(layout, state)") < deleted < roll.index("try? keys.remove()")
+    cut = roll[roll.index('if step == "rolling-back"'):roll.index('"copied"].contains(step)')]
+    assert "fileExists(atPath: layout.home.path)" not in cut, "a ~/.moe that exists proves nothing"
+    refused = cut.index("throw Failure.unavailable(missingMidRollback(layout))")
+    assert cut.index('guard state.rollback_from == "copied" else {') < refused < cut.index("try recordOn(state, layout)")
+    assert "noteProblem(rollbackTurnedOnProblem, layout)" in cut
+    back = _body(swift, "static func plainCopyIsBack(", "\n    }\n")
+    assert "state.plain_copy_inode" in back and "folderInode(layout.home)" in back and "!mountedOn(layout.home)" in back
+    inode = _body(swift, "static func folderInode(", "\n    }\n")
+    assert "lstat(" in inode and "S_IFDIR" in inode and "st_ino" in inode
+    message = re.sub(r'"\s*\+\s*"', "", _body(swift, "static func missingMidRollback(", "\n    }\n"))
+    assert "and its key are kept untouched" in message and "If you moved \\(layout.staging.path)" in message
+    checks = (ROOT / "tests/HarborVaultChecks.swift").read_text()
+    assert 'for from in ["copied", "mounted"]' in checks
+    for name in ("rollback-gone \\(from): the image and key are kept", "rollback-gone copied: the person is told",
+                 "rollback-gone mounted: the person is told", "rollback-gone mounted: every launch refuses"):
+        assert name in checks, name
+
+
+def test_the_quit_signals_only_a_process_running_harbors_bundled_engine():
+    """engine.pid is in ~/.moe, which any program running as the person can write, and a
+    Dock app's parent is launchd too: before the quit signals the process it names, that
+    process must run an executable inside Harbor's bundled engine, the engine's own Python
+    that service/engine/manager.Incarnation records for it."""
+    from service.engine import manager
+    swift = _swift("HarborVault.swift")
+    assert 'Bundle.main.resourceURL?.appendingPathComponent("engine")' in swift
+    stop = _body(swift, "static func stopLeftoverEngine(", "\n    }\n")
+    assert "engineRoot: URL? = HarborVault.bundledEngineRoot" in stop
+    assert stop.index("runsFrom(record.pid, under: engineRoot)") < stop.index("kill(record.pid, SIGTERM)")
+    runs = _body(swift, "static func runsFrom(", "\n    }\n")
+    assert "proc_pidpath" in runs and "canonicalPath" in runs and 'folder + "/"' in runs
+    layout = manager.EngineLayout(Path("/Invented.app/Contents/Resources/engine"), Path("/invented/state"))
+    assert layout.root in layout.python.parents, "the engine runs its own Python, inside the engine folder"
+    checks = (ROOT / "tests/HarborVaultChecks.swift").read_text()
+    assert "engine at quit: a process outside Harbor's engine is never signalled" in checks
 
 
 def test_service_main_refuses_before_any_other_import(user_home):
@@ -115,3 +661,373 @@ def test_service_main_refuses_before_any_other_import(user_home):
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == vault.LOCKED_EXIT, result.stderr[-500:]
     assert "encrypted vault is locked" in result.stderr
+
+
+# --------------------------------------------------------------------------
+# A vault an older Harbor turned on: the engine's state moves into it
+# --------------------------------------------------------------------------
+
+@pytest.fixture
+def unlocked(user_home, monkeypatch):
+    """The vault is on and unlocked: its volume is mounted on ~/.moe, with its marker."""
+    moe = user_home / ".moe"
+    monkeypatch.setattr(vault.os.path, "ismount", lambda path: Path(path) == moe)
+    (moe / vault.MARKER).write_text("id")
+    return moe
+
+
+def never_running(folder):
+    return False
+
+
+def contents(folder):
+    """Every file and link under a folder, with what it holds."""
+    found = {}
+    for path in sorted(folder.rglob("*")):
+        rel = str(path.relative_to(folder))
+        if path.is_symlink():
+            found[rel] = ("link", os.readlink(path))
+        elif path.is_file():
+            found[rel] = ("file", path.read_text(), path.stat().st_mode & 0o777)
+    return found
+
+
+def older_vault(user_home):
+    outside = outside_engine(user_home)
+    old_layout(outside)
+    (outside / "base" / "settings.json").chmod(0o600)
+    (outside / "notes-the-person-left.txt").write_text("not the engine's")
+    write_state(user_home, engine=str(outside))
+    state = {rel: value for rel, value in contents(outside).items()
+             if rel.split("/")[0] in vault.ENGINE_STATE}
+    return outside, state
+
+
+def test_an_older_layout_moves_into_the_vault_once(user_home, unlocked):
+    outside, state = older_vault(user_home)
+    inside = unlocked / "engine"
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) == "moved in"
+    assert contents(inside) == state, "every file, link and mode moved in as it was"
+    for name in vault.ENGINE_STATE:
+        assert not os.path.lexists(outside / name), name
+    assert (outside / "models" / "Invented" / "tiny-model" / "model.safetensors").read_text() == "weights"
+    assert (outside / "notes-the-person-left.txt").read_text() == "not the engine's"
+    assert not (inside / "models").exists() and not (inside / vault.MOVED_IN).exists()
+    assert not (unlocked / vault.MOVING_IN).exists()
+    assert vault.engine_dir(inside, user_home) == inside
+    assert vault.models_dir(inside / "models", user_home) == outside / "models"
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) is None, "a second start does nothing"
+    assert contents(inside) == state
+
+
+def test_a_link_moved_in_keeps_the_state_outside_until_it_is_gone(user_home, unlocked):
+    """A link in the engine's state moves in as a link. While it is there, wherever it
+    points, nothing outside is erased, and the note stays for a later start."""
+    outside, _ = older_vault(user_home)
+    (outside / "home" / "latest").symlink_to(".config/state.json")
+    state = {rel: value for rel, value in contents(outside).items() if rel.split("/")[0] in vault.ENGINE_STATE}
+    inside = unlocked / "engine"
+    for _ in range(2):
+        outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
+        assert outcome == "left where it is: ~/.moe/engine/home/latest is a link"
+        assert {rel: v for rel, v in contents(inside).items() if rel != vault.MOVED_IN} == state
+        assert {rel: v for rel, v in contents(outside).items() if rel.split("/")[0] in vault.ENGINE_STATE} == state
+        assert (inside / vault.MOVED_IN).exists() and vault.engine_dir(inside, user_home) == inside
+    (inside / "home" / "latest").unlink()
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) == "moved in"
+    for name in vault.ENGINE_STATE:
+        assert not os.path.lexists(outside / name), name
+
+
+def test_a_copy_cut_short_starts_again_at_the_next_start(user_home, unlocked, monkeypatch):
+    outside, state = older_vault(user_home)
+    inside = unlocked / "engine"
+    real_copy, copied = vault._copy, []
+
+    def copy_then_stop(source, target):
+        if copied:
+            raise KeyboardInterrupt      # the process stops part way, as a kill would
+        copied.append(source)
+        real_copy(source, target)
+
+    monkeypatch.setattr(vault, "_copy", copy_then_stop)
+    with pytest.raises(KeyboardInterrupt):
+        vault.move_engine_state_in(user_home, engine_running=never_running)
+    assert (unlocked / vault.MOVING_IN).exists() and not inside.exists()
+    assert {rel: v for rel, v in contents(outside).items() if rel.split("/")[0] in vault.ENGINE_STATE} == state
+    assert vault.engine_dir(inside, user_home) == outside, "until the copy is in place, the engine uses the folder outside"
+    monkeypatch.setattr(vault, "_copy", real_copy)
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) == "moved in"
+    assert contents(inside) == state and not (unlocked / vault.MOVING_IN).exists()
+
+
+@pytest.mark.parametrize("deleted_before_stop", [0, 1, 4])
+def test_deleting_outside_cut_short_finishes_at_the_next_start(user_home, unlocked, monkeypatch, deleted_before_stop):
+    outside, state = older_vault(user_home)
+    inside = unlocked / "engine"
+    real_remove, removed = vault._remove, []
+
+    def remove_then_stop(path):
+        if len(removed) == deleted_before_stop:
+            raise KeyboardInterrupt
+        removed.append(path)
+        real_remove(path)
+
+    monkeypatch.setattr(vault, "_remove", remove_then_stop)
+    with pytest.raises(KeyboardInterrupt):
+        vault.move_engine_state_in(user_home, engine_running=never_running)
+    assert json.loads((inside / vault.MOVED_IN).read_text())
+    assert vault.engine_dir(inside, user_home) == inside, "the copy in the vault is the one used"
+    monkeypatch.setattr(vault, "_remove", real_remove)
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) == "moved in"
+    for name in vault.ENGINE_STATE:
+        assert not os.path.lexists(outside / name), name
+    assert not (inside / vault.MOVED_IN).exists()
+    assert contents(inside) == state
+    assert (outside / "models" / "Invented" / "tiny-model" / "model.safetensors").read_text() == "weights"
+
+
+def test_the_note_only_ever_deletes_the_engines_own_state(user_home, unlocked):
+    outside, _ = older_vault(user_home)
+    inside = unlocked / "engine"
+    inside.mkdir()
+    (inside / vault.MOVED_IN).write_text(json.dumps(["models", "base", "../escape", "notes-the-person-left.txt"]))
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) == "moved in"
+    assert not (outside / "base").exists()
+    assert (outside / "models" / "Invented" / "tiny-model" / "model.safetensors").read_text() == "weights"
+    assert (outside / "notes-the-person-left.txt").exists() and (outside / "engine.log").exists()
+
+
+def test_nothing_moves_while_the_vault_is_locked_off_or_overridden(user_home, monkeypatch):
+    outside, state = older_vault(user_home)
+    inside = user_home / ".moe" / "engine"
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) is None, "locked: volume missing"
+    (user_home / ".moe" / vault.MARKER).write_text("id")
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) is None, "a marker alone is not the vault"
+    monkeypatch.setattr(vault.os.path, "ismount", lambda path: Path(path) == user_home / ".moe")
+    write_state(user_home, state="migrating", engine=str(outside))
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) is None
+    write_state(user_home, engine=str(outside))
+    monkeypatch.setenv("HARBOR_HOME", str(user_home / "sandbox"))
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) is None
+    assert not inside.exists()
+    assert {rel: v for rel, v in contents(outside).items() if rel.split("/")[0] in vault.ENGINE_STATE} == state
+
+
+def test_nothing_moves_while_an_engine_may_run_from_outside(user_home, unlocked, monkeypatch):
+    outside, state = older_vault(user_home)
+    outcome = vault.move_engine_state_in(user_home, engine_running=lambda folder: True)
+    assert outcome.startswith("waiting") and not (unlocked / "engine").exists()
+    (outside / "engine.pid").write_text(str(os.getpid()))
+    monkeypatch.setattr(vault, "_command_of", lambda pid: "omlx-server")
+    assert vault._engine_running(outside) is True, "a live pid named like the engine"
+    monkeypatch.setattr(vault, "_command_of", lambda pid: None)
+    assert vault._engine_running(outside) is True, "unreadable: never moved under it"
+    monkeypatch.setattr(vault, "_command_of", lambda pid: "/usr/bin/some-other-program")
+    assert vault._engine_running(outside) is False, "a recycled pid"
+    (outside / "engine.pid").unlink()
+    assert vault._engine_running(outside) is False
+
+
+def test_without_the_space_nothing_moves(user_home, unlocked, monkeypatch):
+    outside, state = older_vault(user_home)
+    monkeypatch.setattr(vault, "_free", lambda path: 0)
+    assert vault.move_engine_state_in(user_home, engine_running=never_running).startswith("waiting")
+    assert not (unlocked / "engine").exists() and not (unlocked / vault.MOVING_IN).exists()
+    assert {rel: v for rel, v in contents(outside).items() if rel.split("/")[0] in vault.ENGINE_STATE} == state
+
+
+def test_a_copy_that_differs_is_thrown_away(user_home, unlocked, monkeypatch):
+    outside, state = older_vault(user_home)
+    real_copy = vault._copy
+
+    def bad_copy(source, target):
+        real_copy(source, target)
+        if source.name == "engine.log":
+            target.write_text("truncated")
+
+    monkeypatch.setattr(vault, "_copy", bad_copy)
+    assert vault.move_engine_state_in(user_home, engine_running=never_running).startswith("not moved in")
+    assert not (unlocked / "engine").exists() and not (unlocked / vault.MOVING_IN).exists()
+    assert {rel: v for rel, v in contents(outside).items() if rel.split("/")[0] in vault.ENGINE_STATE} == state
+
+
+def test_an_engine_folder_already_in_the_vault_is_never_overwritten(user_home, unlocked):
+    """Nothing moves over it. engine_dir never reads the folder outside again, so once no
+    engine may run from there, the whole older state outside is erased: its log and prompt
+    cache, and also its settings and API key, HOME, TMPDIR, pid file and records. Models,
+    and anything else in that folder, stay."""
+    outside, state = older_vault(user_home)
+    inside = unlocked / "engine"
+    (inside / "base").mkdir(parents=True)
+    (inside / "base" / "settings.json").write_text("the vault's own")
+    outcome = vault.move_engine_state_in(user_home, engine_running=lambda folder: True)
+    assert outcome.startswith("left where it is") and "may still run" in outcome
+    assert {rel: v for rel, v in contents(outside).items() if rel.split("/")[0] in vault.ENGINE_STATE} == state, \
+        "nothing erased under an engine that may still run from there"
+    outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
+    assert outcome == "erased from the folder outside: ~/.moe/engine was already in the vault"
+    assert (inside / "base" / "settings.json").read_text() == "the vault's own"
+    for name in vault.ENGINE_STATE:
+        assert not os.path.lexists(outside / name), name
+    assert (outside / "models" / "Invented" / "tiny-model" / "model.safetensors").read_text() == "weights"
+    assert (outside / "notes-the-person-left.txt").read_text() == "not the engine's"
+    assert vault.engine_dir(inside, user_home) == inside
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) is None, \
+        "nothing is left to say at the next start"
+
+
+def test_stale_state_outside_that_cant_be_erased_is_named_and_tried_again(user_home, unlocked, monkeypatch):
+    outside, _ = older_vault(user_home)
+    (unlocked / "engine").mkdir()
+    real_remove = vault._remove
+
+    def remove(path):
+        if path.name == "home":
+            raise PermissionError("invented refusal")
+        real_remove(path)
+
+    monkeypatch.setattr(vault, "_remove", remove)
+    outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
+    assert outcome == "~/.moe/engine was already in the vault; still to erase from the folder outside: home"
+    assert (outside / "home").is_dir() and not (outside / "base").exists()
+    monkeypatch.setattr(vault, "_remove", real_remove)
+    assert vault.move_engine_state_in(user_home, engine_running=never_running).startswith("erased")
+    assert not (outside / "home").exists()
+
+
+@pytest.mark.parametrize("kind", ["link", "link with a note", "file", "the folder outside", "a linked base",
+                                  "a linked base with a note", "a linked settings file", "a linked tmp elsewhere",
+                                  "a settings file linked in another letter case",
+                                  "a settings file linked through the data volume", "a link to a folder linking outside",
+                                  "a real folder in the folder outside"])
+def test_an_engine_folder_in_the_vault_that_isnt_a_real_folder_erases_nothing_outside(
+        user_home, unlocked, monkeypatch, tmp_path, kind):
+    """~/.moe/engine as a link to the folder outside: engine_dir uses it, so the engine runs
+    on the folder outside through it, and what is there is its live state (its settings and
+    per-model settings), not a stale copy. Only a real folder in the vault, never the folder
+    outside itself, makes the state outside stale; a note seen through a link never counts.
+    The same holds for a real ~/.moe/engine whose base, home or tmp is a link, or holds any
+    link further down, wherever it points: one spelled in another letter case or through
+    /System/Volumes/Data reaches the same files, and one to a folder beside them may hold
+    another link that leads outside. So nothing outside is erased, whatever a note there lists."""
+    outside, _ = older_vault(user_home)
+    inside = unlocked / "engine"
+    settings = str(outside / "base" / "settings.json")
+    if kind == "a settings file linked in another letter case":
+        (inside / "base").mkdir(parents=True)
+        (inside / "base" / "settings.json").symlink_to(settings.replace("Application Support", "application support"))
+    elif kind == "a settings file linked through the data volume":
+        (inside / "base").mkdir(parents=True)
+        (inside / "base" / "settings.json").symlink_to("/System/Volumes/Data" + settings)
+    elif kind == "a link to a folder linking outside":
+        (inside / "base").mkdir(parents=True)
+        (inside / "beside").mkdir()
+        (inside / "beside" / "settings.json").symlink_to(settings)
+        (inside / "base" / "beside").symlink_to(inside / "beside", target_is_directory=True)
+    elif kind == "a real folder in the folder outside":
+        unlocked.rename(outside / "base" / "volume")      # reached through a link above it
+        unlocked.symlink_to(outside / "base" / "volume", target_is_directory=True)
+        inside.mkdir()
+    elif kind == "file":
+        inside.write_text("not a folder")
+    elif kind == "the folder outside":
+        inside.mkdir()      # the same folder by another path (a mount, say): stood in for here
+        real_samefile = vault.os.path.samefile
+        monkeypatch.setattr(vault.os.path, "samefile",
+                            lambda a, b: {Path(a), Path(b)} == {inside, outside} or real_samefile(a, b))
+    elif kind.startswith("a linked base"):
+        inside.mkdir()
+        (inside / "base").symlink_to(outside / "base", target_is_directory=True)
+    elif kind == "a linked settings file":
+        (inside / "base").mkdir(parents=True)
+        (inside / "base" / "settings.json").symlink_to(outside / "base" / "settings.json")
+    elif kind == "a linked tmp elsewhere":
+        (tmp_path / "elsewhere-tmp").mkdir()
+        inside.mkdir()
+        (inside / "tmp").symlink_to(tmp_path / "elsewhere-tmp", target_is_directory=True)
+    else:
+        inside.symlink_to(outside, target_is_directory=True)
+    if kind == "link with a note":
+        (outside / vault.MOVED_IN).write_text(json.dumps(["base", "home"]))
+    if kind == "a linked base with a note":
+        (inside / vault.MOVED_IN).write_text(json.dumps(["base", "home", "engine.log"]))
+    before = contents(outside)
+    outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
+    assert outcome == "left where it is: ~/.moe/engine" + {
+        "file": " isn't a real folder", "the folder outside": " is the folder outside",
+        "a linked base": "/base is a link", "a linked base with a note": "/base is a link",
+        "a linked settings file": "/base/settings.json is a link",
+        "a settings file linked in another letter case": "/base/settings.json is a link",
+        "a settings file linked through the data volume": "/base/settings.json is a link",
+        "a link to a folder linking outside": "/base/beside is a link",
+        "a real folder in the folder outside": " is in the folder outside",
+        "a linked tmp elsewhere": "/tmp is a link"}.get(kind, " is a link")
+    assert contents(outside) == before
+    assert (outside / "base" / "settings.json").exists() and (outside / "home").is_dir()
+    if kind == "a linked base with a note":
+        assert (inside / vault.MOVED_IN).exists(), "tried again at the next start"
+
+
+def test_a_linked_cache_outside_is_never_erased_through(user_home, unlocked, tmp_path):
+    outside, _ = older_vault(user_home)
+    elsewhere = tmp_path / "elsewhere-base"
+    (outside / "base").rename(elsewhere)
+    (outside / "base").symlink_to(elsewhere, target_is_directory=True)
+    (unlocked / "engine").mkdir()
+    vault.move_engine_state_in(user_home, engine_running=never_running)
+    assert (elsewhere / "cache" / "kv-0001.bin").read_text() == "invented prompt cache"
+    assert (elsewhere / "settings.json").exists(), "only the link itself goes, never what it points at"
+    assert not os.path.lexists(outside / "base") and not (outside / "engine.log").exists()
+
+
+@pytest.mark.parametrize("name", ["base", "engine.log", "home", "base/cache", "base/logs"])
+def test_an_older_layout_holding_a_link_is_never_moved_in(user_home, unlocked, tmp_path, name):
+    """A link copied in would still point at plain files outside the vault: the engine
+    would go on writing its prompt cache or logs through a linked base/cache or base/logs."""
+    outside, _ = older_vault(user_home)
+    target = tmp_path / ("elsewhere-" + name.replace("/", "-"))
+    (outside / name).rename(target)
+    (outside / name).symlink_to(target, target_is_directory=target.is_dir())
+    before = contents(outside)
+    outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
+    assert outcome == f"left where it is: {name} in the folder outside is a link"
+    assert not (unlocked / "engine").exists() and not (unlocked / vault.MOVING_IN).exists()
+    assert contents(outside) == before
+    assert vault.engine_dir(unlocked / "engine", user_home) == outside
+
+
+def test_a_folder_outside_that_is_not_harbors_own_is_left_alone(user_home, unlocked, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    old_layout(elsewhere)
+    outside = outside_engine(user_home)
+    outside.parent.mkdir(parents=True)
+    outside.symlink_to(elsewhere, target_is_directory=True)
+    write_state(user_home, engine=str(outside))
+    assert vault.move_engine_state_in(user_home, engine_running=never_running).startswith("left where it is")
+    assert (elsewhere / "engine.log").exists() and not (unlocked / "engine").exists()
+    write_state(user_home, engine=str(elsewhere))
+    assert vault.move_engine_state_in(user_home, engine_running=never_running).startswith("left where it is")
+    assert (elsewhere / "engine.log").exists() and not (unlocked / "engine").exists()
+
+
+def test_service_main_moves_the_engine_in_after_the_reset_pass_only_when_the_app_launched_it():
+    source = (ROOT / "service" / "main.py").read_text()
+    body = source.split('"""', 2)[2]
+    lines = [line for line in body.splitlines() if line.strip() and not line.lstrip().startswith("#")][:9]
+    assert lines[4:] == ['if _reset_os.environ.get("HARBOR_LAUNCH_NONCE"):',
+                         "    from service.harbor_reset import resume_or_exit as _resume_or_exit",
+                         "    _resume_or_exit()",
+                         "    from service.vault import move_engine_state_in as _move_engine_state_in",
+                         "    _move_engine_state_in()"]
+
+
+def test_a_key_error_and_the_interrupted_turn_on_note_are_never_hidden_or_replaced():
+    row = (ROOT / "app/Sources/HarborApp/NotchSettings/NotchSettingsVault.swift").read_text()
+    assert "if let note = keyProblem ?? problem" in row
+    assert "problem ?? keyProblem" not in row
+    vault = (ROOT / "app/Sources/HarborApp/HarborVault.swift").read_text()
+    quit_lock = vault.split("static func lockAtQuit", 1)[1].split("\n    }\n", 1)[0]
+    assert "lastProblem(layout) != rollbackTurnedOnProblem { noteProblem(stayedOpenProblem, layout) }" in quit_lock
+    docs = (ROOT / "docs/vault.md").read_text()
+    assert "never leaves it open" not in docs

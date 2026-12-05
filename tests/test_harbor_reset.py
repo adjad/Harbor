@@ -58,7 +58,8 @@ DELETED = {
 KEPT = {"engine", "config.yaml", "provisioning", ".credential-generation", ".helper-transaction.json",
         "omlx-runtime-authorization.json", ".provisioning.lock", ".config.lock", ".engine-mode.lock"}
 # With the encrypted vault on, ~/.moe is the vault volume's root: its marker and the
-# volume's own housekeeping (HarborVault.volumeHousekeeping) stay.
+# volume's own housekeeping (HarborVault.volumeHousekeeping) stay, the housekeeping
+# folders emptied (R.VOLUME_HOUSEKEEPING).
 VAULT_KEPT = {".harbor-vault", ".metadata_never_index", ".fseventsd", ".Spotlight-V100", ".Trashes",
               ".TemporaryItems", ".DocumentRevisions-V100"}
 MODEL = "engine/models/Jundot/gemma-4-E4B-it-oQ4e-mtp/model.safetensors"
@@ -176,21 +177,236 @@ def test_the_keep_list_is_explicit():
     assert R.trimmed_config(None) == {} and R.trimmed_config(["x"]) == {}
 
 
-def test_reset_inside_the_vault_keeps_its_marker_and_volume_files(world):
+def test_the_housekeeping_emptied_is_the_volumes_own_as_the_app_lists_it():
+    """Kept as folders, emptied: every name the app counts as the volume's own
+    housekeeping except the vault's marker and Spotlight's off switch, kept as they are."""
+    swift = (Path(__file__).resolve().parents[1] / "app/Sources/HarborApp/HarborVault.swift").read_text()
+    listed = swift.split("static let volumeHousekeeping: Set<String> = [", 1)[1].split("]", 1)[0]
+    names = {part.strip().strip('"') for part in listed.replace("\n", " ").split(",") if part.strip()}
+    assert names == {"marker", ".metadata_never_index"} | set(R.VOLUME_HOUSEKEEPING)
+    assert set(R.VOLUME_HOUSEKEEPING) == VAULT_KEPT - {".harbor-vault", ".metadata_never_index"}
+    # One folder per user inside the Trash and the saves in progress; macOS's own settings kept.
+    assert R.VOLUME_HOUSEKEEPING[".Trashes"] == (True, frozenset())
+    assert R.VOLUME_HOUSEKEEPING[".TemporaryItems"] == (True, frozenset())
+    assert R.VOLUME_HOUSEKEEPING[".DocumentRevisions-V100"] == (False, frozenset())
+    assert R.VOLUME_HOUSEKEEPING[".Spotlight-V100"] == (False, frozenset({"VolumeConfiguration.plist"}))
+    assert R.VOLUME_HOUSEKEEPING[".fseventsd"] == (False, frozenset({"no_log"}))
+
+
+def _housekeeping(home: Path, outside: Path) -> None:
+    """macOS's own folders at the root of a volume, holding copies and traces of
+    what Harbor wrote."""
+    me = str(os.getuid())
+    _write(home / ".Trashes" / me / "old-chat.json", "a chat moved to the Trash")
+    _write(home / ".Trashes" / me / "old-folder" / "notes.txt", "notes moved to the Trash")
+    (home / ".Trashes" / me / "escape").symlink_to(outside / "precious.txt")
+    (home / ".Trashes" / "linked-user").symlink_to(outside / "dir", target_is_directory=True)
+    _write(home / ".TemporaryItems" / f"folders.{me}" / "TemporaryItems" / "save.tmp", "a save in progress")
+    _write(home / ".DocumentRevisions-V100" / "db-V1" / "db.sqlite", "earlier versions")
+    _write(home / ".Spotlight-V100" / "VolumeConfiguration.plist", "indexing off")
+    _write(home / ".Spotlight-V100" / "Store-V2" / "A1B2C3" / "store.db", "indexed text")
+    _write(home / ".fseventsd" / "fseventsd-uuid", "")
+    _write(home / ".fseventsd" / "0000000000a1b2c3", "changed paths")
+    _write(home / ".fseventsd" / "no_log", "")
+
+
+@pytest.mark.parametrize("vault_on", [True, False])
+def test_reset_keeps_the_vaults_marker_and_empties_the_volumes_own_folders(world, request, vault_on):
     """With the vault on, ~/.moe is the vault's volume: without its marker the app
-    can't open the vault again and the service won't start."""
-    home, user = world["home"], world["user"]
+    can't open the vault again and the service won't start, and Spotlight's off switch
+    stays too. macOS's own folders stay, but emptied: each can hold a copy or a trace of
+    what Harbor wrote (the Trash, saves in progress, earlier versions, the index, the
+    log of changed paths). With the vault off, such a folder is treated the same way."""
     from service import vault
+    if vault_on:
+        request.getfixturevalue("vault_models_outside")
+    home, user, outside = world["home"], world["user"], world["outside"]
+    me = str(os.getuid())
     _write(home / vault.MARKER, "")
     _write(home / ".metadata_never_index", "")
-    _write(home / ".fseventsd" / "fseventsd-uuid", "")
-    result = R.erase_home(home, user)
+    _housekeeping(home, outside)
+    result = R.erase_home(home, user, trash_id="c0ffee12")
     assert (home / vault.MARKER).is_file()
     assert (home / ".metadata_never_index").is_file(), "Spotlight stays off for the volume"
-    assert (home / ".fseventsd" / "fseventsd-uuid").exists()
-    assert {vault.MARKER, ".metadata_never_index", ".fseventsd"} <= set(result["kept"])
-    assert not (home / "sessions.db").exists() and result["failed"] == []
+    assert os.listdir(home / ".Trashes") == [me] and os.listdir(home / ".Trashes" / me) == []
+    assert os.listdir(home / ".TemporaryItems") == [f"folders.{me}"]
+    assert os.listdir(home / ".TemporaryItems" / f"folders.{me}") == []
+    assert os.listdir(home / ".DocumentRevisions-V100") == []
+    assert os.listdir(home / ".Spotlight-V100") == ["VolumeConfiguration.plist"]
+    assert os.listdir(home / ".fseventsd") == ["no_log"]
+    assert (outside / "precious.txt").read_text() == "not Harbor's"
+    assert (outside / "dir" / "inner.txt").exists(), "links are removed as links, never followed"
+    assert {f".Trashes/{me}/old-chat.json", f".Trashes/{me}/escape", ".Trashes/linked-user",
+            ".fseventsd/0000000000a1b2c3", ".Spotlight-V100/Store-V2"} <= set(result["removed"])
+    assert result["emptied"] == sorted(R.VOLUME_HOUSEKEEPING)
+    assert {vault.MARKER, ".metadata_never_index", ".fseventsd", ".Trashes"} <= set(result["kept"])
+    assert not (home / "sessions.db").exists()
+    assert result["failed"] == [] and result["stuck"] == [] and result["trashed"] == []
     assert R.leftover_entries(home) == []
+
+
+def test_housekeeping_that_cant_be_emptied_is_said_and_never_moved(world, monkeypatch):
+    """macOS's own files, which this account can't delete or even list, stay where they
+    are: never renamed to the trash (a later pass retries only Harbor's own names), and
+    each one is said, by the route's pass and by the restart pass."""
+    home, user = world["home"], world["user"]
+    me = str(os.getuid())
+    _housekeeping(home, world["outside"])
+    _write(home / ".Trashes" / "0" / "trashed-by-root.txt")
+    real_remove = R._remove
+
+    def remove(path, device=None):
+        if path.name == "old-chat.json":
+            raise PermissionError("held")
+        real_remove(path, device)
+
+    monkeypatch.setattr(R, "_remove", remove)
+    unreadable = [home / ".fseventsd", home / ".Trashes" / "0"]
+    for folder in unreadable:
+        folder.chmod(0o000)
+    try:
+        result = R.erase_home(home, user, trash_id="c0ffee12")
+        assert result["trashed"] == []
+        assert result["stuck"] == sorted([f".Trashes/{me}/old-chat.json", ".Trashes/0/", ".fseventsd/"])
+        assert R.cant_delete_lines(result["failed"]) == [
+            f"Couldn't delete: .Trashes/{me}/old-chat.json",
+            "Couldn't empty macOS's own folders: .Trashes/0, .fseventsd"]
+        assert ".Spotlight-V100" in result["emptied"] and ".fseventsd" not in result["emptied"]
+        _marker(home, phase="first-pass")
+        doc = R.resume_pending(home, user)
+    finally:
+        for folder in unreadable:
+            folder.chmod(0o700)
+    assert (home / ".Trashes" / me / "old-chat.json").exists()
+    assert (home / ".fseventsd" / "0000000000a1b2c3").exists()
+    assert doc["phase"] == "erased" and doc["pending"] == []
+    assert f"Couldn't delete: .Trashes/{me}/old-chat.json" in doc["problems"]
+    assert "Couldn't empty macOS's own folders: .Trashes/0, .fseventsd" in doc["problems"]
+
+
+def test_the_persons_own_trash_is_emptied_where_the_trash_folder_cant_be_listed(world):
+    """macOS makes .Trashes writable but not readable, so each account reaches only its
+    own folder in it: that one is emptied, and nothing else is claimed or said."""
+    home, user = world["home"], world["user"]
+    me = str(os.getuid())
+    _write(home / ".Trashes" / me / "old-chat.json", "a chat moved to the Trash")
+    (home / ".Trashes").chmod(0o333)
+    try:
+        result = R.erase_home(home, user)
+    finally:
+        (home / ".Trashes").chmod(0o700)
+    assert os.listdir(home / ".Trashes") == [me] and os.listdir(home / ".Trashes" / me) == []
+    assert result["failed"] == [] and result["emptied"] == [".Trashes"]
+
+
+def test_macos_own_folders_this_account_cant_list_are_out_of_reach_not_a_failure(world, monkeypatch):
+    """With the vault attached with owners on, macOS is expected to keep .fseventsd,
+    .Spotlight-V100 and .DocumentRevisions-V100 as root's, mode 700 (not yet checked on a
+    real vault): this account can't list them, let alone empty them, and with the vault on
+    what they hold stays encrypted in it. The person can't act on that, so it never makes
+    a reset say it couldn't finish (the route's "erased", the restart pass's problems). A
+    folder of the person's own that can't be listed, and anything of its own that can't be
+    deleted, is still said (the test above)."""
+    home, user = world["home"], world["user"]
+    _housekeeping(home, world["outside"])
+    macos = {home / ".fseventsd", home / ".Spotlight-V100", home / ".DocumentRevisions-V100"}
+    owned_by_another = getattr(R, "_owned_by_another", None)
+    # Folders owned by root can't be made here: these stand in for them.
+    monkeypatch.setattr(R, "_owned_by_another", lambda path: path in macos, raising=False)
+    for folder in macos:
+        folder.chmod(0o000)
+    try:
+        result = R.erase_home(home, user, trash_id="c0ffee12")
+        _marker(home, phase="first-pass")
+        doc = R.resume_pending(home, user)
+    finally:
+        for folder in macos:
+            folder.chmod(0o700)
+    assert result["failed"] == [] and result["stuck"] == [] and result["trashed"] == []
+    assert result.get("unreachable") == [".DocumentRevisions-V100/", ".Spotlight-V100/", ".fseventsd/"]
+    assert result["emptied"] == [".TemporaryItems", ".Trashes"], "never called emptied"
+    assert (home / ".fseventsd" / "0000000000a1b2c3").exists(), "never reached"
+    assert doc["phase"] == "erased" and doc["problems"] == []
+    assert owned_by_another is not None
+    assert os.getuid() == 0 or owned_by_another(Path("/")), "root's"
+    assert not owned_by_another(home / ".fseventsd"), "this account's own"
+
+
+def test_macos_own_entries_this_account_cant_delete_from_a_folder_it_can_list_are_out_of_reach(world, monkeypatch):
+    """A folder of macOS's that this account can list (mode 755, say) but whose entries are
+    another account's (root's): deleting them is refused, and nothing the person could do in
+    Harbor would reach them, so the folder is out of reach as if it couldn't be listed, never
+    a failure. An entry of this account's own that can't be deleted is still said."""
+    home, user = world["home"], world["user"]
+    _housekeeping(home, world["outside"])
+    events, store = home / ".fseventsd", home / ".Spotlight-V100" / "Store-V2"
+    macos = {events / "0000000000a1b2c3", store}
+    # Entries owned by root can't be made here: these stand in for them, in folders this
+    # account can list but not change.
+    monkeypatch.setattr(R, "_owned_by_another", lambda path: path in macos)
+    held = [events, store / "A1B2C3"]
+    for folder in held:
+        folder.chmod(0o555)
+    try:
+        result = R.erase_home(home, user, trash_id="c0ffee12")
+        _marker(home, phase="first-pass")
+        doc = R.resume_pending(home, user)
+    finally:
+        for folder in held:
+            folder.chmod(0o700)
+    assert result["unreachable"] == [".Spotlight-V100/", ".fseventsd/"]
+    assert result["failed"] == result["stuck"] == [".fseventsd/fseventsd-uuid"], "this account's own is said"
+    assert result["trashed"] == []
+    assert (events / "0000000000a1b2c3").exists() and (store / "A1B2C3" / "store.db").exists()
+    assert ".fseventsd" not in result["emptied"] and ".Spotlight-V100" not in result["emptied"]
+    assert doc["phase"] == "erased" and doc["problems"] == ["Couldn't delete: .fseventsd/fseventsd-uuid"]
+
+
+@pytest.mark.parametrize("record", [
+    *({"state": "migrating", "step": step} for step in
+      ("start", "key", "image", "engine-moving", "engine", "staged", "mounted", "copied", "rolling-back")),
+    {"state": "an-unknown-state"}, {"state": "active", "schema_version": 2}, "not a record",
+])
+def test_reset_never_runs_while_the_vault_is_moving_or_its_record_is_unknown(world, monkeypatch, record):
+    """Reset finds the engine's folder outside only from an active record
+    (_engine_roots, vault.outside_engine_dir). In every other state the service, and so
+    Reset's route and its restart pass, never starts: service/main.py checks the vault
+    before it runs the reset."""
+    from service import vault
+    monkeypatch.delenv("HARBOR_HOME", raising=False)
+    home, user = world["home"], world["user"]
+    doc = record if isinstance(record, str) else json.dumps({"schema_version": 1, "mountpoint": str(home), **record})
+    _write(vault.state_path(user), doc)
+    assert vault.locked_reason(user) is not None
+    assert vault.outside_engine_dir(user) is None and vault.plain_copy_left(user) is None
+
+
+def test_a_plain_copy_left_from_turning_the_vault_on_is_said(world, vault_models_outside):
+    """The app erases the plain copy at every launch, before the service starts; one
+    still there at the restart pass couldn't be erased. A reset never reaches outside
+    ~/.moe, so it says so instead of claiming nothing of Harbor's is left in plain text."""
+    from service import vault
+    home, user = world["home"], world["user"]
+    plain = user / ".moe-vault-migrating"
+    _write(plain / "sessions.db", "chats from before the vault")
+    record = json.loads(vault.state_path(user).read_text())
+    vault.state_path(user).write_text(json.dumps({**record, "erase_pending": True}))
+    assert vault.plain_copy_left(user) == plain
+    _marker(home, phase="first-pass")
+    doc = R.resume_pending(home, user)
+    assert doc["phase"] == "erased" and doc["problems"] == [R.PLAIN_COPY_LEFT]
+    assert (plain / "sessions.db").exists()
+    assert "~/.moe-vault-migrating" in R.PLAIN_COPY_LEFT
+
+
+def test_without_the_vault_a_folder_of_that_name_is_never_called_a_plain_copy(world, monkeypatch):
+    from service import vault
+    monkeypatch.delenv("HARBOR_HOME", raising=False)
+    home, user = world["home"], world["user"]
+    _write(user / ".moe-vault-migrating" / "sessions.db")
+    assert vault.read_state(user) is None and vault.plain_copy_left(user) is None
+    _marker(home, phase="first-pass")
+    assert R.PLAIN_COPY_LEFT not in R.resume_pending(home, user)["problems"]
 
 
 def test_a_linked_config_is_dropped_not_followed(world):
@@ -1176,6 +1392,149 @@ def test_a_vault_record_naming_another_folder_is_reported_not_erased(world, vaul
     result = R.erase_home(home, user)
     assert (other / "engine.log").read_text() == "someone else's log"
     assert "engine/engine.log" in result["stuck"]
+
+
+@pytest.fixture
+def vault_models_outside(world, monkeypatch):
+    """The vault is on with only the models outside it: the engine's log and prompt
+    cache stay in ~/.moe/engine, inside the vault."""
+    from service import vault
+    monkeypatch.delenv("HARBOR_HOME", raising=False)
+    monkeypatch.setattr(R, "_engine_running", lambda home: False)
+    user, home = world["user"], world["home"]
+    engine = user / "Library" / "Application Support" / "Harbor" / "engine"
+    engine.mkdir(parents=True)
+    (home / "engine" / "models").rename(engine / "models")
+    _write(vault.state_path(user), json.dumps({"schema_version": 1, "state": "active", "mountpoint": str(home),
+                                               "engine": str(engine), "models_only": True}))
+    assert vault.engine_dir(home / "engine", user) == home / "engine"
+    return engine
+
+
+def test_with_only_the_models_outside_the_log_and_cache_inside_the_vault_go(world, vault_models_outside):
+    home, user, engine = world["home"], world["user"], vault_models_outside
+    result = R.erase_home(home, user)
+    assert not (home / "engine" / "engine.log").exists() and not (home / "engine" / "engine.log.1").exists()
+    assert result["removed"].count("engine/engine.log") == 1 and result["failed"] == []
+    out = R.erase_engine_caches(home, user, "c0ffee12")
+    assert not (home / "engine" / "base" / "cache").exists() and not (home / "engine" / "base" / "logs").exists()
+    assert out["failed"] == [] and set(out["removed"]) == {"engine/base/cache", "engine/base/logs"}
+    assert (engine / "models" / "Jundot" / "gemma-4-E4B-it-oQ4e-mtp" / "model.safetensors").read_text() == "weights"
+    assert (home / "engine" / "base" / "settings.json").exists()
+
+
+def test_a_vault_turned_on_before_the_engine_had_a_folder_resets_inside_it(world, monkeypatch):
+    """A record naming no folder outside means the app's own one, which may not exist:
+    the log and cache inside the vault go, and nothing is reported stuck."""
+    from service import vault
+    monkeypatch.delenv("HARBOR_HOME", raising=False)
+    monkeypatch.setattr(R, "_engine_running", lambda home: False)
+    home, user = world["home"], world["user"]
+    _write(vault.state_path(user), json.dumps({"schema_version": 1, "state": "active", "mountpoint": str(home)}))
+    assert vault.outside_engine_dir(user) == user / "Library" / "Application Support" / "Harbor" / "engine"
+    result = R.erase_home(home, user)
+    assert not (home / "engine" / "engine.log").exists() and not (home / "engine" / "engine.log.1").exists()
+    assert result["failed"] == [] and result.get("stuck", []) == []
+    out = R.erase_engine_caches(home, user, "c0ffee12")
+    assert out["failed"] == [] and set(out["removed"]) == {"engine/base/cache", "engine/base/logs"}
+    assert (home / "engine" / "models" / "Jundot" / "gemma-4-E4B-it-oQ4e-mtp" / "model.safetensors").read_text() == "weights"
+
+
+def test_a_mac_not_yet_moved_in_loses_the_log_and_cache_in_both_places(world, vault_engine):
+    """Mid-move: the copy inside the vault is in use and the older layout outside
+    still waits to be deleted. A reset erases both and says nothing is left."""
+    home, user, engine = world["home"], world["user"], vault_engine
+    _write(home / "engine" / "engine.log", "request text inside")
+    _write(home / "engine" / "base" / "cache" / "kv-0002.safetensors", "prompt cache inside")
+    _write(home / "engine" / "base" / "logs" / "server.log", "request text inside")
+    _marker(home, phase="first-pass")
+    doc = R.resume_pending(home, user)
+    assert doc["phase"] == "erased" and doc["problems"] == [] and doc["engine_cache"]
+    for folder in (engine, home / "engine"):
+        for gone in ("engine.log", "engine.log.1", "base/cache", "base/logs"):
+            assert not (folder / gone).exists(), folder / gone
+    assert (engine / "models" / "Jundot" / "gemma-4-E4B-it-oQ4e-mtp" / "model.safetensors").read_text() == "weights"
+    assert (engine / "base" / "settings.json").exists()
+
+
+def test_engine_trash_in_either_place_is_collected(world, vault_engine):
+    home, user, engine = world["home"], world["user"], vault_engine
+    doc = _marker(home, phase="first-pass", attempts=1, full_pass=True, engine_cache=False, in_progress=True)
+    outside_trash = engine / "base" / (R.TRASH_PREFIX + doc["id"] + "-cache")
+    (engine / "base" / "cache").rename(outside_trash)
+    inside_trash = home / "engine" / (R.TRASH_PREFIX + doc["id"] + "-engine.log")
+    _write(inside_trash, "request text")
+    doc = R.resume_pending(home, user)
+    assert not outside_trash.exists() and not inside_trash.exists()
+    assert doc["phase"] == "erased" and doc["pending"] == [] and doc["problems"] == []
+
+
+def test_engine_trash_still_stuck_in_one_place_stays_pending(world, vault_models_outside, monkeypatch):
+    home, user = world["home"], world["user"]
+    doc = _marker(home, phase="first-pass", attempts=1, in_progress=True, full_pass=True, engine_cache=True)
+    trash = R.TRASH_PREFIX + doc["id"] + "-cache"
+    _write(home / "engine" / "base" / trash / "kv.safetensors", "prompt cache")
+    real_remove = R._remove
+
+    def remove(path, device=None):
+        if path.name == trash:
+            raise PermissionError("no")
+        real_remove(path, device)
+
+    monkeypatch.setattr(R, "_remove", remove)
+    doc = R.resume_pending(home, user)
+    assert doc["pending"] == ["engine/base/" + trash]
+
+
+def test_a_linked_folder_outside_holding_only_models_is_not_reported(world, vault_models_outside):
+    """The person moved the models to another disk behind a link: there is no log or cache
+    there to erase, so nothing is reported stuck, and the vault's own are erased."""
+    home, user, engine = world["home"], world["user"], vault_models_outside
+    elsewhere = world["outside"] / "models-disk"
+    engine.rename(elsewhere)
+    engine.symlink_to(elsewhere, target_is_directory=True)
+    result = R.erase_home(home, user, engine_caches=True, trash_id="c0ffee12")
+    assert result["failed"] == [] and result["stuck"] == []
+    for gone in ("engine.log", "engine.log.1", "base/cache", "base/logs"):
+        assert not (home / "engine" / gone).exists(), gone
+    assert (elsewhere / "models" / "Jundot" / "gemma-4-E4B-it-oQ4e-mtp" / "model.safetensors").read_text() == "weights"
+
+
+def test_trash_inside_the_vault_goes_while_the_folder_outside_cant_be_reached(world, vault_engine):
+    """An older layout outside behind a link can't be reached safely, so its trash is never
+    called gone; the trash inside the vault is still deleted."""
+    home, user, engine = world["home"], world["user"], vault_engine
+    elsewhere = world["outside"] / "engine"
+    engine.rename(elsewhere)
+    engine.symlink_to(elsewhere, target_is_directory=True)
+    trash = R.TRASH_PREFIX + "c0ffee12" + "-engine.log"
+    _write(home / "engine" / trash, "request text")
+    _write(elsewhere / trash, "request text")
+    out = R.retry_trash(home, user, ["engine/" + trash], "c0ffee12")
+    assert not (home / "engine" / trash).exists()
+    assert (elsewhere / trash).read_text() == "request text", "never followed"
+    assert out["pending"] == ["engine/" + trash]
+
+
+def test_an_engine_running_from_either_place_keeps_its_cache(world, monkeypatch):
+    import service.paths
+    from service import vault
+    home, user = world["home"], world["user"]
+    engine = user / "Library" / "Application Support" / "Harbor" / "engine"
+    engine.mkdir(parents=True)
+    monkeypatch.delenv("HARBOR_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(user))
+    monkeypatch.setattr(service.paths, "MOE_DIR", home)
+    _write(vault.state_path(user), json.dumps({"schema_version": 1, "state": "active", "mountpoint": str(home),
+                                               "engine": str(engine)}))
+    (engine / "engine.pid").write_text(str(os.getpid()))
+    monkeypatch.setattr(R, "_command_of", lambda pid: f"python serve --base-path {engine / 'base'}")
+    assert R._engine_running(home) is True, "an older layout's engine, still outside"
+    (engine / "engine.pid").unlink()
+    assert R._engine_running(home) is False
+    (home / "engine" / "engine.pid").write_text(str(os.getpid()))
+    monkeypatch.setattr(R, "_command_of", lambda pid: f"python serve --base-path {home / 'engine' / 'base'}")
+    assert R._engine_running(home) is True, "the engine inside the vault"
 
 
 def test_engine_trash_left_by_a_killed_pass_is_collected(world):

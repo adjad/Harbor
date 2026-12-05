@@ -8,8 +8,13 @@ docs/vault.md). The service never touches the key or the image. It only:
 - refuses to start while the vault is on but not unlocked, so nothing is ever
   written in plain text into the empty mount-point folder under the image
   (``require_unlocked_or_exit``, exit status ``LOCKED_EXIT``);
-- finds the bundled engine (its models are tens of GB and not personal data),
-  which lives outside the vault while it is on (``engine_dir``).
+- finds the bundled engine's models (tens of GB and not personal data), which
+  live outside the vault while it is on (``models_dir``). Everything else the
+  engine keeps (its log, prompt cache, settings and key, HOME and TMPDIR) stays in
+  ~/.moe/engine, inside the vault (``engine_dir``);
+- on a Mac whose vault an older Harbor turned on, which moved the whole engine
+  folder out, moves that state into the vault at the next start
+  (``move_engine_state_in``).
 
 The state file sits outside ~/.moe so it can be read while the vault is locked:
 ``~/Library/Application Support/Harbor/Vault/vault.json``. The app writes it; the
@@ -18,9 +23,14 @@ the vault, so none of this applies to it.
 """
 from __future__ import annotations
 
+import contextlib
+import errno
+import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import stat
 import sys
 
 SCHEMA_VERSION = 1
@@ -92,6 +102,23 @@ def locked_reason(user_home: Path | None = None) -> str | None:
     return None
 
 
+PLAIN_COPY = ".moe-vault-migrating"
+
+
+def plain_copy_left(user_home: Path | None = None) -> Path | None:
+    """The plain copy of ~/.moe that turning the vault on left beside it
+    (HarborVault.Layout.staging), while the vault is on and it is still there, else None.
+    The app erases it at every launch (eraseLeftoverPlainCopy); with the vault off or
+    still moving in, a folder of that name is never called one."""
+    if not applies():
+        return None
+    state = read_state(user_home)
+    if not state or state.get("state") != "active":
+        return None
+    plain = (user_home or Path.home()) / PLAIN_COPY
+    return plain if os.path.lexists(plain) else None
+
+
 def require_unlocked_or_exit(user_home: Path | None = None) -> None:
     """service/main.py's first check: never write user data outside an unlocked vault."""
     reason = locked_reason(user_home)
@@ -101,12 +128,426 @@ def require_unlocked_or_exit(user_home: Path | None = None) -> None:
         raise SystemExit(LOCKED_EXIT)
 
 
-def engine_dir(default: Path, user_home: Path | None = None) -> Path:
-    """Where the bundled engine's data lives: outside the vault while it is on."""
+# What the bundled engine keeps beside its models (service/engine/manager.EngineLayout).
+# An older Harbor moved all of it out of the vault together with the models.
+ENGINE_STATE = ("base", "home", "tmp", "engine.log", "engine.log.1", "engine.pid",
+                "memory_guard.json", "model_dirs.json", "seeded_profiles.json")
+
+
+def outside_engine_dir(user_home: Path | None = None) -> Path | None:
+    """The engine folder outside the vault, which holds the models while the vault is
+    on (the app's HarborVault.Layout.engine, named in the vault's record). None while
+    the vault is off, still moving in or unreadable, for a record naming a relative
+    path, and under a HARBOR_HOME override. A record naming none, from a vault an older
+    Harbor turned on before the engine had a folder, means the app's own folder
+    outside, which the app now always records and makes."""
     if not applies():
-        return default
+        return None
     state = read_state(user_home)
-    engine = state.get("engine") if state else None
-    if isinstance(engine, str) and engine.startswith("/") and state.get("state") == "active":
+    if not state or state.get("state") != "active":
+        return None
+    engine = state.get("engine")
+    if engine is None:
+        return support_dir(user_home).parent / "engine"
+    if isinstance(engine, str) and engine.startswith("/"):
         return Path(engine)
+    return None
+
+
+def _holds_models(folder: Path) -> bool:
+    """Anything but Finder's .DS_Store; a folder that can't be read counts as full."""
+    try:
+        with os.scandir(folder) as entries:
+            return any(entry.name != ".DS_Store" for entry in entries)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
+def _holds_engine_state(folder: Path) -> bool:
+    try:
+        return any(os.path.lexists(folder / name) for name in ENGINE_STATE)
+    except OSError:
+        return False
+
+
+def engine_dir(default: Path, user_home: Path | None = None) -> Path:
+    """Where the bundled engine keeps its own state (its log, prompt cache, settings and
+    key, HOME and TMPDIR): ``default``, ~/.moe/engine, which is inside the vault when it
+    is on. The one exception is a Mac whose vault an older Harbor turned on, which
+    moved the whole engine folder out: until that state has moved into the vault
+    (move_engine_state_in), the engine keeps using it where it is, so nothing is lost
+    and nothing starts over."""
+    outside = outside_engine_dir(user_home)
+    if outside is None or outside == default or os.path.lexists(default):
+        return default
+    return outside if _holds_engine_state(outside) else default
+
+
+def models_dir(default: Path, user_home: Path | None = None) -> Path:
+    """Where the bundled engine's models go: ``default`` (in the engine's own folder),
+    or, while the vault is on, the folder outside it, so tens of GB of models that are
+    not personal data never fill the vault. Every download lands here."""
+    outside = outside_engine_dir(user_home)
+    return default if outside is None else outside / "models"
+
+
+def models_left_inside(default: Path, user_home: Path | None = None) -> Path | None:
+    """``default`` (~/.moe/engine/models) while the vault is on and it still holds
+    models, else None. A vault an older Harbor turned on before the engine had a folder
+    recorded none, so the models downloaded since are inside it. They are never moved or
+    deleted: the engine lists this folder after models_dir, and setup and the download
+    checks look in it too, so none of them is downloaded again."""
+    outside = outside_engine_dir(user_home)
+    if outside is None or outside / "models" == default or not _holds_models(default):
+        return None
     return default
+
+
+# --------------------------------------------------------------------------
+# Moving an older Harbor's engine state into the vault
+# --------------------------------------------------------------------------
+
+# The copy being made, at the top of ~/.moe; one a stopped start left is thrown away. It
+# holds a copy of the engine's settings and key, so it is a credential root in the tool
+# policy (service/safety/policy._credential_roots), as the engine's own key is.
+MOVING_IN = ".engine-moving-in"
+# The engine's prompt cache and logs inside base/: never moved in as links, or the engine
+# would go on writing them in plain files wherever the link points (HarborVault.engineLinksRefused).
+_LINKS_IN_BASE = ("base/cache", "base/logs")
+# In ~/.moe/engine once the copy is in place: what is still to delete from the folder outside.
+MOVED_IN = ".moved-in.json"
+_SPACE_MARGIN = 512 * 1024 * 1024
+
+
+def move_engine_state_in(user_home: Path | None = None, engine_running=None) -> str | None:
+    """Moves the bundled engine's own state (ENGINE_STATE: its log, prompt cache,
+    settings and key, HOME and TMPDIR) from the folder outside the vault into
+    ~/.moe/engine, on a Mac whose vault an older Harbor turned on, which moved the
+    whole engine folder out. The service the app launched runs it at start, before
+    anything resolves the engine's folder (service/main.py).
+
+    It never moves or deletes a model, or anything else in that folder, and does
+    nothing unless the vault is on and unlocked and the folder outside is Harbor's
+    own real folder. Any step can be cut short and run again. The state is copied
+    into ~/.moe/.engine-moving-in and checked file by file (SHA-256). That copy is
+    renamed to ~/.moe/engine in one step, carrying a note of what to delete outside,
+    and only then is the state outside deleted; a start that finds the note finishes
+    the deleting. Until the rename, the engine keeps using the folder outside
+    (engine_dir). Nothing moves while an engine may still run from there, or without
+    the space for a second copy.
+
+    Returns what happened (also written to the log), or None when there was nothing
+    to do."""
+    try:
+        outcome = _move_engine_state_in(user_home, engine_running or _engine_running)
+    except Exception as exc:  # noqa: BLE001 — the service starts on the older layout instead
+        outcome = f"not moved in ({type(exc).__name__}); the engine keeps using the folder outside"
+    if outcome:
+        print(f"[vault] the engine's log and prompt cache: {outcome}", file=sys.stderr, flush=True)
+    return outcome
+
+
+def _move_engine_state_in(user_home: Path | None, engine_running) -> str | None:
+    if not applies():
+        return None
+    user_home = Path.home() if user_home is None else Path(user_home)
+    state = read_state(user_home)
+    if not state or state.get("state") != "active" or not is_unlocked(state, user_home):
+        return None
+    outside = outside_engine_dir(user_home)
+    if outside is None or not os.path.lexists(outside):
+        return None
+    home = user_home / ".moe"
+    inside = home / "engine"
+    if not _harbors_own_folder(outside, user_home):
+        return "left where it is: the folder outside isn't Harbor's own" if _holds_engine_state(outside) else None
+    if os.path.lexists(inside):
+        odd = _not_the_vaults_own(inside, outside)
+        if odd:
+            # engine_dir still uses it, so the engine may run on the folder outside through
+            # it: what is there may be live, never a stale copy, and no note seen through it counts.
+            return f"left where it is: {odd}" if _holds_engine_state(outside) else None
+    note = inside / MOVED_IN
+    if os.path.lexists(note):
+        return _delete_outside(outside, note)
+    if os.path.lexists(inside):
+        return _erase_stale_outside(outside, inside, engine_running) if _holds_engine_state(outside) else None
+    names = [name for name in ENGINE_STATE if os.path.lexists(outside / name)]
+    if not names:
+        return None
+    # base itself first: base/cache is never looked at through a linked base.
+    linked = ([name for name in names if os.path.islink(outside / name)]
+              + [rel for rel in _LINKS_IN_BASE if os.path.islink(outside / rel)])
+    if linked:
+        # Copied as a link, it would still point at plain files: the engine keeps using it there.
+        return f"left where it is: {linked[0]} in the folder outside is a link"
+    if engine_running(outside):
+        return "waiting: an engine may still be running from the folder outside"
+    stage = home / MOVING_IN
+    try:
+        if os.path.lexists(stage):
+            _remove(stage)      # an unfinished copy: nothing outside was deleted before the rename
+        needed = sum(_bytes(outside / name) for name in names) + _SPACE_MARGIN
+        if _free(home) < needed or _free(outside) < needed:
+            return "waiting: not enough free disk space"
+        stage.mkdir(mode=0o700)
+        for name in names:
+            _copy(outside / name, stage / name)
+        for name in names:
+            if _listing(outside / name) != _listing(stage / name):
+                raise OSError(errno.EIO, f"the copy of {name} differs")
+        _write_note(stage / MOVED_IN, names)
+        os.sync()
+        os.rename(stage, inside)
+        os.sync()
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            if os.path.lexists(stage):
+                _remove(stage)
+        return f"not moved in ({type(exc).__name__}); the engine keeps using the folder outside"
+    return _delete_outside(outside, note)
+
+
+def _harbors_own_folder(folder: Path, user_home: Path) -> bool:
+    """The real folder where the app keeps the engine outside the vault, owned by this
+    user: never a link, never another folder a record might name."""
+    try:
+        info = folder.lstat()
+        expected = support_dir(user_home).parent.resolve(strict=True) / "engine"
+        return (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+                and folder.resolve(strict=True) == expected)
+    except (OSError, RuntimeError):
+        return False
+
+
+def _not_the_vaults_own(inside: Path, outside: Path) -> str | None:
+    """Why ~/.moe/engine, which exists, isn't the engine's own real folder in the vault, or
+    None when it is: a link (to the folder outside, say), anything but a folder, or the
+    folder outside itself. Read without following a link."""
+    try:
+        info = inside.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            return "~/.moe/engine is a link"
+        if not stat.S_ISDIR(info.st_mode):
+            return "~/.moe/engine isn't a real folder"
+        if os.path.samefile(inside, outside):
+            return "~/.moe/engine is the folder outside"
+    except OSError:
+        return "~/.moe/engine can't be read"
+    return None
+
+
+def _reaches_outside(inside: Path, outside: Path) -> str | None:
+    """Why the engine, using ~/.moe/engine (a real folder), may still read and write the
+    folder outside through it, or None: ~/.moe/engine lies in the folder outside (by file
+    identity), or one of its own entries (ENGINE_STATE) is a link or holds one anywhere
+    further down, wherever it points. A link's target is never judged by its spelling:
+    another letter case, /System/Volumes/Data, or a second link beside them reaches the
+    same files. Harbor makes no link there (base holds the settings, per-model settings,
+    prompt cache and logs; home and tmp the engine's HOME and TMPDIR files), so only one
+    made by hand stops the erase. What is outside may then be live, never a stale copy.
+    Read without following a link; what can't be read counts as reaching it."""
+    try:
+        there = os.stat(outside)
+        real = Path(os.path.realpath(inside))
+        if any(os.path.samestat(os.stat(folder), there) for folder in (real, *real.parents)):
+            return "~/.moe/engine is in the folder outside"
+        for name in ENGINE_STATE:
+            entry = inside / name
+            try:
+                mode = entry.lstat().st_mode
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(mode):
+                return f"~/.moe/engine/{name} is a link"
+            if not stat.S_ISDIR(mode):
+                continue
+            for folder, dirs, files in os.walk(entry, followlinks=False, onerror=_raise):
+                for item in dirs + files:
+                    path = os.path.join(folder, item)
+                    if stat.S_ISLNK(os.lstat(path).st_mode):
+                        return f"~/.moe/engine/{os.path.relpath(path, inside)} is a link"
+    except OSError:
+        return "~/.moe/engine can't be read"
+    return None
+
+
+def _delete_outside(outside: Path, note: Path) -> str:
+    """The second half of a move: delete what the note lists from the folder outside,
+    then the note. Only names in ENGINE_STATE, so never a model, and nothing while the
+    engine may reach the folder outside through ~/.moe/engine (_reaches_outside): the
+    note stays, so a later start tries again."""
+    linked = _reaches_outside(note.parent, outside)
+    if linked:
+        return f"left where it is: {linked}"
+    try:
+        listed = json.loads(note.read_text())
+    except (OSError, ValueError):
+        listed = None
+    if not isinstance(listed, list):
+        listed = ENGINE_STATE     # the note is written before the rename: the copy is in place
+    names = [name for name in ENGINE_STATE if name in listed]
+    left = []
+    for name in names:
+        path = outside / name
+        if not os.path.lexists(path):
+            continue
+        try:
+            _remove(path)
+        except OSError:
+            left.append(name)
+    if left:
+        return "moved in; still to delete from the folder outside: " + ", ".join(left)
+    with contextlib.suppress(FileNotFoundError):
+        note.unlink()
+    return "moved in"
+
+
+def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
+    """~/.moe/engine is already in the vault and in use, and engine_dir never reads the
+    folder outside again, so the older state there is only a plain copy: its log and
+    prompt cache, and its settings and API key, HOME, TMPDIR, pid file and records too.
+    Once no engine may run from there, every ENGINE_STATE entry outside is erased, each
+    as _delete_outside erases it: a link only as a link, never what it points at, and
+    never a folder holding another file system. Models, and anything else in that
+    folder, are never touched, and nothing is erased while the engine may reach the
+    folder outside through a link in ~/.moe/engine (_reaches_outside). What can't be
+    erased is named and tried at the next start."""
+    linked = _reaches_outside(inside, outside)
+    if linked:
+        return f"left where it is: {linked}"
+    if engine_running(outside):
+        return ("left where it is: ~/.moe/engine is already in the vault, and an engine may still run "
+                "from the folder outside")
+    left = []
+    for name in ENGINE_STATE:
+        path = outside / name
+        try:
+            if os.path.lexists(path):
+                _remove(path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            left.append(name)
+    if left:
+        return "~/.moe/engine was already in the vault; still to erase from the folder outside: " + ", ".join(left)
+    return "erased from the folder outside: ~/.moe/engine was already in the vault"
+
+
+def _remove(path: Path) -> None:
+    """Delete one entry without following a link. A folder holding another file system
+    (a mount point) is refused, not entered."""
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        path.unlink()
+        return
+    if not shutil.rmtree.avoids_symlink_attacks:
+        raise OSError(errno.ENOTSUP, "symlink-safe removal unavailable")
+    for folder, _dirs, _files in os.walk(path, followlinks=False):
+        if os.lstat(folder).st_dev != info.st_dev:
+            raise OSError(errno.EXDEV, "another file system is mounted inside")
+    shutil.rmtree(path)
+
+
+def _not_data(folder: str, names: list[str]) -> list[str]:
+    """Sockets, pipes and devices: never copied. (The app's move-in into the vault copies
+    with ditto, which would block on a pipe, so it refuses to start while ~/.moe holds
+    any of them: HarborVault.firstSpecialEntry.)"""
+    skipped = []
+    for name in names:
+        mode = os.lstat(os.path.join(folder, name)).st_mode
+        if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
+            skipped.append(name)
+    return skipped
+
+
+def _copy(source: Path, target: Path) -> None:
+    """One entry, links as links, with its modes and times."""
+    mode = source.lstat().st_mode
+    if stat.S_ISLNK(mode):
+        os.symlink(os.readlink(source), target)
+    elif stat.S_ISDIR(mode):
+        shutil.copytree(source, target, symlinks=True, ignore=_not_data)
+    elif stat.S_ISREG(mode):
+        shutil.copy2(source, target, follow_symlinks=False)
+
+
+def _raise(error: OSError) -> None:
+    raise error
+
+
+def _listing(root: Path) -> dict[str, tuple]:
+    """Every folder, link and file at and under ``root`` (``root`` itself as ""): its
+    kind, a link's target, a file's size and SHA-256. Sockets and pipes are not data."""
+    found: dict[str, tuple] = {}
+
+    def add(path: Path, rel: str) -> None:
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            found[rel] = ("folder",)
+        elif stat.S_ISLNK(info.st_mode):
+            found[rel] = ("link", os.readlink(path))
+        elif stat.S_ISREG(info.st_mode):
+            digest = hashlib.sha256()
+            with open(path, "rb") as source:
+                for chunk in iter(lambda: source.read(1 << 20), b""):
+                    digest.update(chunk)
+            found[rel] = ("file", info.st_size, digest.hexdigest())
+
+    add(root, "")
+    if stat.S_ISDIR(root.lstat().st_mode):
+        for folder, dirs, files in os.walk(root, followlinks=False, onerror=_raise):
+            for name in dirs + files:
+                path = Path(folder) / name
+                add(path, str(path.relative_to(root)))
+    return found
+
+
+def _bytes(root: Path) -> int:
+    """The size of the files at and under ``root``, not following links."""
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        return info.st_size if stat.S_ISREG(info.st_mode) else 0
+    total = 0
+    for folder, _dirs, files in os.walk(root, followlinks=False, onerror=_raise):
+        for name in files:
+            entry = os.lstat(os.path.join(folder, name))
+            total += entry.st_size if stat.S_ISREG(entry.st_mode) else 0
+    return total
+
+
+def _free(path: Path) -> int:
+    info = os.statvfs(path)
+    return info.f_bavail * info.f_frsize
+
+
+def _write_note(path: Path, names: list[str]) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        json.dump(names, out)
+        out.flush()
+        os.fsync(out.fileno())
+
+
+def _command_of(pid: int) -> str | None:
+    """A process's command line, or None when it can't be read (harbor_reset's rule)."""
+    import subprocess
+    try:
+        done = subprocess.run(["/bin/ps", "-ww", "-p", str(pid), "-o", "command="],
+                              capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() if done.returncode in (0, 1) else None
+
+
+def _engine_running(folder: Path) -> bool:
+    """Whether engine.pid in this folder may still name a running engine, by the rule
+    engine.manager.reap_orphan kills by. One that can't be told counts as running:
+    nothing is copied while it might be writing."""
+    if not os.path.lexists(folder / "engine.pid"):
+        return False
+    from service.engine.manager import recorded_engine
+    record = recorded_engine(folder / "engine.pid", folder / "base", None, command_of=_command_of)
+    return record is not None and record[1] is not False

@@ -12,6 +12,11 @@ All notable changes to Harbor are documented here.
 - **Privacy policy, terms and third-party notices**: [PRIVACY.md](PRIVACY.md), [TERMS.md](TERMS.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), plus a NOTICE file, [SUPPORT.md](SUPPORT.md) and a code of conduct. Records of where Harbor stands under the EU AI Act and export rules are in [docs/ai-act.md](docs/ai-act.md) and [docs/export-compliance.md](docs/export-compliance.md).
 
 ### Fixed
+- **Encrypted vault: Turn On now works on the builds Harbor ships.** The vault key could not be saved, so turning the vault on always failed. The key is now kept in your login keychain, trusted only for Harbor.
+- With the encrypted vault on, the built-in engine's log, prompt cache, settings and key are now kept inside the vault; only the downloaded models stay outside. A vault turned on by an older build is brought in line the next time Harbor starts.
+- Models downloaded after the encrypted vault is turned on no longer land inside the vault image.
+- Reset Harbor with the encrypted vault on no longer reports a failed reset because of the folders macOS itself keeps on the vault's volume.
+- If turning the encrypted vault on is interrupted, Harbor no longer deletes the vault and its key unless your plain copy is back in place, and it locks the vault on every way out of the app.
 - **Google sign-in is not read-only.** Since 0.1.9 it includes read and write access to Google Tasks, so Harbor can add and complete your tasks. The README still called it read-only; it now says so.
 - Harbor now asks before reading a key, token or private file even when the path is written with the /System/Volumes/Data prefix.
 - With a cloud model on, a short first name sent on its own (for example a one-word reply) is now hidden from the provider like any other known name.

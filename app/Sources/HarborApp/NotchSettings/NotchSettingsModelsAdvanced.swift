@@ -219,8 +219,13 @@ struct NotchSettingsModelsAdvanced: View {
         .accessibilityElement(children: .contain)
     }
 
+    /// Harbor's own folders are listed first, where downloads go, and, with the encrypted vault
+    /// on, last: models an older Harbor let the engine download into the vault, which never get
+    /// downloads (service/advanced_settings.folder_listing). Only the first is Harbor's downloads.
     private func folderTitle(_ folder: AdvancedSettingsState.Folder, index: Int) -> String {
-        if folder.own { return "Harbor's downloads" }
+        if folder.own {
+            return index == 0 ? "Harbor's downloads" : "Left in the vault (not used for downloads)"
+        }
         return index == 1 ? "Model folder" : "Other folder"
     }
 

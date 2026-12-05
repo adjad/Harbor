@@ -4,6 +4,7 @@ offer a download. Synthetic: fake model folders under tmp_path, fake /v1/models
 answers, stubbed oMLX CLI; no network, port, engine or real ~/.omlx is touched."""
 import asyncio
 import json
+import os
 from pathlib import Path
 
 import httpx
@@ -23,6 +24,31 @@ LING = catalog.LING_Q6.id
 @pytest.fixture(autouse=True)
 def _modern_host(monkeypatch):
     monkeypatch.setattr(guide, "host_macos_major", lambda: 26)
+
+
+def _engine_folder(monkeypatch, folder: Path) -> None:
+    """Harbor's engine folder for a test, its models in folder/models. They follow
+    engine_data_dir only while the encrypted vault doesn't apply, which it never does
+    under HARBOR_HOME: kept as the suite set it, or set here when it isn't, so the models
+    folder of a vault in the real home is never read."""
+    import service.engine.mode as mode
+    monkeypatch.setattr(mode, "engine_data_dir", lambda: folder)
+    monkeypatch.setenv("HARBOR_HOME", os.environ.get("HARBOR_HOME") or str(folder / "harbor-home"))
+
+
+def _vault_in_the_home(monkeypatch, user: Path) -> Path:
+    """A home whose encrypted vault is on, as on a Mac running the suite without its
+    HARBOR_HOME: its record names a models folder outside the vault, holding the tuned
+    Gemma. Returns that models folder."""
+    outside = user / "Library" / "Application Support" / "Harbor" / "engine"
+    _model(outside / "models", "Neo-Arid", TUNED)
+    record = outside.parent / "Vault" / "vault.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"schema_version": 1, "state": "active", "mountpoint": str(user / ".moe"),
+                                  "engine": str(outside), "models_only": True}))
+    monkeypatch.setenv("HOME", str(user))
+    monkeypatch.delenv("HARBOR_HOME", raising=False)
+    return outside / "models"
 
 
 def _model(root: Path, *parts: str, shards: int = 1, present: int | None = None,
@@ -116,13 +142,15 @@ def test_external_mode_never_lists_a_folder(monkeypatch):
     assert main._models_on_disk() == []
 
 
-def test_bundled_mode_looks_only_in_harbors_engine_folder(monkeypatch, tmp_path):
+@pytest.mark.parametrize("vault_in_the_home", [False, True])
+def test_bundled_mode_looks_only_in_harbors_engine_folder(monkeypatch, tmp_path, vault_in_the_home):
     import service.config as config
-    import service.engine.mode as mode
     import service.main as main
     import service.setup.local_models as local_models
+    if vault_in_the_home:                           # never this test's folder, never read
+        _vault_in_the_home(monkeypatch, tmp_path / "user")
     monkeypatch.setattr(main, "is_bundled", lambda: True)
-    monkeypatch.setattr(mode, "engine_data_dir", lambda: tmp_path / "engine")
+    _engine_folder(monkeypatch, tmp_path / "engine")
     monkeypatch.setattr(config, "omlx_settings", lambda: {"model": {"model_dirs": [str(tmp_path / "Desktop")]}})
     seen = []
     monkeypatch.setattr(local_models, "catalogue_models_on_disk",
@@ -152,8 +180,7 @@ def _fresh(monkeypatch, main, *, client, bundled, model_dirs):
     monkeypatch.setattr(main, "_omlx_installed", lambda: True)
     monkeypatch.setattr(main, "_omlx_model_dir", lambda: str(model_dirs[0]))
     monkeypatch.setattr(main, "is_bundled", lambda: bundled)
-    import service.engine.mode as engine_mode
-    monkeypatch.setattr(engine_mode, "engine_data_dir", lambda: Path(model_dirs[0]).parent)
+    _engine_folder(monkeypatch, Path(model_dirs[0]).parent)
     monkeypatch.setattr(main, "_omlx_admin_url", lambda: "http://127.0.0.1:8000/admin")
     monkeypatch.setattr(main, "current_hardware", lambda: Hardware("Apple M5 Pro", 24))
     monkeypatch.setattr(main, "models_config", lambda: {})          # fresh: nothing saved

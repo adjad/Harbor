@@ -36,6 +36,9 @@ ENGINE_PROCESS_TITLE = "omlx-server"
 # engine.log is appended to on every start and the engine never trims it. A start that finds
 # it above this size sets it aside as engine.log.1, replacing the one before: two files at most.
 LOG_ROTATE_BYTES = 20 * 1024 * 1024
+# The prompt cache's size cap a first start writes: service/omlx_cache.CAP_TEXT (that module
+# reads Harbor's config, too heavy to import here).
+CACHE_CAP_TEXT = "2GB"
 
 
 class EngineError(RuntimeError):
@@ -77,7 +80,22 @@ class EngineLayout:
 
     @property
     def models_dir(self) -> Path:
+        """models/ beside the engine's state, except for Harbor's own engine with the
+        encrypted vault on: its models stay outside the vault (mode.engine_models_dir)."""
+        from . import mode
+        if self.data_dir == mode.engine_data_dir():
+            return mode.engine_models_dir()
         return self.data_dir / "models"
+
+    @property
+    def model_folders(self) -> list[Path]:
+        """Harbor's own model folders: models_dir first, where downloads go, then, for
+        Harbor's own engine with the vault on, models an older Harbor let it download into
+        the vault (mode.engine_model_dirs)."""
+        from . import mode
+        if self.data_dir == mode.engine_data_dir():
+            return mode.engine_model_dirs()
+        return [self.models_dir]
 
     @property
     def settings_path(self) -> Path:
@@ -460,7 +478,8 @@ class EngineManager:
 
     # -- pure builders (unit-testable, no side effects) -------------------------------
     def model_dirs(self) -> list[Path]:
-        return [self.layout.models_dir, *map(Path, self.extra_model_dirs)]
+        own = self.layout.model_folders
+        return [*own, *(Path(d) for d in self.extra_model_dirs if Path(d) not in own[1:])]
 
     def command(self) -> list[str]:
         prefix = list(self.launcher) if self.launcher else [
@@ -492,6 +511,12 @@ class EngineManager:
         kept = [d for d in _saved_model_dirs(existing) if d in listed or d not in earlier]
         merged = merge_owned(existing, engine_settings(
             self.port, self.api_key, self.model_dirs(), user_dirs=kept))
+        # A first start gets the prompt cache's cap before oMLX can write "auto": that follows
+        # the free space the engine sees, which inside the encrypted vault is the image's
+        # (up to 256 GB), not the disk's. service/omlx_cache.ensure_cap keeps it there later.
+        cache = merged.setdefault("cache", {})
+        if isinstance(cache, dict):
+            cache.setdefault("ssd_cache_max_size", CACHE_CAP_TEXT)
         if earlier != listed or not dirs_record.exists():
             _write_private(dirs_record, json.dumps(listed))
         self.prepared_dirs = listed
@@ -555,8 +580,10 @@ class EngineManager:
         os.fchmod(fd, 0o600)          # a log from an earlier run may have been created looser
         log = open(fd, "ab")
         try:
+            # "/" rather than its data folder: a working folder inside the encrypted vault
+            # would hold the vault open, and every path the engine is given is absolute.
             self._proc = subprocess.Popen(
-                self.command(), env=self.environment(), cwd=str(self.layout.data_dir),
+                self.command(), env=self.environment(), cwd="/",
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
         finally:
             log.close()

@@ -147,7 +147,7 @@ def _stranded_roles(config: dict, overlay: dict) -> dict:
         if base not in roles.values():
             return config
         from service.engine.downloads import check_failed
-        found = catalogue_models_on_disk([mode.engine_data_dir() / "models"], wanted=(base, *tuned))
+        found = catalogue_models_on_disk(mode.engine_model_dirs(), wanted=(base, *tuned))
         # Setup refuses a pinned download whose files differ from the tested ones, so the
         # roles must not move onto it either (cached_only: never hash a multi-GB file here).
         found = [m for m in found if not check_failed(m, cached_only=True)]

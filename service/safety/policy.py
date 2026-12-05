@@ -1112,13 +1112,21 @@ def _credential_roots() -> list[Path]:
                  "org.mozilla.firefox", "org.mozilla.Thunderbird", "com.google.Chrome",
                  "org.chromium.Chromium", "com.brave.Browser", "com.microsoft.Edge"))]
     from service.engine.mode import engine_data_dir
-    roots.append(engine_data_dir() / "base" / "settings.json")  # outside ~/.moe with the vault on
+    roots.append(engine_data_dir() / "base" / "settings.json")
+    # With the vault on, the engine's key is inside it. On a Mac whose vault an older Harbor
+    # turned on, it stays in the engine folder outside the vault until it has moved in.
+    from service.vault import outside_engine_dir, support_dir
+    outside = outside_engine_dir(home)
+    if outside is not None:
+        roots.append(outside / "base" / "settings.json")
     # The vault's record (service/vault.py): rewriting it could point the engine elsewhere
     # or mark a locked vault as open.
-    from service.vault import support_dir
     roots.append(support_dir(home))
     for moe in dict.fromkeys((MOE_DIR, home / ".moe")):
         roots += [moe / "engine" / "base" / "settings.json",
+                  # An older layout's engine state on its way into the vault, its key included
+                  # (service/vault.MOVING_IN); a start cut short can leave it for a later one.
+                  moe / ".engine-moving-in",
                   moe / "gmail.json", moe / "mcp.json", moe / "google_workspace",
                   moe / "grants.json", moe / "access_mode.json",
                   # "Let Harbor act for me" (service/proactive/acting.py): writing it would give, or
@@ -1141,7 +1149,7 @@ _SHELL_SECRET = [
     r"\bphone_gateway\b", r"\bgateway-link\.key\b",
     r"(?<![\w-])\.(?:npmrc|pypirc|git-credentials|bash_history|zsh_history)(?![\w-])",
     r"(?<![\w-])\.(?:docker/config\.json|kube/config)\b", r"\.omlx/settings\.json\b",
-    r"\bengine/base/settings\.json\b",
+    r"\bengine/base/settings\.json\b", r"\.engine-moving-in\b",
 ]
 # The ~/.moe folder itself (not a file in it): moving or replacing it swaps
 # grants.json and access_mode.json without naming them (#409 audit). Any run

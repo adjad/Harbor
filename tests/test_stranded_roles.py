@@ -1,5 +1,8 @@
 """0.5.0: code-default roles name base Gemma, which is no longer offered. A built-in-engine
 Mac with no roles of its own and only Harbor's tuned Gemma on disk must not be pointed at base."""
+import json
+import os
+
 import pytest
 
 from service import config
@@ -15,6 +18,10 @@ ROLES = {"fast": BASE, "agent": BASE, "general": BASE, "vision": BASE, "coder": 
 def engine(tmp_path, monkeypatch):
     monkeypatch.setattr(mode, "is_bundled", lambda: True)
     monkeypatch.setattr(mode, "engine_data_dir", lambda: tmp_path)
+    # Harbor's models folder follows engine_data_dir only while the encrypted vault doesn't
+    # apply, which it never does under HARBOR_HOME: kept as the suite set it, or set here when
+    # it isn't, so the models folder of a vault in the real home is never read.
+    monkeypatch.setenv("HARBOR_HOME", os.environ.get("HARBOR_HOME") or str(tmp_path / "harbor-home"))
     monkeypatch.setattr(hardware, "current_hardware", lambda: hardware.Hardware("Test chip", 16))
     # The pinned-file check hashes multi-GB files; these folders are dummies, so it is stubbed
     # here and exercised for real in the tests that name it.
@@ -110,6 +117,26 @@ def test_base_on_disk_keeps_base(engine):
 
 def test_nothing_on_disk_keeps_base(engine):
     assert _resolved()["fast"] == BASE
+
+
+def test_a_vault_in_the_home_is_never_looked_in(tmp_path, monkeypatch, request):
+    """Run without the suite's HARBOR_HOME on a Mac with the encrypted vault on, the home's
+    vault record names a models folder outside the vault. A test sees only its own folder."""
+    user = tmp_path / "user"
+    outside = user / "Library" / "Application Support" / "Harbor" / "engine"
+    weights = outside / "models" / "Neo-Arid" / TUNED
+    weights.mkdir(parents=True)
+    (weights / "config.json").write_text("{}")
+    (weights / "model.safetensors").write_bytes(b"x" * 16)
+    record = outside.parent / "Vault" / "vault.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"schema_version": 1, "state": "active", "mountpoint": str(user / ".moe"),
+                                  "engine": str(outside), "models_only": True}))
+    monkeypatch.setenv("HOME", str(user))
+    monkeypatch.delenv("HARBOR_HOME", raising=False)
+    request.getfixturevalue("engine")               # after the home is set up, as a test's fixture runs
+    assert mode.engine_model_dirs() == [tmp_path / "models"]
+    assert _resolved()["fast"] == BASE, "the vault's models are not this test's"
 
 
 def test_the_persons_own_roles_are_never_changed(engine):
