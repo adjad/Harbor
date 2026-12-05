@@ -9,6 +9,7 @@ import os
 import signal
 import struct
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -44,7 +45,17 @@ def _script(folder: Path) -> Path:
 
 
 def _started(pid: int) -> float | None:
-    """When process `pid` started (sysctl KERN_PROC_PID), or None if there is none."""
+    """When process `pid` started (sysctl KERN_PROC_PID, or /proc on Linux), or None if there is none."""
+    if sys.platform.startswith("linux"):
+        try:
+            raw = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            return None
+        # Field 22 is the start in clock ticks since boot; split after the ")" that
+        # ends the command name, which may itself contain spaces.
+        ticks = int(raw.rsplit(")", 1)[1].split()[19])
+        boot = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+        return boot + ticks / os.sysconf("SC_CLK_TCK")
     mib = (ctypes.c_int * 4)(1, 14, 1, pid)          # CTL_KERN, KERN_PROC, KERN_PROC_PID
     buf, size = ctypes.create_string_buffer(1024), ctypes.c_size_t(1024)
     if _libc.sysctl(mib, 4, buf, ctypes.byref(size), None, 0) != 0 or size.value == 0:

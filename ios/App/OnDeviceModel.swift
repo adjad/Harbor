@@ -176,19 +176,21 @@ final class OnDeviceModel {
 
     private func runMacDownload(gateway: GatewayClient) async {
         do {
-            let bundles = try await gateway.models()
-            let offered = bundles.filter(\.isSafe)
-            let runnable = offered.filter { OnDeviceModelKind(modelType: $0.modelType) != nil }
-            let preferred = Self.recommendedKind
-            guard let bundle = runnable.first(where: { OnDeviceModelKind(modelType: $0.modelType) == preferred })
-                    ?? runnable.first,
-                  let kind = OnDeviceModelKind(modelType: bundle.modelType)
-            else {
-                state = .failed(bundles.isEmpty
-                    ? "Your Mac isn't offering a model. Start the gateway with --model <model folder>."
-                    : offered.isEmpty
-                        ? "Your Mac offered a model with unsafe file names, so nothing was downloaded."
-                        : "Your Mac offered a model Harbor can't run on iPhone. Offer a Gemma 4 or Ling folder.")
+            let bundle: ModelBundle, kind: OnDeviceModelKind
+            switch MacCopyChoice.choose(from: try await gateway.models(), physicalMemory: Self.physicalMemory) {
+            case .copy(let chosen, let chosenKind):
+                (bundle, kind) = (chosen, chosenKind)
+            case .nothingOffered:
+                state = .failed("Your Mac isn't offering a model. Start the gateway with --model <model folder>.")
+                return
+            case .unsafeNames:
+                state = .failed("Your Mac offered a model with unsafe file names, so nothing was downloaded.")
+                return
+            case .cantRun:
+                state = .failed("Your Mac offered a model Harbor can't run on iPhone. Offer a Gemma 4 or Ling folder.")
+                return
+            case .tooLarge(let smallest):
+                state = .failed(DownloadError.doesNotFit(smallest).localizedDescription)
                 return
             }
             let files = kind.filesToDownload(from: bundle)
@@ -213,6 +215,7 @@ final class OnDeviceModel {
     private func runPinnedDownload(_ pinned: PinnedModel) async {
         do {
             guard pinned.isValid else { throw DownloadError.badManifest }
+            guard pinned.kind.fits(physicalMemory: Self.physicalMemory) else { throw DownloadError.doesNotFit(pinned.kind) }
             try await install(id: pinned.id, kind: pinned.kind, files: pinned.files, source: "the expected copy") { file in
                 guard let url = pinned.url(for: file.name) else { throw DownloadError.badManifest }
                 // Wi-Fi only, and redirects only to Hugging Face's own hosts.
@@ -322,6 +325,7 @@ final class OnDeviceModel {
         case unsafePath(String)
         case noSpace(OnDeviceModelKind, Int64)
         case badManifest
+        case doesNotFit(OnDeviceModelKind)
 
         var errorDescription: String? {
             switch self {
@@ -331,6 +335,8 @@ final class OnDeviceModel {
             case .noSpace(let kind, let bytes):
                 "Not enough free space: \(kind.shortName) needs \(OnDeviceModel.format(bytes)) plus 1 GB."
             case .badManifest: "This build's model list is invalid, so nothing was downloaded."
+            case .doesNotFit(let kind):
+                "\(kind.displayName) needs an iPhone with \(kind.minimumMemoryName) of memory, so nothing was downloaded."
             }
         }
     }

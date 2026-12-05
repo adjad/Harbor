@@ -68,6 +68,10 @@ def test_default_is_external() -> None:
 
 
 def test_bundled_is_isolated() -> None:
+    if sys.platform != "darwin":
+        # The probe is a fresh interpreter, which sees Linux and never selects the Mac engine.
+        print("  SKIP (macOS only): the bundled oMLX engine is selectable only on a Mac")
+        return
     with tempfile.TemporaryDirectory() as t:
         home = Path(t)
         base = home / "engine" / "base"
@@ -92,8 +96,11 @@ def test_config_and_bad_values() -> None:
         (engine / "py/bin").mkdir(parents=True)
         (engine / "py/bin/python3").write_text("")
         (engine / "ENGINE.json").write_text(json.dumps({"minimum_macos": "11.0"}))
-        check("overlay selects bundled when the engine is staged",
-              probe(home, HARBOR_ENGINE_ROOT=str(engine))["mode"] == "bundled")
+        if sys.platform == "darwin":
+            check("overlay selects bundled when the engine is staged",
+                  probe(home, HARBOR_ENGINE_ROOT=str(engine))["mode"] == "bundled")
+        else:
+            print("  SKIP (macOS only): the bundled oMLX engine is selectable only on a Mac")
         check("env beats overlay", probe(home, HARBOR_ENGINE_MODE="external-omlx")["mode"] == "external-omlx")
         check("junk value falls back", probe(home, HARBOR_ENGINE_MODE="turbo")["mode"] == "external-omlx")
 

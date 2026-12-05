@@ -17,6 +17,9 @@ import artifact_signature as signatures
 import receiver
 import node_prep
 
+# The Mac mini receiver publishes with renameatx_np, a macOS-only libc call.
+needs_mac_rename=pytest.mark.skipif(sys.platform!='darwin',reason='macOS only: the Mac mini receiver uses renameatx_np(RENAME_EXCL), which Linux libc lacks')
+
 
 def test_zero_database_requires_explicit_new_state(tmp_path):
     root=tmp_path.resolve();source=root/'state';source.mkdir(mode=0o700)
@@ -66,6 +69,7 @@ def test_recovery_refuses_ambiguous_state(tmp_path,monkeypatch,failure):
     assert not (root/'new').exists()
 
 
+@needs_mac_rename
 def test_missing_ledger_requires_independent_high_water_and_is_idempotent(tmp_path):
     root=tmp_path.resolve();root.chmod(0o700)
     sentinel=root/'artifact-releases.json.lock';sentinel.write_bytes(b'1');sentinel.chmod(0o600)
@@ -105,6 +109,7 @@ def releases(root,count=4):
     return result
 
 
+@needs_mac_rename
 def test_reclaim_preserves_current_previous_state_and_ledger(tmp_path):
     root=tmp_path.resolve();ids=releases(root)
     report=receiver.release_inventory(root,now=100000)
@@ -155,6 +160,7 @@ def test_source_swap_cannot_change_external_bytes_or_permissions(tmp_path,monkey
     assert not (root/'new').exists()
 
 
+@needs_mac_rename
 def test_old_recovery_approval_cannot_reset_a_later_ledger_incident(tmp_path):
     root=tmp_path.resolve();root.chmod(0o700)
     sentinel=root/'artifact-releases.json.lock';sentinel.write_bytes(b'1');sentinel.chmod(0o600)
@@ -173,6 +179,7 @@ def test_old_recovery_approval_cannot_reset_a_later_ledger_incident(tmp_path):
     assert not ledger.exists()
 
 
+@needs_mac_rename
 @pytest.mark.parametrize('swap',['directory','file'])
 def test_reclaim_post_rename_substitution_preserves_unrelated_state(tmp_path,swap):
     root=tmp_path.resolve();ids=releases(root);rid=ids[0]
@@ -191,6 +198,7 @@ def test_reclaim_post_rename_substitution_preserves_unrelated_state(tmp_path,swa
     assert target.read_bytes()==b'unrelated'
 
 
+@needs_mac_rename
 def test_interrupted_reclamation_resumes_only_approved_remaining_tree(tmp_path):
     root=tmp_path.resolve();ids=releases(root);rid=ids[0]
     report=receiver.release_inventory(root,now=100000)
@@ -224,6 +232,7 @@ def test_management_recovery_holds_same_lock_as_restart(tmp_path,monkeypatch):
 
 
 
+@needs_mac_rename
 @pytest.mark.parametrize('boundary',[1,2])
 def test_interrupted_intent_publication_permits_fresh_reviewed_recovery(tmp_path,monkeypatch,boundary):
     root=tmp_path.resolve();root.chmod(0o700)

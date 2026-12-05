@@ -130,11 +130,11 @@ _TIMERS = re.compile(r"\b(?:timers?|alarms?|stopwatch)\b", re.I)
 _SCHEDULE_ITEMS = re.compile(r"\b(?:events?|meetings?|appointments?|class(?:es)?|calendar|remind\w*|"
                              r"to-?dos?|tasks?)\b", re.I)
 
-_SEND_CATEGORIES = frozenset({"email_send", "messages_send", "scheduled_send"})
+_SEND_CATEGORIES = frozenset({"email_send", "messages_send", "scheduled_send", "chats_send"})
 _DELETE_TOOLS = frozenset({"cancel_event", "clear_reminders", "clear_past_reminders", "delete_path",
                            "delete_knowledge", "cancel_scheduled_send", "clear_memory", "forget",
                            "delete_note"})
-_IMMEDIATE_SENDS = frozenset({"send_message", "send_email"})
+_IMMEDIATE_SENDS = frozenset({"send_message", "send_email", "send_chat"})
 
 
 def _words(text: str) -> set[str]:

@@ -13,6 +13,11 @@ class EndpointConfigurationError(ValueError):
     pass
 
 
+# The Linux build's managed local endpoint authenticates with the key file the
+# launcher wrote (service/hostplatform.py). Never accepted from configuration.
+LINUX_ENGINE_CREDENTIAL = "linux_engine"
+
+
 class ProviderCredentialError(EndpointConfigurationError):
     """A connected cloud provider's key could not be read from Keychain."""
 
@@ -75,6 +80,15 @@ class Endpoint:
                     or not is_local_provider_origin(self.base_url)):
                 raise EndpointConfigurationError("Anonymous access is limited to a loopback local provider")
             return ""
+        if self.credential_ref == LINUX_ENGINE_CREDENTIAL:
+            from service import hostplatform
+            if (purpose != "inference" or self.name != "local" or not self.managed
+                    or self.provider != "llama-server" or not hostplatform.IS_LINUX):
+                raise EndpointConfigurationError("The Linux engine's key is only for the Linux engine")
+            try:
+                return hostplatform.engine_key()
+            except hostplatform.EngineSettingsError as exc:
+                raise EndpointConfigurationError(str(exc)) from None
         if self.credential_ref == "local_omlx":
             if purpose != "inference" or self.name != "local" or not self.managed or not is_loopback(self.base_url):
                 raise EndpointConfigurationError("Local credentials require the managed loopback endpoint")
@@ -127,6 +141,8 @@ def endpoint_from_config(name: str, cfg: dict) -> Endpoint:
         raise EndpointConfigurationError(f"Inference endpoint {name} is disabled or invalid")
     from service.inference.providers import provider
     profile = provider(cfg.get("provider", "omlx"))
+    if profile.plain_engine:
+        raise EndpointConfigurationError("The llama-server profile is reserved for Harbor's Linux engine")
     if any(field in cfg for field in ("api_key", "token", "password", "headers")):
         raise EndpointConfigurationError("Use credential references, never inline provider secrets")
     api_prefix = cfg.get("api_prefix", profile.api_prefix)
@@ -162,6 +178,8 @@ def endpoint_from_config(name: str, cfg: dict) -> Endpoint:
     if not 0 < timeout <= 30:
         raise EndpointConfigurationError("readiness_timeout must be between 0 and 30 seconds")
     ref = str(cfg.get("credential_ref", "local_omlx" if managed else ""))
+    if ref == LINUX_ENGINE_CREDENTIAL:
+        raise EndpointConfigurationError("The Linux engine's key is never configured by reference")
     if name == "local_provider" and ref != "none":
         raise EndpointConfigurationError("Local providers must use anonymous credentials")
     if not managed and ref == "local_omlx":
@@ -171,7 +189,25 @@ def endpoint_from_config(name: str, cfg: dict) -> Endpoint:
     return Endpoint(name, url, ref, managed, timeout, profile.name, api_prefix)
 
 
+def linux_engine_endpoint() -> Endpoint:
+    """The Linux build's managed `local` endpoint: the llama-server the launcher started,
+    at HARBOR_ENGINE_URL, with the key from HARBOR_ENGINE_KEY_FILE. It stays managed so
+    the model-led Ask path, the fast and router roles and the background folds run as on
+    a Mac; the client speaks plain OpenAI-compatible HTTP to it (providers.plain_engine)."""
+    from service import hostplatform
+    try:
+        url = hostplatform.engine_url()
+        hostplatform.engine_key_file()
+    except hostplatform.EngineSettingsError as exc:
+        raise EndpointConfigurationError(str(exc)) from None
+    return Endpoint("local", url, LINUX_ENGINE_CREDENTIAL, True, 10.0, "llama-server", "/v1")
+
+
 def endpoint(name: str = "local") -> Endpoint:
+    from service import hostplatform
+    if name == "local" and hostplatform.IS_LINUX:
+        # Configuration never moves the Linux engine: only the launcher's address counts.
+        return linux_engine_endpoint()
     from service.config import models_config, omlx_base_url
     cfg = models_config().get("inference", {}).get("endpoints", {}).get(name)
     if cfg is None:

@@ -73,7 +73,13 @@ def test_sharpened_descriptions_did_not_grow_the_schema_budget():
                and not getattr(t.func, "__module__", "").startswith("service.skills")]
     # study_slides and study_make (Study's two Ask tools) add 191: 42,391.
     # 42,453 once the descriptions name the product "Harbor", two letters longer per mention.
-    assert sum(len(t.description or "") for t in builtin) <= 42_470  # +29: delete_note is a new tool ("Delete one note, by exact title.")
+    # +29: delete_note is a new tool ("Delete one note, by exact title."): 42,470.
+    # view_chats and send_chat (the connected chat apps, 99 built-ins) add 300 after
+    # trimming each to what routing needs: the apps, `app` required, the iMessage/SMS
+    # tool it is not, and that a send is always confirmed first. Per-argument notes
+    # moved to the argument descriptions: 42,770.
+    # +29: main's own descriptions grew inside its old spare before the merge: 42,799.
+    assert sum(len(t.description or "") for t in builtin) <= 42_799
 
 
 def test_retrieval_text_stays_pinned_so_rankings_do_not_move():

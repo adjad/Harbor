@@ -916,6 +916,20 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_study_store.py",
     "tests/test_study_api.py",
     "tests/test_study_connector.py",
+    # Connected chat platforms (service/platforms): scratch store and selection under the
+    # test's HARBOR_HOME, fake adapters, a stubbed Keychain reader and an in-process
+    # TestClient; no Keychain, network, WhatsApp, Slack or Discord.
+    "tests/test_platforms.py",
+    # Discord adapter: a faked Gateway and an httpx MockTransport; no network or Keychain.
+    "tests/test_platform_discord.py",
+    "tests/test_platform_slack.py",   # faked Slack Web API and Socket Mode; no network or Keychain
+    # WhatsApp adapter and native reader: invented records, a synthetic ChatStorage
+    # SQLite built by tests/WhatsAppReaderRegression.swift in a temp dir; no WhatsApp.
+    "tests/test_platform_whatsapp.py",
+    # Picked chats on the Brief, Day, Needs you and cross-app reads (chat_attention):
+    # scratch store and selection, fake connected adapters; no network or model.
+    "tests/test_platform_consumers.py",
+    "tests/test_delegate.py",  # People can ask Harbor: synthetic calendar, recorders, no model or network
     "tests/test_study_generate.py",
     "tests/test_study_canvas_parse.py",
     "tests/test_study_plan.py",
@@ -1057,6 +1071,18 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_brief_accuracy_check.py",
     # A Stop after a confirmed send leaves the turn saying it was sent: faked agent and bridge.
     "tests/test_stop_after_verified_send.py",
+    # Linux minimum build: host flags and the llama-server engine path against an
+    # in-process fake server; the shell's event parsing, lock, launcher (tiny fake
+    # engine and service scripts) and package layout over fake archives; the Linux
+    # locks against the macOS ones; the Linux skip list and runner reporting.
+    "tests/test_hostplatform.py",
+    "tests/test_llama_server_engine.py",
+    "tests/test_linux_shell_client.py",
+    "tests/test_linux_shell_lock.py",
+    "tests/test_linux_shell_launcher.py",
+    "tests/test_linux_packaging.py",
+    "tests/test_linux_locks.py",
+    "tests/test_linux_skips.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",
@@ -1122,6 +1148,8 @@ _NATIVE_GATE_DEPENDENCIES = {
     "native/ideate-routing-contract": "native/ideate-routing-compile",
     "native/mail-recache-contract": "native/mail-recache-compile",
     "native/panel-key-contract": "native/panel-key-compile",
+    "native/platform-selection-contract": "native/platform-selection-compile",
+    "native/whatsapp-reader-contract": "native/whatsapp-reader-compile",
     "native/model-use-groups-contract": "native/model-use-groups-compile",
     "native/advanced-settings-contract": "native/advanced-settings-compile",
     "native/access-probe-contract": "native/access-probe-compile",
@@ -1422,6 +1450,8 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
     ideate_routing = str(build_dir / "ideate-routing")
     mail_recache = str(build_dir / "mail-recache")
     panel_key = str(build_dir / "panel-key")
+    platform_selection = str(build_dir / "platform-selection")
+    whatsapp_reader = str(build_dir / "whatsapp-reader")
     model_use_groups = str(build_dir / "model-use-groups")
     advanced_settings = str(build_dir / "advanced-settings")
     access_probe = str(build_dir / "access-probe")
@@ -1622,6 +1652,31 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
             ],
         ),
         ("native/panel-key-contract", [panel_key]),
+        (
+            "native/platform-selection-compile",
+            [
+                TRUSTED_SWIFTC, "-parse-as-library", "-swift-version", "5",
+                "-module-cache-path", module_cache,
+                "app/Sources/HarborApp/PlatformSelectionSync.swift",
+                "tests/PlatformSelectionSyncChecks.swift", "-o", platform_selection,
+            ],
+        ),
+        ("native/platform-selection-contract", [platform_selection]),
+        (
+            # WhatsApp's reader and sender on a synthetic SQLite store (invented
+            # chats only; never opens WhatsApp): the store probe, the header match,
+            # the send deadline. Compiled here, under the gate's lock, never in pytest.
+            "native/whatsapp-reader-compile",
+            [
+                TRUSTED_SWIFTC, "-parse-as-library", "-swift-version", "5",
+                "-module-cache-path", module_cache,
+                "app/Sources/HarborApp/WhatsAppReader.swift",
+                "app/Sources/HarborApp/WhatsAppSender.swift",
+                "app/Sources/HarborApp/ResultPost.swift",
+                "tests/WhatsAppReaderRegression.swift", "-lsqlite3", "-o", whatsapp_reader,
+            ],
+        ),
+        ("native/whatsapp-reader-contract", [whatsapp_reader]),
         (
             "native/model-use-groups-compile",
             [

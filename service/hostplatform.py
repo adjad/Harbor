@@ -1,0 +1,326 @@
+"""Which operating system this service runs on, and what that rules out.
+
+Harbor's service is built for macOS. The Linux build runs the same service against
+llama.cpp's `llama-server`, started by the Linux launcher (linux/harbor_shell). Every
+Linux-only branch elsewhere is taken only when IS_LINUX is true, so a Mac never
+reads the HARBOR_ENGINE_* variables below and nobody can use them to turn off the
+Mac's engine check.
+
+Standard library only: service.engine.mode and service.config import this while
+they are still loading.
+"""
+from __future__ import annotations
+
+import os
+import platform
+import re
+import stat
+import sys
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+IS_MACOS = sys.platform == "darwin"
+IS_LINUX = sys.platform.startswith("linux")
+
+
+def intel_mac() -> bool:
+    """An Intel Mac (or the Intel build under Rosetta). Linux on x86-64 is not one."""
+    return IS_MACOS and platform.machine() == "x86_64"
+
+
+IS_INTEL_MAC = intel_mac()
+
+# The model id llama-server serves (its --alias) in the Linux build: Google's own
+# Gemma 4 E2B QAT Q4_0 GGUF. The Mac build's E2B id (gemma-4-E2B-it-oQ4e-mtp) is the
+# same logical model in different weights; the thinking rules for Gemma 4 E4B/E2B apply.
+LINUX_GENERAL_MODEL = "gemma-4-E2B-it-qat-q4_0"
+LINUX_DEFAULT_CONTEXT = 16384
+
+# Tools a Linux Harbor cannot make do their job yet. They are marked unavailable at
+# startup (hide_mac_only_tools), so the model is never offered them, and a request that
+# can only be met by one is answered with its reason, which is therefore a whole sentence.
+# Three kinds are here:
+# - tools that run Apple-only programs (osascript, open, say, pbcopy, mdfind,
+#   screencapture, sandbox-exec) or drive Mac apps;
+# - tools whose data only the Mac app supplies: it reads Mail, Messages, Calendar,
+#   Reminders, Contacts, Notes and browser history and pushes them to this service, and
+#   it signs the person in to Google. With no app nothing ever arrives, and these tools
+#   would answer "still syncing, try again" or report an empty inbox or calendar;
+# - tools whose promise only the Mac app keeps: a reminder or timer that must ring, a
+#   draft or confirmation card that must be shown and answered.
+# What stays on Linux: the web, files, documents, arithmetic, memory and saved knowledge.
+_NOT_YET = "isn't available in the Linux build yet."
+_NEEDS_MACOS = "This needs macOS; it " + _NOT_YET
+_NEEDS_SANDBOX = "This needs macOS's sandbox; it " + _NOT_YET
+_NO_MAIL = "Mail " + _NOT_YET
+_NO_MESSAGES = "Messages " + _NOT_YET
+_NO_CONTACTS = "Contacts " + _NOT_YET.replace("isn't", "aren't")
+_NO_CALENDAR = "Calendar " + _NOT_YET
+_NO_REMINDERS = "Reminders " + _NOT_YET.replace("isn't", "aren't")
+_NO_NOTES = "Notes " + _NOT_YET.replace("isn't", "aren't")
+_NO_DAY = "The Brief and Day views need mail, calendar and reminders, which the Linux build doesn't have yet."
+_NO_PROFILE = "Harbor learns your routines from mail and calendar, which the Linux build doesn't have yet."
+_NO_STUDY = "The Study tab " + _NOT_YET
+MAC_ONLY_TOOLS = {
+    "open_app": _NEEDS_MACOS,
+    "quit_app": _NEEDS_MACOS,
+    "run_applescript": _NEEDS_MACOS,
+    "find_files": _NEEDS_MACOS,
+    "text_to_speech": _NEEDS_MACOS,
+    "clipboard_read": _NEEDS_MACOS,
+    "clipboard_write": _NEEDS_MACOS,
+    "screen_capture": _NEEDS_MACOS,
+    "toggle_setting": _NEEDS_MACOS,
+    "system_status": _NEEDS_MACOS,
+    "list_running_apps": _NEEDS_MACOS,
+    "window_control": _NEEDS_MACOS,
+    # A timer rings through a macOS notification; on Linux it would ring unseen.
+    "set_timer": "Timers " + _NOT_YET.replace("isn't", "aren't"),
+    "manage_timers": "Timers " + _NOT_YET.replace("isn't", "aren't"),
+    "run_shell": _NEEDS_SANDBOX,
+    "use_skill": _NEEDS_SANDBOX,
+    "create_tool": _NEEDS_SANDBOX,
+    "harbor_skills": "Skills need macOS's sandbox; they aren't available in the Linux build yet.",
+    # Moving files with this tool always asks on a card, which the Linux clients cannot
+    # answer; move_path does the same job.
+    "organize_files": "Tidying a folder " + _NOT_YET,
+    # Its arrival-time provider is Apple Maps, through the Mac app.
+    "route_to_arrive": "Arrival-time routing needs Apple Maps; it " + _NOT_YET,
+    # Mail.
+    "view_emails": _NO_MAIL,
+    "summarize_emails": _NO_MAIL,
+    "triage_inbox": _NO_MAIL,
+    "email_triage": _NO_MAIL,
+    "scan_subscriptions": _NO_MAIL,
+    "read_email_attachments": _NO_MAIL,
+    "save_email_attachment": _NO_MAIL,
+    "draft_email": _NO_MAIL,
+    "send_email": _NO_MAIL,
+    "reply_to_email": _NO_MAIL,
+    "forward_email": _NO_MAIL,
+    # Messages.
+    "view_messages": _NO_MESSAGES,
+    "summarize_messages": _NO_MESSAGES,
+    "draft_message": _NO_MESSAGES,
+    "send_message": _NO_MESSAGES,
+    "read_message_attachments": _NO_MESSAGES,
+    "schedule_send": _NO_MESSAGES,
+    "cancel_scheduled_send": _NO_MESSAGES,
+    "list_scheduled_sends": _NO_MESSAGES,
+    # Contacts, Notes, browser history.
+    "manage_contacts": _NO_CONTACTS,
+    "lookup_contact": _NO_CONTACTS,
+    "list_contacts": _NO_CONTACTS,
+    "contact_dates": _NO_CONTACTS,
+    "create_note": _NO_NOTES,
+    "append_note": _NO_NOTES,
+    "delete_note": _NO_NOTES,
+    "search_notes": _NO_NOTES,
+    "search_browser_history": "Browser history " + _NOT_YET,
+    # Calendar.
+    "add_calendar_event": _NO_CALENDAR,
+    "cancel_event": _NO_CALENDAR,
+    "update_event": _NO_CALENDAR,
+    "get_upcoming": _NO_CALENDAR,
+    "get_past_events": _NO_CALENDAR,
+    "find_free_time": _NO_CALENDAR,
+    "plan_meeting": _NO_CALENDAR,
+    "commit_private_meeting": _NO_CALENDAR,
+    # Reminders: one saved here would never ring.
+    "add_reminder": _NO_REMINDERS,
+    "update_reminder": _NO_REMINDERS,
+    "complete_reminder": _NO_REMINDERS,
+    "search_reminders": _NO_REMINDERS,
+    "clear_reminders": _NO_REMINDERS,
+    "clear_past_reminders": _NO_REMINDERS,
+    # The day, and what Harbor learns about the person.
+    "daily_brief": _NO_DAY,
+    "get_my_day_plan": _NO_DAY,
+    "get_recent_activity": _NO_DAY,
+    "collect_task_evidence": _NO_DAY,
+    "search_coverage": _NO_DAY,
+    "predict_my_day": _NO_PROFILE,
+    "my_patterns": _NO_PROFILE,
+    "correct_pattern": _NO_PROFILE,
+    "describe_me": _NO_PROFILE,
+    "study_make": _NO_STUDY,
+    "study_slides": _NO_STUDY,
+}
+
+# Said to the model with its list of tools, so a question about something the Linux build
+# lacks gets "not available yet" and not an invented inbox or calendar.
+LINUX_INDEX_NOTE = (
+    "This is Harbor's Linux build. Not available here yet: mail, messages, contacts, calendar, "
+    "reminders, timers, notes, browser history, the day brief, skills and controlling apps or "
+    "settings. If asked for one of these, say it is not available in the Linux build yet. "
+    "Never invent emails, events, reminders or messages, and never claim to have sent, "
+    "scheduled or changed one.")
+
+# The fixed answer to "who are you", "what can you do", "is my data private" and "how do I
+# use you" on Linux. The macOS answers (service/harbor_about.py) describe the Mac app.
+LINUX_ABOUT = (
+    "I'm Harbor, running as the Linux build. My model runs on this computer through llama.cpp. "
+    "What you ask stays here unless it needs a lookup; then only what the web search, page, "
+    "weather, stock, place or route lookup needs goes out.\n\n"
+    "Here I can answer questions, search and read the web, check the weather and stock prices, "
+    "look up places and drive times, do arithmetic and unit and time-zone conversions, read and "
+    "write files and documents in your home folder, and remember things you ask me to keep.\n\n"
+    "Not in the Linux build yet: mail, messages, contacts, calendar, reminders, timers, notes, "
+    "the Brief and Day views, skills, and controlling apps or settings.\n\n"
+    "Ask with `harbor ask \"your question\"`, or open the window with `harbor window`.")
+
+LINUX_NO_SWITCHES = ("I can't change that myself, and the Linux build has no settings screen yet. "
+                     "Nothing was changed.")
+
+
+def mac_only_reason(tool_name: str) -> str:
+    """Why `tool_name` is unavailable on this host, or "" (always "" on macOS)."""
+    return MAC_ONLY_TOOLS.get(tool_name, "") if IS_LINUX else ""
+
+
+def hide_mac_only_tools() -> list[str]:
+    """On Linux, mark each tool in MAC_ONLY_TOOLS unavailable, so it is never offered,
+    routed or dispatched (service/tools/registry.py). The service's startup calls this;
+    on macOS it does nothing. Returns the names it hid."""
+    if not IS_LINUX:
+        return []
+    import service.skills.tools  # noqa: F401 - registers use_skill
+    import service.tools  # noqa: F401 - registers every built-in tool
+    from service.tools.registry import REGISTRY
+    hidden = []
+    for name, reason in MAC_ONLY_TOOLS.items():
+        tool = REGISTRY.get(name)
+        # The Linux reason replaces any other (a switch that is off says "turn it on in
+        # Settings", which Linux does not have).
+        if tool is not None and tool.unavailable_reason != reason:
+            tool.unavailable_reason = reason
+            hidden.append(name)
+    return hidden
+
+
+# --------------------------------------------------------------------------
+# The Linux engine: llama-server, started and owned by the Linux launcher
+# --------------------------------------------------------------------------
+#
+# Trust on Linux, stated plainly: the macOS check of who answers on the engine's
+# port (attributed_transport.CheckedBackend: libproc, csops, lsof, the oMLX.app
+# signature) cannot run here. Instead the launcher starts llama-server itself on a
+# loopback port it chose, with a fresh per-launch API key in a 0600 file, and hands
+# this service the address and the file. The service sends requests only to exactly
+# that origin and always with that key, and refuses the local engine outright when
+# the key file is missing or readable by anyone else. Another local program of the
+# same user could still bind the port first; the launcher aborts if its own child is
+# not alive when the port answers, but a kernel-level peer check (SO_PEERCRED on a
+# Unix socket) is future work.
+
+ENGINE_URL_ENV = "HARBOR_ENGINE_URL"
+ENGINE_KEY_FILE_ENV = "HARBOR_ENGINE_KEY_FILE"
+ENGINE_MODEL_ENV = "HARBOR_ENGINE_MODEL"
+ENGINE_CONTEXT_ENV = "HARBOR_ENGINE_CONTEXT"
+
+# oMLX, Harbor's own service and the Mac's bundled engine: never the Linux engine.
+_RESERVED_PORTS = frozenset({8000, 8765, 8791})
+_KEY_FILE_LIMIT = 4096
+_KEY = re.compile(r"[\x21-\x7e]{16,512}")
+_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,199}")
+
+
+class EngineSettingsError(ValueError):
+    """The Linux engine's address, key, model or context is missing or unsafe."""
+
+
+@dataclass(frozen=True)
+class EngineSettings:
+    url: str
+    key_file: str
+    model: str
+    context_window: int
+
+
+def engine_url(environ=None) -> str:
+    """HARBOR_ENGINE_URL, exactly `http://127.0.0.1:<port>`; anything else is refused."""
+    env = os.environ if environ is None else environ
+    raw = env.get(ENGINE_URL_ENV, "")
+    if not raw:
+        raise EngineSettingsError(f"{ENGINE_URL_ENV} is not set: start Harbor with its launcher")
+    try:
+        parsed = urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        port = None
+        parsed = None
+    if (parsed is None or parsed.scheme != "http" or parsed.hostname != "127.0.0.1"
+            or parsed.netloc != f"127.0.0.1:{port}" or port is None
+            or not 1024 <= port <= 65535 or port in _RESERVED_PORTS
+            or parsed.path not in {"", "/"} or parsed.query or parsed.fragment):
+        raise EngineSettingsError(f"{ENGINE_URL_ENV} must be http://127.0.0.1:<port> "
+                                  "(a port from 1024 to 65535, not 8000, 8765 or 8791)")
+    return f"http://127.0.0.1:{port}"
+
+
+def engine_model(environ=None) -> str:
+    env = os.environ if environ is None else environ
+    model = env.get(ENGINE_MODEL_ENV, "") or LINUX_GENERAL_MODEL
+    if not _MODEL.fullmatch(model):
+        raise EngineSettingsError(f"{ENGINE_MODEL_ENV} is not a valid model id")
+    return model
+
+
+def engine_context(environ=None) -> int:
+    env = os.environ if environ is None else environ
+    raw = env.get(ENGINE_CONTEXT_ENV, "")
+    if not raw:
+        return LINUX_DEFAULT_CONTEXT
+    if not raw.isascii() or not raw.isdigit() or not 2048 <= int(raw) <= 1_048_576:
+        raise EngineSettingsError(f"{ENGINE_CONTEXT_ENV} must be a whole number of tokens "
+                                  "from 2048 to 1048576")
+    return int(raw)
+
+
+def engine_key_file(environ=None) -> str:
+    env = os.environ if environ is None else environ
+    path = env.get(ENGINE_KEY_FILE_ENV, "")
+    if not path or not os.path.isabs(path):
+        raise EngineSettingsError(f"{ENGINE_KEY_FILE_ENV} is not set to an absolute path: "
+                                  "Harbor never talks to an unauthenticated local engine")
+    return path
+
+
+def engine_key(environ=None) -> str:
+    """The engine's API key, read from its file now. Refused unless the file is a regular
+    file (not a link) owned by this user with no group or other permission bits."""
+    path = engine_key_file(environ)
+    try:
+        # O_NONBLOCK: a FIFO at this path must fail the regular-file check, not hang the open.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                     | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        raise EngineSettingsError(f"The engine key file named by {ENGINE_KEY_FILE_ENV} "
+                                  "can't be opened (missing, or a link)") from None
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) & 0o077):
+            raise EngineSettingsError(f"The engine key file named by {ENGINE_KEY_FILE_ENV} must be "
+                                      "a regular file owned by you with mode 0600")
+        if info.st_size > _KEY_FILE_LIMIT:
+            raise EngineSettingsError("The engine key file is too large")
+        raw = os.read(fd, _KEY_FILE_LIMIT + 1)
+    finally:
+        os.close(fd)
+    try:
+        key = raw.decode("ascii").strip()
+    except UnicodeDecodeError:
+        key = ""
+    if not _KEY.fullmatch(key):
+        raise EngineSettingsError("The engine key file does not hold one valid key")
+    return key
+
+
+def engine_settings(environ=None) -> EngineSettings:
+    """Every Linux engine setting, checked; raises EngineSettingsError with the reason.
+    The key file is checked here too, and read again at each use."""
+    url = engine_url(environ)
+    key_file = engine_key_file(environ)
+    engine_key(environ)
+    return EngineSettings(url, key_file, engine_model(environ), engine_context(environ))

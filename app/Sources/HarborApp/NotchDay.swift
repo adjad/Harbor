@@ -75,6 +75,8 @@ struct NeedsYouInput: Equatable {
     var fingerprint: String? = nil
     /// A dated reminder the service can complete (daily_workspace.needs_you).
     var canComplete = false
+    /// A WhatsApp, Slack or Discord link that opens the chat (kind "chat").
+    var url: String? = nil
 }
 
 /// What a Needs you row offers behind its ×. Clear only hides the row from
@@ -138,6 +140,9 @@ struct NeedsYouRow: Equatable, Identifiable {
     /// nil keys it on `dismissalKey`, like Clear.
     var laterKey: String? = nil
 
+    /// A chat app's link that opens the chat this row is about, as the service sent it.
+    var openURL: String? = nil
+
     static let needsYouRoute = "assistant/needs_you"
     static let todoRoute = "assistant/proactive/todos"
     static let threadRoute = "assistant/proactive/threads"
@@ -179,6 +184,25 @@ struct NeedsYouRow: Equatable, Identifiable {
         let minute = stamp.flatMap { $0.isFinite ? String(Int64(($0 / 60).rounded(.down))) : nil } ?? ""
         return "later:" + route + "/" + id + "@" + minute
     }
+
+    /// The chat link to open, only when it is exactly the shape the service sends:
+    /// a Slack message permalink, a Discord message link, or a whatsapp:// link.
+    /// The same pattern as service/assistant/chat_attention._SAFE_URL, character for
+    /// character (tests/test_platforms.py keeps the two in step). Anything else
+    /// opens nothing.
+    static let chatLinkPattern = #"^(?:https://(?:[a-z0-9-]+\.)*slack\.com/archives/[A-Za-z0-9]+/p\d+(?:\?[\w=&.%-]*)?|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/channels/\d+/\d+/\d+|whatsapp://[\w/?=&%.+@-]+)$"#
+    private static let chatLinkRegex = try? NSRegularExpression(pattern: chatLinkPattern)
+
+    static func safeChatLink(_ value: String?) -> URL? {
+        guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
+              raw.unicodeScalars.count <= 600, let regex = chatLinkRegex else { return nil }
+        let whole = NSRange(raw.startIndex..., in: raw)
+        guard let match = regex.firstMatch(in: raw, options: [.anchored], range: whole),
+              match.range == whole else { return nil }
+        return URL(string: raw)
+    }
+
+    var chatLink: URL? { NeedsYouRow.safeChatLink(openURL) }
 }
 
 /// The items selected by the service plus its count of additional items.
@@ -1633,11 +1657,13 @@ struct DayTimeline: Equatable {
             case "plan": label = "PLAN"
             case "mail": label = "MAIL"
             case "text": label = "TEXT"
+            case "chat": label = "CHAT"
             default: label = nil
             }
             return NeedsYouRow(id: item.id ?? "needs-you-\(index)", label: label,
                                text: item.text, overdue: item.kind == "overdue" || item.kind == "alert",
-                               fingerprint: item.fingerprint, canComplete: item.canComplete)
+                               fingerprint: item.fingerprint, canComplete: item.canComplete,
+                               openURL: item.url)
         }
         return NeedsYouList(rows: rows, more: max(0, more))
     }

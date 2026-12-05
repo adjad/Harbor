@@ -200,8 +200,20 @@ def build_profile() -> str:
     return "\n".join(lines) + "\n"
 
 
+class GuardUnavailable(RuntimeError):
+    """No write guard can be applied on this host, and nothing runs without one."""
+
+
+LINUX_REFUSAL = ("Harbor's shell commands run only under macOS's write guard for Harbor's own "
+                 "folder, and Linux has no such guard in Harbor yet, so nothing was run.")
+
+
 def contain(argv: list[str]) -> tuple[list[str], bool]:
-    """`argv` to run under the write guard, and whether the guard is on."""
+    """`argv` to run under the write guard, and whether the guard is on. On Linux there
+    is no guard, so this refuses (GuardUnavailable) instead of running unguarded."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        raise GuardUnavailable(LINUX_REFUSAL)
     if not usable():
         return list(argv), False
     return [SANDBOX_EXEC, "-p", build_profile(), *argv], True

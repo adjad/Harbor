@@ -272,6 +272,7 @@ def test_the_endpoint_refuses_callers_other_than_the_app(monkeypatch):
     assert erased == []
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only: reads the real socket table through /usr/lib/libproc.dylib")
 def test_the_parent_app_check_reads_the_real_socket_table(monkeypatch):
     server = socket.socket()
     try:
@@ -840,6 +841,7 @@ def test_a_marker_that_cannot_be_written_erases_nothing_and_refuses_every_start(
     assert "Harbor's service is not starting" in err and "so it deleted nothing" in err
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only: needs BSD file flags (chflags uchg, os.chflags), which Linux lacks")
 def test_an_immutable_marker_on_disk_erases_nothing(world, monkeypatch):
     """The auditor's probe: `chflags uchg` on the marker, five starts."""
     home, user = world["home"], world["user"]
@@ -1041,6 +1043,7 @@ def test_a_recycled_engine_pid_does_not_keep_the_cache(world, monkeypatch):
     assert R._engine_running(home) is False
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only: reads the process start time through /usr/lib/libproc.dylib")
 def test_a_running_engine_is_known_by_its_start_time_not_its_command(world, monkeypatch):
     # A running engine renames itself: `ps` shows `omlx-server` and no arguments, so no
     # --base-path. The start time recorded with its pid is what says it is still that engine.

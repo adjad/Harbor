@@ -1,0 +1,250 @@
+name: Linux build
+
+# Harbor on Linux (minimum build, see linux/README.md): the Python suite on
+# Linux, the relocatable package, and a smoke test of that package with the
+# pinned llama.cpp engine and model. Not a release path and not part of the
+# macOS gates; nothing here signs, publishes or uses secrets.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# An explicit bash shell runs with -eo pipefail, so a failure piped into tee still fails.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the macOS workflows
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact candidate checkout
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: build-support/requirements-linux-test.lock
+      - name: Install test dependencies
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock
+      # Modules that need macOS are skipped with their reason (tests/linux_skips.py).
+      # Every other failure fails the job; the end of the output lists each failed
+      # module with its first failing line, and the per-module logs are uploaded.
+      - name: Run the Python suite on Linux
+        run: |
+          python scripts/test_replay_failure_fixes.py --log-dir "$RUNNER_TEMP/linux-test-logs" 2>&1 | tee "$RUNNER_TEMP/linux-tests.out"
+      - name: Summarize
+        if: always()
+        run: |
+          {
+            echo '### Python suite on Linux'
+            echo '```'
+            sed -n '/^Regression gate: [0-9]*\/[0-9]* /,$p' "$RUNNER_TEMP/linux-tests.out" 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload per-module logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-test-logs
+          path: ${{ runner.temp }}/linux-test-logs
+          retention-days: 14
+          if-no-files-found: warn
+
+  linux-package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            experimental: false
+          # aarch64 is built and smoke-tested for information only; it is not
+          # required yet, so a failure here does not fail the workflow.
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            experimental: true
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.experimental }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the macOS workflows
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact candidate checkout
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      # The commit recorded is the checked-out candidate, not the pull request's
+      # merge commit that GITHUB_SHA names.
+      - name: Build the package
+        env:
+          ARCH: ${{ matrix.arch }}
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          version="$(python3 -c 'import json; print(json.load(open("build-support/toolchain.json"))["version"])')"
+          python3 linux/packaging/build_tarball.py --arch "$ARCH" --version "$version" --commit "$CANDIDATE_SHA" --out dist/
+          tarball="dist/harbor-linux-$version-$ARCH.tar.xz"
+          test -f "$tarball"
+          (cd dist && sha256sum "$(basename "$tarball")") | tee "$tarball.sha256"
+          {
+            echo "### Linux package ($ARCH)"
+            echo '```'
+            cat "$tarball.sha256"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harbor-linux-${{ matrix.arch }}
+          path: |
+            dist/harbor-linux-*.tar.xz
+            dist/harbor-linux-*.tar.xz.sha256
+          retention-days: 14
+          if-no-files-found: error
+
+  linux-smoke:
+    needs: linux-package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            experimental: false
+          # Not required yet; see linux-package.
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            experimental: true
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.experimental }}
+    timeout-minutes: 40
+    env:
+      # The pinned model (linux/engine.lock.json); checked against the packaged lock below.
+      MODEL_REVISION: 675cff42a74c774d6cb76f76d8eacb49b48c9b93
+      MODEL_FILE: gemma-4-E2B_q4_0-it.gguf
+      MODEL_SIZE: "3349516256"
+      MODEL_SHA256: fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634
+      MODEL_URL: https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf/resolve/675cff42a74c774d6cb76f76d8eacb49b48c9b93/gemma-4-E2B_q4_0-it.gguf
+      HARBOR_MODEL_DIR: ${{ github.workspace }}/model-cache
+      HARBOR_HOME: ${{ github.workspace }}/harbor-home
+    steps:
+      - name: Download the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: harbor-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/package
+      # The package must run from any path, including one with a space.
+      - name: Unpack into a path with a space
+        run: |
+          cd "$RUNNER_TEMP/package"
+          sha256sum -c harbor-linux-*.tar.xz.sha256
+          dest="$RUNNER_TEMP/Harbor Smoke"
+          mkdir -p "$dest"
+          tar -xJf harbor-linux-*.tar.xz -C "$dest"
+          root="$(find "$dest" -mindepth 1 -maxdepth 1 -type d -name 'harbor-linux-*')"
+          test -x "$root/bin/harbor"
+          echo "HARBOR_PKG=$root" >> "$GITHUB_ENV"
+          mkdir -p "$HARBOR_HOME" "$HARBOR_MODEL_DIR"
+      - name: Check the model pin against the packaged lock
+        run: |
+          lock="$HARBOR_PKG/share/harbor/engine.lock.json"
+          grep -q "$MODEL_REVISION" "$lock"
+          grep -q "$MODEL_SHA256" "$lock"
+          grep -q "$MODEL_FILE" "$lock"
+      - name: Restore the model
+        id: model-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: model-cache
+          key: harbor-model-${{ env.MODEL_REVISION }}-${{ env.MODEL_FILE }}
+      - name: Download the model
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        run: |
+          curl --fail --location --retry 3 --silent --show-error -o "$HARBOR_MODEL_DIR/$MODEL_FILE.part" "$MODEL_URL"
+          test "$(stat -c %s "$HARBOR_MODEL_DIR/$MODEL_FILE.part")" = "$MODEL_SIZE"
+          echo "$MODEL_SHA256  $HARBOR_MODEL_DIR/$MODEL_FILE.part" | sha256sum -c -
+          mv "$HARBOR_MODEL_DIR/$MODEL_FILE.part" "$HARBOR_MODEL_DIR/$MODEL_FILE"
+      - name: Save the model
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: model-cache
+          key: harbor-model-${{ env.MODEL_REVISION }}-${{ env.MODEL_FILE }}
+      - name: Verify the model
+        run: |
+          test "$(stat -c %s "$HARBOR_MODEL_DIR/$MODEL_FILE")" = "$MODEL_SIZE"
+          echo "$MODEL_SHA256  $HARBOR_MODEL_DIR/$MODEL_FILE" | sha256sum -c -
+      - name: Install the window toolkit
+        run: |
+          sudo apt-get install --no-install-recommends -y python3-gi gir1.2-gtk-4.0 xvfb xauth
+      - name: harbor doctor
+        run: |
+          "$HARBOR_PKG/bin/harbor" doctor
+      - name: harbor ask
+        timeout-minutes: 15
+        run: |
+          answer="$RUNNER_TEMP/ask-answer.txt"
+          "$HARBOR_PKG/bin/harbor" ask "Why is the sky blue? Answer in one sentence." | tee "$answer"
+          grep -q '[^[:space:]]' "$answer"
+          {
+            echo "### harbor ask ($MATRIX_ARCH)"
+            echo '```'
+            cat "$answer"
+            echo '```'
+            echo 'Engine timing:'
+            echo '```'
+            grep -rhE 'prompt eval time|eval time|total time' "$HARBOR_HOME/logs" 2>/dev/null | tail -n 6 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          MATRIX_ARCH: ${{ matrix.arch }}
+      - name: harbor window self-test
+        timeout-minutes: 15
+        run: |
+          xvfb-run -a "$HARBOR_PKG/bin/harbor" window --self-test "What is the capital of France? Answer in one word."
+      # Informational: tool use with the small model is not required to pass yet.
+      - name: Tool question (informational)
+        timeout-minutes: 15
+        continue-on-error: true
+        run: |
+          set +e
+          "$HARBOR_PKG/bin/harbor" ask "What is 17 times 23? Use the calculator." > "$RUNNER_TEMP/tool-answer.txt" 2>&1
+          status=$?
+          echo "Exit code: $status"
+          tail -n 40 "$RUNNER_TEMP/tool-answer.txt"
+          {
+            echo "### Tool question (informational, does not fail the job)"
+            echo "Exit code: $status"
+            echo '```'
+            tail -n 40 "$RUNNER_TEMP/tool-answer.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+      - name: Upload Harbor logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harbor-linux-smoke-logs-${{ matrix.arch }}
+          path: ${{ env.HARBOR_HOME }}/logs
+          retention-days: 14
+          if-no-files-found: warn

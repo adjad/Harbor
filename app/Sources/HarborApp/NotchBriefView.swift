@@ -780,7 +780,8 @@ struct BriefContent {
             DayTimeline.needsYouList(picked.items.map { NeedsYouInput(id: $0.id, kind: $0.kind, text: $0.text,
                                                                       due: $0.due_ts, allDay: $0.all_day ?? false,
                                                                       fingerprint: $0.fingerprint,
-                                                                      canComplete: $0.can_complete ?? false) },
+                                                                      canComplete: $0.can_complete ?? false,
+                                                                      url: $0.url) },
                                      more: picked.more, clock: today.clock)
         } : nil
         needsYou = needsList
@@ -971,6 +972,25 @@ struct NeedsYouRowControls: View {
     var keepsSlots = false
 
     var body: some View {
+        HStack(spacing: 4) {
+            if let link = row.chatLink { openChat(link) }
+            controls
+        }
+        .fixedSize()
+    }
+
+    /// Opens the chat in its app (a WhatsApp, Slack or Discord row). Nothing is sent.
+    private func openChat(_ link: URL) -> some View {
+        Button { NSWorkspace.shared.open(link) } label: {
+            Image(systemName: "arrow.up.right.square").font(.harbor(size: hitSize > 16 ? 10.5 : 9, weight: .semibold))
+                .foregroundStyle(Theme.textMuted).frame(width: hitSize, height: hitSize).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Open this chat in its app")
+        .accessibilityLabel("Open the chat for \u{201C}\(row.text)\u{201D}")
+    }
+
+    @ViewBuilder private var controls: some View {
         let offered = actions.actions(for: row)
         if offered.isEmpty {
             if keepsSlots { slot; slot; slot } else { EmptyView() }

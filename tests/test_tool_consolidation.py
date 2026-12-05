@@ -40,14 +40,46 @@ def _route(prompt):
     return asyncio.run(R.route(prompt))
 
 
-def test_registry_stays_under_the_one_hundred_cap():
+# Registered built-in tools hidden from the model until something is connected
+# (unavailable_reason set by default). view_chats/send_chat appear only while
+# WhatsApp, Slack or Discord is connected (service/platforms/registry.py
+# sync_tool_availability). Neither merges or retires a tool, so grants.py's
+# _MERGED_SCOPES/_RETIRED_INTO gain nothing; send_chat is never grantable
+# (grants._NEVER_GRANTABLE, category chats_send in policy._ALWAYS_CONFIRM_OUTBOUND).
+HIDDEN_UNTIL_CONNECTED = {"view_chats", "send_chat"}
+
+
+def _builtin():
     # Built-in tools only. use_skill, skill tools and MCP tools register later,
     # once the user installs them, and test modules can leave them behind.
-    builtin = [name for name, tool in REGISTRY.items()
-               if tool.func.__module__.startswith("service.tools.")]
-    # 94 before batch 3 of attachments added read_message_attachments and
-    # save_email_attachment, and 97 with delete_note; the documented cap stays 100.
-    assert len(builtin) == 97
+    return {name: tool for name, tool in REGISTRY.items()
+            if tool.func.__module__.startswith("service.tools.")}
+
+
+def test_registry_stays_under_the_one_hundred_cap():
+    builtin = _builtin()
+    # The ceiling counts every registered built-in, offered or not.
+    assert len(builtin) <= 100
+    assert HIDDEN_UNTIL_CONNECTED <= set(builtin)
+    # What a default install offers the model: 94 before batch 3 of attachments
+    # added read_message_attachments and save_email_attachment, and 97 with
+    # delete_note. The connected-chat tools are registered but hidden until an
+    # app is connected, so they do not count against this budget.
+    from service.platforms import registry as platforms
+    assert not platforms.connected_ids()
+    platforms.sync_tool_availability()
+    hidden = {name for name, tool in builtin.items() if tool.unavailable_reason}
+    assert hidden == HIDDEN_UNTIL_CONNECTED
+    assert len(builtin) - len(hidden) == 97
+
+
+def test_the_connected_chat_tools_keep_their_safety_maps():
+    from service.safety import grants, policy
+    assert "send_chat" in grants._NEVER_GRANTABLE and not grants.is_grantable("send_chat", {})
+    assert REGISTRY["send_chat"].category == "chats_send" in policy.ALWAYS_CONFIRM_CATEGORIES
+    assert REGISTRY["view_chats"].category == "chats_read"
+    assert not HIDDEN_UNTIL_CONNECTED & (set(grants._MERGED_SCOPES) | set(grants._RETIRED_INTO))
+    assert not HIDDEN_UNTIL_CONNECTED & set(searchable_tool_names())
 
 
 def test_retired_names_stay_retired_and_merged_tools_exist():

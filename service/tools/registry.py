@@ -15,14 +15,15 @@ REGISTRY: dict[str, "Tool"] = {}
 class _OutboundUnknownResult(str):
     """Ephemeral host uncertainty, never reconstructed from model/JSON text.
 
-    Only the four outbound wrappers mint this carrier after bridge dispatch or
-    a mismatched reply acknowledgment. Primitive metadata is immutable and
-    deliberately lost when a result is serialized, sliced, or coerced to str.
+    Only the outbound wrappers (the four Mail/Messages sends and send_chat)
+    mint this carrier after bridge dispatch or a mismatched reply acknowledgment.
+    Primitive metadata is immutable and deliberately lost when a result is serialized, sliced, or coerced to str.
     """
     __slots__ = ("_operation", "_action_id")
 
     def __new__(cls, text: str, *, operation: str, action_id: str):
-        if operation not in {"send_email", "send_message", "forward_email", "reply_to_email"}:
+        if operation not in {"send_email", "send_message", "forward_email", "reply_to_email",
+                             "send_chat"}:
             raise ValueError("Invalid outbound receipt operation")
         if not isinstance(action_id, str) or not re.fullmatch(r"[A-Za-z0-9:_-]{0,128}", action_id):
             raise ValueError("Invalid outbound action identity")
@@ -163,7 +164,7 @@ _SAVED_TEXT = re.compile(r"Saved “[^\n]*” to [^\n]*\.")
 
 
 _NOT_SENT_TOOLS = frozenset({"send_email", "send_message", "forward_email", "reply_to_email",
-                             "schedule_send", "draft_email", "draft_message"})
+                             "schedule_send", "draft_email", "draft_message", "send_chat"})
 
 
 def not_sent_receipt(tool, result) -> bool:
@@ -397,7 +398,7 @@ class ToolOutcome:
 
 _TOOL_EFFECTS = {
     "send_message": "sent", "send_email": "sent", "reply_to_email": "sent",
-    "forward_email": "sent",
+    "forward_email": "sent", "send_chat": "sent",
     "schedule_send": "scheduled", "draft_message": "drafted",
     "draft_email": "drafted", "add_reminder": "created",
     "update_reminder": "updated", "update_event": "updated",
@@ -419,7 +420,7 @@ _PAREN_FAILURE_TOOLS = frozenset({"toggle_setting", "clipboard_write", "screen_c
 _MUTATING_CATEGORIES = frozenset({
     "assistant_write", "calendar_write", "email_draft", "email_send", "email_triage",
     "fs_delete", "fs_write", "messages_draft", "messages_send", "messages_write",
-    "notes_write", "scheduled_send", "system_write", "timer_write"})
+    "chats_send", "notes_write", "scheduled_send", "system_write", "timer_write"})
 # Zero-match receipts of the bulk clears: nothing was deleted.
 _CLEAR_NOTHING = {"clear_past_reminders": "nothing past-due to clear",
                   "clear_reminders": "no active reminders found"}
@@ -517,6 +518,7 @@ def classify_tool_outcome(tool_name: str, result: str, *, planned: bool = False,
         return ToolOutcome("failed", text, effect)
     receipts = {
         "send_message": ("message sent to ", "handed to messages for "), "send_email": "email sent to ",
+        "send_chat": ("sent to ", "handed to "),
         "reply_to_email": "reply sent", "forward_email": "forwarded to ",
         "schedule_send": "scheduled:", "draft_email": "draft opened in mail",
         "draft_message": "message draft prepared in harbor",
@@ -655,6 +657,8 @@ def _arg_hint(tool: Tool) -> str:
 # dispatch for a plain value, so no model or caller can ever supply one.
 HOST_BOUND_ARGS: dict[str, frozenset[str]] = {
     "send_message": frozenset({"resolved_to"}),
+    # The one chat id a send_chat card was settled on (prepare_send_recipient).
+    "send_chat": frozenset({"resolved_to"}),
 }
 
 

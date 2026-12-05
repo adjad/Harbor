@@ -128,6 +128,8 @@ struct DailyNeedsYou: Decodable, Equatable {
         var fingerprint: String? = nil
         /// A dated reminder Mark done can complete.
         var can_complete: Bool? = nil
+        /// A chat app's link that opens the chat (kind "chat"; daily_workspace._chat_needs).
+        var url: String? = nil
     }
     let items: [Item]
     let more: Int

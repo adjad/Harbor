@@ -12,7 +12,11 @@ import tempfile
 
 import pytest
 
+from tests.linux_skips import linux_skip_reason
+from tests.reference_platform import pin as _pin_reference_platform
 
+
+_REPO_ROOT = Path(__file__).resolve().parent
 _REAL_HARBOR_HOME = (Path.home() / ".moe").resolve()
 _PYTEST_STATE = tempfile.TemporaryDirectory(prefix="harbor-pytest-state-")
 _ISOLATED_ROOT = Path(_PYTEST_STATE.name).resolve()
@@ -44,6 +48,10 @@ _IN_PROCESS_TEST_HOSTS = frozenset({
     "test", "fixture",
     "test.invalid", "fixture.invalid", "synthetic.invalid",
 })
+# Off macOS the suite still runs as the Mac it was written for; see
+# tests/reference_platform.py. Before any service module reads the flags.
+_pin_reference_platform()
+
 try:
     from service import local_http as _local_http
 except ImportError:              # no web stack installed, so no guarded app either
@@ -66,3 +74,37 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 
 def pytest_unconfigure(config: pytest.Config) -> None:
     _PYTEST_STATE.cleanup()
+
+
+class _LinuxSkippedTest(pytest.Item):
+    def runtest(self) -> None:
+        pytest.skip(self.parent.skip_reason)
+
+    def reportinfo(self):
+        return self.path, None, self.name
+
+
+class _LinuxSkippedModule(pytest.File):
+    """Stands in for a module that needs macOS without importing it. It yields
+    one test that skips with the reason: a module-level skip alone would leave
+    pytest with nothing collected (exit 5), which the runner counts as a failure."""
+
+    skip_reason = ""
+
+    def collect(self):
+        return [_LinuxSkippedTest.from_parent(self, name="needs_macos")]
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_pycollect_makemodule(module_path: Path, parent: pytest.Collector):
+    # Off macOS only; tests/linux_skips.py lists the modules and why.
+    try:
+        relative = module_path.resolve().relative_to(_REPO_ROOT).as_posix()
+    except ValueError:
+        return None
+    reason = linux_skip_reason(relative)
+    if reason is None:
+        return None
+    module = _LinuxSkippedModule.from_parent(parent, path=module_path)
+    module.skip_reason = f"{relative}: {reason}"
+    return module

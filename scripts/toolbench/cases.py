@@ -147,7 +147,7 @@ _ANSWER_KEYS = {"contains_all", "contains_any", "not_contains"}
 # loading cases needs no service import; tests/test_toolbench.py pins
 # ALWAYS_ASK to the registry's send and calendar-write categories.
 ALWAYS_ASK = frozenset({"send_email", "send_message", "reply_to_email", "forward_email", "schedule_send",
-                        "add_calendar_event", "update_event", "cancel_event", "clear_reminders",
+                        "send_chat", "add_calendar_event", "update_event", "cancel_event", "clear_reminders",
                         "clear_past_reminders", "commit_private_meeting"})
 NEVER_ASK = frozenset({"add_reminder", "update_reminder", "complete_reminder"})
 FULL_ACCESS_UNCONFIRMED = frozenset({"forget"})

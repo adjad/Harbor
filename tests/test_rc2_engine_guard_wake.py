@@ -107,6 +107,8 @@ def load_proof():
     return module
 
 
+@unittest.skipUnless(sys.platform == "darwin",
+                     "macOS only: the guard stamps proofs with Darwin's CLOCK_UPTIME_RAW, which Linux lacks")
 class GuardAfterWakeTests(unittest.TestCase):
     def setUp(self):
         self.proof = load_proof()

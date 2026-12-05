@@ -56,6 +56,8 @@ FULL_TRIGGERS = (
     "tests/build_pipeline/*",
     "scripts/qa_affected.py",
     "scripts/test_replay_failure_fixes.py",   # LEGACY_SCRIPT_TESTS: how gates run
+    "tests/linux_skips.py",                   # which modules run off macOS (conftest, runner)
+    "tests/reference_platform.py",            # the platform the suite runs as off macOS
     "scripts/swiftc_nested_sandbox.sh",
     "scripts/harbor-build", "scripts/harbor-build*",
     "scripts/*package*", "scripts/*sign*", "scripts/*release*", "scripts/*notar*",
