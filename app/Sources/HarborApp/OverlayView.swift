@@ -1119,6 +1119,13 @@ struct OverlayView: View {
                 // A reply goes to its start: the question at the top and the
                 // answer reading down from there, never parked at its last line.
                 .onChange(of: model.turns.count) {
+                    // A paired Mac's result comes on its own, with no question: it
+                    // is shown from its start, and a reply streaming meanwhile keeps
+                    // its place and its latch.
+                    if model.turns.last?.nodeResultID != nil {
+                        if model.answer.isEmpty { DispatchQueue.main.async { scrollToReplyStart(proxy) } }
+                        return
+                    }
                     let replyAlreadyShown = liveAnswerShown
                     liveAnswerShown = false
                     if model.turns.last?.role == "assistant" {
@@ -1153,7 +1160,10 @@ struct OverlayView: View {
         let hasLive = !model.answer.isEmpty
         let lastReply = model.turns.last(where: { $0.role == "assistant" })
         guard hasLive || model.turns.last?.role == "assistant" else { return false }
-        if let question = model.turns.last(where: { $0.role == "user" }),
+        if !hasLive, let node = model.turns.last, node.nodeResultID != nil {
+            // A paired Mac's result answers no question here: it leads itself.
+            target = node.id
+        } else if let question = model.turns.last(where: { $0.role == "user" }),
            question.text.count <= Self.questionLeadLimit {
             target = question.id
         } else if hasLive {
