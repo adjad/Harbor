@@ -11,7 +11,7 @@ from unittest.mock import patch
 from service.research import cache as research_cache
 from service.research import coverage as coverage_lib
 from service.research import rank as rank_lib
-from service.research.citations import critic_verify
+from service.research.citations import critic_verify, line_supported
 from service.research.orchestrator import (ResearchManager, _annotate_empty_sections,
                                            _compact_query, _fallback_plan, _normalize_plan,
                                            _PLAN_SYSTEM, _REPORT_SYSTEM, _select_research_model,
@@ -873,6 +873,47 @@ class CriticVerifyTests(unittest.IsolatedAsyncioTestCase):
         labels = await critic_verify(call_json, [])
         self.assertEqual(labels, {})
         self.assertFalse(called)
+
+
+class LineSupportTests(unittest.TestCase):
+    ROW = [{"quote": "Giant squid inhabit deep ocean waters worldwide, typically between 300 "
+                     "and 1000 metres down. About 12 species are known.",
+            "title": "Deep sea animals", "published_at": "2021-06-14"}]
+    # (line, supported?). A numbered-list marker is not a figure the line claims;
+    # every other number, including one at the start of a line, is still checked.
+    CASES = [
+        ("Giant squid inhabit deep ocean waters worldwide [E:1].", True),
+        ("1. Giant squid inhabit deep ocean waters worldwide [E:1].", True),
+        ("2. **Depth**: typically between 300 and 1000 metres [E:1].", True),
+        ("1) Giant squid inhabit deep ocean waters worldwide [E:1].", True),
+        ("3) Giant squid live between 300 and 1000 metres down [E:1].", True),
+        ("12. About 12 species of giant squid are known [E:1].", True),
+        ("  4. Giant squid inhabit deep ocean waters worldwide [E:1].", True),
+        ("> 1. Giant squid inhabit deep ocean waters worldwide [E:1].", True),
+        ("- **Depth**: typically between 300 and 1000 metres [E:1].", True),
+        ("* Giant squid inhabit deep ocean waters worldwide [E:1].", True),
+        ("+ Giant squid inhabit deep ocean waters worldwide [E:1].", True),
+        ("1. Giant squid live at 4500 metres in deep ocean waters [E:1].", False),
+        ("2. About 40 species of giant squid are known [E:1].", False),
+        ("Giant squid live at 4500 metres in deep ocean waters [E:1].", False),
+        ("2021. Giant squid inhabit deep ocean waters worldwide [E:1].", True),
+        ("2019. Giant squid inhabit deep ocean waters worldwide [E:1].", False),
+        ("300 metres is the typical upper depth for giant squid [E:1].", True),
+        ("3.5 metres is the depth of giant squid ocean waters [E:1].", False),
+        ("1.Giant squid inhabit deep ocean waters worldwide [E:1].", False),
+        ("7 giant squid inhabit deep ocean waters worldwide [E:1].", False),
+        ("1. Penguins waddle across Antarctic sea ice [E:1].", False),
+        ("Penguins waddle across Antarctic sea ice [E:1].", False),
+        ("1000. Giant squid inhabit deep ocean waters [E:1].", True),
+        ("999. Giant squid inhabit deep ocean waters [E:1].", False),
+        ("#1 Giant squid inhabit deep ocean waters worldwide [E:1].", False),
+        ("1 - Giant squid inhabit deep ocean waters worldwide [E:1].", False),
+    ]
+
+    def test_numbered_list_marker_is_not_a_figure(self):
+        for line, expected in self.CASES:
+            with self.subTest(line=line):
+                self.assertEqual(line_supported(line, self.ROW), expected)
 
 
 class StoreLifecycleTests(unittest.TestCase):
