@@ -73,6 +73,14 @@ it the engine's address and key file. The service gets its own per-launch key on
 private pipe, the same way the Mac app does it, and every request from the window or
 the terminal carries that key. Closing Harbor stops the service and then the engine.
 
+Before every request to the engine, the service reads the kernel's list of listening
+sockets (`/proc/net/tcp` and `/proc/net/tcp6`) and sends nothing unless this user owns
+every socket that could receive it. If the engine stops while Harbor is open and another
+user's program takes its port, that program gets no question, no memory and no key:
+Harbor says the engine was refused, and you quit and start it again. A system that hides
+`/proc/net/tcp` cannot run Harbor's local engine. A program running as you is not told
+apart from the engine; it could read the key file anyway.
+
 With the real `~/.moe` the service listens on 127.0.0.1:8765, like the Mac app. With any
 other `HARBOR_HOME` it takes a free port instead.
 
