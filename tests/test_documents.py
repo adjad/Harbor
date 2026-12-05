@@ -189,6 +189,16 @@ def test_html_is_read_without_any_subprocess():
     assert text == "Agenda\nBudget & review"
 
 
+def test_windows_and_latin_1_text_is_read_whatever_its_length():
+    # An even-length 8-bit file must not be taken for BOM-less UTF-16.
+    for body in ("Name,City\nJosé,Montréal\n", "Name,City\nJosé,Montréal\n\n"):
+        assert "José,Montréal" in X("people.csv", body.encode("cp1252"))
+    assert X("quote.txt", "It’s due “today”\n".encode("cp1252")) == "It’s due “today”\n"
+    assert X("page.html", "<p>Café crème</p>\n".encode("latin-1")) == "Café crème"
+    assert X("notes.txt", "Meeting moved\n".encode("utf-16")) == "Meeting moved\n"
+    assert X("notes.txt", "﻿Café ✓\n".encode("utf-8")) == "Café ✓\n"
+
+
 def _textutil_works() -> bool:
     try:
         return E._textutil(rb"{\rtf1 probe\par}", "rtf").strip() == "probe"
