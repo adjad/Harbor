@@ -720,6 +720,25 @@ func studySourceChecks(_ check: (Bool, String) -> Void, now: Date, calendar: Cal
     check(deckPageSrc?.driveFileID == nil && deckPageSrc?.canRetryDeck == false, "a school page is never re-added")
     let deckNoLink = decode(StudySource.self, #"{"id": "d1", "kind": "drive", "title": "T", "url": "https://docs.google.com/x", "deck_status": "failed"}"#)
     check(deckNoLink?.driveFileID == nil && deckNoLink?.canRetryDeck == false, "a link without /d/ has no file to re-add")
+    // Find materials saves Drive files under their own kind and link.
+    let foundSlides = decode(StudySource.self, #"{"id": "f1", "kind": "slides", "title": "Week 3", "#
+                             + #""url": "https://docs.google.com/presentation/d/1AbC-d_9", "deck_status": "failed"}"#)
+    check(foundSlides?.driveFileID == "1AbC-d_9" && foundSlides?.canRetryDeck == true && foundSlides?.isSlides == true
+          && foundSlides?.symbol == "play.rectangle" && foundSlides?.kindName == "Google Slides",
+          "a deck Find materials added can be read again and is a Slides deck")
+    let foundPDF = decode(StudySource.self, #"{"id": "f2", "kind": "pdf", "title": "Reading", "#
+                          + #""url": "https://drive.google.com/file/d/1AbC-d_9", "deck_status": "failed"}"#)
+    check(foundPDF?.driveFileID == "1AbC-d_9" && foundPDF?.canRetryDeck == true && foundPDF?.isSlides == false
+          && foundPDF?.kindName == "PDF", "a PDF Find materials added can be read again and is called a PDF")
+    let pickedPDF = decode(StudySource.self, #"{"id": "f3", "kind": "drive", "title": "Reading", "#
+                           + #""url": "https://drive.google.com/file/d/1AbC-d_9/view"}"#)
+    check(pickedPDF?.kindName == "PDF" && deckFailedSrc?.kindName == "Google Slides"
+          && deckPageSrc?.kindName == "School page"
+          && decode(StudySource.self, #"{"id": "f4", "kind": "drive", "title": "Essay", "url": "https://docs.google.com/document/d/x/edit"}"#)?.kindName == "Google Doc",
+          "every Drive source keeps its own name")
+    let foundArticle = decode(StudySource.self, #"{"id": "f5", "kind": "article", "title": "A", "#
+                              + #""url": "https://news.example.org/d/abc", "deck_status": "failed"}"#)
+    check(foundArticle?.driveFileID == nil && foundArticle?.canRetryDeck == false, "an article is never re-added from Drive")
     check(StudyText.deckFailure(nil) == "Couldn't read the slides"
           && StudyText.deckFailure("  \n ") == "Couldn't read the slides", "no reason: fixed copy")
     check(StudyText.deckFailure("Too\nlarge") == "Couldn't read the slides: Too large", "a reason stays on one line")

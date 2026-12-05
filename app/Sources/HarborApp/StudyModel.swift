@@ -336,16 +336,17 @@ final class StudyModel: ObservableObject {
         }
     }
 
-    /// Adds one Drive file as a source, tied to `courseId` when given. Returns
-    /// whether it was added.
+    /// Adds one Drive file as a source, tied to `courseId` when given; with
+    /// `sourceId`, reads it again into that source. Returns whether it was added.
     @discardableResult
-    func addDriveFile(id: String, courseId: String?) async -> Bool {
+    func addDriveFile(id: String, courseId: String?, sourceId: String? = nil) async -> Bool {
         guard addingFile == nil else { return false }
         addingFile = id
         driveNotice = nil
         defer { addingFile = nil }
         var fields: [String: Any] = ["file_id": id]
         fields["course_id"] = courseId.flatMap { $0.isEmpty ? nil : $0 } ?? NSNull()
+        if let sourceId { fields["source_id"] = sourceId }
         guard let body = try? JSONSerialization.data(withJSONObject: fields) else { return false }
         let request = makeRequest("POST", "study/drive/add", body: body, timeout: Self.makeTimeout)
         switch await call(request) {

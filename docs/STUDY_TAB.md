@@ -279,7 +279,7 @@ an `Origin`, 415 `{"detail": "Content-Type must be application/json."}` otherwis
 | `GET /study/drive/status` | | `{"connected": bool, "drive": bool, "account": str\|null, "accounts": [str], "message": str\|null}` |
 | `POST /study/drive/account` | `{"account": str\|null}` | the status above; 422 `invalid` unless the account is connected with Drive; null goes back to automatic |
 | `GET /study/drive/files?q=&limit=` | | `{"files": [{"id", "name", "kind": "doc"\|"slides", "modified": float\|null, "url": str\|null}]}` |
-| `POST /study/drive/add` | `{"file_id", "course_id"?}` | `{"source": <source summary>, "state": <state>}` |
+| `POST /study/drive/add` | `{"file_id", "course_id"?, "source_id"?}` | `{"source": <source summary>, "state": <state>}` |
 | `GET /study/materials/{id}` | | full material |
 | `DELETE /study/materials/{id}` | | `{"deleted": true}` |
 | `POST /study/materials/{id}/attempt` | `{"correct": int, "total": int}` | `{"best_score": 0.8}` |
@@ -419,6 +419,9 @@ account needs `drive.readonly`, which the Workspace consent already requests.
 - Adding (`POST /study/drive/add {"file_id", "course_id"}`, app-only) checks the file id
   (`[A-Za-z0-9_-]{10,200}`), the course, then the file's type, and exports it as plain text.
   The export is streamed and stops at `SOURCE_CHARS`; the rest is never downloaded.
+  "Try again" on a failed deck that Find materials saved (kind `slides`, `pdf` or `doc`) also sends
+  `source_id`: that source must be a Drive source whose link names the same file (else 404), and it
+  is read again in place, keeping its id, kind and link.
 - The text is untrusted data: stored as-is and only ever placed inside generation's delimited
   data block. Tokens and document text are never logged.
 - `GET /study/drive/status` → `{connected, drive, account, accounts, message}`.
