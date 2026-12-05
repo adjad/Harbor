@@ -1226,6 +1226,72 @@ def test_broadcast_pings_are_sent_as_plain_text(tokens):
     assert "<@U0SAM1>" in text and text.endswith("@here")
 
 
+# (typed text, what it showed as before (the earlier code's body through
+# plain_text), what it must show as now). Slack reads &, < and > as markup, so
+# a link, a channel link, a date or an entity in the text was rewritten; only
+# one person's mention (<@U…>) is meant to stay live, as the docs say.
+OUTBOUND_CASES = [
+    ("Lunch at noon?", "Lunch at noon?", "Lunch at noon?"),
+    ("Tom & Jerry", "Tom & Jerry", "Tom & Jerry"),
+    ("a < b and c > d", "a < b and c > d", "a < b and c > d"),
+    ("5 > 3 & 2 < 4", "5 > 3 & 2 < 4", "5 > 3 & 2 < 4"),
+    ("Use Vec<String> and press <Enter>", "Use Vec<String> and press <Enter>",
+     "Use Vec<String> and press <Enter>"),
+    ("see https://example.invalid/page?a=1&b=2", "see https://example.invalid/page?a=1&b=2",
+     "see https://example.invalid/page?a=1&b=2"),
+    ("<sam@example.invalid>", "<sam@example.invalid>", "<sam@example.invalid>"),
+    ("-> and <-", "-> and <-", "-> and <-"),
+    ("<3 you", "<3 you", "<3 you"),
+    ("@here plain", "@here plain", "@here plain"),
+    ("x<y>z", "x<y>z", "x<y>z"),
+    ("<>", "<>", "<>"),
+    ("line1\n<b>bold</b>", "line1\n<b>bold</b>", "line1\n<b>bold</b>"),
+    ("Price: $5 & up", "Price: $5 & up", "Price: $5 & up"),
+    ("<!channel> look", "<!channel> look", "<!channel> look"),
+    ("<!here|here> now", "<!here|here> now", "<!here|here> now"),
+    ("<!subteam^S0TEAM|@design> review", "<!subteam^S0TEAM|@design> review",
+     "<!subteam^S0TEAM|@design> review"),
+    ("<!everyone>", "<!everyone>", "<!everyone>"),
+    ("<@U0SAM1> can you check?", "@U0SAM1 can you check?", "@U0SAM1 can you check?"),
+    ("<@U0SAM1|sam> hi", "@sam hi", "@sam hi"),
+    ("<@W0SAM2> thanks", "@W0SAM2 thanks", "@W0SAM2 thanks"),
+    # Rewritten before, shown as typed now:
+    ("<https://example.invalid|your invoice>", "your invoice (https://example.invalid)",
+     "<https://example.invalid|your invoice>"),
+    ("<https://example.invalid>", "https://example.invalid", "<https://example.invalid>"),
+    ("<mailto:sam@example.invalid>", "mailto:sam@example.invalid", "<mailto:sam@example.invalid>"),
+    ("<#C0GEN> is the place", "#C0GEN is the place", "<#C0GEN> is the place"),
+    ("<#C0GEN|general>", "#general", "<#C0GEN|general>"),
+    ("&lt;tag&gt;", "<tag>", "&lt;tag&gt;"),
+    ("&amp; already escaped", "& already escaped", "&amp; already escaped"),
+    ("&#60;script&#62;", "<script>", "&#60;script&#62;"),
+    ("<!-- note -->", "", "<!-- note -->"),
+    ("<!date^1392734382^{date}|Feb 18>", "", "<!date^1392734382^{date}|Feb 18>"),
+    ("Reply to <@U0SAM1>, cc <#C0RND>", "Reply to @U0SAM1, cc #C0RND",
+     "Reply to @U0SAM1, cc <#C0RND>"),
+]
+
+
+@pytest.mark.parametrize("typed,before,shown", OUTBOUND_CASES)
+def test_outbound_text_posts_as_typed(typed, before, shown):
+    import re
+    from service.platforms.slack import _outbound
+    body = _outbound("C0GEN", typed)["text"]
+    assert plain_text(body) == shown
+    if before == typed:
+        assert shown == before                      # what was right stays right
+    live = re.sub(r"<@[UW][A-Z0-9]+(?:\|[^<>]*)?>", "", body)
+    assert "<" not in live and ">" not in live      # no markup but one person's mention
+
+
+def test_outbound_escaping_is_slack_s_own():
+    from service.platforms.slack import _outbound
+    assert _outbound("C0GEN", "Tom & Jerry <3")["text"] == "Tom &amp; Jerry &lt;3"
+    assert _outbound("C0GEN", "<https://example.invalid|y>")["text"] == \
+        "&lt;https://example.invalid|y&gt;"
+    assert _outbound("C0GEN", "&lt; <@U0SAM1>")["text"] == "&amp;lt; <@U0SAM1>"
+
+
 def test_a_delegate_reply_cannot_ping_the_channel(tokens):
     fake, _ = run_bot(tokens, [mention(1, f"<@{BOT_USER}> hi")],
                       delegate.DelegateReply("<!channel> look", "channel"),

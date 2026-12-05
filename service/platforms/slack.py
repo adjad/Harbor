@@ -40,9 +40,9 @@ from service.platforms.names import register as register_names
 from service.platforms.slack_api import (AUTH_ERRORS, DispatchUnknown, NotDispatched,
                                          RateLimited, SlackError, SlackHTTP)
 from service.platforms.slack_events import (DELETE, EDIT, FloodGuard, SeenSet, channel_kind,
-                                            event_kind, is_noise, message_id, mpim_label,
-                                            neutralise_broadcasts, permalink, plain_text,
-                                            strip_mention, ts_float)
+                                            escape_outbound, event_kind, is_noise, message_id,
+                                            mpim_label, permalink, plain_text, strip_mention,
+                                            ts_float)
 
 PLATFORM = "slack"
 _MENTIONED = re.compile(r"<@([UW][A-Z0-9]+)(?:\|[^>]*)?>")
@@ -1083,9 +1083,11 @@ class SlackAdapter(PlatformAdapter):
 
 
 def _outbound(channel: str, text: str, *, thread_ts: str = "") -> dict:
-    """A chat.post* body: broadcast pings escaped, Slack's own parsing off, so
-    text copied from someone else's message can't notify a whole channel."""
-    body = {"channel": channel, "text": neutralise_broadcasts(text), "parse": "none",
+    """A chat.post* body: &, < and > escaped (broadcast pings, links with their
+    own label, channel links), Slack's own parsing off, so what posts is the
+    text the card showed and text copied from someone else's message can't
+    notify a whole channel."""
+    body = {"channel": channel, "text": escape_outbound(text), "parse": "none",
             "link_names": False}
     if thread_ts:
         body["thread_ts"] = thread_ts

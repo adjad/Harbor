@@ -975,11 +975,14 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
   - Every other `ok: false` is `unknown`, because Slack says it may have
     posted. That includes `fatal_error`, `internal_error`, `request_timeout`,
     `service_unavailable` and codes Harbor doesn't know.
-  - Outbound text can't ping a whole channel or group. Everything Harbor
-    posts, both your sends and the bot's replies, has `<!here>`, `<!channel>`,
-    `<!everyone>` and `<!subteam^…>` escaped. It is sent with `parse: "none"`
-    and `link_names: false`, so those post as plain text. Mentions of one
-    person (`<@U…>`) are left as typed.
+  - Outbound text posts as the card showed it and can't ping a whole channel
+    or group. Everything Harbor posts, both your sends and the bot's replies,
+    has `&`, `<` and `>` escaped as Slack requires
+    (`slack_events.escape_outbound`), so `<!here>`, `<!channel>`,
+    `<!everyone>`, `<!subteam^…>`, a link with its own label
+    (`<https://…|…>`), a channel link, a date and an entity such as `&lt;`
+    post as plain text. It is sent with `parse: "none"` and
+    `link_names: false`. Mentions of one person (`<@U…>`) are left as typed.
 - **The bot**
   - An `app_mention`, or a `message.im` in a DM with the bot (checked with the
     bot token's `conversations.info`), becomes a `DelegateRequest`. The bot's
