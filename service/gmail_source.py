@@ -16,10 +16,12 @@ BUILTIN_CLIENT_PATH (gitignored, never in the public repo); source checkouts
 and builds without it have none. Like the user's own client, its secret is
 kept only where token calls need it (gmail.json, 0600, and the Workspace
 server's per-account credential files); status reports only its source.
-Consent happens in the browser over a loopback redirect with PKCE. Only
-read-only scopes are requested (`gmail.readonly`, and optionally
+Consent happens in the browser over a loopback redirect with PKCE. Mail and
+Calendar are asked for read-only (`gmail.readonly`, and optionally
 `calendar.readonly`): nothing here can send, delete, or modify mail or events,
-and data only flows Google -> this Mac.
+and their data only flows Google -> this Mac. The same consent also asks for the
+read-write Google Tasks scope (below), and the Workspace helper can ask for write
+scopes on demand (google_workspace).
 
 A Testing-mode app's refresh tokens for restricted scopes expire after 7 days;
 the refresh then returns invalid_grant. The account is marked "sign-in
@@ -105,7 +107,7 @@ CONFIG_PATH = MOE_DIR / "gmail.json"
 BUILTIN_CLIENT_PATH = Path(__file__).with_name("google_oauth_client.json")
 
 # User-facing copy for the Testing-mode realities of the built-in client.
-UNVERIFIED_NOTICE = "Google will warn that Harbor isn't verified yet. Choose Continue."
+UNVERIFIED_NOTICE = "Google may warn that Harbor isn't verified yet."
 # access_denied comes back both for a cancel and for an account that isn't on
 # a Testing-mode app's tester list; only Harbor's built-in app has such a list
 # the user can't see, so only its sign-ins mention it.

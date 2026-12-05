@@ -1,4 +1,6 @@
-"""Licence gate and third-party notices for the bundled engine (build-support/engine_licenses.py).
+"""Licence gate and third-party notices for the bundled engine (build-support/engine_licenses.py),
+the same gate for the service runtime, and the OSV and hygiene scans that share this folder
+(build-support/osv_scan.py, build-support/hygiene_scan.py).
 
 Synthetic bundles only: no oMLX app, no network, nothing executed.
 
@@ -16,6 +18,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "build-support"))
 
 import engine_licenses as lic  # noqa: E402
+import hygiene_scan  # noqa: E402
+import osv_scan  # noqa: E402
 
 PASS = FAIL = 0
 MIT = "Permission is hereby granted, free of charge, to any person obtaining a copy"
@@ -328,9 +332,189 @@ def test_second_audit_bypasses() -> None:
             check("a component path may not climb out of the engine", True)
 
 
+def runtime_bundle(tmp: Path, packages: list[tuple]) -> Path:
+    root = tmp / "Harbor.app"
+    sp = root / lic.RUNTIME_VENV / "lib/python3.13/site-packages"
+    sp.mkdir(parents=True)
+    (sp.parent / "LICENSE.txt").write_text("PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2")
+    for args in packages:
+        package(sp, *args[:4], **(args[4] if len(args) > 4 else {}))
+    return root
+
+
+def runtime_reviewed(**packages) -> dict:
+    return {"schema": 1, "packages": {name: {"note": "reviewed in test", **entry} for name, entry in packages.items()}}
+
+
+def test_runtime_notices() -> None:
+    with tempfile.TemporaryDirectory() as raw:
+        root = runtime_bundle(Path(raw), [
+            ("plain", "1.0", "MIT", {"licenses/LICENSE": MIT}),
+            ("mplpkg", "2.0", "MPL-2.0", {"licenses/LICENSE": "Mozilla Public License Version 2.0"}),
+            ("nofile", "3.0", "Apache-2.0", {}),
+        ])
+        ok = runtime_reviewed(mplpkg={"class": "weak-copyleft", "source": "https://example.test/mplpkg"},
+                              nofile={"class": "permissive", "no_licence_file": True})
+        lic.write_runtime_notices(root, ok, python=lic.PYTHON_LICENSES_FOR)
+        notice = (root / lic.BUNDLE_LICENSES / lic.RUNTIME_NOTICE_NAME).read_text()
+        check("runtime notice lists every installed package",
+              all(f"| {name} | {version} |" in notice for name, version in (("plain", "1.0"), ("mplpkg", "2.0"), ("nofile", "3.0"))))
+        check("runtime notice gives the reviewed package's source", "https://example.test/mplpkg" in notice)
+        check("runtime notice points at CPython's own licence", "lib/python3.13/LICENSE.txt" in notice)
+        check("the pinned CPython component licences are copied",
+              all((root / lic.PYTHON_LICENSE_DIR / name).is_file() and f"`{name}`" in notice for name in lic.PYTHON_LICENSES))
+        lic.validate_runtime(root)
+        check("validate_runtime accepts what write_runtime_notices produced", True)
+
+        (root / lic.PYTHON_LICENSE_DIR / "LICENSE.openssl-3.txt").write_text("changed")
+        try:
+            lic.validate_runtime(root)
+            check("validate_runtime refuses a changed component licence", False)
+        except lic.LicenseError as exc:
+            check("validate_runtime refuses a changed component licence", "openssl" in str(exc))
+        try:
+            lic.write_runtime_notices(root, runtime_reviewed())
+            check("the runtime gate refuses an unreviewed copyleft package", False)
+        except lic.LicenseError as exc:
+            check("the runtime gate refuses an unreviewed copyleft package", "mplpkg" in str(exc))
+        try:
+            lic.write_runtime_notices(root, ok, python=("3.99.0", "20990101"))
+            check("a different Python build needs its component licences taken again", False)
+        except lic.LicenseError as exc:
+            check("a different Python build needs its component licences taken again", "3.99.0" in str(exc))
+
+    with tempfile.TemporaryDirectory() as raw:
+        root = runtime_bundle(Path(raw), [("gplpkg", "1.0", "GPL-3.0-only", {"licenses/LICENSE": GPL3})])
+        try:
+            lic.write_runtime_notices(root, runtime_reviewed())
+            check("the runtime gate refuses strong copyleft", False)
+        except lic.LicenseError as exc:
+            check("the runtime gate refuses strong copyleft", "strong-copyleft" in str(exc))
+
+    with tempfile.TemporaryDirectory() as raw:
+        try:
+            lic.load_reviewed(Path(raw) / "runtime-licenses.json", engine=False)
+            check("a missing licence review file is a licence error, not a crash", False)
+        except lic.LicenseError as exc:
+            check("a missing licence review file is a licence error, not a crash", "missing" in str(exc))
+
+    reviewed_file = lic.load_reviewed(lic.RUNTIME_REVIEWED, engine=False)
+    check("runtime-licenses.json loads and every entry has a note",
+          all(isinstance(entry.get("note"), str) and entry["note"] for entry in reviewed_file["packages"].values()))
+    check("the pinned CPython component licences match their recorded hashes",
+          all(lic._python_licence_ok(lic.PYTHON_LICENSE_SOURCE / name, sha)
+              for name, (_, sha) in lic.PYTHON_LICENSES.items()))
+
+
+def test_osv_scan() -> None:
+    lock = "alpha==1.0 \\\n    --hash=sha256:00\nBeta_Pkg[extra]==2.0 \\\n    --hash=sha256:11\n    # via alpha\n"
+    with tempfile.TemporaryDirectory() as raw:
+        path = Path(raw) / "requirements.lock"
+        path.write_text(lock)
+        check("lock pins are read and names canonicalised",
+              osv_scan.lock_packages(path) == [("alpha", "1.0"), ("beta-pkg", "2.0")])
+
+    records = {"GHSA-high": {"id": "GHSA-high", "database_specific": {"severity": "HIGH"}},
+               "PYSEC-alias": {"id": "PYSEC-alias", "aliases": ["GHSA-crit"]},
+               "GHSA-crit": {"id": "GHSA-crit", "database_specific": {"severity": "CRITICAL"}},
+               "GHSA-low": {"id": "GHSA-low", "database_specific": {"severity": "LOW"}}}
+
+    def post(url, body=None):
+        if url.endswith("/querybatch"):
+            answers = {"alpha": ["GHSA-high", "GHSA-low"], "beta-pkg": ["PYSEC-alias"]}
+            return {"results": [{"vulns": [{"id": i} for i in answers.get(q["package"]["name"], [])]}
+                                for q in body["queries"]]}
+        return records[url.rsplit("/", 1)[1]]
+
+    groups = {"lock": [("alpha", "1.0"), ("beta-pkg", "2.0"), ("gamma", "3.0")]}
+    failures, notes = osv_scan.scan(groups, {}, post=post)
+    check("HIGH and CRITICAL fail, including a rating found through a GHSA alias",
+          len(failures) == 2 and any("GHSA-high" in f for f in failures) and any("PYSEC-alias (CRITICAL)" in f for f in failures))
+    check("a LOW advisory is only a note", len(notes) == 1 and "GHSA-low" in notes[0])
+
+    allow = {"GHSA-high": {"packages": {"alpha"}, "reason": "not reachable", "review_by": "2999-01-01"}}
+    failures, notes = osv_scan.scan(groups, allow, post=post)
+    check("an allowlisted advisory for that package becomes a note",
+          len(failures) == 1 and any("allowed until" in n for n in notes))
+
+    with tempfile.TemporaryDirectory() as raw:
+        path = Path(raw) / "allow.json"
+        path.write_text(json.dumps({"schema": 1, "ignore": {"GHSA-x": {
+            "packages": ["alpha"], "reason": "r", "review_by": "2000-01-01"}}}))
+        try:
+            osv_scan.load_allowlist(path)
+            check("an expired allowlist entry fails the scan", False)
+        except osv_scan.ScanError:
+            check("an expired allowlist entry fails the scan", True)
+    check("the committed allowlist loads", isinstance(osv_scan.load_allowlist(), dict))
+
+    malicious = {"PYSEC-mal": {"id": "PYSEC-mal", "aliases": ["MAL-2026-1"]},
+                 "GHSA-low": {"id": "GHSA-low", "database_specific": {"severity": "LOW"}}}
+
+    def post_malicious(url, body=None):
+        if url.endswith("/querybatch"):
+            answers = {"alpha": ["MAL-2026-2"], "beta-pkg": ["PYSEC-mal"], "gamma": ["GHSA-low"]}
+            return {"results": [{"vulns": [{"id": i} for i in answers.get(q["package"]["name"], [])]}
+                                for q in body["queries"]]}
+        identifier = url.rsplit("/", 1)[1]
+        if identifier.startswith("MAL-"):
+            raise AssertionError("a MAL- id needs no record fetch")
+        return malicious[identifier]
+
+    allow_mal = {"MAL-2026-2": {"packages": {"alpha"}, "reason": "r", "review_by": "2999-01-01"}}
+    failures, notes = osv_scan.scan(groups, allow_mal, post=post_malicious)
+    check("a malicious-package record fails, by id or alias, even when allowlisted",
+          len(failures) == 2 and any("MAL-2026-2 (MALICIOUS)" in f for f in failures)
+          and any("PYSEC-mal (MALICIOUS)" in f for f in failures) and len(notes) == 1)
+
+    def short(url, body=None):
+        return {"results": []}
+    try:
+        osv_scan.query([("alpha", "1.0")], post=short)
+        check("a reply that does not match the query is refused", False)
+    except osv_scan.ScanError:
+        check("a reply that does not match the query is refused", True)
+
+
+def test_hygiene_scan() -> None:
+    for email, bad in (("someone@users.noreply.github.com", False), ("noreply@github.com", False),
+                       ("dev@example.test", False), ("account@Some-MacBook.local", True),
+                       ("account@hostname", True), ("account@box.lan", True), ("nobody", True)):
+        check(f"commit email {email!r} {'refused' if bad else 'accepted'}",
+              (hygiene_scan.identity_problem(email) is not None) == bad)
+    log = "a" * 40 + "\0account@host.local\0noreply@github.com\n"
+    findings = hygiene_scan.commit_findings("base", "head", log=log)
+    check("a machine-local author email fails without printing the address",
+          len(findings) == 1 and "host.local" not in findings[0] and "author" in findings[0])
+
+    # Built from pieces so this file holds no credential-shaped literal.
+    secret = "GOCSPX" + "-" + "x" * 28
+    key = "AI" + "za" + "B" * 35
+    block = "-----BEGIN " + "RSA PRIVATE KEY-----"
+    diff = "\n".join([
+        "diff --git a/app/x.swift b/app/x.swift", "--- a/app/x.swift", "+++ b/app/x.swift",
+        "@@ -1,0 +10,4 @@",
+        f"+let secret = \"{secret}\"",
+        f"+let key = \"{key}\"  // hygiene-scan: allow",
+        "+let home = \"/Users/" + "someperson/Documents\"",
+        f"+{block}",
+        "diff --git a/tests/DiagnosticReportChecks.swift b/tests/DiagnosticReportChecks.swift",
+        "--- a/tests/DiagnosticReportChecks.swift", "+++ b/tests/DiagnosticReportChecks.swift",
+        "@@ -5,0 +6,1 @@", f"+let fake = \"{key}\"",
+        "diff --git a/old.txt b/old.txt", "--- a/old.txt", "+++ /dev/null", "@@ -1,1 +0,0 @@", f"-{secret}",
+    ])
+    failures, warnings = hygiene_scan.diff_findings(diff)
+    check("added credentials fail with file, line and rule",
+          sorted(failures) == [("app/x.swift", 10, "Google OAuth client secret"), ("app/x.swift", 13, "Private key")])
+    check("a home folder path is a warning only", warnings == [("app/x.swift", 12, "absolute home folder path")])
+    check("placeholder home paths are not reported",
+          hygiene_scan.diff_findings("+++ b/doc.md\n@@ -0,0 +1,1 @@\n+/Users/you/Downloads and /Users/Shared/x\n")[1] == [])
+
+
 def main() -> int:
     for fn in (test_classification, test_packages_and_gate, test_notices_written, test_reviewed_file,
-               test_bypass_cases, test_components_listed, test_second_audit_bypasses):
+               test_bypass_cases, test_components_listed, test_second_audit_bypasses,
+               test_runtime_notices, test_osv_scan, test_hygiene_scan):
         print(fn.__name__)
         fn()
     print(f"\n{PASS} passed, {FAIL} failed")

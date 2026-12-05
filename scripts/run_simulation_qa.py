@@ -930,6 +930,9 @@ ADDITIONAL_FULL_TESTS = {
     # Picked chats on the Brief, Day, Needs you and cross-app reads (chat_attention):
     # scratch store and selection, fake connected adapters; no network or model.
     "tests/test_platform_consumers.py",
+    # Picked chats in Ask's search (view_chats without an app) and in auto-add (add_chats):
+    # scratch store and selection, fake adapters and fake writers; no network, model or EventKit.
+    "tests/test_chats_act_and_search.py",
     "tests/test_delegate.py",  # People can ask Harbor: synthetic calendar, recorders, no model or network
     "tests/test_study_generate.py",
     "tests/test_study_canvas_parse.py",

@@ -135,6 +135,42 @@ private let token = String(repeating: "A", count: 43)
     #expect(throws: CloudSettings.Problem.missingKey) {
         try CloudClient(settings: CloudSettings(), apiKey: "").makeRequest(messages: [])
     }
+    // Only OpenRouter gets the routing field; other providers would reject an unknown key.
+    #expect(body["provider"] == nil)
+}
+@Test func openRouterRequestsDenyDataCollection() throws {
+    let client = CloudClient(settings: CloudSettings(provider: .openRouter), apiKey: "sk-test")
+    let request = try client.makeRequest(messages: [["role": "user", "content": "hi"]])
+    let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+    #expect((body["provider"] as? [String: String]) == ["data_collection": "deny"])
+    // An OpenRouter URL entered as a custom provider is still OpenRouter.
+    let custom = CloudSettings(provider: .custom, baseURL: "https://openrouter.ai/api/v1", model: "m")
+    #expect(custom.isOpenRouter)
+}
+@Test func openRouterNoEndpointIsExplained() {
+    let openRouter = CloudClient(settings: CloudSettings(provider: .openRouter), apiKey: "k")
+    #expect(openRouter.failure(status: 404, detail: "No endpoints found matching your data policy")
+            == .noPrivateProvider)
+    #expect(openRouter.failure(status: 500, detail: "boom") == .http(500, "boom"))
+    let openAI = CloudClient(settings: CloudSettings(provider: .openAI), apiKey: "k")
+    #expect(openAI.failure(status: 404, detail: "No endpoints found") == .http(404, "No endpoints found"))
+    // The request did reach OpenRouter, so the message never says nothing was sent.
+    #expect(CloudError.noPrivateProvider.errorDescription
+            == "OpenRouter found no provider for this model that meets Harbor's request not to keep your data, or the model isn't available. Pick another model.")
+}
+@Test func consentLinksOnlyKnownPrivacyPolicies() {
+    #expect(CloudSettings.privacyPolicy(forHost: "openrouter.ai")?.url.absoluteString == "https://openrouter.ai/privacy")
+    #expect(CloudSettings.privacyPolicy(forHost: "API.OpenAI.com")?.name == "OpenAI")
+    #expect(CloudSettings.privacyPolicy(forHost: "llm.example.org") == nil)
+}
+@Test func cloudDestinationNamesTheHost() {
+    #expect(CloudSettings(provider: .openRouter).destinationName == "OpenRouter (openrouter.ai)")
+    #expect(CloudSettings(provider: .openAI).host == "api.openai.com")
+    let custom = CloudSettings(provider: .custom, baseURL: "https://LLM.Example.org/v1", model: "m")
+    #expect(custom.host == "llm.example.org" && custom.destinationName == "llm.example.org")
+    #expect(CloudSettings(provider: .custom).host == nil)
+    #expect(EngineKind.cloud.privacyLine(cloud: custom).contains("llm.example.org"))
+    #expect(EngineKind.mac.privacyLine.contains("cloud model"))
 }
 
 // MARK: Prompt window and storage
@@ -163,10 +199,21 @@ private let token = String(repeating: "A", count: 43)
     defer { try? FileManager.default.removeItem(at: url) }
     let store = ConversationStore(fileURL: url)
     #expect(store.load().isEmpty)
+    // Only a store that marked its folder may be described as left out of backups.
+    #expect(!store.isExcludedFromBackup)
     let conversation = Conversation(engine: .mac, title: "T", messages: [ChatMessage(role: .user, text: "hi")],
                                     remoteSessionId: "s1", updatedAt: Date(timeIntervalSince1970: 1_000))
     try store.save([conversation])
     #expect(store.load() == [conversation])
+}
+@Test func conversationFolderIsKeptOutOfBackups() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("harbor-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try ConversationStore.excludeFromBackup(directory)
+    var fresh = directory
+    fresh.removeAllCachedResourceValues()
+    #expect(try fresh.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
 }
 @Test func titlesComeFromFirstLine() {
     #expect(Conversation.title(from: "  What's on today?\nmore") == "What's on today?")

@@ -10,6 +10,20 @@ tool schemas to the provider; generation may incur provider charges.
 To send every role to one remote server instead (for a Mac that cannot run the
 local models), see [REMOTE_INFERENCE.md](REMOTE_INFERENCE.md).
 
+The provider's own terms decide what it does with what Harbor sends:
+
+- **Gemini API on a free (unpaid) key.** Outside the European Economic Area, Switzerland and the
+  UK, Google may use what is sent to improve its products, and people at Google may read it; Google
+  asks that nothing sensitive or personal be sent to the free service. For mail, messages and
+  meetings, use a key from a Google Cloud project with billing turned on. See
+  <https://aistudio.google.com/docs/terms>.
+- **OpenRouter** passes each request to the provider of the chosen model. Every OpenRouter request
+  from Harbor asks only for providers that do not keep or train on what they are sent
+  (`"data_collection": "deny"`, `service/inference/remote_policy.py` `OPENROUTER_PROVIDER_ROUTING`);
+  when no such provider serves the model, Harbor says so instead of answering. OpenRouter's own
+  terms and the account's privacy settings also apply.
+- Each provider sets its own minimum age; for the Gemini API it is 18.
+
 This configuration-only candidate does not add a settings screen or modify the
 installed app. Edit the `inference` section of `~/.moe/config.yaml`, preserving
 other settings, and restart the service after changing it. Never put a key,

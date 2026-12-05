@@ -1,5 +1,9 @@
 # Harbor Typed Task Engine Plan
 
+> **Working notes.** This page was written while Harbor was being built. It records plans,
+> measurements or decisions from that time and is not a statement of what Harbor does today.
+> For that, see the [README](../README.md) and the [privacy policy](../PRIVACY.md).
+
 ## Objective
 
 Replace Harbor's free-form tool selection for common assistant tasks with a persistent, typed task engine. The language model may interpret what the user said, but application code decides which tools may run, in what order, with which grounded arguments, and what counts as success.

@@ -230,6 +230,8 @@ struct ResearchView: View {
                                     Button { model.subquestions.remove(at: i) } label: {
                                         Image(systemName: "minus.circle").foregroundStyle(Theme.textMuted)
                                     }.buttonStyle(.plain)
+                                    .help("Remove this question")
+                                    .accessibilityLabel("Remove question \(i + 1)")
                                 }
                             }
                         }
@@ -254,7 +256,10 @@ struct ResearchView: View {
                     Text(model.errorText).font(.harbor(size: 12)).foregroundStyle(Theme.bad)
                 }
                 HStack {
-                    Text("Search queries and page requests leave your Mac; model inference and the research database stay local.")
+                    // The view can't tell which model Research uses, so the line covers a cloud one too
+                    // (service/research/orchestrator.py: Research's role, else Coding's).
+                    Text("Search queries and page requests leave your Mac, and the research database stays on it. "
+                         + "With a cloud model for Research or Coding, the questions and page text go to that provider too.")
                         .font(.harbor(size: 11)).foregroundStyle(Theme.textMuted)
                     Spacer()
                     if compact {

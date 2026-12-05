@@ -50,13 +50,13 @@ the gate is arithmetic from the checkpoint header, not a device measurement.
   [MessageUI](https://developer.apple.com/documentation/messageui),
   [TelephonyMessagingKit](https://developer.apple.com/documentation/TelephonyMessagingKit).
 - **Calendar/Reminders:** EventKit reads require full access; there is no read-only
-  permission. Write-only calendar authorization cannot read events. Included
-  request methods are not connected to the app UI. Source methods never save
-  events or reminders.
+  permission. Write-only calendar authorization cannot read events. The app links
+  no EventKit code and declares no Calendar or Reminders purpose string; the
+  earlier unused readers were removed before App Store submission.
   [Event store access](https://developer.apple.com/documentation/eventkit/accessing-the-event-store).
 - **Contacts:** permission state includes limited access on iOS 18+. Limited data
-  cannot establish a complete directory. Contact notes are excluded; no native
-  contact lookup is currently connected.
+  cannot establish a complete directory. The app links no Contacts code and asks
+  for no Contacts permission.
   [Contacts access](https://developer.apple.com/documentation/contacts/accessing-the-contact-store).
 - **Scheduling:** notifications remind users; they do not send messages. Background
   refresh runs at system-chosen times and cannot promise exact-time delivery.

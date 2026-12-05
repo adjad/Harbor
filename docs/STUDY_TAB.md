@@ -34,6 +34,15 @@ serves and what the app decodes.
 - The key lives in the macOS Keychain: generic password, service
   `com.harbor.study`, account = provider id (`openrouter` or `gemini`). It never
   crosses HTTP, is never logged, and is never written to a file.
+- What the Study model receives: the text of the school pages and Drive files the student added
+  (which can include classmates' discussion posts), whole slide decks and PDFs on the Gemini API,
+  and for Find materials the titles and addresses of outside links. The provider's terms apply:
+  on a free Gemini API key, outside the EEA, Switzerland and the UK, Google may use and read what
+  is sent ([terms](https://aistudio.google.com/docs/terms)); OpenRouter requests ask only for
+  providers that do not keep or train on it. Each provider sets its own minimum age; for the Gemini
+  API it is 18.
+- The student's school rules on AI tools, and Instructure's rules for Canvas, apply, including rules
+  on sharing course material and classmates' posts. Check them before using Study.
 
 ## Providers
 

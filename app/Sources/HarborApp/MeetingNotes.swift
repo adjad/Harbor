@@ -403,6 +403,12 @@ final class MeetingModel: ObservableObject {
     @Published private(set) var busyAction: Int?
     /// The meeting being recorded also hears the sound this Mac plays (a call on headphones).
     @Published private(set) var hearsCall = false
+    /// Who hears the audio besides this Mac: the cloud provider that handles everything
+    /// (`audio_destination` in GET /meetings), or nil while a model on this Mac does.
+    @Published private(set) var audioDestination: String?
+    /// Whether the service has said where the audio goes. Until it has, the Meet tab
+    /// claims neither "this Mac" nor a provider.
+    @Published private(set) var audioDestinationKnown = false
 
     private var callAudio: CallAudioCapture?
     private var recorder: MeetingRecorder?
@@ -430,7 +436,20 @@ final class MeetingModel: ObservableObject {
         guard case .ok(let json) = await MeetingClient.send("GET", "meetings") else { return }
         past = (json["meetings"] as? [[String: Any]] ?? []).compactMap(Meeting.init)
             .filter { $0.status != "recording" }
+        let destination = (json["audio_destination"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        audioDestination = (destination?.isEmpty ?? true) ? nil : destination
+        audioDestinationKnown = true
     }
+
+    /// The last sentence of the Meet tab's privacy note, true in every mode.
+    var audioPrivacyLine: String {
+        guard audioDestinationKnown else { return "No audio is kept." }
+        guard let provider = audioDestination else { return "No audio is kept and nothing leaves your Mac." }
+        return "No audio is kept. While \(provider) handles everything, the audio and transcript are sent to \(provider)."
+    }
+
+    /// Asks the user to tell the people in the meeting. Shown before and while recording.
+    static let consentLine = "Tell everyone in the meeting that Harbor is taking notes. Some places require their consent."
 
     func start() {
         guard phase == .idle else { return }
@@ -637,6 +656,7 @@ final class MeetingModel: ObservableObject {
         qaPinned = state != .idle
         phase = .idle; current = nil; past = []; message = nil
         level = 0; elapsed = 0; heardSoFar = ""; missed = 0; hearsCall = false; busyAction = nil
+        audioDestination = nil; audioDestinationKnown = true
         switch state {
         case .idle: break
         case .earlier:
@@ -753,17 +773,24 @@ struct NotchMeetingView: View {
         .notchPageTask { await model.refresh() }
     }
 
+    private var homeText: String {
+        let hears: String = CallAudioCapture.allowedLately
+            ? " and to the sound this Mac plays, so a call on headphones is heard too. It"
+            : ". To hear the other side of a call on headphones, turn on Screen Recording for Harbor first. It"
+        let onThisMac = model.audioDestinationKnown && model.audioDestination == nil
+        let writes: String = onThisMac ? " writes the words down on this Mac. " : " writes the words down. "
+        return "Harbor listens through the microphone" + hears + writes
+            + "When you stop, it writes a summary, the decisions, the action items and a follow-up. "
+            + model.audioPrivacyLine
+    }
+
     private var home: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Meeting notes").font(.harbor(.headline, weight: .semibold)).foregroundStyle(Theme.textPrimary)
-            Text("Harbor listens through the microphone" + (CallAudioCapture.allowedLately
-                    ? " and to the sound this Mac plays, so a call on headphones is heard too. It"
-                    : ". To hear the other side of a call on headphones, turn on Screen Recording for Harbor first. It")
-                 + " writes the words down on this Mac. "
-                 + "When you stop, it writes a summary, the decisions, the action items and a follow-up. "
-                 + "No audio is kept and nothing leaves your Mac.")
+            Text(homeText)
                 .font(.harbor(.body)).foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+            consentNote
             pill("Start a meeting", icon: "record.circle", filled: true) { model.start() }
             if !model.past.isEmpty {
                 label("Earlier meetings").padding(.top, 4).transition(.opacity)
@@ -805,6 +832,12 @@ struct NotchMeetingView: View {
             Text(model.hearsCall ? "Hearing the microphone and this Mac's sound."
                                  : "Hearing the microphone only.")
                 .font(.harbor(.caption)).foregroundStyle(Theme.textMuted)
+            if model.audioDestination != nil {
+                Text(model.audioPrivacyLine)
+                    .font(.harbor(.caption)).foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            consentNote
             if model.missed >= 1 {
                 Text("Missed about \(Meeting.span(model.missed)) while Harbor was busy.")
                     .font(.harbor(.caption)).foregroundStyle(Theme.warn)
@@ -812,6 +845,13 @@ struct NotchMeetingView: View {
             }
             pill("Stop and write notes", icon: "stop.circle", filled: true) { model.stop() }
         }
+    }
+
+    /// A standing reminder, not a dialog: the people being heard should know.
+    private var consentNote: some View {
+        Label(MeetingModel.consentLine, systemImage: "person.2")
+            .font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var meter: some View {

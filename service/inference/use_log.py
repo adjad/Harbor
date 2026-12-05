@@ -1,6 +1,6 @@
 """Learn from my use: a private, local log of what you ask Harbor and how it answered.
 
-ON by default (Settings > Models > "Learn from my use"; overlay key
+ON by default (Settings > Advanced > Privacy and data > "Learn from my use"; overlay key
 ``learn_from_use.enabled``). Nothing is trained or loaded, nothing is sent
 anywhere and there is no proxy or port: after the verified local engine finishes
 a reply, OMLXClient hands the exchange to this module, which writes one JSON
@@ -15,7 +15,9 @@ What is recorded
 Files (service.paths.MOE_DIR / "use-log", folder 0700, files 0600)
 - ``use-YYYY-MM-DD.jsonl``, one file per local day, one JSON object per line.
 - Total size is capped at MAX_BYTES (200 MB) and age at MAX_AGE_DAYS (90 days);
-  the oldest files go first. Checked on write, at most every PRUNE_EVERY_S.
+  the oldest files go first. Checked at service start, when the setting is read or
+  switched (on or off), and on write at most every PRUNE_EVERY_S, so old days go
+  even while nothing new is recorded.
 - Excluded from Time Machine once, when the folder is created (``tmutil
   addexclusion``, best effort). It is not under an iCloud-synced folder.
 
@@ -104,6 +106,7 @@ def set_enabled(on: bool) -> bool:
     from service.config import set_learn_from_use_enabled
     set_learn_from_use_enabled(on)
     _enabled = bool(on)
+    prune_now()
     return _enabled
 
 
@@ -199,6 +202,16 @@ def _prune(now: float) -> None:
         except OSError:
             continue
         total -= sizes[p]
+
+
+def prune_now() -> None:
+    """Apply the age and size caps now, whether or not the log is on (service start,
+    the setting read or switched). Never creates the folder; never raises."""
+    try:
+        with _lock:
+            _prune(time.time())
+    except Exception as exc:  # noqa: BLE001 - a failed prune is retried on the next check
+        log.debug("use log prune skipped: %s", exc)
 
 
 # ---- capture ----

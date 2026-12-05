@@ -330,8 +330,10 @@ SYSTEM = (
     "their messages through these tools — never claim you cannot and never "
     "give a generic tutorial on how to use the Messages app. If the user "
     "names a specific day, pass it as `day`.\n"
-    "  WhatsApp, Slack and Discord are separate apps: `view_chats`/`send_chat` "
-    "with `app`, only when the user names one.\n"
+    "  WhatsApp, Slack and Discord chats the user picked are read with `view_chats` "
+    "(`app` when the user names one; leave it out to search them all). When the user names NO "
+    "channel ('what did Jo say about the launch?'), check `view_chats` too, and say which app "
+    "and chat an answer came from. Send there with `send_chat` only when the user names the app.\n"
     "- For anything the user wrote down or saved in Notes — an idea, a list, a "
     "code, project notes — call `search_notes` with a keyword `query`. This is "
     "always RAW verbatim content (there is no separate summary tool for notes).\n"
@@ -861,7 +863,10 @@ def _answer_beside_reminder(text: str, *, titles: tuple[str, ...] = ()) -> str:
 
 
 # Offered on a web-only personal re-prompt when the head start held none.
-_ASK_OWN_SOURCE_READS = ("view_emails", "search_reminders", "search_notes", "view_messages")
+# view_chats only while a chat app is connected (tool_schemas drops it otherwise); its
+# output is masked for a cloud model like every tool result (cloud_mask, with the chat
+# senders' names from platforms.store.sender_names).
+_ASK_OWN_SOURCE_READS = ("view_emails", "search_reminders", "search_notes", "view_messages", "view_chats")
 _ASK_GUARD_MESSAGE = (
     "My local model is short on memory for that request right now. Give it a "
     "moment and ask again, or narrow it down (one source or a shorter time range)."

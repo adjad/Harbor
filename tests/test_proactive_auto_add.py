@@ -1354,7 +1354,7 @@ def _only_the_first_yes(tmp_path, when):
 def test_a_yes_from_before_green_bubbles_were_named_does_not_cover_them(store, yes, tmp_path):
     from service.proactive import acting
     _only_the_first_yes(tmp_path, NOW - 2 * 3600)
-    assert acting.pending() == ["add_more"]
+    assert acting.pending() == ["add_more", "add_chats"]
     sms = _texts("Maya Chen", [DATED], ["SMS;-;" + SAVED], services=("SMS",))
     writers = Writers()
     out, notes = production_step(store, survivors(sms), writers)

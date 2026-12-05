@@ -70,9 +70,10 @@ TRUSTED_READ_ONLY = [
 # written from Harbor's own Google sign-in.
 CREDENTIALS_DIR = MOE_DIR / "google_workspace" / "credentials"
 TOKEN_URI = "https://oauth2.googleapis.com/token"
-# Read-only Workspace scopes, requested at every sign-in together with mail and
-# calendar (gmail_source._consent_scopes). Writes (sending, editing files) stay
-# with the server's own on-demand sign-in.
+# Read-only Workspace scopes, requested at every sign-in together with mail,
+# calendar and the read-write Google Tasks scope (gmail_source._consent_scopes,
+# HARBOR_ONLY_SCOPES). Writes (sending, editing files) stay with the server's own
+# sign-in, which can ask for write scopes on demand.
 WORKSPACE_SCOPES = (
     "https://www.googleapis.com/auth/drive.readonly",
     "https://www.googleapis.com/auth/documents.readonly",
@@ -172,11 +173,13 @@ def _executable(path: Path | None) -> bool:
 
 
 def find_uvx() -> str:
-    """Absolute path to uvx: the one bundled with Harbor first, then PATH, then
-    the usual install places (a GUI-launched backend's PATH usually lacks
-    ~/.local/bin)."""
-    if _executable(BUNDLED_UVX):
-        return str(BUNDLED_UVX)
+    """Absolute path to uvx. A packaged app uses only the uvx signed into its bundle,
+    and "" when that is missing: a uvx found on PATH or in an install folder is not
+    Harbor's copy, and the server it starts is handed the Google sign-in. A source
+    checkout falls back to PATH, then the usual install places (a GUI-launched
+    backend's PATH usually lacks ~/.local/bin)."""
+    if BUNDLED_UVX is not None:
+        return str(BUNDLED_UVX) if _executable(BUNDLED_UVX) else ""
     found = shutil.which("uvx")
     if found:
         return found
@@ -282,6 +285,9 @@ def _cancel_warm() -> None:
 async def enable(client_id: str, client_secret: str, email: str, tier: str = "core",
                  client_source: str = "user") -> dict:
     uvx = find_uvx()
+    if not uvx and BUNDLED_UVX is not None:
+        return {"ok": False, "error": "Harbor's copy of uv is missing from the app. "
+                                      "Reinstall Harbor, then connect Google again."}
     if not uvx:
         return {"ok": False, "error": "uv isn't installed (needed to run the Google Workspace "
                                       "server). Install it with: brew install uv"}
@@ -420,8 +426,9 @@ def ensure_env() -> bool:
     """Point an existing server entry at Harbor's credentials folder, drop a
     fixed USER_GOOGLE_EMAIL (the account now comes from the user's choice), and
     pin an entry written before PACKAGE was. Harbor's own uvx entry also gets
-    Harbor's uv dirs and, when the app bundles uvx, that uvx (an entry written
-    from PATH or a moved app keeps working). True when mcp.json changed and
+    Harbor's uv dirs; in a packaged app it always names the bundle's uvx, even
+    when that file is missing (it fails closed, never falls back to PATH). Only
+    a source checkout keeps a uvx from PATH. True when mcp.json changed and
     the server needs a reload."""
     data = _read_file()
     entry = (data.get("servers") or {}).get(SERVER) if isinstance(data.get("servers"), dict) else None
@@ -437,7 +444,8 @@ def ensure_env() -> bool:
                else list(TRUSTED_READ_ONLY))
     # Only Harbor's own uvx entry is re-pinned; a hand-written one is left alone.
     pinned = _pinned_args(entry.get("args")) if own else entry.get("args")
-    command = str(BUNDLED_UVX) if own and _executable(BUNDLED_UVX) else entry.get("command")
+    # In a packaged app, Harbor's uvx entry always names the bundle's uvx (find_uvx).
+    command = str(BUNDLED_UVX) if own and BUNDLED_UVX is not None else entry.get("command")
     clear = ["UV_"] if own else entry.get("env_clear_prefixes")
     if (wanted == env and trusted == listed and pinned == entry.get("args")
             and command == entry.get("command") and clear == entry.get("env_clear_prefixes")):

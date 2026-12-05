@@ -447,6 +447,41 @@ def test_remote_http_failure_retains_no_provider_data(
 
 @pytest.mark.parametrize("provider", ["openrouter", "omlx"])
 @pytest.mark.parametrize("stream", [False, True])
+def test_openrouter_requests_deny_data_collection_and_404_is_plain(configured, provider, stream):
+    """Every OpenRouter request asks for providers that do not keep or train on inputs;
+    its 404 (no provider meets that, or no such model) is said plainly. Other providers: unchanged."""
+    from service.inference.remote_policy import (OPENROUTER_NO_PRIVATE_PROVIDER,
+                                                 OPENROUTER_PROVIDER_ROUTING)
+    async def run():
+        bodies = []
+        def handler(request):
+            bodies.append(json.loads(request.content))
+            return httpx.Response(404, content=PRIVATE_MARKER)
+        c = await client(handler, remote_target(configured, provider))
+        try:
+            with pytest.raises(SanitizedHTTPStatusError) as raised:
+                if stream:
+                    [e async for e in c.stream_events("vendor/model", [])]
+                else:
+                    await c.chat("vendor/model", [])
+            message, detail = translate(raised.value, endpoint_name="cloud")
+            assert PRIVATE_MARKER not in message + detail
+            if provider == "openrouter":
+                assert bodies[0]["provider"] == OPENROUTER_PROVIDER_ROUTING
+                assert bodies[0]["provider"]["data_collection"] == "deny"
+                assert message == OPENROUTER_NO_PRIVATE_PROVIDER == (
+                    "OpenRouter found no provider for this model that meets Harbor's request not "
+                    "to keep your data, or the model isn't available. Pick another model.")
+            else:
+                assert "provider" not in bodies[0]
+                assert message != OPENROUTER_NO_PRIVATE_PROVIDER
+        finally:
+            await c.aclose()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("provider", ["openrouter", "omlx"])
+@pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("error_value", [{}, {"message": PRIVATE_MARKER}])
 def test_http_200_error_object_is_rejected_without_data_escape(
         configured, provider, stream, error_value, monkeypatch, capsys):

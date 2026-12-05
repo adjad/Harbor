@@ -83,7 +83,7 @@ LABELS = {
     AROUND_TODAY: "Whether you're around today",
     NOTIFY_FREE: "Tell them when you're free (today only)",
     LEAVE_NOTE: "Leave you a note",
-    REQUEST_MEETING: "Ask for a meeting (you approve each one)",
+    REQUEST_MEETING: "Ask for a meeting (you approve each one unless you let that person book without asking)",
     CANCEL_MEETING: "Cancel or move a meeting they booked through Harbor",
 }
 
@@ -166,8 +166,8 @@ T = {
     "move_need_time": "Say the new day or time, for example “move my meeting to Friday at 2 PM”.",
     # Someone the owner hasn't allowed: this one sentence, the same whatever they asked, whatever
     # is switched on and whether or not the owner was asked, then nothing until they're allowed.
-    # No name, no list of what the bot does.
-    "stranger": "I can only answer people my owner has allowed.",
+    # No name, no list of what the bot does; it does say it is automated.
+    "stranger": "I'm an automated assistant. I can only answer people my owner has allowed.",
     # owner approval
     "approved_now": "{name} said I can answer you. Ask me again any time.",
     # limits, bounds and refusals
@@ -175,8 +175,10 @@ T = {
     "kind_off": "{name} hasn't turned that on. I can help with {kinds}.",
     "slow_down": "Please try again in a few minutes.",
     "unknown_calendar": "I can't check {name}'s calendar right now. Try again later.",
-    "help": "I can help with {kinds}. I only share free or busy times, never what's on {name}'s calendar.",
-    "other": "I can only help with {kinds}.",
+    # The help line and the reply to anything else (often a first "hi") say it is automated.
+    "help": ("I'm Harbor, {name}'s automated assistant. I can help with {kinds}. "
+             "I only share free or busy times, never what's on {name}'s calendar."),
+    "other": "I'm Harbor, {name}'s automated assistant. I can only help with {kinds}.",
 }
 
 _FIELDS = frozenset({"name", "day", "time", "times", "minutes", "zone", "level", "days",

@@ -60,6 +60,22 @@ else:
     _local_http._TEST_HOSTS.update(_IN_PROCESS_TEST_HOSTS)
 
 
+@pytest.fixture(autouse=True)
+def _reader_children_unsandboxed_off_macos(monkeypatch):
+    """Off macOS there is no sandbox-exec, so the Mac document reader this suite acts out
+    (tests/reference_platform.py) could never apply its sandbox and would refuse every file
+    that is not the person's own. Its children run as with CHILD_SANDBOX off on a Mac.
+    tests/test_audit_document_child_sandbox.py switches the sandbox logic back on to test it."""
+    if sys.platform != "darwin":
+        try:
+            from service import documents
+        except ImportError:          # no service dependencies installed
+            pass
+        else:
+            monkeypatch.setattr(documents, "CHILD_SANDBOX", False)
+    yield
+
+
 def pytest_sessionstart(session: pytest.Session) -> None:
     """Fail closed if Harbor storage escaped the disposable test directory."""
     from service.paths import MOE_DIR

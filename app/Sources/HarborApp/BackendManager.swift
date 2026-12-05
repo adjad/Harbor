@@ -732,6 +732,12 @@ final class BackendManager {
         "PYTHONPYCACHEPREFIX",
     ]
 
+    /// Inherited variables that tell macOS's dynamic loader what to load (DYLD_INSERT_LIBRARIES,
+    /// DYLD_LIBRARY_PATH, DYLD_FRAMEWORK_PATH…). Never passed on.
+    nonisolated static func isDynamicLoaderKey(_ key: String) -> Bool {
+        key.uppercased().hasPrefix("DYLD_")
+    }
+
     nonisolated static func backendEnvironment(
         base: [String: String] = ProcessInfo.processInfo.environment,
         home: String = NSHomeDirectory(),
@@ -742,9 +748,12 @@ final class BackendManager {
         // The bridge endpoint is chosen by the app for each launch; an inherited one is ignored.
         // So are the variables that tell Python where to load code from: the app sets none of
         // them itself, and an inherited one would put someone else's modules in the service.
+        // No DYLD_* variable is passed on in any build: one set with `launchctl setenv` would
+        // load another program's library into the service and the engine it starts.
         var environment = BackendCredentials.injecting(credentials, into: base.filter {
             $0.key != "HARBOR_BROWSER_BRIDGE_CONTROL" && $0.key != BackendOwnership.nonceEnvironmentKey
                 && $0.key != "HARBOR_REGION" && !inheritedPythonPathKeys.contains($0.key)
+                && !isDynamicLoaderKey($0.key)
         }).merging([
             "HARBOR_CREDENTIAL_GENERATION": generation,
             "PYTHONUNBUFFERED": "1",
@@ -801,7 +810,10 @@ final class BackendManager {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         do {
-            try handle.seek(toOffset: offset)
+            // A log reset since the offset was taken (shorter file) is read from the start,
+            // so text written after the reset is not lost.
+            let size = try handle.seekToEnd()
+            try handle.seek(toOffset: offset <= size ? offset : 0)
             guard let data = try handle.readToEnd(), !data.isEmpty else { return nil }
             return String(data: data, encoding: .utf8)
         } catch {

@@ -201,6 +201,38 @@ def test_a_decompression_bomb_is_refused_with_a_plain_sentence(size):
         A._open_picture(png_header_only(*size), "")
 
 
+def test_pillow_reaches_only_the_common_decoders():
+    # A format Pillow could decode but a stranger's file may not reach (here PPM and an
+    # EPS header, which Pillow would hand to Ghostscript) never gets to its Pillow decoder:
+    # it goes to sips, which needs the work directory this call does not have.
+    assert set(A.PILLOW_FORMATS) == {"JPEG", "PNG", "GIF", "WEBP", "TIFF", "BMP", "JPEG2000"}
+    for data in (encoded(Image.new("RGB", (8, 8), "red"), "PPM"),
+                 b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 8 8\n"):
+        with patch.object(A, "_through_sips", side_effect=ValueError("sips")) as sips:
+            with pytest.raises(ValueError, match="sips"):
+                A._open_picture(data, "")
+        assert sips.called
+    for fmt in ("JPEG", "PNG", "GIF", "TIFF", "BMP", "WEBP"):
+        assert A._open_picture(encoded(Image.new("RGB", (8, 8), "red"), fmt), "").size == (8, 8), fmt
+
+
+def test_the_picture_jobs_leave_pillow_only_the_common_decoders(monkeypatch):
+    # pypdf opens a PDF's JPEG streams with no formats=; in the child, Pillow's guessing
+    # reaches only PILLOW_FORMATS, while an explicit formats= list (pypdf's own) still works.
+    monkeypatch.setattr(Image, "ID", list(Image.ID))     # the test process keeps its own list
+    ppm = encoded(Image.new("RGB", (8, 8), "red"), "PPM")
+    A._common_decoders_only()
+    assert set(Image.ID) <= set(A.PILLOW_FORMATS)
+    with pytest.raises(Image.UnidentifiedImageError):
+        Image.open(io.BytesIO(ppm))
+    assert Image.open(io.BytesIO(ppm), formats=("PNG", "PPM")).size == (8, 8)
+    assert Image.open(io.BytesIO(encoded(Image.new("RGB", (8, 8), "red"), "PNG"))).format == "PNG"
+    source = open(A.__file__, encoding="utf-8").read()
+    main = source[source.index("def main() -> None:"):]
+    assert 'if job in ("tiles", "ocr_images", "pdf_pages"):' in main
+    assert main.index("_common_decoders_only()") < main.index('if job == "inspect":')
+
+
 def test_bytes_that_are_not_a_picture_are_refused_without_a_work_directory():
     with pytest.raises(ValueError, match="can't read that kind of picture"):
         A._open_picture(b"definitely not an image", "")

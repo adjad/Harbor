@@ -15,6 +15,7 @@ swiftc ${swiftc_nested_sandbox_flags[@]+"${swiftc_nested_sandbox_flags[@]}"} -pa
     -module-cache-path "$today_scratch/module-cache" \
     "$project_root/app/Sources/HarborApp/DiagnosticReport.swift" \
     "$project_root/app/Sources/HarborApp/ReportDraftView.swift" \
+    "$project_root/app/Sources/HarborApp/HarborLinks.swift" \
     "$project_root/app/Sources/HarborApp/Theme.swift" \
     "$project_root/app/Sources/HarborApp/TodayView.swift" \
     "$project_root/app/Sources/HarborApp/DailyWorkspaceView.swift" \

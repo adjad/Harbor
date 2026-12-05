@@ -29,11 +29,25 @@ class CatalogModel:
 
 # The repo's name is the model id on purpose: the engine downloads into
 # models/<owner>/<name> and serves it under <name>, which roles must match.
+MELLUM_R1_FILES = (   # sha256 and bytes of Neo-Arid/Mellum2.1-12B-A2.5B-Thinking-Wisp-R1-merged-oQ4e @ 9a1ba797 (the repo's only upload, 2026-10-19)
+    ("chat_template.jinja", "4593a34d52f3364ac13ce57f4bea5688924e8942da6df8201e411db17e729f48", 4849),
+    ("config.json", "55071048b2fcd4b4bda0e5cd98bf6e709c54356129ff623f27fb7b2cd8168176", 9873),
+    ("generation_config.json", "a9dc104ca398a2ef376d3f2fbb03037d99950ddb2db0cd041b98398cf1fc8d7c", 111),
+    ("model-00001-of-00002.safetensors", "9a99cdeb0aaba0cbf6eb1b2e90a25430c0d7a365fbe49c0771d18d230941cc45", 5063254838),
+    ("model-00002-of-00002.safetensors", "f5a36e9d920898968ccfebdc44cb7a50beea5a501adfc605345e9d294d2758fa", 2080909567),
+    ("model.safetensors.index.json", "1a95150a77f5bca924885515970f959dcb77893953d70748bebfca4e8aa61d69", 62500),
+    ("oq_imatrix_report.json", "b5eb4405e6f69d3b3aae71b56c3242105a3ec3d1307187910aae8c0befbecd16", 11614),
+    ("special_tokens_map.json", "20e1ead0b0986b55989aa8116bafe63efcbae0daf8ed047970cd28b36aada4d9", 1185),
+    ("tokenizer.json", "58548a346eb073e5132bf7d8ad17dc6971bca36ade378ca4d2bfbc49bf60da2a", 7091587),
+    ("tokenizer_config.json", "e2950960d2a3040a1938e6357c8c3628d531133c464286a7869b2e0504fcc59e", 7033),
+)
+
 MELLUM_R1_Q4 = CatalogModel(
     "Mellum2.1-12B-A2.5B-Thinking-Wisp-R1-merged-oQ4e",
     "Mellum 2.1 Harbor R1", "merged oQ4e", 7.14, 24,
     "Neo-Arid/Mellum2.1-12B-A2.5B-Thinking-Wisp-R1-merged-oQ4e",
-    "Optional Harbor fine-tune. Model validation is pending.", tested=False)
+    "Optional Harbor fine-tune. Model validation is pending.", tested=False,
+    pinned_files=MELLUM_R1_FILES)
 
 
 # Base Gemma 4 E4B with its multi-token-prediction head (oQ4e mixed 4-bit). Since
@@ -124,10 +138,41 @@ GEMMA_E2B_MTP = CatalogModel(
     pinned_files=GEMMA_E2B_FILES)
 
 
+# The Ling, Mellum and embedding repos each hold one upload (two commits on the day the repo
+# was made, none since), so these pins are the files every copy was downloaded as.
+# The Ling repos carry the model's own Python files; pinned, they can't change unseen.
+LING_Q6_FILES = (   # sha256 and bytes of mlx-works/Ling-3.0-tiny-oQ6e @ 0721406d (the repo's only upload, 2026-08-16)
+    ("chat_template.jinja", "eb6226c94ae38058f875d159f86a206b3a165828c0e7d6bda664ae14667f798a", 6041),
+    ("config.json", "02545737c3030dd1517ebaae944366169aceb83e467d9d468df006aafc75b159", 53152),
+    ("configuration_bailing_moe_v3.py", "f2c048966aec8a2f042cfeb1351f74d51a28589b409c55baae7d24e841c1f6c4", 4725),
+    ("generation_config.json", "64752c5973a55faf4cfc02604c7587c38b090f00013f91191f52362dcc79a4a8", 56),
+    ("model-00001-of-00002.safetensors", "8300a84324c8c059b3b74ffe5b4edc51f817ae1e8b3b4ad6c2f3bccf2abb7685", 5051134245),
+    ("model-00002-of-00002.safetensors", "c79a098e1806acafe05c60f11eb212c0deea46d06311011ec68451057bb12acb", 1559870180),
+    ("model.safetensors.index.json", "fa4bbe5d1a56316c786bd66fcb4c543296f67e2111e8c9f0f24405f883656d68", 102949),
+    ("modeling_bailing_moe_v3.py", "c2509bf7ac580c262e2581d34d6403aa21682d2e10beb9ad85ad8820a7e33a40", 73194),
+    ("oq_imatrix_report.json", "cdad25573a8868d472940ee0f74f78caaf6a6c7e62b6bd59fc2c7c150c20a4b2", 17465),
+    ("special_tokens_map.json", "69b63b9f81044ead642d16a5fdc01bcc737dc1183746485c8397ab14d3126614", 580),
+    ("tokenizer.json", "40fb9d7d7795b8bd305aeff39ce9963f3f450915b9553f2938e009be9a1fed60", 12205732),
+    ("tokenizer_config.json", "2456b0372956cd3e82f17e33372148b115a94970bfd4878ba5e7e60cd3204f74", 49671),
+)
+LING_Q4_FILES = (   # sha256 and bytes of mlx-works/Ling-3.0-tiny-oQ4e @ 0336f558 (the repo's only upload, 2026-08-16)
+    ("chat_template.jinja", "eb6226c94ae38058f875d159f86a206b3a165828c0e7d6bda664ae14667f798a", 6041),
+    ("config.json", "c884d0885713be3f83a1502d62c21d892f7ee231c3cb28cc8ce9361261c99f74", 38736),
+    ("configuration_bailing_moe_v3.py", "f2c048966aec8a2f042cfeb1351f74d51a28589b409c55baae7d24e841c1f6c4", 4725),
+    ("generation_config.json", "64752c5973a55faf4cfc02604c7587c38b090f00013f91191f52362dcc79a4a8", 56),
+    ("model.safetensors", "6895e636771b8cffcf4aae096514ff8b8eec3d8e36c5d864aa4ee99e90852c9f", 4637687878),
+    ("modeling_bailing_moe_v3.py", "c2509bf7ac580c262e2581d34d6403aa21682d2e10beb9ad85ad8820a7e33a40", 73194),
+    ("oq_imatrix_report.json", "c92e9bb8d8dd49b9064b7b6b3b87b406ed252f84dbb6f6f92d4023f2d300acd1", 17466),
+    ("special_tokens_map.json", "69b63b9f81044ead642d16a5fdc01bcc737dc1183746485c8397ab14d3126614", 580),
+    ("tokenizer.json", "40fb9d7d7795b8bd305aeff39ce9963f3f450915b9553f2938e009be9a1fed60", 12205732),
+    ("tokenizer_config.json", "2456b0372956cd3e82f17e33372148b115a94970bfd4878ba5e7e60cd3204f74", 49671),
+)
+
 LING_Q6 = CatalogModel(
     "Ling-3.0-tiny-oQ6e", "Ling 3.0 tiny", "6-bit (oQ6e)", 6.6, 24,
     "mlx-works/Ling-3.0-tiny-oQ6e",
-    "Best quality. The build Harbor is developed and tested against.", tested=True)
+    "Best quality. The build Harbor is developed and tested against.", tested=True,
+    pinned_files=LING_Q6_FILES)
 LING_Q5 = CatalogModel(
     "Ling-3.0-tiny-oQ5e", "Ling 3.0 tiny", "5-bit (oQ5e)", None, 16, None,
     "A good middle for 16 GB Macs. No public download was found; use it if you already have it.", tested=True)
@@ -136,7 +181,8 @@ LING_Q5 = CatalogModel(
 LING_Q4 = CatalogModel(
     "Ling-3.0-tiny-oQ4e", "Ling 3.0 tiny", "4-bit (oQ4e)", 4.6, 12,
     "mlx-works/Ling-3.0-tiny-oQ4e",
-    "Smallest build that keeps tool selection reliable. Comfortable on 16 GB.", tested=True)
+    "Smallest build that keeps tool selection reliable. Comfortable on 16 GB.", tested=True,
+    pinned_files=LING_Q4_FILES)
 
 PRIMARY_MODELS = (GEMMA_E4B_HARBOR, GEMMA_E2B_MTP, LING_Q6, LING_Q5, LING_Q4, MELLUM_R1_Q4)
 # The tuned Gemma's pre-release folder name: the same weights, on the developer's own
@@ -153,10 +199,25 @@ KEPT_MODELS = (GEMMA_E4B_MTP, GEMMA_E4B_HARBOR_PRERELEASE)
 # so a Mac with the pre-release folder is never offered a second 5.6 GB copy of the same files.
 SAME_WEIGHTS = {GEMMA_E4B_HARBOR_PRERELEASE.id: GEMMA_E4B_HARBOR.id}
 
+EMBEDDING_FILES = (   # sha256 and bytes of mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ @ 6c3ae708 (the repo's only upload, 2025-06-06)
+    ("added_tokens.json", "c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680", 707),
+    ("chat_template.jinja", "87a2728cb8dc9fe424d624542f6060ec05a1d285ebbec578bb078900e33396b5", 4116),
+    ("config.json", "e7dfa5b73fb2a03cbc8fb40c394e95b99f03348e237f7f28e7a1daf56a2169bb", 937),
+    ("generation_config.json", "28396d421a2108acce96383f6a7de78008f7f1b17f807958f3c14c51dbfb65fb", 117),
+    ("merges.txt", "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5", 1671853),
+    ("model.safetensors", "3d773d5ee582eda445daeee23f7a2b76124011796df244ddb45e22638fdb7cde", 335296756),
+    ("model.safetensors.index.json", "90d82744cdb6b7d093f0b812fc21a49b6ffa9d0084a45428f0cfd01eb4adbe12", 49770),
+    ("special_tokens_map.json", "76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd", 613),
+    ("tokenizer.json", "def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a", 11423705),
+    ("tokenizer_config.json", "443bfa629eb16387a12edbf92a76f6a6f10b2af3b53d87ba1550adfcf45f7fa0", 5404),
+    ("vocab.json", "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910", 2776833),
+)
+
 EMBEDDING_MODEL = CatalogModel(
     "Qwen3-Embedding-0.6B-4bit-DWQ", "Qwen3 Embedding 0.6B", "4-bit", 0.35, 8,
     "mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ",
-    "Powers Smart Search (⌘⇧F). Small enough to stay loaded beside the main model.", tested=True)
+    "Powers Smart Search (⌘⇧F). Small enough to stay loaded beside the main model.", tested=True,
+    pinned_files=EMBEDDING_FILES)
 
 # Below 4 bits the model picked the wrong tool about half the time (measured).
 TESTED_NOTE = "Tool selection measured 10/10 on Harbor's test."

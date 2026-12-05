@@ -373,6 +373,16 @@ def _auto_add_more() -> tuple[bool, bool]:
         return True, True
 
 
+def _auto_add_chats() -> bool:
+    """Whether the yes names "add_chats" (acting.ACTIONS): autoadd adds from a message
+    written to the owner in a picked WhatsApp, Slack or Discord chat. Unreadable: no."""
+    try:
+        from service.proactive import acting
+        return acting.enabled("add_chats")
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _auto_add_lines() -> tuple[str, str]:
     """(full sentence, fragment) for proactive auto-add, by what the yes names."""
     texts, email = _auto_add_more()
@@ -385,6 +395,9 @@ def _auto_add_lines() -> tuple[str, str]:
         source = ("an iMessage, a text (SMS or RCS) or a group chat message from a saved contact, or from "
                   "an email from someone you know that Google verified")
         short = "an iMessage, a text, a group chat or a verified email"
+    if _auto_add_chats():
+        source += ", or a message written to you in a WhatsApp, Slack or Discord chat you picked"
+        short += " or a picked chat"
     tail = ("For any other date in an email I show a card and wait for your tap." if email else
             "For a date in an email I show a card and wait for your tap.")
     return (_AUTO_ADD.format(source=source, email=tail),
@@ -759,8 +772,8 @@ def privacy() -> str:
 # (model_only.own_question). Every line about acting is acting.py's own
 # wording (ACTIONS, NEVER, SCOPE) and its live state, read and never written.
 
-_ACTING_LABELS = {"add": "Texts with a date", "add_more": "Other texts and email", "hold": "Deadlines",
-                  "follow_up": "Replies you owe"}
+_ACTING_LABELS = {"add": "Texts with a date", "add_more": "Other texts and email",
+                  "add_chats": "Picked chats", "hold": "Deadlines", "follow_up": "Replies you owe"}
 _ACT_WHERE = "Settings › Privacy, or the notch's settings (the gear)"
 _DRAFTS = "I draft replies for you to send; a send always shows a card and waits for your OK."
 

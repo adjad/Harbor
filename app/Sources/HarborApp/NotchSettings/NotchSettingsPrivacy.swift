@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Privacy and access. The Privacy section leads with what Harbor may do on its
@@ -12,6 +13,8 @@ struct NotchSettingsPrivacy: View {
     @ObservedObject private var acting = ActForMeModel.shared
     /// The person flipped "Let Harbor act for me" on and has not confirmed yet.
     @State private var confirmingAct = false
+    /// The person flipped Full access on and has not confirmed yet.
+    @State private var confirmingFullAccess = false
     /// "Forget what Harbor learned…" was pressed and waits for its answer.
     @State private var confirmingForgetLearned = false
     /// "Delete recorded history…" was pressed and waits for its answer.
@@ -39,9 +42,7 @@ struct NotchSettingsPrivacy: View {
     static let deleteUseLogMessage = "This permanently deletes the private log of your requests on this Mac. "
         + "It can't be undone."
 
-    static let useLogExplanation = "Harbor keeps a private log of your requests on this Mac, so a future "
-        + "version can learn from how you use it. Nothing is trained and "
-        + "nothing leaves the Mac. Turn it off to stop recording."
+    static let useLogExplanation = UseLogCopy.explanation
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -57,6 +58,7 @@ struct NotchSettingsPrivacy: View {
                 NotchSettingsGoogle(model: model, settings: settings, refreshes: refreshes, preset: preset)
                 NotchSettingsChrome.groupTitle("This Mac")
                 NotchSettingsChrome.card { macPermissionsRows }
+                NotchSettingsChrome.card { privacyPolicyRow }
             case .more:
                 NotchSettingsChrome.card { standingRulesRows }
                 NotchSettingsChrome.groupTitle("What Harbor reads")
@@ -85,8 +87,26 @@ struct NotchSettingsPrivacy: View {
 
     // MARK: What Harbor may do
 
+    /// Full access. On asks once more, in the row itself, with what then runs
+    /// without asking and what still asks; off is immediate.
     @ViewBuilder private var fullAccessRow: some View {
         let line = QuickSettingsText.fullAccess(on: settings.fullAccess, pending: settings.fullAccessPending)
+        if confirmingFullAccess, settings.fullAccess == false, !settings.fullAccessPending {
+            NotchSettingsChrome.confirm(QuickSettingsText.fullAccessConfirmTitle,
+                                        message: QuickSettingsText.fullAccessConfirm, confirmTitle: "Turn on",
+                                        confirm: { confirmingFullAccess = false; settings.setFullAccess(true) },
+                                        cancel: { confirmingFullAccess = false })
+                .help(settings.fullAccessExplanation)
+        } else {
+            fullAccessSwitchRow(line)
+        }
+        // Applied but not saved: it goes back at the next restart, so say so here.
+        if let problem = settings.fullAccessSaveProblem, !settings.fullAccessPending {
+            NotchSettingsChrome.note(problem, tone: .warn)
+        }
+    }
+
+    @ViewBuilder private func fullAccessSwitchRow(_ line: (status: String?, rest: String)) -> some View {
         NotchSettingsRow("Full access", help: settings.fullAccessExplanation) {
             if let status = line.status {
                 Text(status).foregroundColor(settings.fullAccess == true ? Theme.warn : Theme.textSecondary)
@@ -96,7 +116,11 @@ struct NotchSettingsPrivacy: View {
             }
         } control: {
             if let on = settings.fullAccess {
-                Toggle("Full access", isOn: Binding(get: { on }, set: { settings.setFullAccess($0) }))
+                Toggle("Full access", isOn: Binding(get: { on },
+                                                    set: { want in
+                                                        if want { confirmingFullAccess = true }
+                                                        else { settings.setFullAccess(false) }
+                                                    }))
                     .toggleStyle(NotchSwitch(amber: true))
                     .disabled(settings.fullAccessPending)
             } else {
@@ -108,10 +132,6 @@ struct NotchSettingsPrivacy: View {
                 }
                 .disabled(settings.fullAccessPending)
             }
-        }
-        // Applied but not saved: it goes back at the next restart, so say so here.
-        if let problem = settings.fullAccessSaveProblem, !settings.fullAccessPending {
-            NotchSettingsChrome.note(problem, tone: .warn)
         }
     }
 
@@ -329,7 +349,13 @@ struct NotchSettingsPrivacy: View {
     @ViewBuilder private var useLogRows: some View {
         let size = ByteCountFormatter.string(fromByteCount: Int64(settings.useLogBytes), countStyle: .file)
         NotchSettingsRow("Learn from my use", help: Self.useLogExplanation, detailLines: nil) {
-            Text(Self.useLogExplanation)
+            VStack(alignment: .leading, spacing: 2) {
+                // Whether it is recording right now, said in words beside the switch.
+                Label(settings.useLogEnabled ? "On · recording on this Mac" : "Off · nothing is recorded",
+                      systemImage: settings.useLogEnabled ? "record.circle" : "circle")
+                    .foregroundStyle(settings.useLogEnabled ? Theme.textPrimary : Theme.textSecondary)
+                Text(Self.useLogExplanation)
+            }
         } control: {
             Toggle("Learn from my use", isOn: Binding(get: { settings.useLogEnabled },
                                                       set: { settings.setUseLogEnabled($0) }))
@@ -354,6 +380,19 @@ struct NotchSettingsPrivacy: View {
         }
     }
 
+    // MARK: Privacy policy
+
+    /// The published policy, in the browser (the panel steps aside). Nothing is sent from Harbor.
+    private var privacyPolicyRow: some View {
+        NotchSettingsRow("Privacy policy", help: "Opens Harbor's privacy policy in your browser.", detailLines: nil) {
+            Text("What Harbor keeps, what can leave this Mac, and how to delete it.")
+        } control: {
+            NotchSettingsChrome.pill("Open") { NotchSettingsAbout.open(HarborLinks.privacyPolicy) }
+                .accessibilityLabel("Privacy policy")
+                .accessibilityHint("Opens Harbor's privacy policy in your browser")
+        }
+    }
+
     // MARK: This Mac
 
     @ViewBuilder private var macPermissionsRows: some View {
@@ -374,6 +413,25 @@ struct NotchSettingsPrivacy: View {
                                  + "\(PrivacyNames.accessibilityWithFormerName) and "
                                  + "Full Disk Access, one at a time.")
     }
+}
+
+/// What "Learn from my use" records (service/inference/use_log.py), where it stays,
+/// for how long, and where its switch is: said the same in Settings and first run.
+enum UseLogCopy {
+    /// How long a day's lines are kept: use_log.py MAX_AGE_DAYS.
+    static let keptDays = 90
+
+    /// Where the switch is, for lines outside Settings that point at it.
+    static let place = "Settings \u{203A} Advanced \u{203A} Privacy and data"
+
+    static let explanation = "Harbor keeps a private log of your requests and of what it looked up "
+        + "to answer them, which can include other people's mail and messages. It stays on this Mac "
+        + "and each day's log is deleted after \(keptDays) days. It's kept so a future version "
+        + "can learn from how you use it; nothing is trained from it. Turn it off to stop recording."
+
+    static let firstRunLine = "Learn from my use starts on: Harbor keeps a private log of your requests "
+        + "and what it looked up to answer them, which can include other people's mail and messages. "
+        + "It stays on this Mac and is deleted after \(keptDays) days. Turn it off in \(place)."
 }
 
 /// Buttons under a row, side by side where they fit and stacked where they don't.
