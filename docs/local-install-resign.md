@@ -34,9 +34,12 @@ deliberately not preserved). Then it verifies the result:
   `Contents/Resources/engine/py/bin`, absent from preview builds) are unchanged; an
   unreadable directory or file anywhere in the bundle is an error, never a skipped subtree.
 
-One JSON line goes to `~/.moe/local-installs.jsonl` (created mode 600) with the artifact's
-cdhash, signature and requirement next to the installed ones, the build number, the
-commit, the identity hash and the comparison counts.
+One JSON line goes to `~/Library/Application Support/Harbor/local-installs.jsonl` (created
+mode 600) with the artifact's cdhash, signature and requirement next to the installed ones,
+the build number, the commit, the identity hash and the comparison counts. The log stays out
+of `~/.moe`: with the encrypted vault on, that folder is an empty mount point while Harbor is
+quit, and Harbor will not unlock over one that holds a file. A log an older run left at
+`~/.moe/local-installs.jsonl` is still read until the new one exists, and never written.
 
 **What the user sees about grants.** The tool compares the new requirement with the
 installed app's (or, with no installed app, the last logged install's). The first install
