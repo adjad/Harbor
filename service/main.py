@@ -2122,11 +2122,43 @@ def _voice_timeout_detail(error: BaseException) -> str:
 
 @app.post("/unload_all")
 async def unload_all() -> dict[str, Any]:
-    """Free memory/power: unload every resident model from oMLX."""
-    loaded = await client.loaded_models()
-    for m in loaded:
-        await client.unload(m)
-    return {"unloaded": loaded}
+    """Free memory/power: unload every resident model from oMLX.
+
+    POST /unload aborts running requests, so each model follows the notch X's rule
+    (/unload_agent): one that is generating, or on the user's oMLX.app is not Harbor's
+    to unload, stays and is named under `held`. One failed unload does not keep the
+    rest loaded. When models were resident but none could be unloaded the route fails
+    (503 if an unload failed, else 409), so Settings says it couldn't unload instead
+    of "Models unloaded"; a partial unload still answers 200."""
+    from service import memory_saver as saver
+    on_omlx_app = saver.omlx_app(client)
+    unloaded: list[str] = []
+    held: dict[str, str] = {}
+    for m in await client.loaded_models():
+        try:
+            reason = await (saver.omlx_x_hold(client, m) if on_omlx_app else saver.x_hold(m))
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — activity that can't be read is a no
+            reason = "unknown"
+        if reason is not None:
+            held[m] = reason
+            continue
+        try:
+            await client.unload(m)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — one refusal must not keep the rest loaded
+            held[m] = "failed"
+            continue
+        unloaded.append(m)
+    if held and not unloaded:
+        failed = "failed" in held.values()
+        raise HTTPException(
+            status_code=503 if failed else 409,
+            detail=("The engine refused to unload the models." if failed
+                    else "The models are busy, so they stay loaded."))
+    return {"unloaded": unloaded, "held": held}
 
 
 @app.get("/models/memory")

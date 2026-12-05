@@ -1392,3 +1392,76 @@ def test_a_resident_model_is_reported_as_resident_under_pressure(monkeypatch):
     # The log should say the model is there, not that pressure kept it from loading.
     monkeypatch.setattr(M, "pressure_level", lambda: M.WARN)
     assert asyncio.run(M.load_for_brief(FakeClient(), asked=False)) == "resident"
+
+
+# --- Settings' Unload (/unload_all) -------------------------------------------------
+
+def _unload_all(monkeypatch, client):
+    import service.main as main
+    monkeypatch.setattr(main, "client", client, raising=False)
+    return asyncio.run(main.unload_all())
+
+
+def test_settings_unload_leaves_a_generating_model_and_survives_a_failed_unload(monkeypatch):
+    # POST /unload aborts running requests; one refusal must not keep the rest loaded.
+    monkeypatch.setattr(M, "X_WAIT_S", 0.05)
+
+    class Engine(FakeClient):
+        async def unload(self, model):
+            if model == "embedder":
+                raise RuntimeError("HTTP 404: model not loaded")
+            await super().unload(model)
+    c = Engine()
+    c.loaded = {MODEL, "embedder", "drafter"}
+    idle.begin(MODEL)
+    try:
+        result = _unload_all(monkeypatch, c)
+        assert result == {"unloaded": ["drafter"], "held": {MODEL: "busy", "embedder": "failed"}}
+        assert c.loaded == {MODEL, "embedder"}
+    finally:
+        idle.end(MODEL)
+    assert _unload_all(monkeypatch, c) == {"unloaded": [MODEL], "held": {"embedder": "failed"}}
+
+
+def test_settings_unload_that_unloads_nothing_is_a_failure(monkeypatch):
+    # The app says "Models unloaded" on any 200, so an unload that freed nothing must not answer 200.
+    from fastapi import HTTPException
+    monkeypatch.setattr(M, "X_WAIT_S", 0.05)
+
+    class Refusing(FakeClient):
+        async def unload(self, model):
+            raise RuntimeError("HTTP 500: engine error")
+    c = Refusing()
+    c.loaded = {MODEL, "embedder"}
+    with pytest.raises(HTTPException) as failed:
+        _unload_all(monkeypatch, c)
+    assert failed.value.status_code == 503
+    assert c.loaded == {MODEL, "embedder"}
+
+    c = FakeClient()
+    c.loaded = {MODEL}
+    idle.begin(MODEL)
+    try:
+        with pytest.raises(HTTPException) as busy:
+            _unload_all(monkeypatch, c)
+    finally:
+        idle.end(MODEL)
+    assert busy.value.status_code == 409
+    assert c.loaded == {MODEL}
+
+    c = FakeClient()
+    c.loaded = set()
+    assert _unload_all(monkeypatch, c) == {"unloaded": [], "held": {}}
+
+
+def test_settings_unload_on_omlx_app_follows_the_notch_x_rule(monkeypatch, on_omlx):
+    c = FakeOmlx(loaded=(GEMMA, QWEN))
+    c.active = 1                             # another app is generating
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as held:
+        _unload_all(monkeypatch, c)
+    assert held.value.status_code == 409
+    assert c.calls == []
+    c.active = 0
+    assert _unload_all(monkeypatch, c) == {"unloaded": [GEMMA], "held": {QWEN: M.NOT_GEMMA}}
+    assert c.calls == [("unload", GEMMA)]
