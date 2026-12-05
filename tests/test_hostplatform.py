@@ -1,0 +1,399 @@
+"""service/hostplatform.py and the Linux-only branches that read it.
+
+Every test sets the platform flags itself, so the module runs the same on macOS and
+on Linux. With the macOS flags, the Mac behaviour is what it was before the Linux
+build existed: the other suites cover that in depth, these check the switch points.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from service import hostplatform
+from service.config.endpoints import EndpointConfigurationError
+
+ENGINE_KEY = "0123456789abcdef" * 4      # invented, the launcher's 64-hex shape
+
+
+@pytest.fixture
+def as_linux(monkeypatch):
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(hostplatform, "IS_MACOS", False)
+    monkeypatch.setattr(hostplatform, "IS_INTEL_MAC", False)
+
+
+@pytest.fixture
+def as_macos(monkeypatch):
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    monkeypatch.setattr(hostplatform, "IS_MACOS", True)
+
+
+def _key_file(tmp_path: Path, mode: int = 0o600, text: str = ENGINE_KEY) -> Path:
+    path = tmp_path / "engine.key"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    with os.fdopen(fd, "w") as out:
+        out.write(text + "\n")
+    os.chmod(path, mode)                   # the umask may have narrowed it
+    return path
+
+
+@pytest.fixture
+def engine_env(monkeypatch, tmp_path):
+    key = _key_file(tmp_path)
+    monkeypatch.setenv("HARBOR_ENGINE_URL", "http://127.0.0.1:41234")
+    monkeypatch.setenv("HARBOR_ENGINE_KEY_FILE", str(key))
+    monkeypatch.setenv("HARBOR_ENGINE_MODEL", hostplatform.LINUX_GENERAL_MODEL)
+    monkeypatch.setenv("HARBOR_ENGINE_CONTEXT", "16384")
+    return key
+
+
+# -- engine settings -------------------------------------------------------------
+
+@pytest.mark.parametrize("url", [
+    "http://127.0.0.1:41234", "http://127.0.0.1:41234/",
+])
+def test_engine_url_accepts_only_a_loopback_http_port(url):
+    assert hostplatform.engine_url({"HARBOR_ENGINE_URL": url}) == "http://127.0.0.1:41234"
+
+
+@pytest.mark.parametrize("url", [
+    "", "https://127.0.0.1:41234", "http://localhost:41234", "http://[::1]:41234",
+    "http://192.0.2.10:41234", "http://127.0.0.1", "http://127.0.0.1:80",
+    "http://127.0.0.1:8000", "http://127.0.0.1:8765", "http://127.0.0.1:8791",
+    "http://127.0.0.1:41234/v1", "http://127.0.0.1:41234?x=1", "http://user@127.0.0.1:41234",
+    "http://127.0.0.1:041234", "http://127.0.0.1:99999",
+])
+def test_engine_url_refuses_everything_else(url):
+    with pytest.raises(hostplatform.EngineSettingsError):
+        hostplatform.engine_url({"HARBOR_ENGINE_URL": url})
+
+
+def test_model_and_context_defaults_and_refusals():
+    assert hostplatform.engine_model({}) == hostplatform.LINUX_GENERAL_MODEL
+    assert hostplatform.engine_context({}) == 16384
+    assert hostplatform.engine_context({"HARBOR_ENGINE_CONTEXT": "8192"}) == 8192
+    for bad in ("1024", "lots", "-1", "16384.0", "２０４８"):
+        with pytest.raises(hostplatform.EngineSettingsError):
+            hostplatform.engine_context({"HARBOR_ENGINE_CONTEXT": bad})
+    with pytest.raises(hostplatform.EngineSettingsError):
+        hostplatform.engine_model({"HARBOR_ENGINE_MODEL": "../model"})
+
+
+def test_key_file_is_read_when_private(tmp_path):
+    path = _key_file(tmp_path)
+    assert hostplatform.engine_key({"HARBOR_ENGINE_KEY_FILE": str(path)}) == ENGINE_KEY
+
+
+def test_key_path_that_is_a_fifo_is_refused_without_hanging(tmp_path):
+    fifo = tmp_path / "engine.key"
+    os.mkfifo(fifo, 0o600)
+    with pytest.raises(hostplatform.EngineSettingsError, match="regular file"):
+        hostplatform.engine_key({"HARBOR_ENGINE_KEY_FILE": str(fifo)})
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o604, 0o660, 0o644])
+def test_key_file_with_group_or_other_bits_is_refused(tmp_path, mode):
+    path = _key_file(tmp_path, mode)
+    with pytest.raises(hostplatform.EngineSettingsError, match="0600"):
+        hostplatform.engine_key({"HARBOR_ENGINE_KEY_FILE": str(path)})
+
+
+def test_key_file_missing_relative_linked_or_empty_is_refused(tmp_path):
+    with pytest.raises(hostplatform.EngineSettingsError):
+        hostplatform.engine_key({})
+    with pytest.raises(hostplatform.EngineSettingsError):
+        hostplatform.engine_key({"HARBOR_ENGINE_KEY_FILE": "engine.key"})
+    with pytest.raises(hostplatform.EngineSettingsError):
+        hostplatform.engine_key({"HARBOR_ENGINE_KEY_FILE": str(tmp_path / "absent.key")})
+    real = _key_file(tmp_path)
+    link = tmp_path / "link.key"
+    link.symlink_to(real)
+    with pytest.raises(hostplatform.EngineSettingsError):
+        hostplatform.engine_key({"HARBOR_ENGINE_KEY_FILE": str(link)})
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(hostplatform.EngineSettingsError):
+        hostplatform.engine_key({"HARBOR_ENGINE_KEY_FILE": str(_key_file(empty, text="short"))})
+
+
+def test_engine_settings_needs_every_part(engine_env):
+    settings = hostplatform.engine_settings()
+    assert settings.url == "http://127.0.0.1:41234"
+    assert settings.model == hostplatform.LINUX_GENERAL_MODEL and settings.context_window == 16384
+    os.chmod(engine_env, 0o644)
+    with pytest.raises(hostplatform.EngineSettingsError):
+        hostplatform.engine_settings()
+
+
+# -- platform detection ------------------------------------------------------------
+
+def test_intel_mac_needs_macos(monkeypatch):
+    import platform
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(hostplatform, "IS_MACOS", False)
+    assert hostplatform.intel_mac() is False          # Linux on x86-64 is not an Intel Mac
+    monkeypatch.setattr(hostplatform, "IS_MACOS", True)
+    assert hostplatform.intel_mac() is True
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
+    assert hostplatform.intel_mac() is False
+
+
+def test_the_three_intel_checks_follow_hostplatform(monkeypatch):
+    import platform
+    from service import config
+    from service.config import provider_credentials
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(hostplatform, "IS_MACOS", False)
+    assert not config._intel_mac() and not provider_credentials._reuse_enabled()
+    monkeypatch.setattr(hostplatform, "IS_MACOS", True)
+    assert config._intel_mac() and provider_credentials._reuse_enabled()
+
+
+def test_engine_mode_is_external_on_linux(monkeypatch):
+    from service.engine import mode
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(mode, "engine_present", lambda root=None: True)
+    monkeypatch.setattr(mode, "unsupported_reason", lambda root=None, mac_version=None: None)
+    assert mode._configured_mode(lambda: False) == mode.EXTERNAL
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    monkeypatch.setattr(mode, "selection_unset", lambda: True)
+    assert mode._configured_mode(lambda: False) == mode.BUNDLED
+
+
+# -- endpoint, roles, thinking -----------------------------------------------------
+
+def test_linux_local_endpoint_is_the_launchers_engine(as_linux, engine_env):
+    from service.config.endpoints import endpoint, role_target
+    ep = endpoint()
+    assert (ep.name, ep.base_url, ep.managed, ep.provider, ep.api_prefix, ep.credential_ref) == (
+        "local", "http://127.0.0.1:41234", True, "llama-server", "/v1", "linux_engine")
+    assert ep.api_key() == ENGINE_KEY
+    for role in ("agent", "fast", "router", "general"):
+        target = role_target(role)
+        assert target.endpoint == ep
+        assert target.model == hostplatform.LINUX_GENERAL_MODEL
+        assert target.context_window == 16384
+    assert role_target("embedding").model != hostplatform.LINUX_GENERAL_MODEL
+
+
+def test_linux_local_endpoint_refuses_without_launcher_settings(as_linux, monkeypatch, tmp_path):
+    from service.config.endpoints import endpoint
+    with pytest.raises(EndpointConfigurationError, match="HARBOR_ENGINE_URL"):
+        endpoint()
+    monkeypatch.setenv("HARBOR_ENGINE_URL", "http://127.0.0.1:41234")
+    with pytest.raises(EndpointConfigurationError, match="unauthenticated"):
+        endpoint()
+    monkeypatch.setenv("HARBOR_ENGINE_KEY_FILE", str(_key_file(tmp_path, 0o644)))
+    with pytest.raises(EndpointConfigurationError, match="0600"):
+        endpoint().api_key()
+
+
+def test_llama_server_profile_and_key_are_never_configurable(as_linux, engine_env):
+    from service.config.endpoints import Endpoint, endpoint_from_config
+    for cfg in ({"base_url": "http://127.0.0.1:41234", "provider": "llama-server"},
+                {"base_url": "https://example.invalid", "provider": "llama-server"},
+                {"base_url": "http://127.0.0.1:41234", "credential_ref": "linux_engine"}):
+        with pytest.raises(EndpointConfigurationError):
+            endpoint_from_config("local", cfg)
+        with pytest.raises(EndpointConfigurationError):
+            endpoint_from_config("cloud", cfg)
+    # The key goes only to the managed Linux engine endpoint.
+    stray = Endpoint("cloud", "https://example.invalid", "linux_engine", False, 5.0, "openai-compatible")
+    with pytest.raises(EndpointConfigurationError):
+        stray.api_key()
+
+
+def test_macos_ignores_the_engine_variables(as_macos, engine_env):
+    from service.config.endpoints import Endpoint, endpoint
+    from service.config import model_context_window, role_to_model
+    ep = endpoint()
+    assert (ep.provider, ep.credential_ref) == ("omlx", "local_omlx")
+    assert role_to_model("agent") != hostplatform.LINUX_GENERAL_MODEL
+    assert model_context_window(hostplatform.LINUX_GENERAL_MODEL) == 8000
+    linux = Endpoint("local", "http://127.0.0.1:41234", "linux_engine", True, 10.0, "llama-server")
+    with pytest.raises(EndpointConfigurationError):
+        linux.api_key()
+
+
+def test_thinking_rules_for_the_linux_model(as_linux, engine_env):
+    from service.config import (no_thinking_kwargs, thinking_after_tool_required,
+                                thinking_kwargs, is_tool_capable)
+    model = hostplatform.LINUX_GENERAL_MODEL
+    assert no_thinking_kwargs(model) == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert thinking_kwargs(model, on=True) == {}
+    assert thinking_after_tool_required(model)
+    assert is_tool_capable(model)
+
+
+def test_thinking_rules_unchanged_on_macos(as_macos):
+    from service.config import no_thinking_kwargs, thinking_after_tool_required
+    assert no_thinking_kwargs(hostplatform.LINUX_GENERAL_MODEL) == {}
+    assert not thinking_after_tool_required(hostplatform.LINUX_GENERAL_MODEL)
+    assert no_thinking_kwargs("gemma-4-E4B-it-oQ4e-mtp") == {
+        "chat_template_kwargs": {"enable_thinking": False}}
+
+
+# -- tools and sandboxes -----------------------------------------------------------
+
+# What a Linux Harbor offers the model: the web, files and documents, arithmetic, memory
+# and saved knowledge, and its own status.
+LINUX_TOOLS = {
+    "calculate", "convert_units", "world_time",
+    "web_search", "web_fetch", "wikipedia_summary", "get_weather", "get_stock_price",
+    "find_place", "travel_time",
+    "list_dir", "read_file", "write_file", "move_path", "write_document", "spreadsheet_ops",
+    "remember", "recall", "forget", "search_conversations",
+    "read_knowledge", "save_knowledge", "edit_knowledge", "delete_knowledge",
+    "harbor_capabilities", "harbor_mcp", "harbor_status",
+}
+
+def test_mac_only_tools_are_hidden_on_linux(monkeypatch):
+    import service.skills.tools  # noqa: F401
+    import service.tools  # noqa: F401
+    from service.tools.registry import REGISTRY, routable_tool_names
+    for name in [*hostplatform.MAC_ONLY_TOOLS, *LINUX_TOOLS]:
+        monkeypatch.setattr(REGISTRY[name], "unavailable_reason", REGISTRY[name].unavailable_reason)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    assert hostplatform.hide_mac_only_tools() == []
+    assert "open_app" in routable_tool_names()
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    hidden = hostplatform.hide_mac_only_tools()
+    assert set(hidden) == set(hostplatform.MAC_ONLY_TOOLS)
+    assert REGISTRY["open_app"].unavailable_reason == "This needs macOS; it isn't available in the Linux build yet."
+    assert REGISTRY["view_emails"].unavailable_reason == "Mail isn't available in the Linux build yet."
+    routable = routable_tool_names()
+    assert not (set(hostplatform.MAC_ONLY_TOOLS) & routable)
+    # Exactly these are offered on Linux: a tool added to the registry later must be
+    # placed on one side or the other on purpose.
+    assert {name for name in routable if not REGISTRY[name].internal} == LINUX_TOOLS
+
+
+def test_a_switch_cannot_bring_a_hidden_tool_back_on_linux(monkeypatch):
+    import service.tools  # noqa: F401
+    from service.tools import behavior_tools
+    from service.tools.registry import REGISTRY
+    for name in behavior_tools.BEHAVIOR_TOOL_NAMES:
+        monkeypatch.setattr(REGISTRY[name], "unavailable_reason", "Behavior learning is off (invented).")
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    hostplatform.hide_mac_only_tools()
+    monkeypatch.setattr(behavior_tools, "_unavailable", lambda: "")
+    behavior_tools.sync_availability()
+    for name in behavior_tools.BEHAVIOR_TOOL_NAMES:
+        assert REGISTRY[name].unavailable_reason == hostplatform.MAC_ONLY_TOOLS[name]
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    behavior_tools.sync_availability()
+    assert all(REGISTRY[name].unavailable_reason == "" for name in behavior_tools.BEHAVIOR_TOOL_NAMES)
+
+
+def test_every_hidden_reason_is_a_whole_sentence():
+    # A request only a hidden tool could meet is answered with the reason itself.
+    for name, reason in hostplatform.MAC_ONLY_TOOLS.items():
+        assert reason[0].isupper() and reason.endswith(".") and "Linux build" in reason, name
+
+
+def test_the_model_is_told_what_the_linux_build_lacks(monkeypatch):
+    from service.router import model_led
+    spec = model_led.ToolSpec(name="calculate", description="invented", parameters={}, category="compute")
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    assert hostplatform.LINUX_INDEX_NOTE not in model_led.CapabilityCatalog.build([spec]).prompt()
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    for compact in (False, True):
+        assert hostplatform.LINUX_INDEX_NOTE in model_led.CapabilityCatalog.build([spec]).prompt(compact=compact)
+
+
+def test_questions_about_harbor_get_the_linux_answer(monkeypatch):
+    import asyncio
+    import service.tools  # noqa: F401
+    from service.tools import misc_t1
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    for topic in ("", "identity", "privacy", "howto"):
+        text = misc_t1.harbor_capabilities(topic=topic)
+        assert text == hostplatform.LINUX_ABOUT
+    asked = misc_t1.harbor_capabilities(query="can you send texts and read my email?")
+    assert asked.startswith("Mail isn't available in the Linux build yet.")
+    assert "Messages isn't available" in asked and asked.endswith(hostplatform.LINUX_ABOUT)
+    from service import model_only
+    hint = model_only.harbor_self_hint()
+    assert "Linux build" in hint and "Option-Space" not in hint and "notch" not in hint
+    from pathlib import Path
+    from service.tools import builtin
+    denied = builtin._tcc_message(Path("/invented/place"), "reading")
+    assert "permission denied" in denied and "macOS" not in denied and "System Settings" not in denied
+    assert "Mac" not in hostplatform.LINUX_ABOUT and "notch" not in hostplatform.LINUX_ABOUT
+    assert "Mac" not in hostplatform.LINUX_NO_SWITCHES and "notch" not in hostplatform.LINUX_NO_SWITCHES
+    assert "Linux build" in asyncio.run(misc_t1.harbor_status(topic="sync"))
+
+
+def test_mac_only_reason_names_real_tools():
+    import service.skills.tools  # noqa: F401 - registers use_skill
+    import service.tools  # noqa: F401 - registers every built-in tool
+    from service.tools.registry import REGISTRY
+    assert set(hostplatform.MAC_ONLY_TOOLS) <= set(REGISTRY)
+
+
+def test_mac_only_reason_is_empty_on_macos(as_macos):
+    assert all(hostplatform.mac_only_reason(name) == "" for name in hostplatform.MAC_ONLY_TOOLS)
+
+
+def test_skill_tools_are_not_offered_on_linux(monkeypatch):
+    from pathlib import Path
+    import service.skills as skills
+    from service.skills import tools as skill_tools
+    from service.tools.registry import REGISTRY
+    skill = skills.Skill(name="fixture-linux", description="invented", body="",
+                         path=Path("/nonexistent") / "fixture-linux",
+                         tools=[{"name": "fixture_linux_tool", "description": "invented", "command": "true"}])
+    try:
+        monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+        assert skill_tools.register_skill_tools({"fixture-linux": skill}) == ["fixture_linux_tool"]
+        monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+        assert skill_tools.register_skill_tools({"fixture-linux": skill}) == []
+        assert "fixture_linux_tool" not in REGISTRY
+    finally:
+        monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+        skill_tools.register_skill_tools({})
+
+
+def test_sandboxes_refuse_on_linux(as_linux):
+    from service import documents
+    from service.safety import shell_sandbox
+    from service.skills import sandbox
+    with pytest.raises(shell_sandbox.GuardUnavailable):
+        shell_sandbox.contain(["/bin/sh", "-c", "true"])
+    assert "Linux" in sandbox.refusal()
+    with pytest.raises(ValueError, match="Linux"):
+        documents._contained(["python3"], None)
+
+
+def test_run_shell_reports_the_refusal_on_linux(as_linux, monkeypatch):
+    from types import SimpleNamespace
+    from service.safety import policy
+    from service.tools import builtin
+    monkeypatch.setattr(policy, "decide", lambda *a, **k: SimpleNamespace(
+        tier=policy.Tier.ALLOW, reason="", shell_argv=None, delete_targets=None))
+    ran = []
+    monkeypatch.setattr(builtin.subprocess, "run", lambda *a, **k: ran.append(a))
+    assert "Linux" in str(builtin.run_shell("echo hi")) and ran == []
+
+
+def test_linux_hardware_reads_proc(tmp_path):
+    from service.setup import hardware
+    (tmp_path / "meminfo").write_text("MemTotal:       16314284 kB\nMemFree: 1 kB\n")
+    (tmp_path / "cpuinfo").write_text("processor\t: 0\nmodel name\t: Example CPU 9000\n")
+    found = hardware._linux_hardware(tmp_path)
+    assert (found.chip, found.ram_gb, found.tier) == ("Example CPU 9000", 16, "standard")
+    assert hardware._linux_hardware(tmp_path / "absent") == hardware.Hardware("Unknown CPU", 0)
+
+
+def test_setup_guide_names_the_linux_engine(as_linux):
+    from service.setup import guide
+    from service.setup.hardware import Hardware
+    for running, state in ((True, "ok"), (False, "warn")):
+        status = guide.build_status(
+            hardware=Hardware("Example CPU", 16), omlx=guide.OmlxState(False, running),
+            installed=[hostplatform.LINUX_GENERAL_MODEL] if running else [], models_source="live",
+            roles={}, externals=[], tool_capable=[])
+        engine = next(c for c in status["checks"] if c["id"] == "engine")
+        assert engine["state"] == state and "llama.cpp" in engine["title"]

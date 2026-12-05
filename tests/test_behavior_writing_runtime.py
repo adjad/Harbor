@@ -745,7 +745,9 @@ def test_draft_prompt_end_to_end_with_a_managed_endpoint(rt, monkeypatch):
 def test_drafting_tools_and_tool_use_counter(rt):
     from service.agent import loop
     assert isinstance(loop._DRAFTING_TOOLS, frozenset)
-    assert loop._DRAFTING_TOOLS == {"send_message", "draft_message", "send_email", "draft_email", "reply_to_email"}
+    # send_chat writes in the user's voice too, so the style card rides with it.
+    assert loop._DRAFTING_TOOLS == {"send_message", "draft_message", "send_email", "draft_email", "reply_to_email",
+                                    "send_chat"}
     loop._count_tool_use("send_email")
     loop._count_tool_use("not a label!")                       # invalid labels are dropped, never raised
     queued = list(rt._pending_usage)

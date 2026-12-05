@@ -115,7 +115,8 @@ def main() -> int:
                     importlib.import_module(module.name)
                 import service.main
                 assert service.main.app
-                for name in ("fastapi", "uvicorn", "httpx", "yaml", "pydantic", "docx", "openpyxl", "pptx", "pypdf"):
+                for name in ("fastapi", "uvicorn", "httpx", "yaml", "pydantic", "docx", "openpyxl", "pptx", "pypdf",
+                             "websockets"):
                     importlib.import_module(name)
                 from io import BytesIO
                 from PIL import Image

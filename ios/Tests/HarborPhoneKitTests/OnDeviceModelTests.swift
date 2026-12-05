@@ -261,3 +261,46 @@ private func webDownload(port: Int, maxBytes: Int64 = 11, allowedHosts: [String]
     }
     #expect(text == "hello world")
 }
+
+@Test func redirectToPlainHTTPIsRefusedEvenOnAnAllowedHost() async throws {
+    let port = 18_906
+    await #expect(throws: VerifiedFileDownloader.Failure.redirectRefused("cdn-lfs.huggingface.test")) {
+        _ = try await webDownload(port: port, allowedHosts: ["huggingface.test"]) { request in
+            request.url?.scheme == "https"
+                ? StubReply(status: 302, redirectTo: URL(string: "http://cdn-lfs.huggingface.test:\(port)/file")!)
+                : StubReply(status: 200, body: Data("hello world".utf8))
+        }
+    }
+    #expect(StubProtocol.requests(port: port).allSatisfy { $0.url?.scheme == "https" })
+}
+
+// MARK: Copy from my Mac
+
+private func offered(_ type: String?, id: String) -> ModelBundle {
+    ModelBundle(id: id, modelType: type, totalBytes: 1,
+                files: [.init(name: "config.json", size: 1, sha256: String(repeating: "a", count: 64))])
+}
+
+@Test func macCopyNeverTakesAModelThatDoesNotFit() {
+    let gib: UInt64 = 1 << 30
+    let gemma = offered("gemma4", id: "gemma"), ling = offered("bailing_hybrid", id: "ling")
+    let sixGB = 5 * gib + gib / 2, eightGB = 7 * gib + gib / 2, twelveGB = 11 * gib + gib / 4
+    // A 6 GB iPhone takes nothing, and is told the smallest offered model's need.
+    #expect(MacCopyChoice.choose(from: [gemma], physicalMemory: sixGB) == .tooLarge(.gemma))
+    #expect(MacCopyChoice.choose(from: [ling, gemma], physicalMemory: sixGB) == .tooLarge(.gemma))
+    #expect(MacCopyChoice.choose(from: [ling], physicalMemory: sixGB) == .tooLarge(.ling))
+    // An 8 GB iPhone takes Gemma, never Ling, even when Ling is listed first.
+    #expect(MacCopyChoice.choose(from: [ling, gemma], physicalMemory: eightGB) == .copy(gemma, .gemma))
+    #expect(MacCopyChoice.choose(from: [ling], physicalMemory: eightGB) == .tooLarge(.ling))
+    // A 12 GB iPhone prefers Ling and still takes Gemma when that's all there is.
+    #expect(MacCopyChoice.choose(from: [gemma, ling], physicalMemory: twelveGB) == .copy(ling, .ling))
+    #expect(MacCopyChoice.choose(from: [gemma], physicalMemory: twelveGB) == .copy(gemma, .gemma))
+}
+
+@Test func macCopyExplainsWhyNothingWasTaken() {
+    let gib: UInt64 = 1 << 30
+    #expect(MacCopyChoice.choose(from: [], physicalMemory: 8 * gib) == .nothingOffered)
+    #expect(MacCopyChoice.choose(from: [offered("gemma4", id: "../x")], physicalMemory: 8 * gib) == .unsafeNames)
+    #expect(MacCopyChoice.choose(from: [offered("llama", id: "llama")], physicalMemory: 8 * gib) == .cantRun)
+    #expect(MacCopyChoice.choose(from: [offered(nil, id: "x")], physicalMemory: 8 * gib) == .cantRun)
+}

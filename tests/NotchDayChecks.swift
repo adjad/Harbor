@@ -3,7 +3,45 @@
 // launches Harbor or contacts its service.
 import Foundation
 
+/// The chat links a Needs you row may open: exactly service/assistant/chat_attention.safe_url's
+/// shapes (tests/test_platforms.py runs the same list through Python). Invented ids only.
+let chatLinkCases: [(String, Bool)] = [
+    ("https://example-team.slack.com/archives/C0123ABCD/p1700000000000100", true),
+    ("https://example-team.slack.com/archives/C0123ABCD/p1700000000000100?thread_ts=1700000000.000100&cid=C0123ABCD", true),
+    ("https://discord.com/channels/111111111111111111/222222222222222222/333333333333333333", true),
+    ("https://ptb.discordapp.com/channels/1/2/3", true),
+    ("whatsapp://send?phone=15550100001", true),
+    ("  https://discord.com/channels/1/2/3\n", true),
+    ("https://slack.com/", false),
+    ("https://example-team.slack.com/apps/A0123", false),
+    ("https://example-team.slack.com/archives/C0123ABCD", false),
+    ("https://evil.example/slack.com/archives/C1/p1", false),
+    ("https://slack.com.evil.example/archives/C1/p1", false),
+    ("https://discord.com/invite/abc", false),
+    ("https://discord.com/channels/1/2", false),
+    ("https://cdn.discordapp.com/attachments/1/2/3", false),
+    ("http://discord.com/channels/1/2/3", false),
+    ("HTTPS://discord.com/channels/1/2/3", false),
+    ("whatsapp:send?phone=1", false),
+    ("whatsapp://send?text=<script>", false),
+    ("whatsapp://send?phone=1 2", false),
+    ("javascript:alert(1)", false),
+    ("https://discord.com/channels/1/2/3#x", false),
+    ("", false),
+]
+
+func chatLinkChecks(_ check: (Bool, String) -> Void) {
+    for (link, opens) in chatLinkCases {
+        let row = NeedsYouRow(id: "t", label: "CHAT", text: "x", overdue: false, openURL: link)
+        check((row.chatLink != nil) == opens, "chat link \(opens ? "opens" : "refused"): \(link)")
+    }
+    let long = "whatsapp://send?phone=" + String(repeating: "1", count: 600)
+    check(NeedsYouRow(id: "t", label: nil, text: "x", overdue: false, openURL: long).chatLink == nil,
+          "a link over 600 characters opens nothing")
+}
+
 func dayChecks(_ check: (Bool, String) -> Void) {
+    chatLinkChecks(check)
     let hour = 3600.0
     let dayStart = 86400.0 * 20_000 // a midnight, in UTC
     let dayEnd = dayStart + 24 * hour

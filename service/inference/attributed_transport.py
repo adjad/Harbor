@@ -1240,11 +1240,27 @@ async def _end_request(entry):
     await _close_if_idle(entry)
 
 
+def _linux_host():
+    """service.hostplatform when this service runs on Linux, else None: on macOS, and in
+    the mini bundle, which ships this module without the rest of the service."""
+    try:
+        from service import hostplatform
+    except ImportError:
+        return None
+    return hostplatform if hostplatform.IS_LINUX else None
+
+
 class CredentialTransport(httpx.AsyncBaseTransport):
     def __init__(self, base_url, key, *, managed, authority=None, key_loader=None, shared=False):
         self.origin, self.key = httpx.URL(base_url), key
         self.key_loader = key_loader
-        self.backend = CheckedBackend(authority or authority_for(self.origin.port), self.origin.port) if managed else None
+        # Linux: the macOS check of who answers (CheckedBackend) cannot run there. The
+        # managed engine is the launcher's llama-server: requests go only to the origin in
+        # HARBOR_ENGINE_URL, always with the key from the launcher's 0600 key file, read
+        # at each request; no key file, no request (service/hostplatform.py says the rest).
+        self.linux_engine = _linux_host() if managed else None
+        self.backend = (CheckedBackend(authority or authority_for(self.origin.port), self.origin.port)
+                        if managed and self.linux_engine is None else None)
         # Only a remote https origin may share; everything else keeps its own pool,
         # built exactly as before.
         self.shared = bool(shared) and not managed and self.origin.scheme == 'https'
@@ -1278,11 +1294,32 @@ class CredentialTransport(httpx.AsyncBaseTransport):
             entry.inflight += 1
         return entry
 
+    def _linux_engine_key(self):
+        """The Linux engine's key, if this transport is pinned to the launcher's engine;
+        otherwise a refusal with the reason. Nothing is sent before this passes."""
+        from .inference_errors import ModelLoadError
+        host = self.linux_engine
+        try:
+            pinned = httpx.URL(host.engine_url())
+            if (self.origin.scheme, self.origin.host, self.origin.port) != (
+                    pinned.scheme, pinned.host, pinned.port):
+                raise host.EngineSettingsError(
+                    "Harbor talks only to the engine its launcher started (HARBOR_ENGINE_URL)")
+            return host.engine_key()
+        except host.EngineSettingsError as exc:
+            error = ModelLoadError(f"Harbor's local AI engine was refused: {exc}")
+            error.reason = 'linux_engine_unverified'
+            raise error from None
+
     async def handle_async_request(self, request):
         if (request.url.scheme, request.url.host, request.url.port) != (
                 self.origin.scheme, self.origin.host, self.origin.port):
             raise refused(self.origin.port)
-        if self.key_loader is not None:
+        if self.linux_engine is not None:
+            # Whatever key the caller held, only the launcher's key goes to its engine.
+            self.key = await asyncio.to_thread(self._linux_engine_key)
+            self.key_loader = None
+        elif self.key_loader is not None:
             # Keychain may prompt/block. Cancellation must remain responsive;
             # no socket or request bytes exist until resolution succeeds.
             key = await asyncio.to_thread(self.key_loader)

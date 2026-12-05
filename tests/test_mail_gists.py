@@ -631,7 +631,7 @@ def test_the_summary_request_goes_only_to_the_local_fast_model(monkeypatch, mode
     monkeypatch.setattr(G, "summary_lines", lambda rows: ["- From Ann: Lunch"])
     monkeypatch.setattr(G, "recent_mail", lambda now: [row(1, "Lunch")])
     monkeypatch.setattr(G, "recent_texts", lambda now: [])
-    monkeypatch.setattr(G, "_PATH", Path(os.environ["TMPDIR"]) / "g.json")
+    monkeypatch.setattr(G, "_PATH", Path(tempfile.gettempdir()) / "g.json")
     monkeypatch.setattr(G, "_cache", {})
     asyncio.run(G.refresh(NOW, abort=lambda: False))
     assert seen == [True]

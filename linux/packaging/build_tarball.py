@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Build dist/harbor-linux-<version>-<arch>.tar.xz: one relocatable tree.
+
+    build_tarball.py --arch x86_64|aarch64 [--version V] --commit SHA --out dist/
+                     [--python-archive PATH] [--engine-archive PATH] [--wheel-dir PATH]
+                     [--build-time ISO-8601]
+
+Archives not given are downloaded from the URLs in linux/engine.lock.json; given or
+downloaded, each is checked against the pinned size and SHA-256 before use. The
+service's dependencies come from build-support/requirements-linux-runtime.lock with
+--require-hashes --only-binary=:all:. Any mismatch stops the build. The model is not
+packaged: `harbor setup` downloads it.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+REPO = Path(__file__).resolve().parents[2]
+LINUX = REPO / "linux"
+sys.path.insert(0, str(LINUX))
+from harbor_shell import fetch  # noqa: E402
+from harbor_shell.lock import ARCHES, Asset, Lock, host_arch, load  # noqa: E402
+
+RUNTIME_LOCK = REPO / "build-support" / "requirements-linux-runtime.lock"
+ICON = REPO / "docs" / "assets" / "harbor-icon.png"
+# Imported by the bundled interpreter after a native install: a wrong or missing
+# wheel fails the build here rather than on someone's machine.
+SMOKE_IMPORTS = "fastapi, uvicorn, httpx, yaml, pydantic, docx, openpyxl, pptx, pypdf"
+
+
+class BuildError(RuntimeError):
+    pass
+
+
+# -- inputs -----------------------------------------------------------------------------------
+
+def service_files(repo: Path) -> list[str]:
+    """Every tracked file under service/, the same set the Mac bundle takes."""
+    out = subprocess.run(["git", "-C", str(repo), "ls-files", "-z", "service"],
+                         check=True, capture_output=True).stdout
+    return sorted(name for name in out.decode("utf-8").split("\0") if name)
+
+
+def copy_sources(repo: Path, files: list[str], dest_root: Path) -> None:
+    for name in files:
+        source = repo / name
+        if (Path(name).is_absolute() or ".." in Path(name).parts or not name.startswith("service/")):
+            raise BuildError(f"refusing source path {name}")
+        info = source.lstat()
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            raise BuildError(f"refusing {name}: not a regular file")
+        if name.endswith((".db", ".pyc")):
+            raise BuildError(f"refusing {name}: databases and bytecode are never packaged")
+        target = dest_root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        os.chmod(target, 0o755 if info.st_mode & 0o111 else 0o644)
+
+
+def check_archive(path: Path, asset: Asset) -> Path:
+    size = path.stat().st_size
+    if size != asset.size:
+        raise BuildError(f"{path.name}: {size} bytes, the lock pins {asset.size}")
+    digest = fetch.sha256_file(path)
+    if digest != asset.sha256:
+        raise BuildError(f"{path.name}: SHA-256 {digest}, the lock pins {asset.sha256}")
+    return path
+
+
+def obtain(asset: Asset, given: Path | None, cache: Path, lock: Lock) -> Path:
+    if given is None:
+        given = fetch.fetch(asset, cache / asset.name, allowed=lock.allowed_urls())
+    return check_archive(given, asset)
+
+
+def unpack_single_root(archive: Path, dest: Path, expected_root: str) -> None:
+    """Unpack an archive whose members all sit under `expected_root/`, moving that
+    directory to `dest`. The tarfile data filter refuses absolute paths, links that
+    leave the tree and device files."""
+    if not hasattr(tarfile, "data_filter"):
+        raise BuildError("this Python's tarfile has no extraction filters; use Python 3.12 or newer")
+    with tempfile.TemporaryDirectory(dir=dest.parent) as scratch, tarfile.open(archive) as tar:
+        roots = {Path(member.name).parts[0] for member in tar.getmembers() if member.name not in (".", "./")}
+        if roots != {expected_root}:
+            raise BuildError(f"{archive.name}: expected everything under {expected_root}/, found {sorted(roots)}")
+        names = [member.name.rstrip("/") for member in tar.getmembers()]
+        probe = Path(scratch) / "case-probe"
+        probe.touch()
+        if (Path(scratch) / "CASE-PROBE").exists() and len({n.lower() for n in names}) != len(set(names)):
+            # python-build-standalone's terminfo has N/NAME -> ../n/name links; on a
+            # case-insensitive disk they overwrite their own targets.
+            raise BuildError(f"{archive.name} has names that differ only in case; build on Linux "
+                             "or on a case-sensitive volume")
+        probe.unlink()
+        tar.extractall(scratch, filter="data")
+        os.replace(Path(scratch) / expected_root, dest)
+
+
+def _pip_env() -> dict:
+    # No user or site pip configuration (an extra index, a proxy cache) reaches the build.
+    return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/"),
+            "PIP_CONFIG_FILE": os.devnull, "PYTHONNOUSERSITE": "1", "LANG": "C.UTF-8"}
+
+
+def install_wheels(*, python_dir: Path, arch: str, requirements: Path, target: Path,
+                   wheel_dir: Path | None) -> None:
+    common = ["install", "--disable-pip-version-check", "--no-cache-dir", "--no-compile",
+              "--require-hashes", "--only-binary=:all:", "--target", str(target), "-r", str(requirements)]
+    if wheel_dir is not None:
+        common += ["--no-index", "--find-links", str(wheel_dir)]
+    native = platform.system() == "Linux" and host_arch() == arch
+    if native:
+        command = [str(python_dir / "bin" / "python3"), "-I", "-m", "pip", *common]
+    else:
+        # Another OS or CPU: the host's pip picks wheels for the target instead.
+        tags = [f"manylinux_2_{minor}_{arch}" for minor in range(28, 16, -1)] + [f"manylinux2014_{arch}"]
+        command = [sys.executable, "-m", "pip", *common, "--python-version", "3.13",
+                   "--implementation", "cp", "--abi", "cp313", "--abi", "abi3", "--abi", "none",
+                   *[part for tag in tags for part in ("--platform", tag)]]
+    subprocess.run(command, check=True, env=_pip_env())
+    # Console scripts carry the build machine's interpreter path; the service runs as
+    # `python -m uvicorn`, so they are not needed (pipeline.py does the same).
+    shutil.rmtree(target / "bin", ignore_errors=True)
+    for cache in sorted(target.rglob("__pycache__"), reverse=True):
+        shutil.rmtree(cache, ignore_errors=True)
+    if native:
+        subprocess.run([str(python_dir / "bin" / "python3"), "-I", "-c",
+                        f"import sys; sys.path.insert(0, {str(target)!r}); import {SMOKE_IMPORTS}"],
+                       check=True, env=_pip_env())
+
+
+# -- notices ----------------------------------------------------------------------------------
+
+def third_party_notices(lock: Lock, engine_license: str, python_license: str) -> str:
+    doc = lock.doc
+    model = doc["model"]
+    return "\n".join([
+        "# Third-party notices",
+        "",
+        "Harbor for Linux ships the components below. Harbor's own licence is in LICENSE.",
+        "",
+        f"## llama.cpp {doc['engine']['tag']} (MIT)",
+        "",
+        "Unmodified release build, in lib/harbor/engine/.",
+        "",
+        "```",
+        engine_license.strip(),
+        "```",
+        "",
+        f"## CPython {doc['python']['version']} (PSF License)",
+        "",
+        f"From python-build-standalone {doc['python']['release']}, in lib/harbor/python/. The full",
+        "licence text, including the components CPython bundles, is in",
+        "lib/harbor/python/lib/python3.13/LICENSE.txt.",
+        "",
+        "```",
+        python_license.strip()[:4000],
+        "```",
+        "",
+        f"## Model: {model['repo']} ({model['license']})",
+        "",
+        "Not included in this package. `harbor setup` downloads",
+        f"{model['file']} (revision {model['revision']}) from Hugging Face. It is",
+        "distributed under the Apache License, Version 2.0, and its use is subject to",
+        "the terms published with the model.",
+        "",
+        "## Python packages",
+        "",
+        "The service's dependencies are in lib/harbor/site-packages/, installed from",
+        "requirements-linux-runtime.lock (beside this file). Each package's licence is",
+        "in its *.dist-info directory there.",
+        "",
+    ])
+
+
+# -- assembly ---------------------------------------------------------------------------------
+
+def _write(path: Path, text: str, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    os.chmod(path, mode)
+
+
+def _copy(source: Path, target: Path, mode: int = 0o644) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+    os.chmod(target, mode)
+
+
+def copy_shell(dest: Path) -> None:
+    for source in sorted((LINUX / "harbor_shell").glob("*.py")):
+        _copy(source, dest / source.name)
+
+
+def make_tarball(stage: Path, out: Path, mtime: int) -> str:
+    """A reproducible tar.xz: sorted entries, fixed owner and time, normalised modes."""
+    def entries(directory: Path):
+        yield directory
+        for child in sorted(directory.iterdir(), key=lambda p: p.name):
+            if child.is_dir() and not child.is_symlink():
+                yield from entries(child)
+            else:
+                yield child
+
+    with tarfile.open(out, "w:xz", format=tarfile.PAX_FORMAT, preset=6) as tar:
+        for path in entries(stage):
+            info = tar.gettarinfo(str(path), arcname=str(Path(stage.name) / path.relative_to(stage)))
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            info.mtime = mtime
+            if info.isreg():
+                info.mode = 0o755 if info.mode & 0o100 else 0o644
+                with open(path, "rb") as source:
+                    tar.addfile(info, source)
+            else:
+                if info.isdir():
+                    info.mode = 0o755
+                tar.addfile(info)
+    digest = fetch.sha256_file(out)
+    Path(str(out) + ".sha256").write_text(f"{digest}  {out.name}\n")
+    return digest
+
+
+def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Path,
+          python_archive: Path, engine_archive: Path, lock: Lock, sources: list[str],
+          repo: Path = REPO, requirements: Path = RUNTIME_LOCK,
+          wheel_installer: Callable[..., None] = install_wheels, wheel_dir: Path | None = None,
+          icon: Path | None = ICON) -> tuple[Path, str]:
+    if arch not in ARCHES:
+        raise BuildError(f"unsupported architecture {arch}")
+    check_archive(python_archive, lock.python_asset(arch))
+    check_archive(engine_archive, lock.engine_asset(arch))
+    if not requirements.is_file():
+        raise BuildError(f"missing {requirements}")
+    out.mkdir(parents=True, exist_ok=True)
+    name = f"harbor-linux-{version}-{arch}"
+    tarball = out / f"{name}.tar.xz"
+    with tempfile.TemporaryDirectory(dir=out) as scratch:
+        stage = Path(scratch) / name
+        lib = stage / "lib" / "harbor"
+        lib.mkdir(parents=True)
+
+        _copy(LINUX / "bin" / "harbor", stage / "bin" / "harbor", 0o755)
+        copy_shell(lib / "shell" / "harbor_shell")
+        copy_sources(repo, sources, lib / "backend")
+        if not (lib / "backend" / "service" / "main.py").is_file():
+            raise BuildError("service/main.py is not among the packaged sources")
+        _write(lib / "build-info.json", json.dumps({
+            "version": version, "commit": commit, "arch": arch,
+            "build_time": build_time.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "engine": lock.doc["engine"]["tag"], "model": lock.model_id,
+        }, indent=2, sort_keys=True) + "\n")
+
+        unpack_single_root(python_archive, lib / "python", "python")
+        if not (lib / "python" / "bin" / "python3").exists():
+            raise BuildError("the Python archive has no bin/python3")
+        unpack_single_root(engine_archive, lib / "engine", lock.engine_root)
+        if not (lib / "engine" / lock.engine_server).is_file():
+            raise BuildError(f"the engine archive has no {lock.engine_server}")
+        site = lib / "site-packages"
+        site.mkdir()
+        wheel_installer(python_dir=lib / "python", arch=arch, requirements=requirements,
+                        target=site, wheel_dir=wheel_dir)
+
+        share = stage / "share"
+        _copy(LINUX / "engine.lock.json", share / "harbor" / "engine.lock.json")
+        _copy(LINUX / "packaging" / "harbor.desktop", share / "applications" / "harbor.desktop")
+        if icon is not None and icon.is_file():
+            _copy(icon, share / "icons" / "harbor.png")
+        doc = share / "doc" / "harbor"
+        _copy(repo / "LICENSE", doc / "LICENSE")
+        _copy(requirements, doc / "requirements-linux-runtime.lock")
+        _copy(LINUX / "README.md", doc / "README.md")
+        engine_license = (lib / "engine" / "LICENSE").read_text(encoding="utf-8", errors="replace") \
+            if (lib / "engine" / "LICENSE").is_file() else "(LICENSE missing from the release archive)"
+        python_license_path = lib / "python" / "lib" / "python3.13" / "LICENSE.txt"
+        python_license = python_license_path.read_text(encoding="utf-8", errors="replace") \
+            if python_license_path.is_file() else "(LICENSE.txt missing from the Python archive)"
+        _write(doc / "THIRD-PARTY-NOTICES.md", third_party_notices(lock, engine_license, python_license))
+        _copy(LINUX / "packaging" / "install.sh", stage / "install.sh", 0o755)
+
+        digest = make_tarball(stage, tarball, int(build_time.timestamp()))
+    return tarball, digest
+
+
+def repo_version(repo: Path = REPO) -> str:
+    """Where the Mac build reads it (build-support/pipeline.py)."""
+    return json.loads((repo / "build-support" / "toolchain.json").read_text())["version"]
+
+
+def _build_time(value: str | None) -> datetime:
+    if value:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    if epoch:
+        return datetime.fromtimestamp(int(epoch), timezone.utc)
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--arch", required=True, choices=ARCHES)
+    parser.add_argument("--version")
+    parser.add_argument("--commit", required=True)
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--python-archive", type=Path)
+    parser.add_argument("--engine-archive", type=Path)
+    parser.add_argument("--wheel-dir", type=Path)
+    parser.add_argument("--build-time", help="ISO-8601; default SOURCE_DATE_EPOCH, else now")
+    args = parser.parse_args(argv)
+    try:
+        lock = load(LINUX / "engine.lock.json")
+        out = args.out.absolute()
+        cache = out / ".downloads"
+        python_archive = obtain(lock.python_asset(args.arch), args.python_archive, cache, lock)
+        engine_archive = obtain(lock.engine_asset(args.arch), args.engine_archive, cache, lock)
+        tarball, digest = build(
+            arch=args.arch, version=args.version or repo_version(), commit=args.commit,
+            build_time=_build_time(args.build_time), out=out, python_archive=python_archive,
+            engine_archive=engine_archive, lock=lock, sources=service_files(REPO),
+            wheel_dir=args.wheel_dir)
+    except (BuildError, fetch.FetchError, ValueError, OSError, tarfile.TarError,
+            subprocess.CalledProcessError) as error:
+        print(f"build_tarball: {error}", file=sys.stderr)
+        return 1
+    print(f"{digest}  {tarball}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

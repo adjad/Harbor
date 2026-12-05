@@ -8,6 +8,10 @@ class Provider:
     name: str
     api_prefix: str
     omlx_health: bool = False
+    # A local engine with only GET /health, /v1/models and the chat route (the Linux
+    # build's llama-server): every model it lists is resident, and nothing loads,
+    # unloads or reports residency. Never accepted from configuration.
+    plain_engine: bool = False
     inventory_bytes: int = 8 * 1024 * 1024
     inventory_rows: int = 10000
 
@@ -21,6 +25,9 @@ PROVIDERS = MappingProxyType({
     # own origin and prefix (service/config/endpoints.py): a key saved for it can
     # never be sent anywhere else.
     "gemini": Provider("gemini", "/v1beta/openai"),
+    # llama.cpp's llama-server, the Linux build's engine (service/hostplatform.py).
+    "llama-server": Provider("llama-server", "/v1", plain_engine=True,
+                             inventory_bytes=1024 * 1024, inventory_rows=1000),
 })
 
 # The exact origins of the two cloud providers the app offers. A remote-only

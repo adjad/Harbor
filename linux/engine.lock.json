@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "engine": {
+    "name": "llama.cpp",
+    "license": "MIT",
+    "tag": "b12977",
+    "base_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12977/",
+    "root": "llama-b12977",
+    "server": "llama-server",
+    "assets": {
+      "x86_64": {
+        "name": "llama-b12977-bin-ubuntu-x64.tar.gz",
+        "size": 23770604,
+        "sha256": "59087e9af2e630a53bc41949c297b69a34d8c2b5aa6b60e1aa1fe11804d0a76b"
+      },
+      "aarch64": {
+        "name": "llama-b12977-bin-ubuntu-arm64.tar.gz",
+        "size": 19314037,
+        "sha256": "529eec8ca95e3efda5bfe0adc5d9b14ea034dfeb43d6916028f75e74aa071b8d"
+      }
+    }
+  },
+  "model": {
+    "id": "gemma-4-E2B-it-qat-q4_0",
+    "license": "Apache-2.0",
+    "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+    "revision": "675cff42a74c774d6cb76f76d8eacb49b48c9b93",
+    "file": "gemma-4-E2B_q4_0-it.gguf",
+    "size": 3349516256,
+    "sha256": "fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634",
+    "context": 16384
+  },
+  "python": {
+    "name": "CPython",
+    "license": "PSF-2.0",
+    "version": "3.13.18",
+    "release": "20261201",
+    "base_url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/",
+    "assets": {
+      "x86_64": {
+        "name": "cpython-3.13.18+20261201-x86_64-unknown-linux-gnu-install_only.tar.gz",
+        "size": 77344379,
+        "sha256": "74476ed07c13f985dec8d55715c71154c1b2e88c9bcd0ef3c3ed39e8e14fef0c"
+      },
+      "aarch64": {
+        "name": "cpython-3.13.18+20261201-aarch64-unknown-linux-gnu-install_only.tar.gz",
+        "size": 59088217,
+        "sha256": "2607b2f0e8ba0147d54cd84ae1f046d5acaadf3f0450322fac9e03b35e87d283"
+      }
+    }
+  }
+}

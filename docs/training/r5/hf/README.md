@@ -70,7 +70,7 @@ In oMLX, put the folder in your model directory, or download it from the admin p
 settings (Harbor sets these itself):
 - temperature 0.8, top_p 0.95, top_k 64;
 - thinking on, MTP on with adaptive depth up to 4;
-- a 16,384-token context window.
+- a 32,000-token context window.
 
 Keep thinking on for any step that follows a tool result. As with base Gemma 4 E4B, thinking off there returns an
 empty answer.

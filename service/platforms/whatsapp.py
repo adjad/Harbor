@@ -1,0 +1,291 @@
+"""WhatsApp adapter: read by the Harbor app, sent through the WhatsApp app.
+
+WhatsApp has no API for a person's own account, so nothing here talks to a
+network. The Swift app does the work on this Mac:
+
+- Reading (WhatsAppReader.swift). It opens the WhatsApp Mac app's own Core
+  Data store read-only (it needs Full Disk Access, like Messages) and posts the
+  chat list plus the messages of the SELECTED chats only to
+  POST /platforms/whatsapp/sync (service/platforms/api.py). The store keeps
+  selected chats only, again.
+- Sending (WhatsAppSender.swift). send() asks the app over the outbox
+  (event "send_whatsapp", payload {"to": chat id, "text"}). The app opens the
+  chat through WhatsApp's own `whatsapp://send` link, presses Return only after
+  it has seen the exact text in WhatsApp's compose field, and then looks for
+  the outgoing row in WhatsApp's store. It answers:
+    delivery "sent"         the row is in the store (WhatsApp recorded it as an
+                            outgoing message of that chat);
+    delivery "handed_over"  the text was placed in WhatsApp, the row never showed;
+    delivery "uncertain"    WhatsApp opened but the text was never seen there;
+    refusal "checked_before_send" + check   it stopped before WhatsApp was
+                            opened (outbox.py decides what that proves).
+  This adapter never upgrades any of those.
+
+"Connected" is the owner turning WhatsApp on in Settings › Apps (no token):
+a small flag file under the platforms folder, removed on disconnect. Nothing
+reads WhatsApp until it is on: the app asks GET /platforms first.
+
+Rules kept here:
+- A send goes only to a chat the owner picked, and only to a one-to-one chat
+  whose id is a phone number (`<digits>@s.whatsapp.net`). WhatsApp's link can
+  open a person's chat by number but cannot name a group, and a privacy id
+  (`@lid`) carries no number, so those are refused before anything leaves
+  Harbor (dispatch_started False).
+- A result is `not_sent` with dispatch_started False only when nothing left
+  Harbor: a check here, or the outbox's own proof (status "not_attempted",
+  dispatch_started False). Every other failure is "unknown". Once the event
+  reaches the app, the app's own refusal proves nothing (outbox.py, by design),
+  so everything that can be refused is refused HERE, before outbox.request:
+  not turned on, chat not picked, a group or a number-less chat, empty or too
+  long, WhatsApp not installed, no Full Disk Access, no Accessibility (the last
+  two as the app's latest read reported them).
+"""
+from __future__ import annotations
+
+import re
+
+from service.platforms.base import (AdapterStatus, Capabilities, Channel, PlatformAdapter,
+                                    SendResult, Setup)
+
+# A one-to-one chat with a phone number: WhatsApp's JID for it. The digits are
+# the full international number without "+" (WhatsApp's own form).
+PHONE_JID = re.compile(r"(\d{6,15})@s\.whatsapp\.net")
+GROUP_SUFFIX = "@g.us"
+# WhatsApp keeps messages up to 65,536 characters; Harbor's store keeps 4,000,
+# and a link longer than that is not worth risking in a URL.
+MAX_SEND_CHARS = 4000
+
+FULL_DISK_ACCESS = ("Give Harbor Full Disk Access in System Settings › Privacy & Security › "
+                    "Full Disk Access, so it can read WhatsApp's chats on this Mac.")
+ACCESSIBILITY = ("Harbor needs Accessibility to press Send in WhatsApp. Turn Harbor on in System "
+                 "Settings › Privacy & Security › Accessibility, then try again.")
+NOT_INSTALLED = "WhatsApp isn't installed on this Mac, so nothing was sent."
+GROUPS_REFUSED = ("Harbor can't send to WhatsApp groups: WhatsApp gives Harbor no way to open "
+                  "one exact group, so nothing was sent. Send it in WhatsApp yourself.")
+NO_NUMBER = ("WhatsApp doesn't show this chat's phone number to Harbor, so Harbor can't open "
+             "exactly that chat. Nothing was sent.")
+
+
+def _flag_path():
+    from service.paths import MOE_DIR
+    return MOE_DIR / "platforms" / "whatsapp" / "enabled"
+
+
+def phone_of(chat_id: str) -> str | None:
+    """The international number (digits only) of a one-to-one chat id, or None."""
+    m = PHONE_JID.fullmatch(str(chat_id or "").strip())
+    return m.group(1) if m else None
+
+
+def _digits(text: str) -> str:
+    return "".join(ch for ch in str(text or "") if ch.isdigit())
+
+
+class WhatsAppAdapter(PlatformAdapter):
+    id = "whatsapp"
+    label = "WhatsApp"
+    capabilities = Capabilities(can_read=True, can_send=True, has_channels=True,
+                                delegate=False, native_reader=True)
+    setup = Setup(kind="full_disk_access", steps=(
+        "Install WhatsApp for Mac and sign in.",
+        "Give Harbor Full Disk Access in System Settings › Privacy & Security.",
+        "To send, also give Harbor Accessibility there: it presses Send in WhatsApp for you.",
+        "Pick the chats Harbor may read below.",
+    ))
+
+    def __init__(self) -> None:
+        # What the app last said it can do (note_diagnostics); None = not told.
+        self._installed: bool | None = None
+        self._accessibility: bool | None = None
+
+    # -- connection ------------------------------------------------------
+    def enabled(self) -> bool:
+        try:
+            return _flag_path().is_file()
+        except OSError:
+            return False
+
+    async def connect(self) -> AdapterStatus:
+        """Turn WhatsApp on. There is no token: the app reads WhatsApp's store
+        itself, and the first read says whether it can (Full Disk Access)."""
+        from service.paths import private_write_bytes
+        try:
+            private_write_bytes(_flag_path(), b"1\n")
+        except OSError:
+            return AdapterStatus(state="error", detail="Harbor couldn't turn WhatsApp on.")
+        return self.status()
+
+    async def disconnect(self) -> None:
+        try:
+            _flag_path().unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
+        self._installed = self._accessibility = None
+
+    def status(self) -> AdapterStatus:
+        if not self.enabled():
+            return AdapterStatus(detail="Turn WhatsApp on to let Harbor read the chats you pick.")
+        from service.platforms import store
+        state = store.sync_state(self.id)
+        if state == "unavailable":
+            reason, kind = store.unavailable(self.id)
+            if kind == "full_disk_access":
+                reason = FULL_DISK_ACCESS
+            return AdapterStatus(connected=True, state="connected",
+                                 detail=reason or "Harbor couldn't read WhatsApp.")
+        if state == "syncing":
+            return AdapterStatus(connected=True, state="connected",
+                                 detail="Reading WhatsApp on this Mac.")
+        return AdapterStatus(connected=True, state="connected",
+                             detail="Reads the WhatsApp chats you pick, on this Mac only.")
+
+    def note_diagnostics(self, diagnostics: dict) -> None:
+        """What the app's last read said about this Mac: whether WhatsApp is
+        installed and whether Harbor has Accessibility (needed to press Send).
+        Only a False from the app is acted on (send refuses before anything
+        leaves Harbor); a missing or odd value leaves the check to the app."""
+        if not isinstance(diagnostics, dict):
+            return
+        for key, attr in (("installed", "_installed"), ("accessibility", "_accessibility")):
+            value = diagnostics.get(key)
+            setattr(self, attr, value if isinstance(value, bool) else None)
+
+    # -- channels --------------------------------------------------------
+    async def list_channels(self) -> list[Channel]:
+        """The chats the app last found. The app discovers them; the service
+        never reads WhatsApp itself."""
+        if not self.enabled():
+            return []
+        from service.platforms import selection
+        return selection.discovered(self.id)
+
+    # -- sending ---------------------------------------------------------
+    def resolve_target(self, to: str) -> tuple[str, str] | str:
+        """A picked chat by id, name or phone number. A number matches only a
+        picked one-to-one chat with exactly that number (or that number
+        without its country code when only one picked chat ends with it)."""
+        found = super().resolve_target(to)
+        if isinstance(found, tuple):
+            return found
+        wanted = _digits(to)
+        raw = str(to or "").strip()
+        if len(wanted) < 7 or not all(ch.isdigit() or ch in " +-()." for ch in raw):
+            return found
+        from service.platforms import selection
+        chosen = selection.selected(self.id)
+        picked = [c for c in selection.discovered(self.id) if c.id in chosen and phone_of(c.id)]
+        exact = [c for c in picked if phone_of(c.id) == wanted]
+        if not exact and not raw.startswith("+"):
+            exact = [c for c in picked if phone_of(c.id).endswith(wanted)
+                     and 1 <= len(phone_of(c.id)) - len(wanted) <= 3]
+        if len(exact) == 1:
+            return exact[0].id, exact[0].label
+        if len(exact) > 1:
+            return f"More than one WhatsApp chat you picked matches {to!r}. Which one?"
+        return found
+
+    def describe_target(self, target_id: str) -> str:
+        """"WhatsApp direct message with Sam (+15550100200)": the base
+        description plus the chat's number, which is what WhatsApp itself
+        sends to (a name can be anyone's)."""
+        from service.platforms import selection
+        from service.platforms.names import describe_channel
+        channel = selection.channel(self.id, target_id)
+        if channel is None:
+            return ""
+        number = phone_of(channel.id)
+        return describe_channel(self.label, channel, number=f"+{number}" if number else "")
+
+    def check_send(self, target: str, text: str) -> str | None:
+        """Why this send can't start, checked before anything leaves Harbor, or None."""
+        from service.platforms import selection, store
+        if not self.enabled():
+            return "WhatsApp isn't turned on in Settings › Apps."
+        if not selection.is_selected(self.id, target):
+            return "Harbor sends only to WhatsApp chats you picked in Settings › Apps."
+        channel = next((c for c in selection.discovered(self.id) if c.id == target), None)
+        if channel is None:
+            return "Harbor sends only to WhatsApp chats you picked in Settings › Apps."
+        if channel.kind == "group" or target.endswith(GROUP_SUFFIX):
+            return GROUPS_REFUSED
+        if phone_of(target) is None:
+            return NO_NUMBER
+        if not str(text or "").strip():
+            return "The message is empty."
+        if len(text) > MAX_SEND_CHARS:
+            return f"That message is longer than {MAX_SEND_CHARS} characters; send it in WhatsApp."
+        _reason, kind = store.unavailable(self.id)
+        if kind in {"missing", "not_installed"} or self._installed is False:
+            return NOT_INSTALLED
+        if kind == "full_disk_access":
+            # Without it the sent row can't be looked for, so a send could never
+            # be confirmed: refused here rather than reported as unknown later.
+            return "Harbor can't read WhatsApp without Full Disk Access, so nothing was sent. " + FULL_DISK_ACCESS
+        if self._accessibility is False:
+            return ACCESSIBILITY
+        return None
+
+    async def send(self, target: str, text: str) -> SendResult:
+        problem = self.check_send(target, text)
+        if problem:
+            return SendResult("not_sent", problem, dispatch_started=False)
+        from service.platforms import selection
+        display = selection.channel_label(self.id, target)
+        from service.assistant import outbox
+        try:
+            # `name` lets the app check the open conversation's header names this
+            # chat before it presses Return (WhatsAppSender.headerMatches).
+            result = await outbox.request("send_whatsapp", {"to": target, "text": text, "name": display})
+        except Exception:  # noqa: BLE001 - after the request began, nothing is proven
+            return SendResult("unknown", "WhatsApp didn't confirm the send.", display=display)
+        return self.result_of(result, display)
+
+    @staticmethod
+    def _other_chat(jid, name) -> str:
+        """How the wrong chat is named to the owner: the picked chat's full
+        description if Harbor knows it, else WhatsApp's name and number for it."""
+        from service.platforms import selection
+        from service.platforms.names import clean_name
+        jid = str(jid or "").strip()[:200]
+        if jid and selection.channel("whatsapp", jid) is not None:
+            described = ADAPTER.describe_target(jid)
+            if described:
+                return described
+        number = phone_of(jid)
+        parts = [clean_name(name)] + ([f"+{number}"] if number else [])
+        text = " ".join(p for p in parts if p)
+        return f"WhatsApp chat {text}" if text else "another WhatsApp chat"
+
+    @staticmethod
+    def result_of(result, display: str = "") -> SendResult:
+        """The outbox's answer as a SendResult, never more than it proves."""
+        if not isinstance(result, dict):
+            return SendResult("unknown", "WhatsApp didn't confirm the send.", display=display)
+        action_id = str(result.get("action_id") or "")
+        if result.get("ok") is not True:
+            # The outbox's proof that nothing went out, and only that.
+            if (result.get("status") == "not_attempted"
+                    and result.get("dispatch_started") is False):
+                return SendResult("not_sent", str(result.get("error") or "Nothing was sent."),
+                                  dispatch_started=False, action_id=action_id, display=display)
+            return SendResult("unknown", "WhatsApp didn't confirm the send.",
+                              action_id=action_id, display=display)
+        delivery = result.get("delivery")
+        extra = {k: result[k] for k in ("delivery", "delivery_status") if k in result}
+        if delivery == "sent":
+            return SendResult("sent", action_id=action_id, display=display, extra=extra)
+        if delivery == "handed_over":
+            return SendResult("handed_over", action_id=action_id, display=display, extra=extra)
+        if delivery == "wrong_chat":
+            # The row showed up in ANOTHER chat: it went out, to the wrong one.
+            return SendResult("unknown", "WhatsApp put it in a different chat.", action_id=action_id,
+                              display=display, extra=extra,
+                              wrong_chat=WhatsAppAdapter._other_chat(result.get("wrong_chat"),
+                                                                     result.get("wrong_chat_name")))
+        return SendResult("unknown", "WhatsApp didn't confirm the send.",
+                          action_id=action_id, display=display, extra=extra)
+
+
+ADAPTER = WhatsAppAdapter()

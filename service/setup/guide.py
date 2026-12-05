@@ -10,6 +10,8 @@ import re
 import shlex
 from dataclasses import dataclass
 
+from service import hostplatform
+
 from . import catalog
 from .engines import BUNDLED, EXTERNAL_ENGINES, OMLX, EngineState, main_engine_profile
 from . import hardware as hardware_mod
@@ -159,6 +161,15 @@ def build_status(*, hardware: Hardware, omlx: OmlxState, installed: list[str],
         checks.append({"id": "engine", "state": "warn", "title": "Start Harbor's built-in engine",
                        "detail": "The engine isn't answering yet. Start it here, or retry if startup failed.",
                        "action": "start_engine"})
+    elif hostplatform.IS_LINUX:
+        # The Linux launcher starts llama.cpp's llama-server before this service and
+        # stops both together; there is no oMLX to install or start here.
+        if omlx.running:
+            checks.append({"id": "engine", "state": "ok", "title": "Harbor's engine (llama.cpp) is ready",
+                           "detail": "The engine is answering on this computer."})
+        else:
+            checks.append({"id": "engine", "state": "warn", "title": "Harbor's engine (llama.cpp) isn't answering",
+                           "detail": "Quit Harbor and start it again; `harbor doctor` shows what is missing."})
     elif omlx.running:
         checks.append({"id": "engine", "state": "ok", "title": "oMLX is running",
                        "detail": "Harbor's main inference engine is ready."})
@@ -166,7 +177,7 @@ def build_status(*, hardware: Hardware, omlx: OmlxState, installed: list[str],
         checks.append({"id": "engine", "state": "warn", "title": "oMLX isn't running",
                        "detail": "It is installed. Start it and Harbor can use it.",
                        "action": "start_engine"})
-    elif platform.machine() == "x86_64" and hardware_mod.translated():
+    elif hostplatform.intel_mac() and hardware_mod.translated():
         # The Intel build under Rosetta on an Apple silicon Mac: the Mac can run the engine,
         # this copy of Harbor can't. Say which download to get instead. The action is the
         # Intel one, so the setup views show the same Other options / remote-only fallback.
@@ -175,7 +186,7 @@ def build_status(*, hardware: Hardware, omlx: OmlxState, installed: list[str],
                                   "to use the built-in engine on this Mac. This copy can still use a cloud "
                                   "model with your own key: OpenRouter or the Gemini API."),
                        "action": "unsupported_macos"})
-    elif platform.machine() == "x86_64":
+    elif hostplatform.intel_mac():
         # An Intel Mac: the engine needs Apple silicon, whatever the macOS version.
         checks.append({"id": "engine", "state": "todo", "title": "This Mac can't run Harbor's built-in engine",
                        "detail": ("The built-in engine needs a Mac with Apple silicon. This build runs on "

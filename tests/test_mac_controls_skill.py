@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -144,6 +145,8 @@ _ME, _OTHER = os.getuid(), os.getuid() + 1
     ((), "unlocked"),
     ((_session(_OTHER, False, None), _session(_ME, True, True)), "locked"),
 ])
+@pytest.mark.skipif(sys.platform != "darwin",
+                    reason="macOS only: session-locked reads the console session with /usr/bin/plutil")
 def test_lock_state_is_read_from_this_users_console_session(sessions, expected) -> None:
     for tool in ("/usr/bin/id", "/usr/bin/plutil"):
         probe = subprocess.run(["bash", "-c", f"{tool} >/dev/null 2>&1 </dev/null; {tool} -h"],

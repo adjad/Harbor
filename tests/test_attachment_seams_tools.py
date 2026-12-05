@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -43,6 +44,13 @@ from tests.test_attachment_seams import (BEGIN, DAY, END, NOW, apple_row, fenced
                                          world)
 from tests.test_documents import docx_bytes, pdf_with_text
 from tests.test_mail_attachments import MZ
+
+# The save refuses off macOS: it checks the opened folder with fcntl F_GETPATH and marks the file with
+# the com.apple.quarantine extended attribute, and neither exists elsewhere.
+MAC_ONLY_SAVE = pytest.mark.skipif(
+    sys.platform != "darwin",
+    reason="macOS only: saving an attachment resolves the folder with fcntl F_GETPATH and sets "
+           "the com.apple.quarantine xattr")
 
 SAVE = "save_email_attachment"
 INVOICE_TEXT = "Invoice 7788 from Acme Supply. Total due: USD 240.00 Due date 2026-11-30"
@@ -140,6 +148,7 @@ def clean_tokens():
 
 # ================================================================ 1. tool <-> engine <-> policy <-> loop
 
+@MAC_ONLY_SAVE
 async def test_the_whole_save_flow_with_every_real_part(world, fakehome, finder, modes):
     data = serve_invoice(world)
     args = {"query": "acme invoice", "name": "invoice.pdf"}
@@ -195,6 +204,7 @@ async def test_the_whole_save_flow_with_every_real_part(world, fakehome, finder,
     assert registry.not_done_receipt(tool, result) is False
 
 
+@MAC_ONLY_SAVE
 async def test_the_frozen_object_reaches_the_engine_unchanged(world, fakehome, finder, modes, monkeypatch):
     """The tool keeps `frozen` for 15 minutes behind a JSON round trip; the engine's HMAC must still verify."""
     serve_invoice(world)
@@ -224,6 +234,7 @@ async def test_the_frozen_object_reaches_the_engine_unchanged(world, fakehome, f
     assert set(seen["frozen"]) == set(sv._FIELDS)
 
 
+@MAC_ONLY_SAVE
 async def test_a_float_timestamp_with_a_long_fraction_survives_the_tools_json_round_trip(world, fakehome, finder):
     serve_invoice(world, ts=1_788_000_000.123456789)
     prepared, stopped = await actions.prepare_save_args({"query": "acme", "name": "invoice.pdf"})
@@ -267,6 +278,7 @@ async def test_a_model_supplied_frozen_or_card_is_not_even_an_argument(world, fa
     assert prepared["prepared"] != "att_1"
 
 
+@MAC_ONLY_SAVE
 async def test_a_token_works_once(world, fakehome, finder):
     serve_invoice(world)
     prepared, _ = await actions.prepare_save_args({"query": "acme", "name": "invoice.pdf"})
@@ -280,6 +292,7 @@ async def test_a_token_works_once(world, fakehome, finder):
 
 @pytest.mark.parametrize("change", [{"folder": "~/Documents"}, {"name": "other.pdf"}, {"query": "someone else"},
                                     {"source": "messages"}, {"folder": ""}])
+@MAC_ONLY_SAVE
 async def test_arguments_changed_after_prepare_are_refused(world, fakehome, finder, change):
     serve_invoice(world)
     args = {"query": "acme", "name": "invoice.pdf"}
@@ -355,6 +368,7 @@ async def test_the_file_gone_between_card_and_yes_is_a_not_done(world, fakehome,
     assert listing(fakehome) == []
 
 
+@MAC_ONLY_SAVE
 async def test_a_second_save_of_the_same_name_is_numbered_not_overwritten(world, fakehome, finder):
     data = serve_invoice(world)
     (fakehome / "Downloads" / "invoice.pdf").write_bytes(b"mine")
@@ -365,6 +379,7 @@ async def test_a_second_save_of_the_same_name_is_numbered_not_overwritten(world,
     assert (fakehome / "Downloads" / "invoice (2).pdf").read_bytes() == data
 
 
+@MAC_ONLY_SAVE
 async def test_a_folder_in_documents_is_used_and_shown_on_the_card(world, fakehome, finder):
     (fakehome / "Documents" / "Taxes").mkdir()
     data = serve_invoice(world)
@@ -457,6 +472,7 @@ async def test_a_file_name_with_path_parts_is_cleaned_to_one_name_in_the_chosen_
     assert [os.path.dirname(p) for p in listing(fakehome)] in ([str(fakehome / "Downloads")], [])
 
 
+@MAC_ONLY_SAVE
 async def test_messages_source_end_to_end(world, fakehome, finder, modes):
     data = pdf_with_text("Texted lease says the otter deposit is nine hundred")
     world.message_rows = [message_row("11", "lease.pdf", chat="Family", size=len(data))]
@@ -1017,6 +1033,7 @@ async def test_the_api_refuses_a_browser_page_and_a_form_post(world, client):
 
 # ================================================================ more seams found by reading the code
 
+@MAC_ONLY_SAVE
 async def test_a_gmail_only_file_is_saved_through_the_same_real_flow(world, fakehome, finder):
     from tests.test_mail_attachments import gmsg
     data = pdf_with_text(INVOICE_TEXT)
@@ -1248,6 +1265,7 @@ def test_a_user_denial_still_reads_as_denied_and_a_real_not_done_as_failed():
     assert registry.classify_tool_outcome(SAVE, "(error: boom)").status == "failed"
 
 
+@MAC_ONLY_SAVE
 @pytest.mark.parametrize("name", HOSTILE_NAMES[:4])
 async def test_a_real_save_of_a_hostile_file_name_is_a_saved_result(world, fakehome, finder, name):
     from service.router.model_led import trusted_effect_receipt
@@ -1306,6 +1324,7 @@ def _call(args):
     return {"id": "c1", "type": "function", "function": {"name": SAVE, "arguments": json.dumps(args)}}
 
 
+@MAC_ONLY_SAVE
 @pytest.mark.parametrize("path", ["direct", "model"])
 async def test_each_card_path_prepares_the_save_before_the_card_and_yes_saves_that_file(
         world, fakehome, finder, modes, path):
@@ -1417,6 +1436,7 @@ async def test_a_token_is_spent_even_when_the_save_fails_after_it_started(world,
     assert len(calls) == 1                                       # never run twice
 
 
+@MAC_ONLY_SAVE
 async def test_two_prepares_in_one_turn_do_not_cross(world, fakehome, finder):
     serve_invoice(world, name="alpha-invoice.pdf", rowid=1, rfc="a@example.com", subject="Alpha",
                   data=pdf_with_text("Alpha text"))

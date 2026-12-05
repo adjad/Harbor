@@ -192,7 +192,7 @@ _ADDRESSEE_RE = re.compile(
 _OUTBOUND_INTENT_RE = re.compile(
     r"\b(?:send|sent|sending|re-?send|text(?:ing|ed)?|txt|e-?mail\w*|emial|mail|reply|respond|"
     r"answer|write\s+(?:back|to)|forward|fwd|i?message|msg|sms|dm|notify|inform|cc|bcc|"
-    r"loop\s+in|share|unsubscribe|call|ring|phone|dial|facetime|fax|whatsapp|slack|signal|"
+    r"loop\s+in|share|unsubscribe|call|ring|phone|dial|facetime|fax|whatsapp|slack|signal|discord|"
     r"contact|ask|invite|thank|wish|congratulat\w*|apologi[sz]e|accept|decline|"
     r"get\s+back\s+to|get\s+in\s+touch|reach\s+out|hit\s+(?:\w+\s+)?up|holler|"
     r"pass\s+(?:this|that|it)\s+along|follow\s+up|check\s+in\s+with|confirm\s+with|check\s+with|"
@@ -230,6 +230,14 @@ def gated_tool_allowed(name: str, text: str, *, context_open: bool = False) -> b
     ("try again" after a failed send, "Bob as well" after one), which the
     current words alone cannot show.
     """
+    if name == "send_chat":
+        # A chat app's send only when the app is named ("text Sam ..." is
+        # Messages), even on a continuation: an open context says a send may
+        # follow, not which app. A turn continuing a chat-app conversation is
+        # admitted by the caller's chat_send_allowed (model_only), which sees
+        # the owner's previous prompt and the previous turn's tools.
+        from service.platforms.base import names_chat_app
+        return names_chat_app(text) and (context_open or outbound_intent(text))
     if context_open:
         return True
     if name in _OUTBOUND_TOOLS:

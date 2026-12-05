@@ -41,7 +41,7 @@ _EMAIL_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$")
 
 _OUTBOUND_PREVIEW_TOOLS = {
     "send_message", "draft_message", "send_email", "draft_email", "reply_to_email",
-    "schedule_send", "forward_email",
+    "schedule_send", "forward_email", "send_chat",
 }
 # Not outbound text, but the card must still show what will run or change:
 # the command or script itself, and the file a write or move touches.
@@ -255,6 +255,8 @@ def confirm_preview(tool: str, args: dict) -> str | None:
         return _cancel_scheduled_preview(args)
     if tool not in _OUTBOUND_PREVIEW_TOOLS:
         return None
+    if tool == "send_chat":
+        return _chat_preview(args)
     if tool == "forward_email":
         to = ", ".join(_card_recipient(r, want_email=True) for r in _split_recipients(
             str(args.get("to", "")))) or "(no recipient given)"
@@ -690,6 +692,7 @@ def _looks_truncated(text: str) -> bool:
 # Fields whose content is the thing a human would be approving, per tool.
 _OUTBOUND_CONTENT_FIELDS = {
     "send_message": ("text",),
+    "send_chat": ("text",),
     "send_email": ("subject", "body"),
     "reply_to_email": ("body",),
     "schedule_send": ("subject", "body", "text"),
@@ -718,7 +721,7 @@ def outbound_content_problem(tool: str, args: dict) -> str | None:
     if any(_looks_truncated(p) for p in parts):
         correction = (
             f"Rewrite the complete text in {tool}'s arguments for the approval preview."
-            if tool in {"send_email", "send_message", "reply_to_email"} else
+            if tool in {"send_email", "send_message", "reply_to_email", "send_chat"} else
             f"Write the FULL text out in your reply first, then pass that same complete text to {tool}.")
         return (f"(NOT {verb} — the draft looks cut off mid-sentence rather "
                 f"than a complete message. {correction})")
@@ -1016,6 +1019,8 @@ def prepare_send_recipient(tool, args: dict) -> tuple[dict, str | None]:
         return _prepare_forward(args)
     if tool == "schedule_send":
         return _prepare_scheduled(args)
+    if tool == "send_chat":
+        return _prepare_chat(args)
     to = str(args.get("to") or "").strip()
     if (mine := _self_not_invented(to, " ".join(str(args.get(k) or "") for k in ("text", "body", "subject")))) != to:
         to = mine
@@ -1072,7 +1077,71 @@ def prepare_send_recipient(tool, args: dict) -> tuple[dict, str | None]:
 
 
 # The sends whose recipient (and text) is settled before their card.
-_PREPARED_SENDS = frozenset({"send_email", "send_message", "forward_email", "schedule_send"})
+_PREPARED_SENDS = frozenset({"send_email", "send_message", "forward_email", "schedule_send", "send_chat"})
+
+
+def _prepare_chat(args: dict) -> tuple[dict, str | None]:
+    """send_chat's chat settled once, before its card: the adapter matches `to`
+    to one chat the person picked for Harbor, and its id is carried in the
+    host-only `resolved_to`. The card names that chat, and the approved send
+    goes to that id and is never matched again. A name that matches no picked
+    chat is the result, with no card to approve. Any `resolved_to` the call
+    arrived with is dropped."""
+    args = {k: v for k, v in args.items() if k != "resolved_to"}
+    from service.platforms import registry as platforms
+    from service.platforms import selection
+    adapter = platforms.resolve_app(str(args.get("app") or ""))
+    to = str(args.get("to") or "").strip()
+    if adapter is None or not to or not adapter.capabilities.can_send \
+            or not platforms.status(adapter.id).connected:
+        return args, None  # the tool's own answer covers it, before any dispatch
+    try:
+        target = adapter.resolve_target(to)
+    except Exception:  # noqa: BLE001 - an adapter error resolves nothing
+        target = f"Harbor couldn't match {to!r} to a {adapter.label} chat."
+    if not isinstance(target, tuple) or not target or not isinstance(target[0], str) or not target[0]:
+        reason = target if isinstance(target, str) and target else \
+            f"Harbor couldn't match {to!r} to a {adapter.label} chat."
+        return args, _not_sent(f"(NOT sent — {reason})", question=reason)
+    channel_id = target[0]
+    if not selection.is_selected(adapter.id, channel_id):
+        reason = (f"{to!r} isn't one of the {adapter.label} chats picked for Harbor. "
+                  "Pick it in Harbor's notch › Settings › Apps first.")
+        return args, _not_sent(f"(NOT sent — {reason})", question=reason)
+    if selection.is_missing(adapter.id, channel_id):
+        reason = (f"{adapter.label} no longer lists {to!r} (shown as not found in Harbor's notch › "
+                  "Settings › Apps), so Harbor won't send to it.")
+        return args, _not_sent(f"(NOT sent — {reason})", question=reason)
+    from service.tools.registry import host_bound_arg
+    args["resolved_to"] = host_bound_arg(channel_id)
+    return args, None
+
+
+def _describe_bound_chat(adapter, channel_id: str) -> str:
+    """The full description of exactly the chat a send_chat card was settled
+    on, for that card and its receipt: the adapter's own describe_target (app,
+    chat kind, workspace or server, the WhatsApp number, who it posts as),
+    cleaned again here; the base description if the adapter's fails or says
+    nothing. Never the bare label alone: a chat's name is somebody else's and
+    must not decide how the row reads (service/platforms/names.py)."""
+    from service.platforms.base import PlatformAdapter
+    from service.platforms.names import clean_name, fit_description
+    for describe in (getattr(adapter, "describe_target", None),
+                     lambda cid: PlatformAdapter.describe_target(adapter, cid)):
+        try:
+            text = fit_description(describe(channel_id)) if callable(describe) else ""
+        except Exception:  # noqa: BLE001 - an adapter's description never breaks the card
+            text = ""
+        if text:
+            return text
+    return f"a {clean_name(adapter.label, 40)} chat Harbor can no longer name"
+
+
+def _bound_chat(resolved_to) -> str:
+    """The chat id a send_chat card was settled on, or "". Only the host's own
+    value (registry.HostBoundArg) counts; a plain string is never a binding."""
+    from service.tools.registry import is_host_bound
+    return str(resolved_to).strip() if is_host_bound(resolved_to) and str(resolved_to).strip() else ""
 
 
 def _prepare_forward(args: dict) -> tuple[dict, str | None]:
@@ -2002,3 +2071,164 @@ async def send_message(to: str, text: str, confirmed_self_send: bool = False,
     return f"{MESSAGE_HANDED_OVER_PREFIX}{display}. {MESSAGE_HANDED_OVER}"
 
 
+
+
+# --- send_chat: WhatsApp, Slack and Discord (service/platforms) ---------------
+# The same machinery as send_message: always confirmed (category chats_send is
+# in policy._ALWAYS_CONFIRM_OUTBOUND, never grantable), a marked _not_sent only
+# when nothing left (the adapter's dispatch_started False), an
+# _OutboundUnknownResult whenever the outcome is not the platform's own
+# acknowledgement, and the "Sent to"/"Handed to" receipts the registry checks.
+# Sends only to a chat the owner picked in Settings › Apps (the adapter's
+# resolve_target). Not part of act-for-me: that is a separate consent.
+CHAT_HANDED_OVER = ("Delivery isn't confirmed yet, so don't tell the user it was sent or "
+                    "delivered; say it was handed to the app and delivery isn't confirmed.")
+
+
+CHAT_ACCEPTED_NOT_CONFIRMED = ("Don't tell the user it was delivered; say the app accepted it and "
+                               "it may still be waiting to go out.")
+
+
+def _chat_preview(args: dict) -> str:
+    from service.platforms import registry as platforms
+    from service.platforms import selection
+    adapter = platforms.resolve_app(str(args.get("app") or ""))
+    app = adapter.label if adapter else (str(args.get("app") or "").strip() or "(no app given)")
+    to = str(args.get("to") or "").strip()
+    bound = _bound_chat(args.get("resolved_to")) if adapter is not None else ""
+    if bound:
+        # Settled for this card: describe exactly the chat the send goes to.
+        to = _describe_bound_chat(adapter, bound)
+    elif adapter is not None and to:
+        target = adapter.resolve_target(to)
+        if isinstance(target, tuple):
+            to = target[1] or to
+        from service.platforms.names import fit_description
+        to = fit_description(to)
+    text = str(args.get("text", "")).strip() or "(empty)"
+    return f"App: {app}\nTo: {to or '(no recipient given)'}\n\n{text}"
+
+
+@register(
+    "send_chat",
+    "Send a WhatsApp, Slack or Discord message to a picked chat; always confirmed first. `app` "
+    "required. Short `text`, in the user's voice. iMessage/SMS: send_message.",
+    {"type": "object",
+     "properties": {
+         "app": {"type": "string", "enum": ["whatsapp", "slack", "discord"]},
+         "to": {"type": "string", "description": "chat, channel or person, as the user said it"},
+         "text": {"type": "string", "description": "the full message, written once"},
+     },
+     "required": ["app", "to", "text"]},
+    category="chats_send",
+    # Retrieval keeps the text routing was validated on (PR #39), so trimming
+    # what the model reads moves no lexical rank or embedding.
+    retrieval_description=(
+        "Send a WhatsApp, Slack or Discord message to a chat the user picked; always confirmed first. "
+        "`app` required. Full text once in `text`, short, in the user's voice. iMessage/SMS is "
+        "send_message, not this."),
+    aliases=["whatsapp Sam I'm running late", "post in the team slack channel that the build is fixed",
+             "tell the discord server the game starts at eight"],
+    unavailable_reason="No chat app is connected. Connect WhatsApp, Slack or Discord in "
+                       "Harbor's notch › Settings › Apps.",
+)
+@_tracked_send("send_chat")
+async def send_chat(app: str, to: str, text: str, resolved_to: str = "") -> str:
+    from service.platforms import registry as platforms
+    adapter = platforms.resolve_app(app)
+    if adapter is None:
+        return _not_sent(f"(NOT sent — unknown app {app!r}: use whatsapp, slack or discord.)")
+    if not adapter.capabilities.can_send:
+        return _not_sent(f"(NOT sent — Harbor can't send on {adapter.label}.)")
+    if not platforms.status(adapter.id).connected:
+        return _not_sent(f"(NOT sent — {adapter.label} isn't connected. Connect it in Harbor's "
+                         "notch › Settings › Apps.)")
+    if not (to or "").strip():
+        return _not_sent("(no recipient — ask the user who to send it to)",
+                         question="Who should I send it to?", needs_recipient=True)
+    if _unreviewed():
+        text = _degarble(text)
+    if _unreviewed() and _looks_truncated(text):
+        return _not_sent("(NOT sent — the draft looks cut off mid-sentence rather than "
+                         "a complete message. Rewrite the complete text in "
+                         "send_chat's arguments for the approval preview.)")
+    if not (text or "").strip():
+        return _not_sent("(nothing to send — the message body is empty)")
+    if _unreviewed() and (holes := _unfilled_placeholders(text)):
+        return _not_sent(f"(NOT sent — the message still has unfilled placeholders: "
+                         f"{', '.join(holes[:4])}. Rewrite it with the real values.)")
+    from service.platforms import selection
+    bound = _bound_chat(resolved_to)
+    if bound:
+        # The chat the person approved on the card. It is never matched again:
+        # if it is gone or no longer picked, nothing is sent anywhere else.
+        if not selection.is_selected(adapter.id, bound):
+            return _not_sent(f"(NOT sent — the {adapter.label} chat you approved is no longer one "
+                             "Harbor may use. Nothing was sent.)")
+        if selection.is_missing(adapter.id, bound):
+            return _not_sent(f"(NOT sent — {adapter.label} no longer lists the chat you approved. "
+                             "Nothing was sent.)")
+        channel_id, display = bound, _describe_bound_chat(adapter, bound)
+    elif not _unreviewed():
+        # A card was shown but settled no chat: never pick one now.
+        return _not_sent(f"(NOT sent — Harbor couldn't tell which {adapter.label} chat was "
+                         "approved. Nothing was sent.)")
+    else:
+        target = adapter.resolve_target(to)
+        if not isinstance(target, tuple):
+            return _not_sent(f"(NOT sent — {target})", question=str(target))
+        channel_id, display = target
+        if selection.is_missing(adapter.id, channel_id):
+            return _not_sent(f"(NOT sent — {adapter.label} no longer lists that chat. Nothing was sent.)")
+        # No card settled it: the adapter's own display for what it matched.
+        from service.platforms.names import fit_description
+        display = fit_description(display) or _describe_bound_chat(adapter, channel_id)
+    _dispatching(f"the {adapter.label} message to {display}")
+    try:
+        res = await adapter.send(channel_id, text)
+    except Exception:  # noqa: BLE001 - an adapter error after dispatch proves nothing
+        res = None
+    from service.platforms.base import SendResult
+    from service.tools.registry import _OutboundUnknownResult
+    if not isinstance(res, SendResult) or res.status not in {"sent", "delivered", "handed_over",
+                                                             "not_sent", "unknown"}:
+        return _OutboundUnknownResult(
+            f"{adapter.label} message outcome unknown — sending was not confirmed. Check "
+            f"{adapter.label} before trying again; do not retry automatically.",
+            operation="send_chat", action_id="")
+    if res.wrong_chat:
+        from service.platforms.names import clean_name
+        other = clean_name(res.wrong_chat, 240)
+        return _OutboundUnknownResult(
+            f"WRONG CHAT: the {adapter.label} message was sent to {other}, NOT to {display}. "
+            f"Tell the user plainly that it went to the wrong chat ({other}) and that {display} "
+            "did not get it, so they can delete it there. Do not retry automatically.",
+            operation="send_chat", action_id=re.sub(r"[^A-Za-z0-9:_-]", "_", res.action_id or "")[:128])
+    if res.status == "not_sent" and res.dispatch_started is False:
+        return _not_sent(f"(the {adapter.label} message was NOT sent: "
+                         f"{res.error or 'unknown error'})")
+    if (res.status == "not_sent" and res.refused_by_platform is True
+            and not adapter.capabilities.native_reader):
+        # The platform's own API refused this exact request: its answer is the
+        # proof that nothing was posted (base.SendResult.refused_by_platform).
+        from service.safety.redaction import scrub
+        why = scrub(str(res.error or ""))[0][:200].strip() or "it gave no reason"
+        return _not_sent(f"(the {adapter.label} message was NOT sent: {adapter.label} refused it: {why})")
+    where = display if display.startswith(adapter.label + " ") else f"{display} on {adapter.label}"
+    if res.status == "sent" and adapter.capabilities.native_reader:
+        # A native app (WhatsApp) wrote it into the chat as the owner's
+        # outgoing message: the app accepted it, but it may still be queued
+        # (this Mac or the phone offline). Said so, and never recorded as a
+        # confirmed delivery.
+        return (f"Sent to {where}: {adapter.label} accepted it as an outgoing message, but it "
+                f"may still be waiting to go out. {CHAT_ACCEPTED_NOT_CONFIRMED}")
+    if res.status in {"sent", "delivered"}:
+        _note_verified_send(f"the {adapter.label} message to {display}")
+        return (f"Sent to {where}."
+                + (f" {adapter.label} shows it as delivered." if res.status == "delivered" else ""))
+    if res.status == "handed_over":
+        return f"Handed to {adapter.label} for {display}. {CHAT_HANDED_OVER}"
+    return _OutboundUnknownResult(
+        f"{adapter.label} message outcome unknown — {adapter.label} didn't confirm it. Check "
+        f"{adapter.label} before trying again; do not retry automatically.",
+        operation="send_chat", action_id=re.sub(r"[^A-Za-z0-9:_-]", "_", res.action_id or "")[:128])

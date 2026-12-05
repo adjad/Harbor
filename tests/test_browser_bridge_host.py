@@ -294,6 +294,11 @@ def test_native_context_store_expires_and_is_native_only(clock):
 
 
 
+# The app's control link checks its peer with macOS's SOL_LOCAL/LOCAL_PEERPID socket options.
+needs_mac_peerpid = pytest.mark.skipif(
+    sys.platform != 'darwin', reason='macOS only: the control link reads the peer pid with SOL_LOCAL/LOCAL_PEERPID, which Linux sockets lack')
+
+
 # -- control link (socketpair: no bound socket, so it runs in the generic sandbox) ----
 def call(conn, message, raw=None):
     payload = raw if raw is not None else json.dumps(message).encode()
@@ -328,6 +333,7 @@ def wait_until(predicate, seconds=5):
     return predicate()
 
 
+@needs_mac_peerpid
 def test_control_link_serves_only_its_launching_app_and_fails_closed_on_loss(host):
     link, app = link_to(host)
     try:
@@ -342,6 +348,7 @@ def test_control_link_serves_only_its_launching_app_and_fails_closed_on_loss(hos
         link.stop()
 
 
+@needs_mac_peerpid
 def test_control_link_refuses_a_process_that_is_not_the_launching_app(host):
     link, app = link_to(host, expected_pid=os.getpid() + 1)
     try:
@@ -352,6 +359,7 @@ def test_control_link_refuses_a_process_that_is_not_the_launching_app(host):
         link.stop()
 
 
+@needs_mac_peerpid
 @pytest.mark.parametrize('size', [0, bridge_host.MAX_CONTROL + 1, 2 ** 32 - 1])
 def test_control_link_closes_on_a_bad_frame_length(host, size):
     link, app = link_to(host)
@@ -363,6 +371,7 @@ def test_control_link_closes_on_a_bad_frame_length(host, size):
         link.stop()
 
 
+@needs_mac_peerpid
 def test_control_link_answers_malformed_json_without_effect(host):
     link, app = link_to(host)
     try:

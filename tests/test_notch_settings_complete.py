@@ -45,7 +45,7 @@ def _cases() -> list[str]:
 
 def test_every_section_is_built_and_has_its_own_file():
     cases = _cases()
-    assert cases == ["general", "brief", "models", "privacy", "advanced"]
+    assert cases == ["general", "brief", "models", "apps", "privacy", "advanced"]
     switch = _body(_read("QuickSettingsView.swift"), "@ViewBuilder private var sectionBody: some View")
     handled = re.findall(r"case \.(\w+):\s*\n\s*(NotchSettings\w+)\(", switch)
     assert [case for case, _ in handled] == cases, handled

@@ -88,8 +88,8 @@ struct QuickSettingsView: View {
         min(scrollCap(cap), 300 * Theme.textScale)
     }
 
-    /// One row where all five fit, two rows where they don't (the smallest
-    /// panel, large text).
+    /// One row where all six fit, two rows of three where they don't (the
+    /// smallest panel, large text).
     private var sectionSwitcher: some View {
         ViewThatFits(in: .horizontal) {
             sectionButtons(QuickSettingsSection.allCases)
@@ -134,6 +134,8 @@ struct QuickSettingsView: View {
             NotchSettingsBrief(model: model, settings: settings, refreshes: refreshes, preset: preset)
         case .models:
             NotchSettingsModels(model: model, settings: settings, setup: setup, refreshes: refreshes, preset: preset)
+        case .apps:
+            NotchSettingsApps(model: model, settings: settings, refreshes: refreshes, preset: preset)
         case .privacy:
             NotchSettingsPrivacy(model: model, settings: settings, refreshes: refreshes, preset: preset)
         case .advanced:
@@ -162,4 +164,8 @@ struct NotchSettingsPreset {
     var modelsPage: NotchModelsPage?
     /// Advanced: the groups open, in place of none.
     var advancedOpen: Set<NotchAdvancedGroup> = []
+    /// Apps: the platform state to show, in place of the service's.
+    var apps: PlatformsModel?
+    /// Apps: the platform whose chat list is open.
+    var appsPicking: String?
 }
