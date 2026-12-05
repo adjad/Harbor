@@ -420,3 +420,24 @@ def test_the_notch_keeps_a_transcript_line_for_a_draft_turn():
     done = done[:done.index("default: break")]
     assert "} else if let draft = messageDraft {" in done
     assert "Drafted a text to" in done and "turns.append(t)" in done
+
+
+def test_a_draft_send_whose_card_went_away_mid_send_still_says_what_happened():
+    # A new question or New chat clears the card while the send is in flight; the
+    # text still goes (or doesn't), so its result must never be dropped silently.
+    source = (Path(__file__).resolve().parents[1]
+              / "app/Sources/HarborApp/OverlayModel.swift").read_text()
+    sender = source[source.index("    func sendMessageDraft() {"):]
+    sender = sender[:sender.index("\n    }\n")]
+    task = sender[sender.index("let outcome = await client.sendMessageDraft("):]
+    assert "guard self.messageDraft?.id == draftID else { return }" not in task
+    gone = task[task.index("guard shown else {"):]
+    gone = gone[:gone.index("return\n")]
+    assert "self.showTransientNotice(" in gone and "status" in gone
+    # The draft's turn in the transcript ("It goes only when you tap Send") is
+    # brought up to date with the outcome, card or no card, by its own id.
+    assert task.index("self.turns[i].text =") < task.index("guard shown else {")
+    done = source[source.index('case "done":'):]
+    done = done[:done.index("default: break")]
+    record = done[done.index("} else if let draft = messageDraft {"):]
+    assert record.index("turns.append(t)") < record.index("messageDraft?.turnID = t.id")

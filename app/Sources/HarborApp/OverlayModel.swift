@@ -42,6 +42,8 @@ final class OverlayModel: ObservableObject {
         /// Messages didn't confirm the send, or the service never answered: it may
         /// have gone out, so the card never offers it again.
         var mayHaveSent = false
+        /// The transcript turn that records this draft, once its reply has ended.
+        var turnID: UUID? = nil
     }
 
     // One tool invocation within an assistant turn — the structured record
@@ -1497,16 +1499,30 @@ final class OverlayModel: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             let outcome = await client.sendMessageDraft(to: draft.to, text: draft.text)
-            guard self.messageDraft?.id == draftID else { return }
+            // Messages took it without saying whether it arrived: not "Sent".
+            let handedOver = outcome.ok && outcome.result.hasPrefix("Handed to Messages")
+            let status = handedOver ? "Handed to Messages; delivery isn't confirmed yet."
+                : outcome.ok ? "Sent" : outcome.result
+            let who = draft.to.isEmpty ? "the recipient" : draft.to
+            let shown = self.messageDraft?.id == draftID
+            // The draft's turn ("It goes only when you tap Send") says what became
+            // of it, card or no card. It may have been added after the tap.
+            if let turnID = shown ? self.messageDraft?.turnID : draft.turnID,
+               let i = self.turns.firstIndex(where: { $0.id == turnID }) {
+                self.turns[i].text = "Text to \(who): \(status)"
+            }
+            guard shown else {
+                // A new question or New chat took the card away mid-send. The text
+                // went (or didn't) all the same, so say which.
+                self.showTransientNotice("Text to \(who): \(status)", duration: 10, info: outcome.ok)
+                return
+            }
             self.messageDraft?.isSending = false
             self.messageDraft?.sent = outcome.ok
             // It may have gone out: the status says to check Messages, and the
             // card never sends it again (a second tap would text them twice).
             self.messageDraft?.mayHaveSent = !outcome.ok && ChatDraft.mayHaveSent(outcome.result)
-            // Messages took it without saying whether it arrived: not "Sent".
-            let handedOver = outcome.ok && outcome.result.hasPrefix("Handed to Messages")
-            self.messageDraft?.status = handedOver ? "Handed to Messages; delivery isn't confirmed yet."
-                : outcome.ok ? "Sent" : outcome.result
+            self.messageDraft?.status = status
             self.onResize()
         }
     }
@@ -2448,6 +2464,8 @@ final class OverlayModel: ObservableObject {
                              activity: activity)
                 applyDebugFields(to: &t)
                 turns.append(t)
+                // A send says on this turn what became of the text.
+                messageDraft?.turnID = t.id
             }
             activity = []
             answerRollStart = nil
