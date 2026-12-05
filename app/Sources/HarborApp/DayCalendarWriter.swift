@@ -20,8 +20,9 @@ import Foundation
 //   its own, only when the person turns the sync on.
 // - IMPORTANT: one run at a time. A plan that arrives meanwhile is run right after.
 // - IMPORTANT: a run's new event store that has loaded fewer calendars than the long-lived one
-//   (just after wake) writes and removes nothing; it tries again when Calendar changes, or at the
-//   next plan. The long-lived store is never made again: a new one just after wake is the partial one.
+//   (just after wake) writes and removes nothing. It is tried again after Calendar announces a change
+//   on the long-lived store, paced as CalendarReader paces its reads, or at the next plan. The
+//   long-lived store is never made again: a new one just after wake is the partial one.
 
 extension TodayPlan {
     /// Day's blocks as the sync reads them.
@@ -68,8 +69,16 @@ final class DayCalendarWriter {
     /// loaded every calendar yet (DayCalendarSync.storeIsWhole). Made once Calendar is allowed.
     private var referenceStore: EKEventStore?
     private var referenceObserver: NSObjectProtocol?
-    /// The last run wrote nothing because its new store had not loaded every calendar.
+    /// The last finished run wrote nothing because its new store had not loaded every calendar.
+    /// Cleared when a run starts, so one that stops early (off, no access, no plan) leaves no wait.
     private var waitingForLoad = false
+    /// How many changes Calendar has announced on the long-lived store, so a run can tell whether one
+    /// came after it read that store.
+    private var storeChanges = 0
+    /// A retry of a held-back run is waiting to start (scheduleRetry).
+    private var retryPending = false
+    /// When the last retry started, for NativeSyncPace.changeDelay.
+    private var lastRetryStartedAt: TimeInterval?
 
     private init() {}
 
@@ -100,6 +109,7 @@ final class DayCalendarWriter {
     }
 
     private func run() async {
+        waitingForLoad = false   // noteHold sets it when this run holds back
         let enabled = DayCalendarSyncSettings.isEnabled()
         let chosen = DayCalendarSyncSettings.calendarID()
         let now = Date().timeIntervalSince1970
@@ -110,12 +120,13 @@ final class DayCalendarWriter {
             // and that is still ahead goes, nothing else.
             guard DayCalendarSyncSettings.offAction(enabled: false,
                     wroteEvents: DayCalendarSyncSettings.wroteEvents()) == .removeOnce else { return }
+            let seen = storeChanges
             let (expectedCalendars, chosenExpected) = expectedLoad(chosen: chosen)
             let result = await Task.detached(priority: .utility) {
                 Self.apply(.removeAll, calendarID: chosen, now: now, install: install,
                            expectedCalendars: expectedCalendars, chosenExpected: chosenExpected)
             }.value
-            waitingForLoad = result.waitedForLoad
+            noteHold(result, changesAtRead: seen)
             // Cleared only once the removal went through: with Calendar access gone it fails at
             // once (no EventKit work), and the next plan tries again (Auditor, b37a4421).
             if result.problem == nil { DayCalendarSyncSettings.setWroteEvents(false) }
@@ -130,12 +141,13 @@ final class DayCalendarWriter {
               scope.upperBound > now else { return }   // a day that is over is history
         let wanted = DayCalendarSync.wanted(from: plan.calendarSyncInputs)
         let canRemove = plan.calendarSyncCanRemove
+        let seen = storeChanges
         let (expectedCalendars, chosenExpected) = expectedLoad(chosen: chosen)
         let result = await Task.detached(priority: .utility) {
             Self.apply(.sync(wanted: wanted, scope: scope, canRemove: canRemove), calendarID: chosen, now: now,
                        install: install, expectedCalendars: expectedCalendars, chosenExpected: chosenExpected)
         }.value
-        waitingForLoad = result.waitedForLoad
+        noteHold(result, changesAtRead: seen)
         problem = result.problem
         if result.changed { didWrite?() }
     }
@@ -164,10 +176,41 @@ final class DayCalendarWriter {
         return store
     }
 
-    /// A run that waited for Calendar to load runs again as soon as Calendar changes, not at the next
-    /// plan. One that went through does not: Harbor's own writes are announced too.
+    /// Counts the change, and tries a held-back run again (DayCalendarSync.retriesAfterChange). One that
+    /// went through is not: Harbor's own writes are announced too. While a run is under way nothing is
+    /// waiting yet; that run looks at the count when it ends (noteHold).
     private func storeChanged() {
-        if waitingForLoad { start() }
+        storeChanges += 1
+        if DayCalendarSync.retriesAfterChange(waited: waitingForLoad, changedSinceRead: true) { scheduleRetry() }
+    }
+
+    /// Records whether the run held back. A change announced after the run read the long-lived store
+    /// came while nothing was waiting, so it started no retry; one is started here instead.
+    private func noteHold(_ result: Result, changesAtRead seen: Int) {
+        waitingForLoad = result.waitedForLoad
+        if DayCalendarSync.retriesAfterChange(waited: result.waitedForLoad, changedSinceRead: storeChanges != seen) {
+            scheduleRetry()
+        }
+    }
+
+    /// Paced as CalendarReader.scheduleChangeSync paces its change-driven reads: NativeSyncPace's
+    /// debounce after the change, and its floor after the last retry began, so a store that keeps
+    /// announcing changes (a subscribed calendar refreshing) makes at most one new store a minute here.
+    /// A retry already waiting is never pushed back by a later change, so a busy store cannot starve
+    /// it; it reads the long-lived store when it starts, after those changes. One that finds no run
+    /// held back (a run went through, or one is under way and will look for itself) does nothing.
+    private func scheduleRetry() {
+        guard !retryPending else { return }
+        retryPending = true
+        let delay = NativeSyncPace.changeDelay(lastSyncStartedAt: lastRetryStartedAt, now: Date().timeIntervalSince1970)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let self else { return }
+            self.retryPending = false
+            guard self.waitingForLoad else { return }
+            self.lastRetryStartedAt = Date().timeIntervalSince1970
+            self.start()
+        }
     }
 
     // MARK: EventKit
@@ -196,7 +239,7 @@ final class DayCalendarWriter {
         guard DayCalendarSync.storeIsWhole(loaded: store.calendars(for: .event).count, expected: expectedCalendars,
                                            chosenLoaded: chosenLoaded, chosenExpected: chosenExpected) else {
             // Partly loaded (just after wake): nothing is written or removed, and with a problem the
-            // removal keeps its flag. The next change in Calendar, or the next plan, tries again.
+            // removal keeps its flag. A change Calendar announces next, or the next plan, tries again.
             return Result(problem: "Calendar is still loading. Harbor will add your blocks once it has.",
                           waitedForLoad: true)
         }
