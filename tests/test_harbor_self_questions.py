@@ -187,7 +187,7 @@ def test_privacy_is_local_by_default(monkeypatch):
     assert text.startswith("**Your data stays on this Mac.**")
     assert "No cloud AI is used unless you turn one on" in text
     assert "web searches" in text  # what does go online is said, not hidden
-    assert "Before anything is sent, I show it to you and wait for your OK" in text
+    assert "Before I send anything to someone else, I show it to you and wait for your OK" in text
 
 
 def test_privacy_never_claims_local_when_a_cloud_model_runs_everything(monkeypatch):
@@ -507,6 +507,48 @@ def test_an_older_yes_to_add_only_keeps_the_imessage_wording(monkeypatch):
     monkeypatch.setattr(acting, "enabled", broken)
     text = harbor_about.privacy()
     assert "SMS or RCS" in text and "For a date in an email I show a card" not in text
+
+
+def _text_me(monkeypatch, enabled, **kinds):
+    from service import text_me
+    state = {"enabled": enabled, "handle": "+15550100" if enabled else "",
+             "kinds": {**text_me.DEFAULT_KINDS, **kinds}}
+    monkeypatch.setattr(text_me, "settings", lambda: state)
+
+
+def test_text_me_on_says_what_is_texted_without_asking(monkeypatch):
+    # service/text_me.py texts the person's own phone with no card each time.
+    _access(monkeypatch, full=True, learning=False)
+    monkeypatch.setattr(harbor_about, "_auto_add_on", lambda: False)
+    _text_me(monkeypatch, True)
+    for text in (harbor_about.privacy(), harbor_about.overview(), harbor_about.leaves()):
+        assert "Before anything is sent" not in text
+        assert "Before I send anything to someone else" in text
+        assert ("Text me is on, so I text your reminders when they're due, exams and assignments 3 hours "
+                "before and urgent mail and texts to your own phone without asking each time") in text
+        assert "meetings" not in text
+    _text_me(monkeypatch, True, events=True, urgent=False)
+    text = harbor_about.privacy()
+    assert "meetings and events before they start" in text and "urgent mail" not in text
+    # Off, or on with every kind off: nothing is texted, nothing is said.
+    for enabled, kinds in ((False, {}), (True, {k: False for k in ("reminders", "deadlines", "events", "urgent")})):
+        _text_me(monkeypatch, enabled, **kinds)
+        assert "Text me" not in harbor_about.privacy()
+    # View Only: text_me's own gate refuses every text.
+    _access(monkeypatch, view_only=True, learning=False)
+    _text_me(monkeypatch, True)
+    assert "Text me" not in harbor_about.privacy()
+
+
+def test_text_me_unreadable_says_the_cautious_version(monkeypatch):
+    from service import text_me
+    _access(monkeypatch, full=True, learning=False)
+    monkeypatch.setattr(harbor_about, "_auto_add_on", lambda: False)
+
+    def broken():
+        raise RuntimeError("settings unreadable")
+    monkeypatch.setattr(text_me, "settings", broken)
+    assert "Depending on your Text me settings, I may text" in harbor_about.privacy()
 
 
 def test_cant_tell_says_the_cautious_version(monkeypatch):

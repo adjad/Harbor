@@ -334,8 +334,14 @@ def _attention_state() -> tuple[str, bool] | None:
     return settings.mode, settings.capture_events
 
 
-_SEND_OK = "Before anything is sent, I show it to you and wait for your OK."
-_CALENDAR_OK = "Before anything is sent, or your calendar changes, I show it to you and wait for your OK."
+_SEND_OK = "Before I send anything to someone else, I show it to you and wait for your OK."
+_CALENDAR_OK = ("Before I send anything to someone else, or your calendar changes, I show it to you and wait "
+                "for your OK.")
+# Text me (service/text_me.py): its switches, in its words, for what reaches the person's own phone.
+_TEXT_ME_KINDS = (("reminders", "your reminders when they're due"),
+                  ("deadlines", "exams and assignments 3 hours before"),
+                  ("events", "meetings and events before they start"),
+                  ("urgent", "urgent mail and texts"))
 _AUTO_ADD = ("Because you let me act for you, I may add a time-sensitive event or deadline from {source} "
              "to your Calendar or Reminders on my own, add a reminder to reply when someone you email "
              "asked you something by email over a day ago, in a Google account you linked, and hold a free hour on my own Day plan (never on your calendar) "
@@ -424,12 +430,34 @@ def _automatic_adds() -> tuple[str, list[tuple[str, str, bool]]]:
     return mode, adds
 
 
+def _text_me_line() -> str:
+    """Text me sends to the person's own phone without a card each time
+    (service/text_me.py). Said only while it is on with a kind on; not in View
+    Only, where its own gate refuses every text. Unreadable: the cautious version."""
+    try:
+        from service import text_me
+        state = text_me.settings()
+    except Exception:  # noqa: BLE001 - say it may rather than that it doesn't
+        return (" Depending on your Text me settings, I may text short reminders and alerts to your own "
+                "phone without asking each time.")
+    what = [label for kind, label in _TEXT_ME_KINDS if state["kinds"].get(kind) is True]
+    if state["enabled"] is not True or not what:
+        return ""
+    return (f" Text me is on, so I text {_join(what)} to your own phone without asking each time, "
+            "never to anyone else.")
+
+
 def _confirm_line() -> str:
-    """What Harbor asks before it acts, true in each state. Sending always waits
-    for an OK. "Your calendar changes only with your OK" is said only when every
+    """What Harbor asks before it acts, true in each state. Sending to anyone
+    else always waits for an OK; Text me, to the person's own phone, does not,
+    and is said while it is on. "Your calendar changes only with your OK" is said only when every
     automatic writer is confirmed off or blocked: View Only, or none of them
     can add on its own. Anything that can't be read gets the cautious wording."""
     mode, adds = _automatic_adds()
+    return _adds_line(mode, adds) + ("" if mode == "view_only" else _text_me_line())
+
+
+def _adds_line(mode: str, adds: list[tuple[str, str, bool]]) -> str:
     if mode == "view_only":
         # View Only blocks every automatic add: assistant_write is refused, and
         # autoadd.py checks view-only and the calendar policy itself.
