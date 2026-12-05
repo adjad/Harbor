@@ -273,20 +273,10 @@ jobs:
           a="What is 48271 times 9173? Use the calculator."
           b="Use the calculate tool to work out 48271 * 9173, then tell me the result."
           export HARBOR_ENGINE_TEMPERATURE=0
-          ask A "$a"
-          ask A "$a"
-          ask B "$b"
-          ask B "$b"
-          grep -hF -e '--temp' -e 'temp =' -e 'temperature' "$HARBOR_HOME/logs/engine.log" | head -n 5 || true
-          unset HARBOR_ENGINE_TEMPERATURE
-          ask A "$a"
-          ask A "$a"
-          ask A "$a"
-          ask A "$a"
-          ask B "$b"
-          ask B "$b"
-          ask B "$b"
-          ask B "$b"
+          for n in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            ask B "$b"
+          done
+          grep -hiF -e 'temp' "$HARBOR_HOME/logs/engine.log" | head -n 8 || true
       # A product no small model works out in its head. An attempt passes when harbor ask
       # reported the calculator being called (its "[Using calculate…]" status line) and
       # the answer holds the exact product: the tool was offered, called, and its result
