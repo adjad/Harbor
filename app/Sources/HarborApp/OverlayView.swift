@@ -1226,7 +1226,10 @@ struct OverlayView: View {
                 }
                 let hasDetails = !debugHeadline(for: turn).isEmpty || !(turn.routeReason ?? "").isEmpty
                 let showDetails = hasDetails && (model.debugMode != detailsToggled.contains(turn.id))
+                // Turns here are finished; the reply still streaming is liveTurn.
+                let copyText = AnswerCopy.text(turn.text, finished: true, isError: turn.isError)
                 HStack(spacing: 14) {
+                    if let copyText { AnswerCopyButton(text: copyText) }
                     if hasDetails {
                         Button {
                             if detailsToggled.contains(turn.id) { detailsToggled.remove(turn.id) }

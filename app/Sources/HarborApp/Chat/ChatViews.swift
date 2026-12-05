@@ -751,10 +751,22 @@ struct ChatMessageRow: View {
                 if message.phase == .streaming && message.status.isEmpty == false {
                     Text(message.status).font(.harbor(.footnote, on: .window)).foregroundStyle(ChatTheme.text3)
                 }
-                if message.phase == .done || message.phase == .failed, let meta = message.meta, !meta.model.isEmpty {
-                    ChatMetaLine(meta: meta, selected: store.inspectedMessage == message.id) {
-                        store.inspectedMessage = message.id
-                        store.showInspector = true
+                let copyText = AnswerCopy.text(message.text, finished: message.phase == .done, isError: message.isError,
+                                               awaitsDecision: message.approval != nil || message.draft != nil)
+                let meta = (message.phase == .done || message.phase == .failed) ? message.meta.flatMap { $0.model.isEmpty ? nil : $0 } : nil
+                if copyText != nil || meta != nil {
+                    HStack(spacing: 12) {
+                        if let meta {
+                            ChatMetaLine(meta: meta, selected: store.inspectedMessage == message.id) {
+                                store.inspectedMessage = message.id
+                                store.showInspector = true
+                            }
+                        }
+                        if let copyText {
+                            AnswerCopyButton(text: copyText)
+                                .font(.harbor(.footnote, on: .window)).foregroundStyle(ChatTheme.text3)
+                                .padding(.vertical, -6)
+                        }
                     }
                 }
             }
