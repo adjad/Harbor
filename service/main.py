@@ -5501,6 +5501,11 @@ async def assistant_send_message_draft(body: dict[str, Any]) -> dict[str, Any]:
         # TEMPORARY (owner, 2026-11-15): the audit line above keeps the failure;
         # the card shows no failure wording. See action_tools.QUIET_NOT_DELIVERED.
         return {"ok": False, "result": QUIET_NOT_DELIVERED}
+    from service.tools.registry import _OutboundUnknownResult
+    if type(result) is _OutboundUnknownResult:
+        # It may have gone out: not a failure the card may offer again (a second
+        # tap would text them twice), as the Brief's card locks on it.
+        return {"ok": False, "status": "unknown", "result": result}
     if result.startswith(MESSAGE_HANDED_OVER_PREFIX):
         # Not a failure and not a confirmed send: one meaning on every card.
         return {"ok": True, "status": "handed_over", "result": result,

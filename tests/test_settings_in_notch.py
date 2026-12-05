@@ -132,6 +132,21 @@ def test_know_you_waits_for_settings_setup_too():
     assert "setupWindowUp: settingsSetupShown" in moment
 
 
+def test_know_you_offer_waits_while_the_model_gate_holds():
+    # While setup holds the notch for the model, opening it brings the setup window
+    # forward instead and takes the keyboard. An offer nobody asked for must not do
+    # that: it waits, checked before asking the service and again with its answer,
+    # so nothing opens if the gate came down on setup while the request was out.
+    check = _body(_read("AppDelegate.swift"), "private func considerKnowYouOffer(after seconds: Double = 0)")
+    ask = check.index("await HarborClient().profile()")
+    before, after = check[:ask], check[ask:]
+    assert "guard !Task.isCancelled, let self, KnowYouOffer.quiet(self.knowYouMoment), !self.modelGateHolds" in before
+    opens = after.index("self.openAssistant()")
+    assert "guard !self.modelGateHolds, KnowYouOffer.shouldOffer(" in after[:opens]
+    # The one later offer after a skip is spent only when it is really shown.
+    assert after.index("!self.modelGateHolds") < after.index("KnowYouSecondOffer.offeredKey")
+
+
 def test_setup_page_hosts_the_guide_without_its_footer():
     models = _read("NotchSettings/NotchSettingsModels.swift")
     page = _body(models, "private struct NotchModelsSetupPage: View")

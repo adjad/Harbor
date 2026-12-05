@@ -31,6 +31,12 @@ final class NeedsYouActionsModel: ObservableObject {
     /// and is dropped at the next launch or Later.
     @Published private(set) var snoozed: [String: Double]
 
+    /// How long Mark done waits for the service's answer. The service itself waits
+    /// up to 8 s for the app to reconnect and 45 s for the app's verified
+    /// completion (service/assistant/outbox.py), so giving up sooner would report
+    /// a completion that may still succeed as unknown.
+    nonisolated static let completionWait: TimeInterval = 70
+
     private let transport: (URLRequest) async throws -> (Data, URLResponse)
     private let baseURL: URL
     private let snoozeStore: NeedsYouSnoozeStore
@@ -94,7 +100,7 @@ final class NeedsYouActionsModel: ObservableObject {
         let base = row.route.split(separator: "/").reduce(baseURL) { $0.appendingPathComponent(String($1)) }
         var request = URLRequest(url: base.appendingPathComponent(row.id).appendingPathComponent(action.path))
         request.httpMethod = "POST"
-        request.timeoutInterval = action == .markDone ? 30 : 15
+        request.timeoutInterval = action == .markDone ? Self.completionWait : 15
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["fingerprint": fingerprint])
         do {

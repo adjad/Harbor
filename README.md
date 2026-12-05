@@ -265,7 +265,9 @@ background), Permissions (Calendar, Reminders and Contacts, each optional and as
 click it), Google (optional), About you (optional), You (which extra tabs suit you), How to use (a
 picture of the open notch), and Get more (Full Disk Access and automation, all optional, plus a few
 questions to try). Harbor then lives in the notch and menu bar. Option-Space opens Ask,
-Option-Shift-Space asks by voice, Command-5 opens Study. To quit, right-click the menu-bar icon.
+Option-Shift-Space asks by voice, and in the open notch Command-1, Command-2 and so on open its
+tabs in the order they sit, so Study's number depends on the tabs you chose. To quit, right-click
+the menu-bar icon.
 
 **Updating.** Harbor does not update itself. Download the new ZIP, check it the same way, quit
 Harbor and replace `Harbor.app`. Updating from 0.1.8 or later keeps your settings.

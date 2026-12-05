@@ -123,3 +123,87 @@ def test_theme_keeps_text_size_and_contrast():
     assert "NSWorkspace.shared.notificationCenter.addObserver(" in cache
     # Same clamp as before.
     assert "return CGFloat(min(max(raw, 1.0), 1.3))" in theme
+
+
+def test_study_hints_name_the_shortcut_study_has():
+    """The digit is the tab's place in the strip (Ask, Brief, Day, then the
+    chosen wildcards), so Study is ⌘4 for a student who picked only Study and
+    ⌘5 opens Meet when Study comes first. The hints once said ⌘5 regardless."""
+    tab = _swift("NotchTab.swift")
+    hint = _between(tab, "func shortcutHint(in strip: [NotchTab] = NotchTab.strip) -> String {", "\n    }")
+    assert 'strip.firstIndex(of: self).map { " (⌘\\($0 + 1))" } ?? ""' in hint
+    sites = {
+        "NotchBriefView.swift": 1,
+        "NotchDayView.swift": 1,
+        "ProactiveCards.swift": 5,
+    }
+    for name, count in sites.items():
+        src = _swift(name)
+        assert "(⌘5)" not in src, name
+        assert src.count("NotchTab.study.shortcutHint()") == count, name
+    assert '.help("Your school work" + NotchTab.study.shortcutHint())' in _swift("NotchBriefView.swift")
+    assert '.help("Your school work" + NotchTab.study.shortcutHint())' in _swift("NotchDayView.swift")
+    readme = (ROOT / "README.md").read_text()
+    assert "Command-5 opens Study" not in readme
+    assert "in the order they sit" in readme
+
+
+def _calls(text: str, name: str) -> list[str]:
+    """Each `name(...)` call in `text`, through its balanced closing paren."""
+    out, at = [], text.find(name)
+    while at != -1:
+        depth, i = 0, at + len(name) - 1
+        for i in range(at + len(name) - 1, len(text)):
+            depth += {"(": 1, ")": -1}.get(text[i], 0)
+            if depth == 0:
+                break
+        out.append(text[at:i + 1])
+        at = text.find(name, i)
+    return out
+
+
+def test_school_due_times_and_hours_follow_the_macs_clock_everywhere():
+    """StudyText's due times and UserHours' summary line take the Mac's clock,
+    defaulting to 12-hour; Settings and the Brief's due rows passed it, but the
+    Day, the Brief's school glance, Study and About you's last screen did not."""
+    for name in ("NotchDayView.swift", "NotchBriefView.swift", "NotchStudyView.swift", "ProactiveCards.swift"):
+        src = _swift(name)
+        calls = [c for fn in ("StudyText.due(", "StudyText.dueShort(", "StudyText.time(") for c in _calls(src, fn)]
+        assert calls or name == "ProactiveCards.swift", name
+        for call in calls:
+            assert "locale:" in call, (name, call)
+    assert "StudyText.dueShort(assignment, now: today.now, calendar: calendar, locale: today.clockLocale)" \
+        in _swift("NotchDayView.swift")
+    assert "StudyText.dueShort(assignment, now: today.now, calendar: calendar, locale: today.clockLocale)" \
+        in _swift("NotchBriefView.swift")
+    study = _swift("NotchStudyView.swift")
+    assert "StudyText.dueShort(item, now: now, calendar: .current, locale: .autoupdatingCurrent)" in study
+    assert "StudyText.due(item, now: now, calendar: .current, locale: .autoupdatingCurrent)" in study
+    know = _swift("KnowYouView.swift")
+    assert "hours.summaryLine(h24: HarborClock.uses24Hour(.autoupdatingCurrent))" in know
+    assert "[hours.summaryLine]" not in know
+
+
+def test_the_day_reads_add_to_day_for_the_ask_it_was_made_on():
+    """ProactiveActions.isAddedToDay holds the mark to the to-do's ask; the Day
+    read the bare id, so someone writing again showed ADDED ✓ and no Plan time."""
+    day = _swift("NotchDayView.swift")
+    assert "addedToDay.contains" not in day
+    assert day.count("proactive.isAddedToDay(todo)") == 2
+    assert "if proactive.isAddedToDay(todo) {" in day
+    assert "if todo.canAddToDay && !proactive.isAddedToDay(todo) {" in day
+
+
+def test_a_reply_sent_without_its_calendar_hold_is_not_drawn_as_success():
+    """The card says "Sent, but not added to your calendar" through its done
+    capsule, which drew the success checkmark; it now takes the attention mark
+    and colour the Brief uses for a warning."""
+    models = _swift("ProactiveModels.swift")
+    assert "static func doneWarns(_ line: String) -> Bool { line == holdFailedLine }" in models
+    cards = _swift("ProactiveCards.swift")
+    for start, end in (("@ViewBuilder private func compactFire(", "@ViewBuilder private func cardRowAction("),
+                       ("@ViewBuilder private func fireButton(", "private func isFailed(")):
+        done = _between(_between(cards, start, end), "case .done(let message):", "default:")
+        assert "let warns: Bool = ProactiveOutcome.doneWarns(message)" in done
+        assert 'Image(systemName: warns ? "exclamationmark.circle" : "checkmark")' in done
+        assert "? Theme.warn :" in done

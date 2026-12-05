@@ -1823,6 +1823,17 @@ struct DayTimeline: Equatable {
         return due
     }
 
+    /// The one red line under a Day row whose own button didn't go through: Done
+    /// on a reminder (Needs you; a failed one also takes Done away), Done or Plan
+    /// time on a to-do, or Cancel's Delete. The first with something to say, in
+    /// that order; nil when nothing failed.
+    static func actionFailure(needFailure: String?, todoError: String?, cancelFailure: String?) -> String? {
+        for text in [needFailure, todoError, cancelFailure] {
+            if let text, !text.isEmpty { return text }
+        }
+        return nil
+    }
+
     /// Whether the day already has an active task for this need (its title, or
     /// "Review: " and its title), so a second Plan time can't add a duplicate.
     static func alreadyPlanned(_ title: String, tasks: [(title: String, active: Bool)]) -> Bool {
@@ -3135,10 +3146,10 @@ enum StudyLinkRule {
 enum DayReminderCancel {
     static let question = "Delete from Reminders?"
 
-    /// The question for one row: a Google task (its reason starts "Google Tasks.",
-    /// daily_workspace.assess) is deleted from Google Tasks, not Reminders.
-    static func question(reason: String) -> String {
-        reason.hasPrefix("Google Tasks.") ? "Delete from Google Tasks?" : question
+    /// The question for one row: a Google task is deleted from Google Tasks, not
+    /// Reminders (store(reason:backend:)).
+    static func question(reason: String, backend: String?) -> String {
+        store(reason: reason, backend: backend) == "Google Tasks" ? "Delete from Google Tasks?" : question
     }
 
     /// A dated Reminders reminder, named by the id the service's Needs you route takes.
@@ -3151,6 +3162,29 @@ enum DayReminderCancel {
         if status == 200 { return nil }
         let detail = ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])?["detail"] as? String
         return detail ?? "Reminders didn't confirm the delete (\(status))."
+    }
+
+    /// Where a row's item is deleted from, for the words. The service marks a
+    /// Google task with `backend` (daily_workspace.assess), since the profile's
+    /// "From <name>, …" can stand in front of its "Google Tasks." reason; an
+    /// older service without the mark has only the reason's start.
+    static func store(reason: String, backend: String?) -> String {
+        (backend == "google_tasks" || reason.hasPrefix("Google Tasks.")) ? "Google Tasks" : "Reminders"
+    }
+
+    /// Transport errors that prove the request never reached the service.
+    static let notSent: Set<URLError.Code> = [.cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+                                              .notConnectedToInternet]
+
+    /// Pure: what no reply means, and whether the delete may have gone through.
+    /// Only a request that never left deleted nothing for sure; a timeout or a
+    /// dropped connection may have come after the service deleted it (its wait
+    /// for the app is longer than this request's).
+    static func noReply(transport: URLError.Code?, store: String) -> (message: String, uncertain: Bool) {
+        if let transport, notSent.contains(transport) {
+            return ("Harbor couldn't reach its service. Nothing was deleted.", false)
+        }
+        return ("Harbor didn't hear back, so it may or may not be deleted. Check \(store).", true)
     }
 }
 

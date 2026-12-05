@@ -94,7 +94,10 @@ final class WhatsAppReader {
             lastSignature = ""
             return
         }
-        let signature = "\(state.revision)|\(state.selectedCount)|" + WhatsAppStore.fileSignature(dbPath)
+        // Accessibility too: the service refuses sends on the last answer posted,
+        // so a grant is posted at the next tick, not at the 5-minute read.
+        let signature = "\(state.revision)|\(state.selectedCount)|\(AXIsProcessTrusted())|"
+            + WhatsAppStore.fileSignature(dbPath)
         if !force && signature == lastSignature && Date().timeIntervalSince(lastReadAt) < Self.fullReadEvery {
             return
         }

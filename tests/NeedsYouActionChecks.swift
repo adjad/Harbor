@@ -14,6 +14,7 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
                            overdue: false, fingerprint: "dddddddddddddddddddddddd")
 
     var requests: [(String, String?)] = []
+    var waits: [String: TimeInterval] = [:]
     var status = 200
     var throwsError = false
     var hold = false
@@ -25,6 +26,7 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
     let transport: (URLRequest) async throws -> (Data, URLResponse) = { request in
         let body = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any]
         requests.append(((request.httpMethod ?? "GET") + " " + (request.url?.path ?? ""), body?["fingerprint"] as? String))
+        waits[request.url?.lastPathComponent ?? ""] = request.timeoutInterval
         while hold { try await Task.sleep(nanoseconds: 5_000_000) }
         if throwsError { throw URLError(.timedOut) }
         if request.url?.path == "/assistant/hours" {
@@ -74,6 +76,11 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
     while !model.busy.isEmpty, Date() < settle { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     check(model.isHidden(reminder) && requests.map(\.0) == ["POST /assistant/needs_you/reminders:aaaaaaaaaaaaaaaaaaaaaaaa/done"],
           "a verified Mark done removes the row: \(requests)")
+    // The service may wait 8 s for the app to reconnect and 45 s for its verified
+    // answer, so Mark done waits longer than that; Clear keeps its short wait.
+    check((waits["done"] ?? 0) >= 60 && waits["done"] == NeedsYouActionsModel.completionWait,
+          "Mark done outwaits the service's own wait: \(waits)")
+    check(waits["clear"] == 15, "Clear keeps its 15 s wait: \(waits)")
 
     // A failed or unanswered Mark done keeps the row and offers no second try.
     let other = NeedsYouRow(id: "reminders:ffffffffffffffffffffffff", label: "DUE", text: "Pay rent", overdue: false,

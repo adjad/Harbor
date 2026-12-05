@@ -21,6 +21,9 @@ struct DailyAttentionItem: Decodable, Identifiable {
     let person: Bool?
     let received_ts: Double?
     let replied: Bool?
+    /// "google_tasks" for a Google task (source "reminders"); absent otherwise
+    /// and from an older service.
+    let backend: String?
 }
 
 struct DailySourceCoverage: Decodable, Identifiable {

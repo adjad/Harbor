@@ -262,6 +262,16 @@ func studyChecks(_ check: (Bool, String) -> Void) {
           && StudyText.dueShort(assignment("a", at(13, 9), status: "graded"), now: now, calendar: calendar) == "Graded"
           && StudyText.dueShort(assignment("a", nil), now: now, calendar: calendar) == "No date",
           "short due: missing and handed-in work read as before; no date is short")
+    // A Mac on a 24-hour clock reads due times as Day does (HarborClock); the default stays 12-hour.
+    let clock24 = Locale(identifier: "en_GB")
+    check(StudyText.time(at(14, 23, 59), calendar: calendar, locale: clock24) == "23:59"
+          && StudyText.time(at(14, 23, 59), calendar: calendar) == "11:59 PM"
+          && StudyText.time(at(15, 9, 30), calendar: calendar, locale: HarborClock.fixedLocale) == "9:30 AM",
+          "a due time follows the Mac's clock")
+    check(StudyText.due(assignment("a", at(15, 9, 30)), now: now, calendar: calendar, locale: clock24) == "Due tomorrow, 09:30"
+          && StudyText.dueShort(assignment("a", at(14, 23, 59)), now: now, calendar: calendar, locale: clock24) == "Today 23:59"
+          && StudyText.dueShort(assignment("a", at(16, 9)), now: now, calendar: calendar, locale: clock24) == "Mon, Nov 16",
+          "due labels on a 24-hour clock")
 
     // Brief and Day's school rows (StudyDaySummary.upcoming) word their due time as Study's list does.
     let schoolQuiz = StudyDaySummary.Due(id: "q3", title: "Quiz 3", courseName: "Intro to Programming", courseLabel: "CS 101",

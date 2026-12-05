@@ -444,8 +444,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                 }
                 guard let self, this == outage, self.backend.lastReachable == false else { return }
-                self.model.serviceStarting = false
+                // Reachable first: starting's didSet sends held prompts while
+                // reachable still reads true, into a service that isn't there.
                 self.model.serviceReachable = false
+                self.model.serviceStarting = false
             }
         }
         model.onRetryService = { [weak self] in
@@ -456,8 +458,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await self?.backend.startIfNeeded()
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
                 guard let self, self.backend.lastReachable != true else { return }
-                self.model.serviceStarting = false
                 self.model.serviceReachable = false
+                self.model.serviceStarting = false
             }
         }
         backend.startReachabilityWatch()
@@ -2569,13 +2571,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mailReader?.syncRaw()
             notesReader?.sync()
         case .fullDiskAccess:
-            // Messages, and the on-disk Mail and Notes reads used while those apps are closed.
+            // Messages, WhatsApp, and the on-disk Mail and Notes reads used while those apps are closed.
             messagesReader?.sync()
+            whatsAppReader?.sync()
             mailReader?.sync()
             notesReader?.sync()
         case .contacts:
             contactsReader?.sync()
-        case .messages, .notifications, .screenRecording, .accessibility:
+        case .accessibility:
+            // WhatsApp's read tells the service whether Harbor may press its Send.
+            whatsAppReader?.sync()
+        case .messages, .notifications, .screenRecording:
             // Sending only: nothing here reads with them.
             break
         }
@@ -2836,7 +2842,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 reply = .afterNoAnswer(markerOnDisk: false)
             }
         }
-        guard reply.relaunches else { return reply.detail }
+        guard reply.relaunches else {
+            // Nothing was reset and Harbor carries on: the Day and Brief reads come
+            // back with the launch's cadence and follow-ups (not while quitting).
+            if !shutdownStarted { todayModel.startBackgroundRefresh() }
+            return reply.detail
+        }
         NSLog("%@", "Harbor reset: service committed (\(reply.kind == .erased ? "erased" : "unfinished")); relaunching")
         noteTerminating()
         shutdownStarted = true
@@ -3232,8 +3243,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // It isn't opened unasked: the reachability watch already shows it
             // the next time the notch opens.
             guard let self, self.backend.lastReachable != true else { return }
-            self.model.serviceStarting = false
             self.model.serviceReachable = false
+            self.model.serviceStarting = false
         }
     }
 
@@ -3325,12 +3336,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         knowYouCheck?.cancel()
         knowYouCheck = Task { @MainActor [weak self] in
             if seconds > 0 { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
-            guard !Task.isCancelled, let self, KnowYouOffer.quiet(self.knowYouMoment) else { return }
+            // While setup holds the notch for the model, opening it would bring the
+            // setup window forward and take the keyboard: the offer waits for a later check.
+            guard !Task.isCancelled, let self, KnowYouOffer.quiet(self.knowYouMoment), !self.modelGateHolds else { return }
             guard let envelope = await HarborClient().profile(), !Task.isCancelled else { return }
             // Finished, or both automatic offers spent (two Laters, or an erase,
             // which records the same): stop asking the service on every close.
             if envelope.status.completed || envelope.profile.dismissCount >= 2 { self.knowYouProfileComplete = true }
-            guard KnowYouOffer.shouldOffer(self.knowYouMoment, serviceOffers: envelope.status.offer) else { return }
+            guard !self.modelGateHolds, KnowYouOffer.shouldOffer(self.knowYouMoment, serviceOffers: envelope.status.offer) else { return }
             // After a skip in the window this is the one later offer: whatever the
             // answer, it is the last.
             if FirstRunSetup.aboutYouDecidedInWindow({ UserDefaults.standard.bool(forKey: $0) }) {
@@ -3397,6 +3410,22 @@ extension AppDelegate {
                      "A composed brief frees the prompt queue")
         delegate.model.newChat()
         precondition(delegate.model.brief != nil, "New chat keeps the brief")
+        // New chat (⌘N, the X, Ask about this) while a refresh is composing: the
+        // summary is the Brief's, so it keeps running, keeps its spinner and its
+        // place in front of prompts, and lands with its saved chat.
+        let earlier = delegate.model.brief?.receivedAt
+        delegate.model.runDailySummary()
+        delegate.model.newChat()
+        precondition(delegate.model.briefComposing && delegate.model.willQueuePrompt,
+                     "New chat keeps a summary being composed")
+        for _ in 0..<100 {
+            if !delegate.model.briefComposing { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        precondition(!delegate.model.briefComposing && delegate.model.brief?.receivedAt != earlier
+                     && delegate.model.brief?.sessionId == "fixture",
+                     "A summary composing through New chat still lands, with its saved chat")
+        precondition(!delegate.model.willQueuePrompt, "The landed summary frees the prompt queue")
         delegate.model.reset()
         print("PASS: AppDelegate Daily Summary during dismissal completes")
     }
@@ -3684,6 +3713,21 @@ extension AppDelegate {
         replies.pruneReplies(keeping: ["t-other"])
         precondition(replies.replying == nil && replies.replyModels.isEmpty && !model.holdsOpen,
                      "A reply to a thread that left the Brief is dropped and holds nothing")
+        // Reply on an email's own card (Ready's large card, the Emails board):
+        // no row is opened, and the reply still holds the panel.
+        replies.expanded = []
+        let carded = replies.replyModel(for: thread, transport: transport)
+        replies.openReply(thread.id)
+        precondition(carded.phase == .drafting && model.holdsOpen, "Reply on an email card holds the panel while drafting")
+        replies.showingPage(BriefReady.emailPageID(thread.id))
+        precondition(model.holdsOpen, "The same email still in view keeps its reply")
+        // The board's Close (or a page turn) takes the email out of view.
+        replies.showingPage(nil)
+        precondition(replies.replying == nil && !model.holdsOpen,
+                     "An email card that left view closes its reply and holds nothing")
+        precondition(replies.replyModel(for: thread, transport: transport) === carded,
+                     "The reply is kept for Reply to show again")
+        replies.closeReply(thread.id)
         replies.expanded = []
         print("PASS: AppDelegate a Brief reply holds the panel while unfinished and survives collapse (one draft, one send)")
     }

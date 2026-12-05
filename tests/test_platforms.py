@@ -860,6 +860,26 @@ def test_settings_asks_for_a_native_read_after_turning_on_or_picking_chats():
     assert "if force { forceAgain = true }" in reader and "if again { run(force: true) }" in reader
 
 
+def test_source_check_whatsapp_reads_again_once_a_permission_is_granted():
+    """Source check only. check_send refuses on the reader's last word about
+    Accessibility and Full Disk Access, so a grant must reach the service without
+    waiting for WhatsApp's files to change or the 5-minute full read."""
+    reader = _swift("WhatsAppReader.swift")
+    run_pass = reader[reader.index("private func pass(force: Bool) async {"):reader.index("// MARK: local service")]
+    signature = run_pass[run_pass.index("let signature = "):run_pass.index("if !force && signature == lastSignature")]
+    # The 60 s tick reads again when Accessibility changed, setup window or not.
+    assert "AXIsProcessTrusted()" in signature and "WhatsAppStore.fileSignature(dbPath)" in signature
+    delegate = _swift("AppDelegate.swift")
+    resync = delegate[delegate.index("private func resyncReaders(after item: FirstRunPermissions.Item) {"):]
+    resync = resync[:resync.index("\n    }\n")]
+    cases = {chunk.split(":", 1)[0]: chunk for chunk in resync.split("\n        case ")[1:]}
+    # A grant seen by the setup window or by AccessProbe reads WhatsApp at once.
+    assert "whatsAppReader?.sync()" in cases[".fullDiskAccess"]
+    assert "whatsAppReader?.sync()" in cases[".accessibility"]
+    # Only WhatsApp's read uses Accessibility; the others still do nothing.
+    assert "sync()" not in cases[".messages, .notifications, .screenRecording"]
+
+
 
 # --- reconnecting at service start --------------------------------------------------
 
