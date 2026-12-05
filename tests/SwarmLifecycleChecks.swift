@@ -1,5 +1,6 @@
 // Contract for swarm #4, #5, #11 (BackendRestartPolicy in BackendManager.swift), #10
-// (HarborClient.postWithOneRetry) and #32 (ResultPost.swift). Pure: no service,
+// (HarborClient.postWithOneRetry), #32 (ResultPost.swift) and the draft card's
+// send answer (HarborClient.draftSendOutcome/draftSendLost). Pure: no service,
 // no network, no process.
 import Foundation
 
@@ -67,6 +68,31 @@ struct SwarmLifecycleChecks {
               && calls == ResultPost.retryPauses.count + 1, "bounded: gives up after the last pause")
         check(ResultPost.retries(status: nil) && ResultPost.retries(status: 0) && ResultPost.retries(status: 500)
               && !ResultPost.retries(status: 200) && !ResultPost.retries(status: 404), "what is retried")
+
+        // A draft text that may have gone out is never a plain failure: the card
+        // must not offer the same send again.
+        func reply(_ object: [String: Any]) -> Data { try! JSONSerialization.data(withJSONObject: object) }
+        let mayHaveSent = HarborClient.draftMayHaveSent
+        let unknown = HarborClient.draftSendOutcome(
+            status: 200, body: reply(["ok": false, "status": "unknown", "result": "Message outcome unknown."]))
+        check(!unknown.ok && unknown.result.hasSuffix(mayHaveSent), "the service's unknown may have gone out: \(unknown.result)")
+        let failed = HarborClient.draftSendOutcome(status: 200, body: reply(["ok": false, "result": "Not delivered"]))
+        check(!failed.ok && failed.result == "Not delivered", "a plain failure keeps its own reason")
+        let handed = HarborClient.draftSendOutcome(
+            status: 200, body: reply(["ok": true, "status": "handed_over", "result": "Handed to Messages for Example."]))
+        check(handed.ok && handed.result == "Handed to Messages for Example.", "a handed-over text is not a failure")
+        let sent = HarborClient.draftSendOutcome(status: 200, body: reply(["ok": true, "result": "Message sent to Example."]))
+        check(sent.ok && sent.result == "Message sent to Example.", "a sent text is sent")
+        let refusedBody = HarborClient.draftSendOutcome(status: 403, body: reply(["detail": "Forbidden"]))
+        check(!refusedBody.ok && !refusedBody.result.hasSuffix(mayHaveSent), "a refused request sent nothing")
+        let unreadable = HarborClient.draftSendOutcome(status: 500, body: Data("Internal Server Error".utf8))
+        check(!unreadable.ok && unreadable.result.hasSuffix(mayHaveSent), "an unreadable answer may follow a send")
+        let timedOut = HarborClient.draftSendLost(URLError(.timedOut))
+        check(!timedOut.ok && timedOut.result.hasSuffix(mayHaveSent), "a timeout may follow a send")
+        let lost = HarborClient.draftSendLost(URLError(.networkConnectionLost))
+        check(!lost.ok && lost.result.hasSuffix(mayHaveSent), "a reply lost mid-request may follow a send")
+        let neverOpened = HarborClient.draftSendLost(URLError(.cannotConnectToHost))
+        check(!neverOpened.ok && !neverOpened.result.hasSuffix(mayHaveSent), "a connection that never opened sent nothing")
 
         print("\(count) swarm lifecycle checks passed")
     }

@@ -919,7 +919,8 @@ final class ChatStore: ObservableObject {
     func sendDraft(_ conversation: ChatConversation, messageID: UUID) {
         guard let i = conversation.messages.firstIndex(where: { $0.id == messageID }),
               conversation.messages[i].corpusEvaluation == nil,
-              let draft = conversation.messages[i].draft, !draft.isSending, !draft.sent, !draft.discarded else { return }
+              let draft = conversation.messages[i].draft, !draft.isSending, !draft.sent, !draft.discarded,
+              !draft.mayHaveSent else { return }
         guard !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             updateDraft(conversation, messageID: messageID) { $0.status = "The message is empty." }
             return
@@ -927,12 +928,14 @@ final class ChatStore: ObservableObject {
         updateDraft(conversation, messageID: messageID) { $0.isEditing = false; $0.isSending = true; $0.status = "Sending…" }
         Task {
             let outcome = await backend.sendDraft(to: draft.to, text: draft.text)
+            // It may have gone out: the result says to check Messages, and the
+            // draft is never sent again from here.
+            let mayHaveSent = !outcome.ok && ChatDraft.mayHaveSent(outcome.result)
             updateDraft(conversation, messageID: messageID) {
-                $0.isSending = false; $0.sent = outcome.ok
+                $0.isSending = false; $0.sent = outcome.ok; $0.mayHaveSent = mayHaveSent
                 $0.status = outcome.ok && outcome.result.hasPrefix("Handed to Messages")
                     ? "Handed to Messages; delivery isn't confirmed yet."
                     : outcome.ok ? "Sent"
-                    : outcome.result.contains("could not reach") ? outcome.result + " It may have sent, so check Messages before trying again."
                     : outcome.result
             }
         }

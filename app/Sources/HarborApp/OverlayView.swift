@@ -1556,7 +1556,7 @@ struct OverlayView: View {
                 Text(draft.status)
                     .font(.harbor(.footnote))
                     .foregroundStyle((draft.sent || draft.isSending)
-                                     ? Theme.textSecondary : Theme.bad)
+                                     ? Theme.textSecondary : draft.mayHaveSent ? Theme.warn : Theme.bad)
             }
             if !draft.sent {
                 HStack(spacing: 8) {
@@ -1573,13 +1573,15 @@ struct OverlayView: View {
                         .padding(.horizontal, 14).padding(.vertical, 6)
                         .background(Capsule().fill(Theme.chipFill))
                         .overlay(Capsule().stroke(Theme.chipStroke, lineWidth: 1))
-                        .disabled(draft.isSending)
+                        .disabled(draft.isSending || draft.mayHaveSent)
+                    // A send that may have gone out is never offered again.
                     Button(draft.isSending ? "Sending…" : "Send") { model.sendMessageDraft() }
                         .buttonStyle(.plain)
                         .font(.harbor(.body, weight: .medium)).foregroundStyle(.black)
                         .padding(.horizontal, 14).padding(.vertical, 6)
                         .background(Capsule().fill(.white))
-                        .disabled(draft.isSending || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(draft.isSending || draft.mayHaveSent
+                                  || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }

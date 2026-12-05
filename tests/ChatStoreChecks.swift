@@ -93,7 +93,8 @@ final class ScriptedBackend: ChatBackend {
     func approve(sessionId: String, actionId: String, approved: Bool, scope: String, requestId: String) async {
         approvals.append((actionId, approved, scope, requestId, sessionId))
     }
-    func sendDraft(to: String, text: String) async -> (ok: Bool, result: String) { draftSends += 1; return (true, "Sent") }
+    var draftOutcome: (ok: Bool, result: String) = (true, "Sent")
+    func sendDraft(to: String, text: String) async -> (ok: Bool, result: String) { draftSends += 1; return draftOutcome }
     func fullAccess() async -> Bool? { fullAccessValue }
     func setFullAccess(_ on: Bool) async -> Bool? { fullAccessValue = on; return on }
 }
@@ -843,6 +844,46 @@ struct ChatStoreChecks {
             store.updateDraft(chat, messageID: id) { $0.text = "   " }
             store.sendDraft(chat, messageID: id)
             check(chat.messages.last?.draft?.status == "Sent", "a sent draft is not sent again")
+        }
+
+        // A send that may have gone out says to check Messages and is never sent
+        // again; one that provably sent nothing can be tried again.
+        do {
+            let backend = ScriptedBackend()
+            backend.script = { _ in [ev("routed", ["model": "m", "role": "agent"]), ev("message_draft", ["to": "Priya", "text": "Count me in"]), ev("done")] }
+            backend.draftOutcome = (false, "Messages didn't confirm the text. " + ChatDraft.mayHaveSentLine)
+            let store = ChatStore(backend: backend)
+            store.send("tell Priya I'm in")
+            await settle()
+            let chat = store.selected!
+            let id = chat.messages.last!.id
+            store.sendDraft(chat, messageID: id)
+            await settle()
+            let unconfirmed = chat.messages.last?.draft
+            check(backend.draftSends == 1 && unconfirmed?.sent == false && unconfirmed?.mayHaveSent == true
+                  && unconfirmed?.status == backend.draftOutcome.result, "an unconfirmed send says to check Messages")
+            store.updateDraft(chat, messageID: id) { $0.text = "Count me in!" }
+            store.sendDraft(chat, messageID: id)
+            await settle()
+            check(backend.draftSends == 1 && chat.messages.last?.draft?.isSending == false,
+                  "a send that may have gone out is never sent a second time")
+        }
+        do {
+            let backend = ScriptedBackend()
+            backend.script = { _ in [ev("routed", ["model": "m", "role": "agent"]), ev("message_draft", ["to": "Priya", "text": "Count me in"]), ev("done")] }
+            backend.draftOutcome = (false, "Harbor could not reach the message service. Nothing was sent.")
+            let store = ChatStore(backend: backend)
+            store.send("tell Priya I'm in")
+            await settle()
+            let chat = store.selected!
+            let id = chat.messages.last!.id
+            store.sendDraft(chat, messageID: id)
+            await settle()
+            check(backend.draftSends == 1 && chat.messages.last?.draft?.mayHaveSent == false, "nothing sent: not locked")
+            backend.draftOutcome = (true, "Sent")
+            store.sendDraft(chat, messageID: id)
+            await settle()
+            check(backend.draftSends == 2 && chat.messages.last?.draft?.sent == true, "a provably unsent draft can be sent")
         }
 
         // List merging, sections, search, selection, history, deletion.

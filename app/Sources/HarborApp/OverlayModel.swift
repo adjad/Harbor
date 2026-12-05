@@ -39,6 +39,9 @@ final class OverlayModel: ObservableObject {
         var isSending = false
         var sent = false
         var status = ""
+        /// Messages didn't confirm the send, or the service never answered: it may
+        /// have gone out, so the card never offers it again.
+        var mayHaveSent = false
     }
 
     // One tool invocation within an assistant turn — the structured record
@@ -1469,7 +1472,8 @@ final class OverlayModel: ObservableObject {
     }
 
     func toggleDraftEditing() {
-        guard messageDraft?.sent != true, messageDraft?.isSending != true else { return }
+        guard messageDraft?.sent != true, messageDraft?.isSending != true,
+              messageDraft?.mayHaveSent != true else { return }
         messageDraft?.isEditing.toggle()
     }
 
@@ -1480,7 +1484,7 @@ final class OverlayModel: ObservableObject {
     }
 
     func sendMessageDraft() {
-        guard var draft = messageDraft, !draft.isSending, !draft.sent else { return }
+        guard var draft = messageDraft, !draft.isSending, !draft.sent, !draft.mayHaveSent else { return }
         guard !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             messageDraft?.status = "The message is empty."
             return
@@ -1496,6 +1500,9 @@ final class OverlayModel: ObservableObject {
             guard self.messageDraft?.id == draftID else { return }
             self.messageDraft?.isSending = false
             self.messageDraft?.sent = outcome.ok
+            // It may have gone out: the status says to check Messages, and the
+            // card never sends it again (a second tap would text them twice).
+            self.messageDraft?.mayHaveSent = !outcome.ok && ChatDraft.mayHaveSent(outcome.result)
             // Messages took it without saying whether it arrived: not "Sent".
             let handedOver = outcome.ok && outcome.result.hasPrefix("Handed to Messages")
             self.messageDraft?.status = handedOver ? "Handed to Messages; delivery isn't confirmed yet."

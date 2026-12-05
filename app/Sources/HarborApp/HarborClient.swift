@@ -719,18 +719,44 @@ final class HarborClient {
     /// in the failure style.
     static let quietNotDelivered = "Not delivered"
 
+    /// The draft card's line for a text that may have gone out: the service said
+    /// Messages didn't confirm it, or its answer never came. It is never "failed",
+    /// and the card never offers that send again (a second tap would text them
+    /// twice). ChatDraft.mayHaveSentLine is the same line.
+    static let draftMayHaveSent = "It may have gone out. Check Messages before sending again."
+
+    /// The draft send's answer, read. The service's "unknown" may have gone out.
+    static func draftSendOutcome(status: Int, body: Data) -> (ok: Bool, result: String) {
+        guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+        else { return draftSendLost(nil) }
+        if obj["status"] as? String == "unknown" {
+            return (false, "Messages didn't confirm the text. " + draftMayHaveSent)
+        }
+        let result = obj["result"] as? String ?? "The message was not sent."
+        return (status == 200 && (obj["ok"] as? Bool ?? false), result)
+    }
+
+    /// No readable answer from the service. Only a connection that never opened
+    /// provably sent nothing; a timeout or a lost reply may follow a send.
+    static func draftSendLost(_ error: Error?) -> (ok: Bool, result: String) {
+        if (error as? URLError)?.code == .cannotConnectToHost {
+            return (false, "Harbor could not reach the message service. Nothing was sent.")
+        }
+        return (false, "Harbor's message service didn't answer. " + draftMayHaveSent)
+    }
+
     func sendMessageDraft(to: String, text: String) async -> (ok: Bool, result: String) {
         var req = URLRequest(url: Self.baseURL.appendingPathComponent("assistant/send_message_draft"))
         req.httpMethod = "POST"
         req.timeoutInterval = 60
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["to": to, "text": text])
-        guard let (data, response) = try? await URLSession.shared.data(for: req),
-              let http = response as? HTTPURLResponse,
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return (false, "Harbor could not reach the message service.") }
-        let result = obj["result"] as? String ?? "The message was not sent."
-        return (http.statusCode == 200 && (obj["ok"] as? Bool ?? false), result)
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            return Self.draftSendOutcome(status: (response as? HTTPURLResponse)?.statusCode ?? 0, body: data)
+        } catch {
+            return Self.draftSendLost(error)
+        }
     }
 
     // Unload all resident models from oMLX to free memory/power. True only when
