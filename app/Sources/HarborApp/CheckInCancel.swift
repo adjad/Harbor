@@ -82,6 +82,15 @@ enum CheckInCancel {
         }
     }
 
+    /// Whether a fresh Day plan may judge a pending timeline cancel: only the plan
+    /// of the day and time zone the cancel was tapped on lists that day's events.
+    /// Another day's plan (one picked in the week row during the Undo window)
+    /// proves nothing about the row, so it neither drops the cancel nor says the
+    /// event left the timeline; the service still checks the occurrence on send.
+    static func reconcilesTimeline(cancelDay: String, cancelZone: String, planDay: String, planZone: String) -> Bool {
+        !cancelDay.isEmpty && cancelDay == planDay && cancelZone == planZone
+    }
+
     /// The Cancel entry's words. An event with no invitees is only the person's
     /// own, so removing it reads as "Delete event"; with invitees Calendar tells
     /// them, so it stays "Cancel event". Not synced yet (nil) never reads as none.

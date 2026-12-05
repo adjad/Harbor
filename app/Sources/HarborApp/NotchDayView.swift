@@ -275,14 +275,15 @@ struct NotchDayView: View {
         }
     }
 
-    /// A fresh plan for the shown day: a timeline cancel whose block changed or
-    /// left is dropped before it is sent, and a Move panel for such a block is
-    /// closed. No plan (a failed refresh, a day change) proves nothing and
-    /// changes nothing.
+    /// A fresh plan for the shown day: a timeline cancel tapped on that day whose
+    /// block changed or left is dropped before it is sent, and a Move panel for
+    /// such a block is closed. No plan (a failed refresh, a day change) proves
+    /// nothing and changes nothing, and neither does another day's plan for a
+    /// cancel tapped before the day changed.
     private func planChanged() {
         guard let plan = today.currentPlan else { return }
         let events = plan.displayBlocks.compactMap(\.calendarEvent)
-        checkIn.reconcileTimelineCancels(events)
+        checkIn.reconcileTimelineCancels(events, day: plan.day, timezone: plan.timezone)
         if let movingEvent, !events.contains(where: { CheckInModel.sameOccurrence($0, movingEvent) }) { closeMove() }
         // A study block's add or undo from this session gives way to a newer
         // plan (an event deleted in Calendar comes back `added: false`).
@@ -1780,7 +1781,7 @@ struct NotchDayView: View {
             case .cancel:
                 Button(CheckInCancel.cancelLabel(inviteeCount: event.inviteeCount, retry: failure?.canRetry == true)) {
                     if movingEvent?.id == event.id { closeMove() }   // not moving what is being cancelled
-                    checkIn.beginCancel(event, timezone: today.timezone.identifier, fromCard: false)
+                    checkIn.beginCancel(event, timezone: today.timezone.identifier, fromCard: false, day: today.day)
                 }
                 .help("Removes it from your Calendar after a 5-second Undo; Calendar tells its invitees")
             case .move:
