@@ -1,6 +1,6 @@
 // Contract for swarm #4, #5, #11 (BackendRestartPolicy in BackendManager.swift), #10
 // (HarborClient.postWithOneRetry, readWithOneRetry, approvalWithOneRetry,
-// approvalDelivery and approvalGoneNotice), #32
+// approvalDelivery, allowMayHaveLanded and approvalGoneNotice), #32
 // (ResultPost.swift) and the draft card's
 // send answer (HarborClient.draftSendOutcome/draftSendLost). Pure: no service,
 // no network, no process.
@@ -116,18 +116,79 @@ struct SwarmLifecycleChecks {
             calls += 1
             throw Down()
         }
-        check(bothThrew == .lost && calls == 2, "both tries threw: lost, as before, so the card comes back")
+        check(bothThrew == .noReply && calls == 2,
+              "both tries threw: no reply, so the card comes back, but the service may still take the answer")
         calls = 0
         let refused = await HarborClient.approvalWithOneRetry(pause: 0) {
             calls += 1
             return HarborClient.approvalDelivery(status: 409, body: answer(["ok": false]))
         }
-        check(refused == .lost && calls == 1, "a refusal is not tried again")
+        check(refused == .lost && calls == 1, "a refusal is not tried again, and never took the answer")
+        calls = 0
+        let lostThenRefused = await HarborClient.approvalWithOneRetry(pause: 0) {
+            calls += 1
+            if calls == 1 { throw Down() }
+            return HarborClient.approvalDelivery(status: 503, body: Data())
+        }
+        check(lostThenRefused == .noReply && calls == 2,
+              "first try threw, retry refused: the refusal says nothing about the first try")
         check(HarborClient.approvalDelivery(.ended, firstTryThrew: true) == .unconfirmed
               && HarborClient.approvalDelivery(.ended, firstTryThrew: false) == .ended
               && HarborClient.approvalDelivery(.delivered, firstTryThrew: true) == .delivered
-              && HarborClient.approvalDelivery(.lost, firstTryThrew: true) == .lost
-              && HarborClient.approvalDelivery(nil, firstTryThrew: true) == .lost, "the mapping, case by case")
+              && HarborClient.approvalDelivery(.delivered, firstTryThrew: false) == .delivered
+              && HarborClient.approvalDelivery(.lost, firstTryThrew: true) == .noReply
+              && HarborClient.approvalDelivery(.lost, firstTryThrew: false) == .lost
+              && HarborClient.approvalDelivery(nil, firstTryThrew: true) == .noReply, "the mapping, case by case")
+
+        // A card an Allow left unanswered (`.noReply`) comes back, and the service
+        // may take that Allow later and run the action. A second tap then finds
+        // nothing pending: that is not "nothing was done", whichever answer it gave.
+        check(HarborClient.approvalDelivery(.ended, earlierAllowUnanswered: true) == .unconfirmed,
+              "ended on a card an earlier Allow left unanswered: may have run")
+        check(HarborClient.approvalDelivery(.ended, earlierAllowUnanswered: false) == .ended,
+              "ended on a card with no unanswered Allow: ended")
+        check(HarborClient.approvalDelivery(.delivered, earlierAllowUnanswered: true) == .delivered
+              && HarborClient.approvalDelivery(.lost, earlierAllowUnanswered: true) == .lost
+              && HarborClient.approvalDelivery(.noReply, earlierAllowUnanswered: true) == .noReply
+              && HarborClient.approvalDelivery(.unconfirmed, earlierAllowUnanswered: true) == .unconfirmed
+              && HarborClient.approvalDelivery(.delivered, earlierAllowUnanswered: false) == .delivered
+              && HarborClient.approvalDelivery(.lost, earlierAllowUnanswered: false) == .lost
+              && HarborClient.approvalDelivery(.noReply, earlierAllowUnanswered: false) == .noReply
+              && HarborClient.approvalDelivery(.unconfirmed, earlierAllowUnanswered: false) == .unconfirmed,
+              "everything else passes through")
+        // Which card comes back marked (OverlayModel.Pending.allowMayHaveLanded).
+        check(HarborClient.allowMayHaveLanded(before: false, approved: true, after: .noReply),
+              "an Allow with no reply marks the card")
+        check(!HarborClient.allowMayHaveLanded(before: false, approved: true, after: .lost),
+              "a refused Allow never took it: not marked")
+        check(!HarborClient.allowMayHaveLanded(before: false, approved: false, after: .noReply),
+              "a Deny with no reply runs nothing: not marked")
+        check(HarborClient.allowMayHaveLanded(before: true, approved: false, after: .lost)
+              && HarborClient.allowMayHaveLanded(before: true, approved: true, after: .lost)
+              && HarborClient.allowMayHaveLanded(before: true, approved: false, after: .noReply),
+              "a mark is never dropped by a later tap")
+        // The whole story, as OverlayModel.resolve tells it: Allow, both tries time
+        // out (the service took the first), the card comes back marked, then a
+        // second tap (Allow or Deny) gets ok false on its first try.
+        let firstTap = await HarborClient.approvalWithOneRetry(pause: 0) { throw Down() }
+        let marked = HarborClient.allowMayHaveLanded(before: false, approved: true, after: firstTap)
+        check(marked, "both tries of an Allow threw: the card comes back marked")
+        for secondApproved in [true, false] {
+            let secondTap = await HarborClient.approvalWithOneRetry(pause: 0) {
+                approval(["ok": false, "error": "no pending action for that id"])
+            }
+            let read = HarborClient.approvalDelivery(secondTap, earlierAllowUnanswered: marked)
+            let said = HarborClient.approvalGoneNotice(read, approved: secondApproved || marked)
+            check(secondTap == .ended && read == .unconfirmed && said == HarborClient.approvalMayHaveRun,
+                  "second tap (\(secondApproved ? "Allow" : "Deny")) on a marked card: \(said ?? "nil")")
+        }
+        // Without the mark the same second tap is the service's own no, as before.
+        let unmarkedTap = await HarborClient.approvalWithOneRetry(pause: 0) {
+            approval(["ok": false, "error": "no pending action for that id"])
+        }
+        check(HarborClient.approvalGoneNotice(HarborClient.approvalDelivery(unmarkedTap, earlierAllowUnanswered: false),
+                                              approved: true) == "That request had already ended, so nothing was done.",
+              "an unmarked card whose request ended: nothing was done")
 
         // What Ask says. An allow that may have run is never "nothing was done" and
         // never "try again"; a decline runs nothing whichever try took it.
@@ -143,7 +204,10 @@ struct SwarmLifecycleChecks {
               && HarborClient.approvalGoneNotice(.ended, approved: false) == "That request had already ended, so nothing was done.",
               "the service's own no on the first try")
         check(HarborClient.approvalGoneNotice(.delivered, approved: true) == nil
-              && HarborClient.approvalGoneNotice(.lost, approved: true) == nil, "delivered or lost: no gone notice")
+              && HarborClient.approvalGoneNotice(.lost, approved: true) == nil
+              && HarborClient.approvalGoneNotice(.noReply, approved: true) == nil
+              && HarborClient.approvalGoneNotice(.noReply, approved: false) == nil,
+              "delivered, lost or no reply: no gone notice, the card can be answered again")
 
         // #32: the result post is checked and retried on transport errors and 5xx.
         var slept: [TimeInterval] = []

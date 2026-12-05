@@ -679,16 +679,25 @@ final class HarborClient {
         case delivered
         /// The service answered on the first try that no running request holds
         /// that action (its turn ended, or the service restarted): no answer can
-        /// reach it now, and this one didn't.
+        /// reach it now, and this one didn't. For a card an earlier Allow left
+        /// unanswered it reads as `.unconfirmed` instead
+        /// (approvalDelivery(_:earlierAllowUnanswered:)).
         case ended
-        /// The first try's reply never came (a timeout while the model is busy, a
-        /// connection lost mid-request) and the retry found the action no longer
-        /// waiting: the first try most likely took the answer, so an allowed
-        /// action may already have run. Never "nothing was done", and never
-        /// offered again.
+        /// No request is waiting on the action any more, but a reply was lost
+        /// before the service said so: this answer's first try (a timeout while
+        /// the model is busy, a connection lost mid-request), or an earlier Allow
+        /// for the same card (`.noReply`). That answer most likely got there, so an
+        /// allowed action may already have run. Never "nothing was done", and
+        /// never offered again.
         case unconfirmed
-        /// It never arrived, or was refused: the card can be answered again.
+        /// The service refused it (a 4xx or 5xx: its approve route refuses before
+        /// it takes an answer): the card can be answered again.
         case lost
+        /// No reply came to a try that may have reached the service, and no later
+        /// reply settled it. The card can be answered again, but the service may
+        /// still take this answer, and an allowed action then runs; the card
+        /// remembers that (OverlayModel.Pending.allowMayHaveLanded).
+        case noReply
     }
 
     /// The service's reply to an approval. A 2xx is delivered unless its body says
@@ -703,10 +712,32 @@ final class HarborClient {
     /// action once (service/agent/approver.py resolve), so a retry can never run it
     /// twice, but its "no pending action" after a first try that threw is no proof
     /// nothing ran: the lost reply may have followed the service taking the answer.
-    /// Nil (both tries threw) stays `.lost`, as before.
+    /// Nor is a refusal of the retry proof the first try was never taken. Nil
+    /// (both tries threw) is `.noReply`.
     nonisolated static func approvalDelivery(_ reply: ApprovalDelivery?, firstTryThrew: Bool) -> ApprovalDelivery {
-        guard let reply else { return .lost }
-        return reply == .ended && firstTryThrew ? .unconfirmed : reply
+        guard let reply else { return .noReply }
+        guard firstTryThrew else { return reply }
+        switch reply {
+        case .ended: return .unconfirmed
+        case .lost: return .noReply
+        case .delivered, .unconfirmed, .noReply: return reply
+        }
+    }
+
+    /// A reply for a card that an earlier Allow left unanswered (`.noReply`): the
+    /// service may have taken that Allow since and run the action, so its "no
+    /// pending action" now is no proof nothing ran, whatever this answer was.
+    nonisolated static func approvalDelivery(_ delivery: ApprovalDelivery,
+                                             earlierAllowUnanswered: Bool) -> ApprovalDelivery {
+        delivery == .ended && earlierAllowUnanswered ? .unconfirmed : delivery
+    }
+
+    /// Whether a card that comes back (`.lost`, `.noReply`) may already have had an
+    /// Allow taken: it had before, or this answer was an Allow that got no reply at
+    /// all. A refusal the service answered never took it, and a Deny runs nothing.
+    nonisolated static func allowMayHaveLanded(before: Bool, approved: Bool,
+                                               after delivery: ApprovalDelivery) -> Bool {
+        before || (approved && delivery == .noReply)
     }
 
     /// Sends the approval answer at most twice (readWithOneRetry) and reads it with
@@ -723,12 +754,13 @@ final class HarborClient {
     }
 
     /// Ask's line once no request is waiting on the card (`.ended`, `.unconfirmed`);
-    /// nil when the answer was delivered or can be given again.
+    /// nil when the answer was delivered or can be given again. `approved` is true
+    /// for any card an Allow went out for, this answer's or an earlier unanswered one.
     nonisolated static func approvalGoneNotice(_ delivery: ApprovalDelivery, approved: Bool) -> String? {
         switch delivery {
         case .ended: return "That request had already ended, so nothing was done."
         case .unconfirmed: return approved ? approvalMayHaveRun : approvalDeclineSlow
-        case .delivered, .lost: return nil
+        case .delivered, .lost, .noReply: return nil
         }
     }
 

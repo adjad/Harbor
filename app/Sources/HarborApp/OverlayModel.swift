@@ -29,6 +29,11 @@ final class OverlayModel: ObservableObject {
         // and this is the moment the user authorizes it — so the card shows
         // the real thing rather than asking them to trust a summary.
         var preview: String = ""
+        /// An Allow for this card went out and got no reply (`.noReply`), so the
+        /// service may have taken it since and run the action. A later "no pending
+        /// action" for the card then says the action may have run, never that
+        /// nothing was done (HarborClient.approvalDelivery(_:earlierAllowUnanswered:)).
+        var allowMayHaveLanded = false
     }
 
     struct MessageDraft: Identifiable {
@@ -1470,24 +1475,36 @@ final class OverlayModel: ObservableObject {
         pending = nil
         phase = .working
         Task { [weak self] in
-            let delivery = await client.approve(sessionId: p.sessionId, actionId: p.actionId,
-                                                approved: approved, scope: scope, requestId: p.requestId)
+            let reply = await client.approve(sessionId: p.sessionId, actionId: p.actionId,
+                                             approved: approved, scope: scope, requestId: p.requestId)
+            // An earlier Allow for this card that got no reply may have reached the
+            // service since and run the action: "no pending action" now is no proof
+            // nothing ran, whichever answer this tap gave.
+            let delivery = HarborClient.approvalDelivery(reply, earlierAllowUnanswered: p.allowMayHaveLanded)
             guard delivery != .delivered, let self, self.pending == nil, self.phase == .working else { return }
-            if let gone = HarborClient.approvalGoneNotice(delivery, approved: approved) {
+            if let gone = HarborClient.approvalGoneNotice(delivery, approved: approved || p.allowMayHaveLanded) {
                 // No running request is waiting on this card any more, so another
                 // answer can't reach it and the card stays down. `.ended`: the
-                // service said so at once, and the action never ran. `.unconfirmed`:
-                // it said so only on the retry, after the first try's reply was
-                // lost, so the first try most likely took the answer and an allowed
-                // action may already have run; Ask says to check, never that nothing
-                // was done. A turn still streaming settles Ask itself.
+                // service said so on this tap's first try and no Allow for the card
+                // ever went unanswered, so the action never ran. `.unconfirmed`: a
+                // reply was lost before the service said so (this tap's first try,
+                // or an earlier Allow for the card), so that answer most likely got
+                // there and, if it allowed the action, the action may already have
+                // run; Ask says to check, never that nothing was done. A turn still
+                // streaming settles Ask itself.
                 if !self.submissionState.isActive { self.phase = .idle }
                 self.showTransientNotice(gone, duration: delivery == .unconfirmed ? 10 : 8)
                 return
             }
             // Not delivered: the card comes back so the answer can be given again,
-            // unless something else has taken its place meanwhile.
-            self.pending = p
+            // unless something else has taken its place meanwhile. An Allow that got
+            // no reply at all may still reach the service and run, so the card keeps
+            // that (a refusal the service answered never took it); a mark is never
+            // dropped by a later tap.
+            var again = p
+            again.allowMayHaveLanded = HarborClient.allowMayHaveLanded(before: p.allowMayHaveLanded,
+                                                                       approved: approved, after: delivery)
+            self.pending = again
             self.phase = .confirming
             self.showTransientNotice("Harbor didn't get that answer. Try again.", duration: 6)
         }

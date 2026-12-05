@@ -43,18 +43,19 @@ def test_backend_restarts_after_a_crash_and_restart_waits_for_a_start_in_flight(
 def test_a_lost_approval_brings_the_card_back_and_results_are_retried():
     overlay = (APP / "OverlayModel.swift").read_text()
     resolve = _body(overlay, "func resolve(_ approved: Bool, scope: String = \"once\")")
-    assert "let delivery = await client.approve(" in resolve
-    assert "self.pending = p" in resolve and "self.phase = .confirming" in resolve
+    assert "let reply = await client.approve(" in resolve
+    assert "self.pending = again" in resolve and "self.phase = .confirming" in resolve
     # A 200 {"ok": false}: no request is waiting on the card any more. The card
     # doesn't come back (no answer can reach it) and Ask isn't left working; what
     # Ask says comes from HarborClient.approvalGoneNotice, for `.ended` and for
     # `.unconfirmed` alike.
-    gone_at = resolve.index("if let gone = HarborClient.approvalGoneNotice(delivery, approved: approved) {")
+    gone_at = resolve.index(
+        "if let gone = HarborClient.approvalGoneNotice(delivery, approved: approved || p.allowMayHaveLanded) {")
     gone = resolve[gone_at:]
     gone = gone[:gone.index("return\n")]
     assert "self.showTransientNotice(gone" in gone and "self.phase = .idle" in gone
-    assert "self.pending = p" not in gone and "self.phase = .confirming" not in gone
-    assert gone_at < resolve.index("self.pending = p")
+    assert "self.pending = " not in gone and "self.phase = .confirming" not in gone
+    assert gone_at < resolve.index("self.pending = again")
     assert "if delivery == .ended {" not in resolve, "an ok false on the retry is not the service's own no"
     assert '"That request had already ended' not in resolve, "the words live in approvalGoneNotice"
     client = (APP / "HarborClient.swift").read_text()
@@ -69,12 +70,12 @@ def test_a_lost_approval_brings_the_card_back_and_results_are_retried():
     assert "readWithOneRetry(pause: pause)" in retry and "tries += 1" in retry
     assert "approvalDelivery(reply, firstTryThrew: tries > 1)" in retry
     mapping = _body(client, "nonisolated static func approvalDelivery(_ reply: ApprovalDelivery?, firstTryThrew: Bool)")
-    assert "guard let reply else { return .lost }" in mapping
-    assert "reply == .ended && firstTryThrew ? .unconfirmed : reply" in mapping
+    assert "guard let reply else { return .noReply }" in mapping
+    assert "case .ended: return .unconfirmed" in mapping and "case .lost: return .noReply" in mapping
     notice = _body(client, "nonisolated static func approvalGoneNotice(_ delivery: ApprovalDelivery, approved: Bool)")
     assert 'case .ended: return "That request had already ended, so nothing was done."' in notice
     assert "case .unconfirmed: return approved ? approvalMayHaveRun : approvalDeclineSlow" in notice
-    assert "case .delivered, .lost: return nil" in notice
+    assert "case .delivered, .lost, .noReply: return nil" in notice
     may_have_run = client[client.index("static let approvalMayHaveRun ="):]
     may_have_run = may_have_run[:may_have_run.index("\n")]
     assert "may have run" in may_have_run and "Check before asking again." in may_have_run
@@ -90,6 +91,45 @@ def test_a_lost_approval_brings_the_card_back_and_results_are_retried():
     delivery = (APP / "AssistantDelivery.swift").read_text()
     init = _body(delivery, "    init(path: URL")
     assert "readable = Self.setAside(path)" in init and "readable = false" not in init
+
+
+def test_a_card_whose_allow_got_no_reply_never_later_says_nothing_was_done():
+    # Both tries of an Allow can time out after the service took the first one:
+    # the card comes back, the action then runs, and a second tap finds nothing
+    # pending. That second tap's "no pending action" is no proof nothing ran.
+    overlay = (APP / "OverlayModel.swift").read_text()
+    pending = overlay[overlay.index("    struct Pending: Identifiable {"):]
+    pending = pending[:pending.index("\n    }\n")]
+    # A default, so the one construction (the "confirm" event) still compiles.
+    assert "var allowMayHaveLanded = false" in pending
+    assert "allowMayHaveLanded:" not in overlay[overlay.index('case "confirm":'):overlay.index('case "message_draft":')]
+    resolve = _body(overlay, "func resolve(_ approved: Bool, scope: String = \"once\")")
+    mapped = "let delivery = HarborClient.approvalDelivery(reply, earlierAllowUnanswered: p.allowMayHaveLanded)"
+    assert mapped in resolve
+    assert resolve.index("let reply = await client.approve(") < resolve.index(mapped)
+    assert resolve.index(mapped) < resolve.index("guard delivery != .delivered")
+    # A later Deny on such a card never says nothing was done either.
+    assert "HarborClient.approvalGoneNotice(delivery, approved: approved || p.allowMayHaveLanded)" in resolve
+    assert "approvalGoneNotice(delivery, approved: approved)" not in resolve
+    # Only an Allow that got no reply at all marks the card (a refusal the service
+    # answered never took it), and a mark is never dropped by a later tap.
+    restore = resolve[resolve.index("var again = p"):]
+    restore = restore[:restore.index("self.showTransientNotice(")]
+    assert ("again.allowMayHaveLanded = HarborClient.allowMayHaveLanded(before: p.allowMayHaveLanded,"
+            in restore) and "approved: approved, after: delivery)" in restore
+    assert restore.index("again.allowMayHaveLanded =") < restore.index("self.pending = again")
+    assert "self.pending = p\n" not in resolve
+    # The comment on the gone branch no longer claims `.ended` means the action
+    # never ran for any card: only for one with no unanswered Allow.
+    assert "`.ended`: the service said so at once, and the action never ran." not in resolve
+    client = (APP / "HarborClient.swift").read_text()
+    kinds = _body(client, "enum ApprovalDelivery: Equatable")
+    assert "case noReply" in kinds
+    earlier = _body(client, "nonisolated static func approvalDelivery(_ delivery: ApprovalDelivery,")
+    assert "earlierAllowUnanswered: Bool) -> ApprovalDelivery {" in client
+    assert "delivery == .ended && earlierAllowUnanswered ? .unconfirmed : delivery" in earlier
+    marks = _body(client, "nonisolated static func allowMayHaveLanded(before: Bool, approved: Bool,")
+    assert "before || (approved && delivery == .noReply)" in marks
 
 
 def test_a_turn_that_ends_in_an_error_takes_its_approval_card_with_it():
