@@ -144,6 +144,7 @@ enum WhatsAppReaderRegression {
         check(body["channels_complete"] as? Bool == true, "a list under the cap is complete")
         check(JSONSerialization.isValidJSONObject(body), "sync body is JSON")
         cappedChatList(root: root)
+        stepErrors(root: root)
 
         // The sent-message check: only a new outgoing row with this exact text in this chat.
         let robin = "15550100001@s.whatsapp.net"
@@ -228,6 +229,42 @@ enum WhatsAppReaderRegression {
         let body = WhatsAppStore.syncBody(.success(chats: listed, records: records, complete: complete),
                                           installed: true, accessibility: true)
         check(body["channels_complete"] as? Bool == false, "a cut list is never posted as complete")
+    }
+
+    /// A read that fails part way (busy, I/O error, corrupt page) is a failure,
+    /// never an empty or partial list posted as a complete one.
+    static func stepErrors(root: URL) {
+        let path = root.appendingPathComponent("Locked.sqlite").path
+        var writer: OpaquePointer?
+        check(sqlite3_open(path, &writer) == SQLITE_OK, "locked fixture open")
+        defer { sqlite3_close(writer) }
+        func sql(_ statement: String) {
+            check(sqlite3_exec(writer, statement, nil, nil, nil) == SQLITE_OK, "locked fixture SQL: \(statement)")
+        }
+        // A rollback journal, so a writer's exclusive lock shuts readers out.
+        sql("PRAGMA journal_mode=DELETE")
+        sql("CREATE TABLE ZWACHATSESSION (Z_PK INTEGER PRIMARY KEY, ZCONTACTJID VARCHAR, ZPARTNERNAME VARCHAR, "
+            + "ZSESSIONTYPE INTEGER, ZUNREADCOUNT INTEGER, ZLASTMESSAGEDATE TIMESTAMP)")
+        sql("CREATE TABLE ZWAMESSAGE (Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZISFROMME INTEGER, "
+            + "ZMESSAGEDATE TIMESTAMP, ZTEXT VARCHAR)")
+        let now = Date().timeIntervalSince1970 - 978307200
+        sql("INSERT INTO ZWACHATSESSION VALUES (1, '15550100001@s.whatsapp.net', 'Robin Example', 0, 0, \(now))")
+        sql("INSERT INTO ZWAMESSAGE VALUES (1, 1, 0, \(now - 10), 'Hello there')")
+        let (db, failure) = WhatsAppStore.open(path)
+        check(failure == nil && db != nil, "locked fixture opens read-only")
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 0)
+        guard let listed = WhatsAppStore.readChats(db) else { check(false, "unlocked chat list"); return }
+        check(listed.chats.count == 1 && listed.complete, "unlocked: the chat is listed")
+        let records = WhatsAppStore.readMessages(db, chats: listed.chats)
+        check(records?.map(\.text) == ["Hello there"], "unlocked: the message is read")
+        sql("BEGIN EXCLUSIVE")
+        check(WhatsAppStore.readChats(db) == nil, "a chat list cut short by a step error is a failure")
+        check(WhatsAppReadFailure.from(db, path: path).kind == .transient, "a busy store is transient, retried once")
+        check(WhatsAppStore.readMessages(db, chats: listed.chats) == nil,
+              "messages cut short by a step error are a failure, not an empty read")
+        sql("COMMIT")
+        check(WhatsAppStore.readChats(db)?.chats.count == 1, "the lock gone, the list reads again")
     }
 
     /// The sender's decisions that don't need WhatsApp: which chat a row went to,

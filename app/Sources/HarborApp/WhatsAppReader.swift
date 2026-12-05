@@ -349,7 +349,8 @@ enum WhatsAppStore {
 
     /// The newest `chatLimit` chats, plus any picked chat past them (so a picked
     /// chat is never left unread for being old). `complete` is false when a chat
-    /// was left out at the cap.
+    /// was left out at the cap. Nil when a step fails part way: a cut-short
+    /// list is never passed off as the store's.
     static func readChats(_ db: OpaquePointer?, selected: Set<String> = []) -> (chats: [Chat], complete: Bool)? {
         let have = columns(db, "ZWACHATSESSION")
         let name = have.contains("ZPARTNERNAME") ? "ZPARTNERNAME" : "NULL"
@@ -364,7 +365,9 @@ enum WhatsAppStore {
         var out: [Chat] = []
         var seen: Set<String> = []
         var complete = true
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        var step = sqlite3_step(stmt)
+        while step == SQLITE_ROW {
+            defer { step = sqlite3_step(stmt) }
             guard let jid = text(stmt, 1)?.trimmingCharacters(in: .whitespaces), !jid.isEmpty,
                   !seen.contains(jid) else { continue }
             let sessionType: Int64? = sqlite3_column_type(stmt, 3) == SQLITE_INTEGER ? sqlite3_column_int64(stmt, 3) : nil
@@ -381,6 +384,7 @@ enum WhatsAppStore {
             out.append(Chat(pk: sqlite3_column_int64(stmt, 0), id: jid, label: String(label.prefix(200)),
                             kind: kind, unreadCount: unreadCount))
         }
+        guard step == SQLITE_DONE else { return nil }
         return (out, complete)
     }
 
@@ -418,7 +422,8 @@ enum WhatsAppStore {
         return out
     }
 
-    /// Messages of `chats` (the selected ones only) from the last `windowDays`, newest first.
+    /// Messages of `chats` (the selected ones only) from the last `windowDays`, newest first,
+    /// or nil when the read fails part way.
     static func readMessages(_ db: OpaquePointer?, chats: [Chat], now: Date = Date()) -> [Record]? {
         guard !chats.isEmpty else { return [] }
         let have = columns(db, "ZWAMESSAGE")
@@ -474,6 +479,8 @@ enum WhatsAppStore {
                               fromMe: fromMe, timestamp: date + appleEpochOffset,
                               text: String(shown.prefix(textLimit)), messageID: "wa-\(pk)", unread: nil))
         }
+        // A step that failed part way (busy, I/O, corrupt) is a failed read, not fewer messages.
+        guard step == SQLITE_DONE else { return nil }
         return markUnread(out, chats: chats)
     }
 
