@@ -79,7 +79,8 @@ class TurnInferenceClient:
             return
         # The full start can take many seconds on a cold engine; say so
         # instead of leaving the panel on a bare "Thinking…".
-        if self._emit is not None:
+        # A cloud provider has no local engine to start.
+        if self._emit is not None and getattr(self._client, "managed", True):
             await self._emit({"type": "status", "text": "Starting the AI engine…"})
         await self._start_engine()
         self._engine_ready = True
