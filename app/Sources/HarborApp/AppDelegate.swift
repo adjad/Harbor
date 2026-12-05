@@ -2568,13 +2568,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mailReader?.syncRaw()
             notesReader?.sync()
         case .fullDiskAccess:
-            // Messages, and the on-disk Mail and Notes reads used while those apps are closed.
+            // Messages, WhatsApp, and the on-disk Mail and Notes reads used while those apps are closed.
             messagesReader?.sync()
+            whatsAppReader?.sync()
             mailReader?.sync()
             notesReader?.sync()
         case .contacts:
             contactsReader?.sync()
-        case .messages, .notifications, .screenRecording, .accessibility:
+        case .accessibility:
+            // WhatsApp's read tells the service whether Harbor may press its Send.
+            whatsAppReader?.sync()
+        case .messages, .notifications, .screenRecording:
             // Sending only: nothing here reads with them.
             break
         }
