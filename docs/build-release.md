@@ -510,8 +510,12 @@ Pull requests (fast path, `harbor-build.yml`):
   pull-request head SHA it verified.
 - **python-regressions** (`regression-gate.yml`): runs only the modules that
   Simulation QA's full profile does not run (`--only-outside-simulation-qa`).
-  The full profile refuses manifest drift, so this is normally an empty set and
-  a pull request no longer runs every module twice. The sandboxed Simulation QA
+  The full profile refuses manifest drift, so that part is normally empty and
+  a pull request no longer runs every module twice. It also re-runs, outside the
+  sandbox, the few modules whose real branches skip inside it
+  (`UNSANDBOXED_SOCKET_TESTS` in `scripts/test_replay_failure_fixes.py`):
+  loopback listeners, kernel sandboxes macOS will not nest, and `textutil`.
+  The sandboxed Simulation QA
   is kept because it is the stricter gate (pinned runtime, OS sandbox,
   reviewed manifest) and is the one release evidence relies on.
 

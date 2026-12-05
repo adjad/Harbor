@@ -735,7 +735,14 @@ def test_real_manifest_runs_unrestricted_engine_socket_branches_on_pull_requests
                 for path in gate._outside_simulation_qa(discovered)}
     expected = {"tests/test_bundled_attribution.py", "tests/test_bundled_engine.py",
                 "tests/test_linux_shell_client.py", "tests/test_linux_shell_launcher.py",
-                "tests/test_llama_server_engine.py"}
+                "tests/test_llama_server_engine.py",
+                # Loopback listeners Simulation QA's no-network profile refuses.
+                "tests/test_bundled_engine_api.py", "tests/test_harbor_reset.py",
+                # Real kernel sandboxes, which macOS will not apply inside another one.
+                "tests/test_shell_sandbox.py", "tests/test_security_fix_skill_sandbox.py",
+                "tests/test_security_fix_skill_scopes.py", "tests/test_audit_document_child_sandbox.py",
+                # textutil, which the profile does not allow to run.
+                "tests/test_documents.py"}
     assert gate.UNSANDBOXED_SOCKET_TESTS == expected
     assert selected == expected
     assert expected <= set(simqa.SAFE_FULL_TESTS)
