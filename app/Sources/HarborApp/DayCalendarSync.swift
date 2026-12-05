@@ -211,7 +211,8 @@ enum DayCalendarSync {
     /// store (EKEventStoreChanged). Only a run that held back (storeIsWhole was false), and only for a
     /// change heard after that run read the long-lived store, including one heard while the run was
     /// still under way, when nothing was waiting for it yet. A run that went through is never tried
-    /// again, so Harbor's own writes, which EventKit announces too, start nothing. Without such a
+    /// again, so Harbor's own writes, which EventKit announces too, never start a retry of their own;
+    /// one that lands after a later run held back only retries that run, paced. Without such a
     /// change a held-back run waits for the next plan. The writer paces the retry.
     static func retriesAfterChange(waited: Bool, changedSinceRead: Bool) -> Bool {
         waited && changedSinceRead

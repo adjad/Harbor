@@ -21,7 +21,8 @@ import Foundation
 // - IMPORTANT: one run at a time. A plan that arrives meanwhile is run right after.
 // - IMPORTANT: a run's new event store that has loaded fewer calendars than the long-lived one
 //   (just after wake) writes and removes nothing. It is tried again after Calendar announces a change
-//   on the long-lived store, paced as CalendarReader paces its reads, or at the next plan. The
+//   on the long-lived store (NativeSyncPace: 2 s after the first change, at least 60 s between
+//   retries), or at the next plan. The
 //   long-lived store is never made again: a new one just after wake is the partial one.
 
 extension TodayPlan {
@@ -193,7 +194,7 @@ final class DayCalendarWriter {
         }
     }
 
-    /// Paced as CalendarReader.scheduleChangeSync paces its change-driven reads: NativeSyncPace's
+    /// Paced with the same NativeSyncPace numbers as CalendarReader.scheduleChangeSync, but never re-armed: NativeSyncPace's
     /// debounce after the change, and its floor after the last retry began, so a store that keeps
     /// announcing changes (a subscribed calendar refreshing) makes at most one new store a minute here.
     /// A retry already waiting is never pushed back by a later change, so a busy store cannot starve
