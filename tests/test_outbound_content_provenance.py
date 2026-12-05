@@ -2134,6 +2134,16 @@ def test_unsupported_private_source_qualifiers_wait_for_content(prompt):
     assert plan.content_error and not plan.artifact_text
 
 
+def test_the_content_question_example_is_a_request_that_compiles():
+    """Typing the example the clarification offers must not ask the same question again."""
+    import re
+    from service.workflows import compiler
+    example =re.search(r'“([^”]+)”', compiler.CONTENT_QUESTION).group(1)
+    plan = compile_new(example)
+    assert plan is not None and plan.status == 'ready', (example, plan and plan.content_error)
+    assert plan.sources == ['email'] and not plan.content_error
+
+
 @pytest.mark.parametrize('prompt', [
     'send my emails from Alice to Mom via Messages',
     'send my emails about payroll to Mom via Messages',

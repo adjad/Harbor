@@ -34,7 +34,7 @@ _OUTBOUND = re.compile(
     r"\b(?:send|text|message|e-?mail|share|forward|draft|compose|write)\b", re.I)
 CONTENT_QUESTION = ("I couldn't tell exactly what to send. I can send a summary of your unread "
                     "emails, messages, calendar or daily brief — say which one and when, for "
-                    "example: \u201ctext Mom a summary of my unread emails from today\u201d. "
+                    "example: \u201ctext Mom a summary of my unread emails\u201d. "
                     "Or tell me what you want the message to say and I'll write it.")
 # "email" is also a noun. "email summary", "what is on my email" and "my emails"
 # are reads of the user's mail, not requests to send one; only a verb use with an
@@ -2420,12 +2420,6 @@ def extract_sources(text: str) -> list[str]:
             return combined
         return narrowed
     return list(dict.fromkeys(sources))
-
-
-CONTENT_QUESTION = ("I couldn't tell exactly what to send. I can send a summary of your unread "
-                    "emails, messages, calendar or daily brief — say which one and when, for "
-                    "example: \u201ctext Mom a summary of my unread emails from today\u201d. "
-                    "Or tell me what you want the message to say and I'll write it.")
 
 
 def plain_reference_request(text: str) -> bool:
