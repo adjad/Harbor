@@ -211,6 +211,8 @@ def todo_from_item(item: dict, card_ids: dict[str, str]) -> dict:
             "account": item.get("account", ""), "who": item.get("who", ""), "quote": item.get("quote", ""),
             "due_ts": item.get("due_ts"), "due_label": item.get("due_label", ""), "kind": item["kind"],
             "done": False, "card_id": card_ids.get(item["primary"]),
+            # The email or conversation it was made from: its thread is "thread:" + ref, its card's source ref.
+            "ref": item["primary"],
             "fingerprints": list(item.get("fingerprints") or []), "asks": list(item.get("asks") or [])}
 
 
