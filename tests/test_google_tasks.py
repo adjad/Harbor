@@ -373,6 +373,26 @@ def test_search_reminders_appends_the_google_section(world, monkeypatch):
     assert "Google Tasks (open" in text and "Return the library atlas" in text and "Book the tuner" in text
 
 
+@pytest.mark.parametrize("word", ["urgent", "important tasks", "ASAP"])
+def test_an_urgent_browse_lists_only_google_tasks_overdue_or_due_soon(world, word):
+    from service.tools import assistant_tools
+    home = world["fake"].data["access-pat"]["tasks"]["home"]
+    home.append({"id": "t7", "title": "Plan the garden beds", "status": "needsAction", "due": due(40)})
+    home.append({"id": "t8", "title": f"{word.lower()}: call the landlord", "status": "needsAction"})
+    refresh()
+    section = asyncio.run(assistant_tools._google_tasks_section(word, "all"))
+    for title in ("Return the library atlas", "Pay the plumber", "Sketch the logo draft",
+                  f"{word.lower()}: call the landlord"):
+        assert title in section, (title, section)
+    for title in ("Water the fern", "Plan the garden beds"):
+        assert title not in section, (title, section)
+    assert "Google Tasks has no priority" in section and "not listed here" in section
+    everything = asyncio.run(assistant_tools._google_tasks_section("", "all"))
+    assert everything.startswith("Google Tasks (open; dates only, no alert times):")
+    assert "Water the fern" in everything and "Plan the garden beds" in everything
+    assert "not listed here" not in everything
+
+
 # --- Day, Needs you and the Brief ----------------------------------------------------------------
 
 def test_day_merges_google_tasks_with_reminders_and_mark_done_completes_them(world, monkeypatch, tmp_path):

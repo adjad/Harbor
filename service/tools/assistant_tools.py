@@ -2099,6 +2099,7 @@ async def _google_tasks_section(query: str, scope: str) -> str:
     from service.tools.self_send import turn_text
     try:
         await T.refresh_if_stale()
+        priority_word = (query or "").strip() if _is_priority_browse(query) else ""
         words, normalized, horizon = _reminder_query_scope(query, scope)
         # "my Google tasks" names the back end, not a title.
         asked = T.asked_about_google(turn_text(), query)
@@ -2107,7 +2108,8 @@ async def _google_tasks_section(query: str, scope: str) -> str:
             words = ""
         normalized = (normalized or "all").strip().lower()
         return T.search_section(words, normalized if normalized in _REMINDER_SCOPES else "all", horizon,
-                                asked_google=asked)
+                                asked_google=asked, priority_word=priority_word,
+                                soon_days=PRIORITY_SOON_DAYS)
     except Exception as exc:  # noqa: BLE001 — never hide the Apple answer behind it
         return f"Google Tasks couldn't be read just now ({type(exc).__name__}); none are listed."
 
