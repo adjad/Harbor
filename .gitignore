@@ -60,3 +60,38 @@ service/google_oauth_client.json
 *.sqlite
 *.sqlite3
 *.log
+
+# Apple signing and provisioning material — never commit
+*.mobileprovision
+*.provisionprofile
+*.cer
+*.certSigningRequest
+*.keychain
+*.keychain-db
+AuthKey_*.p8
+ios/Config/Local.xcconfig
+ios/Config/*.local.xcconfig
+ExportOptions*.local.plist
+
+# Xcode and Swift build output
+/build/
+ios/build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+.build/
+
+# Model weights are downloaded, never committed
+*.safetensors
+*.gguf
+*.mlmodel
+*.mlpackage/
+*.mlmodelc/
+*.npz
+
+# Other coding agents' local state
+.codex/
+.agents/
+.cursor/
+AGENTS.md
+CLAUDE.md

@@ -48,7 +48,17 @@ package. If you add a test module, check that Simulation QA picks it up.
   the user sees and what was and was not tested.
 - Do not commit keys, tokens, OAuth clients, debug exports or anything from `~/.moe`.
 - Anything that touches permissions, outbound sends, stored data or what goes to a cloud provider
-  needs a clear note on the privacy effect.
+  needs a clear note on the privacy effect, and an update to [PRIVACY.md](PRIVACY.md) when it
+  changes what Harbor keeps or sends.
+
+## Licensing of contributions
+
+Harbor is licensed under the [Apache License 2.0](LICENSE). Under section 5 of that licence, any
+contribution you intentionally submit to this project is licensed under the same terms, with no
+additional terms or conditions: inbound equals outbound. There is no separate contributor
+agreement. Submit only work you have the right to contribute. If you include code from another
+project, say where it comes from and under which licence, and add it to
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Commit messages
 
@@ -57,7 +67,11 @@ display name"). Add a body when the reason is not obvious. One logical change pe
 
 ## Report a bug
 
-Open an [issue](https://github.com/adjad/Harbor/issues/new/choose). In the app, right-click the
+Open an [issue](https://github.com/adjad/Harbor/issues/new/choose). Issues are public, so use made-up
+examples and never paste real mail, messages or keys. In the app, right-click the
 menu-bar icon and choose Report a Problem (or type `/report`) to build a report you save and attach
 yourself; nothing is uploaded. Read it first and remove anything private. For a security problem,
 see [SECURITY.md](SECURITY.md) instead.
+
+Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). For help, see
+[SUPPORT.md](SUPPORT.md).

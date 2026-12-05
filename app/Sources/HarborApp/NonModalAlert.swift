@@ -9,22 +9,34 @@ import AppKit
 final class NonModalAlert: NSObject {
     private let alert = NSAlert()
     private let onClose: () -> Void
+    private let onOther: (() -> Void)?
     /// Replaced by the checks, so running them never takes focus from anyone.
     static var activateApp: () -> Void = { NSApp.activate(ignoringOtherApps: true) }
 
     var window: NSWindow { alert.window }
     var closeButton: NSButton { alert.buttons[0] }
 
-    init(title: String, text: String, style: NSAlert.Style, onClose: @escaping () -> Void) {
+    /// `other` makes it a question with two answers: its button runs `other.action`, the
+    /// first button runs `onClose`. Neither is then the default, so Return picks nothing.
+    init(title: String, text: String, style: NSAlert.Style, buttonTitle: String = "OK",
+         other: (title: String, action: () -> Void)? = nil, onClose: @escaping () -> Void) {
         self.onClose = onClose
+        self.onOther = other?.action
         super.init()
         alert.messageText = title
         alert.informativeText = text
         alert.alertStyle = style
-        let button = alert.addButton(withTitle: "OK")
+        let button = alert.addButton(withTitle: buttonTitle)
         // The alert's own button action ends a modal session; here there is none.
         button.target = self
         button.action = #selector(close)
+        if let other {
+            button.keyEquivalent = ""
+            let second = alert.addButton(withTitle: other.title)
+            second.target = self
+            second.action = #selector(closeOther)
+            second.keyEquivalent = ""
+        }
         alert.layout()
         window.level = NSWindow.Level(DisplayGeometry.shared.layout.windowLevel.rawValue + 1)
         // Comes to the Space the person is on, a full-screen one too, without moving them.
@@ -47,5 +59,12 @@ final class NonModalAlert: NSObject {
         // onClose drops the last reference to this, with the button still mid-click.
         DispatchQueue.main.async { [alert] in _ = alert }
         onClose()
+    }
+
+    @objc private func closeOther() {
+        guard window.isVisible else { return }
+        window.orderOut(nil)
+        DispatchQueue.main.async { [alert] in _ = alert }
+        onOther?()
     }
 }

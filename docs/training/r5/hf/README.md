@@ -12,7 +12,11 @@ tags:
 - tool-use
 ---
 
-# gemma-4-E4B-it-r5-step-01800-oQ4e-mtp
+# Gemma-Wisp (Gemma Harbor)
+
+Published as `Neo-Arid/Gemma-Wisp`; Harbor's setup shows it as "Gemma Harbor". Built from the r5 adapter at
+step 1800 (working name `gemma-4-E4B-it-r5-step-01800-oQ4e-mtp`). Gemma is a trademark of Google LLC; this model
+is not made or endorsed by Google.
 
 This is Google's [Gemma 4 E4B instruct](https://huggingface.co/google/gemma-4-E4B-it) with a LoRA fine-tune merged in,
 quantized for Apple silicon. It is tuned for [Harbor](https://github.com/adjad/Harbor), a local assistant for macOS, and is
@@ -57,6 +61,8 @@ that sends, deletes or spends.
   `say` voices, in Harbor's own request shapes. On these rows the loss includes a KL term (weight 0.5) toward base, so
   vision and hearing stay close to base.
 - **Held-out tests** were kept apart from the training rows by a strict overlap check.
+- **Training-data documentation** in the item-by-item form California's AB 2013 asks for:
+  [docs/training/AB2013.md](https://github.com/adjad/Harbor/blob/main/docs/training/AB2013.md).
 
 ## Quantization
 

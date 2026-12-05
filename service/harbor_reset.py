@@ -597,6 +597,28 @@ def _log(message: str) -> None:
     print(f"[reset] {message}", file=sys.stderr, flush=True)
 
 
+BACKEND_LOG = "moe-backend.log"
+
+
+def _clear_backend_log(fd: int = 1) -> None:
+    """Empty the app's backend log, which is this service's own stdout and stderr
+    (BackendManager.swift: moe-backend.log in the temporary folder, outside the home),
+    and remove the older copy it rotates to (.1). Emptied in place, so the service
+    keeps logging to it. Only a regular file of exactly that name is touched."""
+    with contextlib.suppress(AttributeError, OSError, ValueError):
+        if hasattr(fcntl, "F_GETPATH"):                 # macOS
+            raw = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+            path = Path(os.fsdecode(raw.split(b"\0", 1)[0]))
+        else:                                           # Linux
+            path = Path(os.readlink(f"/proc/self/fd/{fd}"))
+        if path.name != BACKEND_LOG or not stat.S_ISREG(os.fstat(fd).st_mode):
+            return
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path.with_name(BACKEND_LOG + ".1"))
+
+
 PHASES = ("started", "first-pass", "erased")
 
 
@@ -916,6 +938,7 @@ def resume_pending(home: Path | None = None, user_home: Path | None = None) -> d
                         doc["engine_cache"] = True
                 else:
                     sweep = erase_home(root, user_home, engine_caches=engine_stopped, trash_id=doc["id"])
+                    _clear_backend_log()
                     doc["full_pass"] = True
                     doc["pending"] = sweep["trashed"]
                     doc["engine_cache"] = engine_stopped

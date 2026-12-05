@@ -391,7 +391,7 @@ struct OverlayView: View {
                 ReportDraftCard(draft: model.report,
                                 title: model.report.snapshot?.key == "chat:none"
                                     ? "Report a problem" : "Report a problem with the last turn",
-                                save: { model.saveReport(model.report) })
+                                save: { model.saveReport(model.report) }, openLink: { NotchSettingsAbout.open($0) })
                     .padding(.top, 8)
             }
             if model.serviceDown { serviceDownCard }
@@ -1259,7 +1259,8 @@ struct OverlayView: View {
                 .padding(.vertical, -6)
                 if showDetails { debugLine(for: turn) }
                 if model.report.snapshot?.key == OverlayModel.reportKey(for: turn) {
-                    ReportDraftCard(draft: model.report, save: { model.saveReport(model.report) })
+                    ReportDraftCard(draft: model.report, save: { model.saveReport(model.report) },
+                                    openLink: { NotchSettingsAbout.open($0) })
                         .padding(.top, 4)
                         .id("report")
                 }

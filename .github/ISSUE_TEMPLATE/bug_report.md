@@ -4,6 +4,9 @@ about: Something in Harbor does not work as expected
 labels: bug
 ---
 
+<!-- Issues are public. Do not paste real mail, messages, names, addresses, phone numbers, API keys
+or tokens. Replace them with made-up ones. -->
+
 **What happened**
 
 **What you expected**

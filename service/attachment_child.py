@@ -55,6 +55,11 @@ from service.document_extract import _limit_self, is_locked_office
 
 MAX_INPUT_BYTES = 32 * 1024 * 1024
 MAX_PIXELS = 80_000_000
+# The only Pillow decoders a stranger's bytes may reach (Image.open's formats=): the common
+# picture formats (an iPhone's multi-picture JPEG opens as JPEG), and JPEG 2000 for the page
+# images of scanned PDFs. Rarer decoders (FPX, EPS, MIC, SPIDER, ...) are where Pillow's
+# worst bugs have been; anything else goes to macOS's sips, or is not read.
+PILLOW_FORMATS = ("JPEG", "PNG", "GIF", "WEBP", "TIFF", "BMP", "JPEG2000")
 # The app's own limit for one picture before anything is read from it.
 OVERVIEW_SIDE = 1568
 # What a large picture is normalized to before it is cut up.
@@ -534,9 +539,18 @@ def _through_sips(data: bytes, workdir: str):
         raise ValueError("That picture couldn't be read.") from None
     if done.returncode != 0 or not target.is_file():
         raise ValueError("That picture couldn't be read.")
-    image = Image.open(io.BytesIO(target.read_bytes()))
+    image = Image.open(io.BytesIO(target.read_bytes()), formats=("JPEG",))
     image.load()
     return image
+
+
+def _common_decoders_only() -> None:
+    """In this child, leave Pillow's format guessing only PILLOW_FORMATS, so a picture
+    pypdf opens inside a PDF (it passes no formats= for a JPEG stream) can't reach a rare
+    decoder either. An explicit formats= list (pypdf's own) still works."""
+    from PIL import Image
+    Image.init()
+    Image.ID[:] = [name for name in Image.ID if name in PILLOW_FORMATS]
 
 
 def _open_picture(data: bytes, workdir: str):
@@ -545,7 +559,7 @@ def _open_picture(data: bytes, workdir: str):
     with warnings.catch_warnings():
         warnings.simplefilter("error", Image.DecompressionBombWarning)
         try:
-            image = Image.open(io.BytesIO(data))
+            image = Image.open(io.BytesIO(data), formats=PILLOW_FORMATS)
             # Only the first frame of a GIF or multi-page TIFF: the first frame is the picture.
             if image.format == "JPEG":
                 image.draft("RGB", (MAX_WORKING_SIDE, MAX_WORKING_SIDE))
@@ -710,7 +724,7 @@ def ocr_images(name: str, data: bytes, workdir: str = "") -> dict:
                 if not pictures:
                     continue
                 try:
-                    width, height = Image.open(io.BytesIO(pictures[0].data)).size
+                    width, height = Image.open(io.BytesIO(pictures[0].data), formats=PILLOW_FORMATS).size
                 except Exception:  # noqa: BLE001 — size unknown: _open_picture decides whether it can be read
                     width = height = MAX_WORKING_SIDE
                 if max(width, height) < OCR_MIN_PICTURE_SIDE:
@@ -1614,6 +1628,8 @@ def main() -> None:
     try:
         if len(data) > MAX_INPUT_BYTES:
             raise ValueError("That file is too large for Harbor to read.")
+        if job in ("tiles", "ocr_images", "pdf_pages"):     # the jobs that decode pictures
+            _common_decoders_only()
         if job == "inspect":
             result = inspect(name, data)
         elif job == "tiles":

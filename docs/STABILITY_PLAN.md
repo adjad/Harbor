@@ -1,5 +1,9 @@
 # Harbor stability plan — toward a release build
 
+> **Working notes.** This page was written while Harbor was being built. It records plans,
+> measurements or decisions from that time and is not a statement of what Harbor does today.
+> For that, see the [README](../README.md) and the [privacy policy](../PRIVACY.md).
+
 Written 2026-08-09, after the performance pass. Goal: use Harbor daily without
 hitting bugs or glitches. Ordered by **how likely a real user is to hit it**,
 not by how interesting the fix is.

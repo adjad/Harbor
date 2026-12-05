@@ -38,7 +38,8 @@ MODEL_PAGES = 3             # pages per import the Study model may read; the res
 IMPORT_POSTS = 6            # paid POSTs per import, across those pages and their retries
 IMPORT_MODEL_S = 75.0       # all of one import's model work
 GENERATE_S = 100.0          # one /study/generate (its POSTs are capped by generate.MAX_POSTS)
-STOP_READING = ("missing", "rejected", "busy", "unreachable")   # no more pages go to the model
+STOP_READING = ("missing", "rejected", "busy", "unreachable",   # no more pages go to the model
+                "no_private_provider")
 # Long context (connector.long_context: the active Study model is Gemini). Same 120 s app
 # timeout; the model reads every school page it could not parse, 4 at a time.
 LONG_MODEL_PAGES = MAX_PAGES
