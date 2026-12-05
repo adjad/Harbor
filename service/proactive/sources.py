@@ -1787,9 +1787,10 @@ def chat_items(now: float | None = None, *, own: str | None = None,
     - Only chats the owner picked in Settings › Apps, and only while that app is
       connected and was read in this launch (chat_attention.platforms). The store holds
       nothing else; the selection is checked again here.
-    - Only lines written to the owner (chat_attention.addressed): a DM's incoming lines;
-      in a group or channel, a line that @mentions them or replies in their Slack thread.
-      Other people's chatter in a channel is never read. The owner's own lines are kept,
+    - Only lines written to the owner (chat_attention.addressed): a Slack or WhatsApp
+      DM's incoming lines; in a Slack group or channel, a line whose mention markup names
+      the owner's account id, or a reply in their thread. Never a Discord channel or a
+      WhatsApp group, never a bot. Other people's chatter is never read. The owner's own lines are kept,
       so a plain "yes" after a date still counts as handled (autoadd._confirmed).
     - Who wrote a line is the platform's own sender field (line_who), never a name in the text.
     - Lines are redacted the way a text's are (redact_summary_codes); `secret` comes
@@ -1810,7 +1811,7 @@ def chat_items(now: float | None = None, *, own: str | None = None,
         app = adapter.label if adapter is not None else pid
         picked = selection.selected(pid)
         held = [m for m in store.messages(pid) if m.channel_id in picked]
-        to_owner = chat_attention.addressed(held, chat_attention.owner_names(adapter))
+        to_owner = chat_attention.addressed(held)
         by_chat: dict[str, list] = {}
         for m in held:
             if now - window <= m.timestamp <= now + 300:

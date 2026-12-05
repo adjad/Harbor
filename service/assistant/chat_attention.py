@@ -29,9 +29,9 @@ DAILY_SOURCE_IDS). With no chat app connected and picked, every reader returns
 nothing without loading an adapter.
 
 Acting for the owner (service/proactive/autoadd.py) reads only what
-`addressed` returns, through proactive.sources.chat_items: a DM's incoming
-lines, and a group or channel line that @mentions the owner or replies in their
-Slack thread. It only adds events and deadlines, under its own yes
+`addressed` returns, through proactive.sources.chat_items: a Slack or WhatsApp
+DM's incoming lines, and a Slack group or channel line that mentions the owner's
+account id or replies in their thread. It only adds events and deadlines, under its own yes
 (acting "add_chats"). Follow-ups, holds and drafts never read chats, and
 proactive.sources.collect does not include them.
 """
@@ -151,32 +151,46 @@ def _sender(message) -> str:
     return "" if name.casefold() in {"me", "you"} else name
 
 
-def addressed(messages, owners: list[str]) -> set[str]:
-    """The message ids of the incoming lines written to the owner: every incoming
-    line of a DM; in a group or a channel, a line that @mentions the owner by name
-    or replies in a Slack thread the owner started or wrote in. Never noise
-    (sign-in codes, promotions). What acting for the owner may read (proactive
-    sources.chat_items); the rest of a group's chatter is never read there."""
+# Senders that are an app, not a person, even where a platform files them as a user.
+_APP_SENDERS = frozenset({"USLACKBOT"})
+
+
+def addressed(messages) -> set[str]:
+    """The message ids of the incoming lines written to the owner that acting for the
+    owner may read (proactive sources.chat_items). Stricter than `items`, which only
+    shows: here who wrote a line and whom it names must be the platform's own facts.
+
+    - A Slack or WhatsApp DM: every incoming line from a person.
+    - A Slack group or channel: only a line whose own mention markup names the owner's
+      account id (ChatMessage.mentions_owner, never a name in the text, so a lookalike
+      name counts for nothing), or a reply in a thread the owner started or wrote in.
+    - Never a Discord channel (Harbor reads Discord as a bot and does not know the
+      owner's own Discord id) or a WhatsApp group (its mentions carry no account id).
+    - Never an app or bot: Slack and Discord drop bot, app and webhook messages as they
+      read them; Slackbot and Harbor's own Discord bot are left out here too.
+    - Never noise (sign-in codes, promotions)."""
     from service.tools.imessage_tools import is_summary_noise_message
     owner_threads: dict[str, set[str]] = {}
     for m in messages:
-        if m.direction == "out":
+        if m.direction == "out" and m.platform == "slack":
             owner_threads.setdefault(m.channel_id, set()).add(_thread(m) or m.message_id.rpartition(":")[2])
     out = set()
     for m in messages:
         body = " ".join(str(m.text or "").split())
-        if m.direction != "in" or not body or is_summary_noise_message(f"{_sender(m) or 'Someone'}: {body}"):
+        if (m.direction != "in" or not body or m.sender_id in _APP_SENDERS
+                or str(m.sender_name or "").endswith("(your bot)")
+                or is_summary_noise_message(f"{_sender(m) or 'Someone'}: {body}")):
+            continue
+        if m.channel_kind == "dm":
+            if m.platform in ("slack", "whatsapp"):
+                out.add(m.message_id)
+            continue
+        if m.platform != "slack":
             continue
         thread = _thread(m)
-        if m.channel_kind == "dm" or _mentions_owner(body, owners) or (
-                thread and thread in owner_threads.get(m.channel_id, set())):
+        if m.mentions_owner is True or (thread and thread in owner_threads.get(m.channel_id, set())):
             out.add(m.message_id)
     return out
-
-
-def owner_names(adapter) -> list[str]:
-    """The owner's names: the Mac's, and their own on that app when known."""
-    return _owner_names() + _platform_owner_names(adapter)
 
 
 def _candidates(messages, owners: list[str], now: float, window: float):

@@ -412,8 +412,8 @@ def test_a_yes_turns_on_only_that_kind(setting):
     acting.set_kind("add", now=NOW + 10)
     assert acting.enabled("add") and acting.enabled("add_more") and acting.enabled("hold")
     assert not acting.enabled("follow_up")
-    assert read(setting)["covers"].keys() == {"hold", "add", "add_more", "add_chats"}
-    assert acting.pending() == ["follow_up"]
+    assert read(setting)["covers"].keys() == {"hold", "add", "add_more"}
+    assert acting.pending() == ["add_chats", "follow_up"]
     # Only later messages count, per action, and the safety rules are untouched.
     assert not acting.allows(NOW - 1, "add") and acting.allows(NOW + 11, "add")
     assert acting.still_ok("follow_up") is not None
@@ -857,6 +857,20 @@ def test_a_yes_from_before_actions_were_recorded_covers_nothing_and_is_asked_aga
     state = acting.state()
     assert state["asked"] is False and state["agreed"] == [] and state["new"] == acting.DOES
     assert acting.pending() == list(acting.ACTIONS)
+
+
+def test_the_inline_yes_to_adding_never_covers_picked_chats(setting):
+    """The question after an add card ("add things like this on its own?") never named chats:
+    its yes covers "add" and "add_more" only. "add_chats" needs the yes that names it."""
+    _client().put("/assistant/proactive/act/kind", json={"kind": "add"})
+    assert acting.enabled("add") and acting.enabled("add_more") and acting.kind_on("add")
+    import time
+    assert not acting.enabled("add_chats") and not acting.allows(time.time() + 60, "add_chats")
+    assert "add_chats" in acting.pending()
+    acting.set_kind("add", now=NOW + 20)                     # asked again: still not chats
+    assert not acting.enabled("add_chats")
+    acting.set_enabled(True, now=NOW + 30, only_new=True)    # "Yes, these too", which lists it
+    assert acting.enabled("add_chats")
 
 
 def test_an_action_added_after_the_yes_does_nothing_until_it_is_agreed_to(setting):

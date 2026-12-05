@@ -26,6 +26,7 @@ from tests.platform_test_home import require_isolated_harbor_home
 # folder is a temporary one (never the real ~/.moe).
 require_isolated_harbor_home()
 
+from service.assistant import chat_attention
 from service.memory import identity
 from service.paths import MOE_DIR
 from service.platforms import registry, selection, store
@@ -78,13 +79,17 @@ def clean_state(monkeypatch):
     registry._adapters.update(original)
     store._reset_for_tests()
     selection._reset_for_tests()
+    registry.sync_tool_availability()          # the chat tools hidden again, as before the test
+    selection._reset_for_tests()
     shutil.rmtree(MOE_DIR / "platforms", ignore_errors=True)
 
 
-def msg(platform, channel, kind, label, text, *, ago=600, sender="Jo Park", direction="in"):
+def msg(platform, channel, kind, label, text, *, ago=600, sender="Jo Park", direction="in",
+        mentions_owner=None, sender_id=None, url=""):
     return ChatMessage(platform=platform, channel_id=channel, channel_label=label, channel_kind=kind,
-                       sender_id="U" + sender[:3], sender_name=sender, direction=direction,
-                       timestamp=NOW - ago, text=text, message_id=f"{channel}:{NOW - ago:.6f}")
+                       sender_id=sender_id or "U" + sender[:3].upper(), sender_name=sender, direction=direction,
+                       timestamp=NOW - ago, text=text, message_id=f"{channel}:{NOW - ago:.6f}", url=url,
+                       mentions_owner=mentions_owner)
 
 
 def slack(text, channel="D300", **kw):
@@ -164,7 +169,8 @@ def test_without_an_app_nothing_matching_says_so_for_the_apps_searched():
 def test_chat_items_hold_only_lines_written_to_the_owner_from_picked_chats():
     connect([slack(f"Can you come to the design meeting {WHEN}?", ago=900),
              slack("Standup notes are in the doc", channel="C100", sender="Ari Moss", ago=800),
-             slack(f"@Robin can you join the planning session {WHEN}?", channel="C100", sender="Lee Fox", ago=700),
+             slack(f"@Robin Vale can you join the planning session {WHEN}?", channel="C100", sender="Lee Fox",
+                   ago=700, mentions_owner=True),
              slack("Pizza Friday!", channel="C200", sender="Ari Moss", ago=600)],
             [whatsapp(f"Dinner {WHEN}?"),
              whatsapp(f"Party {WHEN}", channel="15550000002@s.whatsapp.net", sender="Pat Ray")])
@@ -247,7 +253,8 @@ def test_without_the_chats_yes_nothing_is_added_and_no_card_is_made(tmp_path):
 
 
 def test_a_group_line_is_named_for_the_platforms_sender(tmp_path):
-    connect([slack(f"@Robin can you join the planning session {WHEN}?", channel="C100", sender="Lee Fox")], None)
+    connect([slack(f"@Robin Vale can you join the planning session {WHEN}?", channel="C100", sender="Lee Fox",
+                   mentions_owner=True)], None)
     out, writers, _ = step(tmp_path, sources.chat_items(NOW))
     [(_, plan)] = writers.calls
     assert plan["who"] == "Lee Fox in #design"
@@ -270,7 +277,7 @@ def test_only_items_chat_items_built_are_planned():
 
 def test_add_chats_is_its_own_consent_key_with_a_short_line():
     assert "add_chats" in acting.ACTIONS and "add_chats" in acting.SHORT
-    assert "add_chats" in acting.KIND_KEYS["add"]
+    assert all("add_chats" not in keys for keys in acting.KIND_KEYS.values())   # no inline yes grants it
     plan = {"source": "chats"}
     assert autoadd._action_of({}, plan) == autoadd.ACTION_CHATS == "add_chats"
 
@@ -285,3 +292,79 @@ def test_the_cycle_reads_chats_only_through_its_reader_and_never_fails_on_one():
     assert cycle._read_chats(broken, NOW, "me") == []
     [candidate] = cycle._chat_candidates([good])
     assert candidate["add_only"] and not candidate["result"]["sensitive"]
+
+
+# -- who may put something on the owner's calendar ---------------------------------------------
+
+def test_a_typed_name_or_a_lookalike_is_not_a_mention_of_the_owner(tmp_path):
+    # Slack stores <@owner-id> and a typed "@Robin Vale" as the same text; only the first
+    # carries mentions_owner (the adapter reads it from the id, tests/test_platform_slack.py).
+    connect([slack(f"@Robin Vale dinner {WHEN}?", channel="C100", sender="Robin Va1e", mentions_owner=False),
+             slack(f"@Robin Vale lunch {WHEN}?", channel="C100", sender="Lee Fox", ago=500)], None)
+    assert sources.chat_items(NOW) == []
+    _out, writers, _ = step(tmp_path, sources.chat_items(NOW))
+    assert writers.calls == []
+
+
+def test_apps_and_bots_never_reach_auto_add():
+    found = chat_attention.addressed([
+        slack(f"Reminder: dinner {WHEN}", sender="Slackbot", sender_id="USLACKBOT"),
+        msg("discord", "900", "channel", "#general", f"@Robin Vale dinner {WHEN}",
+            sender="Helper (your bot)", mentions_owner=True),
+    ])
+    assert found == set()
+
+
+def test_discord_channels_and_whatsapp_groups_are_never_read_for_acting():
+    # Harbor reads Discord as a bot (no owner id); WhatsApp group mentions carry no account id.
+    found = chat_attention.addressed([
+        msg("discord", "900", "channel", "#general", f"@Robin Vale dinner {WHEN}?", sender="Ari Moss",
+            mentions_owner=True),
+        msg("whatsapp", "1203@g.us", "group", "Family", f"@Robin Vale dinner {WHEN}?", sender="Pat Ray"),
+    ])
+    assert found == set()
+
+
+def test_slack_dms_whatsapp_dms_id_mentions_and_replies_in_the_owners_thread_are_read():
+    root = f"{NOW - 900:.6f}"
+    thread = f"https://example-team.slack.com/archives/C100/p1?thread_ts={root}&cid=C100"
+    records = [
+        slack(f"Dinner {WHEN}?", ago=800),
+        whatsapp(f"Dinner {WHEN}?", ago=700),
+        slack(f"<owner> lunch {WHEN}?", channel="C100", sender="Lee Fox", ago=600, mentions_owner=True),
+        slack("Draft is up", channel="C100", sender="Robin Vale", direction="out", ago=900),
+        slack(f"Review session {WHEN}?", channel="C100", sender="Ari Moss", ago=500, url=thread),
+        slack(f"Team lunch {WHEN}", channel="C100", sender="Ari Moss", ago=400),
+    ]
+    records[3] = ChatMessage(**{**records[3].to_dict(), "message_id": f"C100:{root}"})
+    found = chat_attention.addressed(records)
+    assert found == {records[0].message_id, records[1].message_id, records[2].message_id, records[4].message_id}
+
+
+# -- Ask: the same masking and own-source handling as Messages ---------------------------------
+
+def test_a_view_chats_result_is_masked_for_a_cloud_model_like_a_text(monkeypatch):
+    from service.safety import cloud_mask
+    connect([slack("Call me at +1 555 010 0199 about the launch", sender="Jo Park")], None)
+    out = view(query="launch")
+    assert "Jo Park" in out
+    monkeypatch.setattr(cloud_mask, "_names_cache", (0.0, ()))
+    masker = cloud_mask.Masker()
+    masker.seed_known_names()
+    masked = masker.mask(out)
+    assert "Jo Park" not in masked and "555 010 0199" not in masked
+    assert masker.unmask(masked) == out
+
+
+def test_view_chats_is_an_own_source_read_only_while_a_chat_app_is_connected():
+    from service.agent.loop import _ASK_OWN_SOURCE_READS
+    from service.platforms import registry as platforms
+    from service.tools.registry import tool_schemas
+    assert "view_chats" in _ASK_OWN_SOURCE_READS
+    platforms.sync_tool_availability()
+    offered = {s["function"]["name"] for s in tool_schemas(list(_ASK_OWN_SOURCE_READS))}
+    assert "view_chats" not in offered                 # nothing connected
+    connect([slack("hello")], None)
+    platforms.sync_tool_availability()
+    offered = {s["function"]["name"] for s in tool_schemas(list(_ASK_OWN_SOURCE_READS))}
+    assert "view_chats" in offered

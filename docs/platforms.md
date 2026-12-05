@@ -1025,17 +1025,31 @@ Auto-add (`service/proactive/autoadd.py`) can put an event or deadline from a
 picked chat on Calendar or Reminders, the same way it does from a text.
 
 - **What it reads.** `sources.chat_items` builds one item per picked chat
-  (`source="chats"`, id `chats:<digest>`). It holds only the lines written to
-  the owner (`chat_attention.addressed`): every incoming line of a DM, and in a
-  group or a channel only a line that @mentions the owner by name or replies in
-  their Slack thread. Other people's chatter is never read. The owner's own lines
-  are kept too, so a plain "yes" after a date still counts as handled.
+  (`source="chats"`, id `chats:<digest>`). It holds only the lines
+  `chat_attention.addressed` allows, which is stricter than what Needs you shows:
+  - a Slack or WhatsApp DM: every incoming line from a person;
+  - a Slack group or channel: only a line whose own mention markup names the
+    owner's account id (`ChatMessage.mentions_owner`, set by the Slack adapter
+    from `<@id>`, never from a name in the text, so a typed name or a lookalike
+    display name counts for nothing), or a reply in a thread the owner started
+    or wrote in;
+  - never a Discord channel (Harbor reads Discord as a bot and does not know the
+    owner's Discord id) and never a WhatsApp group (its mentions carry no
+    account id);
+  - never an app or a bot: Slack and Discord drop bot, app and webhook messages
+    as they read them, and Slackbot and Harbor's own Discord bot are left out
+    here too.
+  Other people's chatter is never read. The owner's own lines are kept too, so a
+  plain "yes" after a date still counts as handled.
 - **Who wrote it.** The platform's own sender field (`line_who`), never a name
   in the text. A group plan is named for that sender ("Lee Fox in #design").
 - **Its own yes.** A chat plan needs the action `add_chats`
-  (`acting.ACTIONS`). A yes given before it existed does not cover it: Harbor
-  asks once more, as it did for `add_more`. Without that yes nothing is added
-  and no card is made.
+  (`acting.ACTIONS`). A yes given before it existed does not cover it, and the
+  one-kind yes after an add card ("add things like this on its own?",
+  `acting.KIND_KEYS["add"]`) never grants it, because that question does not
+  name chats. Only a yes whose words list it grants it: the Settings switch, or
+  "Yes, these too" on the card that lists new actions. Without it nothing is
+  added and no card is made.
 - **Never a card, a summary or a reply.** The cycle passes chat items to
   auto-add only (`cycle._chat_candidates`), each `add_only` with the neutral
   reading. They are never triaged, so no model reads them for this. Every other
@@ -1045,6 +1059,13 @@ picked chat on Calendar or Reminders, the same way it does from a text.
 - **Undo** removes exactly what was added, as for texts. The "Harbor did this"
   card says where the date came from ("From Jo's Slack message today: …").
 - Unpicking a chat erases its messages, so it is gone from `chat_items` at once.
+- **What the record keeps.** Each add is recorded in the proactive store
+  (`$HARBOR_HOME/proactive/decisions.json`, `auto_added`) for Undo and so it is never added twice: the
+  event's title, the dated sentence as a quote of at most 160 characters, the
+  sender and chat name ("Lee Fox in #design"), the app, and the times. It is kept
+  90 days (`autoadd.KEEP_S`), like a text's, and unpicking the chat does not
+  remove it; Disconnect & erase does not either. The item's other lines (at most
+  300 characters each) live only in memory for the cycle and are never written.
 
 ## Tests
 

@@ -68,7 +68,7 @@ KINDS = ("calendar", "reminder", "hold", "follow_up", "draft")
 # before this existed (covers named every action) means every kind is on. A kind's yes writes
 # only its own keys; nothing else turns on.
 KIND_KEYS: dict[str, tuple[str, ...]] = {
-    "add": ("add", "add_more", "add_chats"),
+    "add": ("add", "add_more"),
     "hold": ("hold",),
     "follow_up": ("follow_up",),
 }
