@@ -2599,7 +2599,7 @@ struct FirstRunSetupView: View {
     @ViewBuilder private var knowYouStep: some View {
         if knowYouFinished {
             VStack(alignment: .leading, spacing: 0) {
-                OnboardingHeading(title: knowYou.profile.name.isEmpty ? "Thank you" : "Thank you, \(knowYou.profile.name)",
+                OnboardingHeading(title: knowYou.savedName.isEmpty ? "Thank you" : "Thank you, \(knowYou.savedName)",
                                   subtitle: "Harbor will put your answers to work. To change or erase any of them, "
                                       + "open About you in the Harbor window's Memory, or type /about in Ask.")
                 Label(knowYou.status.whereItLives, systemImage: knowYou.status.localOnly ? "lock.fill" : "cloud")

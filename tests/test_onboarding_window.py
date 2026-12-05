@@ -215,6 +215,15 @@ def test_know_you_summary_greets_only_a_saved_name():
     assert "model.savedName" in title and "model.profile.name" not in title
 
 
+def test_setup_thank_you_heading_greets_only_a_saved_name():
+    """A reopened window with About you finished and no name saved has the Mac
+    account's name suggested in profile.name; the heading must not thank them by it."""
+    setup = _sources()["FirstRunSetupView.swift"]
+    step = _body(setup, "private var knowYouStep: some View")
+    assert "knowYou.savedName" in step and "Thank you" in step
+    assert "knowYou.profile.name" not in step
+
+
 def test_reopened_window_leaves_the_model_alone():
     """Opened again from Permissions… or a Brief link, the window must not
     switch the model or run its test by itself."""
