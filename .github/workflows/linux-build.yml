@@ -137,7 +137,9 @@ jobs:
             experimental: true
     runs-on: ${{ matrix.runner }}
     continue-on-error: ${{ matrix.experimental }}
-    timeout-minutes: 40
+    # Room for every step to use its own limit: the model download, three launches
+    # for the questions, and three more if the tool question needs its retries.
+    timeout-minutes: 70
     env:
       # The pinned model (linux/engine.lock.json); checked against the packaged lock below.
       MODEL_REVISION: 675cff42a74c774d6cb76f76d8eacb49b48c9b93
@@ -147,6 +149,18 @@ jobs:
       MODEL_URL: https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf/resolve/675cff42a74c774d6cb76f76d8eacb49b48c9b93/gemma-4-E2B_q4_0-it.gguf
       HARBOR_MODEL_DIR: ${{ github.workspace }}/model-cache
       HARBOR_HOME: ${{ github.workspace }}/harbor-home
+      # The service's fixed replies for a turn the model did not answer (service/agent/loop.py,
+      # and the about text in service/hostplatform.py). They arrive as a normal answer with
+      # exit code 0, so the answer steps fail on any of these, one per line, as grep -iF reads it.
+      HARBOR_FALLBACK_PHRASES: |-
+        short on memory for that request
+        the lookup didn't return anything usable
+        too long for me to read in one go
+        is too small for Harbor's tools
+        I'm Harbor, running as the Linux build
+        I couldn't produce a reliable answer
+        I ran out of room working that one out
+        I don't have a reliable way to do that right now
     steps:
       - name: Download the package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -194,8 +208,11 @@ jobs:
         run: |
           test "$(stat -c %s "$HARBOR_MODEL_DIR/$MODEL_FILE")" = "$MODEL_SIZE"
           echo "$MODEL_SHA256  $HARBOR_MODEL_DIR/$MODEL_FILE" | sha256sum -c -
+      # The runner image's package index goes stale between image builds; without a
+      # refresh the install can ask for a package version the archive has dropped.
       - name: Install the window toolkit
         run: |
+          sudo apt-get update
           sudo apt-get install --no-install-recommends -y python3-gi gir1.2-gtk-4.0 xvfb xauth
       - name: harbor doctor
         run: |
@@ -206,6 +223,18 @@ jobs:
           answer="$RUNNER_TEMP/ask-answer.txt"
           "$HARBOR_PKG/bin/harbor" ask "Why is the sky blue? Answer in one sentence." | tee "$answer"
           grep -q '[^[:space:]]' "$answer"
+          phrases="$RUNNER_TEMP/fallback-phrases.txt"
+          printf '%s\n' "$HARBOR_FALLBACK_PHRASES" | sed '/^[[:space:]]*$/d' > "$phrases"
+          if grep -iF -f "$phrases" "$answer"; then
+            echo "harbor ask printed the service's fixed fallback reply above, not an answer from the model" >&2
+            exit 1
+          fi
+          # llama-server logs its timings after every generation; none means the engine never
+          # answered. engine.log is this launch's own log (an earlier one is kept as engine.log.1).
+          if ! grep -hF 'eval time =' "$HARBOR_HOME/logs/engine.log"; then
+            echo "No engine timing line (eval time =) in $HARBOR_HOME/logs/engine.log: the engine generated nothing for this answer" >&2
+            exit 1
+          fi
           {
             echo "### harbor ask ($MATRIX_ARCH)"
             echo '```'
@@ -221,25 +250,58 @@ jobs:
       - name: harbor window self-test
         timeout-minutes: 15
         run: |
-          xvfb-run -a "$HARBOR_PKG/bin/harbor" window --self-test "What is the capital of France? Answer in one word."
-      # Informational: tool use with the small model is not required to pass yet.
-      - name: Tool question (informational)
-        timeout-minutes: 15
-        continue-on-error: true
+          answer="$RUNNER_TEMP/window-answer.txt"
+          xvfb-run -a "$HARBOR_PKG/bin/harbor" window --self-test "What is the capital of France? Answer in one word." | tee "$answer"
+          phrases="$RUNNER_TEMP/fallback-phrases.txt"
+          printf '%s\n' "$HARBOR_FALLBACK_PHRASES" | sed '/^[[:space:]]*$/d' > "$phrases"
+          if grep -iF -f "$phrases" "$answer"; then
+            echo "The window self-test printed the service's fixed fallback reply above, not an answer from the model" >&2
+            exit 1
+          fi
+      # A product no small model works out in its head. An attempt passes when harbor ask
+      # reported the calculator being called (its "[Using calculate…]" status line) and
+      # the answer holds the exact product: the tool was offered, called, and its result
+      # used. This checks that path, not whether the model chooses a tool unprompted, so
+      # the question names the tool and the engine runs at temperature 0 (its most likely
+      # word each time, not a draw). The prompt still differs a little from launch to
+      # launch, so a miss gets two more tries; three misses fail the job.
+      - name: Tool question
+        timeout-minutes: 20
+        env:
+          MATRIX_ARCH: ${{ matrix.arch }}
+          HARBOR_ENGINE_TEMPERATURE: "0"
         run: |
-          set +e
-          "$HARBOR_PKG/bin/harbor" ask "What is 17 times 23? Use the calculator." > "$RUNNER_TEMP/tool-answer.txt" 2>&1
-          status=$?
-          echo "Exit code: $status"
-          tail -n 40 "$RUNNER_TEMP/tool-answer.txt"
+          expected=442789883
+          passed=0
+          for attempt in 1 2 3; do
+            answer="$RUNNER_TEMP/tool-answer-$attempt.txt"
+            status=0
+            "$HARBOR_PKG/bin/harbor" ask "Use the calculate tool to work out 48271 * 9173, then tell me the result." > "$answer" 2> "$answer.err" || status=$?
+            echo "Attempt $attempt: exit code $status"
+            tail -n 20 "$answer.err"
+            tail -n 20 "$answer"
+            # One number in the answer must be the product: 442,789,883 or 442789883 (or
+            # with .00). Digits that only sit inside a longer number do not count.
+            hits="$(grep -oE '[0-9][0-9,.]*[0-9]' "$answer" | sed -E 's/[.]0+$//; s/[,.]//g' | grep -cx "$expected" || true)"
+            if grep -qF '[Using calculate' "$answer.err"; then used=1; else used=0; fi
+            echo "Attempt $attempt: calculator called: $used, answers holding $expected: ${hits:-0}"
+            if [ "$status" = 0 ] && [ "$used" = 1 ] && [ "${hits:-0}" -ge 1 ]; then
+              passed=$attempt
+              break
+            fi
+          done
           {
-            echo "### Tool question (informational, does not fail the job)"
-            echo "Exit code: $status"
+            echo "### Tool question ($MATRIX_ARCH)"
+            if [ "$passed" = 0 ]; then
+              echo "No attempt out of 3 called the calculator and gave $expected."
+            else
+              echo "Attempt $passed of 3 called the calculator and gave $expected."
+            fi
             echo '```'
-            tail -n 40 "$RUNNER_TEMP/tool-answer.txt"
+            tail -n 20 "$answer"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          exit 0
+          test "$passed" != 0
       - name: Upload Harbor logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

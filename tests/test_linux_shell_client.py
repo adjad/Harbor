@@ -303,8 +303,16 @@ def test_self_test_start_failure():
 class _FakeLauncher:
     service_port, app_key = 1234, "k" * 64
 
-    def __init__(self):
+    def __init__(self, exited=None):
         self.stopped = 0
+        self.checked = 0
+        self.waits = []
+        self._exited = exited
+
+    def exited(self, wait=0):
+        self.checked += 1
+        self.waits.append(wait)
+        return self._exited
 
     def stop(self):
         self.stopped += 1
@@ -320,6 +328,27 @@ class _FakeClient:
         state = TurnState()
         for event in ({"type": "session", "id": "s-9"}, {"type": "delta", "text": question.upper()},
                       {"type": "done"}):
+            on_event(state, state.apply(event), event)
+        return state
+
+
+class _CutOffClient(_FakeClient):
+    """The connection drops mid-answer, as Client.ask reports it."""
+
+    def ask(self, question, *, session_id=None, on_event=None, cancelled=None):
+        state = TurnState()
+        for event in ({"type": "session", "id": "s-9"}, {"type": "delta", "text": "Half"}):
+            on_event(state, state.apply(event), event)
+        state.status = "Connection to the service ended: [Errno 104] Connection reset by peer"
+        return state
+
+
+class _ErrorClient(_FakeClient):
+    """The service itself reports that the turn failed."""
+
+    def ask(self, question, *, session_id=None, on_event=None, cancelled=None):
+        state = TurnState()
+        for event in ({"type": "error", "message": "The engine is busy."}, {"type": "done"}):
             on_event(state, state.apply(event), event)
         return state
 
@@ -365,3 +394,84 @@ def test_backend_start_failure_reaches_the_window():
     backend.thread.join(5)
     assert controller.state == window.FAILED
     assert "the engine exited" in view.shown[-1][1]
+
+
+def _backend(controller, fake, client_factory):
+    lock = threading.Lock()
+
+    def post(fn, *args):
+        with lock:
+            fn(*args)
+    backend = window.Backend(controller, lambda say: fake, post, client_factory=client_factory)
+    controller.ask = backend.ask
+    return backend, lock
+
+
+def test_backend_stops_when_the_service_has_exited(tmp_path):
+    log = tmp_path / "service.log"
+    log.write_text("starting\nKilled by an invented signal\n")
+    controller, view, _, out = _controller(self_test="q")
+    fake = _FakeLauncher(exited=LaunchError("Harbor's service stopped (exit code 137)", log))
+    backend, _ = _backend(controller, fake, _CutOffClient)
+    backend.begin()
+    backend.thread.join(5)
+    assert not backend.thread.is_alive()                   # left the loop on its own
+    assert fake.checked == 1 and fake.stopped == 1         # and stopped the engine too
+    transcript, status, can_send = view.shown[-1]
+    assert controller.state == window.FAILED and not can_send
+    assert status == ("Harbor's service stopped (exit code 137). "
+                      "Close this window and start Harbor again.")
+    assert "Harbor:\nHalf" in transcript
+    assert "Log:\nstarting\nKilled by an invented signal" in transcript
+    assert not controller.send("anything else")
+    assert view.finished == [EXIT_CUT_OFF]
+    assert out[-1].startswith("self-test failed: Harbor's service stopped (exit code 137)")
+    assert "Killed by an invented signal" in out[-1]
+
+
+def test_backend_cut_off_with_both_children_alive_stays_ready():
+    controller, view, _, _ = _controller()
+    fake = _FakeLauncher()
+    backend, lock = _backend(controller, fake, _CutOffClient)
+    backend.begin()
+    _wait_for(lambda: controller.state == window.READY)
+    with lock:
+        controller.send("hello")
+    _wait_for(lambda: controller.state == window.READY and len(controller.entries) == 2)
+    transcript, status, can_send = view.shown[-1]
+    assert can_send and transcript.endswith("Harbor:\nHalf")
+    assert status == ("The answer was cut off. "
+                      "Connection to the service ended: [Errno 104] Connection reset by peer")
+    assert fake.waits == [1] and fake.stopped == 0     # a dropped stream gets a moment
+    with lock:
+        assert controller.send("again")                    # still answering
+    _wait_for(lambda: len(controller.entries) == 4)
+    backend.shutdown()
+    assert fake.stopped >= 1
+
+
+def test_backend_gives_the_engine_only_a_moment_after_an_error_from_the_service():
+    controller, view, _, _ = _controller()
+    fake = _FakeLauncher()
+    backend, lock = _backend(controller, fake, _ErrorClient)
+    backend.begin()
+    _wait_for(lambda: controller.state == window.READY)
+    with lock:
+        controller.send("hello")
+    _wait_for(lambda: controller.state == window.READY and len(controller.entries) == 2)
+    assert fake.waits == [0.2] and fake.stopped == 0    # the service is alive; the engine may be going
+    backend.shutdown()
+
+
+def test_backend_does_not_check_the_children_after_a_normal_answer():
+    controller, view, _, _ = _controller()
+    fake = _FakeLauncher(exited=LaunchError("Harbor's service stopped (exit code 1)"))
+    backend, lock = _backend(controller, fake, _FakeClient)
+    backend.begin()
+    _wait_for(lambda: controller.state == window.READY)
+    with lock:
+        controller.send("hello")
+    _wait_for(lambda: controller.entries[-1] == ("Harbor", "HELLO"))
+    assert controller.state == window.READY and view.shown[-1][1] == "Ready."
+    assert fake.checked == 0
+    backend.shutdown()
