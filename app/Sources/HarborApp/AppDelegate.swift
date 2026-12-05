@@ -3322,6 +3322,22 @@ extension AppDelegate {
                      "A composed brief frees the prompt queue")
         delegate.model.newChat()
         precondition(delegate.model.brief != nil, "New chat keeps the brief")
+        // New chat (⌘N, the X, Ask about this) while a refresh is composing: the
+        // summary is the Brief's, so it keeps running, keeps its spinner and its
+        // place in front of prompts, and lands with its saved chat.
+        let earlier = delegate.model.brief?.receivedAt
+        delegate.model.runDailySummary()
+        delegate.model.newChat()
+        precondition(delegate.model.briefComposing && delegate.model.willQueuePrompt,
+                     "New chat keeps a summary being composed")
+        for _ in 0..<100 {
+            if !delegate.model.briefComposing { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        precondition(!delegate.model.briefComposing && delegate.model.brief?.receivedAt != earlier
+                     && delegate.model.brief?.sessionId == "fixture",
+                     "A summary composing through New chat still lands, with its saved chat")
+        precondition(!delegate.model.willQueuePrompt, "The landed summary frees the prompt queue")
         delegate.model.reset()
         print("PASS: AppDelegate Daily Summary during dismissal completes")
     }

@@ -216,3 +216,37 @@ def test_a_screen_capture_that_lands_late_is_dropped_like_a_late_file_read():
     legacy = front[front.index("cancelAttachmentRead()"):]
     assert legacy.index("let id = attachmentReadID") < legacy.index(
         "guard let self, self.attachmentReadID == id else { return }") < legacy.index("self.look {")
+
+
+def test_new_chat_keeps_a_summary_being_composed():
+    """New chat (⌘N, the X, the switcher, Ask about this) ran the full reset: it
+    gave the summary a new id and cleared its dispatch, so a brief still being
+    composed was thrown away when it landed, its spinner stopped and prompts no
+    longer waited behind it. The summary is the Brief's, not the chat's."""
+    model = swift("OverlayModel.swift")
+    assert "reset(keepingSummary: true)" in body(model, "func newChat() {")
+    reset = body(model, "func reset(keepingSummary: Bool = false) {")
+    assert "let summaryKept = keepingSummary && dailySummaryRunning" in reset
+    kept = reset[reset.index("if summaryKept {"):]
+    # Kept: only the chat's own prompts go. Otherwise the full reset, as before.
+    assert kept.index("submissionState.resetPrompts()") < kept.index("} else {") \
+        < kept.index("dailySummaryID = UUID()") < kept.index("submissionState.reset()")
+    for line in ("dailySummaryRunning = false", "briefComposing = false"):
+        assert kept.index("} else {") < kept.index(line), line
+    # The sync progress is the summary's while it runs.
+    assert "if !summaryKept { stopSyncProgress() }" in reset
+    assert "stopSyncProgress()" not in reset.replace("if !summaryKept { stopSyncProgress() }", "")
+    # Only New chat keeps it: Reset Harbor's and the checks' resets stay full.
+    sources = "".join(path.read_text() for path in SWIFT.rglob("*.swift"))
+    assert sources.count("reset(keepingSummary: true)") == 1
+    queue = swift("PromptQueue.swift")
+    prompts = body(queue, "mutating func resetPrompts() {")
+    assert "if case .prompt = active?.work { active = nil }" in prompts
+    assert "held = false" in prompts and "queued.removeAll(keepingCapacity: false)" in prompts
+    # The native check composes through New chat and sees the brief land.
+    delegate = swift("AppDelegate.swift")
+    check = body(delegate, "static func checkSummaryDuringDismissal() async {")
+    through = check[check.index("let earlier = delegate.model.brief?.receivedAt"):]
+    assert through.index("delegate.model.runDailySummary()") < through.index("delegate.model.newChat()") \
+        < through.index('"New chat keeps a summary being composed"')
+    assert 'delegate.model.brief?.sessionId == "fixture"' in through

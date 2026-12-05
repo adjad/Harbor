@@ -1190,7 +1190,7 @@ final class OverlayModel: ObservableObject {
         }
         archiveCurrentChat()
         sessionId = ""
-        reset()
+        reset(keepingSummary: true)
         // The chat just left belongs in the switcher now.
         refreshRecentChats()
     }
@@ -1917,7 +1917,11 @@ final class OverlayModel: ObservableObject {
         attachedLabel = "Image"
     }
 
-    func reset() {
+    /// `keepingSummary`: New chat. A daily summary being composed is the Brief's,
+    /// not the chat's: it keeps running, with its spinner, its sync progress and
+    /// its place in front of prompts sent after it. Every other reset is full.
+    func reset(keepingSummary: Bool = false) {
+        let summaryKept = keepingSummary && dailySummaryRunning
         removeAttachment()
         onResetCorpus()
         // A report belongs to the conversation being left.
@@ -1925,16 +1929,20 @@ final class OverlayModel: ObservableObject {
         streamTask?.cancel()
         streamTask = nil
         pending = nil
-        dailySummaryID = UUID()
-        dailySummaryRunning = false
-        briefComposing = false
-        submissionState.reset()
+        if summaryKept {
+            submissionState.resetPrompts()
+        } else {
+            dailySummaryID = UUID()
+            dailySummaryRunning = false
+            briefComposing = false
+            submissionState.reset()
+        }
         setAside.reset()
         heldForStartup = []
         notReadyRetry?.cancel(); notReadyRetry = nil
         researchDispatchID = nil
         syncQueue()
-        stopSyncProgress()
+        if !summaryKept { stopSyncProgress() }
         input = ""; answer = ""; answerRollStart = nil; reasoning = ""; activity = []
         routeSource = ""; statusText = ""
         clearAttachmentState(); messageDraft = nil; phase = .idle
