@@ -159,12 +159,14 @@ def test_ordinary_files_are_unchanged(full_access, tmp_path):
     "python3 tidy.py", "/usr/bin/python3 x.py", "bash run.sh", "zsh -c 'ls'", "node a.js",
     "osascript a.scpt", "curl https://example.com", "env FOO=1 ls", "xargs rm", "open -a Mail",
     "ls && python3 x.py", "ls | tee out", "FOO=1 ls", "perl -e 1", "ruby a.rb",
+    # A grant on git or brew would cover `git -c alias.x=!cmd x` and `brew sh --cmd=...`.
+    "git status", "brew list",
 ])
 def test_interpreters_and_compound_commands_are_never_grantable(cmd):
     assert not grants.is_grantable("run_shell", {"cmd": cmd}), cmd
 
 
-@pytest.mark.parametrize("cmd", ["ls -la", "git status", "brew list", "touch notes.md"])
+@pytest.mark.parametrize("cmd", ["ls -la", "mkdir -p notes", "/bin/mv a.txt b.txt", "touch notes.md"])
 def test_plain_programs_stay_grantable(cmd):
     assert grants.is_grantable("run_shell", {"cmd": cmd})
 
