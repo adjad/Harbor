@@ -132,13 +132,64 @@ struct SwarmLifecycleChecks {
         }
         check(lostThenRefused == .noReply && calls == 2,
               "first try threw, retry refused: the refusal says nothing about the first try")
-        check(HarborClient.approvalDelivery(.ended, firstTryThrew: true) == .unconfirmed
-              && HarborClient.approvalDelivery(.ended, firstTryThrew: false) == .ended
-              && HarborClient.approvalDelivery(.delivered, firstTryThrew: true) == .delivered
-              && HarborClient.approvalDelivery(.delivered, firstTryThrew: false) == .delivered
-              && HarborClient.approvalDelivery(.lost, firstTryThrew: true) == .noReply
-              && HarborClient.approvalDelivery(.lost, firstTryThrew: false) == .lost
-              && HarborClient.approvalDelivery(nil, firstTryThrew: true) == .noReply, "the mapping, case by case")
+        check(HarborClient.approvalDelivery(.ended, thrownTryMayHaveLanded: true) == .unconfirmed
+              && HarborClient.approvalDelivery(.ended, thrownTryMayHaveLanded: false) == .ended
+              && HarborClient.approvalDelivery(.delivered, thrownTryMayHaveLanded: true) == .delivered
+              && HarborClient.approvalDelivery(.delivered, thrownTryMayHaveLanded: false) == .delivered
+              && HarborClient.approvalDelivery(.lost, thrownTryMayHaveLanded: true) == .noReply
+              && HarborClient.approvalDelivery(.lost, thrownTryMayHaveLanded: false) == .lost
+              && HarborClient.approvalDelivery(nil, thrownTryMayHaveLanded: true) == .noReply
+              && HarborClient.approvalDelivery(nil, thrownTryMayHaveLanded: false) == .lost,
+              "the mapping, case by case")
+
+        // Only a connection that never opened provably delivered nothing (as for a
+        // draft text). A first try that couldn't connect, then ok false, is the
+        // service's own no; a first try that timed out, then ok false, may have
+        // been taken.
+        check(!HarborClient.mayHaveReachedService(URLError(.cannotConnectToHost))
+              && HarborClient.mayHaveReachedService(URLError(.timedOut))
+              && HarborClient.mayHaveReachedService(URLError(.networkConnectionLost))
+              && HarborClient.mayHaveReachedService(Down()), "which thrown tries may have reached the service")
+        calls = 0
+        let neverConnectedThenGone = await HarborClient.approvalWithOneRetry(pause: 0) {
+            calls += 1
+            if calls == 1 { throw URLError(.cannotConnectToHost) }
+            return approval(["ok": false, "error": "no pending action for that id"])
+        }
+        check(neverConnectedThenGone == .ended && calls == 2,
+              "first try never connected, retry ok false: the request had ended, nothing was done")
+        calls = 0
+        let timedOutThenGone = await HarborClient.approvalWithOneRetry(pause: 0) {
+            calls += 1
+            if calls == 1 { throw URLError(.timedOut) }
+            return approval(["ok": false, "error": "no pending action for that id"])
+        }
+        check(timedOutThenGone == .unconfirmed && calls == 2,
+              "first try timed out, retry ok false: the first try may have taken it")
+        calls = 0
+        let neverConnectedThenRefused = await HarborClient.approvalWithOneRetry(pause: 0) {
+            calls += 1
+            if calls == 1 { throw URLError(.cannotConnectToHost) }
+            return HarborClient.approvalDelivery(status: 503, body: Data())
+        }
+        check(neverConnectedThenRefused == .lost && calls == 2, "never connected, then refused: it never arrived")
+        calls = 0
+        let neverConnectedTwice = await HarborClient.approvalWithOneRetry(pause: 0) {
+            calls += 1
+            throw URLError(.cannotConnectToHost)
+        }
+        check(neverConnectedTwice == .lost && calls == 2
+              && !HarborClient.allowMayHaveLanded(before: false, approved: true, after: neverConnectedTwice),
+              "an Allow whose every try never connected never landed: the card comes back unmarked")
+        calls = 0
+        let neverConnectedThenTimedOut = await HarborClient.approvalWithOneRetry(pause: 0) {
+            calls += 1
+            let code: URLError.Code = calls == 1 ? .cannotConnectToHost : .timedOut
+            throw URLError(code)
+        }
+        check(neverConnectedThenTimedOut == .noReply && calls == 2
+              && HarborClient.allowMayHaveLanded(before: false, approved: true, after: neverConnectedThenTimedOut),
+              "a retry that timed out may have landed: the card comes back marked")
 
         // A card an Allow left unanswered (`.noReply`) comes back, and the service
         // may take that Allow later and run the action. A second tap then finds

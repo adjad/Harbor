@@ -677,11 +677,11 @@ final class HarborClient {
     enum ApprovalDelivery: Equatable {
         /// The request that raised the card took it.
         case delivered
-        /// The service answered on the first try that no running request holds
-        /// that action (its turn ended, or the service restarted): no answer can
-        /// reach it now, and this one didn't. For a card an earlier Allow left
-        /// unanswered it reads as `.unconfirmed` instead
-        /// (approvalDelivery(_:earlierAllowUnanswered:)).
+        /// The service answered that no running request holds that action (its
+        /// turn ended, or the service restarted), on the first try or on a retry
+        /// after a first try that never connected: no answer can reach it now, and
+        /// this one didn't. For a card an earlier Allow left unanswered it reads as
+        /// `.unconfirmed` instead (approvalDelivery(_:earlierAllowUnanswered:)).
         case ended
         /// No request is waiting on the action any more, but a reply was lost
         /// before the service said so: this answer's first try (a timeout while
@@ -691,7 +691,8 @@ final class HarborClient {
         /// never offered again.
         case unconfirmed
         /// The service refused it (a 4xx or 5xx: its approve route refuses before
-        /// it takes an answer): the card can be answered again.
+        /// it takes an answer), or no try ever connected: it never arrived, and the
+        /// card can be answered again.
         case lost
         /// No reply came to a try that may have reached the service, and no later
         /// reply settled it. The card can be answered again, but the service may
@@ -708,15 +709,25 @@ final class HarborClient {
         return (obj?["ok"] as? Bool) == false ? .ended : .delivered
     }
 
-    /// What the reply read means, given which try got it. The service resolves an
-    /// action once (service/agent/approver.py resolve), so a retry can never run it
-    /// twice, but its "no pending action" after a first try that threw is no proof
-    /// nothing ran: the lost reply may have followed the service taking the answer.
-    /// Nor is a refusal of the retry proof the first try was never taken. Nil
-    /// (both tries threw) is `.noReply`.
-    nonisolated static func approvalDelivery(_ reply: ApprovalDelivery?, firstTryThrew: Bool) -> ApprovalDelivery {
-        guard let reply else { return .noReply }
-        guard firstTryThrew else { return reply }
+    /// Whether a try that threw may still have reached the service. Only a
+    /// connection that never opened provably delivered nothing (as for a draft text,
+    /// draftSendLost); a timeout or a connection lost mid-request may follow the
+    /// service taking the request.
+    nonisolated static func mayHaveReachedService(_ error: Error) -> Bool {
+        (error as? URLError)?.code != .cannotConnectToHost
+    }
+
+    /// What the reply read means, given what became of the tries that threw before
+    /// it (`reply` nil: every try threw). The service resolves an action once
+    /// (service/agent/approver.py resolve), so a retry can never run it twice, but
+    /// its "no pending action" after a try that may have reached the service is no
+    /// proof nothing ran: the lost reply may have followed the service taking the
+    /// answer. Nor is a refusal of the retry proof that try was never taken. Tries
+    /// that never connected (mayHaveReachedService) change nothing.
+    nonisolated static func approvalDelivery(_ reply: ApprovalDelivery?,
+                                             thrownTryMayHaveLanded: Bool) -> ApprovalDelivery {
+        guard let reply else { return thrownTryMayHaveLanded ? .noReply : .lost }
+        guard thrownTryMayHaveLanded else { return reply }
         switch reply {
         case .ended: return .unconfirmed
         case .lost: return .noReply
@@ -741,16 +752,20 @@ final class HarborClient {
     }
 
     /// Sends the approval answer at most twice (readWithOneRetry) and reads it with
-    /// approvalDelivery(_:firstTryThrew:).
+    /// approvalDelivery(_:thrownTryMayHaveLanded:).
     nonisolated static func approvalWithOneRetry(pause: TimeInterval = 0.5,
                                                  _ send: () async throws -> ApprovalDelivery) async -> ApprovalDelivery {
-        var tries = 0
+        var thrownTryMayHaveLanded = false
         let reply: ApprovalDelivery? = await readWithOneRetry(pause: pause) {
-            tries += 1
-            return try await send()
+            do {
+                return try await send()
+            } catch {
+                // A try that never connected delivered nothing; any other may have.
+                if mayHaveReachedService(error) { thrownTryMayHaveLanded = true }
+                throw error
+            }
         }
-        // A reply on the second try means the first one threw.
-        return approvalDelivery(reply, firstTryThrew: tries > 1)
+        return approvalDelivery(reply, thrownTryMayHaveLanded: thrownTryMayHaveLanded)
     }
 
     /// Ask's line once no request is waiting on the card (`.ended`, `.unconfirmed`);

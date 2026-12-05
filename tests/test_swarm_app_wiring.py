@@ -67,11 +67,23 @@ def test_a_lost_approval_brings_the_card_back_and_results_are_retried():
     # timeout while the model is busy). The retry then finds nothing pending:
     # that is `.unconfirmed` (the action may have run), never `.ended`.
     retry = _body(client, "nonisolated static func approvalWithOneRetry(")
-    assert "readWithOneRetry(pause: pause)" in retry and "tries += 1" in retry
-    assert "approvalDelivery(reply, firstTryThrew: tries > 1)" in retry
-    mapping = _body(client, "nonisolated static func approvalDelivery(_ reply: ApprovalDelivery?, firstTryThrew: Bool)")
-    assert "guard let reply else { return .noReply }" in mapping
+    assert "readWithOneRetry(pause: pause)" in retry
+    # Each thrown try's error is read: a connection that never opened
+    # (cannotConnectToHost, as for a draft text in draftSendLost) delivered
+    # nothing, so it neither turns a retry's "no pending action" into
+    # `.unconfirmed` nor marks the card.
+    assert "if mayHaveReachedService(error) { thrownTryMayHaveLanded = true }" in retry
+    assert retry.index("if mayHaveReachedService(error)") < retry.index("throw error")
+    assert "approvalDelivery(reply, thrownTryMayHaveLanded: thrownTryMayHaveLanded)" in retry
+    assert "tries > 1" not in retry, "a thrown try counts only if it may have reached the service"
+    reached = _body(client, "nonisolated static func mayHaveReachedService(_ error: Error) -> Bool")
+    assert "(error as? URLError)?.code != .cannotConnectToHost" in reached
+    mapping = _body(client, "nonisolated static func approvalDelivery(_ reply: ApprovalDelivery?,")
+    assert "thrownTryMayHaveLanded: Bool) -> ApprovalDelivery {" in client
+    assert "guard let reply else { return thrownTryMayHaveLanded ? .noReply : .lost }" in mapping
+    assert "guard thrownTryMayHaveLanded else { return reply }" in mapping
     assert "case .ended: return .unconfirmed" in mapping and "case .lost: return .noReply" in mapping
+    assert "firstTryThrew" not in client
     notice = _body(client, "nonisolated static func approvalGoneNotice(_ delivery: ApprovalDelivery, approved: Bool)")
     assert 'case .ended: return "That request had already ended, so nothing was done."' in notice
     assert "case .unconfirmed: return approved ? approvalMayHaveRun : approvalDeclineSlow" in notice

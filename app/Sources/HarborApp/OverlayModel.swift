@@ -1485,13 +1485,14 @@ final class OverlayModel: ObservableObject {
             if let gone = HarborClient.approvalGoneNotice(delivery, approved: approved || p.allowMayHaveLanded) {
                 // No running request is waiting on this card any more, so another
                 // answer can't reach it and the card stays down. `.ended`: the
-                // service said so on this tap's first try and no Allow for the card
-                // ever went unanswered, so the action never ran. `.unconfirmed`: a
-                // reply was lost before the service said so (this tap's first try,
-                // or an earlier Allow for the card), so that answer most likely got
-                // there and, if it allowed the action, the action may already have
-                // run; Ask says to check, never that nothing was done. A turn still
-                // streaming settles Ask itself.
+                // service said so with no earlier try of this tap that could have
+                // reached it (the first try answered, or never connected) and no
+                // Allow for the card ever went unanswered, so the action never
+                // ran. `.unconfirmed`: a reply was lost before the service
+                // said so (this tap's first try, or an earlier Allow for the card),
+                // so that answer most likely got there and, if it allowed the
+                // action, the action may already have run; Ask says to check, never
+                // that nothing was done. A turn still streaming settles Ask itself.
                 if !self.submissionState.isActive { self.phase = .idle }
                 self.showTransientNotice(gone, duration: delivery == .unconfirmed ? 10 : 8)
                 return
