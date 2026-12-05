@@ -3,9 +3,10 @@ Mac with no roles of its own and only Harbor's tuned Gemma on disk must not be p
 import pytest
 
 from service import config
-from service.engine import mode
+from service.engine import downloads, mode
 from service.setup import catalog
 
+REAL_CHECK_FAILED = downloads.check_failed
 BASE, TUNED, PRE = catalog.GEMMA_E4B_MTP.id, catalog.GEMMA_E4B_HARBOR.id, catalog.GEMMA_E4B_HARBOR_PRERELEASE.id
 ROLES = {"fast": BASE, "agent": BASE, "general": BASE, "vision": BASE, "coder": "Some-Coder"}
 
@@ -14,6 +15,9 @@ ROLES = {"fast": BASE, "agent": BASE, "general": BASE, "vision": BASE, "coder": 
 def engine(tmp_path, monkeypatch):
     monkeypatch.setattr(mode, "is_bundled", lambda: True)
     monkeypatch.setattr(mode, "engine_data_dir", lambda: tmp_path)
+    # The pinned-file check hashes multi-GB files; these folders are dummies, so it is stubbed
+    # here and exercised for real in the tests that name it.
+    monkeypatch.setattr(downloads, "check_failed", lambda model_id, *, cached_only=False: None)
 
     def put(model_id, owner="Neo-Arid"):
         folder = tmp_path / "models" / owner / model_id
@@ -49,6 +53,31 @@ def test_the_tuned_gemma_wins_over_e2b_when_both_are_there(engine):
     engine(catalog.GEMMA_E2B_MTP.id, owner="Jundot")
     engine(TUNED)
     assert _resolved()["agent"] == TUNED
+
+
+def test_an_e2b_folder_that_fails_the_pinned_file_check_is_not_chosen(engine, monkeypatch):
+    # Harbor refuses these files in setup, so the roles must not be moved onto them.
+    engine(catalog.GEMMA_E2B_MTP.id, owner="Jundot")
+    monkeypatch.setattr(downloads, "check_failed", REAL_CHECK_FAILED)     # the real check, on dummy files
+    assert downloads.check_failed(catalog.GEMMA_E2B_MTP.id, cached_only=True) is not None
+    assert _resolved()["fast"] == BASE
+
+
+def test_a_pinned_folder_that_passes_the_check_is_still_chosen(engine, monkeypatch):
+    engine(catalog.GEMMA_E2B_MTP.id, owner="Jundot")
+    asked = []
+    monkeypatch.setattr(downloads, "check_failed",
+                        lambda model_id, *, cached_only=False: asked.append((model_id, cached_only)))
+    assert _resolved()["fast"] == catalog.GEMMA_E2B_MTP.id
+    assert asked == [(catalog.GEMMA_E2B_MTP.id, True)]      # cached_only: config never hashes a 3.7 GB file
+
+
+def test_a_failing_tuned_gemma_leaves_e2b_to_be_chosen(engine, monkeypatch):
+    engine(catalog.GEMMA_E2B_MTP.id, owner="Jundot")
+    engine(TUNED)
+    monkeypatch.setattr(downloads, "check_failed",
+                        lambda model_id, *, cached_only=False: "mismatch" if model_id == TUNED else None)
+    assert _resolved()["agent"] == catalog.GEMMA_E2B_MTP.id
 
 
 def test_base_on_disk_keeps_base(engine):
