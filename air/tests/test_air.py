@@ -136,6 +136,46 @@ TODO:    | 2026-01-01T00:00:00
     check("unformatted response still yields summary", s2.startswith("Just some prose"))
     check("unformatted response yields no todos", t2 == [])
 
+    # A model that writes a placeholder instead of leaving TODO lines out must
+    # not get a Reminder titled "none".
+    placeholders = [
+        "none", "None | none", "N/A", "No action items.", "none.", "(none)",
+        "<none>", "**None**", "n/a | none", "NA", "null", "Nothing", "-",
+        "No TODOs", "No to-dos", "No action needed", "None needed",
+        "No action required", "nothing to do", "Not applicable",
+    ]
+    for body in placeholders:
+        _, got = jobs.parse_response(f"SUMMARY:\nQuiet day.\nTODO: {body}")
+        check(f"placeholder {body!r} makes no todo", got == [], str(got))
+    # Real titles that merely start like a placeholder still parse as before.
+    kept = {
+        "Nonetheless call Sam | none": "Nonetheless call Sam",
+        "None of the invoices are paid, chase Ann | none":
+            "None of the invoices are paid, chase Ann",
+        "No-show fee: call the clinic": "No-show fee: call the clinic",
+        "Note the new address": "Note the new address",
+        "Call Nona | none": "Call Nona",
+        "N/A form: submit to registrar": "N/A form: submit to registrar",
+        "Nothing Bundt cakes pickup": "Nothing Bundt cakes pickup",
+        "Reply to Sam: no action needed?": "Reply to Sam: no action needed?",
+        "Null pointer bug: file a ticket": "Null pointer bug: file a ticket",
+        "Call the dentist": "Call the dentist",
+        "Submit PS4 | none": "Submit PS4",
+        "No action on lease until Sam replies": "No action on lease until Sam replies",
+        "Nobody signed: get signatures": "Nobody signed: get signatures",
+        "Nana's birthday: buy card": "Nana's birthday: buy card",
+        "No parking Friday: move the car | none": "No parking Friday: move the car",
+        "Nothing to declare form | none": "Nothing to declare form",
+        "Pay rent | 2030-01-01": "Pay rent",
+        "Book flights to NA conference": "Book flights to NA conference",
+        "Say no to the offer": "Say no to the offer",
+        "**Pay invoice #4021**": "Pay invoice #4021",
+    }
+    for body, title in kept.items():
+        _, got = jobs.parse_response(f"SUMMARY:\nQuiet day.\nTODO: {body}")
+        check(f"real title {body!r} kept",
+              [t for t, _ in got] == [title], str(got))
+
 
 def test_reminder_dedupe() -> None:
     print("\nreminder dedupe ledger")
