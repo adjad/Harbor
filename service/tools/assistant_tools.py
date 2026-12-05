@@ -1822,6 +1822,8 @@ def past_due_matching(query: str = "", days: int = 365) -> list[dict]:
                                   "all past-due items."},
          "days": {"type": "integer",
                   "description": "how far back to reach, in days (default 365)"},
+         "expected_ids": {"type": "array", "items": {"type": "string"},
+                          "description": "leave out: Harbor sets the ids the confirmation card shows"},
      },
      "required": []},
     # calendar_write, so it inherits _ALWAYS_CONFIRM_CALENDAR and the
@@ -1829,8 +1831,18 @@ def past_due_matching(query: str = "", days: int = 365) -> list[dict]:
     # should ever be pre-approvable.
     category="calendar_write",
 )
-async def clear_past_reminders(query: str = "", days: int = 365) -> str:
+async def clear_past_reminders(query: str = "", days: int = 365,
+                               expected_ids: list[str] | None = None) -> str:
     items = past_due_matching(query, days)
+    if expected_ids is not None:
+        # The agent loop binds the call to the items its card listed. Every
+        # minute the card is open, more items go past due, and a sync can bring
+        # some in; then the set differs and nothing is deleted.
+        expected = {str(value) for value in expected_ids if value}
+        actual = {str(item.get("id") or "") for item in items}
+        if actual != expected:
+            return ("(error: the past-due set changed after preview; nothing was "
+                    "deleted. Ask the user to review the updated list.)")
     if not items:
         return ("Nothing past-due to clear"
                 + (f" matching {query!r}" if query else "") + ".")

@@ -235,6 +235,28 @@ def test_clear_reminders_aborts_if_selection_changes_after_preview():
         temp.cleanup()
 
 
+def test_clear_past_reminders_aborts_if_the_past_due_set_changes_after_preview():
+    temp, _, assistant = _stores()
+    try:
+        now = datetime.now()
+        shown = _add(assistant, "Return library book", now - timedelta(days=3))
+        # Due a minute before the card, so the card left it out; it has gone
+        # past due since.
+        _add(assistant, "Take vitamins", now - timedelta(minutes=6))
+        real = assistant_tools.assistant_store
+        assistant_tools.assistant_store = assistant
+        try:
+            result = asyncio.run(assistant_tools.clear_past_reminders(
+                expected_ids=[shown["id"]]))
+        finally:
+            assistant_tools.assistant_store = real
+        assert result.startswith("(error: the past-due set changed")
+        assert len(assistant.history(include_stale=True)) == 2
+    finally:
+        assistant._db.close()
+        temp.cleanup()
+
+
 def _execute_with_fake(plan: TaskPlan, assistant: AssistantStore, fake,
                        *, allow_confirm: bool = True):
     name = plan.steps[0].tool

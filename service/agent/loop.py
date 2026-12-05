@@ -6113,6 +6113,13 @@ async def run_agent(
                         from service.tools.assistant_tools import past_due_matching
                         _items = past_due_matching(args.get("query", ""),
                                                    args.get("days", 365))
+                        # Bind the deletion to exactly the items this card
+                        # shows, whatever ids the call arrived with: an item
+                        # that goes past due or syncs in while the card is
+                        # open makes the set differ and nothing is deleted.
+                        args = {**args, "expected_ids": [str(c.get("id") or "") for c in _items]}
+                        action["args"] = json.loads(json.dumps(args))
+                        action["fingerprint"] = _action_fingerprint(name, args)
                         _rows = [
                             f"{datetime.fromtimestamp(c['when_ts']):%a %b %-d, %Y}"
                             f"  {c['title']}" for c in _items]
