@@ -37,7 +37,8 @@ KINDS = {DOC: "doc", SLIDES: "slides", PDF: "pdf"}
 OPEN_URL = {DOC: "https://docs.google.com/document/d/{id}/edit",
             SLIDES: "https://docs.google.com/presentation/d/{id}/edit",
             PDF: "https://drive.google.com/file/d/{id}/view"}
-PDF_BYTES = 18 * 1024 * 1024  # a deck read as pages is sent inline; over this it stays text-only
+PDF_BYTES = 14 * 1024 * 1024  # a deck read as pages is sent inline; over this it stays text-only
+                              # (equal to deck.MAX_PDF_BYTES, which drive must not import)
 PDF_TOTAL_S = 45.0            # one PDF export or download
 FILE_ID = re.compile(r"[A-Za-z0-9_-]{10,200}")
 MAX_LIST = 25

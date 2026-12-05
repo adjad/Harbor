@@ -430,7 +430,8 @@ account needs `drive.readonly`, which the Workspace consent already requests.
 ## Slides as pages (Brief, Day and Ask)
 
 - **Reading.** Adding a Drive Slides deck, Doc or PDF on the Gemini API provider (bare `gemini-*` model and a
-  saved Study key) also exports it as PDF (18 MB cap) and sends it once to
+  saved Study key) also exports it as PDF (14 MB cap; over it a deck stays text-only with `deck_status: "failed"`
+  and a PDF is refused as too large) and sends it once to
   `POST https://generativelanguage.googleapis.com/v1beta/interactions` as an inline `document` input with a JSON
   response schema (`deck.PAGE_SCHEMA`: page, title, 1–6 points, figure or null, 1–5 topics), `store: false`.
   The key goes only in `x-goog-api-key`. The validated index is saved in `deck_pages`; source summaries carry

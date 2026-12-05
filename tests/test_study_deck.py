@@ -404,6 +404,27 @@ def test_a_deck_over_the_cap_stays_text_only_and_failed(client, decks):  # noqa:
     assert decks.gemini.requests == []
 
 
+def test_drive_fetches_no_pdf_the_deck_reader_would_refuse():
+    # drive never imports deck, so the two caps are kept equal here.
+    assert drive.PDF_BYTES == deck.MAX_PDF_BYTES
+
+
+def test_a_deck_just_over_the_reader_cap_says_it_is_too_large(client, decks):  # noqa: F811
+    decks.meta["mimeType"] = drive.SLIDES
+    decks.pdf = httpx.Response(200, content=b"%" * (deck.MAX_PDF_BYTES + 1))
+    src = client.post("/study/drive/add", json={"file_id": FILE_ID}).json()["source"]
+    assert src["deck_status"] == "failed" and src["pages"] == 0 and src["chars"] > 0
+    assert src["deck_error"] == drive_api.TOO_BIG_DECK and decks.gemini.requests == []
+
+
+def test_a_pdf_just_over_the_reader_cap_is_refused_as_too_large(client, decks):  # noqa: F811
+    decks.meta["mimeType"] = drive.PDF
+    decks.pdf = httpx.Response(200, content=b"%" * (deck.MAX_PDF_BYTES + 1))
+    got = client.post("/study/drive/add", json={"file_id": FILE_ID})
+    assert got.status_code == 422 and got.json()["message"] == drive_api.TOO_BIG_DECK
+    assert decks.gemini.requests == [] and decks.store.sources() == []
+
+
 def test_a_gemini_failure_keeps_the_text_source(client, decks, monkeypatch):  # noqa: F811
     decks.meta["mimeType"] = drive.DOC
     decks.gemini.responses = [httpx.Response(500)]

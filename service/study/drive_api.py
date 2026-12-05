@@ -119,6 +119,8 @@ async def drive_add(request: Request):
     except drive.DriveError as exc:
         raise _refusal(exc) from None
     pages, deck_status, deck_error = await _read_pages(found, started) if can_read else (None, "none", None)
+    if found["kind"] == "pdf" and not pages and deck_error == TOO_BIG_DECK:
+        raise api.Refusal(422, "invalid", TOO_BIG_DECK)   # trying again would not help
     if found["kind"] == "pdf" and not pages:
         raise api.Refusal(502 if deck_status == "failed" else 422,
                           "google_error" if deck_status == "failed" else "invalid",
