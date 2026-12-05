@@ -1,6 +1,6 @@
 """Learn from my use: a private, local log of what you ask Harbor and how it answered.
 
-ON by default (Settings > Models > "Learn from my use"; overlay key
+ON by default (Settings > Advanced > Privacy and data > "Learn from my use"; overlay key
 ``learn_from_use.enabled``). Nothing is trained or loaded, nothing is sent
 anywhere and there is no proxy or port: after the verified local engine finishes
 a reply, OMLXClient hands the exchange to this module, which writes one JSON

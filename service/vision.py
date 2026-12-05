@@ -604,7 +604,9 @@ async def expand_picture(url: str) -> list[str]:
         if size is None or max(size) <= TILE_WHEN_SIDE:
             return [url]
         from service import documents
-        result = await documents.run_attachment_child("tiles", f"picture.{kind}", data, timeout=_TILE_TIMEOUT_S)
+        with documents.own_file():      # a picture or screen capture the person gave Ask
+            result = await documents.run_attachment_child("tiles", f"picture.{kind}", data,
+                                                          timeout=_TILE_TIMEOUT_S)
         images = result.get("images")
         if (not result.get("tiled") or not isinstance(images, list) or not 2 <= len(images) <= MAX_READ_IMAGES
                 or not all(isinstance(item, str) for item in images)):

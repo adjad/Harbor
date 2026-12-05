@@ -828,8 +828,8 @@ _HOWTO = (
      "**Ask by voice**: press **⌥⇧Space** from any app, or click the mic in Ask (or in Brief and "
      "Day to ask about your day). Harbor sends your question when you pause and reads the answer "
      "aloud; choose when in Settings (the gear) → **Read answers aloud**. Your voice is turned "
-     "into text by my model on this Mac; I keep no recording and it never leaves your Mac. It needs a model "
-     "that can hear, like Gemma 4 E4B."),
+     "into text on this Mac, or by the cloud model you chose if you set Harbor to use one for "
+     "everything; I keep no recording. On this Mac it needs a model that can hear, like Gemma 4 E4B."),
     (r"ask|talk|chat|use|question|type",
      "**Ask**: type your question and press Return. Type **/** to see shortcuts. "
      "**⌘N** starts a new chat; **⌘O** continues it in the Harbor window."),
@@ -850,8 +850,8 @@ _HOWTO = (
      "**Memory**: say \"remember that…\" and I'll keep it. Type **/memory** to see or delete "
      "what I've saved."),
     (r"google|gmail|workspace|drive",
-     "**Connect Google**: open **Settings → Google**, then sign in. I'll read that account's "
-     "Gmail and Calendar too."),
+     "**Connect Google**: open **Settings → Google**, then click **Sign in with Google**. I'll read "
+     "that account's Gmail and Calendar too."),
     (r"permission|access|allow|grant|privacy|calendar access|full disk",
      "**Let Harbor read more**: open **Settings → Privacy & Access**, choose **Permissions…**, "
      "and click **Allow** next to what you want. Screen Recording and Accessibility (named Device Control and Data Access on macOS 27.0 to 27.2) are under "

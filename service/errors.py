@@ -22,6 +22,7 @@ from service.inference.omlx_client import (
     REQUEST_MEMORY_MESSAGE,
     IncompleteStreamError,
     ModelLoadError,
+    NoPrivateProviderError,
     SanitizedHTTPStatusError,
 )
 
@@ -98,6 +99,12 @@ def translate(exc: Exception, *, retry_omlx: _RetryHook = None, endpoint_name: s
         if reason := getattr(exc, "reason", ""):
             detail = f"{detail} [reason={reason}]"
         return str(exc), detail
+
+    if isinstance(exc, NoPrivateProviderError):
+        # OpenRouter found no provider for the model that does not keep or train on
+        # inputs (Harbor asks for that on every request): say so, never fall back.
+        from service.inference.remote_policy import OPENROUTER_NO_PRIVATE_PROVIDER
+        return OPENROUTER_NO_PRIVATE_PROVIDER, detail
 
     if isinstance(exc, SanitizedHTTPStatusError):
         # The synthetic exception deliberately contains no remote headers,

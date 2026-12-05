@@ -28,6 +28,10 @@ class SanitizedHTTPStatusError(httpx.HTTPStatusError):
     """Remote status failure with no provider-controlled request or response data."""
 
 
+class NoPrivateProviderError(SanitizedHTTPStatusError):
+    """OpenRouter's 404: no provider for the model meets its data policy (status only)."""
+
+
 from .inference_errors import (EngineGuardUnavailableError, ModelLoadError, ModelMemoryLimitError,
                                ModelNotDownloadedError)
 
@@ -725,7 +729,9 @@ class OMLXClient:
             # status envelope, regardless of the remote protocol profile.
             request = httpx.Request("POST", "https://inference.invalid/request")
             safe_response = httpx.Response(response.status_code, request=request)
-            raise SanitizedHTTPStatusError(
+            no_private = (response.status_code == 404 and getattr(self, "wire", None) == "openrouter"
+                          and response.request.url.path.endswith("/chat/completions"))
+            raise (NoPrivateProviderError if no_private else SanitizedHTTPStatusError)(
                 f"Remote inference returned HTTP {response.status_code}",
                 request=request, response=safe_response,
             ) from None
@@ -1853,10 +1859,9 @@ class OMLXClient:
 
     def _wire_fields(self) -> dict:
         """Provider options every request of this client carries: OpenRouter's
-        latency-first provider routing, under cloud-everything only."""
-        from service.inference.remote_policy import OPENROUTER_PROVIDER_ROUTING, cloud_everything_active
-        if (not self.managed and getattr(self, "wire", None) == "openrouter"
-                and cloud_everything_active()):
+        provider routing (no provider that keeps or trains on inputs) on every request."""
+        from service.inference.remote_policy import OPENROUTER_PROVIDER_ROUTING
+        if not self.managed and getattr(self, "wire", None) == "openrouter":
             return {"provider": dict(OPENROUTER_PROVIDER_ROUTING)}
         return {}
 

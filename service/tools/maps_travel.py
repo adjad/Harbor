@@ -20,8 +20,10 @@ the user plan around a number that silently ignores a jam. `route_to_arrive`
 defines a separate native Apple Maps expected-traffic provider contract; its
 default is unavailable until the app's native adapter is connected.
 
-Nominatim's usage policy requires an identifying User-Agent and at most ~1
-request/second. Both are honored below.
+Nominatim's usage policy requires an identifying User-Agent with a way to contact
+the operator (the project's public repository, below) and at most ~1
+request/second. Both are honored below. OpenStreetMap's data licence (ODbL) asks
+for attribution, so every answer built from it says "© OpenStreetMap contributors".
 """
 from __future__ import annotations
 
@@ -38,8 +40,9 @@ import httpx
 
 from service.tools.registry import register
 
-_UA = "Harbor/1.0 (local macOS assistant; personal use)"
+_UA = "Harbor/1.0 (https://github.com/adjad/Harbor; local macOS assistant; personal use)"
 _TIMEOUT = 12
+OSM_ATTRIBUTION = "© OpenStreetMap contributors"
 
 # Nominatim asks for <= 1 req/s. This is a single-user desktop assistant so a
 # plain module-level gate is sufficient — there is no second worker to race.
@@ -419,7 +422,8 @@ async def find_place(what: str, near: str, radius_km: float = 3.0) -> str:
     rows.sort()
     lines = [f"{name} — {dist / 1000:.1f}km" + (f", {addr}" if addr else "")
              for dist, name, addr in rows[:10]]
-    return (f"Near {display.split(',')[0]}:\n" + "\n".join(f"  {ln}" for ln in lines))
+    return (f"Near {display.split(',')[0]}:\n" + "\n".join(f"  {ln}" for ln in lines)
+            + f"\n({OSM_ATTRIBUTION})")
 
 
 @register(
@@ -477,6 +481,6 @@ async def travel_time(origin: str, destination: str) -> str:
     dist, dur = route.get("distance", 0), route.get("duration", 0)
     return (f"{aname.split(',')[0]} to {bname.split(',')[0]} by car: "
             f"{_mins(dur)}, {_km(dist)} "
-            f"(free-flow estimate — live traffic not included).")
+            f"(free-flow estimate — live traffic not included). {OSM_ATTRIBUTION}.")
 
 
