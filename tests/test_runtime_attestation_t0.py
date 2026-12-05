@@ -1226,7 +1226,8 @@ def _beyond_path_max(tree):
     fd = os.open(tree.root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         name = 'p' * 200
-        for _ in range(7):                                         # 7 * 201 > 1024 bytes
+        # PATH_MAX is 1024 on macOS (7 levels) and 4096 on Linux (22 levels).
+        for _ in range(os.pathconf(tree.root, 'PC_PATH_MAX') // 201 + 2):
             os.mkdir(name, 0o755, dir_fd=fd)
             child = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
             os.close(fd)

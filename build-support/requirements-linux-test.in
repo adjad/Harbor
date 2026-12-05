@@ -1,0 +1,7 @@
+# Test dependencies for the Linux CI job: requirements-test.in on top of the
+# Linux runtime pins (no laya-coreml). Compile as requirements-linux-runtime.in
+# says, with this file as input and requirements-linux-test.lock as output.
+-r requirements-linux-runtime.in
+pytest==9.1.1
+pytest-asyncio==1.4.0
+Jinja2==3.1.6

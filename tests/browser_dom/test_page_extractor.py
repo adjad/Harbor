@@ -1,8 +1,10 @@
 """Run the synthetic JS boundary suite in the repository's regression gate."""
 from pathlib import Path
 import os
+import sys
 import subprocess
 import re
+import pytest
 from scripts import run_simulation_qa as simqa
 
 
@@ -12,6 +14,7 @@ def _node_runtime():
     return str(simqa.resolve_node_runtime(os.environ.get("QA_NODE_RUNTIME")))
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only: needs a Mach-O Node binary at /usr/local/bin/node or /opt/homebrew/bin/node")
 def test_synthetic_page_extractor():
     root = Path(__file__).resolve().parents[2]
     node = _node_runtime()
@@ -32,6 +35,7 @@ def test_node_absence_is_a_failure(monkeypatch):
         _node_runtime()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only: needs a Mach-O Node binary at /usr/local/bin/node or /opt/homebrew/bin/node")
 def test_node_runtime_setting_can_pin_but_cannot_select_an_arbitrary_path(monkeypatch):
     import pytest
     selected = str(simqa.resolve_node_runtime())
@@ -42,6 +46,7 @@ def test_node_runtime_setting_can_pin_but_cannot_select_an_arbitrary_path(monkey
         _node_runtime()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only: needs a Mach-O Node binary at /usr/local/bin/node or /opt/homebrew/bin/node")
 def test_direct_wrapper_does_not_execute_host_node_preload(monkeypatch, tmp_path):
     import json
     marker = tmp_path / "preload-ran"

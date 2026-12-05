@@ -380,10 +380,16 @@ def _sync_keep_warm() -> None:
     client.set_keep_warm(keep)
 
 
+def _linux_host() -> bool:
+    from service import hostplatform
+    return hostplatform.IS_LINUX
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     lifespan_started = time.monotonic()
     import_ms = _ms(_IMPORT_STARTED, lifespan_started)
+    from service import hostplatform
     if app is not None:    # tests drive lifespan(None)
         # SIGTERM (the app's quit, or the backend ending itself) ends the event stream first, so
         # uvicorn's graceful wait isn't spent on a response that never finishes.
@@ -397,11 +403,20 @@ async def lifespan(app: FastAPI):
         from service import parent_watch
         parent_watch.start()
     global client
-    if remote_only_profile() is None:
+    if hostplatform.IS_LINUX and remote_only_profile() is None:
+        # The launcher's engine address, model, context and key file, checked before
+        # anything else runs: a missing or unsafe one stops the service with the reason.
+        try:
+            hostplatform.engine_settings()
+        except hostplatform.EngineSettingsError as exc:
+            print(f"[engine] {exc}", file=sys.stderr, flush=True)
+            raise SystemExit(f"Harbor's service can't start: {exc}") from None
+    hostplatform.hide_mac_only_tools()      # does nothing on macOS
+    if remote_only_profile() is None and not hostplatform.IS_LINUX:
         # Make the first-launch engine choice sticky now, not when Settings is first opened.
         from service.engine.api import persist_default as persist_engine_default
         await asyncio.to_thread(persist_engine_default)
-    if remote_only_profile() is None:
+    if remote_only_profile() is None and not hostplatform.IS_LINUX:
         # The engine runs in its own session, so a crash or a SIGKILL of the previous backend
         # leaves it running (and holding its memory). Stop it in either mode before anything
         # else looks at the port.
@@ -510,13 +525,16 @@ async def lifespan(app: FastAPI):
     # bound it (the cap applies at the next engine start) and drop stale files.
     from service import omlx_cache
     try:
-        omlx_cache.ensure_cap()
+        if not hostplatform.IS_LINUX:
+            omlx_cache.ensure_cap()
     except Exception:  # noqa: BLE001
         pass
 
     # The stale-file sweep walks the whole cache folder; it no longer holds up the
     # first answer. Off the loop, after startup, cancelled at shutdown like the prune.
     async def _sweep_omlx_cache() -> None:
+        if hostplatform.IS_LINUX:
+            return                      # no oMLX cache on Linux
         try:
             await asyncio.to_thread(omlx_cache.maintain)
         except asyncio.CancelledError:
@@ -525,12 +543,16 @@ async def lifespan(app: FastAPI):
             pass
 
     if profile is None:
-        started_tasks.append(asyncio.create_task(_warm_summarizer()))
-        # Periodic trim only where a local oMLX exists to fill the cache.
-        started_tasks.append(asyncio.create_task(omlx_cache.run()))
+        if not hostplatform.IS_LINUX:
+            # oMLX only: on Linux the launcher's llama-server holds its one model from
+            # start to stop, so there is nothing to warm, trim, load or unload.
+            started_tasks.append(asyncio.create_task(_warm_summarizer()))
+            # Periodic trim only where a local oMLX exists to fill the cache.
+            started_tasks.append(asyncio.create_task(omlx_cache.run()))
         if cloud_super_model_enabled():
             start_laya_warmup()
-        started_tasks.append(asyncio.create_task(idle_unloader.run(client)))
+        if not hostplatform.IS_LINUX:
+            started_tasks.append(asyncio.create_task(idle_unloader.run(client)))
         started_tasks.append(asyncio.create_task(assistant_scheduler.run()))
         # Direct Gmail read (idle unless connected). Local profile only: the
         # remote-inference profile runs exactly the scheduler (see the comment below).
@@ -868,6 +890,12 @@ async def ensure_omlx() -> None:
     from service.inference.omlx_client import ModelLoadError
     if not getattr(client, "managed", True):
         raise ModelLoadError("Remote inference cannot invoke local lifecycle commands")
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        # The Linux launcher owns llama-server: Harbor never starts, restarts or stops it.
+        if await _await_omlx(2):
+            return
+        raise ModelLoadError("Harbor's local AI engine (llama.cpp) isn't answering. Quit Harbor and start it again.")
     if is_bundled():
         # Only an engine this backend launched can be verified. Probing first would find a
         # leftover from a previous backend, refuse it as "not owned", and never reach the
@@ -3971,6 +3999,7 @@ async def agent(body: dict[str, Any]):
                     from service.model_only import typed_reminder, typed_reminder_hint
                     if (not unresolved_block and not draft_bound
                             and "add_reminder" not in decision.forbidden_tools
+                            and not getattr(REGISTRY.get("add_reminder"), "unavailable_reason", "")
                             and (reminder_args := typed_reminder(prompt))):
                         # The typed compiler resolved one complete reminder: the
                         # stated time is the alert and the rest the title. The
@@ -4063,8 +4092,10 @@ async def agent(body: dict[str, Any]):
                                         earlier_effects=bool(ask_quality and sess
                                                              and _earlier_effects(sid)),
                                         private_shell_history=turn_private_shell_history if model_led_turn else None,
+                                        # Linux has no calendar, mail or messages source to be fresh from.
                                         fresh_personal_scope=(fresh_personal_obligation(prompt, last_tools or "")
-                                                              if model_led_turn else None),
+                                                              if model_led_turn and not _linux_host()
+                                                              else None),
                                         claim_effect=claim_model_action if model_led_turn else None,
                                         finish_effect=finish_model_action if model_led_turn else None,
                                         include_memory_context=not test_mode and (_agent_memory_context_allowed(

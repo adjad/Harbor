@@ -82,6 +82,10 @@ SKIPPED = 0
 def run_or_skip(fn, needs_sockets: bool) -> None:
     global SKIPPED
     print(fn.__name__)
+    if needs_sockets and sys.platform != "darwin":
+        SKIPPED += 1
+        print("  SKIP (macOS only): peer attestation reads the engine process through libproc/csops")
+        return
     if needs_sockets and not SOCKETS:
         SKIPPED += 1
         print("  skip needs loopback sockets (refused by this sandbox)")

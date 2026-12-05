@@ -189,11 +189,22 @@ def test_regression_workflow_asserts_exact_head():
     assert 'test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"' in workflow
 
 
-def release_install_inventory(document):
+LOCKED_PIP_ARGS = ['--require-hashes', '--only-binary=:all:', '-r', 'build-support/requirements-test.lock']
+# The Linux workflow alone may install its own hash lock (no Apple-only packages)
+# and, once, the distribution's GTK 4 bindings and X server for the window smoke test.
+LINUX_WORKFLOW = 'linux-build.yml'
+LINUX_LOCKED_PIP_ARGS = ['--require-hashes', '--only-binary=:all:', '-r', 'build-support/requirements-linux-test.lock']
+LINUX_APT_LINE = ['sudo', 'apt-get', 'install', '--no-install-recommends', '-y',
+                  'python3-gi', 'gir1.2-gtk-4.0', 'xvfb', 'xauth']
+
+
+def release_install_inventory(document, workflow=None):
     """Inventory workflow package installs; only the canonical locked form passes."""
     import re
     import shlex
+    linux = workflow == LINUX_WORKFLOW
     inventory = []
+    apt_lines = 0
     for job_name, job in document['jobs'].items():
         for step in job.get('steps', []):
             if 'uses' in step:
@@ -203,8 +214,12 @@ def release_install_inventory(document):
                 if not tokens: continue
                 installers = {'pip', 'pip3', 'uv', 'npm', 'yarn', 'pnpm', 'brew', 'apt', 'apt-get', 'gem', 'cargo'}
                 if not any(Path(token).name in installers for token in tokens): continue
-                assert tokens[1:4] == ['-m', 'pip', 'install']
-                assert tokens[4:] == ['--require-hashes', '--only-binary=:all:', '-r', 'build-support/requirements-test.lock']
+                if linux and tokens == LINUX_APT_LINE:
+                    apt_lines += 1
+                    assert apt_lines == 1, 'the Linux workflow may install its GTK packages once'
+                else:
+                    assert tokens[1:4] == ['-m', 'pip', 'install']
+                    assert tokens[4:] == (LINUX_LOCKED_PIP_ARGS if linux else LOCKED_PIP_ARGS)
                 inventory.append((job_name, step.get('name'), tuple(tokens)))
     return inventory
 
@@ -213,8 +228,52 @@ def test_all_release_workflow_package_execution_is_pinned_and_hash_locked():
     import yaml
     inventories = {}
     for path in sorted((ROOT / '.github/workflows').glob('*.yml')):
-        inventories[path.name] = release_install_inventory(yaml.safe_load(path.read_text()))
+        inventories[path.name] = release_install_inventory(yaml.safe_load(path.read_text()), path.name)
     assert inventories['harbor-build.yml'] and inventories['regression-gate.yml']
+    linux = {tokens for _job, _step, tokens in inventories[LINUX_WORKFLOW]}
+    assert linux == {('python', '-m', 'pip', 'install', *LINUX_LOCKED_PIP_ARGS), tuple(LINUX_APT_LINE)}
+
+
+def _linux_steps(*lines):
+    return {'jobs': {'linux': {'steps': [{'run': line} for line in lines]}}}
+
+
+LINUX_PIP_LINE = 'python -m pip install ' + ' '.join(LINUX_LOCKED_PIP_ARGS)
+
+
+def test_linux_workflow_allows_exactly_its_lock_and_one_apt_line():
+    inventory = release_install_inventory(_linux_steps(LINUX_PIP_LINE, ' '.join(LINUX_APT_LINE)), LINUX_WORKFLOW)
+    assert [tokens for _job, _step, tokens in inventory] == [
+        ('python', '-m', 'pip', 'install', *LINUX_LOCKED_PIP_ARGS), tuple(LINUX_APT_LINE)]
+
+
+@pytest.mark.parametrize('command', [
+    'sudo apt-get install --no-install-recommends -y python3-gi gir1.2-gtk-4.0 xvfb xauth curl',
+    'sudo apt-get install --no-install-recommends -y python3-gi gir1.2-gtk-4.0 xvfb',
+    'sudo apt-get install -y python3-gi gir1.2-gtk-4.0 xvfb xauth',
+    'apt-get install --no-install-recommends -y python3-gi gir1.2-gtk-4.0 xvfb xauth',
+    'sudo apt install --no-install-recommends -y python3-gi gir1.2-gtk-4.0 xvfb xauth',
+    'sudo apt-get update',
+    'python -m pip install --require-hashes --only-binary=:all: -r build-support/requirements-test.lock',
+    'python -m pip install --require-hashes --only-binary=:all: -r build-support/requirements-linux-runtime.lock',
+    'python -m pip install -r build-support/requirements-linux-test.lock',
+    'python -m pip install --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.in'])
+def test_linux_workflow_rejects_any_other_install(command):
+    with pytest.raises(AssertionError):
+        release_install_inventory(_linux_steps(command), LINUX_WORKFLOW)
+
+
+def test_linux_workflow_installs_its_gtk_packages_only_once():
+    apt = ' '.join(LINUX_APT_LINE)
+    with pytest.raises(AssertionError):
+        release_install_inventory(_linux_steps(apt, apt), LINUX_WORKFLOW)
+
+
+@pytest.mark.parametrize('workflow', [None, 'harbor-build.yml', 'regression-gate.yml', 'linux-build.yaml'])
+@pytest.mark.parametrize('command', [LINUX_PIP_LINE, ' '.join(LINUX_APT_LINE)])
+def test_linux_install_lines_fail_in_any_other_workflow(workflow, command):
+    with pytest.raises(AssertionError):
+        release_install_inventory(_linux_steps(command), workflow)
 
 
 @pytest.mark.parametrize('command', [

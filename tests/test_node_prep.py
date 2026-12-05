@@ -542,6 +542,8 @@ def test_unsafe_moe_migration_refused(tmp_path, monkeypatch, kind):
 @pytest.mark.parametrize("prior", ["none", "legacy", "stale"])
 @pytest.mark.parametrize("failure", [None, "compile", "verify", "publish"])
 def test_helper_upgrade_atomic_pair_and_real_bytes(tmp_path, monkeypatch, prior, failure, helper_source):
+    if sys.platform != "darwin" and prior != "none" and failure is None:
+        pytest.skip("macOS only: the Mac mini helper swap uses renamex_np(RENAME_SWAP), which Linux libc lacks")
     import os
     directory = tmp_path / "provisioning"
     if prior != "none":
@@ -676,6 +678,8 @@ def test_packaged_bootstrap_runs_without_repository_imports(tmp_path):
 @pytest.mark.parametrize("prior", [False, True])
 @pytest.mark.parametrize("failure", ["init", "response", "acl", "status"])
 def test_helper_acceptance_failure_restores_exact_prior(tmp_path, monkeypatch, prior, failure, helper_source):
+    if sys.platform != "darwin" and prior:
+        pytest.skip("macOS only: the Mac mini helper swap uses renamex_np(RENAME_SWAP), which Linux libc lacks")
     directory = tmp_path / "provisioning"
     if prior:
         directory.mkdir(mode=0o700)
@@ -718,6 +722,8 @@ def test_helper_acceptance_failure_restores_exact_prior(tmp_path, monkeypatch, p
 
 
 def test_failed_restoration_retains_journal_and_blocks_use(tmp_path, monkeypatch, helper_source):
+    if sys.platform != "darwin" and True:
+        pytest.skip("macOS only: the Mac mini helper swap uses renamex_np(RENAME_SWAP), which Linux libc lacks")
     directory = tmp_path / ".moe/provisioning"
     directory.mkdir(parents=True, mode=0o700)
     directory.parent.chmod(0o700)

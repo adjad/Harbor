@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Harbor
+Comment=Ask Harbor, the local assistant
+Exec=@EXEC@ window
+Icon=@ICON@
+Terminal=false
+Categories=Utility;
+StartupNotify=true
+X-Harbor-Linux=true

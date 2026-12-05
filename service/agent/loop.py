@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Awaitable, Callable, Sequence
 
 from service import debug_capture, diagnostics
+from service import hostplatform as _host
 from service.user_text import user_facing_failure as _user_facing_failure
 from service.agent.result_filter import intent_for
 from service.config import (narration_mode, no_thinking_kwargs, role_to_model,
@@ -2875,6 +2876,9 @@ async def run_agent(
         elif own_kind := own_question(memory_query):
             from service import harbor_about
             own_text = harbor_about.own_answer(own_kind)
+        if own_text and _host.IS_LINUX:
+            # The fixed answers describe the Mac app (the notch, its Settings, its hotkeys).
+            own_text = _host.LINUX_NO_SWITCHES if own_kind == "switch" else _host.LINUX_ABOUT
         if own_text:
             audit("ask_own_answer", kind=own_kind)
             await emit({"type": "text", "text": own_text})
@@ -4998,7 +5002,8 @@ async def run_agent(
                         and _step < max_steps - 1
                         and not _ask_capability_prompt and not test_mode
                         and not pure_writing(memory_query)
-                        and (asks_personal_data(memory_query) or fresh_personal_scope or stalled)
+                        and (((asks_personal_data(memory_query) or fresh_personal_scope)
+                              and not _host.IS_LINUX) or stalled)
                         and not _ask_personal_source_ran()
                         and (web_only or not _ask_short_question(text))):
                     # Personal data answered with no tool at all, or from a
@@ -5009,6 +5014,7 @@ async def run_agent(
                     from service.model_only import _DEVICE_STATE, harbor_self_question
                     ask_reprompt_personal = bool(
                         (asks_personal_data(memory_query) or fresh_personal_scope)
+                        and not _host.IS_LINUX
                         and not _DEVICE_STATE.search(memory_query)
                         and not harbor_self_question(memory_query))
                     ask_expect_tool = True
