@@ -301,8 +301,10 @@ enum HarborResetChecks {
               == "Everything outside Harbor: your own oMLX app and its cache, and the iPhone app's cache",
               "Keeps names no device Harbor no longer uses")
         check(!card.contains(".defaultAction") && !card.contains(".return"), "Return never confirms the card")
-        check(card.contains("HarborReset.clearDefaults(UserDefaults.standard, domain: bundleID)"),
-              "the launch step clears Harbor's defaults domain")
+        check(card.contains("HarborReset.clearDefaultsForResetLaunch(UserDefaults.standard, domain: bundleID)")
+              && card.contains("        clearDefaults(defaults, domain: domain)\n"
+                               + "        defaults.set(FreshStart.id, forKey: FreshStart.doneDefaultsKey)\n"),
+              "the launch step clears Harbor's defaults domain and keeps the fresh start recorded as run")
         check(card.contains("HarborReset.tccArguments(bundleID: bundleID)")
               && card.components(separatedBy: "Process()").count == 2
               && card.components(separatedBy: "URL(fileURLWithPath: HarborReset.tccutil)").count == 2,
