@@ -144,6 +144,39 @@ def test_nonclaims_are_preserved(text):
     assert verify_delivery_claims(text, []) == text
 
 
+def _outcome(name, effect, status='succeeded'):
+    from service.tools.registry import ToolOutcome
+    return (name, ToolOutcome(status, f'Synthetic {name} receipt.', effect))
+
+
+# "I've scheduled it" after a calendar booking is the booking, not a send.
+@pytest.mark.parametrize('text', ["Done — I've scheduled it for tomorrow at 12 PM.",
+                                  "I've scheduled lunch with Sam for noon — it's on your calendar.",
+                                  "I've scheduled that for 4 PM instead.", 'I have scheduled it.'])
+@pytest.mark.parametrize('name,effect', [('add_calendar_event', 'created'), ('update_event', 'updated'),
+                                         ('commit_private_meeting', 'created')])
+def test_a_calendar_booking_backs_a_scheduled_it(text, name, effect):
+    assert verify_delivery_claims(text, [_outcome(name, effect)]) == text
+
+
+@pytest.mark.parametrize('text,outcomes', [
+    ("Done — I've scheduled it for tomorrow at 12 PM.", []),
+    ("Done — I've scheduled it for tomorrow at 12 PM.", [_outcome('add_reminder', 'created')]),
+    ("Done — I've scheduled it for tomorrow at 12 PM.", [_outcome('add_calendar_event', 'created', 'failed')]),
+    ("I've queued it for 9 AM.", [_outcome('add_calendar_event', 'created')]),
+    # A message noun is a scheduled send, whatever else ran.
+    ("I've scheduled the text for 9 AM.", [_outcome('add_calendar_event', 'created')]),
+    ("I've scheduled the message to Sam for 9 AM.", [_outcome('update_event', 'updated')]),
+    ("Your message is scheduled at 9 PM.", [_outcome('add_calendar_event', 'created')]),
+    ("I've scheduled it, and the text to Sam is scheduled too.", [_outcome('add_calendar_event', 'created')]),
+    # A scheduled send was tried this turn: "it" may be that send.
+    ("I've scheduled it for 9 AM.", [_outcome('add_calendar_event', 'created'),
+                                     _outcome('schedule_send', 'scheduled', 'failed')]),
+])
+def test_a_scheduled_send_claim_without_its_receipt_is_still_replaced(text, outcomes):
+    assert 'haven\'t sent' in verify_delivery_claims(text, outcomes)
+
+
 @pytest.mark.parametrize("tool_name,result", [
     ("get_upcoming", "Today is Monday. Nothing scheduled in tomorrow."),
     ("get_upcoming", "Today is Monday. Nothing scheduled in this week."),

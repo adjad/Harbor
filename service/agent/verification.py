@@ -13,6 +13,9 @@ import re
 # you by Dana.", "…was delivered at 9:02 PM"), not that Harbor sent one.
 _REPORTED_FACT = (r"\*{0,2}\s+(?:to\s+(?:you|us)\s+)?"
                   r"(?:(?:by(?!\s+(?:me|harbor)\b)|from|on|at|in|last|yesterday|earlier|today|around|about)\b|\d)")
+# "I've scheduled it for noon" after one of these is the booking itself.
+_CALENDAR_WRITES = frozenset({"add_calendar_event", "update_event", "commit_private_meeting"})
+_MESSAGE_NOUN = r"\b(?:message|email|text|report|summary)\b"
 
 
 def verify_delivery_claims(text: str, outcomes: list) -> str:
@@ -23,6 +26,7 @@ def verify_delivery_claims(text: str, outcomes: list) -> str:
         "scheduled": r"(?:scheduled|queued)",
     }
     claims = set()
+    scheduled_message = False
     for line in text.splitlines():
         if line.lstrip().startswith(('>', '"', '`')):
             continue
@@ -46,8 +50,16 @@ def verify_delivery_claims(text: str, outcomes: list) -> str:
                     rf"(?:(?:has been|was|is)\s+)?(?:successfully\s+)?{verb}\b{reported})\b",
                     sentence, re.I):
                     claims.add(effect)
+                    if effect == "scheduled" and re.search(_MESSAGE_NOUN + r"|\bqueued\b", sentence, re.I):
+                        scheduled_message = True
     successful = {outcome.effect for _, outcome in outcomes if outcome.status == "succeeded"}
     missing = claims - successful
+    if ("scheduled" in missing and not scheduled_message
+            and any(name in _CALENDAR_WRITES and outcome.status == "succeeded" for name, outcome in outcomes)
+            and not any(outcome.effect == "scheduled" for _, outcome in outcomes)):
+        # Only "it/this/that" was scheduled, a calendar write succeeded and no
+        # scheduled send was tried: the claim is the booking.
+        missing.discard("scheduled")
     if not missing:
         return text
     receipts = [outcome.text for _, outcome in outcomes
