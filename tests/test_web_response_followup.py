@@ -1425,3 +1425,81 @@ def test_a_cap_cut_keeps_a_long_single_line_body():
     assert lines.startswith(whole + "\n") and len(whole) > 5900
     # No newline at all is cut at the limit, as before.
     assert _fit_tool_result("b" * 9000, "read_file", limit=6000).startswith("b" * 6000 + "\n\n[... 3,000 more")
+
+
+def _news_turn(monkeypatch, step_calls, final_text="Here are the latest headlines."):
+    import asyncio
+    import json
+    from service.agent import loop
+    from service.tools.registry import DisplayOnlyToolResult
+
+    async def tool(_tool, args):
+        subject = str(args.get("query", "")).split()[0]
+        return DisplayOnlyToolResult(
+            f"### Top stories\n\n1. {subject} story headline",
+            model_text=f"1. {subject} evidence")
+
+    monkeypatch.setattr(loop, "run_tool", tool)
+
+    class Client:
+        def __init__(self):
+            self.steps = 0
+
+        async def ensure_only(self, *_args, **_kwargs):
+            return None
+
+        async def stream_events(self, _model, _messages, **_kwargs):
+            self.steps += 1
+            if self.steps <= len(step_calls):
+                calls = [{"id": f"call-{self.steps}-{index}", "function": {
+                    "name": "web_search", "arguments": json.dumps({"query": query})}}
+                    for index, query in enumerate(step_calls[self.steps - 1])]
+                yield {"kind": "final", "message": {
+                    "role": "assistant", "content": "", "tool_calls": calls}}
+                return
+            yield {"kind": "final", "message": {
+                "role": "assistant", "content": final_text, "tool_calls": None}}
+
+    class Approver:
+        async def confirm(self, _action):
+            return True
+
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    client = Client()
+    asyncio.run(loop.run_agent(
+        client, "Agents-A1-4B-oQe6",
+        [{"role": "user", "content": "What's the latest news on Northwind and Contoso?"}],
+        emit, Approver(), tools=["web_search"], max_steps=4,
+        include_memory_context=False))
+    texts = [str(event["text"]) for event in events if event.get("type") == "text"]
+    return client, texts
+
+
+def test_two_news_searches_in_one_step_keep_both_headline_lists(monkeypatch):
+    _client, texts = _news_turn(
+        monkeypatch, [["Northwind news today", "Contoso news today"]])
+
+    assert texts
+    assert "Northwind story headline" in texts[-1]
+    assert "Contoso story headline" in texts[-1]
+
+
+def test_news_search_in_a_later_step_keeps_the_earlier_headlines(monkeypatch):
+    _client, texts = _news_turn(
+        monkeypatch, [["Northwind news today", "Contoso news today"],
+                      ["Fabrikam news today"]])
+
+    assert texts
+    for subject in ("Northwind", "Contoso", "Fabrikam"):
+        assert f"{subject} story headline" in texts[-1]
+
+
+def test_single_news_search_still_ends_the_turn_with_its_headlines(monkeypatch):
+    client, texts = _news_turn(monkeypatch, [["Northwind news today"]])
+
+    assert client.steps == 1
+    assert texts == ["### Top stories\n\n1. Northwind story headline"]

@@ -2154,7 +2154,12 @@ async def run_agent(
         include_memory_context = False
         allow_skill_context = False
         active_skill = ""
+    # Keyed "<tool>:<n>" so a second news search adds its headlines instead
+    # of replacing the first one's.
     news_displays: dict[str, str] = {}
+
+    def _news_display_tools() -> set[str]:
+        return {key.split(":", 1)[0] for key in news_displays}
     # A capability pasted/replayed from a transcript is not a continuation
     # grant. Only this turn's local planner may put one in ephemeral context.
     messages = _meeting_safe(messages)
@@ -2737,7 +2742,7 @@ async def run_agent(
         if isinstance(result, DisplayOnlyToolResult):
             if (not public_web_synthesis or tool.name != "web_search"
                     or _cloud_web_search_has_sources(result.model_text)):
-                news_displays[tool.name] = str(result)
+                news_displays[f"{tool.name}:{len(news_displays)}"] = str(result)
             if public_web_synthesis:
                 return result.model_text
             return DisplayOnlyToolResult.model_text
@@ -4001,7 +4006,7 @@ async def run_agent(
             and (short_circuit_tools or (news_displays and not public_web_synthesis))
             and len(direct_calls) == 1
             and direct_calls[0][0] in (set(short_circuit_tools or ()) |
-                (set(news_displays) if not public_web_synthesis else set()))
+                (_news_display_tools() if not public_web_synthesis else set()))
             and not multi_round
             and _unmet_group() is None
             and last_tier is Tier.ALLOW and last_tool_result.strip()
@@ -6324,7 +6329,7 @@ async def run_agent(
         if ((short_circuit_tools or (news_displays and not public_web_synthesis))
                 and len(tool_calls) == 1
                 and _sc_name in (set(short_circuit_tools or ()) |
-                    (set(news_displays) if not public_web_synthesis else set()))
+                    (_news_display_tools() if not public_web_synthesis else set()))
                 and not multi_round
                 and _unmet_group() is None
                 and tools_answered <= {_sc_name}
