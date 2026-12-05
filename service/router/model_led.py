@@ -571,11 +571,18 @@ def stub_schema(name: str) -> dict:
     return {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
 
 
+class _StubSelection(dict):
+    """stub_selection's arguments. Built only here, never from a model's JSON
+    (a plain dict), so the three-family cap of the model's own get_tool_schemas
+    request does not reject four stubs it called from four families at once:
+    the schema count and byte budgets still bound what loads."""
+
+
 def stub_selection(names: Sequence[str], catalog: CapabilityCatalog) -> dict:
     """The get_tool_schemas arguments equivalent to calling these stubs."""
     family_of = {tool: family for family, tools in catalog.families.items() for tool in tools}
     families = list(dict.fromkeys(family_of[n] for n in names if n in family_of))
-    return {"families": families or ["(none)"], "tools": list(dict.fromkeys(names))}
+    return _StubSelection(families=families or ["(none)"], tools=list(dict.fromkeys(names)))
 
 
 def _string_list(args: dict, key: str, maximum: int) -> list[str]:
@@ -627,7 +634,8 @@ class DiscoveryState:
             raise SelectionError("Schema discovery budget exhausted; use existing schemas or clarify")
         if not isinstance(args, dict) or set(args) - {"families", "tools"}:
             raise SelectionError("Expected only families and optional tools")
-        families = _string_list(args, "families", 3)
+        families = _string_list(args, "families",
+                                max(3, len(catalog.families)) if isinstance(args, _StubSelection) else 3)
         if any(f not in catalog.families for f in families):
             raise SelectionError("Unknown, excluded or unavailable capability family")
         family_names = {n for f in families for n in catalog.families[f]}
