@@ -909,6 +909,12 @@ _DESTRUCTIVE_SHELL = [
     # Removes untracked files, including ignored ones with -x. Not recoverable
     # from git precisely because the files were never tracked.
     r"\bgit\s+clean\s+-[a-zA-Z]*[dx]",
+    # diskutil verbs that lose data (man diskutil): erasing a disk or volume,
+    # repartitioning, splitting or merging partitions, and deleting a volume,
+    # volume group, container, RAID set or snapshot. It also reads them after
+    # `quiet` and under `ap`, two spellings the outright refusal misses.
+    r"\bdiskutil\s+(?:quiet\s+)?(?:(?:apfs|ap|appleRAID|ar|coreStorage|cs)\s+(?:delete|erase)\w*"
+    r"|erase\w*|reformat|secureErase|partitionDisk|splitPartition|mergePartitions|zeroDisk|randomDisk)\b",
 ]
 
 
@@ -1710,8 +1716,9 @@ _UNGRANTABLE_SHELL_PROGRAMS = frozenset({
 # not listed here is confirmed every time instead. So do settings tools:
 # `defaults write com.apple.Terminal Shell` names the program Terminal starts,
 # and networksetup or scutil can send all traffic through another proxy or DNS
-# server. A program missing from this list only asks again; a launcher on it
-# would be a blanket grant.
+# server. So does diskutil: a grant from `diskutil list` would cover every later
+# verb, deleting a volume or a snapshot included. A program missing from this
+# list only asks again; a launcher on it would be a blanket grant.
 _GRANTABLE_SHELL_PROGRAMS = frozenset({
     "ls", "cat", "head", "tail", "wc", "pwd", "echo", "printf", "stat", "file", "tree",
     "grep", "egrep", "fgrep", "diff", "cmp", "comm", "cut", "tr", "uniq", "nl", "fold", "fmt",
@@ -1724,7 +1731,7 @@ _GRANTABLE_SHELL_PROGRAMS = frozenset({
     "whoami", "id", "groups", "hostname", "uname", "uptime", "sw_vers", "printenv", "locale",
     "df", "du", "ps", "top", "pgrep", "pkill", "kill", "lsof", "vm_stat", "sysctl", "ioreg",
     "system_profiler", "pmset", "ifconfig", "netstat",
-    "diskutil", "log", "mdfind", "mdls", "xattr", "plutil", "pbcopy", "pbpaste", "afplay",
+    "log", "mdfind", "mdls", "xattr", "plutil", "pbcopy", "pbpaste", "afplay",
 })
 # A listed program named by its path counts only in a folder its bare name is
 # found in (the system and Homebrew bin folders): a file called `ls` in
