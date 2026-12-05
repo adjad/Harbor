@@ -2268,7 +2268,11 @@ async def clear_reminders(scope: str, query: str = "",
                 + (f" matching {query!r}" if query else "") + ".")
     from service.assistant.hub import hub
     for c in items:
-        error = await _retire(c)
+        # Retire only the reminder rows of a collapsed group: a Calendar event
+        # that shares a reminder's title and minute is not a reminder.
+        twins = [i for i in c.get("duplicate_ids") or []
+                 if (row := assistant_store.get(i)) and row.get("source") != "calendar"]
+        error = await _retire({**c, "duplicate_ids": twins})
         if error:
             return f"(error: stopped before completing all removals: {error})"
     await hub.publish({"type": "changed"})
