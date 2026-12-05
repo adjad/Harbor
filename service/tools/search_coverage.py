@@ -112,4 +112,20 @@ def search_coverage(source: str = "") -> str:
                 f"{', '.join(_COVERAGE)}, or omit for all.)")
     if key:
         return _COVERAGE[key]
-    return "\n\n".join(_COVERAGE.values())
+    return "\n\n".join([*_COVERAGE.values(), *_chat_coverage()])
+
+
+def _chat_coverage() -> list[str]:
+    """The connected chat apps' reach, only while one is connected and read."""
+    try:
+        from service.assistant.chat_attention import platforms
+        from service.platforms import registry, store
+        chosen = platforms()
+    except Exception:  # noqa: BLE001
+        return []
+    if not chosen:
+        return []
+    names = ", ".join(registry.get(pid).label for pid in chosen)
+    # Cite: service/platforms/store.py MAX_AGE_DAYS / MAX_MESSAGES.
+    return [f"{names}: only the chats you picked in Settings › Apps, about "
+            f"{store.MAX_AGE_DAYS} days back, up to {store.MAX_MESSAGES:,} messages per app."]

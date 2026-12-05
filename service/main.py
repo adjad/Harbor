@@ -584,6 +584,10 @@ async def lifespan(app: FastAPI):
         timers_alarms.rearm_all()
     except Exception:  # noqa: BLE001 — a bad timer store never blocks startup
         pass
+    # Connected chat apps (service/platforms): their tools are hidden while none is
+    # connected; listeners start in the background, never awaited here.
+    from service.platforms import registry as chat_platforms
+    platforms_task = asyncio.create_task(chat_platforms.start_all())
     # A10 WP3: serves the app's private bridge socket only when the app launched
     # this process with one (a browser enabled by the user). Otherwise this is a no-op.
     bridge_link = None
@@ -629,6 +633,8 @@ async def lifespan(app: FastAPI):
             bridge_link.stop()
         recovery_task.cancel()
         attachment_prune_task.cancel()
+        platforms_task.cancel()
+        await step("chat platforms", chat_platforms.stop_all(), _SHUTDOWN_STEP_SECONDS)
         for task in (cache_sweep_task, *started_tasks):
             task.cancel()
         await step("background tasks", asyncio.gather(recovery_task, attachment_prune_task, cache_sweep_task,
@@ -685,6 +691,10 @@ from service.power_api import router as power_router
 app.include_router(power_router)
 from service.advanced_settings_api import router as advanced_settings_router  # noqa: E402
 app.include_router(advanced_settings_router)
+from service.platforms.api import router as platforms_router  # noqa: E402
+app.include_router(platforms_router)   # Settings › Apps: WhatsApp, Slack, Discord
+from service.delegate.api import router as delegate_router  # noqa: E402
+app.include_router(delegate_router)   # Settings › Apps: People can ask Harbor
 from service.attachment_api import router as attachment_router
 app.include_router(attachment_router)
 from service.text_me_api import router as text_me_router  # noqa: E402
@@ -3620,6 +3630,28 @@ async def agent(body: dict[str, Any]):
                     forbidden_tools=frozenset(guard_forbidden),
                     tool_argument_bindings={**decision.tool_argument_bindings, **guard_bindings})
                 planner_turn = True
+            # send_chat (WhatsApp, Slack, Discord), one gate for every path
+            # above (model-led, rules, planner): only when the owner's own
+            # current or previous prompt names the app, or the previous turn
+            # used view_chats/send_chat. A plain "text Sam" stays on iMessage;
+            # the confirm card remains the safety net.
+            # A strict no-op unless send_chat is offered at all (a chat app is
+            # connected): the decision is narrowed IN PLACE (later steps and
+            # callers hold this same object), and a list is rebuilt only when
+            # it actually names send_chat.
+            from service.model_only import chat_send_allowed
+            from service.tools.registry import REGISTRY as _registry
+            _chat_send = _registry.get("send_chat")
+            if (_chat_send is not None and not getattr(_chat_send, "unavailable_reason", "")
+                    and "send_chat" not in decision.forbidden_tools
+                    and not chat_send_allowed(prompt, last_user or "", last_tools or "")):
+                decision.forbidden_tools = frozenset(decision.forbidden_tools) | {"send_chat"}
+                if decision.tool_subset and "send_chat" in decision.tool_subset:
+                    decision.tool_subset = [n for n in decision.tool_subset if n != "send_chat"]
+                if any(c[0] == "send_chat" for c in decision.direct_calls or ()):
+                    decision.direct_calls = [c for c in decision.direct_calls if c[0] != "send_chat"]
+                if decision.force_first_tool == "send_chat":
+                    decision.force_first_tool = None
             super_model_cloud = False
             if remote_only_profile() is None and not model_led_turn and cloud_super_model_enabled():
                 if active_skill:
@@ -3779,9 +3811,9 @@ async def agent(body: dict[str, Any]):
                     sid, req_id, tool.name, args,
                     outbound=opaque_effect(tool.category)
                     or tool.name in OPAQUE_OUTBOUND_TOOLS
-                    or tool.category in {"email_send", "messages_send", "network_write"}
+                    or tool.category in {"email_send", "messages_send", "network_write", "chats_send"}
                     or tool.name in {"send_message", "send_email", "reply_to_email",
-                                     "forward_email", "schedule_send"})
+                                     "forward_email", "schedule_send", "send_chat"})
 
             def finish_model_action(claim, verified, **refusal):
                 return store.finish_model_effect(sid, claim, verified=verified, **refusal)
@@ -3929,7 +3961,9 @@ async def agent(body: dict[str, Any]):
                     # three times (~28s) before writing: a pure writing request
                     # gets no reads (a [Name] placeholder covers what it lacks),
                     # and one with no destination gets no write/draft/send.
-                    ask_forbidden = ask_forbidden_tools(prompt, REGISTRY)
+                    ask_forbidden = ask_forbidden_tools(
+                        prompt, REGISTRY, context=previous_prompt or last_user or "",
+                        last_tools=last_tools or "")
                     from service.model_only import (chat_reminder, chat_reminder_hint, email_reply_hint,
                                                     email_reply_sender)
                     if that_title := chat_reminder(prompt, previous_prompt, last_assistant or ""):
@@ -4529,8 +4563,9 @@ async def assistant_upcoming(days: int = 7) -> dict[str, Any]:
 async def assistant_sync_status(sources: str = "calendar,reminders,email,messages") -> dict[str, Any]:
     """Small progress-only payload: polling must not repeatedly copy calendar
     event titles/identifiers from the full connector status."""
-    from service.assistant.sync_status import SOURCE_IDS, sources_snapshot
-    wanted = [source for source in sources.split(",") if source in SOURCE_IDS]
+    from service.assistant.sync_status import shown_source_ids, sources_snapshot
+    shown = shown_source_ids()
+    wanted = [source for source in sources.split(",") if source in shown]
     return sources_snapshot(wanted)
 
 

@@ -17,3 +17,6 @@ python-docx==1.2.0
 openpyxl==3.1.5
 python-pptx==1.0.2
 pypdf==6.15.0
+# Slack Socket Mode and the Discord Gateway (service/platforms): outbound
+# websockets from the service. Already locked through uvicorn[standard].
+websockets==17.1

@@ -236,6 +236,8 @@ ASK_CORE_STUBS = frozenset({
     # files, earlier chats and knowledge notes. Every name is a registered tool.
     "use_skill", "harbor_skills", "read_message_attachments", "get_past_events", "find_files", "read_file",
     "search_conversations", "read_knowledge",
+    # WhatsApp, Slack, Discord: offered only while one is connected (service/platforms).
+    "view_chats", "send_chat",
 })
 
 DAY_PLAN_TOOL = "get_my_day_plan"
@@ -1170,7 +1172,7 @@ def pure_writing(prompt: str) -> bool:
 # "Draft an email to Priya" can still address the draft.
 WRITING_FORBIDDEN_READ_CATEGORIES = frozenset({
     "assistant_read", "email_read", "email_triage", "notes_read", "browser_history_read",
-    "fs_read", "web_read", "system_read",
+    "fs_read", "web_read", "system_read", "chats_read",
 })
 # use_skill loads an installed skill's instructions (a writing style, a
 # template); it is not a read of the user's data, so writing keeps it.
@@ -1180,7 +1182,7 @@ WRITING_FORBIDDEN_READS = frozenset({"view_messages", "summarize_messages"})
 
 COMPOSE_ONLY_FORBIDDEN_CATEGORIES = frozenset({
     "notes_write", "fs_write", "email_draft", "messages_draft", "email_send",
-    "messages_send", "scheduled_send", "calendar_write", "assistant_write",
+    "messages_send", "scheduled_send", "calendar_write", "assistant_write", "chats_send",
 })
 
 
@@ -1219,10 +1221,43 @@ SELF_SEND_HINT = ("SEND TO THE USER: the user named themselves as the recipient.
                   "use any words of the message as the recipient. Text after a colon is the message itself.")
 
 
-def ask_forbidden_tools(prompt: str, registry: dict) -> frozenset[str]:
+CHAT_TOOLS = frozenset({"view_chats", "send_chat"})
+
+
+def chat_send_allowed(prompt: str, previous_prompt: str = "", last_tools: str = "") -> bool:
+    """Whether send_chat (WhatsApp, Slack, Discord) may be offered this turn.
+
+    Only on the owner's own words or the previous turn's actual tool use:
+    the current or previous PROMPT names a chat app, or the previous turn
+    called view_chats or send_chat (`last_tools`, the stored tool digest).
+    The previous ANSWER's text never counts: an answer that merely mentions
+    Slack must not turn "text Sam I'm late" into a Slack send. Applied on
+    every path that offers tools (main.py, stage_warm, the retrievers'
+    gated_tool_allowed); the confirm card stays the safety net.
+
+    The tool digest records tool names, not their arguments, so a previous
+    view_chats/send_chat call opens the gate for whichever app it used."""
+    from service.platforms.base import names_chat_app
+    if names_chat_app(prompt or "") or names_chat_app(previous_prompt or ""):
+        return True
+    used = {part.strip() for part in (last_tools or "").split(",")}
+    return bool(used & CHAT_TOOLS)
+
+
+def chat_app_send_barred(prompt: str, context: str = "", *, last_tools: str = "") -> bool:
+    """send_chat is barred unless chat_send_allowed. `context` is the owner's
+    previous prompt only (never the previous answer). "Text Sam I'm late"
+    with Slack connected is a text (send_message), never a chat app."""
+    return not chat_send_allowed(prompt, context, last_tools)
+
+
+def ask_forbidden_tools(prompt: str, registry: dict, context: str = "", *,
+                        last_tools: str = "") -> frozenset[str]:
     """Tools a model-only Ask turn may not offer for this request: every read
-    (except contact lookups) for a pure writing request, and every write, draft
-    and send for a writing request with no destination."""
+    (except contact lookups) for a pure writing request, every write, draft
+    and send for a writing request with no destination, and send_chat unless
+    chat_send_allowed (the request or the owner's previous prompt, `context`,
+    names a chat app, or the previous turn's `last_tools` used one)."""
     forbidden: set[str] = set()
     if pure_writing(prompt):
         forbidden |= {n for n, t in registry.items() if n not in WRITING_ALLOWED_READS
@@ -1231,6 +1266,11 @@ def ask_forbidden_tools(prompt: str, registry: dict) -> frozenset[str]:
     if compose_only(prompt):
         forbidden |= {n for n, t in registry.items() if t.category in COMPOSE_ONLY_FORBIDDEN_CATEGORIES}
     forbidden |= other_channel_sends(prompt) & set(registry)
+    # Only while it is offered at all (a chat app connected); a hidden tool needs no bar.
+    chat_send = registry.get("send_chat") if hasattr(registry, "get") else None
+    if (chat_send is not None and not getattr(chat_send, "unavailable_reason", "")
+            and chat_app_send_barred(prompt, context, last_tools=last_tools)):
+        forbidden.add("send_chat")
     if single_reminder_delete(prompt):
         # One named reminder: cancel_event deletes it; the past-due clearer cannot see it.
         forbidden |= {n for n in BULK_REMINDER_CLEARERS if n in registry}
@@ -1241,6 +1281,7 @@ def ask_forbidden_tools(prompt: str, registry: dict) -> frozenset[str]:
 PERSONAL_SOURCE_CATEGORIES = frozenset({
     "assistant_read", "email_read", "messages_read", "notes_read", "browser_history_read",
     "fs_read",  # the user's own files, knowledge notes and past chats
+    "chats_read",
 })
 PERSONAL_SOURCE_TOOLS = frozenset({
     "recall", "search_conversations", "read_knowledge", "describe_me",
