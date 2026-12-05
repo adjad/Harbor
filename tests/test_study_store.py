@@ -431,6 +431,33 @@ def test_a_moved_due_date_updates_the_one_row(store):
     assert len(rows) == 1 and rows[0]["due_ts"] == NOW + 86400 * 3
 
 
+@pytest.mark.parametrize("done", ["submitted", "graded"])
+def test_next_weeks_item_is_not_folded_into_last_weeks_handed_in_row(store, done):
+    """A weekly item arrives under a new id each week; it is a new item, not a moved date."""
+    from service.study.canvas_parse import _Builder
+    def parsed(due, status):
+        b = _Builder("https://school.instructure.com/", NOW, ZONE)
+        b.assignment(course_id="canvas:1", course_name="Intro", canvas_id=None, title="Weekly Reflection",
+                     kind="assignment", due_ts=due, status=status)
+        return b.page("dashboard").assignments
+    store.import_rows([course()], parsed(NOW - 86400 * 2, done))
+    store.import_rows([course()], parsed(NOW + 86400 * 5, "upcoming"))
+    rows = sorted(store.assignments(), key=lambda r: r["due_ts"])
+    assert [(r["due_ts"], r["status"]) for r in rows] == [(NOW - 86400 * 2, done), (NOW + 86400 * 5, "upcoming")]
+    store.import_rows([course()], parsed(NOW + 86400 * 5, "upcoming"))   # re-importing changes nothing
+    assert len(store.assignments()) == 2
+
+
+@pytest.mark.parametrize("stored, incoming", [("upcoming", "upcoming"), ("missing", "upcoming"),
+                                              ("submitted", "submitted"), ("graded", "graded"),
+                                              ("upcoming", "submitted")])
+def test_a_moved_due_date_still_finds_its_row(store, stored, incoming):
+    store.import_rows([course()], [item(aid="canvas:1:x:2026-11-11", status=stored, due=NOW + 86400)])
+    store.import_rows([course()], [item(aid="canvas:1:x:2026-11-13", status=incoming, due=NOW + 86400 * 3)])
+    rows = store.assignments()
+    assert len(rows) == 1 and rows[0]["due_ts"] == NOW + 86400 * 3
+
+
 def test_handed_in_work_is_never_reopened_by_a_later_looking_deadline(tmp_path):
     """A date-only page reads as 23:59, which looks like an extension; done work stays done."""
     store = StudyStore(tmp_path / "study.db")
