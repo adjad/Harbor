@@ -127,6 +127,33 @@ enum TextMeFlow {
 
     static let testRefusedLine = "Couldn't queue a test text. Turn on Text me and save a number first."
 
+    static let testSentLine = "Test text sent. Check your phone."
+
+    static let testUnconfirmedLine = "Messages didn't confirm the test text. Check your phone."
+
+    /// The test hadn't gone by the end of the wait (the app not connected yet, a slow tick).
+    static let testWaitingLine = "The test text hasn't gone yet. Check your phone in a few minutes."
+
+    /// What became of the test, from GET /assistant/text-me's last_test (service/text_me.py
+    /// flush): sent, or why not. nil while it is still waiting to go.
+    static func testOutcome(state: String, reason: String) -> (line: String, isError: Bool)? {
+        switch state {
+        case "pending", "sending":
+            return nil
+        case "sent":
+            return (testSentLine, false)
+        case "unknown":
+            return (testUnconfirmedLine, true)
+        default:
+            var why = trimmed(reason)
+            while why.hasSuffix(".") { why.removeLast() }
+            if why == "Not allowed now" {
+                why = "Harbor is in View-only mode or its safety settings don't allow texts now"
+            }
+            return (why.isEmpty ? "The test text wasn't sent." : "The test text wasn't sent: \(why).", true)
+        }
+    }
+
     /// A refusal (HTTP 422) in words. Harbor's own refusals are a sentence in `detail`;
     /// anything else (a validation list, nothing) gets a plain line that says what to type.
     static func refusal(detail: Any?) -> String {

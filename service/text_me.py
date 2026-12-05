@@ -205,7 +205,8 @@ def save(*, enabled: bool, handle: str, kinds: dict | None = None) -> dict:
 
 
 def status(now: float | None = None) -> dict:
-    """For Settings: the switches, a suggested handle, and today's count. No item titles."""
+    """For Settings: the switches, a suggested handle, today's count and what became of the
+    newest test text (by its key, so Send test can say why it didn't go). No item titles."""
     now = time.time() if now is None else now
     state = settings()
     with _lock:
@@ -213,8 +214,12 @@ def status(now: float | None = None) -> dict:
     sent = _recent(queue, now)
     done = [e for e in queue.values() if e.get("done_at")]
     last = max(done, key=lambda e: float(e["done_at"]), default={})
+    tests = [(k, e) for k, e in queue.items() if e.get("kind") == "test"]
+    test_key, test = max(tests, key=lambda kv: float(kv[1].get("queued_at") or 0), default=("", {}))
+    last_test = {"key": test_key, "state": test.get("state"), "reason": test.get("reason") or ""} if test_key else None
     return {**state, "suggested_handle": suggested_handle(), "sent_today": len(sent),
-            "daily_cap": DAILY_CAP, "last_result": last.get("state"), "last_reason": last.get("reason") or ""}
+            "daily_cap": DAILY_CAP, "last_result": last.get("state"), "last_reason": last.get("reason") or "",
+            "last_test": last_test}
 
 
 # --- the queue ------------------------------------------------------------------------------
@@ -369,19 +374,20 @@ def offer_urgent(notice_key: str, words: str, now: float | None = None) -> bool:
         return False
 
 
-def offer_test(now: float | None = None) -> bool:
-    """Settings' "Send a test text". Queued like any other, so it passes the same gates."""
+def offer_test(now: float | None = None) -> str:
+    """Settings' "Send a test text". Queued like any other, so it passes the same gates.
+    Returns its key (status()["last_test"] reports it), or "" when Text me is off."""
     now = time.time() if now is None else now
     state = settings()
     if not state["enabled"]:
-        return False
+        return ""
     key = "test:" + str(int(now * 1000))
     with _lock:
         queue = _load_queue()
         queue[key] = {"kind": "test", "text": "Harbor: this is a test. Reminders you chose will be texted here.",
                       "expires_at": now + TEST_TTL_S, "state": "pending", "queued_at": now}
         _save_queue(queue, now)
-    return True
+    return key
 
 
 # --- sending --------------------------------------------------------------------------------

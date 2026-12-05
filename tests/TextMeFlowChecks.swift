@@ -124,6 +124,25 @@ func textMeFlowChecks(_ check: (Bool, String) -> Void) {
           "a saved number is shown as saved")
     check(TextMeFlow.handleLine(saved: "", suggested: "").hasPrefix("Not set"), "nothing saved says Not set")
 
+    // Send test reads what became of its own test: "on its way" gives way to sent, or to why
+    // it didn't go, and nothing is said while it is still waiting.
+    check(TextMeFlow.testOutcome(state: "pending", reason: "") == nil
+          && TextMeFlow.testOutcome(state: "sending", reason: "") == nil, "a waiting test says nothing yet")
+    check(TextMeFlow.testOutcome(state: "sent", reason: "")?.line == TextMeFlow.testSentLine
+          && TextMeFlow.testOutcome(state: "sent", reason: "")?.isError == false, "a sent test says so")
+    let viewOnly = TextMeFlow.testOutcome(state: "skipped", reason: "Not allowed now")
+    check(viewOnly?.isError == true && viewOnly?.line.contains("View-only") == true,
+          "a test the gates held back names View-only and the safety settings")
+    check(TextMeFlow.testOutcome(state: "skipped", reason: "Daily text limit reached")?.line
+          == "The test text wasn't sent: Daily text limit reached.", "the daily limit is named")
+    check(TextMeFlow.testOutcome(state: "not_sent", reason: "Harbor isn't allowed to control Messages.")?.line
+          == "The test text wasn't sent: Harbor isn't allowed to control Messages.", "one full stop, not two")
+    check(TextMeFlow.testOutcome(state: "unknown", reason: "Sending was not confirmed")?.line
+          == TextMeFlow.testUnconfirmedLine, "an unconfirmed test says Messages didn't confirm it")
+    check(TextMeFlow.testOutcome(state: "skipped", reason: "")?.line == "The test text wasn't sent.",
+          "no reason still says it wasn't sent")
+    check(TextMeFlow.testWaitingLine != TextMeFlow.testQueuedLine, "a test still waiting after the wait says so")
+
     // The count is the one the daily limit uses (unconfirmed sends too), and at the limit the
     // row says texts have stopped instead of a bare "12 of 12".
     check(TextMeFlow.countLine(sentToday: 3, dailyCap: 12) == "3 of 12 texts in the last day",

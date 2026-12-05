@@ -713,12 +713,55 @@ def test_the_count_settings_shows_is_the_one_the_daily_limit_uses(home):
 
 
 def test_test_text_needs_it_on(home):
-    assert text_me.offer_test(now=NOW) is False
+    assert text_me.offer_test(now=NOW) == ""
     on()
-    assert text_me.offer_test(now=NOW) is True
+    assert text_me.offer_test(now=NOW).startswith("test:")
     bridge = Bridge()
     run(text_me.flush(NOW + 1, bridge=bridge, connected=connected()))
     assert bridge.calls[0]["to"] == PHONE_N and bridge.calls[0]["text"].startswith("Harbor: this is a test")
+
+
+def _view_only(monkeypatch):
+    monkeypatch.setattr(text_me, "_read_only", lambda: True)
+
+
+def _cap_used(monkeypatch):
+    for i in range(text_me.DAILY_CAP):
+        text_me.offer_reminder(note(commitment_id=f"c{i}"), now=NOW - 60 + i)
+    run(text_me.flush(NOW - 30, bridge=Bridge(), connected=connected()))
+
+
+@pytest.mark.parametrize("setup, bridge, state, reason", [
+    (None, Bridge(), "sent", ""),
+    (_view_only, Bridge(), "skipped", "Not allowed now"),
+    (_cap_used, Bridge(), "skipped", "Daily text limit reached"),
+    (None, Bridge({"ok": False, "status": "not_attempted", "dispatch_started": False,
+                   "error": "Harbor isn't allowed to control Messages"}),
+     "not_sent", "Harbor isn't allowed to control Messages"),
+    (None, Bridge({"ok": False, "status": "timeout"}), "unknown", "Sending was not confirmed"),
+])
+def test_settings_can_read_what_became_of_its_own_test_text(home, monkeypatch, setup, bridge, state, reason):
+    """Send test said "on its way" for a test the gates then held back (View-only, the daily
+    limit, Messages not allowed): Settings now reads that test's own outcome by its key."""
+    on()
+    if setup:
+        setup(monkeypatch)
+    key = text_me.offer_test(now=NOW)
+    assert text_me.status(now=NOW)["last_test"] == {"key": key, "state": "pending", "reason": ""}
+    # A later reminder finishing does not hide the test's outcome.
+    run(text_me.flush(NOW + 1, bridge=bridge, connected=connected()))
+    text_me.offer_reminder(note(commitment_id="after"), now=NOW + 2)
+    run(text_me.flush(NOW + 3, bridge=Bridge(), connected=connected()))
+    assert text_me.status(now=NOW + 4)["last_test"] == {"key": key, "state": state, "reason": reason}
+
+
+def test_the_newest_test_is_the_one_reported(home):
+    assert text_me.status(now=NOW)["last_test"] is None
+    on()
+    first = text_me.offer_test(now=NOW)
+    run(text_me.flush(NOW + 1, bridge=Bridge(), connected=connected()))
+    second = text_me.offer_test(now=NOW + 2)
+    assert first != second and text_me.status(now=NOW + 3)["last_test"]["key"] == second
 
 
 def test_start_flush_is_idle_with_nothing_pending():
@@ -743,7 +786,10 @@ def test_api_round_trip(client):
     body = r.json()
     assert body["enabled"] is True and body["handle"] == PHONE_N and body["kinds"]["events"] is True
     assert body["kinds"]["reminders"] is True       # untouched kinds keep their value
-    assert client.post("/assistant/text-me/test", json={}).json() == {"queued": True}
+    reply = client.post("/assistant/text-me/test", json={}).json()
+    assert reply["queued"] is True and reply["key"].startswith("test:")
+    assert client.get("/assistant/text-me").json()["last_test"] == {"key": reply["key"], "state": "pending",
+                                                                     "reason": ""}
 
 
 def test_api_refuses_pages_bad_types_and_bad_handles(client):
@@ -835,6 +881,19 @@ def test_a_check_that_reads_the_service_clears_couldnt_confirm():
     refresh = view.split("private func refresh() async {", 1)[1].split("\n    }\n", 1)[0]
     assert "TextMeFlow.lineAfterCheck(message, readOK: confirmed != nil)" in refresh
     assert "messageIsError = false" in refresh
+
+
+def test_send_test_follows_its_own_test_instead_of_always_saying_on_its_way():
+    """Send test said "on its way" on any 200, though the gates could still hold the test back.
+    The card now reads that test's outcome by key (the words are in TextMeFlow and checked in
+    tests/TextMeFlowChecks.swift)."""
+    view = (ROOT / "app/Sources/HarborApp/NotchSettings/NotchSettingsTextMe.swift").read_text()
+    assert 'obj["last_test"] as? [String: Any]' in view and "lastTest: lastTest" in view
+    assert '["key"] as? String' in view and "func sendTextMeTest() async -> String?" in view
+    follow = view.split("private func followTest(_ key: String) async {", 1)[1].split("\n    }\n", 1)[0]
+    assert "test.key == key" in follow and "TextMeFlow.testOutcome(state: test.state, reason: test.reason)" in follow
+    assert "TextMeFlow.testWaitingLine" in follow and "followedTest == key" in follow
+    assert "await followTest(key)" in view
 
 
 def test_a_held_back_lead_time_text_says_how_long_is_left_when_it_goes(home):
