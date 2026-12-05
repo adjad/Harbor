@@ -421,6 +421,10 @@ def _delete_outside(outside: Path, note: Path) -> str:
     return "moved in"
 
 
+_MAY_STILL_RUN = ("left where it is: ~/.moe/engine is already in the vault, and an engine may still run "
+                  "from the folder outside")
+
+
 def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
     """~/.moe/engine is already in the vault and in use, with no note of a move under way,
     and engine_dir never reads the folder outside again. The engine's state still outside
@@ -429,11 +433,18 @@ def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
 
     - the mark a move left in ~/.moe/engine (MOVED_MARK): the state there is the copy that
       move checked file by file, so what is outside was written after it (by an older
-      Harbor that ran again, say);
-    - ~/.moe/engine holds every folder, link and file of it as it is outside, by the move's
-      own SHA-256 check (_first_not_held). What is only in ~/.moe/engine never counts: the
+      Harbor that ran again, say). The mark is never checked again and outlives a
+      ~/.moe/engine emptied by hand (`rm -rf ~/.moe/engine/*` skips a dot file), so while
+      the folder outside holds base/settings.json and ~/.moe/engine has none of its own as a
+      plain file, the mark proves nothing: that file may be the only copy of the engine's
+      settings and key;
+    - ~/.moe/engine holds every folder and file of it as it is outside, by the move's own
+      SHA-256 check (_first_not_held). What is only in ~/.moe/engine never counts: the
       engine goes on writing there. The mark is written first, so an erase cut short
       finishes at a later start even once the engine has written over the copy inside.
+      That comparison can take a while, so whether an engine may run from the folder
+      outside is asked again once the mark is written; if one may, the mark stays and
+      nothing is erased until a later start.
 
     Without either, ~/.moe/engine was made some other way (by hand, by a script, or by an
     engine that started on an empty folder), and what is outside may be the only copy of
@@ -444,14 +455,13 @@ def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
     erased, each as _delete_outside erases it: a link only as a link, never what it points
     at, and never a folder holding another file system. Models, and anything else in that
     folder, are never touched, and nothing is erased while the engine may reach the folder
-    outside through a link in ~/.moe/engine (_reaches_outside). What can't be erased is
-    named and tried at the next start."""
+    outside through a link in ~/.moe/engine (_reaches_outside), mark or no mark. What can't
+    be erased is named and tried at the next start."""
     linked = _reaches_outside(inside, outside)
     if linked:
         return f"left where it is: {linked}"
     if engine_running(outside):
-        return ("left where it is: ~/.moe/engine is already in the vault, and an engine may still run "
-                "from the folder outside")
+        return _MAY_STILL_RUN
     if not _moved_in_here(inside):
         missing = _first_not_held(outside, inside)
         if missing:
@@ -461,6 +471,10 @@ def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
             os.sync()
         except OSError as exc:
             return f"left where it is: ~/.moe/engine/{MOVED_MARK} can't be written ({type(exc).__name__})"
+        if engine_running(outside):     # one may have started while every file was compared
+            return _MAY_STILL_RUN
+    elif os.path.lexists(outside / "base" / "settings.json") and not _plain_file(inside / "base" / "settings.json"):
+        return "left where it is: ~/.moe/engine/base/settings.json is missing there"
     left = []
     for name in ENGINE_STATE:
         path = outside / name
@@ -564,42 +578,61 @@ def _listing(root: Path) -> dict[str, tuple]:
     return found
 
 
-def _moved_in_here(inside: Path) -> bool:
-    """Whether ~/.moe/engine carries the mark of a move (MOVED_MARK), as a regular file."""
+def _plain_file(path: Path) -> bool:
+    """Whether ``path`` is a regular file, read without following a link."""
     try:
-        return stat.S_ISREG((inside / MOVED_MARK).lstat().st_mode)
+        return stat.S_ISREG(path.lstat().st_mode)
     except OSError:
         return False
 
 
+def _moved_in_here(inside: Path) -> bool:
+    """Whether ~/.moe/engine carries the mark of a move (MOVED_MARK), as a regular file."""
+    return _plain_file(inside / MOVED_MARK)
+
+
+# ENGINE_STATE in the order _first_not_held compares it: the single files (the log, pid file
+# and records) first, then base, home and tmp, which can hold far more (base/cache is the
+# prompt cache, up to 2 GB).
+_FILES_FIRST = tuple(sorted(ENGINE_STATE, key=lambda name: name in ("base", "home", "tmp")))
+
+
 def _first_not_held(outside: Path, inside: Path) -> str | None:
     """Why ~/.moe/engine doesn't hold the engine's state that is in the folder outside, or
-    None when it does: every ENGINE_STATE entry outside, and every folder, link and file
-    under one, is at the same path in ~/.moe/engine, of the same kind, a link with the same
-    target, a file with the same size and SHA-256 (what the move's own check compares,
-    _listing). An entry only in ~/.moe/engine never counts: the engine goes on writing
-    there. Sockets and pipes are not data. Read without following a link; what can't be
-    read counts as not held. Sizes are compared first, so a missing or resized file is
-    found without reading every file."""
-    for name in ENGINE_STATE:
-        source = outside / name
-        if not os.path.lexists(source):
-            continue
-        rel = name
-        try:
-            for path, under in _under(source):
-                rel = f"{name}/{under}" if under else name
-                there = _entry(path, digest=False)
-                if there is None:
-                    continue
-                try:
-                    here = _entry(inside / rel, digest=False)
-                except (FileNotFoundError, NotADirectoryError):
-                    return f"{rel} is missing there"
-                if here != there or (there[0] == "file" and _sha256(path) != _sha256(inside / rel)):
-                    return f"{rel} differs there"
-        except OSError:
-            return f"{rel} can't be read"
+    None when it does: every ENGINE_STATE entry outside, and every folder and file under
+    one, is at the same path in ~/.moe/engine, of the same kind, a file with the same size
+    and SHA-256 (what the move's own check compares, _listing). A link is compared by its
+    target too, but never matches: one outside could only be matched by one at the same place
+    in ~/.moe/engine, and any link there stops the erase before this runs (_reaches_outside),
+    so state outside that holds a link is proven stale only by the mark. An entry only in
+    ~/.moe/engine never counts: the engine goes on writing there. Sockets and pipes are not
+    data. Read without following a link; what can't be read counts as not held.
+
+    While the state outside is left where it is, this runs at every start, so it compares
+    in two passes: every entry's kind, link target and size first, and, only when all of
+    them match, every file's SHA-256. A missing or resized file, a pid file the engine
+    rewrote say, is found without reading any file. Each pass takes the single files before
+    base, home and tmp (_FILES_FIRST)."""
+    for digest in (False, True):
+        for name in _FILES_FIRST:
+            source = outside / name
+            if not os.path.lexists(source):
+                continue
+            rel = name
+            try:
+                for path, under in _under(source):
+                    rel = f"{name}/{under}" if under else name
+                    there = _entry(path, digest=digest)
+                    if there is None:
+                        continue
+                    try:
+                        here = _entry(inside / rel, digest=digest)
+                    except (FileNotFoundError, NotADirectoryError):
+                        return f"{rel} is missing there"
+                    if here != there:
+                        return f"{rel} differs there"
+            except OSError:
+                return f"{rel} can't be read"
     return None
 
 
@@ -622,11 +655,19 @@ def _free(path: Path) -> int:
 
 
 def _write_note(path: Path, names: list[str]) -> None:
+    """A new file holding ``names`` (never over an entry already there, never through a
+    link), written and synced. One that can't be finished is removed, so a torn note or mark
+    is never left for a later start to trust."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as out:
-        json.dump(names, out)
-        out.flush()
-        os.fsync(out.fileno())
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(names, out)
+            out.flush()
+            os.fsync(out.fileno())
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        raise
 
 
 def _command_of(pid: int) -> str | None:
