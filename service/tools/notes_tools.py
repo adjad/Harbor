@@ -200,6 +200,18 @@ def _purge_if_expired() -> None:
             _notes_origin = "expired"
 
 
+# Notes read by script stamp each note with an AppleScript real, written with
+# the Mac's own decimal separator: "1,785958494E+9" on a German or French Mac.
+_DECIMAL_COMMA = re.compile(r"\s*[+-]?\d+,\d+(?:[eE][+-]?\d+)?\s*")
+
+
+def _note_stamp(ts_s: str) -> float:
+    """float() of a note's stamp, reading a decimal comma as the decimal point."""
+    if _DECIMAL_COMMA.fullmatch(ts_s):
+        ts_s = ts_s.replace(",", ".")
+    return float(ts_s)
+
+
 @dataclass(frozen=True)
 class RawNotesSnapshot:
     generation: int
@@ -254,7 +266,7 @@ def raw_notes_snapshot(*, limit: int = 500, byte_limit: int = _SNAPSHOT_BYTES) -
             continue
         ts_s, title, folder, body = parts
         try:
-            stamp = float(ts_s)
+            stamp = _note_stamp(ts_s)
             valid = math.isfinite(stamp)
         except (ValueError, OverflowError):
             valid = False
@@ -321,7 +333,7 @@ def _parse() -> list[dict]:
             continue
         ts_s, title, folder, body = parts
         try:
-            ts = float(ts_s)
+            ts = _note_stamp(ts_s)
         except ValueError:
             continue
         out.append({"ts": ts, "title": title.strip(), "folder": folder.strip(),

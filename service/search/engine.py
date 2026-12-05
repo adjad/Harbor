@@ -7,6 +7,7 @@ failable: no embedder just means no T2, and the search is still a better ⌘F.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from dataclasses import dataclass
 from typing import AsyncIterator
@@ -177,7 +178,17 @@ def _excluded(text: str, chunks: list[Chunk], idx: int, terms: list[str]) -> boo
     if not terms:
         return False
     body = fold(chunks[idx].text)
-    return any(fold(t) in body for t in terms)
+    for t in terms:
+        ft = fold(t)
+        if not ft.isascii():
+            # Scripts written without spaces (Han, kana) have no word edges.
+            if ft in body:
+                return True
+        # Whole words and plain inflections ("cats"), never a word that merely
+        # contains the term: "-cat" must keep "location", "-40" keep "1940".
+        elif re.search(rf"(?<!\w){re.escape(ft)}(?:s|es|ed|ing)?(?!\w)", body):
+            return True
+    return False
 
 
 def _candidates(text: str, chunks: list[Chunk], pq: qmod.ParsedQuery

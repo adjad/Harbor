@@ -1437,6 +1437,51 @@ struct TodayPlanChecks {
               "A change on another day updates today's count (\(model.dueTodayCount))")
     }
 
+    // The window's working-hours pickers held whole hours: a plan of 8:30 to 5:30 showed 8:00 to 5:00,
+    // and Replan saved those. Copying the plan in also counted as the person's change, so a later plan
+    // (the notch's Plan tonight) never showed, and Replan sent the old end back.
+    @MainActor
+    static func workingHoursDraftChecks() {
+        let us = HarborClock.fixedLocale
+        var hours = TodayHoursDraft()
+        hours.follow(start: 510, end: 1050)
+        check(hours.start == 510 && hours.end == 1050 && !hours.edited, "the plan's 8:30 to 5:30 is shown as it is")
+        check(TodayModel.workingMinuteLabel(hours.start, locale: us) == "8:30 AM")
+        check(TodayModel.workingMinuteLabel(hours.end, locale: us) == "5:30 PM")
+        check(TodayModel.workingMinuteLabel(1440, locale: us) == "12:00 AM (next day)")
+        check(TodayModel.workingMinuteLabel(0, locale: us) == "12:00 AM")
+        check(TodayModel.workingMinuteLabel(720, locale: us) == "12:00 PM")
+        check(TodayModel.workingMinuteLabel(1050, locale: Locale(identifier: "en_GB")) == "17:30")
+        check(TodayModel.workingMinuteLabel(1440, locale: Locale(identifier: "en_GB")) == "00:00 (next day)")
+        for hour in [0, 9, 12, 18, 24] {
+            check(TodayModel.workingMinuteLabel(hour * 60, locale: us) == TodayModel.workingHourLabel(hour, locale: us),
+                  "a whole hour reads as before: \(hour)")
+        }
+
+        // Offered every half hour, with the plan's own minute between them; the end can be midnight.
+        let starts = TodayHoursDraft.startOptions(including: 510)
+        check(starts.first == 0 && starts.last == 1410 && starts.count == 48 && starts.contains(510))
+        let ends = TodayHoursDraft.endOptions(including: 1440)
+        check(ends.first == 30 && ends.last == 1440 && ends.count == 48)
+        let odd = TodayHoursDraft.startOptions(including: 495)
+        check(odd.count == 49 && odd.contains(495) && odd == odd.sorted(), "an odd saved minute is offered in order")
+        check(TodayHoursDraft.endOptions(including: 1415).contains(1415), "any end the service allows is offered")
+
+        // The plan's later hours still show while the person hasn't touched a picker.
+        hours.follow(start: 510, end: 1440)
+        check(hours.end == 1440 && !hours.edited, "Plan tonight updates untouched pickers")
+        // The person's choice is what Replan sends, and it stays until then.
+        hours.setEnd(1020)
+        check(hours.edited && hours.start == 510 && hours.end == 1020, "Replan sends 8:30 and the chosen end")
+        hours.follow(start: 540, end: 1080)
+        check(hours.start == 510 && hours.end == 1020, "a new plan doesn't undo the person's choice")
+        hours.reset()
+        hours.follow(start: 540, end: 1080)
+        check(hours.start == 540 && hours.end == 1080 && !hours.edited, "after Replan the plan's hours show again")
+        hours.setStart(480)
+        check(hours.edited && hours.start == 480, "the start is the person's too")
+    }
+
     static func main() async throws {
         await reminderCancelChecks()
         try await cacheFirstChecks()
@@ -1463,6 +1508,7 @@ struct TodayPlanChecks {
         check(TodayModel.workingHourLabel(12, locale: HarborClock.fixedLocale) == "12:00 PM")
         check(TodayModel.workingHourLabel(18, locale: HarborClock.fixedLocale) == "6:00 PM")
         check(TodayModel.workingHourLabel(24, locale: HarborClock.fixedLocale) == "12:00 AM (next day)")
+        workingHoursDraftChecks()
         check(TodayModel.defaultDeadline(for: "2026-03-08", in: zone) == instant("2026-03-09T07:00:00Z"),
               "Spring-forward deadline must use the next civil midnight after a 23-hour day")
         check(TodayModel.defaultDeadline(for: "2026-11-01", in: zone) == instant("2026-11-02T08:00:00Z"),

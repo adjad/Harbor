@@ -24,7 +24,9 @@ private let subMap: [Character: Character] = [
     "t": "ₜ", "u": "ᵤ", "v": "ᵥ", "x": "ₓ", "β": "ᵦ", "γ": "ᵧ", "ρ": "ᵨ", "φ": "ᵩ", "χ": "ᵪ",
 ]
 
-private let caretRegex = try? NSRegularExpression(pattern: "\\^\\{?([0-9ni+\\-]+)\\}?")
+// An exponent followed by ".digit" is a version range (^18.2.0, react@^5.0.1), not
+// x squared; the atomic group keeps ^18.2 from shrinking to ^1 to slip past that.
+private let caretRegex = try? NSRegularExpression(pattern: "\\^(?>\\{?([0-9ni+\\-]+)\\}?)(?!\\.\\d)")
 
 private func superscriptify(_ s: String) -> String {
     guard s.contains("^"), let re = caretRegex else { return s }

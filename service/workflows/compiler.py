@@ -34,7 +34,7 @@ _OUTBOUND = re.compile(
     r"\b(?:send|text|message|e-?mail|share|forward|draft|compose|write)\b", re.I)
 CONTENT_QUESTION = ("I couldn't tell exactly what to send. I can send a summary of your unread "
                     "emails, messages, calendar or daily brief — say which one and when, for "
-                    "example: \u201ctext Mom a summary of my unread emails from today\u201d. "
+                    "example: \u201ctext Mom a summary of my unread emails\u201d. "
                     "Or tell me what you want the message to say and I'll write it.")
 # "email" is also a noun. "email summary", "what is on my email" and "my emails"
 # are reads of the user's mail, not requests to send one; only a verb use with an
@@ -316,6 +316,18 @@ _CALENDAR_EXTENDED_RANGE = re.compile(
     r"(?:next|this|past|last)\s+(?:few|three|3)\s+weeks?)\b", re.I)
 
 
+_PLACE_FOR_TIME = re.compile(
+    # The first "in"/"for" after the word, then a place of up to five words
+    # with no "for", "to" or "in" inside it ("my trip to Boston" is no place).
+    r"\b(?:weather|forecast)\b(?:(?!\b(?:in|for)\b)[^.?!]){0,50}\b(?:in|for)\s+"
+    r"(?P<place>[A-Za-z][A-Za-z.'-]*(?:\s+(?!(?:for|to|in)\b)[A-Za-z][A-Za-z.'-]*){0,4}?"
+    r"(?:,\s*[A-Z]{2})?),?\s+for\s+(?:the\s+)?"
+    r"(?:today|tomorrow|tonight|weekend|(?:mon|tues|wednes|thurs|fri|satur|sun)day|"
+    r"(?:this|next|coming)\s+(?:\d+\s+)?(?:days?|weeks?|weekend|morning|afternoon|evening))"
+    r"(?:\s+(?:morning|afternoon|evening|night))?"
+    r"(?=\s+(?:and|to|via)\b|\s*[,.?!]|\s*$)", re.I)
+
+
 def extract_location(text: str, *, standalone: bool = False) -> str:
     value = text.strip().strip(".,")
     value = re.sub(r"^(?:(?:it(?:'s| is)\s+)?(?:for|in)\s+)", "", value, flags=re.I)
@@ -323,6 +335,14 @@ def extract_location(text: str, *, standalone: bool = False) -> str:
         return ""
     if standalone and re.fullmatch(r"[A-Za-z][A-Za-z .'-]{1,60}(?:,\s*[A-Z]{2})?", value):
         return value
+    # "weather in Boston for tomorrow": the greedy search below binds to the
+    # last "for" and reads the time as the place, so take the place before a
+    # trailing "for <time>" first.
+    match = _PLACE_FOR_TIME.search(text)
+    if match:
+        place = _trim_place(match.group("place"))
+        if place and not is_temporal_location(place):
+            return place
     match = re.search(
         r"\b(?:weather|forecast)\b[^.?!]{0,50}\b(?:in|for)\s+"
         r"(?P<place>[A-Za-z][A-Za-z .'-]{1,50}(?:,\s*[A-Z]{2})?)"
@@ -330,13 +350,17 @@ def extract_location(text: str, *, standalone: bool = False) -> str:
         text, re.I)
     if not match:
         return ""
-    place = match.group("place").strip()
-    place = re.split(r"\s+(?:via|through|using|and|today|tomorrow|right\s+now|now|"
-                     r"currently|at\s+the\s+moment)\b", place,
-                     maxsplit=1, flags=re.I)[0].strip()
+    place = _trim_place(match.group("place"))
     if is_temporal_location(place):
         return ""
     return place
+
+
+def _trim_place(place: str) -> str:
+    """Cut a captured place at a channel, a second place or a time word."""
+    return re.split(r"\s+(?:via|through|using|and|today|tomorrow|right\s+now|now|"
+                    r"currently|at\s+the\s+moment)\b", place.strip(),
+                    maxsplit=1, flags=re.I)[0].strip()
 
 
 def is_temporal_location(value: str) -> bool:
@@ -2420,12 +2444,6 @@ def extract_sources(text: str) -> list[str]:
             return combined
         return narrowed
     return list(dict.fromkeys(sources))
-
-
-CONTENT_QUESTION = ("I couldn't tell exactly what to send. I can send a summary of your unread "
-                    "emails, messages, calendar or daily brief — say which one and when, for "
-                    "example: \u201ctext Mom a summary of my unread emails from today\u201d. "
-                    "Or tell me what you want the message to say and I'll write it.")
 
 
 def plain_reference_request(text: str) -> bool:

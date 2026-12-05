@@ -178,11 +178,15 @@ final class MessagesReader {
         return String(cString: c)
     }
 
-    // Modern Messages.app often stores rich/edited text as an NSKeyedArchiver-
-    // encoded NSAttributedString blob (`attributedBody`) instead of plain
-    // `text`. Two decode attempts: the direct secure-coding path, then a manual
-    // unarchiver reading the well-known "NSString" key, since some real-world
-    // archives don't round-trip through the class-based API.
+    // Modern Messages.app often stores rich/edited text as an archived
+    // NSAttributedString blob (`attributedBody`) instead of plain `text`.
+    // Three decode attempts: the direct secure-coding path, then a secure
+    // unarchiver reading the well-known "NSString" key, then the typedstream
+    // scan (TypedStreamText), since most real rows use the older typedstream
+    // format that neither keyed path reads; those rows used to be skipped.
+    // Part of the blob comes from other people, so every keyed read names the
+    // classes it accepts: an insecure unarchiver instantiates whatever the
+    // archive names.
     private func decodeAttributedBody(_ stmt: OpaquePointer?, _ idx: Int32) -> String? {
         guard let blob = sqlite3_column_blob(stmt, idx) else { return nil }
         let len = Int(sqlite3_column_bytes(stmt, idx))
@@ -190,17 +194,73 @@ final class MessagesReader {
         let data = Data(bytes: blob, count: len)
 
         if let attr = try? NSKeyedUnarchiver.unarchivedObject(
-            ofClasses: [NSAttributedString.self, NSString.self], from: data) as? NSAttributedString {
+            ofClasses: [NSAttributedString.self, NSMutableAttributedString.self,
+                        NSString.self, NSURL.self], from: data) as? NSAttributedString {
             return attr.string
         }
         if let unarchiver = try? NSKeyedUnarchiver(forReadingFrom: data) {
-            unarchiver.requiresSecureCoding = false
-            if let s = unarchiver.decodeObject(forKey: "NSString") as? String {
+            unarchiver.requiresSecureCoding = true
+            if let s = unarchiver.decodeObject(of: NSString.self, forKey: "NSString").map({ $0 as String }) {
                 unarchiver.finishDecoding()
                 return s
             }
             unarchiver.finishDecoding()
         }
-        return nil
+        return TypedStreamText.decode(data)
+    }
+}
+
+/// The text of a Messages `attributedBody` stored as a typedstream (the format
+/// of NSArchiver, which Messages still writes), without unarchiving it. A copy
+/// of the Pro's TypedStreamText (app/Sources/HarborApp/MessagesReader.swift):
+/// this package builds on its own, so it cannot share that file.
+///
+/// Rules:
+/// - IMPORTANT: never hand the blob to NSUnarchiver. It instantiates whatever
+///   classes the stream names, and part of this blob comes from other people.
+///   The scan below only reads bytes.
+/// - The text is the first string after the "NSString" class name: the class
+///   header, then a "+" type tag, then a length (one byte below 0x80; 0x81 and a
+///   2-byte little-endian length; 0x82 and a 4-byte one), then that many UTF-8
+///   bytes. This is the layout imessage-exporter reads.
+/// - Anything that doesn't fit that layout, or isn't valid UTF-8, is nil, never
+///   a guess.
+enum TypedStreamText {
+    static let header = Data([0x04, 0x0B]) + Data("streamtyped".utf8)
+    private static let marker = Data("NSString".utf8)
+
+    /// A mutable body names NSMutableString first, then NSString as its
+    /// superclass, and the string follows that NSString entry, so the first
+    /// "NSString" serves both. The class names precede the text, so message
+    /// text that itself says "NSString" can't be mistaken for one.
+    static func decode(_ data: Data) -> String? {
+        guard data.starts(with: header), let found = data.range(of: marker) else { return nil }
+        return string(in: [UInt8](data), after: found.upperBound - data.startIndex)
+    }
+
+    private static func string(in bytes: [UInt8], after start: Int) -> String? {
+        // The class header between the name and the "+" tag is a few bytes
+        // (version, class reference, object start). Look no further than that.
+        let window = bytes[start..<min(bytes.count, start + 8)]
+        guard let tag = window.firstIndex(of: 0x2B) else { return nil }
+        var cursor = tag + 1
+        guard cursor < bytes.count else { return nil }
+        let length: Int
+        switch bytes[cursor] {
+        case 0x00..<0x80:
+            length = Int(bytes[cursor]); cursor += 1
+        case 0x81:
+            guard cursor + 2 < bytes.count else { return nil }
+            length = Int(bytes[cursor + 1]) | Int(bytes[cursor + 2]) << 8
+            cursor += 3
+        case 0x82:
+            guard cursor + 4 < bytes.count else { return nil }
+            length = (0..<4).reduce(0) { $0 | Int(bytes[cursor + 1 + $1]) << (8 * $1) }
+            cursor += 5
+        default:
+            return nil
+        }
+        guard length > 0, length <= bytes.count - cursor else { return nil }
+        return String(bytes: bytes[cursor..<cursor + length], encoding: .utf8)
     }
 }

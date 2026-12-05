@@ -110,7 +110,8 @@ def test_the_app_resends_by_the_other_route_only_when_the_store_shows_nothing_qu
     check = body.index("MessageDeliveryCheck.confirmQueued(")
     fallback = body.index("fallback: true")
     assert check < fallback
-    assert re.search(r"case \.absent:\s*let backup = messageScript\(", body)
+    absent = body[body.index("case .absent:"):body.index("case .found:")]
+    assert absent.count("fallback: true") == 1 and "let backup = messageScript(" in absent
     unreadable = body[body.index("case .unreadable:"):body.index("let out = result.out")]
     # An unreadable store: a lookup error (nothing queued yet) still falls back; any
     # other error is "uncertain" with no resend.
@@ -123,6 +124,20 @@ def test_the_app_resends_by_the_other_route_only_when_the_store_shows_nothing_qu
     assert re.search(r"static func confirmQueued\([^)]*window: TimeInterval = 4\.5", reader, re.S)
     assert re.search(r"case \.found:[^}]*result = \(out: nil, error: nil\)", body, re.S)
     assert "code != -1743" in body
+
+
+def test_a_messages_timeout_is_uncertain_and_never_resent_by_the_other_route():
+    """-1712 only stops the wait: Messages still runs the queued send once it
+    answers, so an empty store then doesn't show nothing will go out."""
+    sender = (ROOT / "app/Sources/HarborApp/OutboundSender.swift").read_text(encoding="utf-8")
+    body = sender[sender.index("static func sendMessage("):sender.index("private static func run(")]
+    absent = body[body.index("case .absent:"):body.index("case .found:")]
+    timeout = re.search(r'if code == -1712 \{\s*post\(actionId: actionId, ok: true, error: "",\s*'
+                        r'extra: \["delivery": "uncertain"\]\)\s*return\s*\}', absent)
+    assert timeout, "a timed-out send must post uncertain and stop before any second route"
+    assert timeout.end() < absent.index("fallback: true")
+    # The unreadable branch already treats it so: -1712 is no lookup failure.
+    assert "-1712" not in sender[sender.index("lookupFailureCodes: Set<Int>"):][:80]
 
 
 @pytest.mark.parametrize("said, expected", [

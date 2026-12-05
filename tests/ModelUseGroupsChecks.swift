@@ -48,6 +48,25 @@ struct ModelUseGroupsChecks {
         check(G.assignments(G.general, model: "M", keep: ["general"])["general"] == "M",
               "the menu's own role always moves")
 
+        // A connected local app keeps its saved roles while Super Model pauses it: the menu shows
+        // the app, and a pick never rebinds them to a model on this Mac.
+        let paused = G.localAppRoles(connected: true, saved: ["agent", "reasoning"])
+        check(paused == ["agent", "reasoning"], "a paused local app keeps its saved roles: \(paused)")
+        check(G.onLocalApp(G.general, localAppRoles: paused), "General use shows the paused local app (Agent)")
+        check(!G.onLocalApp(G.coding, localAppRoles: paused), "Coding is not on the local app")
+        check(G.assignments(G.general, model: "Alpha-7B-oQ4e", keep: paused)["reasoning"] == nil,
+              "a General pick leaves the paused local app's reasoning alone")
+        let reasoningOnly = G.localAppRoles(connected: true, saved: ["reasoning"])
+        check(!G.onLocalApp(G.general, localAppRoles: reasoningOnly), "reasoning alone does not hide General use")
+        check(G.assignments(G.general, model: "Alpha-7B-oQ4e", keep: reasoningOnly)
+              == ["general": "Alpha-7B-oQ4e", "fast": "Alpha-7B-oQ4e"],
+              "a General pick leaves a paused reasoning-only local app alone")
+        check(G.onLocalApp(G.coding, localAppRoles: G.localAppRoles(connected: true, saved: ["coding"])),
+              "Coding shows a local app that holds coding")
+        check(G.localAppRoles(connected: false, saved: ["agent"]).isEmpty, "a disconnected app keeps nothing")
+        check(!G.onLocalApp(G.general, localAppRoles: G.localAppRoles(connected: false, saved: ["agent"])),
+              "a disconnected app is never shown")
+
         print("ModelUseGroupsChecks: \(count) checks, \(failed) failed")
         exit(failed == 0 ? 0 : 1)
     }

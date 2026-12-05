@@ -79,6 +79,20 @@ def test_a_reply_card_waits_as_long_as_the_service_may_take():
     assert email_reply_api._DRAFT_TIMEOUT_S + outbox.DEFAULT_TIMEOUT_S < 120
 
 
+def test_a_reply_draft_answers_before_the_composer_stops_waiting():
+    """The service drafts within one budget (the Mail read, the draft, and a second
+    try for a draft that names the wrong day), shorter than the composer's wait.
+    Past it the composer showed an error with neither Send nor Open in Mail."""
+    import re
+    composer = (ROOT / "app/Sources/HarborApp/BriefReplyComposer.swift").read_text(encoding="utf-8")
+    waits = re.search(r'"assistant/email_reply/draft", \[[^\]]*\], timeout: (\d+)\)', composer)
+    assert waits
+    from service.assistant import email_reply_api
+    from service.proactive import draft_context
+    assert draft_context.THREAD_TIMEOUT_S + email_reply_api._DRAFT_TIMEOUT_S <= email_reply_api._DRAFT_REPLY_S
+    assert email_reply_api._DRAFT_REPLY_S + 5 <= int(waits.group(1))
+
+
 def test_no_answer_to_a_reply_is_never_try_again():
     caught = FIRE[FIRE.rindex("} catch {"):]
     # Only a reply, and only when the request can have reached the service.

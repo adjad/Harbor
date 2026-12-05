@@ -87,9 +87,13 @@ def record(events, reported_calendars: set[str] | None = None) -> None:
                      "calendar": str(event.get("calendar") or "")[:300]})
     if reported_calendars is not None:
         covered = {_calendar_key(name) for name in reported_calendars}
+        fresh = {row["block_id"] for row in rows}
         for row in recorded():
+            # A block with no end ages out by its start; one this read reported again is not kept twice.
             end = _num(row.get("end_ts"))
-            if _calendar_key(row.get("calendar")) in covered or (end is not None and end < now - KEEP_S):
+            last = end if end is not None else _num(row.get("when_ts"))
+            if (_calendar_key(row.get("calendar")) in covered or last is None or last < now - KEEP_S
+                    or (isinstance(row.get("block_id"), str) and row["block_id"] in fresh)):
                 continue
             rows.append(row)
     rows = rows[:MAX_KEPT]

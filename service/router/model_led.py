@@ -571,11 +571,18 @@ def stub_schema(name: str) -> dict:
     return {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
 
 
+class _StubSelection(dict):
+    """stub_selection's arguments. Built only here, never from a model's JSON
+    (a plain dict), so the three-family cap of the model's own get_tool_schemas
+    request does not reject four stubs it called from four families at once:
+    the schema count and byte budgets still bound what loads."""
+
+
 def stub_selection(names: Sequence[str], catalog: CapabilityCatalog) -> dict:
     """The get_tool_schemas arguments equivalent to calling these stubs."""
     family_of = {tool: family for family, tools in catalog.families.items() for tool in tools}
     families = list(dict.fromkeys(family_of[n] for n in names if n in family_of))
-    return {"families": families or ["(none)"], "tools": list(dict.fromkeys(names))}
+    return _StubSelection(families=families or ["(none)"], tools=list(dict.fromkeys(names)))
 
 
 def _string_list(args: dict, key: str, maximum: int) -> list[str]:
@@ -627,7 +634,8 @@ class DiscoveryState:
             raise SelectionError("Schema discovery budget exhausted; use existing schemas or clarify")
         if not isinstance(args, dict) or set(args) - {"families", "tools"}:
             raise SelectionError("Expected only families and optional tools")
-        families = _string_list(args, "families", 3)
+        families = _string_list(args, "families",
+                                max(3, len(catalog.families)) if isinstance(args, _StubSelection) else 3)
         if any(f not in catalog.families for f in families):
             raise SelectionError("Unknown, excluded or unavailable capability family")
         family_names = {n for f in families for n in catalog.families[f]}
@@ -718,6 +726,21 @@ _CREATE_OFFERS = (
 )
 _OFFER_PRONOUN = r"(?:it|that|this|one|them|those)"
 _REMIND_YOU = re.compile(_OFFER_LEAD + r"[^?]*\bremind\s+you\b", re.I)
+# A period that does not end the sentence: "for 9 a.m. tomorrow?" and "e.g. for
+# 20 minutes?" (a lower-case word or a digit follows), and a title before a
+# name ("with Dr. Lee?"; "Oak Dr." after a capitalized word is a street). The
+# offer was cut to "tomorrow?" or "Lee?", so a "yes" could not create it.
+_TIME_ABBREVIATION = re.compile(r"(?<![a-z])(?:[ap]\.m|e\.g|i\.e)\.$", re.I)
+_NAME_TITLE = re.compile(r"(?:^|(?:^|\s)(?![A-Z])\S+\s+)(?:Mr|Mrs|Ms|Dr)\.$")
+
+
+def _continues(sentence: str, piece: str) -> bool:
+    """`piece` goes on with `sentence`: only an abbreviation's period split them."""
+    if re.search(_OFFER_LEAD, piece, re.I):
+        return False
+    if _TIME_ABBREVIATION.search(sentence):
+        return bool(re.match(r"[a-z0-9]", piece))
+    return bool(_NAME_TITLE.search(sentence) and re.match(r"[A-Z]", piece))
 
 
 def _closing_question(last_assistant: str) -> tuple[str, str]:
@@ -726,7 +749,12 @@ def _closing_question(last_assistant: str) -> tuple[str, str]:
     if end < 0:
         return "", ""
     head = last_assistant[:end + 1]
-    sentences = [s for s in re.split(r"(?<=[.!?\n])\s+", head) if s.strip()]
+    sentences: list[str] = []
+    for piece in (s for s in re.split(r"(?<=[.!?\n])\s+", head) if s.strip()):
+        if sentences and _continues(sentences[-1], piece):
+            sentences[-1] += " " + piece
+        else:
+            sentences.append(piece)
     if not sentences:
         return "", ""
     return sentences[-1], (sentences[-2] if len(sentences) > 1 else "")

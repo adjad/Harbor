@@ -138,6 +138,84 @@ def test_the_search_is_the_senders_name_not_the_instruction():
     assert mo.reply_search_args({"query": "Dana invoice"}, "Dana") == {"query": "Dana invoice"}
     hint = mo.email_reply_hint("Dana")
     assert 'query="Dana"' in hint and "reply_to_email" in hint
+    assert "lookup_contact" not in hint
+
+
+@pytest.fixture
+def saved_contacts(monkeypatch):
+    from service.tools import imessage_tools
+    monkeypatch.setattr(imessage_tools, "_name_handles", {
+        "jordan smith": ["jordan@example.com"], "linda park": ["+15550100", "linda@example.com"],
+        "laurent diaz": ["laurent@example.com"], "dana lee": ["dana@example.com"]})
+    monkeypatch.setattr(imessage_tools, "_contact_aliases", {})
+
+
+# "my boss" is not a name the mail shows: a search the model made by the
+# person's email address or saved contact name stays. Every other search keeps
+# what it got before (the first block: each result read from the old rule).
+@pytest.mark.parametrize("args,sender,expected", [
+    ({"query": "Reply to Dana"}, "Dana", {"query": "Dana"}),
+    ({"query": "Dana's last email", "count": 3}, "Dana", {"query": "Dana", "count": 3}),
+    ({}, "Dana", {"query": "Dana"}),
+    ({"query": "Dana"}, "Dana", {"query": "Dana"}),
+    ({"query": "Dana invoice"}, "Dana", {"query": "Dana invoice"}),
+    ({"query": "dana@example.com"}, "Dana", {"query": "dana@example.com"}),
+    ({"query": "Dana Lee"}, "Dana Lee", {"query": "Dana Lee"}),
+    ({"query": "Linda Park"}, "Dana", {"query": "Dana"}),        # a name sender: its own name
+    ({"query": "boss"}, "boss", {"query": "boss"}),
+    ({"query": "my boss"}, "boss", {"query": "my boss"}),
+    ({"query": "Reply to my boss"}, "boss", {"query": "boss"}),
+    ({"query": "boss's last email"}, "boss", {"query": "boss"}),
+    ({}, "boss", {"query": "boss"}),
+    ({"query": ""}, "boss", {"query": "boss"}),
+    ({"query": "I'll be there"}, "boss", {"query": "boss"}),
+    ({"query": "Yes"}, "boss", {"query": "boss"}),
+    ({"query": "Project Update"}, "boss", {"query": "boss"}),
+    ({"query": "rent"}, "landlord", {"query": "landlord"}),
+    ({"query": "Mom"}, "mom", {"query": "Mom"}),
+    ({"query": "Mom's email"}, "mom", {"query": "mom"}),
+    ({"query": "Laurent"}, "landlord", {"query": "landlord"}),   # part of a contact's name only
+    ({"query": "jordan@example.com last email"}, "boss", {"query": "boss"}),
+    ({"query": "Jordan"}, "boss", {"query": "boss"}),
+    ({"query": "Linda Park email"}, "Mom", {"query": "Mom"}),
+    ({"query": "Sam Rivera"}, "boss", {"query": "boss"}),        # not a saved contact
+    # The person found: a saved contact's name or an email address.
+    ({"query": "Jordan Smith"}, "boss", {"query": "Jordan Smith"}),
+    ({"query": "jordan smith"}, "manager", {"query": "jordan smith"}),
+    ({"query": "linda@example.com"}, "mom", {"query": "linda@example.com"}),
+    ({"query": "Linda Park", "count": 5}, "Mom", {"query": "Linda Park", "count": 5}),
+    ({"query": "jordan.smith@example.org"}, "boss", {"query": "jordan.smith@example.org"}),
+])
+def test_a_relations_search_keeps_the_person_the_model_found(saved_contacts, args, sender, expected):
+    assert mo.reply_search_args(dict(args), sender) == expected
+
+
+def test_a_relations_hint_finds_the_person_before_searching():
+    hint = mo.email_reply_hint("boss")
+    assert 'lookup_contact with name="boss"' in hint
+    assert 'query="boss"' in hint.split("lookup_contact", 1)[1]        # only when no contact matches
+    assert "email address" in hint and "reply_to_email" in hint
+
+
+def test_reply_to_my_boss_searches_the_contact_the_model_found(synthetic, saved_contacts, monkeypatch):
+    effects, register = synthetic
+    register("view_emails", "email_tools", parameters={
+        "type": "object", "properties": {"query": {"type": "string"}}, "additionalProperties": False})
+    register("reply_to_email", "action_tools", "email_send", parameters={
+        "type": "object", "properties": {"message_id": {"type": "string"}, "body": {"type": "string"}},
+        "required": ["message_id", "body"], "additionalProperties": False})
+
+    async def prepared(args):
+        return {**args, "account": "Synthetic"}, ""
+    monkeypatch.setattr("service.tools.action_tools.prepare_reply_args", prepared)
+    approval = Approval(False)
+    run([[call("view_emails", query="Jordan Smith")],
+         [call("reply_to_email", message_id="<m2@example.test>", body="I'll be there.")],
+         "I didn't send it."],
+        prompt="Reply to my boss's email and say I'll be there", ask_quality=True, approval=approval,
+        model_led_preload=["view_emails", "reply_to_email"], **OWNER)
+    assert effects == [("view_emails", {"query": "Jordan Smith"})]
+    assert [a["tool"] for a in approval.calls] == ["reply_to_email"]
 
 
 def test_reply_turn_reads_danas_mail_then_shows_the_reply_card(synthetic, monkeypatch):

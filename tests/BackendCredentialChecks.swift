@@ -79,6 +79,27 @@ struct BackendCredentialChecks {
         precondition(decoded["role"] as? String == "primary" && decoded["pid"] as? Int == Int(getpid()))
         precondition(decoded["credentials"] as? [String: String] == values)
         try bridge.fileHandleForReading.close()
+        // A primary Mac set up for the mini sends all three keys, a hex generation and the
+        // app key. With a 5-digit pid that frame passes PIPE_BUF (512 bytes); the service
+        // reads up to 4096 bytes until EOF, so it must still go through whole.
+        let full = ["HARBOR_LOCAL_OMLX_KEY": String(repeating: "1", count: 64),
+                    "HARBOR_MINI_INFERENCE_KEY": String(repeating: "2", count: 64),
+                    "HARBOR_MINI_NODE_KEY": String(repeating: "3", count: 64)]
+        let appKey = String(repeating: "e", count: 64)
+        let wide = Pipe()
+        try BackendCredentials.writePipe(wide, credentials: full, generation: epoch, role: "primary",
+                                         pid: 99999, appKey: appKey)
+        let wideFrame = try wide.fileHandleForReading.readToEnd()!
+        try wide.fileHandleForReading.close()
+        // 513 bytes with a 3-digit uid such as 501; only a uid under 100 keeps it within 512.
+        precondition(wideFrame.count > 512 || getuid() < 100)
+        precondition(wideFrame.prefix(8) == Data("HRBRCP1\n".utf8))
+        let wideLength = wideFrame.subdata(in: 8..<12).reduce(0) { (sum: Int, byte: UInt8) in (sum << 8) | Int(byte) }
+        precondition(wideLength == wideFrame.count - 12)
+        let wideDecoded = try JSONSerialization.jsonObject(with: wideFrame.dropFirst(12)) as! [String: Any]
+        precondition(wideDecoded["credentials"] as? [String: String] == full)
+        precondition(wideDecoded["generation"] as? String == epoch && wideDecoded["app_key"] as? String == appKey)
+        precondition(wideDecoded["pid"] as? Int == 99999 && wideDecoded["role"] as? String == "primary")
         for bad in ["", "short", String(repeating: "A", count: 64), synthetic + "\n"] {
             do { _ = try BackendCredentials.load(reader: { _ in bad }, state: state); fatalError("accepted malformed fixture") }
             catch BackendCredentials.Failure.malformed {}

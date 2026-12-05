@@ -9,9 +9,11 @@ import socket
 import time
 from collections import deque
 from contextlib import asynccontextmanager
+from datetime import date
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anyio
 import httpx
@@ -32,6 +34,9 @@ FAIL_WINDOW_S = 60.0
 NONCE_RE = re.compile(r"[0-9a-f]{32,128}")
 _MAX_ID_FIELD = 200
 _SCOPES = ("once", "always", "never")
+_DAY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_TIMEZONE_RE = re.compile(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*")
+_MAX_TIMEZONE_CHARS = 64
 _FILE_CHUNK = 1024 * 1024
 _LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
@@ -151,6 +156,25 @@ def _build_approve_body(raw: dict[str, Any]) -> dict[str, Any]:
     return body
 
 
+def _build_today_params(day: str | None, timezone: str | None) -> dict[str, str]:
+    """The day and zone the Day plan is read for (the backend requires both); nothing
+    else from the phone's query, such as debug, is forwarded."""
+    if not isinstance(day, str) or not _DAY_RE.fullmatch(day):
+        raise _bad("day must be a date like 2030-01-31")
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        raise _bad("day must be a date like 2030-01-31") from None
+    if (not isinstance(timezone, str) or len(timezone) > _MAX_TIMEZONE_CHARS
+            or not _TIMEZONE_RE.fullmatch(timezone)):
+        raise _bad("timezone must be an IANA time zone name")
+    try:
+        ZoneInfo(timezone)
+    except (ValueError, ZoneInfoNotFoundError, OSError):
+        raise _bad("timezone must be an IANA time zone name") from None
+    return {"day": day, "timezone": timezone}
+
+
 def _parse_range(header: str, size: int) -> tuple[int, int] | None | str:
     """(start, end) inclusive; None = no/ignored range header; 'bad' = unsatisfiable."""
     match = re.fullmatch(r"bytes=(\d{0,19})-(\d{0,19})", header.strip())
@@ -237,10 +261,11 @@ def create_app(
     def unreachable() -> JSONResponse:
         return JSONResponse(_UNREACHABLE, status_code=502)
 
-    async def forward_json(method: str, path: str, body: dict[str, Any] | None = None) -> Response:
+    async def forward_json(method: str, path: str, body: dict[str, Any] | None = None,
+                           params: dict[str, str] | None = None) -> Response:
         assert is_gateway_route(method, path), "not a forwarded route"
         try:
-            upstream = await client().request(method, path, json=body)
+            upstream = await client().request(method, path, json=body, params=params)
         except httpx.HTTPError:
             return unreachable()
         media = upstream.headers.get("content-type", "application/json").split(";")[0].strip()
@@ -329,9 +354,10 @@ def create_app(
         return await forward_json("DELETE", f"/sessions/{_checked_sid(sid, 'sid')}")
 
     @app.get("/phone/v1/today")
-    async def today(request: Request) -> Response:
+    async def today(request: Request, day: str | None = None, timezone: str | None = None) -> Response:
         await authenticate(request)
-        return await forward_json("GET", "/assistant/today")
+        params = _build_today_params(day, timezone)
+        return await forward_json("GET", "/assistant/today", params=params)
 
     @app.get("/phone/v1/models")
     async def models(request: Request) -> Response:

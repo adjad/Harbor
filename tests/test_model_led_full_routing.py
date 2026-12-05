@@ -487,6 +487,19 @@ def test_source_failure_or_unrelated_public_result_does_not_ground_personal_answ
     assert "public synthetic news" not in answer and answer.endswith("?")
 
 
+def test_linux_keeps_its_not_available_answer_instead_of_asking_which_source(synthetic, monkeypatch):
+    # Linux has no personal source to check, so asking which one to use is never right.
+    from service import hostplatform
+    text = "Calendar isn't available in the Linux build yet."
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    _, _, answer = run([text], prompt="what is on my calendar today", require_fresh_personal=True)
+    assert answer == text
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    _, _, answer = run([text], prompt="what is on my calendar today", require_fresh_personal=True)
+    assert answer == ("I haven't checked a current personal source for that yet. "
+                      "Which source should I check?")
+
+
 def test_personal_clarification_can_be_asked_without_reading(synthetic):
     _, _, answer = run(["Which channel should I check?"], require_fresh_personal=True)
     assert answer == "Which channel should I check?"

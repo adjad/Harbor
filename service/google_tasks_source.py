@@ -683,7 +683,9 @@ def _due_value(due_date: str) -> str:
 def resolve_list(hint: str) -> tuple[str, str, str] | str:
     """(account, list id, list title) for add_reminder's `list`, or a sentence saying
     why not. "google"/"google tasks" (or an account address) means that account's
-    first list; anything else must name one list (or "<address> <list>")."""
+    first list Harbor shows (a list switched off in Settings is never picked for the
+    user, or the new task would vanish from every view); anything else must name one
+    list (or "<address> <list>")."""
     accounts = G.connected_accounts()
     writable = [a for a in active_accounts(accounts) if can_write(a, accounts[a])]
     if not writable:
@@ -697,15 +699,23 @@ def resolve_list(hint: str) -> tuple[str, str, str] | str:
     text = re.sub(r"^(?:my\s+)?google(?:\s+tasks?)?\b|\b(?:google\s+)?tasks?\s+list$|\blist$", " ", text).strip()
     text = re.sub(r"^(?:list|the)\s+", "", text).strip()
     candidates = []
+    all_off = False
     for account in pool:
         lists = _account_cache(account).get("lists") or []
         if not text:
-            if lists:
-                candidates.append((account, lists[0]["id"], lists[0]["title"]))
+            chosen = account_settings(account)
+            shown = [entry for entry in lists if _list_on(chosen, entry["id"])]
+            if shown:
+                candidates.append((account, shown[0]["id"], shown[0]["title"]))
+            elif lists:
+                all_off = True
             continue
         exact = [entry for entry in lists if _norm(entry["title"]) == text]
         candidates += [(account, entry["id"], entry["title"]) for entry in exact]
     if not text and not candidates:
+        if all_off:
+            return ("Every Google Tasks list is switched off in Settings ▸ Privacy. "
+                    "Which list should I add it to?")
         return "Google Tasks hasn't been read yet for that account; try again in a moment."
     if len(candidates) == 1:
         return candidates[0]
@@ -956,20 +966,39 @@ def asked_about_google(*texts: str) -> bool:
 
 
 def search_section(query: str, scope: str, horizon_days: int | None = None, *,
-                   asked_google: bool = False) -> str:
+                   asked_google: bool = False, priority_word: str = "", soon_days: int = 0) -> str:
     """The Google Tasks part of search_reminders: its matches, and a plain line when
-    what it lists is not the whole, current picture (gap_notes)."""
+    what it lists is not the whole, current picture (gap_notes).
+
+    `priority_word` ("urgent", "important") is a browse for what needs attention, as
+    for Apple Reminders: Google Tasks has no priority, so only tasks overdue or due
+    within `soon_days`, or titled with the word, are listed and the rest are counted."""
     found = in_scope(scope, query, horizon_days=horizon_days)
+    left_out = 0
+    if priority_word:
+        soon = time.time() + soon_days * 86400
+        needle = _norm(priority_word)
+        pressing = [r for r in found
+                    if (r["when_ts"] is not None and r["when_ts"] <= soon) or needle in _norm(r["title"])]
+        left_out = len(found) - len(pressing)
+        found = pressing
     lines = []
     for r in found:
         notes = f" — notes: {r['notes'][:200]}" if r.get("notes") else ""
         lines.append(f"- {r['title']} — {due_label(r)} [{where(r)}]{notes}")
     notes = gap_notes(asked_google=asked_google)
+    if left_out:
+        notes.insert(0, f"{left_out} other open Google task{'s' if left_out != 1 else ''} not due "
+                        f"within {soon_days} days {'are' if left_out != 1 else 'is'} not listed here; "
+                        f"ask for all reminders to see {'them' if left_out != 1 else 'it'}.")
     if not lines and not notes:
         if not active_accounts():
             return ""
         return "Google Tasks: no open task matches." if query.strip() else "Google Tasks: no open tasks in this scope."
     head = "Google Tasks (open; dates only, no alert times):" if lines else "Google Tasks:"
+    if priority_word and lines:
+        head = (f"Google Tasks overdue, due in the next {soon_days} days or titled {priority_word!r} "
+                "(Google Tasks has no priority; dates only, no alert times):")
     return "\n".join([head, *lines, *notes])
 
 
@@ -1056,3 +1085,9 @@ def last_created(since: float = 0.0) -> tuple[dict, float] | None:
         return None
     row = row_by_id(str(_last_created.get("id") or ""))
     return (row, float(_last_created["at"])) if row is not None else None
+
+
+def created_since(since: float = 0.0) -> bool:
+    """Whether Harbor created a Google task after `since`, whether or not Harbor still
+    shows it (its list switched off, or done or deleted since)."""
+    return bool(_last_created) and float(_last_created.get("at") or 0) > since

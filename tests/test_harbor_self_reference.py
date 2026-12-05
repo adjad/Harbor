@@ -24,7 +24,8 @@ SELF = ["what tools are available to you", "what can u do", "so what exactly are
         "can you send texts?", "are you using the cloud?"]
 NOT_SELF = ["what do u know about me", "what's on my calendar tomorrow", "text mom that I'm late",
             "Harbor, what's on my calendar?", "how far back is the dentist appointment",
-            "what model is the dentist using", "remind me to call the vet"]
+            "what model is the dentist using", "remind me to call the vet",
+            "Can you text mom I'm late?", "Could you remind me at 5?", "Can you delete that reminder?"]
 
 
 @pytest.mark.parametrize("prompt", SELF)

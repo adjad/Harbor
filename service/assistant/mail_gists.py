@@ -952,15 +952,27 @@ async def refresh_all(now: float | None = None, *, synth=None, abort=None, force
         return 0
     if _task is not None and not _task.done():
         return 0                     # a gist call is already running: no second one
-    _task = asyncio.current_task()
     written = 0
-    try:
+
+    async def rewrite() -> None:
+        nonlocal written
         for kind in KINDS:
             if abort():
                 break
             written += bool(await refresh(now, synth=synth, abort=abort, force=force, kind=kind))
+
+    # Its own task, so invalidate() cancels these calls and not the caller (a Brief
+    # build that still has its own state to save after this returns).
+    child = asyncio.create_task(rewrite())
+    _task = child
+    try:
+        await child
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            raise                    # the caller itself was cancelled (or timed out)
     finally:
-        if _task is asyncio.current_task():
+        if _task is child:
             _task = None
     return written
 

@@ -308,7 +308,7 @@ enum Permissions {
     /// offer Quit & Reopen, so Harbor notes it first (PrivacyRelaunch).
     static func openSettingsPane(_ path: String) {
         if let url = URL(string: "x-apple.systempreferences:\(path)") {
-            PrivacyRelaunch.notePaneOpened()
+            PrivacyRelaunch.notePaneOpened(fullDiskAccess: PrivacyRelaunch.isFullDiskAccessPane(path))
             stepAside()
             NSWorkspace.shared.open(url)
         }

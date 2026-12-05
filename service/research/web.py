@@ -683,7 +683,10 @@ async def search_web(query: str, *, limit: int = 8) -> list[SearchHit]:
 
 class _ReadableHTML(HTMLParser):
     """Conservative structural text extractor with source-order preservation."""
-    _DROP = {"script", "style", "noscript", "svg", "canvas", "nav", "footer", "form"}
+    # Not "form": classic ASP.NET and SharePoint pages wrap the whole body in
+    # one. Its controls are dropped instead; each of these needs an end tag.
+    _DROP = {"script", "style", "noscript", "svg", "canvas", "nav", "footer",
+             "select", "textarea", "button"}
     _BLOCK = {"p", "div", "article", "section", "main", "li", "blockquote",
               "pre", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6", "br"}
 
@@ -946,13 +949,18 @@ async def _fetch_direct(raw_url: str) -> Page:
     title = ""
     published = ""
     canonical = current
+    head = data[:2000].lower()
+    # XHTML pages may open with an <?xml ...?> prolog or be served as
+    # application/xhtml+xml; they are still pages, not feeds.
+    is_page = (("html" in ctype or b"<html" in head)
+               and not any(root in head for root in (b"<rss", b"<feed", b"<rdf:rdf")))
     if "pdf" in ctype or current.lower().endswith(".pdf"):
         title, text = await asyncio.to_thread(_extract_pdf, data)
-    elif "xml" in ctype or "rss" in ctype or data.lstrip().startswith(b"<?xml"):
+    elif not is_page and ("xml" in ctype or "rss" in ctype or data.lstrip().startswith(b"<?xml")):
         # Off the event loop, as the PDF branch is: a large feed is parsed in
         # one piece, and replies and heartbeats must keep moving meanwhile.
         title, text = await asyncio.to_thread(_extract_feed, data)
-    elif "html" in ctype or b"<html" in data[:2000].lower():
+    elif "html" in ctype or b"<html" in head:
         parser = _ReadableHTML()
         parser.feed(data.decode(encoding, errors="replace"))
         title, text, published = parser.title, parser.text(), parser.published

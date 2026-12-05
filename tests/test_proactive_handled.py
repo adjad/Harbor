@@ -236,6 +236,17 @@ def test_a_reply_card_leaves_and_its_todo_is_checked(store):
     assert "card:mom" in store.decisions()["dismissed"]
 
 
+def test_a_new_ask_answered_after_an_earlier_one_was_checked_off_is_checked_too(store):
+    """The to-do is named by the conversation; the earlier check-off covered the
+    earlier ask only. The new ask, answered in Messages, is checked off itself."""
+    earlier, later = f"ask:{MOM}@{int(NOW - 7200)}", f"ask:{MOM}@{int(NOW - 900)}"
+    store.set_todo_done({**todo("todo:mom", MOM), "asks": [earlier]}, True, now=NOW - 3600)
+    store.save_state(todos=[{**todo("todo:mom", MOM), "asks": [later]}])
+    assert "todo:mom" not in store.done_todos(NOW), "the earlier check-off covers the new ask"
+    assert handled.sweep(store, now=NOW, texts={"Mom": NOW - 60}, sent=[])["todos"] == ["todo:mom"]
+    assert store.done_todos(NOW)["todo:mom"]["todo"]["asks"] == [later]
+
+
 def test_nothing_changes_without_a_reply(store):
     store.save_state(cards=[card("card:mom", MOM, todo_id="todo:mom")], todos=[todo("todo:mom", MOM)])
     assert handled.sweep(store, now=NOW, texts={"Mom": NOW - 1200}, sent=[]) == \

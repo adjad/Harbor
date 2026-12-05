@@ -52,6 +52,9 @@ enum IdeateRoute {
         // Code is Ask's (and its Coding model's): Ideate only talks.
         if !codeTokens.isDisjoint(with: Set(tokens)) { return .ask }
         guard let kind = opener(core, tokens: tokens) else { return .ask }
+        // A request to do something ("… and remind me friday") or about the person's own day or
+        // lists ("sketch out my day tomorrow") is Ask's: Ideate can neither act nor read them.
+        if asksForAction(core) || namesOwnPlans(tokens, kind: kind) { return .ask }
         return .ideate(reason: "A \(kind.title.lowercased()) request", ideaName: name(for: core), kind: kind)
     }
 
@@ -172,6 +175,50 @@ enum IdeateRoute {
         "meetings", "reminder", "reminders", "schedule", "notes", "note", "files", "folder", "downloads",
         "contact", "contacts",
     ]
+
+    /// An action after the creative part, with or without an object: "… and remind sam friday",
+    /// ", then send it", "… and add to my list", "… and save them". "ways to remind me …",
+    /// "songs that remind me …" and "a gift to send to …" are not: no joining word before the verb.
+    private static let actionAfter = try! NSRegularExpression(
+        pattern: #"(?:\band|\bthen|\balso|\bplease|[,;.]) +(?:just +)?(?:remind|send|add|save|share|create|set|order|post|put|book|schedule|forward|text|email|message|buy)\b(?!-)"#)
+
+    private static func asksForAction(_ core: String) -> Bool {
+        actionAfter.firstMatch(in: core, range: NSRange(core.startIndex..., in: core)) != nil
+    }
+
+    private static let ownLists: Set<String> = ["to-do", "todo", "to-dos", "todos", "tasks"]
+    /// "my todo app", "my to-do list website": a thing being made, not the person's own list.
+    private static let madeThings: Set<String> = [
+        "app", "apps", "application", "website", "site", "tool", "product", "startup", "project", "idea", "design", "tracker",
+    ]
+    private static let listPrepositions: Set<String> = ["for", "to", "on", "into"]
+    private static let dayWords: Set<String> = ["day", "week", "weekend", "morning", "afternoon", "evening"]
+    private static let whenWords: Set<String> = [
+        "today", "tonight", "tomorrow", "ahead", "next", "this",
+        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    ]
+
+    /// The person's own lists ("ideas for my to-do list", "add to my tasks"), their own day with a
+    /// when ("a plan for my day tomorrow"), or sketching out their own day ("sketch out my week").
+    /// "a to-do list for moving house", "features for my todo app", "brighten my day" and "my day
+    /// at the beach" stay creative.
+    private static func namesOwnPlans(_ tokens: [String], kind: IdeateKind) -> Bool {
+        func token(_ j: Int) -> String? { j < tokens.count ? tokens[j] : nil }
+        for i in tokens.indices where tokens[i] == "my" && i + 1 < tokens.count {
+            let next = tokens[i + 1]
+            let after = token(i + 2)
+            let spelledOut = next == "to" && (after == "do" || after == "dos")
+            let ownList = ownLists.contains(next) || spelledOut
+            var listEnd = spelledOut ? i + 3 : i + 2
+            if token(listEnd) == "list" || token(listEnd) == "lists" { listEnd += 1 }
+            let madeThing = token(listEnd).map { madeThings.contains($0) } ?? false
+            if ownList && !madeThing && i > 0 && listPrepositions.contains(tokens[i - 1]) { return true }
+            guard dayWords.contains(next) else { continue }
+            if let when = after, whenWords.contains(when) { return true }
+            if kind == .sketch && after == nil { return true }
+        }
+        return false
+    }
 
     /// Words that mean code.
     private static let codeTokens: Set<String> = [

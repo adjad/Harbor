@@ -75,6 +75,26 @@ def test_reopen_prompt_is_a_button_the_person_presses_after_a_failed_probe():
     assert callers == ["NotchPermissionsView.swift"], callers
 
 
+def test_only_a_trip_to_full_disk_access_arms_the_reopen_prompt():
+    """The prompt reads Full Disk Access's probe, so a trip to Calendar, Contacts,
+    Automation or Internet Accounts must not arm it."""
+    relaunch = _src("PrivacyRelaunch.swift")
+    note = _body(relaunch, "static func notePaneOpened(")
+    assert "fullDiskAccess: Bool = false" in relaunch and "fullDiskAccessPaneKey" in note
+    assert "fullDiskAccessPaneKey" in _body(relaunch, "static func clearPaneOpened(")
+    assert 'fullDiskAccessPaneKey = "harbor.' in relaunch
+    perms = _src("Permissions.swift")
+    pane = _body(perms, "static func openSettingsPane(")
+    assert "notePaneOpened(fullDiskAccess: PrivacyRelaunch.isFullDiskAccessPane(path))" in pane
+    monitor = _src("AccessProbeMonitor.swift")
+    back = _body(monitor, "private func becameActive()")
+    gate = back.index("if PrivacyRelaunch.paneWasFullDiskAccess()")
+    assert gate < back.index("returnedAt = Date().timeIntervalSince1970")
+    assert gate < back.index("promptDismissed = false")
+    # Every return still re-probes.
+    assert back.index("for seconds in Self.returnChecks") < len(back)
+
+
 def test_only_two_places_start_the_relaunch_helper_for_a_privacy_switch():
     """Macs' own Quit & Reopen (relaunchIfSystemSettingsAsked, vetoed by the probe) and the
     person's Reopen button. Reset, Move to Applications and turning on the encrypted vault

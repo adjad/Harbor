@@ -95,6 +95,63 @@ def test_tiny_numbers_do_not_round_to_zero():
     assert cv.calculate("0") == "0"
 
 
+@pytest.mark.parametrize("expr,want", [
+    ("1/7000000000", "1.428571429e-10"),
+    ("1e10*1e10", "1e+20"),
+    ("sqrt(1e40)", "1e+20"),
+    ("1 divided by 10000000000", "1e-10"),
+    ("2.5e-10", "2.5e-10"),
+    ("-1e20", "-1e+20"),
+    ("1.23456789e-6", "1.23456789e-06"),
+])
+def test_exponent_results_keep_their_exponent(expr, want):
+    assert cv.calculate(expr) == want
+
+
+@pytest.mark.parametrize("expr,want", [
+    # "A + N%" adds N percent of A, as a calculator does.
+    ("64.50 + 20%", "77.4"), ("100 - 15%", "85"), ("50 + 10%", "55"),
+    ("50+10%", "55"), ("50 plus 10%", "55"), ("100 minus 15%", "85"),
+    ("50 + 10 percent", "55"), ("-100 + 10%", "-110"), ("1,200 + 10%", "1,320"),
+    ("(5+3) + 10%", "8.8"), ("(50 + 10%) * 2", "110"),
+    ("50 + 10%, 60 + 10%", "55, 66"), ("50 + 10%?", "55"), ("50 + 10% =", "55"),
+    ("1,234.5 - 10%", "1,111.05"),
+    # Unchanged.
+    ("20% of 250", "50"), ("15%", "0.15"), ("18% of 64.50", "11.61"),
+    ("100 * 15%", "15"), ("100 / 50%", "200"), ("15% + 5", "5.15"),
+    ("5% - 3%", "0.02"), ("10% + 5%", "0.15"), ("-15%", "-0.15"),
+    ("20% of 1,250", "250"), ("20% of 100, 30% of 200", "20, 60"),
+    ("64.50 * 1.2", "77.4"), ("64.50 + 20", "84.5"), ("2 * 5%", "0.1"),
+    ("50 + 10% of 200", "70"),
+])
+def test_adding_a_percentage_scales_the_number_before_it(expr, want):
+    assert cv.calculate(expr) == want
+
+
+@pytest.mark.parametrize("expr", ["5 + 3 + 10%", "5 * 3 + 10%",
+                                  "20% of 250 + 10%", "sqrt(16) + 10%"])
+def test_a_percentage_of_an_unclear_base_is_refused(expr):
+    out = cv.calculate(expr)
+    assert out.startswith("(error") and "% of" in out
+
+
+@pytest.mark.parametrize("value,want", [
+    (1e15, "1,000,000,000,000,000"), (1e16, "1e+16"), (1.5e16, "1.5e+16"),
+    (1234567890123456.5, "1,234,567,890,123,456.5"), (5e-05, "5e-05"),
+    (0.000123456789, "0.0001234568"), (1 / 3, "0.3333333333"),
+    (2 / 3, "0.6666666667"), (0.1, "0.1"), (1e-11, "1e-11"), (0.5, "0.5"),
+    (12.345, "12.345"), (-0.00001, "-1e-05"), (1e-4, "0.0001"),
+    (123456.789, "123,456.789"), (999000000000000.5, "999,000,000,000,000.5"),
+    (3.333e19, "3.333e+19"), (1e-06, "1e-06"),
+])
+def test_ordinary_results_keep_their_format(value, want):
+    assert cv._tidy(value) == want
+
+
+def test_a_huge_input_is_echoed_with_its_exponent():
+    assert cv.convert_units(1e20, "mm", "km").startswith("1e+20 mm = ")
+
+
 @pytest.mark.parametrize("value,src,dst,expect", [
     (1, "kilogram", "gram", "1,000"),
     (2500, "gram", "kilogram", "2.5"),
@@ -105,6 +162,33 @@ def test_tiny_numbers_do_not_round_to_zero():
 ])
 def test_more_unit_names(value, src, dst, expect):
     assert f"= {expect} " in cv.convert_units(value, src, dst)
+
+
+@pytest.mark.parametrize("value,src,dst,want", [
+    # A capital prefix with a lowercase b is bits, not bytes.
+    (100, "Mb", "MB", "100 Mb = 12.5 MB"),
+    (1, "Gb", "MB", "1 Gb = 125 MB"),
+    (1, "Kb", "bits", "1 Kb = 1,000 bits"),
+    (1, "Tb", "GB", "1 Tb = 125 GB"),
+    (1, " Mb ", "MB", "1 Mb = 0.125 MB"),
+    (100, "MB", "Mb", "100 MB = 800 Mb"),
+    (1, "megabit", "megabyte", "1 megabit = 0.125 megabyte"),
+    (1, "Mbit", "MB", "1 Mbit = 0.125 MB"),
+    (1, "gigabit", "MB", "1 gigabit = 125 MB"),
+    (1, "kilobit", "bits", "1 kilobit = 1,000 bits"),
+    (1, "Terabits", "GB", "1 Terabits = 125 GB"),
+    # Unchanged.
+    (1, "GB", "MB", "1 GB = 1,000 MB"), (5, "GB", "MB", "5 GB = 5,000 MB"),
+    (1, "MB", "KB", "1 MB = 1,000 KB"), (1, "mb", "kb", "1 mb = 1,000 kb"),
+    (1, "kB", "B", "1 kB = 1,000 B"), (1, "KB", "bytes", "1 KB = 1,000 bytes"),
+    (1, "TB", "GB", "1 TB = 1,000 GB"), (8, "bits", "bytes", "8 bits = 1 bytes"),
+    (1, "GiB", "MB", "1 GiB = 1,073.741824 MB"), (1, "MiB", "KiB", "1 MiB = 1,024 KiB"),
+    (1, "gigabyte", "megabyte", "1 gigabyte = 1,000 megabyte"),
+    (1, "m", "km", "1 m = 0.001 km"), (1, "M", "km", "1 M = 0.001 km"),
+    (1, "b", "bit", "1 b = 8 bit"), (1, "B", "bit", "1 B = 8 bit"),
+])
+def test_bit_units_are_not_read_as_bytes(value, src, dst, want):
+    assert cv.convert_units(value, src, dst) == want
 
 
 def test_singular_degree_celsius():

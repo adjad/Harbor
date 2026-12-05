@@ -750,12 +750,20 @@ async def extract_school_data(url: str, title: str, text: str, *, now: float, ti
             course_id = next(iter(courses))
         else:
             course_id = None
+        due_ts, all_day = _due(item.get("due"), tz)
         if match:
             aid = f"canvas:{match.group(1)}:{match.group(2)}"
         else:
             owner = courses.get(course_id, {}).get("name") or course_name or ""
             aid = _sha_id(source, owner, item_title)
-        due_ts, all_day = _due(item.get("due"), tz)
+            # Same-title items of one course ("Reading Quiz" every week) differ by due day, as in
+            # canvas_parse. A row saved under the bare id still matches by course, title and day;
+            # an item with no course has only its id to match by, so it keeps the bare one.
+            if due_ts is not None and course_id:
+                try:
+                    aid += ":" + datetime.fromtimestamp(due_ts, tz).date().isoformat()
+                except (OverflowError, OSError, ValueError):
+                    pass
         points = _number(item.get("points"))
         score = _number(item.get("score"))
         status = item.get("status") if item.get("status") in STATUSES else "upcoming"

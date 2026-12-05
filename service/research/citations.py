@@ -9,16 +9,21 @@ new factual claim, only to label ones the host already extracted verbatim.
 from __future__ import annotations
 
 import json
+import re
 
 from pydantic import ValidationError
 
 from service.research.models import CriticVerdict
 from service.research.textutil import CITE, REPORT_STOP, numbers, terms
 
+# A leading "1." or "2)" numbers a Markdown list item; it is not a figure the
+# line claims. Three or more digits are left alone ("2021. ...").
+_LIST_MARKER = re.compile(r"^\s*(?:>\s*)?\d{1,2}[.)]\s+")
+
 
 def line_supported(line: str, rows: list[dict]) -> bool:
     """Conservative lexical/numeric entailment gate over exact passages."""
-    content = CITE.sub("", line)
+    content = _LIST_MARKER.sub("", CITE.sub("", line))
     support = " ".join(
         f"{row.get('quote', '')} {row.get('title', '')} {row.get('published_at', '')}"
         for row in rows).lower()

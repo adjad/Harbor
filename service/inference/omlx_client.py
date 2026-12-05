@@ -488,8 +488,8 @@ async def _power_fields(client) -> dict[str, int]:
     Only the managed local engine gets it: a remote provider has no use for it
     and a remote-only profile refuses unknown payload keys. Nor does the Linux
     build's llama-server (no omlx_health): it gets plain OpenAI-compatible
-    requests, as do the sampling and temperature helpers below. A stand-in with
-    no provider counts as oMLX. A module function, not a method, because
+    requests, with only the sampling fields below added. A stand-in with no
+    provider counts as oMLX. A module function, not a method, because
     stand-in clients borrow OMLXClient.chat.
     """
     if not (getattr(client, "managed", False)
@@ -499,32 +499,55 @@ async def _power_fields(client) -> dict[str, int]:
     return await checked_payload_fields(lambda: _lift_gpu_power(client))
 
 
-def _sampling_fields(client) -> dict[str, Any]:
-    """The person's top-p and top-k (Settings › Models › Advanced), for the local
-    oMLX engine only; a call's own value (in its extra fields) still wins."""
-    if not (getattr(client, "managed", False)
-            and getattr(getattr(client, "provider", None), "omlx_health", True)):
+def _sampling_fields(client, model: str | None = None, *,
+                     with_temperature: bool = False) -> dict[str, Any]:
+    """The person's top-p and top-k (Settings › Models › Advanced) for the managed
+    local engine: oMLX (Harbor's own or the person's oMLX app) or the Linux build's
+    llama-server, never a cloud provider or another local server. A call's own value
+    (in its extra fields) still wins. Temperature only `with_temperature`: it is the
+    payload's own argument (see _default_temperature).
+
+    llama-server also gets Gemma's catalog sampling, under the person's, when it serves
+    the model the Linux build ships (hostplatform.LINUX_GENERAL_MODEL). oMLX has that
+    profile in its per-model settings (service/engine/profiles.py); llama-server has
+    none, so without it Gemma would sample at llama-server's defaults (top-k 40). A
+    model set by hand with HARBOR_ENGINE_MODEL has no profile Harbor knows, so it keeps
+    llama-server's own sampling."""
+    managed = getattr(client, "managed", False)
+    provider = getattr(client, "provider", None)
+    profile: dict[str, Any] = {}
+    if managed and getattr(provider, "plain_engine", False):
+        from service import hostplatform
+        if model == hostplatform.LINUX_GENERAL_MODEL:
+            from service.setup.catalog import GEMMA_E2B_MTP
+            profile = {key: value for key, value in GEMMA_E2B_MTP.engine_profile.items()
+                       if key in ("temperature", "top_p", "top_k")}
+            # A temperature given to llama-server at launch (HARBOR_ENGINE_TEMPERATURE,
+            # linux/harbor_shell/launcher.py) is for requests that name none: Gemma's
+            # catalog temperature is not sent over it. The person's own still is.
+            import os
+            if (os.environ.get("HARBOR_ENGINE_TEMPERATURE") or "").strip():
+                profile.pop("temperature", None)
+    elif not (managed and getattr(provider, "omlx_health", True)):
         return {}
     try:
         from service.advanced_settings import sampling_fields
-        fields = sampling_fields()
+        fields = {**profile, **sampling_fields()}
     except Exception:  # noqa: BLE001 — unreadable settings mean the model's own sampling
-        return {}
-    fields.pop("temperature", None)
+        fields = profile
+    if not with_temperature:
+        fields.pop("temperature", None)
     return fields
 
 
-def _default_temperature(client, temperature: float | None) -> float | None:
-    """A call's own temperature, else the person's (local oMLX engine only), else None
-    so the engine's per-model setting applies."""
-    if temperature is not None or not (getattr(client, "managed", False)
-            and getattr(getattr(client, "provider", None), "omlx_health", True)):
+def _default_temperature(client, temperature: float | None,
+                         model: str | None = None) -> float | None:
+    """A call's own temperature, else the one _sampling_fields gives this engine (the
+    person's, then Gemma's on the Linux build's llama-server), else None so the
+    engine's own setting applies (oMLX's per-model one)."""
+    if temperature is not None:
         return temperature
-    try:
-        from service.advanced_settings import sampling_fields
-        return sampling_fields().get("temperature")
-    except Exception:  # noqa: BLE001
-        return None
+    return _sampling_fields(client, model, with_temperature=True).get("temperature")
 
 
 async def _lift_gpu_power(client) -> bool | None:
@@ -1395,8 +1418,8 @@ class OMLXClient:
         model, messages, tools, max_tokens, reasoning = self._fit_with_reasoning(
             model, messages, tools, max_tokens, use_remaining_context=use_remaining_context)
         payload = self._payload(model, messages, tools, tool_choice,
-                                _default_temperature(self, temperature), max_tokens, stream=False,
-                                **{**(await _power_fields(self)), **_sampling_fields(self),
+                                _default_temperature(self, temperature, model), max_tokens, stream=False,
+                                **{**(await _power_fields(self)), **_sampling_fields(self, model),
                                    **extra, **reasoning})
         # A generation can make the engine load its model, so it counts as
         # engine activity for every readiness proof (see engine_epoch).
@@ -1572,8 +1595,8 @@ class OMLXClient:
             model, messages, tools, max_tokens,
             use_remaining_context=use_remaining_context)
         payload = self._payload(model, messages, tools, tool_choice,
-                                _default_temperature(self, temperature), max_tokens, stream=True,
-                                **{**(await _power_fields(self)), **_sampling_fields(self),
+                                _default_temperature(self, temperature, model), max_tokens, stream=True,
+                                **{**(await _power_fields(self)), **_sampling_fields(self, model),
                                    **extra, **reasoning})
         content_parts: list[str] = []
         reasoning_parts: list[str] = []

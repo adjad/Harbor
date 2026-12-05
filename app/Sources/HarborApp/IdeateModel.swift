@@ -101,6 +101,9 @@ final class IdeateModel: ObservableObject {
 
     private var events: [IdeateEvent] = []
     private var draft = ""
+    /// The tab's own failure line for a lost turn. Kept out of `events`, so it neither sorts
+    /// after later turns nor moves `lastSeq` past the service's real events.
+    private var lostNote = ""
     private var lastSeq = 0
     private var pollTask: Task<Void, Never>?
     private var pollGeneration = 0
@@ -232,6 +235,7 @@ final class IdeateModel: ObservableObject {
                 status = IdeatePoll.afterRefusedStart(previous: previous)
                 message = why
             case .ok(let json):
+                lostNote = ""
                 apply(json)
                 if status == .idle { status = .running }
                 ensurePolling()
@@ -292,8 +296,8 @@ final class IdeateModel: ObservableObject {
                 if var idea = current { idea.status = .failed; current = idea }
                 draft = ""
                 thinking = false
-                events.append(IdeateEvent(seq: (events.map(\.seq).max() ?? 0) + 1_000_000, kind: .error, text: line))
-                conversation = IdeateTranscript.reduce(events)
+                lostNote = line
+                conversation = IdeateTranscript.reduce(events, note: lostNote)
                 message = nil
             } else {
                 message = why
@@ -302,6 +306,7 @@ final class IdeateModel: ObservableObject {
             guard current?.id == id else { return }
             pollFailures = 0
             message = nil
+            lostNote = ""
             apply(json)
         }
     }
@@ -322,7 +327,7 @@ final class IdeateModel: ObservableObject {
         }
         draft = status.isActive ? (json["draft"] as? String ?? "") : ""
         thinking = status.isActive && (json["thinking"] as? Bool ?? false) && draft.isEmpty
-        conversation = IdeateTranscript.reduce(events, draft: draft)
+        conversation = IdeateTranscript.reduce(events, draft: draft, note: lostNote)
     }
 
     private func reset(to idea: IdeateIdeaSummary?) {
@@ -333,6 +338,7 @@ final class IdeateModel: ObservableObject {
         status = idea?.status ?? .idle
         events = []
         draft = ""
+        lostNote = ""
         thinking = false
         lastSeq = 0
         conversation = .empty

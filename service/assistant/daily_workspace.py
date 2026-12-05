@@ -912,8 +912,11 @@ def assess(day, timezone, state, evidence, *, now, behavior=None, ignored_window
     if profile:
         from service.memory.profile import prioritize
         items = prioritize(items, profile)
+    # A connected chat app is a secondary source: it ranks after every native one, so
+    # chats never crowd mail and texts out of the suggestions or the MAX_ITEMS cut.
     items.sort(key=lambda i: (i["priority"], i["due_ts"] if i["due_ts"] is not None else float("inf"),
-                              SOURCES.index(i["source"]) if i["source"] in SOURCES else -1, i["id"]))
+                              SOURCES.index(i["source"]) if i["source"] in SOURCES
+                              else len(SOURCES) if i["source"] in _CHAT_SOURCES else -1, i["id"]))
 
     # Keep authored work primary and avoid a duplicate suggestion with the same
     # title as an active authored task. Cross-source evidence is not otherwise

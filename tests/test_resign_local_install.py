@@ -302,6 +302,48 @@ def test_the_log_is_the_fallback_source_for_carry_over(tmp_path):
     assert rli.previous_requirement(log) is None
 
 
+def test_the_default_log_stays_out_of_the_vault_mount_point():
+    """With the encrypted vault on, ~/.moe is an empty mount point while Harbor is quit,
+    and Harbor refuses to unlock over one that holds a file."""
+    home = Path.home()
+    assert rli.DEFAULT_LOG.parent == home / "Library" / "Application Support" / "Harbor"
+    assert home / ".moe" not in rli.DEFAULT_LOG.parents
+
+
+def test_an_install_never_writes_into_a_bare_vault_mount_point(tmp_path, monkeypatch):
+    mount = tmp_path / "home" / ".moe"
+    mount.mkdir(parents=True)
+    log = tmp_path / "home" / "Library" / "Application Support" / "Harbor" / "local-installs.jsonl"
+    monkeypatch.setattr(rli, "DEFAULT_LOG", log)
+    monkeypatch.setattr(rli, "LEGACY_LOG", mount / "local-installs.jsonl")
+    rli.resign(make_bundle(tmp_path, "A.app"), tmp_path / "A.app.new", log=rli.DEFAULT_LOG,
+               runner=FakeTools(), now=0)
+    assert list(mount.iterdir()) == []
+    assert len(log.read_text().splitlines()) == 1
+
+
+def test_the_old_log_still_says_what_the_grants_are_bound_to(tmp_path, monkeypatch):
+    legacy = tmp_path / "moe" / "local-installs.jsonl"
+    legacy.parent.mkdir()
+    legacy.write_text(json.dumps({"installed_requirement": GOOD_REQUIREMENT}) + "\n")
+    log = tmp_path / "support" / "local-installs.jsonl"
+    monkeypatch.setattr(rli, "DEFAULT_LOG", log)
+    monkeypatch.setattr(rli, "LEGACY_LOG", legacy)
+    assert rli.previous_requirement(log) == GOOD_REQUIREMENT
+    # Only the default log falls back, and only to a regular file; nothing is written there.
+    assert rli.previous_requirement(tmp_path / "other.jsonl") is None
+    second = rli.resign(make_bundle(tmp_path, "B.app"), tmp_path / "B.app.new", log=log, runner=FakeTools(), now=0)
+    assert second.grants_carry_over is True
+    assert legacy.read_text().count("\n") == 1 and log.is_file()
+    # Once the new log exists, it is the one read.
+    log.write_text(json.dumps({"installed_requirement": "cdhash H\"00\""}) + "\n")
+    assert rli.previous_requirement(log) == "cdhash H\"00\""
+    legacy.unlink()
+    legacy.symlink_to(tmp_path / "elsewhere.jsonl")
+    log.unlink()
+    assert rli.previous_requirement(log) is None
+
+
 def test_missing_identity_falls_back_to_a_verified_adhoc_copy_and_says_grants_reset(tmp_path):
     app = make_bundle(tmp_path)
     out = tmp_path / "Harbor.app.new"

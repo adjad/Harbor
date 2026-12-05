@@ -270,6 +270,110 @@ def test_a_reply_that_does_not_answer_the_assistant_is_still_stopped(case, name,
     assert result and why in result
 
 
+# --- send_chat: WhatsApp, Slack and Discord ----------------------------------
+# People ask a chat app for a send with "post" or with the app as the verb,
+# not only with "send"/"tell"/"message". send_chat always shows its card and
+# is never grantable; the guard still stops a send nobody asked for.
+
+def _chat(to, text, app="slack"):
+    return {"app": app, "to": to, "text": text}
+
+
+CHAT_ASKED = [
+    ("whatsapp_alias", _chat("Sam", "I'm running late", "whatsapp"), "whatsapp Sam I'm running late", {}),
+    ("post_in_channel_on_slack", _chat("#design", "The build is fixed"),
+     "post in #design on Slack that the build is fixed", {}),
+    ("slack_a_person_that", _chat("Jo", "The build is fixed"), "Slack Jo that the build is fixed", {}),
+    ("yes_after_post_offer", _chat("#design", "The build is fixed"), "yes",
+     {"last_assistant": "Should I post that to #design on Slack?"}),
+    ("channel_after_post_question", _chat("#design", "The build is fixed"), "#design",
+     {"previous_user": "the build is fixed, get it on slack",
+      "last_assistant": "Which channel should I post it in?"}),
+    ("yes_in_channel_after_post_offer", _chat("#design", "The build is fixed"), "yes, in #design",
+     {"last_assistant": "The build is green again. Want me to post that on Slack?"}),
+    ("can_you_post_it", _chat("#general", "Lunch is here"), "can you post it to #general on slack",
+     {"previous_user": "lunch is here"}),
+    ("please_post_the_notes", _chat("#team", "Release notes"), "please post the release notes in #team on slack", {}),
+    ("and_post_it", _chat("#design", "Summary"), "summarize the thread and post it in #design on slack", {}),
+    ("discord_the_team", _chat("the team", "The game starts at eight", "discord"),
+     "discord the team the game starts at eight", {}),
+    ("hey_whatsapp_mom", _chat("mom", "I'll be home by 6", "whatsapp"), "hey harbor, whatsapp mom I'll be home by 6", {}),
+    ("and_whatsapp_it_to", _chat("Sam", "Rain on the roof", "whatsapp"),
+     "write a short haiku about rain and whatsapp it to Sam", {}),
+    ("post_on_a_new_line", _chat("#design", "Fixed"), "the build is fixed\npost that in #design on slack", {}),
+    ("alias_in_previous_message", _chat("Sam", "Running 10 minutes late", "whatsapp"), "actually make it 10 minutes",
+     {"previous_user": "whatsapp Sam I'm running late"}),
+    # Already allowed before chat wording was recognised.
+    ("send_a_slack_message", _chat("#design", "The build is fixed"),
+     "send a slack message to #design that the build is fixed", {}),
+    ("tell_the_discord_server", _chat("the server", "Game at eight", "discord"),
+     "tell the discord server the game starts at eight", {}),
+    ("message_on_slack", _chat("Jo", "Fixed"), "message Jo on slack the build is fixed", {}),
+    ("dm_on_slack", _chat("Jo", "hi"), "dm Jo on slack hi", {}),
+    ("yes_after_send_offer", _chat("#design", "Fixed"), "yes",
+     {"last_assistant": "Should I send that to #design on Slack?"}),
+    ("share_in_channel", _chat("#design", "Notes"), "share this in #design on slack", {}),
+]
+
+
+@pytest.mark.parametrize("case,args,prompt,extra", CHAT_ASKED, ids=[c[0] for c in CHAT_ASKED])
+def test_a_chat_app_send_the_user_asked_for_reaches_its_card(case, args, prompt, extra):
+    assert check("send_chat", args, prompt, **extra) is None
+
+
+CHAT_NOT_ASKED = [
+    ("the_latest_post", _chat("#design", "hi"), "summarize the latest post in #design on slack", {}, "sent"),
+    ("what_did_jo_post", _chat("#design", "hi"), "what did Jo post on slack today?", {}, "asked a question"),
+    ("post_mortem", _chat("#incidents", "hi"), "post-mortem notes from #incidents on slack", {}, "sent"),
+    ("post_mortem_spaced", _chat("#incidents", "hi"), "post mortem notes from #incidents on slack", {}, "sent"),
+    ("slack_messages", _chat("#general", "hi"), "slack messages from today", {}, "sent"),
+    ("whatsapp_chats_i_missed", _chat("Sam", "hi", "whatsapp"), "whatsapp chats I missed", {}, "sent"),
+    ("slack_channels_im_in", _chat("#general", "hi"), "slack channels I'm in", {}, "sent"),
+    ("whatsapp_mom_chat_history", _chat("mom", "hi", "whatsapp"), "whatsapp mom chat history", {}, "sent"),
+    ("slack_a_person_thread", _chat("Jo", "hello there"), "slack Jo thread from yesterday", {}, "sent"),
+    ("whatsapp_sams_number", _chat("Sam", "hi", "whatsapp"), "whatsapp Sam's number", {}, "sent"),
+    ("remind_me_to_post", _chat("#general", "post the package"),
+     "remind me to post the package tomorrow, i'm on slack", {}, "sent"),
+    ("dont_post", _chat("#design", "fixed"), "don't post anything in #design on slack", {}, "sent"),
+    ("should_i_post", _chat("#design", "The build is fixed"),
+     "should I post in #design that the build is fixed?", {}, "sent"),
+    ("ill_post_it_myself", _chat("#design", "fixed"), "I'll post it myself in #design on slack", {}, "sent"),
+    ("posts_are_noisy", _chat("#design", "hi"), "the posts in #design on slack are noisy", {}, "sent"),
+    ("jos_post", _chat("#design", "hi"), "show me Jo's post in #design", {}, "sent"),
+    ("check_slack", _chat("#general", "hi"), "check slack", {}, "sent"),
+    ("open_slack", _chat("#general", "hi"), "open slack", {}, "sent"),
+    ("slack_status", _chat("#general", "away"), "slack status", {}, "sent"),
+    ("posts_from_jo", _chat("#general", "hi"), "keep an eye on slack for posts from Jo", {}, "sent"),
+    ("no_after_post_offer", _chat("#design", "fixed"), "no",
+     {"last_assistant": "Should I post that to #design on Slack?"}, "sent"),
+    ("nope_after_slack_offer", _chat("Jo", "fixed"), "nope", {"last_assistant": "Want me to Slack Jo?"}, "sent"),
+    ("no_not_yet_after_post_offer", _chat("#design", "fixed"), "no not yet",
+     {"last_assistant": "Should I post it in #design?"}, "sent"),
+    ("sure_after_a_summary_offer", _chat("#design", "hi"), "sure, the one from Jo",
+     {"last_assistant": "Want me to summarize the latest post in #design?"}, "sent"),
+    ("answer_after_a_check_offer", _chat("#general", "hi"), "the one from Jo",
+     {"last_assistant": "Should I check Slack for that post?"}, "sent"),
+]
+
+
+@pytest.mark.parametrize("case,args,prompt,extra,why", CHAT_NOT_ASKED, ids=[c[0] for c in CHAT_NOT_ASKED])
+def test_a_chat_app_send_nobody_asked_for_is_still_stopped(case, args, prompt, extra, why):
+    result = check("send_chat", args, prompt, **extra)
+    assert result and why in result
+
+
+@pytest.mark.parametrize("name,args,prompt,extra", [
+    # The chat wording counts for send_chat only.
+    ("send_message", {"to": "Jo", "text": "fixed"}, "post in #design that the build is fixed", {}),
+    ("send_message", {"to": "Sam", "text": "I'm running late"}, "whatsapp Sam I'm running late", {}),
+    ("send_email", {"to": "jo@example.com", "subject": "s", "body": "b"}, "yes, that one",
+     {"last_assistant": "Should I post that to #design on Slack?"}),
+])
+def test_chat_wording_does_not_ask_for_a_text_or_an_email(name, args, prompt, extra):
+    result = check(name, args, prompt, **extra)
+    assert result and "did not ask for anything to be sent" in result
+
+
 # --- questions that need a skill tool or an MCP tool -------------------------
 # Harbor cannot tell their lookups from their writes, and each always shows its
 # own card, so a question reaches that card.

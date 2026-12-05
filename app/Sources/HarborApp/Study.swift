@@ -1031,10 +1031,14 @@ struct StudySource: Decodable, Equatable, Identifiable {
         }
     }
 
+    /// Kinds saved from Google Drive: "drive" from the picker; Find materials
+    /// keeps the file's own kind.
+    static let driveKinds: Set<String> = ["drive", "slides", "pdf", "doc"]
+
     /// The Drive file id in its Drive link (`…/d/<id>/…`), for reading it again
     /// through the same add; nil for a school page or a link without one.
     var driveFileID: String? {
-        guard kind == "drive", let url, let range = url.range(of: "/d/") else { return nil }
+        guard Self.driveKinds.contains(kind), let url, let range = url.range(of: "/d/") else { return nil }
         let id = url[range.upperBound...].prefix { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
         guard !id.isEmpty, id.count <= 200, id.allSatisfy({ $0.isASCII }) else { return nil }
         return String(id)
@@ -1044,8 +1048,18 @@ struct StudySource: Decodable, Equatable, Identifiable {
     /// keeps the source's id (same kind and link).
     var canRetryDeck: Bool { deckState == .failed && driveFileID != nil }
 
-    /// A Slides deck, told by its Drive link.
-    var isSlides: Bool { kind == "drive" && (url ?? "").contains("/presentation/") }
+    /// A Slides deck, told by its kind or its Drive link.
+    var isSlides: Bool { kind == "slides" || (kind == "drive" && (url ?? "").contains("/presentation/")) }
+
+    /// A PDF, told by its kind or its Drive link.
+    var isPDF: Bool { kind == "pdf" || (kind == "drive" && (url ?? "").contains("drive.google.com/file/")) }
+
+    /// What the sources row calls it.
+    var kindName: String {
+        if kind == "page" { return "School page" }
+        if isSlides { return "Google Slides" }
+        return isPDF ? "PDF" : "Google Doc"
+    }
 
     /// SF Symbol for the source's kind.
     var symbol: String {
@@ -1159,6 +1173,14 @@ struct StudyDriveFiles: Decodable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         files = c.studyList(StudyDriveFile.self, .files)
+    }
+
+    /// The list request's query string. URLComponents leaves "+" as is, and the
+    /// service reads a bare "+" as a space, so it is sent as "%2B" ("C++").
+    static func query(_ search: String, limit: Int) -> String {
+        var parts = URLComponents()
+        parts.queryItems = [URLQueryItem(name: "q", value: search), URLQueryItem(name: "limit", value: String(limit))]
+        return (parts.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
     }
 }
 
@@ -1285,7 +1307,7 @@ struct StudyPage: Encodable, Equatable, Sendable {
 /// `canvas_parse.is_school_url`.
 enum StudySchoolURL {
     private static let namedLabels: Set<String> = [
-        "canvas", "schoology", "powerschool", "blackboard", "brightspace", "d2l", "moodle",
+        "canvas", "schoology", "powerschool", "blackboard", "brightspace", "d2l",
     ]
 
     static func isSchool(_ url: String) -> Bool {
@@ -1302,6 +1324,8 @@ enum StudySchoolURL {
             return true
         }
         if labels.contains(where: { namedLabels.contains($0) }) { return true }
+        // Moodle sites are often numbered or branded ("moodle2", "moodlecloud"), as the backend allows.
+        if labels.contains(where: { $0.hasPrefix("moodle") }) { return true }
         if labels.last == "edu" { return true }
         // *.k12.<state>.us
         if labels.count >= 4, labels[labels.count - 1] == "us", labels[labels.count - 3] == "k12" { return true }

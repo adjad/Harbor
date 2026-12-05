@@ -107,9 +107,12 @@ struct OnDeviceEngine: ChatEngine {
                     let runtime = await OnDeviceHost.shared.runtime(for: modelDirectory, kind: kind)
                     if !(await runtime.isLoaded) {
                         // Loading without the headroom gets the app killed (see OnDeviceModelKind.requiredMemory).
-                        let available = os_proc_available_memory()
-                        guard available == 0 || available >= kind.requiredMemory else {
-                            throw OnDeviceError.notEnoughMemory(kind, available)
+                        // A load a stopped turn began already holds its memory; load() below waits for it.
+                        if !(await runtime.isLoadingOrLoaded) {
+                            let available = os_proc_available_memory()
+                            guard available == 0 || available >= kind.requiredMemory else {
+                                throw OnDeviceError.notEnoughMemory(kind, available)
+                            }
                         }
                         continuation.yield(.status("Loading \(kind.shortName)…"))
                         try await runtime.load()

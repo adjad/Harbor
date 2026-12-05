@@ -155,6 +155,7 @@ KEEP_PARAMETER_PROSE: dict[str, frozenset[str]] = {
     "cancel_event": frozenset({"when_iso"}),
     "complete_reminder": frozenset({"expected_id"}),
     "clear_reminders": frozenset({"scope", "expected_ids"}),
+    "clear_past_reminders": frozenset({"expected_ids"}),
     "daily_brief": frozenset({"location", "period", "query"}),
     "view_emails": frozenset({"period", "strict_match", "mailbox"}),
     "view_messages": frozenset({"period", "conversation"}),

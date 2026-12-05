@@ -74,6 +74,59 @@ def test_wording(text, names_self):
     assert self_send.user_names_self(text) is names_self
 
 
+@pytest.mark.parametrize("text, names_self", [
+    # "my number" right before "to <someone>" is what is sent, not where:
+    # these name Dana, Sam or him, never the person.
+    ("Text my number to Dana", False),
+    ("Email my phone number to Sam", False),
+    ("Send my email address to Dana", False),
+    ("Forward my email to Dana", False),
+    ("Send my number to him", False),
+    ("Text my cell number to Dana", False),
+    ("Send my email address to sam@example.com", False),
+    ("Text my phone number to +1 555 0100", False),
+    ("Please send my number to Dana", False),
+    ("Can you text my number to Dana?", False),
+    ("Text my number to Dana's phone", False),
+    ("Text my number to Dana and Sam", False),
+    ("Email my email address to HR", False),
+    # Still the person: nothing after, the message after it, a "to" that is
+    # no recipient, or a later "to me"/"to my …".
+    ("Text my number", True),
+    ("Text my own number", True),
+    ("Email my inbox the notes", True),
+    ("Text my cell the code", True),
+    ("Text my cell the directions to Boston", True),
+    ("Text my cell directions to Boston", True),
+    ("Email my own address a reminder to call Dana", True),
+    ("Email my inbox the summary to review", True),
+    ("Text my number to remind me", True),
+    ("Text my cell to say I'm running late", True),
+    ("Forward my email to my inbox", True),
+    ("Send my email address to me", True),
+    ("Send my email address to my phone", True),
+    ("Email myself my notes", True),
+    ("Email me my number", True),
+    ("Email me the directions to Boston", True),
+    ("Text me the address to Dana's party", True),
+    ("Email my inbox a copy of the receipt from Dana", True),
+    ("Text my number a reminder to pick up Dana", True),
+    ("Email my email address the flight info to Paris", True),
+    ("Send my email address to Dana, and send a copy to me", True),
+    ("Text my number to Dana and send a copy to me", True),
+    ("Email me my inbox summary", True),
+    ("Forward me my email from the bank", True),
+    ("Text Dana my number", False),
+    ("Send Dana my email address", False),
+    ("Email Dana my inbox summary", False),
+    ("Ask Dana to text my number", False),
+    ("What is my number?", False),
+    ("Text Dana: send my number to Sam", False),
+])
+def test_my_own_handle_sent_to_someone_else(text, names_self):
+    assert self_send.user_names_self(text) is names_self
+
+
 @pytest.fixture
 def world(monkeypatch):
     monkeypatch.setattr(imessage_tools, "_name_handles", {"dana": [DANA]})

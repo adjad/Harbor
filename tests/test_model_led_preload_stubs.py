@@ -114,14 +114,43 @@ def test_explicit_discovery_still_works_and_leaves_stubs(synthetic):
     assert effects == [("get_upcoming", {"days": 1})]
 
 
-def test_rejected_implicit_selection_executes_nothing(synthetic):
+def test_rejected_implicit_selection_executes_nothing(synthetic, monkeypatch):
     effects, _ = synthetic
+    # Four stubs over a three-schema budget: the implicit selection is refused.
+    monkeypatch.setattr("service.router.model_led.MAX_SCHEMAS", 3)
     client, events, _ = run([[call("get_upcoming", guess=1), call("view_emails", guess=1), call("view_messages", guess=1), call("run_shell")],
                              "Synthetic answer."])
     assert effects == []
     results = [m["content"] for m in client.requests[1]["messages"] if m.get("role") == "tool"]
     assert len(results) == 4
     assert all(r.startswith("Schema selection rejected:") for r in results)
+    assert [e["status"] for e in discoveries(events)] == ["rejected"]
+
+
+def test_implicit_selection_from_four_families_loads_every_schema(synthetic):
+    # Four stub calls whose arguments do not fit, one from each of four
+    # families: one discovery loads all four. It was rejected as "families must
+    # be ... at most 3", a limit the model's own request has, not its stubs.
+    effects, register = synthetic
+    register("search_notes", "notes_tools")
+    client, events, _ = run([[call("get_upcoming", guess=1), call("view_emails", guess=1),
+                              call("view_messages", guess=1), call("search_notes", guess=1)],
+                             "Synthetic answer."])
+    assert effects == []
+    found = discoveries(events)
+    assert [e["status"] for e in found] == ["ready_next_step"]
+    assert len(found[0]["families"]) == 4
+    assert {"get_upcoming", "view_emails", "view_messages", "search_notes"} <= set(found[0]["tools"])
+    results = [m["content"] for m in client.requests[1]["messages"] if m.get("role") == "tool"]
+    assert len(results) == 4 and not any("rejected" in r for r in results)
+    assert DISCOVERY_TOOL in names(client.requests[1])  # one attempt spent, one left
+
+
+def test_explicit_schema_request_keeps_its_three_family_cap(synthetic):
+    _, register = synthetic
+    register("search_notes", "notes_tools")
+    families = ["calendar", "mail", "messages_contacts", "notes"]
+    _, events, _ = run([[call(DISCOVERY_TOOL, families=families)], "Synthetic answer."])
     assert [e["status"] for e in discoveries(events)] == ["rejected"]
 
 

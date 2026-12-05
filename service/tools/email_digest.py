@@ -528,21 +528,31 @@ def _neutralize(text: str) -> str:
 def _backfill(digest: str, body: str) -> str:
     """Exact strings the digest dropped, each with its sentence, verbatim."""
     have = re.sub(r"[\s,]", "", digest.lower())
-    lines, seen, size = [], set(), 0
+    lines, seen, size, quoted = [], set(), 0, []
     for m in _HARD_DETAIL.finditer(body):
         key = re.sub(r"[\s,]", "", m.group(0).lower())
         if key in have or key in seen:
             continue
         seen.add(key)
-        start = max(body.rfind(". ", max(0, m.start() - 300), m.start()),
-                    body.rfind("\n", max(0, m.start() - 300), m.start())) + 1
+        if any(s <= m.start() and m.end() <= e for s, e in quoted):
+            continue  # already in a line above, verbatim
+        lo = max(0, m.start() - 300)
+        start = max(body.rfind(". ", lo, m.start()), body.rfind("\n", lo, m.start())) + 1 or lo
+        if len(body[start:m.end()].lstrip()) > 200:
+            # A long run with no sentence break: quote from just before the
+            # detail, so the 200 chars kept hold it (never the email's head).
+            near = max(start, m.start() - 80)
+            start = body.find(" ", near, m.start()) + 1 or near
         ends = [i for i in (body.find(". ", m.end(), m.end() + 300),
                             body.find("\n", m.end(), m.end() + 300)) if i != -1]
-        sentence = body[start:(min(ends) + 1 if ends else m.end() + 120)].strip()[:200]
+        text = body[start:(min(ends) + 1 if ends else m.end() + 120)]
+        sentence = text.strip()[:200]
         if size + len(sentence) > _MAX_BACKFILL_CHARS:
             break
         size += len(sentence)
         lines.append(f"- {sentence}")
+        lead = len(text) - len(text.lstrip())
+        quoted.append((start + lead, start + lead + len(sentence)))
     return ("\n\nAlso in the email, verbatim:\n" + "\n".join(lines)) if lines else ""
 
 

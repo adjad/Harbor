@@ -171,6 +171,7 @@ enum MailActionScript {
 
     /// Raised by the triage lookup when the Message-ID is in more than one
     /// account's inbox: nothing is changed, since the request names no account.
+    /// The forward raises it too, before `forward`: which account sends is not guessed.
     static let messageAmbiguous = "that message is in more than one Mail account's inbox, so nothing was changed"
 
     /// Raised when Mail's `send` answers false. Mail may still hold the
@@ -273,7 +274,7 @@ enum MailActionScript {
     private static let preSendChecks: [(String, String)] = [
         (messageNotFound, "not_found"), (forwardLostOriginal, "lost_original"),
         (forwardRecipientsChanged, "recipients_changed"), (forwardIdentityChanged, "identity_changed"),
-        (forwardNoteDropsAttachments, "note_drops_attachments"),
+        (forwardNoteDropsAttachments, "note_drops_attachments"), (messageAmbiguous, "ambiguous"),
     ]
 
     /// What the backend is told about a forward that stopped at one of its own
@@ -330,25 +331,26 @@ enum MailActionScript {
             set theMsg to missing value
             set theAcct to ""
             set sourceAddresses to {}
+            set acctHits to 0
             repeat with acct in \(accountList)
-                if theMsg is missing value then
+                try
                     try
-                        try
-                            set mbx to mailbox "INBOX" of acct
-                            set hits to (every message of mbx whose message id is \(wanted))
-                        on error
-                            set mbx to mailbox "Inbox" of acct
-                            set hits to (every message of mbx whose message id is \(wanted))
-                        end try
-                        if (count of hits) > 0 then
-                            set theMsg to item 1 of hits
-                            set theAcct to (name of acct)
-                            set sourceAddresses to email addresses of acct
-                        end if
+                        set mbx to mailbox "INBOX" of acct
+                        set hits to (every message of mbx whose message id is \(wanted))
+                    on error
+                        set mbx to mailbox "Inbox" of acct
+                        set hits to (every message of mbx whose message id is \(wanted))
                     end try
-                end if
+                    if (count of hits) > 0 then
+                        set acctHits to acctHits + 1
+                        set theMsg to item 1 of hits
+                        set theAcct to (name of acct)
+                        set sourceAddresses to email addresses of acct
+                    end if
+                end try
             end repeat
             if theMsg is missing value then error "\(messageNotFound)" number \(checkedBeforeSendNumber)
+            if acctHits > 1 then error "\(messageAmbiguous)" number \(checkedBeforeSendNumber)
             if not my exactReplyValue((message id of theMsg) as text, \(wanted)) then error "\(messageNotFound)" number \(checkedBeforeSendNumber)
             \(attachmentCheck)
             set fwd to forward theMsg with opening window

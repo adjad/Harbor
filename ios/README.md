@@ -50,7 +50,7 @@ There is no pairing screen in the Mac app yet, so Mac mode takes the command-lin
 
    Scan the QR code with the iPhone's Camera (it opens Harbor, and asks before pairing, even
    on the first-run screen) or from Settings → Mac.
-3. Keep the gateway running while you use Mac mode (`--model` also offers a model folder to the phone, Ling or Gemma 4):
+3. Keep the gateway running while you use Mac mode (`--model` also offers a model folder to the phone, Ling or Gemma 4 E2B):
 
    ```sh
    .venv/bin/python -m service.phone_gateway serve --model /path/to/a-ling-or-gemma-4-model-folder
@@ -99,14 +99,18 @@ Settings → iPhone lists the models on the phone and which one is in use. Each 
   [Gemma 4 licence, Apache 2.0](https://gemma.ai/resources/apache-2/); recommended below ~10 GB of RAM): downloaded
   from Hugging Face over HTTPS at a pinned commit (`PinnedModel.gemma4E2B` in
   `Sources/HarborPhoneKit/OnDeviceModels.swift`, the one place the file list, sizes and SHA-256s
-  live), or copied from the Mac. About 3.8 GB on disk; `model-mtp.safetensors` and
+  live), or copied from the Mac (a larger Gemma 4, such as E4B, shares the `gemma4` type and is
+  refused before anything is copied). About 3.8 GB on disk; `model-mtp.safetensors` and
   `processor_config.json` are never fetched. Loads only with about 4 GB free
   (`OnDeviceMemory` has the arithmetic). Chat runs with thinking off, temperature 0.8,
   top-p 0.95, top-k 64.
 - **Ling 3.0 tiny** (12 GB iPhones): copied from the Mac. Needs about 5.8 GB free.
 
-Both paths check every file's size and SHA-256 before it counts, resume a stopped download,
-write the same `harbor-verified.json` receipt and keep the folder out of iCloud backup.
+Both paths check every file's size and SHA-256 before it counts, write the same
+`harbor-verified.json` receipt and keep the folder out of iCloud backup. A connection that drops
+mid-file is retried a few times from where it stopped. A download that is stopped (Cancel, no
+Wi-Fi, Harbor closed) keeps the files it finished, so downloading again fetches only the rest;
+the file it was on starts over. Settings lists such a folder so it can be deleted instead.
 
 ## Tests
 

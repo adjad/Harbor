@@ -7,8 +7,8 @@ choices survive a restart. The GPU caps are not stored here: they are the existi
 IMPORTANT rules:
 - Every value is checked before anything is saved; one bad value saves nothing and
   the error is a plain sentence the notch can show as is.
-- Sampling is a default, not an override. It goes only to the local oMLX engine
-  (Harbor's built-in one or the person's own oMLX app), never to a cloud provider,
+- Sampling is a default, not an override. It goes only to a local engine (Harbor's
+  built-in one, on a Mac or on Linux, or the person's own oMLX app), never to a cloud provider,
   and only where a call left that value unset: a call that picks its own
   temperature on purpose (a classifier at 0, say) keeps it. Unset here means the
   engine's per-model settings (service/engine/profiles.py) apply, as before.

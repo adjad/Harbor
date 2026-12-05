@@ -240,6 +240,10 @@ private struct MessageRow: View {
                 } else if !message.text.isEmpty {
                     Text(Self.markdown(message.text))
                         .textSelection(.enabled)
+                        // Behind the link rule in `markdown`: nothing but a web page opens from an answer.
+                        .environment(\.openURL, OpenURLAction { url in
+                            MarkdownLinks.mayOpen(url) ? .systemAction : .discarded
+                        })
                 }
                 if let failure = message.failure {
                     Label(failure, systemImage: "exclamationmark.triangle")
@@ -279,9 +283,12 @@ private struct MessageRow: View {
         }
     }
 
+    /// An answer can repeat mail or a web page Harbor read: a link that opens anything
+    /// but a web page, or whose label names another site, is shown as plain text.
     private static func markdown(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(text)
+        guard let parsed = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        else { return AttributedString(text) }
+        return MarkdownLinks.safe(parsed)
     }
 }
 
@@ -306,8 +313,10 @@ private struct ApprovalCard: View {
                 .padding(10)
                 .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
             }
-            if request.grantable && !request.scopeHint.isEmpty {
-                Text("Always allow applies to \(ToolNames.friendly(request.tool)) on \(request.scopeHint)")
+            if request.grantable {
+                // The gateway answers only this card (service/gateway_link.py), so the
+                // phone offers no Always allow of its own.
+                Text("This answer applies once. Always allow is set on your Mac.")
                     .font(.footnote)
                     .foregroundStyle(.white.opacity(0.7))
             }
@@ -315,10 +324,6 @@ private struct ApprovalCard: View {
                 Button("Deny", role: .cancel) { model.answer(request, approved: false) }
                     .buttonStyle(.bordered)
                 Spacer()
-                if request.grantable {
-                    Button("Always allow") { model.answer(request, approved: true, scope: .always) }
-                        .buttonStyle(.bordered)
-                }
                 Button("Allow") { model.answer(request, approved: true) }
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.teal)

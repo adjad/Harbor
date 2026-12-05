@@ -67,6 +67,165 @@ All notable changes to Harbor are documented here.
 - Harbor's how-to answers now send you to Settings sections that exist (Privacy and Advanced) instead of old Google and Privacy & Access sections.
 - With Text me on, Harbor's privacy answer now says it texts your chosen reminders and alerts to your own phone without asking each time.
 - **Text me now turns on.** Turning it on before saving a number sent an empty number, Harbor refused it and the switch flipped back off, so it looked like nothing happened. Now the switch stays on and asks for your number; Save or Return finishes. A number typed but not saved is saved when you turn it on. Your Apple ID is named as a suggestion instead of sitting grey in the field, where it looked filled in, and any refusal is shown in words under the number.
+- Caught for you now picks up plans from your texts again; before, every text was skipped.
+- With a chat app connected, emails and texts from people now come before Slack or Discord messages in the Day's suggestions and in Needs you.
+- An unanswered chat DM stays in the Brief and Needs you even when a busy picked channel has hundreds of newer messages.
+- Disconnecting and erasing a Google account while the Brief is being built no longer makes Harbor rebuild the Brief from scratch.
+- Harbor stays responsive while it prepares the daily day-plan email.
+- The Brief's Today list no longer adds account names, or your Google address, to every row just because a Google task is due.
+- A weekly assignment with the same title as last week's handed-in one now shows as due instead of appearing already submitted.
+- Importing a school page that lists the same quiz on several dates now keeps every date instead of only the last.
+- A Canvas quiz without 'quiz' in its title stays a quiz after you import its course's grades page, so it still gets quiz prep and the Brief's quiz reminder.
+- Asking Harbor to text or email your number or address to someone now addresses the message to that person, not to you.
+- A phone number you type stays the recipient when you also ask for a copy to yourself, even if it gets a +1 added.
+- When Harbor shortens a long email, amounts, times and codes from long run-on paragraphs are now kept word for word, and the same sentence is no longer repeated.
+- "What am I subscribed to?" now finds newsletters sent from no-reply addresses, even when their sender name looks ordinary.
+- Correcting a reminder with "6pm today" or "8am tomorrow" now moves it to that day instead of only changing the time on its old date.
+- A scheduled text that Messages marks Not Delivered, or that this Mac can't send by SMS, is now reported as failed instead of "Text sent".
+- If Messages stops responding while sending a text, Harbor no longer sends a second copy by SMS or iMessage; it says the outcome is unknown.
+- On Macs set to a region that writes numbers with a decimal comma, Harbor can now find notes while Notes is open.
+- Drafting a reply to an older email no longer runs past the composer's wait and leaves it with no Send or Open in Mail button.
+- After Reset Harbor, setup no longer starts over a second time on the next launch, and the settings you chose after the reset are kept.
+- Right after your Mac wakes, Harbor waits for Calendar to finish loading before adding Day's blocks, so they no longer show up twice or get left behind when you turn calendar sync off.
+- The Today window shows your working hours to the minute (8:30 stays 8:30), Replan keeps them, and it picks up hours changed elsewhere, such as Plan tonight in the notch.
+- A reminder with a due date but no title can now be completed, changed or deleted from Harbor instead of failing as "changed since selection".
+- Cloud settings no longer show Status unknown while the Gemini model handles everything.
+- Choosing a General or Coding model while Super Model pauses your local app no longer takes that app's roles away.
+- Settings › Apps now has a Connect button to retry Slack or Discord with the token you already saved.
+- The water decal no longer jumps sideways once an hour.
+- A WhatsApp chat you picked no longer shows as "Not found" or loses its messages when you have more than 2,000 chats.
+- If WhatsApp's chat store is busy during a read, Harbor retries and keeps your WhatsApp messages instead of briefly showing none.
+- On a Mac set up for the Mac mini, Harbor's service no longer fails to start with "stopped while starting" after the Mac has been on for a while.
+- The Air helper now reads new mail from every Mail account, not only the first one.
+- A summary with nothing to do no longer creates a Reminder titled "none" or "N/A".
+- The Air helper now reads iMessages that have no plain text column, and no longer decodes message data unsafely.
+- The Air helper no longer creates the same reminder twice when the service restarts or you click Write Pending Reminders during a sync.
+- Messages and email subjects that contain a carriage return or a pasted line break now reach the Air's summaries in full.
+- The Air no longer runs an extra summary at midnight on the night the clocks go back.
+- The browser extension now hides one-time codes written like "G-482913 is your code" or "Your code is 482913" before a page's text reaches Harbor.
+- The browser extension no longer counts one hidden secret twice when a page's text is checked a second time.
+- The 'macOS needs Harbor to reopen' banner no longer appears after you visit Calendar, Contacts or other privacy pages; it now appears only after a trip to Full Disk Access.
+- If you skip the name question in About you, the last screen no longer greets you by your Mac account name.
+- A Discord message that mentions you now leaves the Brief, the Day and Needs you once you reply to it through Harbor.
+- After Harbor has been off for a while, Discord channels now catch up to the newest messages instead of stopping at the first hundred.
+- A Discord channel you pick now shows its recent messages right away, not only messages posted after the pick.
+- One Discord channel that can't be read for a moment no longer makes all of Discord unreadable.
+- When Harbor checks Slack every few minutes, it now picks up new replies in older threads and edits to older messages.
+- A Slack chat you untick and tick again gets its recent messages back.
+- A Slack chat you pick now shows its recent messages right away, even while Slack is connected live.
+- A picked Discord thread that goes quiet and gets archived stays in your list instead of showing as not found.
+- Messages Harbor posts to Slack now look exactly as they did on the confirm card, with links and symbols as typed.
+- Connecting a Slack workspace with many direct messages no longer leaves the chat picker empty.
+- Asking Harbor to "post in #design on Slack…" or "WhatsApp Sam I'm running late" now brings up the send card instead of being refused.
+- On Linux, Harbor now always asks before reading browser profiles, the desktop keyring or the pass store, even with full access.
+- When someone writes again in a conversation whose to-do you checked off or answered through Harbor, the new request now shows as an open to-do with its reply card instead of arriving already checked off.
+- Pressing Analyze now while Harbor is already reading your mail and texts now builds the Brief with the model instead of falling back to simple rules.
+- A to-do from one email no longer disappears from the Brief just because the same sender has another email waiting for a reply.
+- When Harbor says it texted or reminded you about something negative ("you can't make it tonight") but never did, it now says plainly that nothing was sent.
+- After Harbor books a calendar event and says "I've scheduled it", you now see that answer instead of "I haven't sent or scheduled a message".
+- Questions like "What's the tracking number for the Amazon order?" or "What is the gate code?" now check your mail and texts instead of being answered from general knowledge.
+- Texts, emails, reminders and notes that say things like "stop asking me" or "always allow" are now passed on or saved instead of being refused.
+- Polite requests like "Can you text mom I'm late?" are now handled as requests, not as questions about what Harbor can do.
+- Questions like "When is the meeting with Dana tomorrow?" now check your calendar instead of getting no answer.
+- Calculations and unit conversions with very large or very small results now show the right power of ten, for example 1e+20 instead of 1e+2.
+- Asking for a stock's performance over a span such as the past 2 months or 3 years no longer silently returns a different span.
+- Converting megabits or gigabits (Mb, Gb) to megabytes now gives the right answer instead of one 8 times too large.
+- Totals like 64.50 + 20% now work the way a calculator does (77.40) instead of adding 0.2.
+- Calendars you text or email to someone now arrive as plain readable text, without formatting symbols or Harbor's internal notes.
+- Sending your daily brief to someone now works even when you have no undated reminders, and the message no longer includes Harbor's internal notes.
+- When Harbor asks what to send, the example it gives now works if you type it.
+- Asking to send 'the weather in Boston for tomorrow' now uses Boston instead of asking which city you mean.
+- Scheduled calendar messages now show dates instead of 'today' or 'tomorrow', so they are still right when they arrive.
+- Asking Harbor to send or forward "this" with a picture attached no longer puts its earlier answer on the send card.
+- On Linux, a request that would do a Mac-only tool's work is now refused with the reason instead of being run.
+- The Send button on a text draft card no longer sends while Harbor is in View-only mode or to a recipient you blocked.
+- When Harbor's model can't load for Ideate, the tab now says why (quit some apps, or the download is still running) instead of saying the conversation got too long.
+- Voice Ask now says Harbor is busy, not that the recording was too long, when the wait went to other work on the model.
+- In a long chat, a fact given as a polite request such as "Can you remember that my locker code is 3-9-1-4?" is now kept word for word.
+- On Linux, questions about text files, notebooks or a history essay no longer start with a note that a Mac-only feature isn't available.
+- Re-signing a local install no longer writes its log into the encrypted vault's empty folder, which had stopped Harbor from unlocking on the next launch.
+- When Gmail can't read some of its Promotions or Social mail, Harbor no longer treats those messages as personal mail.
+- Email times read while Mail is open now match your clock instead of being off by your time zone, and Notes edit times are corrected too.
+- Locked notes stay out of Harbor even while Notes is open.
+- Forwarding an email that is in more than one of your Mail accounts now stops and says nothing was sent, instead of sending from whichever account came first.
+- Due dates on mail suggestions show the right day and year for people who use the Buddhist or another non-Gregorian calendar.
+- Brief no longer gets stuck on "Reading Mail…" when the Mail that Harbor opened never responds.
+- Opening a chat in the Harbor window now shows the turns you added to it in the notch since you last looked.
+- If a saved chat can't load, the window now says so, and a message typed into it waits until its earlier messages are back.
+- The chat window no longer runs the developer /corpus test runner unless Debug Mode is on.
+- Version ranges like ^18.2.0 in answers now show as written instead of as a superscript.
+- Asking Harbor to brainstorm something and also remind you, add it to a list or plan your own day now stays in Ask, so the reminder or action actually happens.
+- After Harbor loses touch with Ideate mid-turn, Try again or a follow-up now shows the new reply live, and the old error note no longer sits below newer messages.
+- If Harbor can't apply new source domains to a running research job, it now says so instead of looking as if they were applied.
+- Making a guide, quiz, lesson or cards for an assignment whose course Harbor never listed now works instead of saying it couldn't find it.
+- A Drive PDF or slide deck between 14 and 18 MB now says it is too large to read as slides, instead of asking for the Gemini API or silently saving no slides.
+- After Find materials adds slides, the Sources row and the Find card update when the slides finish reading, without reopening the tab.
+- Smart Search now reads TextEdit RTF and local HTML files as their visible text, not their raw markup.
+- Searching Google Drive for a name with a plus sign, like C++, now finds it.
+- Slides and PDFs added by Find materials now offer Try again when their slides couldn't be read, and are named Google Slides or PDF instead of Google Doc.
+- While Study is reading tabs or writing material, the Study key's Save and Remove now wait and say why, instead of doing nothing.
+- Reading school tabs now picks up Moodle sites with numbered or branded addresses such as moodle2.
+- Cancelling an on-device model download on iPhone now actually stops it, and Settings no longer stays stuck on Downloading.
+- Retrying a stopped iPhone model download now needs space only for the files still missing, and a half-finished download can be deleted in Settings.
+- Copy from my Mac on iPhone now refuses a Gemma 4 larger than E2B, such as E4B, instead of copying it and labelling it E2B.
+- The iPhone's approval card no longer offers Always allow, which only ever allowed the action once; it now says Always allow is set on your Mac.
+- The iPhone's Today view now loads through the phone gateway instead of failing on every request.
+- A model download on iPhone that was cut off when iOS closed Harbor no longer leaves its partial file taking up space.
+- On iPhone, asking again right after stopping a turn while the model was loading no longer fails with a false out-of-memory error.
+- On the iPhone, a link in an answer now opens only if it is an ordinary web link whose label names the same site; anything else stays as plain text.
+- Clearing past-due reminders now deletes only the items listed on the card you approved; if more went past due meanwhile, nothing is deleted and you are asked again.
+- Adding to Google Tasks without naming a list now uses a list Harbor shows, and an "I mean today" correction no longer moves an unrelated Apple reminder.
+- On Linux, a question about mail, calendar or messages keeps its plain "not available in the Linux build yet" answer instead of asking which source to check.
+- Asking for urgent or important to-dos now lists only Google tasks that are overdue or due soon, and says how many others were left out.
+- The upcoming schedule now shows every Google task, even when another task or reminder has the same title and date.
+- Asking for priorities "on the 20th" early in the month covers this month's 20th again instead of refusing it as last month's.
+- "Remind me tonight at 1" and "Friday night at 2" now mean the early morning after that night, not 1 or 2 in the afternoon.
+- A message scheduled for "next Friday" now goes out on the coming Friday, the same day a reminder for "next Friday" uses.
+- After Harbor asks who an answer should go to, your reply still sends that answer instead of a rewritten one.
+- When Harbor suggests a message you could send, "send that" no longer sends Harbor's whole answer with its lead-in and quote marks.
+- Saying 'I'll pass on that' to Harbor's offer is no longer read as a request to send its answer, while 'Send this to Sam. I'll pass on that.' still sends it.
+- Asking Harbor to send its answer with a change, like 'but leave out the essay' or 'in Spanish', no longer puts the whole unchanged answer on the send card.
+- 'Forward that to Sam' after Harbor sends a text or sets a reminder no longer offers Harbor's 'Done, I sent...' sentence as the message.
+- "Reply to my boss's email" now searches the person Harbor found in your contacts, not the word "boss".
+- Asking Harbor to add to, remove from or clear your to-do list no longer gets your day plan back instead.
+- Asking how to connect or remove a Google account now points to Settings › Privacy, where those buttons are.
+- When the local engine rejects a request it could not read, Harbor no longer says it is short on memory.
+- When Harbor passes on an email saying someone's access was granted, you now see that answer instead of "I can't change that myself".
+- Always allow is now offered only for simple commands like ls or mkdir. It is no longer offered for programs that can run other programs, such as npm, tmux, git or brew, so those commands ask every time.
+- On Linux, Harbor now says plainly that reminders, Calendar and Messages aren't available when a meeting's Remind me, a Caught for you Add or a Text me test is used, instead of pretending to do them.
+- On a Mac whose downloaded Gemma failed Harbor's file check, Harbor stops using it as soon as the startup check finishes instead of after a restart.
+- When Mail's index moves again, an email Harbor had just re-read keeps its retry instead of being treated as already retried.
+- After a partial calendar read, Day no longer keeps a remembered block with no end time forever or shows one block twice.
+- Asking Harbor to delete a note from Recently Deleted no longer removes it for good; nothing is deleted.
+- Harbor now reads the text of older government, university and SharePoint pages instead of returning only their title.
+- Research reports no longer drop supported findings that the model wrote as a numbered list.
+- In Smart Search, "-word" now hides only passages containing that word, and searches like "-40 to 85" keep the number as part of the search.
+- Older XHTML web pages that start with an XML declaration are now read as pages instead of failing as broken feeds.
+- Research reports no longer say a section has no verified claims when its subsections do.
+- Research reports keep cited lines under headings that name business quarters with a year, such as 'Q3 2025 revenue' or 'Q1 and Q2 2025', and headings that mix quarters with other Q-numbers keep every id they named before.
+- Asking "When is the W-9 due?" or "What time is the meeting tomorrow?" now checks your email, calendar and reminders instead of only searching the web.
+- Saying yes when Harbor offers a reminder or event "for 9 a.m. tomorrow" or "with Dr. Lee" now creates it.
+- A request that needs tools from four different areas at once now loads them in one step instead of being rejected with nothing loaded.
+- Asking Harbor to explain an event or reminder you added now looks at your calendar and reminders instead of searching the web for your sentence.
+- Harbor no longer answers with a note that it is about to use a tool, such as "I should call calculate…", when it never used it; it now makes the call or answers.
+- On Linux, Harbor now runs Gemma with the same sampling settings as on a Mac instead of the engine's generic defaults.
+- Booking the same time again after cancelling it now really adds the meeting instead of claiming it was booked.
+- With Answer in the channel on, a note, meeting or cancel asked in a server channel is no longer carried out silently with no reply.
+- "at 12 midnite", "2nite at 12", "tomorrow mornin at 12" and other respelled night or morning times are read as midnight again, while a plain "at 12" stays noon.
+- Turning off meeting requests (or move/cancel) now removes the ones still waiting, so approving can't book a meeting the asker never hears about.
+- Someone with two meetings booked can now cancel one by saying its day and time, and a move explains what to do instead of asking for the day.
+- Someone allowed once is now told it lasts for today, instead of being told to ask again any time.
+- "Is Sam working on Friday?" is now answered with whether Sam works that day instead of a refusal.
+- When you ask Harbor to use the calculator for a sum, the answer now always comes from the calculator instead of the model's guess.
+- Text me again keeps titles such as "B.Sc./M.Sc. info session" or "z.Hd./i.A. Post" as typed, while still removing links like "example.company./claim".
+- Text me's daily count in Settings now includes texts Messages didn't confirm, and it says when the daily limit is reached.
+- After Check reconnects in Text me settings, the red "Couldn't confirm the change" line goes away.
+- Send a test text now says whether the test went, or why not (View-only, the daily limit, Messages), instead of always "on its way".
+- After a calendar or account is removed, or after wake, Day's blocks now reach your calendar as soon as Calendar reports the change, instead of always waiting for Day's next refresh.
+- Always allow is no longer offered for diskutil, and an Always allow already saved for it no longer applies. diskutil commands that delete an APFS volume group or snapshot, split or merge partitions, make a container or RAID set over a disk, or add a disk to a RAID set now always ask first, even with Full access.
+- Harbor now also refuses diskutil's erasing and deleting commands when they are written after `quiet`, under the `ap` short name, or as `destroyRAID`, as it already did for their usual spellings.
+- Slack: a chat unpicked and picked again while Harbor was still reading it now gets its full recent history back, and a message read just as its chat was unpicked is no longer kept after the erase.
+- Linux: a Mac-only route that can't tell which app a request needs now refuses with a plain sentence instead of failing with a server error.
 
 ## [0.1.10] - 2026-12-04
 

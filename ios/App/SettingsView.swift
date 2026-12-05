@@ -267,6 +267,12 @@ struct OnDeviceSettingsView: View {
                 ForEach(onDevice.installed) { item in
                     installedRow(item, inUse: item.id == onDevice.active?.id)
                 }
+                // While a download runs, its own folder has no receipt yet; it isn't a leftover.
+                if !onDevice.isBusy {
+                    ForEach(onDevice.incomplete, id: \.self) { id in
+                        incompleteRow(id)
+                    }
+                }
                 switch onDevice.state {
                 case .downloading(let file, let received, let total):
                     VStack(alignment: .leading, spacing: 6) {
@@ -373,6 +379,19 @@ struct OnDeviceSettingsView: View {
         }
         .swipeActions {
             Button("Delete", role: .destructive) { pendingDelete = item }
+                .disabled(model.onDevice.isBusy || model.isSending)
+        }
+    }
+
+    /// A folder a stopped download left behind. Downloading again resumes it; Delete frees its space.
+    @ViewBuilder private func incompleteRow(_ id: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(id)
+            Text("Download not finished. Download it again to resume, or swipe to delete.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .swipeActions {
+            Button("Delete", role: .destructive) { model.onDevice.delete(id) }
                 .disabled(model.onDevice.isBusy || model.isSending)
         }
     }

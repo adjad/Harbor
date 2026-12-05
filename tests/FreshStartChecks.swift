@@ -54,7 +54,8 @@ enum FreshStartChecks {
         guards()
         runsOnceAndKeeps()
         rekeyAndFailure()
-        print("PASS: fresh start — runs once per id, re-key runs again, keep/clear classes, backup naming, failures still mark done, never in tests/QA")
+        afterAReset()
+        print("PASS: fresh start — runs once per id, re-key runs again, keep/clear classes, backup naming, failures still mark done, never in tests/QA, never after a finished reset")
     }
 
     static func classification() {
@@ -187,6 +188,40 @@ enum FreshStartChecks {
         check(FreshStart.hasRun(id: FreshStart.id, home: failHome, defaults: failing), "failure still marks it done")
         check(!FreshStart.run(home: failHome, bundleID: HarborReset.bundleID, environment: [:], defaults: failing,
                               now: date, timeZone: utc).ran, "no retry loop after a failure")
+    }
+
+    /// /resetharbor erases ~/.moe (this marker file with it) and its launch step clears the defaults.
+    /// That launch is already a first run, so once the reset's marker is gone the next launch must
+    /// not run the fresh start: it would send setup back to step 1 and move the new choices away.
+    static func afterAReset() {
+        let home = makeHome()
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let defaults = Store(); seed(defaults)
+        check(FreshStart.run(home: home, bundleID: HarborReset.bundleID, environment: [:], defaults: defaults,
+                             now: date, timeZone: utc).ran, "ran once before the reset")
+        // The service's pass erases the marker file and leaves the reset's own marker.
+        try? FileManager.default.removeItem(at: FreshStart.markerURL(home: home))
+        let resetMarker = HarborReset.markerURL(home: home)
+        let doc = #"{"version":1,"id":"cd34","phase":"first-pass"}"#
+        FileManager.default.createFile(atPath: resetMarker.path, contents: Data(doc.utf8))
+        // The relaunch: the fresh start waits, then the reset's launch step clears the defaults.
+        check(!FreshStart.run(home: home, bundleID: HarborReset.bundleID, environment: [:], defaults: defaults,
+                              now: date, timeZone: utc).ran, "does not run while the reset is pending")
+        HarborReset.clearDefaultsForResetLaunch(defaults, domain: HarborReset.bundleID)
+        let flag: (String) -> Bool = { defaults.bool($0) }
+        check(FirstRunSetup.shouldShow(flag, reopens: 0) && !flag(FirstRunSetup.doneKey),
+              "the reset still opens setup at step 1")
+        check(defaults.domain.keys.sorted() == [FreshStart.doneDefaultsKey],
+              "the reset's clear leaves only the fresh start's done key")
+        // Setup is finished and new settings chosen; the reset's marker goes once the service is done.
+        defaults.set(true, forKey: FirstRunSetup.doneKey)
+        FileManager.default.createFile(atPath: home + "/.moe/grants.json", contents: Data("chosen after the reset".utf8))
+        try? FileManager.default.removeItem(at: resetMarker)
+        let next = FreshStart.run(home: home, bundleID: HarborReset.bundleID, environment: [:], defaults: defaults,
+                                  now: date.addingTimeInterval(120), timeZone: utc)
+        check(!next.ran, "the launch after a finished reset does not run the fresh start again")
+        check(exists(home, "grants.json") && defaults.bool(FirstRunSetup.doneKey),
+              "the choices made after the reset stay")
     }
 }
 
