@@ -345,8 +345,8 @@ def test_cloud_kinds_already_on_are_asked_about_when_harbor_starts():
     assert "if up {" in up and up.index("if up {") < up.index("self.askAboutCloudKindsAlreadyOn()")
     assert up.index("self.askAboutCloudKindsAlreadyOn()") < up.index("self.resyncAllReaders()")   # before the block's return
     ask = _body(delegate, "private func askAboutCloudKindsAlreadyOn()")
-    assert "await settings.refreshCloud()" in ask and "CloudConsent.missing(" in ask
-    assert "settings.cloudConnected" in ask and "!settings.cloudStateUnknown" in ask
+    assert "await self.settingsLoader.refreshCloud()" in ask and "CloudConsent.missing(" in ask
+    assert "settings.cloudConnected" in ask and "!self.settingsLoader.cloudStateUnknown" in ask
     # A window like any other, with no default answer; never an app-modal alert.
     assert "NonModalAlert(" in ask and "runModal(" not in ask and "NSAlert()" not in ask
     assert 'buttonTitle: "Keep Sending"' in ask and 'off: "Switch Off"' in ask
@@ -377,6 +377,37 @@ def test_cloud_kinds_already_on_are_asked_about_when_harbor_starts():
     assert 'keyEquivalent = ""' in alert and "#selector(closeOther)" in alert
     consent = _section_sources()["CloudConsent.swift"]
     assert 'off: String = "Cancel"' in consent and "\\(off) switches it off and saves." in consent
+
+
+def test_the_launch_cloud_question_looks_again_when_it_could_not_be_decided():
+    """A cloud save in flight, or saved settings that couldn't be read, when the service came
+    up used to put the question off until the next service-up, which can be the next launch.
+    Harbor now looks again a few times in the same launch, and only while the service is up."""
+    delegate = _read("AppDelegate.swift")
+    ask = _body(delegate, "private func askAboutCloudKindsAlreadyOn()")
+    loop = ask[ask.index("for wait in [0] + CloudConsent.lookAgainAfter {"):ask.index("guard known, let self")]
+    # Neither case gives up: both go round again, after the wait.
+    assert "if self.settingsLoader.cloudSaving { continue }" in loop
+    assert "if !self.settingsLoader.cloudStateUnknown { known = true; break }" in loop
+    assert loop.index("Task.sleep(") < loop.index("cloudSaving") < loop.index("refreshCloud()")
+    # Each look stops for good once the service is down, the question was asked, or one is up.
+    assert ("guard let self, self.model.serviceReachable,\n"
+            "                      !self.cloudConsentChecked, self.cloudConsentNotice == nil else { return }") in loop
+    # Nothing is asked, and nothing counts as asked, on settings that are still unknown.
+    after = ask[ask.index("guard known, let self"):]
+    assert after.startswith("guard known, let self, !self.cloudConsentChecked, self.cloudConsentNotice == nil else { return }")
+    assert after.index("self.cloudConsentChecked = true") < after.index("NonModalAlert(")
+    assert ask.count("self.cloudConsentChecked = true") == 1 and "cloudConsentChecked = true" not in loop
+    # One look at a time: a second service-up while one is waiting doesn't start another.
+    assert "!cloudConsentLooking else { return }" in ask.split("Task {")[0]
+    assert "cloudConsentLooking = true" in ask.split("Task {")[0]
+    assert "defer { self?.cloudConsentLooking = false }" in ask
+    # A short, bounded schedule: a handful of looks over a couple of minutes at most.
+    consent = _section_sources()["CloudConsent.swift"]
+    schedule = re.search(r"static let lookAgainAfter: \[Double\] = \[([^\]]*)\]", consent)
+    waits = [float(n) for n in schedule.group(1).split(",")]
+    assert 3 <= len(waits) <= 6 and all(w > 0 for w in waits) and waits == sorted(waits)
+    assert 30 <= sum(waits) <= 120
 
 
 def test_full_access_from_the_chat_window_asks_first_in_the_settings_words():

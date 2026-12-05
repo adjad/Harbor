@@ -2650,20 +2650,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var cloudConsentNotice: NonModalAlert?
     /// Asked at most once per launch, the first time the saved cloud settings are known.
     private var cloudConsentChecked = false
+    /// One look at the saved cloud settings is under way, waits between tries included.
+    private var cloudConsentLooking = false
 
     /// A kind of work an earlier version already sends to a cloud provider never had a yes
     /// (CloudConsent). Harbor asks about it once the service is up, not only when
     /// Settings › Models is next opened: Keep Sending records the yes, Switch Off switches
     /// those kinds off in the saved settings. Until one is pressed nothing changes. With
     /// all of Harbor on a cloud model ("everything") there are no separate kinds to ask about.
+    /// While a cloud save is running, or the saved settings can't be read, there is nothing
+    /// to ask about yet: Harbor looks again a few times (CloudConsent.lookAgainAfter) while
+    /// the service stays up, and after that the next time the service comes up.
     private func askAboutCloudKindsAlreadyOn() {
-        guard !cloudConsentChecked, cloudConsentNotice == nil else { return }
+        guard !cloudConsentChecked, cloudConsentNotice == nil, !cloudConsentLooking else { return }
+        cloudConsentLooking = true
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            defer { self?.cloudConsentLooking = false }
+            var known = false
+            for wait in [0] + CloudConsent.lookAgainAfter {
+                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+                guard let self, self.model.serviceReachable,
+                      !self.cloudConsentChecked, self.cloudConsentNotice == nil else { return }
+                if self.settingsLoader.cloudSaving { continue }
+                await self.settingsLoader.refreshCloud()
+                if !self.settingsLoader.cloudStateUnknown { known = true; break }
+            }
+            guard known, let self, !self.cloudConsentChecked, self.cloudConsentNotice == nil else { return }
             let settings = self.settingsLoader
-            guard !settings.cloudSaving else { return }
-            await settings.refreshCloud()
-            guard !settings.cloudStateUnknown, !self.cloudConsentChecked, self.cloudConsentNotice == nil else { return }
             self.cloudConsentChecked = true
             guard settings.cloudConnected, !settings.cloudRoles.contains("everything") else { return }
             let baseURL = settings.cloudBaseURL
