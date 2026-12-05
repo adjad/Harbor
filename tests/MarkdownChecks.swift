@@ -202,6 +202,22 @@ struct MarkdownChecks {
         check(body("It is $5 and $x^2$ later") == "It is $5 and x² later", "a price before real math")
         check(body("See \\[1\\] and \\[link\\](u)") == "See \\[1\\] and \\[link\\](u)", "escaped brackets stay prose")
 
+        // A caret version range is not an exponent, in prose or in a table cell;
+        // bare exponents, a full stop after one included, still convert.
+        for version in ["upgrade to ^5.0.1", "Pin react@^18.2.0 and lodash ^4.17.21", "\"^4.17.21\"",
+                        "^5.0.1", "v^1.0", "x^2.5 is not x squared", "x^{18}.2"] {
+            same(version, "a version range stays as written")
+        }
+        let versions = parse("| package | range |\n|---|---|\n| react | ^18.2.0 |")
+        check(versions[0].tableRows[1][1] == "^18.2.0", "a version range in a table cell: \(versions[0].tableRows[1])")
+        let exponents = [("x^2", "x²"), ("a^n", "aⁿ"), ("3^-2", "3⁻²"), ("x^{12}", "x¹²"), ("e^i", "eⁱ"),
+                         ("(a+b)^2", "(a+b)²"), ("so it is x^2.", "so it is x²."), ("x^2. Then", "x². Then"),
+                         ("x^2, y^3", "x², y³"), ("cm^3 and m^2/s", "cm³ and m²/s"), ("10^-3.", "10⁻³."),
+                         ("2^3^2", "2³²"), ("x^2...", "x²..."), ("lodash ^4.17.21 and x^2", "lodash ^4.17.21 and x²")]
+        for (text, shown) in exponents {
+            check(body(text) == shown, "\(text) still reads \(shown): \(body(text))")
+        }
+
         // Code is never touched, in either form.
         same("Run `$x$` and `\\frac{a}{b}` and `x^2` here", "inline code")
         same("Unclosed `$\\beta$", "an inline code span still streaming")
