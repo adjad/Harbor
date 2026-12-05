@@ -263,7 +263,7 @@ def _add_file(email: _Email, source: str, counts: dict, f: _File) -> None:
         email._index[(base, nth)] = f
         email.files.append(f)
         return
-    if f.has_local and not have.has_local:
+    if f.has_local and (not have.has_local or (f.on_disk and not have.on_disk)):
         have.rowid, have.attachment_id, have.on_disk = f.rowid, f.attachment_id, f.on_disk
         have.account = f.account
     if f.has_gmail and not have.has_gmail:
@@ -289,7 +289,10 @@ def _merge(apple_rows: list[dict], gmail_messages: list[dict]) -> list[_Email]:
         email = get(_email_key(r.get("rfc_message_id", ""), r.get("subject", ""), r["ts"]), r["ts"], who,
                     r.get("subject", ""), r.get("rfc_message_id", ""))
         email.apple = True
-        _add_file(email, "apple", counts.setdefault(email.key, {}),
+        # A real Message-ID is counted per Mail row: one message in Sent and in the Inbox is two rows of
+        # the same files. The subject-and-time key may join two different messages, so it counts across rows.
+        source = f"apple:{r['rowid']}" if email.key.startswith("id:") else "apple"
+        _add_file(email, source, counts.setdefault(email.key, {}),
                   _File(r["name"], int(r.get("size") or 0), rowid=r["rowid"], attachment_id=r["attachment_id"],
                         on_disk=bool(r.get("on_disk")), account=str(r.get("account") or "")))
     for m in gmail_messages:
