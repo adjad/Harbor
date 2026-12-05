@@ -183,8 +183,9 @@ final class StudyModel: ObservableObject {
 
         var fields: [String: Any] = ["kind": kind.rawValue]
         if let assignment = assignment {
+            // The service takes the course from the assignment; its course id may
+            // have no course row, so only a course that exists is sent.
             fields["assignment_id"] = assignment.id
-            if !assignment.courseID.isEmpty { fields["course_id"] = assignment.courseID }
         }
         if let course = course { fields["course_id"] = course.id }
         if let topic = topic?.trimmingCharacters(in: .whitespacesAndNewlines), !topic.isEmpty {

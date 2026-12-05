@@ -494,7 +494,10 @@ async def make_material(request: Request):
             raise Refusal(404, "not_found", NOT_FOUND)
     course_id = body.course_id or (assignment or {}).get("course_id")
     course = courses.get(course_id) if course_id else None
-    if body.course_id and course is None:
+    # The assignment's own course id may have no course row (a model-read page); naming it
+    # again is not a stale pick.
+    own_course = assignment is not None and body.course_id == assignment.get("course_id")
+    if body.course_id and course is None and not own_course:
         raise Refusal(404, "not_found", NOT_FOUND)
     topic = (body.topic or "").strip() or None
     if body.whole_course and not body.course_id:

@@ -338,6 +338,24 @@ def test_making_material_from_a_course_or_a_topic(client, fakes):
     assert got.json()["course_id"] is None
 
 
+def test_material_for_an_assignment_whose_course_is_unknown_is_still_made(client, fakes):
+    # A model-read page can give an assignment a course id with no course row. The app (and
+    # older apps) send that same id as course_id; it names the assignment's own course, so it
+    # is not a stale pick.
+    seeded(fakes)
+    fakes.store.upsert_assignments([item("canvas:456:9", time.time() + DAY, course_id="canvas:456")])
+    for body in ({"kind": "guide", "assignment_id": "canvas:456:9"},
+                 {"kind": "guide", "assignment_id": "canvas:456:9", "course_id": "canvas:456"}):
+        got = client.post("/study/generate", json=body)
+        assert got.status_code == 200 and got.json()["course_id"] is None
+        assert got.json()["assignment_id"] == "canvas:456:9"
+    assert [m["course"] for m in fakes.made] == [None, None]
+    # Another unknown course with that assignment is still refused.
+    other = client.post("/study/generate", json={"kind": "guide", "assignment_id": "canvas:456:9",
+                                                 "course_id": "canvas:999"})
+    assert other.status_code == 404 and len(fakes.made) == 2
+
+
 @pytest.mark.parametrize("body,status", [
     ({"kind": "quiz", "assignment_id": "nope"}, 404),
     ({"kind": "quiz", "course_id": "nope"}, 404),
