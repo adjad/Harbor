@@ -3,11 +3,53 @@ import asyncio
 import datetime
 import json
 from pathlib import Path
+import subprocess
+import sys
 import time
+import types
 
 import pytest
 
 from scripts import run_workflow20_model_pilot as pilot
+
+
+# The pilot's child is a fresh interpreter, so the suite's Apple-silicon pin
+# (tests/reference_platform.py) does not reach it, and it refuses to start with
+# any service module already imported. Off macOS this launcher pins the platform
+# the moment service.hostplatform finishes loading, before anything reads it.
+_PINNED_CHILD = """
+import importlib.abc, importlib.machinery, runpy, sys
+class _Pin(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name != "service.hostplatform":
+            return None
+        sys.meta_path.remove(self)
+        spec = importlib.machinery.PathFinder.find_spec(name, path)
+        run = spec.loader.exec_module
+        def exec_module(module):
+            run(module)
+            sys.path.insert(0, "tests")
+            import reference_platform
+            reference_platform.pin()
+        spec.loader.exec_module = exec_module
+        return spec
+sys.meta_path.insert(0, _Pin())
+script = sys.argv[1]
+sys.argv = sys.argv[1:]
+runpy.run_path(script, run_name="__main__")
+"""
+
+
+@pytest.fixture(autouse=True)
+def child_runs_as_the_reference_platform(monkeypatch):
+    if sys.platform == "darwin":
+        return
+
+    def popen(args, **kwargs):
+        return subprocess.Popen([args[0], "-c", _PINNED_CHILD, *args[1:]], **kwargs)
+
+    monkeypatch.setattr(pilot, "subprocess",
+                        types.SimpleNamespace(Popen=popen, TimeoutExpired=subprocess.TimeoutExpired))
 
 
 def payload(prompt="Hello there"):

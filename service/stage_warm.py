@@ -379,6 +379,11 @@ def ask_turn_kwargs(prompt: str = WARM_PROMPT) -> dict[str, Any] | None:
         ask_direct = bool((mo.pure_writing(prompt) and mo.compose_only(prompt)) or knowledge)
     else:
         preload = main._model_led_preload(prompt)
+    # send_chat on the same rule as every other path (model_only.chat_send_allowed):
+    # a staged turn has no previous prompt or tools, so only its own words count.
+    from service import model_only as _mo
+    if not _mo.chat_send_allowed(prompt):
+        forbidden |= frozenset({"send_chat"})
     guidance.append(main.MODEL_LED_UNTRUSTED_WEB_HINT)
     style_hint = "".join("\n" + g for g in guidance)
     return dict(

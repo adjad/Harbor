@@ -978,7 +978,7 @@ _NO_WEB_POLICY_TEXT = (
 )
 _NO_WEB_POLICY_CLAUSE_RE = re.compile(
     r"^(?:please\s+)?" + _NO_WEB_POLICY_TEXT + r"$", re.I)
-_PRIVATE_SOURCE_NAME = r"(?:notes?|messages?|texts?|imessages?|e-?mails?|mail|inbox|calendar|schedule|agenda|reminders?)"
+_PRIVATE_SOURCE_NAME = r"(?:notes?|messages?|texts?|imessages?|e-?mails?|mail|inbox|calendar|schedule|agenda|reminders?|whatsapp|slack|discord)"
 _PRIVATE_SOURCE_ACTION = r"(?:check(?:ing)?|search(?:ing)?|read(?:ing)?|use|using)"
 _PRIVATE_SOURCE_DENIAL_TEXT = (
     r"(?:please\s+)?(?:do\s+not|don't|never|avoid|without)\s+"
@@ -1496,7 +1496,7 @@ _OUTBOUND_CHANNEL_CORE = frozenset({"lookup_contact", "send_message", "send_emai
 _CONTINUED_EFFECT_TOOLS = frozenset({
     "send_email", "send_message", "reply_to_email", "forward_email", "schedule_send",
     "draft_email", "draft_message", "lookup_contact", "clear_reminders", "clear_past_reminders",
-    "forget"})
+    "forget", "send_chat"})
 
 
 _RETRY_RE = re.compile(
@@ -1607,7 +1607,7 @@ async def _compound_route(text: str, *, clauses: tuple[str, ...] | None = None,
         "email_triage", "fs_delete", "fs_write", "messages_draft",
         "messages_send", "messages_write", "network_active", "network_write",
         "notes_write", "scheduled_send", "shell", "system_write",
-        "timer_write", "tool_authoring",
+        "timer_write", "tool_authoring", "chats_send",
     })
     broad_action = re.compile(
         r"\b(?:add|append|archive|cancel|clear|complete|copy|create|delete|"
@@ -3826,7 +3826,7 @@ def _self_send_instruction(text: str) -> bool:
 
 # send_* removed when _DRAFT_ONLY_RE fires; the draft_* counterpart stays.
 _SEND_TOOLS = {"send_message", "send_email", "reply_to_email", "forward_email",
-               "schedule_send"}
+               "schedule_send", "send_chat"}
 # The compose-without-sending counterparts. Grouped with _SEND_TOOLS wherever
 # the question is "is the model's output the BODY of a message to someone
 # else?" — a draft is read by that person too, so it needs the same voice
@@ -4085,7 +4085,7 @@ _PLAIN_TEXT_FILE_RE = re.compile(r"\bplain[ -]?text\s+file\b|\b\.txt\s+file\b", 
 # must not do a thing, do not hand it the thing.
 _CHANNEL_OUTBOUND_TOOLS = {"send_message", "draft_message",
                            "send_email", "reply_to_email", "draft_email",
-                           "schedule_send"}
+                           "schedule_send", "send_chat"}
 
 # "schedule an email/text/message" — pulled out to its own name so it can
 # ALSO be used as a write-intent cue (see the _domain_subset use site), not
@@ -6720,7 +6720,8 @@ def _apply_execution_contract(decision: RouteDecision, text: str, web_request: _
 
 
 
-_HISTORY_READ_TOOLS = frozenset({'view_messages', 'summarize_messages', 'view_emails', 'summarize_emails'})
+_HISTORY_READ_TOOLS = frozenset({'view_messages', 'summarize_messages', 'view_emails', 'summarize_emails',
+                                 'view_chats'})
 
 
 def _inherited_history_reads(text: str, subset) -> list[str]:

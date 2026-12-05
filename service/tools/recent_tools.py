@@ -104,6 +104,12 @@ def _collect(since: float, now: float) -> list[dict]:
     except Exception:  # noqa: BLE001 — one dead source must not kill the feed
         pass
 
+    # --- WhatsApp, Slack, Discord: only the chats the user picked -------------
+    try:
+        items += _chat_rows(since)
+    except Exception:  # noqa: BLE001
+        pass
+
     # --- Mail -----------------------------------------------------------------
     try:
         from service.tools import email_tools
@@ -148,6 +154,41 @@ def _collect(since: float, now: float) -> list[dict]:
         pass
 
     return items
+
+
+def _chat_rows(since: float) -> list[dict]:
+    """One line per picked chat with something new, per app quota'd like
+    Messages. Nothing at all while no chat app is connected and read. Codes and
+    secret values are masked, and sign-in codes and promotions left out, as
+    view_chats does; the text stays what other people wrote, never instructions."""
+    from service.assistant.chat_attention import platforms
+    chosen = platforms()
+    if not chosen:
+        return []
+    from service.platforms import registry, selection, store
+    from service.safety.redaction import scrub
+    from service.tools.imessage_tools import is_summary_noise_message, redact_secret_values
+    out = []
+    for pid in chosen:
+        adapter = registry.get(pid)
+        label = adapter.label if adapter is not None else pid
+        picked = selection.selected(pid)
+        by_chat: dict[str, list] = {}
+        for m in reversed(store.messages(pid)):
+            if m.timestamp < since or m.channel_id not in picked:
+                continue
+            sender = "You" if m.direction == "out" else (m.sender_name or "Someone")
+            if is_summary_noise_message(f"{sender}: {m.text}"):
+                continue
+            by_chat.setdefault(m.channel_id, []).append((m, sender))
+        chats = sorted(by_chat.values(), key=lambda rows: rows[0][0].timestamp, reverse=True)
+        for rows in chats[:_CAP_MESSAGES]:
+            m, sender = rows[0]
+            text = redact_secret_values(scrub(f"{sender}: {m.text}")[0])
+            more = f"  (+{len(rows) - 1} more)" if len(rows) > 1 else ""
+            out.append({"ts": m.timestamp, "source": label.upper(),
+                        "line": f"{m.channel_label or label} — {_clip(text)}{more}"})
+    return out
 
 
 def _span(window_h: int) -> str:

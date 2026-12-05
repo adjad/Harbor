@@ -429,6 +429,8 @@ enum NotchQADriver {
             ("settings-models-cloud", .models, false, NotchSettingsPreset(modelsPage: .cloud)),
             ("settings-models-local", .models, false, NotchSettingsPreset(modelsPage: .local)),
             ("settings-models-advanced", .models, false, NotchSettingsPreset(modelsPage: .advanced)),
+            ("settings-apps", .apps, false, NotchSettingsPreset(apps: PlatformsModel.sample(known: true),
+                                                               appsPicking: "slack")),
             ("settings-privacy", .privacy, false, NotchSettingsPreset(google: google)),
             ("settings-advanced", .advanced, false, NotchSettingsPreset()),
             ("settings-advanced-open", .advanced, false,

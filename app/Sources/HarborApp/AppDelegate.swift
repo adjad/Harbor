@@ -147,6 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mailReader: MailReader?
     private var mailMemoryReader: MailMemoryReader?
     private var messagesReader: MessagesReader?
+    private var whatsAppReader: WhatsAppReader?
     private var notesReader: NotesReader?
     private var contactsReader: ContactsReader?
     private var browserHistoryReader: BrowserHistoryReader?
@@ -2214,6 +2215,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if sources.contains("messages") { self.messagesReader?.sync() }
             if sources.contains("notes") { self.notesReader?.sync() }
             if sources.contains("browser_history") { self.browserHistoryReader?.sync() }
+            if sources.contains("whatsapp") { self.whatsAppReader?.sync() }
+        }
+        // Settings › Apps asks for the same read after turning a native-reader app
+        // on or changing its picked chats, so the picker fills without a wait.
+        PlatformsModel.shared.syncNative = { [weak model] platform in
+            model?.onSyncAssistantSources?([platform])
         }
         model.onMailMemoryRead = { [weak self] payload in
             self?.mailMemoryReader?.handle(payload) ?? false
@@ -2469,6 +2476,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         messagesReader?.start()
         browserHistoryReader?.start()
         activityReader?.start()
+        // WhatsApp's store, like Messages': reads only once Settings › Apps turns it on.
+        whatsAppReader = WhatsAppReader()
+        whatsAppReader?.start()
         startAccessProbe()
     }
 

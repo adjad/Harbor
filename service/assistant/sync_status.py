@@ -15,9 +15,37 @@ from service.assistant import scheduler
 
 DAILY_SOURCE_IDS = ("calendar", "reminders", "email", "messages")
 SOURCE_IDS = (*DAILY_SOURCE_IDS, "notes", "browser_history")
+# Connected chat apps (service/platforms). Shown only while connected
+# (shown_source_ids), and never daily sources: the daily summary never waits on them.
+PLATFORM_SOURCE_IDS = ("whatsapp", "slack", "discord")
 _LABELS = {"calendar": "Calendar", "reminders": "Reminders",
            "email": "Email", "messages": "Messages", "notes": "Notes",
-           "browser_history": "Browser History"}
+           "browser_history": "Browser History",
+           "whatsapp": "WhatsApp", "slack": "Slack", "discord": "Discord"}
+
+
+def shown_source_ids() -> tuple[str, ...]:
+    """SOURCE_IDS plus every chat app that is connected now."""
+    try:
+        from service.platforms import registry
+        connected = [pid for pid in PLATFORM_SOURCE_IDS if registry.status(pid).connected]
+    except Exception:  # noqa: BLE001 - the other sources still report
+        connected = []
+    return (*SOURCE_IDS, *connected)
+
+
+def _platform_source(source: str) -> dict:
+    from service.platforms import registry, store
+    if not registry.status(source).connected:
+        return {"id": source, "label": _LABELS[source], "state": "disabled", "count": 0,
+                "reason": "", "reason_kind": ""}
+    state = store.sync_state(source)
+    reason, kind = store.unavailable(source)
+    stale = store.stale(source)
+    return {"id": source, "label": _LABELS[source], "state": state, "count": store.count(source),
+            "reason": reason, "reason_kind": kind,
+            "stale": bool(stale["stale"]), "last_read_at": stale["last_read_at"] or 0.0,
+            "stale_since": stale["since"] or 0.0, "stale_reason": stale["reason"] or ""}
 
 
 # How long a native source (Calendar, Reminders) may stay "syncing" before it is
@@ -111,6 +139,8 @@ def source_status(source: str) -> dict:
         from service.tools.browser_history_tools import browser_history_sync_state
         return {"id": source, "label": _LABELS[source],
                 "state": browser_history_sync_state(), "count": 0, "reason": ""}
+    if source in PLATFORM_SOURCE_IDS:
+        return _platform_source(source)
     raise KeyError(source)
 
 

@@ -98,7 +98,8 @@ enum NotchQAPages {
                                  section: QuickSettingsSection, known: Bool = true,
                                  picking: QuickSettingsView.BriefSlot? = nil, chosenTimes: [Int]? = nil,
                                  choosingVoice: Bool = false, modelsPage: NotchModelsPage = .overview,
-                                 advancedOpen: Set<NotchAdvancedGroup> = [], width: CGFloat? = nil) {
+                                 advancedOpen: Set<NotchAdvancedGroup> = [], appsPicking: String? = nil,
+                                 width: CGFloat? = nil) {
         // Known: one connected account, invented. A new user: no account yet, and a
         // client to connect with.
         let google = NotchGoogleModel()
@@ -124,7 +125,8 @@ enum NotchQAPages {
                                 picking: picking,
                                 hours: { var hours = UserHours(); hours.briefTimes = chosenTimes; return hours }(),
                                 choosingVoice: choosingVoice, google: google, modelsPage: modelsPage,
-                                advancedOpen: advancedOpen))
+                                advancedOpen: advancedOpen,
+                                apps: PlatformsModel.sample(known: known), appsPicking: appsPicking))
         }
     }
 
@@ -184,6 +186,8 @@ enum NotchQAPages {
                 settings("settings-\(screen)-google-new-user", l, header: header, section: .privacy, known: false)
                 settings("settings-\(screen)-advanced-open", l, header: header, section: .advanced,
                          advancedOpen: Set(NotchAdvancedGroup.allCases))
+                settings("settings-\(screen)-apps-new-user", l, header: header, section: .apps, known: false)
+                settings("settings-\(screen)-apps-chats", l, header: header, section: .apps, appsPicking: "slack")
                 settings("settings-\(screen)-privacy-unconfirmed", l, header: header, section: .privacy, known: false)
             }
             // The panel's 320 pt floor.
@@ -192,9 +196,10 @@ enum NotchQAPages {
             settings("settings-320-general", small, header: header, section: .general, width: 320)
             settings("settings-320-brief-chosen", small, header: header, section: .brief, chosenTimes: [540, 780, 1020], width: 320)
             settings("settings-320-voice-list", small, header: header, section: .general, choosingVoice: true, width: 320)
-            for section in [QuickSettingsSection.models, .privacy, .advanced] {
+            for section in [QuickSettingsSection.models, .apps, .privacy, .advanced] {
                 settings("settings-320-\(section.rawValue)", small, header: header, section: section, width: 320)
             }
+            settings("settings-320-apps-chats", small, header: header, section: .apps, appsPicking: "slack", width: 320)
             settings("settings-320-models-cloud", small, header: header, section: .models, modelsPage: .cloud, width: 320)
             settings("settings-320-models-local", small, header: header, section: .models, modelsPage: .local, width: 320)
             settings("settings-320-models-advanced", small, header: header, section: .models, modelsPage: .advanced, width: 320)

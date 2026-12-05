@@ -444,7 +444,10 @@ enum HarborResetLaunch {
 }
 
 /// Keychain items that are Harbor's own and go in a reset: cloud/provider keys only,
-/// in Settings (com.harbor.inference) and Study (com.harbor.study). Google sign-ins
+/// in Settings (com.harbor.inference) and Study (com.harbor.study), and the chat
+/// apps' tokens (com.harbor.platforms: Slack and Discord, which act as the owner).
+/// Their messages, picked chats and the delegate's records live in ~/.moe/platforms
+/// and ~/.moe/delegate, which the service's whole-home pass erases. Google sign-ins
 /// (com.harbor.google) are the service's part; the browser bridge's records go in
 /// HarborResetLaunch.run; the engine's own key stays.
 enum HarborResetKeychain {
@@ -469,6 +472,10 @@ enum HarborResetKeychain {
                                            kSecAttrAccount as String: account]
                 _ = SecItemDelete(item as CFDictionary)
             }
+        }
+        // The chat apps' tokens and their spare accounts (PlatformCredentialStore.remove).
+        for account in PlatformCredentialStore.accounts.sorted() {
+            PlatformCredentialStore.remove(account: account)
         }
         _ = removeInferenceKeys(service: legacyInferenceService)
         return removeInferenceKeys(service: inferenceService)

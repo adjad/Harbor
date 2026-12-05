@@ -38,7 +38,7 @@ def _automation_refusal(event_type: str, result) -> str | None:
     if not (isinstance(result, dict) and result.get("ok") is False and "status" not in result
             and type(result.get("refusal")) is str and result["refusal"] == _AUTOMATION_DENIED):
         return None
-    app = "Messages" if event_type == "send_message" else "Mail"
+    app = {"send_message": "Messages", "send_whatsapp": "WhatsApp"}.get(event_type, "Mail")
     if app == "Mail":
         try:
             # Ask shows its own "Allow…" button for this kind under the reply.
@@ -181,7 +181,9 @@ async def _request(event_type: str, payload: dict,
                     return {"ok": False, "status": "unknown", "error": "Prior Calendar capture is unconfirmed"}
         except Exception:
             return {"ok": False, "status": "failed", "error": "Calendar capture claim store is unavailable"}
-    outbound = event_type in {"send_email", "send_message", "forward_email", "reply_to_email"}
+    # send_whatsapp: send_chat's WhatsApp adapter, sent by the app (WhatsAppSender.swift).
+    outbound = event_type in {"send_email", "send_message", "forward_email", "reply_to_email",
+                              "send_whatsapp"}
     if outbound:
         # Only the host can prove a send never reached publication. Native
         # error text (or an echoed status) cannot supply that proof afterward.

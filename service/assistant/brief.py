@@ -35,6 +35,7 @@ rather than passing restored rows off as today's (see `_sections`).
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import re
 import time
@@ -1870,7 +1871,7 @@ def _conversations(now: float) -> list[dict]:
     return sorted(grouped.values(), key=lambda convo: convo["label"] not in strong)
 
 
-def _messages_section(now: float) -> str:
+def _texts_section(now: float) -> str:
     """One line per conversation: who, how many, and the latest message verbatim.
 
     Quoted rather than re-narrated, for the reason `_messages_rundown` documents
@@ -1887,16 +1888,60 @@ def _messages_section(now: float) -> str:
     convos = _conversations(now)
     if not convos:
         return "- No important recent messages requiring attention."
+    return _conversation_lines(convos, now)
+
+
+def _conversation_lines(convos: list[dict], now: float) -> str:
     lines = []
     for convo in convos[:_MAX_BRIEF_CONVERSATIONS]:
         count = convo["count"]
         tally = f"{count} message{'s' if count != 1 else ''}"
-        who = f"{convo['speaker']}: " if convo["speaker"] else ""
-        lines.append(f"- **{convo['label']}** · {tally}, latest "
-                     f"{_clock(convo['ts'], now)} — {who}“{convo['body']}”")
+        who = f"{_clean(convo['speaker'], 30)}: " if convo["speaker"] else ""
+        lines.append(f"- **{_clean(convo['label'], 60)}** · {tally}, latest "
+                     f"{_clock(convo['ts'], now)} — {who}“{_clean(convo['body'], 110)}”")
     if len(convos) > _MAX_BRIEF_CONVERSATIONS:
         lines.append(f"- …and {len(convos) - _MAX_BRIEF_CONVERSATIONS} other conversation(s).")
     return "\n".join(lines)
+
+
+# The chat-app conversations of the render in progress (_generate_brief), so
+# the card and the full section share one read instead of classifying the
+# picked chats (up to 400 messages per app) twice. Unset outside a render.
+_RENDER_CHATS: contextvars.ContextVar[list[dict] | None] = contextvars.ContextVar(
+    "brief_render_chats", default=None)
+
+
+def _read_chat_conversations(now: float) -> list[dict]:
+    """Picked WhatsApp/Slack/Discord chats that need the user (chat_attention),
+    [] when none is connected. Never raises: the brief never waits on them."""
+    try:
+        from service.assistant import chat_attention
+        return chat_attention.conversations(now)
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+        return []
+
+
+def _chat_conversations(now: float) -> list[dict]:
+    """The render's one read while _generate_brief is rendering (copies, so a
+    caller can't change what the other sees); otherwise a fresh read."""
+    held = _RENDER_CHATS.get()
+    if held is not None:
+        return [dict(convo) for convo in held]
+    return _read_chat_conversations(now)
+
+
+def _messages_section(now: float) -> str:
+    """Texts (_texts_section), then the picked chat apps' conversations that
+    need the user, labelled by app and chat ("Slack · #design")."""
+    texts = _texts_section(now)
+    chats = _chat_conversations(now)
+    if not chats:
+        return texts
+    lines = _conversation_lines(chats, now)
+    if texts == "- No important recent messages requiring attention.":
+        return lines
+    return texts + "\n" + lines
 
 
 def _keeping_in_mind(now: float) -> str:
@@ -2082,9 +2127,7 @@ def _today_card(now: float) -> str:
 def _messages_card(now: float) -> str:
     """The "💬 Messages" notification body: plain text, a few short lines."""
     from service.tools.imessage_tools import messages_sync_state
-    if messages_sync_state() != "ready":
-        return ""
-    convos = _conversations(now)
+    convos = (_conversations(now) if messages_sync_state() == "ready" else []) + _chat_conversations(now)
     if not convos:
         return ""
     total = sum(convo["count"] for convo in convos)
@@ -2146,7 +2189,7 @@ def _plain_messages_section(now: float) -> str:
     if state == "unavailable":
         return "- Messages could not be checked in this launch."
     recent = recent_priority_message_rows(now=now)
-    if not recent:
+    if not recent and not _chat_conversations(now):
         return "- No important recent messages requiring attention."
     return "- Your messages are ready whenever you'd like to catch up. 💬"
 
@@ -2176,9 +2219,15 @@ def _assemble_full(body: str, messages_section: str) -> str:
 async def _generate_brief(part_of_day: str) -> dict[str, str]:
     """Render the user-facing brief from grounded, already-synced sections."""
     now = time.time()
-    return {"TODAY": _today_card(now),
-            "MESSAGES": _messages_card(now),
-            "FULL": _render_brief(now, _messages_section(now))}
+    # One chat-app read for the whole render: the card and the section below
+    # both get this list from _chat_conversations while it is set.
+    token = _RENDER_CHATS.set(_read_chat_conversations(now))
+    try:
+        return {"TODAY": _today_card(now),
+                "MESSAGES": _messages_card(now),
+                "FULL": _render_brief(now, _messages_section(now))}
+    finally:
+        _RENDER_CHATS.reset(token)
 
 
 # One wait for the app's Calendar/Reminders/Mail/Messages reads, in one place.
