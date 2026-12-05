@@ -476,6 +476,41 @@ def test_polling_fetches_and_stores_picked_channels_only(tokens):
     assert "checking" in status.detail.lower()
 
 
+def test_polling_reads_new_replies_and_edits_in_older_threads(tokens):
+    # conversations.history holds only top-level messages, so a reply to a
+    # thread whose parent was read in an earlier poll shows only on that parent.
+    from service.platforms import slack as slack_module
+    fake = FakeSlack()
+    parent = msg("C0GEN", 3600, "thread start", reply_count=1, latest_reply=ts(3500))
+    fake.history = {"C0GEN": [parent]}
+    fake.replies = {("C0GEN", ts(3600)): [parent, msg("C0GEN", 3500, "first reply",
+                                                      thread_ts=ts(3600))]}
+    adapter, _ = make(fake)
+    clock = [1000.0]
+    adapter.clock = lambda: clock[0]
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN"])
+        await adapter._read_channel("C0GEN", store.add)
+        assert sorted(m.text for m in store.messages("slack")) == ["first reply", "thread start"]
+        parent.update(text="thread start (edited)", reply_count=2, latest_reply=ts(10),
+                      edited={"user": "U0SAM1", "ts": ts(5)})
+        fake.replies[("C0GEN", ts(3600))].append(
+            msg("C0GEN", 10, "late reply", user="U0ALEX", thread_ts=ts(3600)))
+        clock[0] += 120
+        await adapter._read_channel("C0GEN", store.add)          # the next poll: only newer
+        assert float(fake.called("conversations.history")[-1]["oldest"]) == float(ts(3600))
+        clock[0] += slack_module.THREAD_RESCAN_S
+        await adapter._read_channel("C0GEN", store.add)          # the window again
+        replies_read = len(fake.called("conversations.replies"))
+        clock[0] += slack_module.THREAD_RESCAN_S
+        await adapter._read_channel("C0GEN", store.add)          # nothing new: no replies call
+        assert len(fake.called("conversations.replies")) == replies_read
+    asyncio.run(run())
+    assert sorted(m.text for m in store.messages("slack")) == [
+        "first reply", "late reply", "thread start (edited)"]
+
+
 def test_quiet_mac_polls_less_often(tokens, monkeypatch):
     from service.platforms import slack as slack_module
     fake = FakeSlack()

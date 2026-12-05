@@ -66,6 +66,10 @@ MAX_DM_NAME_LOOKUPS = 400
 BACKFILL_DAYS = 2
 BACKFILL_LIMIT = 100         # newest messages per picked channel
 MAX_THREADS_PER_CHANNEL = 5  # threads whose new replies a backfill or poll reads
+# conversations.history holds only top-level messages: a new reply to an older
+# thread, or an edit of an older message, shows only on that message. So a
+# chat's whole backfill window is read again this often (else only newer).
+THREAD_RESCAN_S = 600.0
 POLL_S = 120.0               # polling, on AC with the owner present
 QUIET_POLL_S = 600.0         # on battery or while the owner is away
 SOCKET_FAILURES_BEFORE_POLLING = 3
@@ -137,6 +141,8 @@ class _Runtime:
     kinds: dict = field(default_factory=dict)        # channel id -> kind
     bot_dms: dict = field(default_factory=dict)      # channel id -> is the bot's DM
     last_ts: dict = field(default_factory=dict)      # channel id -> newest parent ts read
+    rescanned: dict = field(default_factory=dict)    # channel id -> when its window was read
+    threads: dict = field(default_factory=dict)      # channel id -> {thread ts: reply read to}
     missing: set = field(default_factory=set)        # user scopes Slack said were missing
     bot_missing: set = field(default_factory=set)
     seen: SeenSet = field(default_factory=SeenSet)
@@ -504,31 +510,45 @@ class SlackAdapter(PlatformAdapter):
         conn = rt.conn
         if conn is None or not selection.is_selected(PLATFORM, channel_id):
             return 0
-        oldest = rt.last_ts.get(channel_id) or (time.time() - initial_days * 86400)
+        window = time.time() - initial_days * 86400
+        since = rt.last_ts.get(channel_id) or window        # newer than this is new
+        rescan = (channel_id not in rt.last_ts
+                  or self._now() - rt.rescanned.get(channel_id, float("-inf")) >= THREAD_RESCAN_S)
+        oldest = min(since, window) if rescan else since
         self._spend_history()
         page = await self._call("conversations.history", conn.user_token,
                                 {"channel": channel_id, "oldest": f"{oldest:.6f}",
                                  "limit": BACKFILL_LIMIT, "inclusive": "false"}, retries=1)
+        seen = rt.threads.setdefault(channel_id, {})       # thread ts -> replies read to
         kept = 0
         threads = []
-        newest = oldest
+        newest = since
         for raw in reversed(page.data.get("messages") or []):
             ts = ts_float(raw.get("ts"))
             newest = max(newest, ts)
-            if raw.get("reply_count") and ts_float(raw.get("latest_reply")) > oldest:
-                threads.append(str(raw.get("ts")))
-            kept += await self._emit(channel_id, raw, sink)
-        for thread_ts in threads[-MAX_THREADS_PER_CHANNEL:]:
+            latest = ts_float(raw.get("latest_reply"))
+            if raw.get("reply_count") and latest > seen.get(str(raw.get("ts")), since):
+                threads.append((latest, str(raw.get("ts"))))
+            edited = raw.get("edited")
+            if ts > since or (isinstance(edited, dict) and ts_float(edited.get("ts")) > since):
+                kept += await self._emit(channel_id, raw, sink)
+        for latest, thread_ts in sorted(threads)[-MAX_THREADS_PER_CHANNEL:]:
             if not selection.is_selected(PLATFORM, channel_id):
                 break
             self._spend_history()
             replies = await self._call("conversations.replies", conn.user_token,
                                        {"channel": channel_id, "ts": thread_ts,
-                                        "oldest": f"{oldest:.6f}", "limit": BACKFILL_LIMIT},
+                                        "oldest": f"{seen.get(thread_ts, since):.6f}",
+                                        "limit": BACKFILL_LIMIT},
                                        retries=1)
             for raw in replies.data.get("messages") or []:
                 if str(raw.get("ts")) != thread_ts:
                     kept += await self._emit(channel_id, raw, sink)
+            seen[thread_ts] = latest
+        for thread_ts in [t for t in seen if ts_float(t) < window]:
+            del seen[thread_ts]                              # out of the window: forgotten
+        if rescan:
+            rt.rescanned[channel_id] = self._now()
         rt.last_ts[channel_id] = newest
         return kept
 
