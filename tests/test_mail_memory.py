@@ -387,6 +387,23 @@ async def test_gmail_tab_ids_cover_every_account_or_none(monkeypatch):
     assert await G.tab_message_ids(90) is None
 
 
+async def test_gmail_tab_ids_are_unknown_when_some_headers_could_not_be_read(monkeypatch):
+    from service import gmail_source as G
+    monkeypatch.setattr(G, "connected_accounts", lambda: {"a@x": {}})
+
+    async def list_ids(http, limit, *, query=""):
+        return ["1", "2"]
+
+    async def ensure_meta(http, ids):
+        account = G._context.get()[0]
+        G._meta[(account, "1")] = {"message_id": "<a@x-1@x>"}
+        return ["2"]                                        # one fetch failed, e.g. a 429
+    monkeypatch.setattr(G, "_list_ids", list_ids)
+    monkeypatch.setattr(G, "_ensure_meta", ensure_meta)
+    monkeypatch.setattr(G, "_meta", {})
+    assert await G.tab_message_ids(90) is None             # partial would let promotions through
+
+
 async def test_gmail_tab_ids_skip_an_account_whose_sign_in_expired(monkeypatch):
     from service import gmail_source as G
     accounts = {"a@x": {"auth_expired": True}, "b@x": {}}

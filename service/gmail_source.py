@@ -1614,7 +1614,8 @@ async def tab_message_ids(days: int, tabs: tuple[str, ...] = ("promotions", "soc
                 ids = await _list_ids(http, limit, query=query)
                 if len(ids) >= limit:
                     return None   # more than we listed: a partial set would let the rest through
-                await _ensure_meta(http, ids)
+                if await _ensure_meta(http, ids):
+                    return None   # some headers unread: a partial set would let those through
                 for i in ids:
                     mid = _meta.get((account, i), {}).get("message_id", "").strip()
                     if mid:   # Mail's index keeps the angle brackets; match its form
