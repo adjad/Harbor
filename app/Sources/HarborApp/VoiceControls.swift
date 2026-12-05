@@ -45,7 +45,7 @@ struct VoiceMicButton: View {
         }
         .buttonStyle(.plain)
         .disabled(voice.state == .transcribing)
-        .help(label + " (⌥⇧Space)")
+        .help(AskShortcut.stored().voice.map { label + " (\($0.compact))" } ?? label)
         .accessibilityLabel(label)
     }
 

@@ -544,7 +544,7 @@ struct OverlayView: View {
         // Hover-to-expand is driven by the panel's tracking area; tap is a
         // fallback for click-to-open.
         .onTapGesture { model.requestExpand() }
-        .help("Harbor — hover to open (⌥Space)")
+        .modifier(AskShortcutHelp { ask, _ in AskShortcut.notchHelp(ask: ask) })
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Harbor")
         .accessibilityValue(notchBarStatus)
@@ -720,7 +720,9 @@ struct OverlayView: View {
             }
             // Brief and Day: ask about your day out loud; it opens Ask and listens.
             if model.tab != .ask && model.tab != .research {
-                ctrl("mic", "Ask about your day by voice (⌥⇧Space)", label: "Ask by voice", { model.toggleVoice() })
+                AskShortcutReader { _, voice in
+                    ctrl("mic", AskShortcut.voiceHelp(voice: voice), label: "Ask by voice", { model.toggleVoice() })
+                }
             }
             ctrl("gearshape", model.showingQuickSettings ? "Close settings" : "Settings",
                  label: model.showingQuickSettings ? "Close settings" : "Settings",
@@ -1622,9 +1624,14 @@ struct OverlayView: View {
                 Text("Ready").font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
             }
             Spacer()
-            Text("⌥ Space").font(.harbor(.footnote)).foregroundStyle(Theme.textMuted)
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(Capsule().fill(Theme.chipFill))
+            // The Ask key as Harbor holds it now; none when another app owns it.
+            AskShortcutReader { ask, _ in
+                if let ask {
+                    Text(ask.display).font(.harbor(.footnote)).foregroundStyle(Theme.textMuted)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(Theme.chipFill))
+                }
+            }
         }
         .lineLimit(1)
     }

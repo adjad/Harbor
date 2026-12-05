@@ -2769,8 +2769,11 @@ struct FirstRunSetupView: View {
     /// only when the key is Harbor's: when another app owns it, pressing it does
     /// nothing here, and the mic in Ask is the way to talk.
     nonisolated static func voiceLine(registered: Bool) -> String {
-        registered ? "Press \u{2325} \u{21E7} Space and just talk. Harbor can read its answers aloud too."
-                   : "Use the mic button in Ask to talk. Harbor can read its answers aloud too."
+        // The voice key follows the Ask shortcut (Settings › General); ⌥ ⇧ Space by default.
+        guard registered, let voice = AskShortcut.stored().voice else {
+            return "Use the mic button in Ask to talk. Harbor can read its answers aloud too."
+        }
+        return "Press \(voice.display) and just talk. Harbor can read its answers aloud too."
     }
 
     /// A card's line on this Mac: its own, except Voice, which follows the key.
@@ -2833,20 +2836,23 @@ struct FirstRunSetupView: View {
 
     /// The shortcuts this Mac really has. A combination another app owns does
     /// nothing in Harbor, so it is not taught; the top of the screen always works.
-    static func shortcutsLine(ask: Bool, voice: Bool) -> String {
-        switch (ask, voice) {
-        case (true, true): return "⌥ Space to ask  ·  ⌥ ⇧ Space to ask by voice"
-        case (true, false): return "⌥ Space to ask"
-        case (false, true): return "Another app uses ⌥ Space, so open Harbor from the top of the screen  ·  ⌥ ⇧ Space to ask by voice"
+    /// `keys` is the Ask shortcut as Settings › General has it (⌥ Space by default).
+    static func shortcutsLine(ask: Bool, voice: Bool, keys: AskShortcut = .stored()) -> String {
+        let askKey = keys.display
+        let voiceKey = keys.voice?.display
+        switch (ask, voice && voiceKey != nil) {
+        case (true, true): return "\(askKey) to ask  ·  \(voiceKey ?? "") to ask by voice"
+        case (true, false): return "\(askKey) to ask"
+        case (false, true): return "Another app uses \(askKey), so open Harbor from the top of the screen  ·  \(voiceKey ?? "") to ask by voice"
         case (false, false): return "Another app uses Harbor's shortcuts, so open it from the top of the screen or the menu bar"
         }
     }
 
     /// The live check under the shortcuts: an invitation, then the proof once
     /// ⌥Space has really opened Ask. Nothing when another app owns the key.
-    static func shortcutTry(registered: Bool, pressed: Bool) -> String? {
+    static func shortcutTry(registered: Bool, pressed: Bool, keys: AskShortcut = .stored()) -> String? {
         guard registered else { return nil }
-        return pressed ? "That's it — ⌥ Space works." : "Try it now: press ⌥ Space."
+        return pressed ? "That's it — \(keys.display) works." : "Try it now: press \(keys.display)."
     }
 
     /// How to open Harbor on this display, in words that match what's drawn there.

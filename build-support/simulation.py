@@ -88,6 +88,7 @@ def main():
                                  "CalendarMove.swift", "RemindersWriter.swift", "ReminderActionLedger.swift"], "CalendarReaderChecks.swift"),
             ("notes-db", ["NotesDBReader.swift"], "NotesDBReaderChecks.swift"),
             ("onboarding", ["Onboarding.swift"], "OnboardingChecks.swift"),
+            ("ask-shortcut", ["AskShortcut.swift"], "AskShortcutChecks.swift"),
             ("onboarding-follow-ups", ["OnboardingFollowUps.swift", "DiagnosticReport.swift"],
              "OnboardingFollowUpsChecks.swift"),
             ("voice-capture", ["VoiceCapture.swift", "Math.swift"], "VoiceCaptureChecks.swift"),

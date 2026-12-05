@@ -21,24 +21,36 @@ enum FirstBrief {
 
 /// "Harbor is ready", for someone who never allowed notifications: the notch
 /// says it instead, in the open panel, until they have opened it and seen it.
-/// Both teach ⌥ Space only when the key is Harbor's (GlobalHotKey.registered):
-/// one another app owns does nothing here, so the top of the screen is named.
+/// Both teach the Ask shortcut (⌥ Space unless changed in Settings › General,
+/// written as AskShortcut.display) only when the key is Harbor's
+/// (GlobalHotKey.registered): `askKey` is nil when another app owns it, since it
+/// does nothing here then, so the top of the screen is named instead.
 enum ReadyNotice {
     static let title = "Harbor is ready"
+    /// The default Ask shortcut as AskShortcut.display writes it.
+    static let standardKey = "⌥ Space"
 
-    static func body(askKeyRegistered: Bool) -> String {
-        askKeyRegistered ? "Press ⌥ Space and ask about your day."
-                         : "Ask about your day from the top of your screen."
+    static func body(askKey: String?) -> String {
+        if let askKey { return "Press \(askKey) and ask about your day." }
+        return "Ask about your day from the top of your screen."
     }
 
-    static func notchLine(askKeyRegistered: Bool) -> String {
-        askKeyRegistered ? "Harbor is ready. Ask about your day here, or press ⌥ Space any time."
-                         : "Harbor is ready. Ask about your day here, or open Harbor from the top of the screen any time."
+    static func notchLine(askKey: String?) -> String {
+        if let askKey { return notchLead + askKey + notchTail }
+        return "Harbor is ready. Ask about your day here, or open Harbor from the top of the screen any time."
     }
 
-    /// Whether a notice on screen is the ready line, whichever way it was said.
+    /// The line's fixed parts around the key, so it is known whatever key it names.
+    private static let notchLead = "Harbor is ready. Ask about your day here, or press "
+    private static let notchTail = " any time."
+
+    /// Whether a notice on screen is the ready line, whichever way it was said and
+    /// whichever key it named (the key may have changed since it went up).
     static func isNotchLine(_ text: String?) -> Bool {
-        text == notchLine(askKeyRegistered: true) || text == notchLine(askKeyRegistered: false)
+        guard let text else { return false }
+        if text == notchLine(askKey: nil) { return true }
+        return text.count > notchLead.count + notchTail.count
+            && text.hasPrefix(notchLead) && text.hasSuffix(notchTail)
     }
 
     /// How long the line stays once the panel is open in front of the person.
