@@ -151,6 +151,7 @@ PROFILE_TESTS = {
         "tests/test_message_attribution.py",
         "tests/test_message_content.py",
         "tests/test_message_digest.py",
+        "tests/test_mail_attention_reuse.py",
         "tests/test_message_reason_memo.py",
         "tests/test_multi_source_fallback.py",
         "tests/test_privacy_sync.py",
@@ -2024,7 +2025,6 @@ _START_FIRST = (
     "tests/build_pipeline/pipeline_checks.py",
     "tests/test_workflow20_reminder_time.py",
     "tests/test_runtime_proc_path.py",
-    "tests/test_mail_attention_reuse.py",
 )
 
 
