@@ -325,11 +325,16 @@ class OutboundConsumer:
         note = str(ev.get("body") or "")
         if not to:
             return False, "forwardEmail needs at least one recipient", {}
-        original = next((e for e in self.world.state["emails"].values()
-                         if e["message_id"] == message_id and e["mailbox"] == "inbox"), None)
+        held = [e for e in self.world.state["emails"].values()
+                if e["message_id"] == message_id and e["mailbox"] == "inbox"]
+        original = held[0] if held else None
         if original is None:
             return False, ("couldn't find that message in the inbox — it may "
                            "have been moved or is older than the synced window"), {}
+        if len({e.get("account") for e in held}) > 1:
+            # As MailActionScript: in more than one account's inbox, no account is guessed.
+            return False, ("that message is in more than one Mail account's inbox, so nothing "
+                           "was changed"), {"refusal": "checked_before_send", "check": "ambiguous"}
         if note and original.get("attachments"):
             # As MailActionScript: a note would drop the attachments, so it stops first.
             return False, ("Mail would drop this email's attachments if a note is added. "

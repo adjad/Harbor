@@ -137,11 +137,18 @@ enum MailReplyScriptChecks {
                     "A forward Mail refused to send is left open")
             // Every check before send says so by its number, and only those do.
             let numbered = forward.components(separatedBy: " number \(MailActionScript.checkedBeforeSendNumber)").count - 1
-            require(numbered == (forward == forwardWithNote ? 9 : 6), "A check before send is not marked")
+            require(numbered == (forward == forwardWithNote ? 10 : 7), "A check before send is not marked")
             require(!forward.contains("\(MailActionScript.forwardSendNotAccepted)\" number"),
                     "A refused send must not claim it was stopped before send")
             require(at(forward, MailActionScript.messageNotFound) < at(forward, "forward theMsg"),
                     "A forward must find its message first")
+            // No account is named: a Message-ID in two accounts' inboxes stops the forward
+            // instead of sending from whichever account Mail listed first.
+            require(!forward.contains("if theMsg is missing value then\n"), "Every account must be searched")
+            require(at(forward, "set acctHits to acctHits + 1")
+                    < at(forward, "if acctHits > 1 then error \"\(MailActionScript.messageAmbiguous)\" number \(MailActionScript.checkedBeforeSendNumber)")
+                    && at(forward, "if acctHits > 1 then error") < at(forward, "forward theMsg"),
+                    "A Message-ID in more than one account must stop the forward before it opens")
             require(!forward.contains("inbox of acct"), "An account has no inbox property; the lookup would find nothing")
             require(at(forward, "mailbox \"INBOX\" of acct") < at(forward, "mailbox \"Inbox\" of acct"),
                     "The forward lookup names the inbox the way the reader does")
@@ -174,7 +181,8 @@ enum MailReplyScriptChecks {
                                  (MailActionScript.forwardLostOriginal, "lost_original"),
                                  (MailActionScript.forwardRecipientsChanged, "recipients_changed"),
                                  (MailActionScript.forwardIdentityChanged, "identity_changed"),
-                                 (MailActionScript.forwardNoteDropsAttachments, "note_drops_attachments")] {
+                                 (MailActionScript.forwardNoteDropsAttachments, "note_drops_attachments"),
+                                 (MailActionScript.messageAmbiguous, "ambiguous")] {
             let told = MailActionScript.preSendCheck(code: MailActionScript.checkedBeforeSendNumber, message: message)
             require(told["refusal"] as? String == "checked_before_send" && told["check"] as? String == check,
                     "A check before send is not passed on: \(check)")
