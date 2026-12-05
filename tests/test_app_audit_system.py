@@ -95,6 +95,36 @@ def test_tiny_numbers_do_not_round_to_zero():
     assert cv.calculate("0") == "0"
 
 
+@pytest.mark.parametrize("expr,want", [
+    ("1/7000000000", "1.428571429e-10"),
+    ("1e10*1e10", "1e+20"),
+    ("sqrt(1e40)", "1e+20"),
+    ("1 divided by 10000000000", "1e-10"),
+    ("2.5e-10", "2.5e-10"),
+    ("-1e20", "-1e+20"),
+    ("1.23456789e-6", "1.23456789e-06"),
+])
+def test_exponent_results_keep_their_exponent(expr, want):
+    assert cv.calculate(expr) == want
+
+
+@pytest.mark.parametrize("value,want", [
+    (1e15, "1,000,000,000,000,000"), (1e16, "1e+16"), (1.5e16, "1.5e+16"),
+    (1234567890123456.5, "1,234,567,890,123,456.5"), (5e-05, "5e-05"),
+    (0.000123456789, "0.0001234568"), (1 / 3, "0.3333333333"),
+    (2 / 3, "0.6666666667"), (0.1, "0.1"), (1e-11, "1e-11"), (0.5, "0.5"),
+    (12.345, "12.345"), (-0.00001, "-1e-05"), (1e-4, "0.0001"),
+    (123456.789, "123,456.789"), (999000000000000.5, "999,000,000,000,000.5"),
+    (3.333e19, "3.333e+19"), (1e-06, "1e-06"),
+])
+def test_ordinary_results_keep_their_format(value, want):
+    assert cv._tidy(value) == want
+
+
+def test_a_huge_input_is_echoed_with_its_exponent():
+    assert cv.convert_units(1e20, "mm", "km").startswith("1e+20 mm = ")
+
+
 @pytest.mark.parametrize("value,src,dst,expect", [
     (1, "kilogram", "gram", "1,000"),
     (2500, "gram", "kilogram", "2.5"),

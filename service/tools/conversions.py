@@ -176,7 +176,12 @@ def _tidy(value: float) -> str:
         if value != 0 and round(value, 10) == 0:
             # Too small for ten decimals: keep significant digits, not "0".
             return f"{value:.6g}"
-        return f"{round(value, 10):,}".rstrip("0").rstrip(".")
+        text = f"{round(value, 10):,}"
+        if "e" in text:
+            # Exponent form: stripping zeros would eat the exponent's digits
+            # ("1e+20" -> "1e+2"), and the rounding has already cut digits.
+            return f"{value:.10g}"
+        return text.rstrip("0").rstrip(".")
     return f"{value:,}" if isinstance(value, int) else str(value)
 
 
