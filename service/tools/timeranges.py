@@ -70,7 +70,8 @@ phrase, never to do the arithmetic on it.
                                      (no am/pm on a 1-12 hour -> nearest future
                                       occurrence, trying today before tomorrow)
     today, tonight, tomorrow
-    monday..sunday, optionally "next monday" etc
+    monday..sunday, optionally "next monday" etc (the coming one; said on
+                                      a Monday, the next week's)
     any of the above + "morning"/"afternoon"/"evening"/"night"/"noon"/"midnight"
     any of the above + "at <clock time>"        ("tomorrow at 9am")
     a bare ISO datetime, e.g. 2026-08-25T15:00  (fallback, not the primary path)
@@ -595,7 +596,9 @@ def _resolve_day_clock(m: re.Match, now: datetime) -> datetime:
     else:
         offset = (_WEEKDAYS.index(day) - today.weekday()) % 7
         base = today + timedelta(days=offset)
-        if modifier == "next":
+        # "next friday" is the coming Friday, as a period and a reminder read
+        # it; said on a Friday, it is the next week's.
+        if modifier == "next" and offset == 0:
             base += timedelta(days=7)
 
     # Midnight named with a night ("tonight at midnight", "friday night at 12")

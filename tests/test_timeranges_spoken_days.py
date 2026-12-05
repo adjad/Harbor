@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from service.tools.timeranges import BadPeriod, resolve_period, resolve_span, resolve_when
+from service.tools.timeranges import BadPeriod, BadWhen, resolve_period, resolve_span, resolve_when
 
 THU = datetime(2026, 10, 29, 1, 30)   # the run's own date: Thursday
 SAT = datetime(2026, 10, 31, 10, 0)
@@ -310,6 +310,84 @@ def test_a_window_that_must_not_have_ended_keeps_this_months_bare_day(period, no
             got()
     else:
         assert got() == expected
+
+
+# "next friday" is one day wherever it is said: the schedule a period reads, a
+# reminder, a typed send and a scheduled send all take it as the coming Friday,
+# and said on a Friday, the next week's. A scheduled send used to skip a week.
+@pytest.mark.parametrize("now,expected", [
+    (datetime(2026, 12, 7, 10, 0), "2026-12-11"),    # Monday
+    (datetime(2026, 12, 9, 21, 43), "2026-12-11"),   # Wednesday night
+    (datetime(2026, 12, 10, 8, 0), "2026-12-11"),    # Thursday
+    (datetime(2026, 12, 11, 10, 0), "2026-12-18"),   # Friday, after the hour
+    (datetime(2026, 12, 13, 23, 30), "2026-12-18"),  # Sunday night
+])
+def test_next_friday_is_one_day_on_every_path(now, expected):
+    from service.reminder_intent import resolve_alert_datetime
+    from service.tasks.temporal import resolve_named_time
+    from service.tools.timeranges import resolve_when
+
+    start, _, _ = resolve_span("next friday", now=now, forward=True)
+    assert f"{datetime.fromtimestamp(start):%Y-%m-%d}" == expected
+    at_nine = f"{expected} 09:00"
+    assert f"{resolve_when('next friday at 9am', now=now)[0]:%Y-%m-%d %H:%M}" == at_nine
+    assert f"{resolve_alert_datetime('remind me next friday at 9am to call', now=now):%Y-%m-%d %H:%M}" == at_nine
+    named, defaulted = resolve_named_time("text Sam next friday at 9am saying hi", now=now)
+    assert (f"{named:%Y-%m-%d %H:%M}", defaulted) == (at_nine, "")
+
+
+MON = datetime(2026, 12, 7, 10, 0)
+FRI_EARLY = datetime(2026, 12, 11, 8, 0)   # a Friday, before 9
+FRI = datetime(2026, 12, 11, 10, 0)        # a Friday, after 9
+SUN_LATE = datetime(2026, 12, 13, 23, 30)
+
+
+@pytest.mark.parametrize("phrase,now,expected", [
+    ("next friday", MON, datetime(2026, 12, 11, 9, 0)),
+    ("next friday at 9am", MON, datetime(2026, 12, 11, 9, 0)),
+    ("Next Friday at 9AM", MON, datetime(2026, 12, 11, 9, 0)),
+    ("next  friday", MON, datetime(2026, 12, 11, 9, 0)),
+    ("next friday at 9", MON, datetime(2026, 12, 11, 9, 0)),
+    ("next friday morning", MON, datetime(2026, 12, 11, 9, 0)),
+    ("next friday evening", MON, datetime(2026, 12, 11, 18, 0)),
+    ("next friday at noon", MON, datetime(2026, 12, 11, 12, 0)),
+    ("next friday at 12", MON, datetime(2026, 12, 11, 12, 0)),
+    ("next friday night at 2", MON, datetime(2026, 12, 12, 2, 0)),
+    ("next thursday", MON, datetime(2026, 12, 10, 9, 0)),
+    ("next saturday at 10am", MON, datetime(2026, 12, 12, 10, 0)),
+    ("next sunday", MON, datetime(2026, 12, 13, 9, 0)),
+    ("next friday", datetime(2026, 12, 9, 21, 43), datetime(2026, 12, 11, 9, 0)),
+    ("next friday", datetime(2026, 12, 10, 8, 0), datetime(2026, 12, 11, 9, 0)),
+    ("next monday", SUN_LATE, datetime(2026, 12, 14, 9, 0)),
+    ("next monday at 8am", SUN_LATE, datetime(2026, 12, 14, 8, 0)),
+    # Said on that weekday it is a week out, before or after the hour, as before.
+    ("next monday", MON, datetime(2026, 12, 14, 9, 0)),
+    ("next monday at 8am", MON, datetime(2026, 12, 14, 8, 0)),
+    ("next friday", FRI_EARLY, datetime(2026, 12, 18, 9, 0)),
+    ("next friday at 9am", FRI_EARLY, datetime(2026, 12, 18, 9, 0)),
+    ("next friday at 9am", FRI, datetime(2026, 12, 18, 9, 0)),
+    ("next friday night at 2", FRI, datetime(2026, 12, 19, 2, 0)),
+    # Unchanged: a weekday without "next", and the other day words.
+    ("this friday", MON, datetime(2026, 12, 11, 9, 0)),
+    ("friday", MON, datetime(2026, 12, 11, 9, 0)),
+    ("friday at 9am", FRI_EARLY, datetime(2026, 12, 11, 9, 0)),
+    ("friday at 9am", FRI, datetime(2026, 12, 18, 9, 0)),
+    ("this friday at 9am", FRI, datetime(2026, 12, 18, 9, 0)),
+    ("monday", MON, datetime(2026, 12, 14, 9, 0)),
+    ("this monday", MON, datetime(2026, 12, 14, 9, 0)),
+    ("thursday at 5pm", MON, datetime(2026, 12, 10, 17, 0)),
+    ("sunday night", MON, datetime(2026, 12, 13, 20, 0)),
+    ("tomorrow", MON, datetime(2026, 12, 8, 9, 0)),
+    ("tonight", MON, datetime(2026, 12, 7, 20, 0)),
+])
+def test_a_send_reads_next_weekday_as_the_coming_one(phrase, now, expected):
+    assert resolve_when(phrase, now=now)[0] == expected
+
+
+@pytest.mark.parametrize("bad", ["next week", "next fri", "friday next", "this next friday"])
+def test_a_send_still_rejects_what_is_not_a_next_weekday(bad):
+    with pytest.raises(BadWhen):
+        resolve_when(bad, now=MON)
 
 
 def test_since_a_weekday_runs_to_the_end_of_today():
