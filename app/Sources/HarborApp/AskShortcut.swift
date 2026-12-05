@@ -1,0 +1,166 @@
+import Foundation
+
+/// The key that opens Ask from anywhere, as the person chose it in Settings ›
+/// General (⌥ Space until they do). Voice is the same key with ⇧ added.
+///
+/// Pure: what a shortcut may be, how it is written and saved, and the voice key
+/// that goes with it. Registering it with macOS is GlobalHotKey's job, done by
+/// AppDelegate. Checked by tests/AskShortcutChecks.swift.
+struct AskShortcut: Equatable, Hashable {
+    /// A virtual key code (kVK_*), layout-independent.
+    let keyCode: UInt32
+    /// Carbon modifier bits (cmdKey, shiftKey, optionKey, controlKey) only.
+    let modifiers: UInt32
+
+    init(keyCode: UInt32, modifiers: UInt32) {
+        self.keyCode = keyCode
+        self.modifiers = modifiers & Self.modifierMask
+    }
+
+    // MARK: Carbon modifier bits (the same values as Carbon.HIToolbox's)
+
+    static let command: UInt32 = 1 << 8    // cmdKey
+    static let shift: UInt32 = 1 << 9      // shiftKey
+    static let option: UInt32 = 1 << 11   // optionKey
+    static let control: UInt32 = 1 << 12   // controlKey
+    static let modifierMask: UInt32 = command | shift | option | control
+
+    static let spaceKey: UInt32 = 0x31      // kVK_Space
+    static let escapeKey: UInt32 = 0x35     // kVK_Escape
+
+    /// ⌥ Space: what every Harbor had before the setting, and what Reset goes back to.
+    static let standard = AskShortcut(keyCode: spaceKey, modifiers: option)
+    /// Harbor's other global keys, which Ask and voice must not take.
+    static let look = AskShortcut(keyCode: 0x25, modifiers: option | shift)      // ⌥⇧L
+    static let search = AskShortcut(keyCode: 0x03, modifiers: command | shift)   // ⌘⇧F
+    static let harborKeys: [(shortcut: AskShortcut, use: String)] = [(look, "Look"), (search, "Smart Search")]
+
+    var isStandard: Bool { self == .standard }
+    var hasShift: Bool { modifiers & Self.shift != 0 }
+
+    // MARK: Voice
+
+    /// Ask by voice: the Ask key with ⇧ added. None when the Ask key already
+    /// holds ⇧, or when adding it lands on another Harbor key.
+    var voice: AskShortcut? {
+        guard !hasShift else { return nil }
+        let candidate = AskShortcut(keyCode: keyCode, modifiers: modifiers | Self.shift)
+        return Self.harborUse(of: candidate) == nil ? candidate : nil
+    }
+
+    /// The line under the setting when voice has no key of its own; nil when it has one.
+    var voiceNote: String? {
+        if hasShift { return "Ask by voice has no shortcut while this one uses \u{21E7}. Use the mic in Ask." }
+        let added = AskShortcut(keyCode: keyCode, modifiers: modifiers | Self.shift)
+        if let use = Self.harborUse(of: added) {
+            return "Ask by voice has no shortcut: \(added.display) is \(use)'s. Use the mic in Ask."
+        }
+        return nil
+    }
+
+    // MARK: Writing it down
+
+    /// "⌥ Space", "⌃ ⌥ K": as the setup window and Settings write it.
+    var display: String { (modifierSymbols + [keyName]).joined(separator: " ") }
+    /// "⌥Space": as tooltips and short tips write it.
+    var compact: String { (modifierSymbols + [keyName]).joined() }
+
+    /// In Apple's menu order: ⌃ ⌥ ⇧ ⌘.
+    var modifierSymbols: [String] {
+        var out: [String] = []
+        if modifiers & Self.control != 0 { out.append("\u{2303}") }
+        if modifiers & Self.option != 0 { out.append("\u{2325}") }
+        if modifiers & Self.shift != 0 { out.append("\u{21E7}") }
+        if modifiers & Self.command != 0 { out.append("\u{2318}") }
+        return out
+    }
+
+    var keyName: String { Self.keyNames[keyCode] ?? "Key \(keyCode)" }
+
+    /// The keys a shortcut may end on, by ANSI virtual key code. Letters and
+    /// punctuation are named as on a US keyboard.
+    static let keyNames: [UInt32: String] = {
+        var names: [UInt32: String] = [
+            0x00: "A", 0x01: "S", 0x02: "D", 0x03: "F", 0x04: "H", 0x05: "G", 0x06: "Z", 0x07: "X",
+            0x08: "C", 0x09: "V", 0x0B: "B", 0x0C: "Q", 0x0D: "W", 0x0E: "E", 0x0F: "R", 0x10: "Y",
+            0x11: "T", 0x12: "1", 0x13: "2", 0x14: "3", 0x15: "4", 0x16: "6", 0x17: "5", 0x18: "=",
+            0x19: "9", 0x1A: "7", 0x1B: "-", 0x1C: "8", 0x1D: "0", 0x1E: "]", 0x1F: "O", 0x20: "U",
+            0x21: "[", 0x22: "I", 0x23: "P", 0x25: "L", 0x26: "J", 0x27: "'", 0x28: "K", 0x29: ";",
+            0x2A: "\\", 0x2B: ",", 0x2C: "/", 0x2D: "N", 0x2E: "M", 0x2F: ".", 0x32: "`",
+            0x24: "\u{21A9}", 0x30: "\u{21E5}", 0x31: "Space", 0x33: "\u{232B}", 0x75: "\u{2326}",
+            0x73: "\u{2196}", 0x77: "\u{2198}", 0x74: "\u{21DE}", 0x79: "\u{21DF}",
+            0x7B: "\u{2190}", 0x7C: "\u{2192}", 0x7D: "\u{2193}", 0x7E: "\u{2191}",
+        ]
+        let functionKeys: [UInt32] = [0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D,
+                                      0x67, 0x6F, 0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A]
+        for (index, code) in functionKeys.enumerated() { names[code] = "F\(index + 1)" }
+        return names
+    }()
+
+    // MARK: What a recorded shortcut may be
+
+    enum Refusal: Error, Equatable {
+        /// No ⌘, ⌥ or ⌃: a plain key or ⇧ alone would fire while typing.
+        case needsModifier
+        /// ⌘ alone with a key is every app's own shortcut (⌘C, ⌘Q…).
+        case commandAlone
+        /// A key with no name here (keypad, media keys).
+        case unsupportedKey
+        /// One of Harbor's other keys.
+        case harborUses(String)
+
+        var note: String {
+            switch self {
+            case .needsModifier: return "Include \u{2318}, \u{2325} or \u{2303}, so typing never sets it off."
+            case .commandAlone: return "\u{2318} with one key is every app's own shortcut. Add \u{2325}, \u{2303} or \u{21E7}."
+            case .unsupportedKey: return "Use a letter, number, Space or function key."
+            case .harborUses(let use): return "Harbor already uses that for \(use)."
+            }
+        }
+    }
+
+    static func harborUse(of shortcut: AskShortcut) -> String? {
+        harborKeys.first { $0.shortcut == shortcut }?.use
+    }
+
+    /// The shortcut a key press makes, or why it can't be the Ask key.
+    static func validate(keyCode: UInt32, modifiers: UInt32) -> Result<AskShortcut, Refusal> {
+        let shortcut = AskShortcut(keyCode: keyCode, modifiers: modifiers)
+        guard shortcut.modifiers & (command | option | control) != 0 else { return .failure(.needsModifier) }
+        guard shortcut.modifiers != command else { return .failure(.commandAlone) }
+        guard keyNames[keyCode] != nil else { return .failure(.unsupportedKey) }
+        if let use = harborUse(of: shortcut) { return .failure(.harborUses(use)) }
+        return .success(shortcut)
+    }
+
+    // MARK: Saving it
+
+    static let keyCodeKey = "harbor.askShortcut.keyCode"
+    static let modifiersKey = "harbor.askShortcut.modifiers"
+
+    var encoded: [String: Int] { [Self.keyCodeKey: Int(keyCode), Self.modifiersKey: Int(modifiers)] }
+
+    /// What was saved, read back. Nothing saved, or anything that would not pass
+    /// `validate` today, is ⌥ Space: a bad value never leaves Ask without a key.
+    static func decode(keyCode: Any?, modifiers: Any?) -> AskShortcut {
+        guard let code = (keyCode as? NSNumber)?.intValue, let mods = (modifiers as? NSNumber)?.intValue,
+              (0...0xFF).contains(code), (0...Int(UInt32.max)).contains(mods),
+              case .success(let shortcut) = validate(keyCode: UInt32(code), modifiers: UInt32(mods))
+        else { return .standard }
+        return shortcut
+    }
+
+    static func stored(_ defaults: UserDefaults = .standard) -> AskShortcut {
+        decode(keyCode: defaults.object(forKey: keyCodeKey), modifiers: defaults.object(forKey: modifiersKey))
+    }
+
+    /// ⌥ Space is saved as nothing, so a later default could still reach it.
+    func save(_ defaults: UserDefaults = .standard) {
+        if isStandard {
+            defaults.removeObject(forKey: Self.keyCodeKey)
+            defaults.removeObject(forKey: Self.modifiersKey)
+        } else {
+            for (key, value) in encoded { defaults.set(value, forKey: key) }
+        }
+    }
+}

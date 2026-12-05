@@ -194,9 +194,11 @@ def test_the_voice_card_and_ready_notice_teach_only_keys_harbor_holds():
     assert "Self.helpLine(title: item.title, line: item.line," in cards
     assert "voiceKeyRegistered: voiceKeyRegistered)" in cards and "detail: item.line" not in cards
     # The shortcut is written in one place, behind the flag.
-    assert setup.count("Space and just talk") == 1
+    assert setup.count("and just talk") == 1
     voice = _body(setup, "nonisolated static func voiceLine(registered: Bool) -> String")
-    assert "Space and just talk" in voice and "Use the mic button in Ask to talk." in voice
+    # The voice key follows the Ask shortcut (Settings › General), not a literal ⌥ ⇧ Space.
+    assert "Press \\(voice.display) and just talk" in voice and "AskShortcut.stored().voice" in voice
+    assert "Use the mic button in Ask to talk." in voice
     assert "title == voiceTitle ? voiceLine(registered: voiceKeyRegistered) : line" in _body(
         setup, "nonisolated static func helpLine(title: String, line: String, voiceKeyRegistered: Bool) -> String")
 
