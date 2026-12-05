@@ -291,7 +291,8 @@ class StudyStore:
         merged = dict(defaults) | ({k: old[k] for k in fields} if old else {})
         for other in keep:
             for key in fields:
-                unsaid = _blank(merged.get(key)) or (key == "status" and merged.get(key) == "upcoming")
+                unsaid = (_blank(merged.get(key)) or (key == "status" and merged.get(key) == "upcoming")
+                          or (key == "kind" and merged.get(key) == "assignment"))
                 if (key == "status" and unsaid and other[key] not in _DONE_STATUSES
                         and _extended(merged.get("due_ts"), other["due_ts"])):
                     unsaid = False   # the surviving row's later deadline outranks an old "missing"
@@ -309,6 +310,8 @@ class StudyStore:
                 # stored status. A later deadline reopens missing or late work, but never
                 # work already handed in: a date-only page reads as 23:59 and would look later.
                 continue
+            if key == "kind" and value == "assignment" and not _blank(merged.get(key)):
+                continue   # the parsers' default kind: a page without Canvas's type label never undoes "quiz"
             merged[key] = value
         values = [int(bool(merged[k])) if k in _BOOL_FIELDS else merged.get(k) for k in fields]
         cols = ",".join(("id",) + fields + ("updated_at",))
