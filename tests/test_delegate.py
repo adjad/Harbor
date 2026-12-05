@@ -1167,6 +1167,90 @@ def test_na_questions_hedges_and_second_clauses_never_act(world, text):
     assert data["requests"] == {} and data["confirms"] == {} and len(data["bookings"]) == 1
 
 
+# A bare "at 12" is noon, like "at 12:00", when nothing in the message speaks of the night,
+# the evening or the morning; an opening greeting doesn't count. Only the noon results for a
+# bare "at 12" are new: every other result here is what it was before.
+CLOCKS = {
+    # A bare "at 12": noon.
+    "is Sam free thursday at 12": 720, "book 30 minutes thursday at 12": 720, "is Sam free at 12?": 720,
+    "book 30 minutes with Sam tomorrow at 12": 720, "can we meet at 12 tomorrow": 720,
+    "meet at 12.": 720, "Is Sam free at 12 on Friday?": 720, "book 1 hour friday at 12": 720,
+    "move my meeting to friday at 12": 720, "book 30 minutes tomorrow at 12 please": 720,
+    "tomorrow at 12 works?": 720, "at 12 30": 720, "is Sam free tomorrow afternoon at 12": 720,
+    "book 45 minutes on monday at 12": 720, "can I grab Sam at 12 on dec 11?": 720,
+    "Is Sam free at 12 or 1?": 720, "at 12 o'clock": 720, "Friday at 12 works for me": 720,
+    "can we definitely meet at 12 tomorrow": 720, "cancel my meeting friday at 12": 720,
+    "at 12.": 720, "at 12.30": 720, "AT 12": 720, "is Sam definitely free at 12?": 720,
+    "is Sam free at 12 to unite the teams": 720, "infinite scroll review at 12": 720,
+    "Nitesh asks: is Sam free at 12?": 720, "is Sam even in at 12 on friday?": 720,
+    "can Steve meet Sam at 12?": 720, "2morrow at 12": 720,
+    # An opening greeting: still noon.
+    "Morning! is Sam free thursday at 12?": 720, "good morning! can we meet at 12 tomorrow": 720,
+    "goodnight, at 12 tomorrow?": 720, "Good night! book 30 minutes friday at 12": 720,
+    "at 12 tomorrow. Good morning!": 720, "Good morning, is Sam free at 12?": 720,
+    "Morning, is Sam free at 12?": 720, "Good evening! is Sam free tomorrow at 12?": 720,
+    "Good evening, can we meet at 12 tomorrow?": 720, "Evening! is Sam free at 12?": 720,
+    "hi, good morning! can we meet at 12": 720, "Hey Jo, good morning. Is Sam free at 12 on Friday?": 720,
+    "Hello! Good morning, book 30 minutes friday at 12": 720, "good night, is Sam free at 12 tomorrow?": 720,
+    "Goodnight! book 30 minutes friday at 12": 720, "good morning is Sam free at 12": 720,
+    "goodnite, at 12 tomorrow?": 720, "Goodnite! book 30 minutes friday at 12": 720,
+    "Mornin'! is Sam free at 12?": 720, "Good mornin', is Sam free at 12?": 720,
+    "Morn! is Sam free at 12?": 720, "Evenin'! is Sam free at 12?": 720,
+    # The night, the evening or the morning, before or after, anywhere: midnight, as before.
+    "friday night at 12": 0, "tomorrow night at 12": 0, "is Sam free tomorrow night at 12": 0,
+    "saturday night at 12": 0, "book 30 minutes friday night at 12": 0, "can we meet friday night at 12?": 0,
+    "Friday night, at 12?": 0, "friday night, say at 12": 0, "late night at 12": 0, "at night at 12": 0,
+    "on the night of friday at 12": 0, "Can we do Saturday night? Say at 12?": 0, "friday night. at 12?": 0,
+    "tomorrow morning at 12": 0, "monday morning at 12": 0, "this morning at 12": 0,
+    "tomorrow evening at 12": 0, "this evening at 12": 0, "at 12 in the evening": 0,
+    "at 12 tomorrow evening": 0, "at 12 sunday night": 0, "is Sam free on Friday at 12 at night?": 0,
+    "at 12 o'clock at night": 0, "at 12 tonite": 0, "is Sam free at 12 tonite": 0, "at 12 in the am": 0,
+    "at 12 tomorrow a.m.": 0, "at 12 overnight": 0, "New Year's Eve at 12": 0, "weeknights at 12": 0,
+    "at 12 midnight": 0, "at 12 tonight": 0, "at 12 at night": 0, "at 12 in the morning": 0,
+    "at 12 tomorrow morning": 0, "is Sam free tonight or tomorrow at 12": 0,
+    "Is it a good night to meet at 12?": 0, "Morning! is Sam free friday night at 12?": 0,
+    "Good morning! is Sam free at 12 tonight?": 0, "Good morning! is Sam free tomorrow morning at 12?": 0,
+    "goodnight! can we meet saturday night at 12": 0, "Good evening! is Sam free this evening at 12?": 0,
+    "I'm busy in the morning, is Sam free at 12?": 0, "Sam works mornings, is he free at 12?": 0,
+    "at 12 tomorrow, or else some time in the morning": 0, "Thanks, good night! is Sam free at 12?": 0,
+    # However it is spelled, joined or not: midnight, as before.
+    "at 12 midnite": 0, "is Sam free at 12 midnite on thursday?": 0, "at 12 after midnite": 0,
+    "at 12 2nite": 0, "is Sam free thursday 2nite at 12": 0, "at 12 overnite": 0, "at 12 latenite": 0,
+    "at 12 Midnite": 0, "2nite at 12": 0, "at 12 2NITE": 0, "at 12 late-nite": 0, "weeknites at 12": 0,
+    "is Sam free at 12 goodnite": 0, "at 12 nitetime": 0, "at 12 nite-time": 0, "tonites at 12": 0,
+    "Sam works nites, is he free at 12?": 0, "at 12 2nyt": 0, "tonyt at 12": 0, "at 12 2night": 0,
+    "2morrow morning at 12": 0, "midmorning at 12": 0, "tomorrow mornin at 12": 0,
+    "tomorrow mornin' at 12": 0, "tmrw morn at 12": 0, "at 12 sunday morn": 0, "this evenin at 12": 0,
+    "NYE at 12": 0, "is Sam free on NYE at 12": 0, "Mornin'! is Sam free friday night at 12?": 0,
+    # Every other form and hour: as before.
+    "at 12pm": 720, "at 12 pm tonight": 720, "at 12 noon": 720, "at 12:00": 720, "at 12:00 tonight": 720,
+    "lunch at 12": 720, "at 12 noon tomorrow": 720, "at 12 noon tonight": 720, "at 12am": 0, "at 12 a.m.": 0,
+    "at 12:30": 750, "at 11": 660, "at 1": 780, "at 2": 840, "at 3": 900, "at 6": 1080, "at 7": 1140,
+    "at 8": 480, "at 9": 540, "at 10": 600, "at 11 tonight": 660, "friday night at 11": 660,
+    "friday night at 1": 780, "tomorrow morning at 9": 540, "Morning! at 9?": 540,
+    "at 13": None, "at 0": None, "at 12 minutes": None, "at 12h": None, "at 12/10": None,
+    "around 12": None, "by 12": None, "by 12 tonight": None, "at 12ish": None, "friday night": None,
+}
+
+
+@pytest.mark.parametrize("text", CLOCKS)
+def test_a_bare_twelve_is_noon(text):
+    assert parse.find_clock(text) == CLOCKS[text]
+
+
+def test_free_and_book_at_a_bare_twelve(world):
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    approve(auto_accept=True)
+    assert say("is Sam free thursday at 12") == "Sam is free tomorrow at 12:00 PM (EST)."
+    assert say("Morning! is Sam free thursday at 12?") == "Sam is free tomorrow at 12:00 PM (EST)."
+    assert "12:00 AM" in say("is Sam free tomorrow night at 12")          # midnight, as before
+    assert "12:00 AM" in say("is Sam free at 12 midnite on thursday?")
+    assert "12:00 AM" in say("is Sam free thursday 2nite at 12")
+    assert say("book 30 minutes thursday at 12") == "Done: 30 minutes with Sam tomorrow at 12:00 PM (EST)."
+    (made,) = world.created
+    assert made["start_ts"] == at(10, 12)
+
+
 def test_na_the_request_form_by_construction():
     today = date(2026, 12, 9)
     for text, kind in [("book 30 minutes with Sam tomorrow at 3pm", K.REQUEST_MEETING),
