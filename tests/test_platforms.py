@@ -1231,6 +1231,24 @@ def test_registered_names_reach_cloud_masking_and_go_with_the_platform(monkeypat
 # names the app, or the previous turn used view_chats/send_chat. The previous
 # answer's text never counts.
 
+def test_chat_tool_descriptions_keep_the_routing_words_and_retrieval_text():
+    """The model-facing text is trimmed for the schema budget; it still names
+    the three apps, requires `app`, points iMessage/SMS at the right tool and
+    says a send is confirmed. Retrieval keeps its validated text, so ranks
+    don't move with the trim."""
+    import service.tools  # noqa: F401
+    from service.tools.registry import REGISTRY
+    view, send = REGISTRY["view_chats"], REGISTRY["send_chat"]
+    for tool, other in ((view, "view_messages"), (send, "send_message")):
+        text = tool.description
+        assert all(app in text for app in ("WhatsApp", "Slack", "Discord"))
+        assert "`app` required" in text and f"iMessage/SMS: {other}" in text
+        assert tool.effective_retrieval_description != text
+        assert f"iMessage/SMS is {other}, not this" in tool.effective_retrieval_description
+    assert "always confirmed first" in send.description
+    assert send.parameters["properties"]["text"]["description"] == "the full message, written once"
+
+
 @pytest.mark.parametrize("prompt,previous,last_tools,barred", [
     ("Text Sam I'm running late", "", "", True),
     ("Tell Sam I'm running late", "", "", True),
