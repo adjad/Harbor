@@ -78,6 +78,21 @@ def _clock(ts: float, tz: str, all_day: bool = False) -> str:
     return local.strftime("%a") + ("" if all_day else " " + local.strftime("%-I:%M %p"))
 
 
+def numbered(survivors: list[dict], suppressed: set[str] | None = None) -> list[dict]:
+    """The survivors build_input lists, in order: the first is S1, the next S2.
+    Dismissed ones are left out and answered ones come last."""
+    suppressed = suppressed or set()
+
+    def dismissed(survivor) -> bool:
+        item = survivor["item"]
+        ask = ask_key(item)
+        return f"{item.get('id')}:{item.get('hash')}" in suppressed or (ask is not None and ask in suppressed)
+    ranked = sorted((s for s in survivors if not dismissed(s)),
+                    key=lambda s: (bool(s["item"].get("replied")), not s["result"].get("asks_of_me"),
+                                   -(s["item"].get("received_ts") or 0)))
+    return ranked[:MAX_SURVIVOR_LINES]
+
+
 def build_input(survivors: list[dict], sched: dict, now: float, tz: str,
                 suppressed: set[str] | None = None) -> tuple[str, dict[str, dict]]:
     """(material, id map). Short ids (S1, C1, R1) keep the prompt small and give
@@ -105,16 +120,7 @@ def build_input(survivors: list[dict], sched: dict, now: float, tz: str,
             ids[f"P{n}"] = {"kind": "calendar", "row": event}
             lines.append(f"- [P{n}] {_clock(event['when_ts'], tz, event.get('all_day'))} {guard.clean(event['title'], 80)}")
     lines += ["", "ITEMS (last 7 days):"]
-    suppressed = suppressed or set()
-
-    def dismissed(survivor) -> bool:
-        item = survivor["item"]
-        ask = ask_key(item)
-        return f"{item.get('id')}:{item.get('hash')}" in suppressed or (ask is not None and ask in suppressed)
-    ranked = sorted((s for s in survivors if not dismissed(s)),
-                    key=lambda s: (bool(s["item"].get("replied")), not s["result"].get("asks_of_me"),
-                                   -(s["item"].get("received_ts") or 0)))
-    for n, survivor in enumerate(ranked[:MAX_SURVIVOR_LINES], 1):
+    for n, survivor in enumerate(numbered(survivors, suppressed), 1):
         item, result = survivor["item"], survivor["result"]
         ids[f"S{n}"] = {"kind": "item", "survivor": survivor}
         label = {"mail": "email", "messages": "texts", "notes": "note"}.get(item["source"], item["source"])

@@ -264,6 +264,41 @@ def test_a_fallback_build_keeps_the_summary_an_earlier_build_wrote(store):
     assert snap(store)["todos"], "the rule-ranked to-dos still show"
 
 
+def test_a_reused_judge_reply_stays_on_its_own_item_after_an_earlier_one_is_dismissed(store, monkeypatch):
+    # The judge's short ids (S1, S2, …) skip dismissed items, so dismissing one
+    # renumbers the rest: an earlier reply must not be read against the new numbers.
+    def row(key, who, subject, ago_h):
+        return dict(id=f"mail:{key}", source="mail", account=ME, raw_account="", who=who, title=subject,
+                    text=f"Subject: {subject}\nFrom {who}: {subject}", lines=[subject],
+                    received_ts=NOW - ago_h * 3600, replied=False,
+                    ref={"kind": "email", "message_id": key, "account": "a", "account_id": "a",
+                         "to": f"{key}@example.com", "subject": subject, "has_body": True},
+                    reply_ref=None, unread=True, person=True, secret=False, user_wrote=False, hash=f"h{key}")
+    rows = [row("a", "Avery", "Dinner plans", 1), row("b", "Blake", "Get lunch with Blake Friday", 2),
+            row("c", "Casey", "Call Casey about rent", 3)]
+
+    async def read(item, reply_fn, abort):
+        return "ok", {"junk": False, "sensitive": False, "title": item["title"], "summary": item["title"],
+                      "asks_of_me": item["title"]}
+    monkeypatch.setattr(triage, "triage_item", read)
+    judged = []
+
+    async def model(system, material, abort, tokens):
+        judged.append(material)          # ranks only Blake's lunch, by its id in this prompt
+        sid = re.search(r"\[(S\d+)\][^\n]*Blake", material).group(1)
+        return json.dumps({"summary": "", "items": [{"title": "Get lunch with Blake Friday", "action": "meet",
+                                                     "why": "", "due": "", "sources": [sid], "urgency": "high"}]})
+    empty = {"calendar": [], "reminders": [], "past_calendar": []}
+    run(store, model, items=rows, sched=empty, force=False)
+    assert [t["who"] for t in store.state()["todos"]][0] == "Blake"
+    store.mark_handled(["mail:a:ha"], now=NOW)
+    run(store, model, items=rows, sched=empty, force=False, now=NOW + 120)
+    todos = store.state()["todos"]
+    assert [t["who"] for t in todos] == ["Blake", "Casey"]
+    assert next(t for t in todos if t["who"] == "Casey")["kind"] != "meet"
+    assert len(judged) == 2              # the renumbered prompt is judged again
+
+
 def test_pii_never_reaches_the_model_and_output_backstop(store):
     model = FakeModel()
     run(store, model)

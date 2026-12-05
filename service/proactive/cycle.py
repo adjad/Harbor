@@ -857,10 +857,14 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         last = judged.get(acct) or {}
         if not force and last.get("key") == key and now - float(last.get("at") or 0) < JUDGE_EVERY_S:
             continue
-        # What the model sees (not what the user dismissed, not the clock): when
-        # that is unchanged its earlier reply is validated again against now
-        # instead of asking the model for a ranking that may come out different.
-        rkey = _digest({"s": _key_items(mine), "c": [r["id"] for r in acct_sched["calendar"]],
+        # What the model sees (not the clock): when that is unchanged its earlier
+        # reply is validated again against now instead of asking the model for a
+        # ranking that may come out different. The items in the order the prompt
+        # numbers them (S1, S2, …, dismissed ones left out): the reply names them
+        # by those numbers, so a dismissal that shifts them must not reuse it.
+        rkey = _digest({"s": [f"{s['item']['id']}:{s['item']['hash']}:{_digest(s['result'])}"
+                              for s in judge_mod.numbered(mine, suppressed)],
+                        "c": [r["id"] for r in acct_sched["calendar"]],
                         "r": [r["id"] for r in acct_sched["reminders"]],
                         "p": [r["id"] for r in acct_sched["past_calendar"]],
                         "day": datetime.fromtimestamp(now, ZoneInfo(tz)).date().isoformat()})
