@@ -1313,11 +1313,17 @@ class AssistantStore:
             # Rows with an unknown end stay in (even all-day ones that started
             # earlier) so the planner sees them and refuses to call that time free.
             commitments = [dict(r) for r in self._db.execute(
-                f"SELECT c.*, e.end_ts FROM {relation} c LEFT JOIN calendar_event_ends e ON e.commitment_id=c.id "
+                f"SELECT c.*, e.end_ts, w.writable AS calendar_writable FROM {relation} c "
+                "LEFT JOIN calendar_event_ends e ON e.commitment_id=c.id "
+                "LEFT JOIN calendar_event_writable w ON w.commitment_id=c.id "
                 "WHERE status='active' AND when_ts < ? AND "
                 "((source='calendar' AND (end_ts > ? OR (end_ts=when_ts AND when_ts >= ?) OR end_ts IS NULL)) "
                 "OR (source IN ('reminders','manual') AND when_ts >= ?))",
                 (hi, lo, lo, lo))]
+        for c in commitments:
+            # False = a read-only (e.g. subscribed) calendar, None = not said.
+            if c["calendar_writable"] is not None:
+                c["calendar_writable"] = bool(c["calendar_writable"])
         fixed = [c for c in commitments if c["source"] == "calendar" or
                  (c["source"] == "manual" and c["kind"] in {"event", "meeting"})]
         deadlines = [c for c in commitments if c not in fixed]
