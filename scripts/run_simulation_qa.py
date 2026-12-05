@@ -1087,6 +1087,7 @@ ADDITIONAL_FULL_TESTS = {
     # Linux: the agent loop's and the service start's Linux-only branches; platform
     # flags patched, a scripted model, no sockets.
     "tests/test_linux_agent_branches.py",
+    "tests/test_linux_secret_stores.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",
