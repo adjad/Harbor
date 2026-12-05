@@ -793,6 +793,14 @@ no Discord library.
     bot is disconnected.
 - **Privacy**: The token is held in memory only while connected. It is never
   logged, returned or chained into an error. Message text is never logged.
+  - An interaction's token sits in the callback and follow-up URL paths
+    (`/interactions/{id}/{token}/…`, `/webhooks/{app}/{token}/…`).
+    `discord_rest.redact_path` is the one place a path is shown: a filter on
+    the `httpx` and `httpcore` loggers rewrites it to `[token]`, and rate-limit
+    bucket keys use a hash of it.
+  - A failed request raises a fixed-text `DiscordError` built outside the
+    `except` block, so not even `__context__` refers to httpx's request (its
+    URL and Authorization header). Slack's client (`slack_api`) does the same.
 
 ## Slack
 

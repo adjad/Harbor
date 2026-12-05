@@ -125,6 +125,10 @@ class SlackHTTP:
                 await self.sleep(wait)
             headers = {"Authorization": f"Bearer {token}"}
             extra = {"timeout": httpx.Timeout(timeout, connect=min(timeout, 10.0))} if timeout else {}
+            # An httpx error holds the request, Authorization header included:
+            # the error we raise is built OUTSIDE the except block, so not even
+            # its __context__ refers to it.
+            failure: SlackError | None = None
             try:
                 client = self._get_client()
                 if json_body is not None:
@@ -135,9 +139,11 @@ class SlackHTTP:
                                                        if v is not None}, **extra)
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout,
                     httpx.UnsupportedProtocol):
-                raise NotDispatched("network", method=method) from None
+                failure = NotDispatched("network", method=method)
             except (httpx.TimeoutException, httpx.TransportError):
-                raise DispatchUnknown("network", method=method) from None
+                failure = DispatchUnknown("network", method=method)
+            if failure is not None:
+                raise failure
             error = ""
             data: dict = {}
             if response.status_code != 429:
