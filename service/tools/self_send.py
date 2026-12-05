@@ -91,7 +91,10 @@ def typed_this_turn(handle: str) -> bool:
     if not want:
         return False
     digits = re.sub(r"\D", "", want)
-    return want in said or ("@" not in want and len(digits) >= 7 and digits in re.sub(r"\D", "", said))
+    # "925-555-0100" typed, "+19255550100" passed: the same number with its +1.
+    forms = [digits] + ([digits[1:]] if len(digits) == 11 and digits.startswith("1") else [])
+    return want in said or ("@" not in want and len(digits) >= 7
+                            and any(d in re.sub(r"\D", "", said) for d in forms))
 
 
 def _request_head(text: str) -> str:
