@@ -385,6 +385,16 @@ def _linux_host() -> bool:
     return hostplatform.IS_LINUX
 
 
+def _refuse_hidden_tool(tool_name: str) -> None:
+    """Refuse a route that does a tool's work without the tool dispatch when this
+    build hides that tool, with the tool's own reason, before anything runs. The
+    reason is always "" on macOS, so a Mac never refuses here. 409, as
+    /voice/transcribe answers when voice can't run on this setup."""
+    from service import hostplatform
+    if reason := hostplatform.mac_only_reason(tool_name):
+        raise HTTPException(status_code=409, detail=reason)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     lifespan_started = time.monotonic()
@@ -683,6 +693,101 @@ async def _settings_file_damaged(_request: Request, error: ConfigurationOverlayD
     return Response(json.dumps({"detail": str(error)}), status_code=409, media_type="application/json")
 
 
+def _fired_card_tool(params: dict) -> str:
+    from service.proactive.executor import native_tool
+    return native_tool(str(params.get("card_id") or ""))
+
+
+# The tool whose native path a verified completion (schedule_extras.complete_commitment)
+# or removal (assistant_tools._retire) takes for a row of each source. Harbor's own
+# rows ("manual") change only in Harbor's data, so they stay available.
+_COMPLETE_TOOLS = {"reminders": "complete_reminder"}
+_RETIRE_TOOLS = {"reminders": "clear_reminders", "calendar": "cancel_event"}
+
+
+def _group_tool(row: dict | None, tools: dict[str, str]) -> str:
+    """The tool for the first of `row` and its twins (every duplicate_ids row, as the
+    verified paths read them) whose source is in `tools`, else ""."""
+    if not row:
+        return ""
+    from service.assistant.store import assistant_store as store
+    group = [row, *(store.get(i) or {} for i in row.get("duplicate_ids") or [])]
+    return next((tools[r["source"]] for r in group if r.get("source") in tools), "")
+
+
+def _needs_you_tool(tools: dict[str, str]):
+    def tool(params: dict) -> str:
+        # The row the route acts on (a Google task, which reminder_for never names,
+        # goes through Google and stays available).
+        from service.assistant.needs_you_api import _store, reminder_for
+        return _group_tool(reminder_for(_store(), str(params.get("item_id") or "")), tools)
+    return tool
+
+
+def _todo_done_tool(params: dict) -> str:
+    from service.assistant.needs_you_api import reminder_where
+    from service.assistant.store import assistant_store
+    from service.proactive.cycle import todo_id
+    wanted = str(params.get("todo_id") or "")
+    return _group_tool(reminder_where(assistant_store, lambda cid: todo_id(str(cid)) == wanted), _COMPLETE_TOOLS)
+
+
+# Routes of other modules that do a tool's work without the tool dispatch, with that
+# tool, or a function of the path's parameters naming it ("" when the request stays in
+# Harbor's own data). On Linux each is refused like _refuse_hidden_tool, by the gate
+# below. Routes in this file call _refuse_hidden_tool themselves.
+_LINUX_HIDDEN_ROUTES: dict[tuple[str, str], Any] = {
+    ("POST", "/assistant/email_reply/send"): "reply_to_email",
+    ("POST", "/assistant/mail_memory/accept"): "add_reminder",
+    ("POST", "/assistant/checkin/cancel_event"): "cancel_event",
+    ("POST", "/assistant/stale_reminders/delete"): "clear_reminders",
+    ("POST", "/study/blocks/{block_id}/add"): "add_calendar_event",
+    ("POST", "/study/blocks/{block_id}/undo"): "cancel_event",
+    ("POST", "/assistant/proactive/cards/{card_id}/fire"): _fired_card_tool,
+    ("POST", "/assistant/needs_you/{item_id}/done"): _needs_you_tool(_COMPLETE_TOOLS),
+    ("POST", "/assistant/needs_you/{item_id}/cancel"): _needs_you_tool(_RETIRE_TOOLS),
+    ("POST", "/assistant/proactive/todos/{todo_id}/done"): _todo_done_tool,
+}
+
+# Routes whose refusals carry {"outcome", "message"} (checkin_api._refuse), so the
+# gate's does too: not_allowed, a refusal the Day tab never offers to retry.
+_OUTCOME_DETAIL_ROUTES = {("POST", "/assistant/checkin/cancel_event")}
+
+
+class _LinuxHiddenRoutes:
+    """On Linux, answer a request for a route in _LINUX_HIDDEN_ROUTES with 409 and the
+    tool's reason before its handler runs. The innermost middleware, so every other
+    guard answers first. On macOS it only passes the request on."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and _linux_host():
+            if detail := _hidden_route_detail(scope["method"], scope["path"]):
+                from fastapi.responses import JSONResponse
+                await JSONResponse({"detail": detail}, status_code=409)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def _hidden_route_detail(method: str, path: str) -> str | dict:
+    """The refusal's detail for a request to a route in _LINUX_HIDDEN_ROUTES whose tool
+    is hidden: the tool's reason, in the route's own detail shape. Else "". Paths are
+    matched as the router matches them (starlette's compile_path)."""
+    from starlette.routing import compile_path
+    from service import hostplatform
+    for route, tool in _LINUX_HIDDEN_ROUTES.items():
+        found = compile_path(route[1])[0].match(path) if method == route[0] else None
+        if found:
+            reason = hostplatform.mac_only_reason(tool(found.groupdict()) if callable(tool) else tool)
+            if reason and route in _OUTCOME_DETAIL_ROUTES:
+                return {"outcome": "not_allowed", "message": reason}
+            return reason
+    return ""
+
+
+app.add_middleware(_LinuxHiddenRoutes)  # Linux: a route doing a hidden tool's work refuses
 from service.config.quarantine import RecoveryMiddleware
 app.add_middleware(RecoveryMiddleware)
 from service.harbor_reset import ResetGate, router as harbor_reset_router
@@ -4806,6 +4911,8 @@ async def assistant_update(cid: str, body: dict[str, Any]) -> dict[str, Any]:
     c = assistant_store.get(cid)
     if c and c.get("source") == "reminders" and status == "done":
         # Completed in Apple Reminders first, read back, then here (the Brief's Mark done path).
+        # This is complete_reminder's own path; Harbor's own items below stay available.
+        _refuse_hidden_tool("complete_reminder")
         from service.tools.schedule_extras import complete_commitment
         twins = [i for i in assistant_store.duplicate_ids(cid)
                  if (assistant_store.get(i) or {}).get("status") == "active"]
@@ -5180,6 +5287,14 @@ async def assistant_delete(cid: str) -> dict[str, Any]:
     from service.tools.assistant_tools import _read_only_calendar_row, _retire
     twins = [i for i in assistant_store.duplicate_ids(cid)
              if (assistant_store.get(i) or {}).get("status") == "active"]
+    if _linux_host():
+        # A Calendar event or Apple reminder is removed through cancel_event's own path, so
+        # it is refused where those tools are hidden; a Harbor-only item is still deleted.
+        for row in (c, *(assistant_store.get(i) or {} for i in twins)):
+            if row.get("source") == "calendar":
+                _refuse_hidden_tool("cancel_event")
+            elif row.get("source") == "reminders":
+                _refuse_hidden_tool("clear_reminders")
     group = {**c, "duplicate_ids": twins}
     if _read_only_calendar_row(group):
         return {"ok": False, "error": "That event is on a read-only calendar; nothing changed"}
@@ -5297,6 +5412,7 @@ async def assistant_send_message_draft(body: dict[str, Any]) -> dict[str, Any]:
     on it, not a regex. Those checks are for catching the model before a human
     looks — see action_tools.human_reviewed_content.
     """
+    _refuse_hidden_tool("send_message")
     from service.safety.audit import audit
     from service.tools.action_tools import human_reviewed_content, send_message
 
