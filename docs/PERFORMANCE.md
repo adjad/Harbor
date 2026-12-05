@@ -87,7 +87,9 @@ median).
      each source. It uses PEP 552 checked-hash bytecode, so a `.pyc` whose source differs
      is never used.
    - The paths are written as `Harbor.app/Contents/Resources/backend/...`, so the `.pyc`
-     holds no build-host paths.
+     holds no build-host paths. When the module is imported, Python rewrites that name to
+     the file's real path, so tracebacks still show the source lines. `pipeline_checks.py`
+     tests this.
    - Codesign seals the files like any other resource. `validate_structure` still rejects
      every other `.pyc` or `__pycache__`: timestamp or unchecked bytecode, one without its
      source, one outside the backend, or one not in `__pycache__`.

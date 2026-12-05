@@ -259,6 +259,20 @@ class PipelineTests(unittest.TestCase):
         for rel in (".venv/lib/python3.x/site-packages/dep/tests/test_dep.py",
                     ".venv/lib/python3.x/site-packages/sympy/__init__.py"):
             self.assertFalse(pyc(rel).exists(), rel)
+        # Loaded from that bytecode, a module reports its real path (the import system
+        # rewrites the bundle-relative name), so a traceback still shows the source line.
+        (backend / "service/boom.py").write_text("def boom():\n    raise ValueError('from boom')\n")
+        p.compile_bytecode(Runner(), Path(sys.executable), backend)
+        trace = subprocess.run(
+            [sys.executable, "-c", "import os, traceback, service.boom as m\n"
+             "assert os.path.exists(m.__spec__.cached), m.__spec__.cached\n"
+             "print(m.boom.__code__.co_filename)\n"
+             "try: m.boom()\n"
+             "except ValueError: traceback.print_exc()"],
+            cwd=backend, env={**p.clean_env(), "PYTHONDONTWRITEBYTECODE": "1"},
+            capture_output=True, text=True, check=True)
+        self.assertEqual(Path(trace.stdout.strip()).resolve(), (backend / "service/boom.py").resolve())
+        self.assertIn("raise ValueError('from boom')", trace.stderr)
         # A source that changed after the build runs as written, not from the old bytecode.
         (backend / "service/mod.py").write_text("VALUE = 'second'\n")
         out = subprocess.run([sys.executable, "-c", "import service.mod as m; print(m.VALUE)"], cwd=backend,
