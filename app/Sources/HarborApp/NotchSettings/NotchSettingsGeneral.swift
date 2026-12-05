@@ -166,7 +166,10 @@ struct NotchSettingsGeneral: View {
     private func applyAskShortcut(_ shortcut: AskShortcut) {
         switch askKeys.change(to: shortcut) {
         case .applied: askKeyNote = nil
-        case .taken: askKeyNote = "That shortcut is taken by another app."
+        case .taken:
+            // The previous key is registered again; say so when that failed too.
+            askKeyNote = askKeys.askRegistered ? "That shortcut is taken by another app."
+                : "That shortcut is taken by another app, and so is \(askKeys.current.display) now. Pick another."
         case .unavailable: askKeyNote = nil
         }
     }

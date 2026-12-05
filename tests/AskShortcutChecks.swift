@@ -65,7 +65,13 @@ struct AskShortcutChecks {
                              (kVK_ANSI_A, controlKey | optionKey), (kVK_Space, optionKey | shiftKey), (kVK_F6, controlKey)] {
             check(refusal(code, mods) == nil, "Accepted: \(shortcut(code, mods).display)")
         }
-        for why in [AskShortcut.Refusal.needsModifier, .commandAlone, .unsupportedKey, .harborUses("Look")] {
+        check(refusal(kVK_ANSI_A, optionKey) == .typesText && refusal(kVK_ANSI_A, optionKey | shiftKey) == .typesText,
+              "⌥A and ⌥⇧A type å and Å in every app")
+        check(refusal(kVK_ANSI_A, controlKey) == .typesText && refusal(kVK_ANSI_5, controlKey) == .typesText,
+              "⌃ alone with a character key edits text")
+        check(refusal(kVK_Space, optionKey) == nil && refusal(kVK_F6, controlKey) == nil,
+              "⌥ or ⌃ alone is fine with Space and function keys")
+        for why in [AskShortcut.Refusal.needsModifier, .commandAlone, .unsupportedKey, .harborUses("Look"), .typesText] {
             check(!why.note.isEmpty && why.note.count < 80, "A short inline note: \(why)")
         }
 
@@ -117,14 +123,14 @@ struct AskShortcutChecks {
         }
         check(AskShortcut.cleanLabel("é", keyCode: UInt32(kVK_ANSI_2)) == "É" && AskShortcut.cleanLabel("&", keyCode: UInt32(kVK_ANSI_1)) == "&",
               "AZERTY's digit row names are kept")
-        let labelled = AskShortcut(keyCode: UInt32(kVK_ANSI_Q), modifiers: UInt32(controlKey), label: "a")
-        check(labelled.voice?.display == "⌃ ⇧ A", "The voice key carries the layout name")
+        let labelled = AskShortcut(keyCode: UInt32(kVK_ANSI_Q), modifiers: UInt32(controlKey | optionKey), label: "a")
+        check(labelled.voice?.display == "⌃ ⌥ ⇧ A", "The voice key carries the layout name")
         check(AskShortcut.labelKey.hasPrefix("harbor.askShortcut."), "Saved beside the code, cleared by a reset")
-        check(AskShortcut.decode(keyCode: kVK_ANSI_Q, modifiers: controlKey, label: "A").keyName == "A",
+        check(AskShortcut.decode(keyCode: kVK_ANSI_Q, modifiers: controlKey | optionKey, label: "A").keyName == "A",
               "A saved label is read back")
-        check(AskShortcut.decode(keyCode: kVK_ANSI_Q, modifiers: controlKey).keyName == "Q"
-              && AskShortcut.decode(keyCode: kVK_ANSI_Q, modifiers: controlKey, label: 7).keyName == "Q"
-              && AskShortcut.decode(keyCode: kVK_ANSI_Q, modifiers: controlKey, label: "").keyName == "Q",
+        check(AskShortcut.decode(keyCode: kVK_ANSI_Q, modifiers: controlKey | optionKey).keyName == "Q"
+              && AskShortcut.decode(keyCode: kVK_ANSI_Q, modifiers: controlKey | optionKey, label: 7).keyName == "Q"
+              && AskShortcut.decode(keyCode: kVK_ANSI_Q, modifiers: controlKey | optionKey, label: "").keyName == "Q",
               "No label, or a bad one: the US name")
         check(AskShortcut.decode(keyCode: kVK_ANSI_K, modifiers: 0, label: "Q") == standard
               && AskShortcut.decode(keyCode: kVK_ANSI_K, modifiers: 0, label: "Q").label == nil,
@@ -137,7 +143,7 @@ struct AskShortcutChecks {
             labelled.save(defaults)
             check(defaults.string(forKey: AskShortcut.labelKey) == "A", "The label is saved")
             let back = AskShortcut.stored(defaults)
-            check(back == labelled && back.label == "A" && back.display == "⌃ A", "Read back with its name")
+            check(back == labelled && back.label == "A" && back.display == "⌃ ⌥ A", "Read back with its name")
             shortcut(kVK_ANSI_K, controlKey).save(defaults)
             check(defaults.object(forKey: AskShortcut.labelKey) == nil, "No label: a stale one is removed")
             labelled.save(defaults)

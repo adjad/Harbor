@@ -145,6 +145,9 @@ struct AskShortcut: Equatable, Hashable {
         case unsupportedKey
         /// One of Harbor's other keys.
         case harborUses(String)
+        /// Only ⌥ or only ⌃ (⇧ aside) with a key that types: system-wide it would
+        /// take å from typing, or ⌃A from text fields, in every app.
+        case typesText
 
         var note: String {
             switch self {
@@ -152,6 +155,7 @@ struct AskShortcut: Equatable, Hashable {
             case .commandAlone: return "\u{2318} with one key is every app's own shortcut. Add \u{2325}, \u{2303} or \u{21E7}."
             case .unsupportedKey: return "Use a letter, number, Space or function key."
             case .harborUses(let use): return "Harbor already uses that for \(use)."
+            case .typesText: return "With only \u{2325} or \u{2303}, that key types or edits text. Add one more."
             }
         }
     }
@@ -168,6 +172,8 @@ struct AskShortcut: Equatable, Hashable {
         guard shortcut.modifiers != command else { return .failure(.commandAlone) }
         guard keyNames[keyCode] != nil else { return .failure(.unsupportedKey) }
         if let use = harborUse(of: shortcut) { return .failure(.harborUses(use)) }
+        let held = shortcut.modifiers & (command | option | control)
+        if characterKeyNames[keyCode] != nil, held == option || held == control { return .failure(.typesText) }
         return .success(shortcut)
     }
 
