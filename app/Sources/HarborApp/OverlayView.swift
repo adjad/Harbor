@@ -1230,7 +1230,14 @@ struct OverlayView: View {
                 }
                 let hasDetails = !debugHeadline(for: turn).isEmpty || !(turn.routeReason ?? "").isEmpty
                 let showDetails = hasDetails && (model.debugMode != detailsToggled.contains(turn.id))
+                // Turns here are finished; the reply still streaming is liveTurn.
+                // The newest reply still holds an unsent draft card: Copy waits for
+                // the Send (the card, not this line, carries the message). A node
+                // result can land after it, so it is the newest turn that isn't one.
+                let awaitsDraft = turn.id == model.turns.last(where: { $0.nodeResultID == nil })?.id && (model.messageDraft.map { !$0.sent } ?? false)
+                let copyText = AnswerCopy.text(turn.text, finished: true, isError: turn.isError, awaitsDecision: awaitsDraft)
                 HStack(spacing: 14) {
+                    if let copyText { AnswerCopyButton(text: copyText) }
                     if hasDetails {
                         Button {
                             if detailsToggled.contains(turn.id) { detailsToggled.remove(turn.id) }
