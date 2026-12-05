@@ -120,8 +120,11 @@ def test_global_learning_settings_confirmation(tmp_path):
     """Actual consent state/methods/copy, with manually ordered HTTP outcomes."""
     root = Path(__file__).resolve().parents[1]
     source = (root / "app/Sources/HarborApp/SettingsLoader.swift").read_text()
-    properties = source[source.index("    @Published var behaviorEnabled"):
-                        source.index("    @Published var behaviorForgetStatus")]
+    properties = source[source.index("    @PublishedIfChanged var behaviorEnabled"):
+                        source.index("    @PublishedIfChanged var behaviorForgetStatus")]
+    # The loader's properties publish through this wrapper, declared just above it.
+    wrapper = source[source.index("@propertyWrapper\nstruct PublishedIfChanged"):
+                     source.index("@MainActor\nfinal class SettingsLoader")]
     methods = source[source.index("    func refreshBehavior() async"):
                      source.index("    /// Deletes everything Harbor learned")]
     # The copy lives on the app-scoped loader, and the notch's Settings › Privacy
@@ -139,7 +142,9 @@ def test_global_learning_settings_confirmation(tmp_path):
     extracted = tmp_path / "SettingsConsent.swift"
     extracted.write_text(
         "import Foundation\nimport Combine\n"
+        + wrapper +
         "@MainActor final class SettingsLoader: ObservableObject {\n"
+        "let objectWillChange = ObservableObjectPublisher()\n"
         "private let client = HarborClient()\n" + properties + methods + "\n}\n"
         "extension SettingsLoader {\n" + copy + "\n}\n"
         "@MainActor struct BehaviorPrivacyCopy {\nlet loader: SettingsLoader\n"

@@ -5,7 +5,9 @@ import SwiftUI
 /// what it reads, what it learns and the vault wait under Advanced (`part`). Every switch here widens or narrows
 /// that, so an unconfirmed state is never shown as off and Turn off stays in reach.
 struct NotchSettingsPrivacy: View {
-    @ObservedObject var model: OverlayModel
+    /// Held, not observed: nothing here reads the notch model's changing state, so a
+    /// streamed token or a sync tick no longer redraws this section.
+    let model: OverlayModel
     @ObservedObject var settings: SettingsLoader
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool

@@ -8,7 +8,9 @@ import SwiftUI
 /// tabs and Ideate's kind. Setup again and the way to Memory and Research are under Advanced
 /// (NotchSettingsSetupLinks).
 struct NotchSettingsGeneral: View {
-    @ObservedObject var model: OverlayModel
+    /// Held, not observed: nothing here reads the notch model's changing state, so a
+    /// streamed token or a sync tick no longer redraws this section.
+    let model: OverlayModel
     @ObservedObject var settings: SettingsLoader
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool
@@ -35,7 +37,7 @@ struct NotchSettingsGeneral: View {
     private let preset: NotchSettingsPreset
 
     init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
-        _model = ObservedObject(wrappedValue: model)
+        self.model = model
         _settings = ObservedObject(wrappedValue: settings)
         self.refreshes = refreshes
         self.preset = preset
