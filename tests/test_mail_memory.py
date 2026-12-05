@@ -851,6 +851,51 @@ async def test_a_moved_rowid_refreshes_the_index_instead(ticking, monkeypatch):
     assert st.meta("last_index") == "0" and st.message("<m5@x>")["state"] == "pending"
 
 
+@pytest.mark.parametrize("stored", ["lease-1@quayside.example", "<Lease-1@Quayside.example>"])
+async def test_an_id_mail_spells_differently_is_still_read(ticking, monkeypatch, stored):
+    st = ticking
+    st.set_meta("last_index", str(NOW + 86400))       # no index read inside this walk
+    st.upsert_index([_row(5, mid=stored)], extract.tier, now=1)
+
+    async def body(rowid):
+        return RAW, ""                                 # Message-ID: <lease-1@quayside.example>
+
+    async def reply(msgs):
+        return '{"items": []}'
+
+    monkeypatch.setattr(runner, "read_body", body)
+    monkeypatch.setattr(runner, "_reply", reply)
+    assert await runner.tick(now=NOW + 1) == runner.BETWEEN_GAP_S
+    assert st.message(stored)["state"] == "done"
+    assert st.meta("last_index") == str(NOW + 86400)   # no index refresh for a cosmetic difference
+
+
+async def test_an_id_that_still_differs_after_a_refresh_is_failed(ticking, monkeypatch):
+    st = ticking
+    st.upsert_index([_row(5, ts=2.0), _row(6, mid="<lease-1@quayside.example>", ts=1.0)], extract.tier, now=1)
+    st.set_meta("last_index", str(NOW))
+    index_reads = []
+
+    async def index(days):
+        index_reads.append(days)                       # Mail's index still says <m5@x> is ROWID 5
+        return [_row(5, ts=2.0), _row(6, mid="<lease-1@quayside.example>", ts=1.0)], False
+
+    async def body(rowid):
+        return RAW, ""                                 # ...but ROWID 5 reads as the lease, every time
+
+    async def reply(msgs):
+        return '{"items": []}'
+
+    monkeypatch.setattr(runner, "read_index", index)
+    monkeypatch.setattr(runner, "read_body", body)
+    monkeypatch.setattr(runner, "_reply", reply)
+    for i in range(1, 7):
+        await runner.tick(now=NOW + i)
+    assert len(index_reads) == 1                       # one refresh, not one every other tick
+    assert st.message("<m5@x>")["attempts"] == 1 and st.message("<m5@x>")["next_at"] > NOW + 6
+    assert st.message("<lease-1@quayside.example>")["state"] == "done"      # the queue moved on
+
+
 async def test_reply_stands_down_for_remote_only_and_a_busy_model(monkeypatch, quiet):
     from service.inference import remote_policy
     monkeypatch.setattr(remote_policy, "remote_only_profile", lambda: object())
