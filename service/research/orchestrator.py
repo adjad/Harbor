@@ -440,10 +440,17 @@ def _annotate_empty_sections(lines: list[str]) -> list[str]:
         # An H1 is normally just the report title; it should not be accused of
         # lacking claims because the H2 executive summary follows immediately.
         if line.strip().startswith("##"):
+            level = len(line.strip()) - len(line.strip().lstrip("#"))
             j = i + 1
             has_content = False
-            while j < len(lines) and not lines[j].strip().startswith("#"):
-                if lines[j].strip():
+            while j < len(lines):
+                nxt = lines[j].strip()
+                if nxt.startswith("#"):
+                    # A deeper subheading belongs to this section; it gets its
+                    # own note if it is empty.
+                    has_content = len(nxt) - len(nxt.lstrip("#")) > level
+                    break
+                if nxt:
                     has_content = True
                     break
                 j += 1

@@ -1198,6 +1198,24 @@ class ReportRenderingTests(unittest.TestCase):
         lines = ["## Findings", "A real finding here."]
         self.assertEqual(_annotate_empty_sections(lines), lines)
 
+    def test_parent_heading_with_a_cited_subsection_gets_no_note(self):
+        lines = ["# Report title", "", "## Findings", "", "### Distribution", "",
+                 "Giant squid inhabit deep ocean waters worldwide [E:1]."]
+        self.assertEqual(_annotate_empty_sections(lines), lines)
+
+    def test_empty_subsection_still_gets_its_own_note(self):
+        lines = ["## Findings", "### Distribution", "", "### Depth", "A real finding here.",
+                 "## Gaps", ""]
+        out = _annotate_empty_sections(lines)
+        note = "_No claims in this section passed verification against the retrieved sources._"
+        self.assertEqual(out, ["## Findings", "### Distribution", note, "", "### Depth",
+                               "A real finding here.", "## Gaps", note, ""])
+
+    def test_heading_followed_by_a_sibling_or_parent_heading_is_empty(self):
+        lines = ["### Depth", "## Gaps", "Nothing found yet."]
+        out = _annotate_empty_sections(lines)
+        self.assertIn("No claims in this section passed verification", out[1])
+
     def test_fallback_search_query_is_compact_keywords_not_a_full_question(self):
         query = _compact_query("Compare powdered and frozen vaccine efficacy",
             "What are the differences in dosing logistics, including volume per dose, "
