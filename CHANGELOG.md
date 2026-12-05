@@ -256,6 +256,8 @@ All notable changes to Harbor are documented here.
 - Study's hover hints now name the shortcut Study actually has, which depends on the tabs you chose, instead of always saying Command-5.
 - School due times, Study's due list and the About you summary now follow your Mac's 24-hour clock, and Day no longer shows a new request from the same person as already added to your Day.
 - A reply that went out without its calendar hold now shows a warning mark instead of a success checkmark.
+- When Harbor's service is too slow to reply to an Allow or Deny, Ask never says "nothing was done" for an action that may have run, even if you answer the card again after it comes back; it says nothing was done only when Harbor can be sure, such as when the answer never reached the service.
+- A text sent from a draft card now updates its own line in Ask's transcript even when Send was tapped before the reply finished and a new question cleared the card.
 
 ## [0.1.10] - 2026-12-04
 
