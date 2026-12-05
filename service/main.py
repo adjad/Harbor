@@ -4681,7 +4681,14 @@ async def assistant_sync_calendar(body: dict[str, Any]) -> dict[str, Any]:
         # The app lists them apart; one that still arrives marked is dropped here.
         from service.assistant import harbor_events
         if "harbor_events" in body:
-            harbor_events.record(body.get("harbor_events"))
+            # A partial read (only some calendars loaded) lists only their events: the
+            # others' stay remembered, as their rows do in sync_source.
+            reported = None
+            if diagnostics.get("partial") is True:
+                listed = diagnostics.get("reported_calendars")
+                reported = {str(c.get("context") or "") for c in listed
+                            if isinstance(c, dict)} if isinstance(listed, list) else set()
+            harbor_events.record(body.get("harbor_events"), reported)
         events = [e for e in events if isinstance(e, dict) and not harbor_events.is_marked(e)]
     items = []
     for e in events:
