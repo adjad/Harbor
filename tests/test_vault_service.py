@@ -62,12 +62,22 @@ def test_a_marker_in_a_plain_folder_is_not_enough(user_home):
 
 @pytest.mark.parametrize("content", ["{", "[]", '{"schema_version": 2, "state": "active", "mountpoint": "/x"}',
                                      '{"schema_version": 1, "state": "on", "mountpoint": "/x"}',
-                                     '{"schema_version": 1, "state": "active"}'])
+                                     '{"schema_version": 1, "state": "active"}',
+                                     '{"schema_version": 1, "state": [], "mountpoint": "/x"}',
+                                     '{"schema_version": 1, "state": {"active": true}, "mountpoint": "/x"}',
+                                     pytest.param("[" * 100_000 + "]" * 100_000, id="nested-too-deeply")])
 def test_an_unreadable_record_refuses_never_counts_as_off(user_home, content):
+    """Any record that isn't one the app writes, a state that is a list or a JSON too deeply
+    nested to parse among them, stops the service with the locked exit, never a traceback."""
     path = vault.state_path(user_home)
     path.parent.mkdir(parents=True)
     path.write_text(content)
+    assert vault.read_state(user_home) == {"state": "unreadable"}
     assert vault.locked_reason(user_home) == "Harbor's vault record can't be read"
+    with pytest.raises(SystemExit) as exit_info:
+        vault.require_unlocked_or_exit(user_home)
+    assert exit_info.value.code == vault.LOCKED_EXIT
+    assert vault.outside_engine_dir(user_home) is None and vault.plain_copy_left(user_home) is None
 
 
 def test_moving_in_refuses(user_home):

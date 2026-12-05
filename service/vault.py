@@ -54,8 +54,10 @@ def state_path(user_home: Path | None = None) -> Path:
 def read_state(user_home: Path | None = None) -> dict | None:
     """The app's vault record, or None when the vault is off (no file).
 
-    A file that exists but cannot be read or does not parse is returned as
-    ``{"state": "unreadable"}``: it must stop the service, never count as off."""
+    A file that exists but cannot be read or does not parse (nested too deeply to parse
+    included), or is not a record the app writes (a state that isn't one of its words, say),
+    is returned as ``{"state": "unreadable"}``: it must stop the service with the locked exit,
+    never count as off and never raise."""
     path = state_path(user_home)
     try:
         raw = path.read_bytes()
@@ -65,10 +67,13 @@ def read_state(user_home: Path | None = None) -> dict | None:
         return {"state": "unreadable"}
     try:
         value = json.loads(raw)
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, RecursionError):
         return {"state": "unreadable"}
-    if (not isinstance(value, dict) or value.get("schema_version") != SCHEMA_VERSION
-            or value.get("state") not in _STATES or not isinstance(value.get("mountpoint"), str)):
+    if not isinstance(value, dict):
+        return {"state": "unreadable"}
+    state = value.get("state")
+    if (value.get("schema_version") != SCHEMA_VERSION or not isinstance(state, str) or state not in _STATES
+            or not isinstance(value.get("mountpoint"), str)):
         return {"state": "unreadable"}
     return value
 
