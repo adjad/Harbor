@@ -328,6 +328,29 @@ def test_key_and_errors_stay_private() -> None:
           client.get("/cursors", headers={"X-Harbor-Key": key}).status_code == 200)
 
 
+AIR_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _swift_source(name: str) -> str:
+    path = os.path.join(AIR_ROOT, "Sources", "HarborAirReader", name)
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def test_mail_reader_scans_each_account() -> None:
+    print("\nmail reader scans every account's own inbox")
+    src = _swift_source("MailReader.swift")
+    # Mail's app-level `inbox` is each account's inbox laid end to end, so an
+    # early-exit walk of it never reaches a second account.
+    check("scans each account's INBOX",
+          'mailbox "INBOX" of acct' in src and "every account" in src)
+    fallback = src.find("if not scanned then")
+    unified = src.find("messages of inbox")
+    check("the unified inbox is only a fallback when no account was read",
+          0 <= fallback < unified and src.count("messages of inbox") == 1
+          and src.find("every account") < fallback, f"{fallback} {unified}")
+
+
 def main() -> int:
     print(f"state dir: {SCRATCH}")
     test_email_parsing()
@@ -341,6 +364,7 @@ def main() -> int:
     test_stale_rollover_forced()
     test_bind_hosts()
     test_key_and_errors_stay_private()
+    test_mail_reader_scans_each_account()
     print(f"\n{PASS} passed, {FAIL} failed")
     shutil.rmtree(SCRATCH, ignore_errors=True)
     return 1 if FAIL else 0

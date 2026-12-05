@@ -267,6 +267,11 @@ Read this before "cleaning up" anything.
   servers deliver mail with a backdated `date received`; pure early termination
   would skip those forever. Duplicates are free (UNIQUE constraint); a hole
   isn't.
+- **The Mail reader walks each account's own INBOX, not `messages of inbox`.**
+  Mail's unified inbox is each account's inbox laid end to end, not merged by
+  date, so an early-exit walk of it stops inside the first account and never
+  reads a second one. The unified inbox is only a fallback for when no
+  account's inbox can be read.
 - **Reminder dedupe buckets the due date to the DAY** and normalizes the title.
   The same email seen in two overlapping windows otherwise yields the "same"
   to-do minutes apart. The user must never get a reminder twice.
