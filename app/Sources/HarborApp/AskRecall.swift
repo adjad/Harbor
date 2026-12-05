@@ -11,6 +11,15 @@ import Foundation
 struct AskRecall: Equatable {
     static let limit = 50
 
+    /// The question askAboutBrief seeds into a chat (and the service saves as that
+    /// chat's first user turn, service/main.py): the person never typed it.
+    static let dailySummaryQuestion = "Daily summary"
+
+    /// The marker lines the service stores for an attachment (service/main.py):
+    /// on their own line after the question, or alone for an attachment-only send.
+    static let serviceMarkers = ["[image attached]", "[document attached]",
+                                 "[video clip attached]", "[screen capture attached]"]
+
     enum Key: Equatable { case up, down }
 
     enum Outcome: Equatable {
@@ -31,7 +40,7 @@ struct AskRecall: Equatable {
 
     /// The questions in a chat's user turns (oldest first, as the chat holds
     /// them), newest first: trimmed, without the attachment marker the transcript
-    /// keeps in place of an attachment, no blanks, no question repeated straight
+    /// keeps in place of an attachment, no blanks, not the seeded Daily summary turn, no question repeated straight
     /// after itself, at most `limit`.
     static func history(userTurns: [String]) -> [String] {
         var result: [String] = []
@@ -40,7 +49,11 @@ struct AskRecall: Equatable {
             if let marker = QueuedPrompt.historyMarkers.first(where: { text.hasSuffix(" " + $0) }) {
                 text = String(text.dropLast(marker.count + 1)).trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            guard !text.isEmpty, result.last != text else { continue }
+            if serviceMarkers.contains(text) { continue }
+            if let marker = serviceMarkers.first(where: { text.hasSuffix("\n" + $0) }) {
+                text = String(text.dropLast(marker.count + 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard !text.isEmpty, text != dailySummaryQuestion, result.last != text else { continue }
             result.append(text)
             if result.count == limit { break }
         }

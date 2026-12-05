@@ -19,6 +19,14 @@ enum AskRecallChecks {
         check(AskRecall.history(userTurns: ["a", "b", "a"]) == ["a", "b", "a"], "only a repeat straight after itself goes")
         check(AskRecall.history(userTurns: []) == [], "no chat, no history")
         check(AskRecall.history(userTurns: ["[image]"]) == ["[image]"], "a lone marker is text the person sent, left as is")
+        // The service's own markers: on a new line after the question, or alone.
+        let reopened = ["Plain", "What is this?\n[image attached]", "[document attached]", "Read it\n[video clip attached]",
+                        "Look\n[screen capture attached]", "Summarise\n[document attached]\n", "[image attached]"]
+        check(AskRecall.history(userTurns: reopened) == ["Summarise", "Look", "Read it", "What is this?", "Plain"],
+              "service markers stripped, marker-only turns skipped: \(AskRecall.history(userTurns: reopened))")
+        // The seeded brief turn was never typed.
+        check(AskRecall.history(userTurns: ["Daily summary", "Real question"]) == ["Real question"], "no seeded Daily summary")
+        check(AskRecall.history(userTurns: ["Daily summary"]) == [], "a chat of only the seeded turn recalls nothing")
         let many = (1...80).map { "q\($0)" }
         let capped = AskRecall.history(userTurns: many)
         check(capped.count == AskRecall.limit && capped.first == "q80" && capped.last == "q31", "at most the newest fifty")
