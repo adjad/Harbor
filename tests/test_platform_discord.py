@@ -725,6 +725,47 @@ async def test_send_chat_tool_card_and_receipt(adapter, fake):
                       "Helper Bot, not as you.")
 
 
+async def test_a_reply_sent_through_harbor_answers_an_earlier_mention(adapter, fake):
+    # The owner's reply posted by send_chat is theirs ("out"), whichever arrives
+    # first: Discord's answer to the post or the Gateway's copy of it. The bot's
+    # other posts (answers to people who ask it) are not the owner's words.
+    from service.assistant import chat_attention
+    await connected(adapter)
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: store.sync_state("discord") == "ready")
+    conn = adapter.fake_gateway.conns[0]
+    later = lambda minute: f"2026-12-01T10:{minute:02d}:00+00:00"  # noqa: E731
+    conn.dispatch("MESSAGE_CREATE", msg(70, text="@Robin can you bring the projector Saturday?",
+                                        name="Sam", timestamp=later(5)))
+    conn.dispatch("MESSAGE_CREATE", msg(71, text="Plot day is Saturday.", author=BOT_ID,
+                                        name="Helper Bot", bot=True, timestamp=later(6)))
+    await wait_for(lambda: store.count("discord") == 4)
+    when = store.messages("discord")[-1].timestamp + 60
+    owners = ["Robin Vale"]
+    assert len(chat_attention._candidates(store.messages("discord"), owners, when, 86400)) == 1
+
+    first = await adapter.send(GENERAL, "Yes, I'll bring it")      # the post, then its copy
+    posted = first.extra["message_id"]
+    conn.dispatch("MESSAGE_CREATE", {**msg(0, text="Yes, I'll bring it", author=BOT_ID,
+                                           name="Helper Bot", bot=True, timestamp=later(7)),
+                                     "id": posted})
+    await wait_for(lambda: any(m.message_id == posted for m in store.messages("discord")))
+    held = {m.message_id: m for m in store.messages("discord")}
+    assert held[posted].direction == "out" and held[posted].sender_name == "Helper Bot (your bot)"
+    assert held[msg(71)["id"]].direction == "in"                    # not sent for the owner
+    when = held[posted].timestamp + 60
+    assert chat_attention._candidates(store.messages("discord"), owners, when, 86400) == []
+
+    copy_first = str(fake.next_id + 1)                               # the copy, then the post
+    conn.dispatch("MESSAGE_CREATE", {**msg(0, text="See you there", author=BOT_ID,
+                                           name="Helper Bot", bot=True, timestamp=later(8)),
+                                     "id": copy_first})
+    await wait_for(lambda: any(m.message_id == copy_first for m in store.messages("discord")))
+    assert (await adapter.send(GENERAL, "See you there")).extra["message_id"] == copy_first
+    assert {m.message_id: m for m in store.messages("discord")}[copy_first].direction == "out"
+    await adapter.stop_listener()
+
+
 # --- the bot: /ask, mentions, DMs ----------------------------------------------------
 
 @pytest.fixture

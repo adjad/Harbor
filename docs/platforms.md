@@ -728,7 +728,9 @@ no Discord library.
     backfill.
   - Edits replace the held text, and deletes remove the message.
   - Other bots, webhooks and system messages (joins, pins, boosts) are noise.
-    The bot's own posts are kept and labelled "(your bot)".
+    The bot's own posts are kept and labelled "(your bot)". A post that
+    `send_chat` made for the owner is stored as the owner's
+    (`direction="out"`); the bot's answers to people who ask it are not.
 - **Connection**: The token goes only to a checked Gateway URL: `wss://`, a
   `discord.gg` or `discord.com` host, port 443, no credentials, path or
   query. An unchecked URL from `GET /gateway/bot` is replaced by
@@ -995,6 +997,9 @@ never waits for it.
   (not `@here`, `@channel` or `@everyone`) or replies in a Slack thread the owner
   started or wrote in.
 - It is gone once the owner writes in that chat afterwards, or after a week.
+  On Discord Harbor can't tell which account is the owner's (it has only a bot
+  token), so there only a reply the owner sent through Harbor (`send_chat`)
+  counts.
 - Bodies go through `filter_summary_message_rows`, so redaction matches texts.
 - The Brief labels each one with its app and chat ("Slack · #design"). Needs you
   shows "a Slack message from Jo" with a button that opens the chat. Only a

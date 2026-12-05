@@ -52,6 +52,8 @@ FLAG_MESSAGE_CONTENT_LIMITED = 1 << 19
 MAX_TEXT = 2000
 BACKFILL_CHANNELS = 25
 BACKFILL_MESSAGES = 50
+# Ids of the last posts send() made for the owner: theirs ("out") when stored.
+MAX_SENT_IDS = 200
 # Message types that are people talking: DEFAULT and REPLY. Joins, pins,
 # boosts, thread starters and the rest are system noise.
 CHAT_TYPES = (0, 19)
@@ -135,6 +137,7 @@ class DiscordAdapter(PlatformAdapter):
         self._sink: Callable | None = None
         self._flood = FloodGuard()
         self._backfill_running = False
+        self._sent: dict[str, None] = {}
         self.permission_note = ""     # from discovery: channels the bot can't read
         self.backfill_note = ""       # from backfill: picked channels it can't read
 
@@ -424,10 +427,14 @@ class DiscordAdapter(PlatformAdapter):
         name = _display(author, d.get("member"))
         if own:
             name = f"{name} (your bot)"
+        # A post send() made for the owner is the owner's reply, so it answers
+        # earlier messages in that channel (chat_attention). The bot's other
+        # posts (answers to people who ask it) are not the owner's words.
+        direction = "out" if own and message_id in self._sent else "in"
         return store.ChatMessage(
             platform=PLATFORM, channel_id=channel_id,
             channel_label=channel.label if channel else "", channel_kind="channel",
-            sender_id=str(author.get("id") or ""), sender_name=name, direction="in",
+            sender_id=str(author.get("id") or ""), sender_name=name, direction=direction,
             timestamp=_parse_time(d.get("timestamp"), message_id), text=text,
             message_id=message_id,
             url=MESSAGE_URL.format(guild=guild_id, channel=channel_id, message=message_id)
@@ -596,9 +603,24 @@ class DiscordAdapter(PlatformAdapter):
         message_id = str((sent or {}).get("id") or "")
         if not message_id:
             return SendResult("unknown", "Discord didn't confirm the message.", display=display)
+        self._mark_sent(target, message_id)
         link = MESSAGE_URL.format(guild=channel.group_id, channel=target, message=message_id)
         return SendResult("sent", permalink=link, display=display,
                           extra={"message_id": message_id, "posted_by": "bot"})
+
+    def _mark_sent(self, channel_id: str, message_id: str) -> None:
+        """Remember a post made for the owner. The Gateway's copy of it may
+        already be stored (it can arrive before Discord answers the post):
+        that record becomes the owner's too."""
+        self._sent[message_id] = None
+        while len(self._sent) > MAX_SENT_IDS:
+            self._sent.pop(next(iter(self._sent)))
+        for held in store.messages(PLATFORM, channel_id):
+            if held.message_id == message_id and held.direction != "out":
+                record = store.ChatMessage.from_dict({**held.to_dict(), "direction": "out"})
+                if record is not None and self._sink is not None:
+                    self._sink(record)
+                return
 
 
 def _display(user: dict, member: dict | None = None) -> str:
