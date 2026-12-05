@@ -42,8 +42,6 @@ final class OverlayModel: ObservableObject {
         /// Messages didn't confirm the send, or the service never answered: it may
         /// have gone out, so the card never offers it again.
         var mayHaveSent = false
-        /// The transcript turn that records this draft, once its reply has ended.
-        var turnID: UUID? = nil
     }
 
     // One tool invocation within an assistant turn — the structured record
@@ -106,6 +104,10 @@ final class OverlayModel: ObservableObject {
         /// publishing it, so it never streams) rolls in from this moment
         /// (RollingMarkdown). Nil for a streamed reply and for errors.
         var rollsInFrom: Date? = nil
+        /// The draft card this turn records ("It goes only when you tap Send"), so
+        /// the send's outcome lands on this line even when the tap came before the
+        /// turn ended or the card was cleared mid-send.
+        var draftID: UUID? = nil
 
         // Debug metadata — populated on assistant turns only (see handle()'s
         // "done"/"error" cases). Everything a debug-mode export needs to
@@ -1528,9 +1530,10 @@ final class OverlayModel: ObservableObject {
             let who = draft.to.isEmpty ? "the recipient" : draft.to
             let shown = self.messageDraft?.id == draftID
             // The draft's turn ("It goes only when you tap Send") says what became
-            // of it, card or no card. It may have been added after the tap.
-            if let turnID = shown ? self.messageDraft?.turnID : draft.turnID,
-               let i = self.turns.firstIndex(where: { $0.id == turnID }) {
+            // of it, card or no card. It is found by the draft's own id, which the
+            // tap already knew: the turn may have been added after the tap, and the
+            // card cleared since.
+            if let i = self.turns.firstIndex(where: { $0.draftID == draftID }) {
                 self.turns[i].text = "Text to \(who): \(status)"
             }
             guard shown else {
@@ -2510,9 +2513,9 @@ final class OverlayModel: ObservableObject {
                              text: "Drafted a text to \(who). It goes only when you tap Send.",
                              activity: activity)
                 applyDebugFields(to: &t)
-                turns.append(t)
                 // A send says on this turn what became of the text.
-                messageDraft?.turnID = t.id
+                t.draftID = draft.id
+                turns.append(t)
             }
             activity = []
             answerRollStart = nil
