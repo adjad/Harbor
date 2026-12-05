@@ -1443,10 +1443,17 @@ final class OverlayModel: ObservableObject {
         }
     }
 
-    /// A starter question was tapped: ask it, exactly as if typed.
+    /// A starter question was tapped: ask it, exactly as if typed. Whatever is
+    /// already in the box (text, an attachment, a file still being read) is the
+    /// person's: it is never replaced or sent along with the starter.
     func pick(_ s: String) {
         // A starter comes from the service, not the person's typing: never the reset.
         guard !NotchCommand.isReset(s) else { return }
+        guard input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !hasAttachment,
+              attachmentReadTask == nil else {
+            showTransientNotice("Send or clear what's in the box first, then pick a starter.")
+            return
+        }
         input = s
         submit()
     }

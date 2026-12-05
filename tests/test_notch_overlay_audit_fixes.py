@@ -154,3 +154,19 @@ def test_prompts_held_for_start_up_wait_when_the_service_is_found_down():
     assert "guard serviceReachable, !serviceStarting, !heldForStartup.isEmpty else { return }" in held
     # Coming up still sends them: reachable true first, then starting false.
     assert re.search(r"self\.model\.serviceReachable = true\n\s*self\.model\.serviceStarting = false", delegate)
+
+
+def test_a_starter_never_replaces_the_box_or_takes_its_attachment():
+    """A starter chip used to overwrite what was typed and send the pending
+    attachment (or cancel a file still being read) with an unrelated question."""
+    model = swift("OverlayModel.swift")
+    pick = body(model, "func pick(_ s: String) {")
+    guard = pick[pick.index("guard input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty"):]
+    guard = guard[:guard.index("return\n")]
+    assert "!hasAttachment" in guard and "attachmentReadTask == nil" in guard
+    assert "showTransientNotice(" in guard
+    assert pick.index("guard !NotchCommand.isReset(s) else { return }") < pick.index("guard input.") \
+        < pick.index("input = s") < pick.index("submit()")
+    # Both rows of starters (the empty Ask grid and Try another) go through pick().
+    view = swift("OverlayView.swift")
+    assert view.count("model.pick(s)") == 2
