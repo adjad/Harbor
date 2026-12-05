@@ -2019,6 +2019,7 @@ _START_FIRST = (
     "tests/build_pipeline/pipeline_checks.py",
     "tests/test_workflow20_reminder_time.py",
     "tests/test_runtime_proc_path.py",
+    "tests/test_mail_attention_reuse.py",
 )
 
 

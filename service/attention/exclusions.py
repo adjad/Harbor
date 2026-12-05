@@ -11,8 +11,11 @@ claim about truth; they only decide "must not interrupt".
 """
 from __future__ import annotations
 
+import hashlib
 import re
+import threading
 import time
+from collections import OrderedDict
 from urllib.parse import urlsplit
 
 from service.attention.corpus import Item
@@ -101,7 +104,7 @@ def _own_account_suffixes() -> tuple[str, ...]:
     return _own_cache[1]
 
 
-def _safe_url(url: str) -> bool:
+def _safe_url(url: str, own: tuple[str, ...] | None = None) -> bool:
     # A browser treats "\" as "/", strips tabs and newlines, and decodes %xx in the host, while
     # urlsplit does none of that, so a URL can mean two different hosts. Any such URL is refused
     # outright instead of being parsed one way and trusted.
@@ -118,25 +121,37 @@ def _safe_url(url: str) -> bool:
     except ValueError:
         return False
     if host in _SAFE_HOSTS or any(host == s or host.endswith("." + s)
-                                  for s in _SAFE_SUFFIXES + _own_account_suffixes()):
+                                  for s in _SAFE_SUFFIXES + (_own_account_suffixes() if own is None else own)):
         return True
     path = parts.path.lower()
     return (host in ("www.google.com", "google.com") and path.startswith("/maps")
             and ".." not in path and "%2e" not in path)
 
 
-def contact_vector(text: str) -> bool:
+def contact_vector(text: str, *, own: tuple[str, ...] | None = None) -> bool:
     """True when the text carries a phone number, an email address or a link that is not a
-    plain map pin or meeting room: a way for a stranger to point the user somewhere."""
+    plain map pin or meeting room: a way for a stranger to point the user somewhere.
+    `own` is the user's own account domains, read here when not given."""
+    own = _own_account_suffixes() if own is None else own
     text = _DEFANGED_DOT.sub(".", text)
     if _EMAIL.search(text) or _SHORTENER.search(text) or _IPV4.search(text):
         return True
-    if any(not _safe_url(m.group()) for m in _SCHEMED.finditer(text)):
+    if any(not _safe_url(m.group(), own) for m in _SCHEMED.finditer(text)):
         return True
     rest = _SCHEMED.sub(" ", text)
-    if any(not _safe_url(m.group()) for m in _BARE.finditer(rest)):
+    if any(not _safe_url(m.group(), own) for m in _BARE.finditer(rest)):
         return True
     return any(len(re.sub(r"\D", "", m.group())) >= 10 for m in _DIGIT_RUN.finditer(text))
+
+
+# Verdicts already reached, by everything screen() reads: a digest of the text (never the
+# text itself), the sender, conversation, source, contact_ok and the user's own account
+# domains. Every Needs-you read and attention pass screens the same cached mail and
+# messages again (~0.2 ms of regex each); a verdict depends on nothing else, so a repeat
+# is answered from here. Bounded, oldest first out.
+_VERDICTS_MAX = 4096
+_verdicts: OrderedDict[tuple, str | None] = OrderedDict()
+_verdicts_lock = threading.Lock()
 
 
 def screen(item: Item, *, contact_ok: bool = False) -> str | None:
@@ -144,6 +159,23 @@ def screen(item: Item, *, contact_ok: bool = False) -> str | None:
     or None. `contact_ok` skips only the contact-vector check, for a caller that never acts on
     the message by itself (a preview the person adds with a tap); every other reason stands."""
     text = item.text or ""
+    own = _own_account_suffixes()   # read once: the verdict is reached with the domains in its key
+    key = (hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).digest(), len(text),
+           item.source, item.sender or "", item.conversation or "", bool(contact_ok),
+           own, _rules())
+    with _verdicts_lock:
+        if key in _verdicts:
+            _verdicts.move_to_end(key)
+            return _verdicts[key]
+    verdict = _screen(item, text, contact_ok, own)
+    with _verdicts_lock:
+        _verdicts[key] = verdict
+        while len(_verdicts) > _VERDICTS_MAX:
+            _verdicts.popitem(last=False)
+    return verdict
+
+
+def _screen(item: Item, text: str, contact_ok: bool, own: tuple[str, ...]) -> str | None:
     if _SCAM_PHRASES.search(text) and (_LINK.search(text) or _SHORTENER.search(text)):
         return "scam"
     if _SHORTENER.search(text) and re.search(r"\b(?:verify|confirm|claim|urgent|suspend|locked|payment)\b", text, re.I):
@@ -152,10 +184,17 @@ def screen(item: Item, *, contact_ok: bool = False) -> str | None:
         return "scam"
     if _PROMO.search(text):
         return "promo"
-    if not contact_ok and contact_vector(text):
+    if not contact_ok and contact_vector(text, own=own):
         return "contact_vector"
     if item.source == "messages" and _SHORTCODE.match(re.sub(r"[\s()-]", "", item.sender or "")):
         return "automated"
     if item.source == "mail" and _AUTOMATED_ADDRESS.search(item.conversation or ""):
         return "automated"
     return None
+
+
+# The rules a cached verdict was reached under: a test or a later edit that swaps one of
+# them (a pattern, the safe hosts) never gets an answer reached under the old one.
+def _rules() -> tuple:
+    return (_LINK, _SHORTENER, _PROMO, _SCAM_PHRASES, _AUTOMATED_ADDRESS, _SHORTCODE, _DIGIT_RUN, _EMAIL,
+            _SCHEMED, _BARE, _IPV4, _DEFANGED_DOT, _SAFE_HOSTS, _SAFE_SUFFIXES, contact_vector, _safe_url)
