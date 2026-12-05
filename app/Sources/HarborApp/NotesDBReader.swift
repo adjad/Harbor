@@ -512,7 +512,13 @@ enum NotesScriptRead {
                     try
                         set folderName to name of container of nt
                     end try
-                    if folderName is not "Recently Deleted" then
+                    -- A locked note is never read, as the on-disk read never reads one:
+                    -- not its title, nor a body unlocked earlier in the session.
+                    set isLocked to false
+                    try
+                        set isLocked to (password protected of nt)
+                    end try
+                    if folderName is not "Recently Deleted" and not isLocked then
                         set epochSecs to ((modification date of nt) - refDate) + 978307200 - gmtOffset
                         set output to output & epochSecs & FS & (name of nt) & FS & folderName & FS & (plaintext of nt) & RS
                         set kept to kept + 1

@@ -150,6 +150,14 @@ import SQLite3
               "the zone offset is read by the script itself, outside the tell block")
         check(script.contains("set epochSecs to ((modification date of nt) - refDate) + 978307200 - gmtOffset"),
               "a note's modification time is posted as Unix time, not local wall-clock time")
+        // A locked note is left out with Notes open, as the on-disk read leaves it out:
+        // neither its title nor a body unlocked earlier in the session is read.
+        let lockRead = script.range(of: "set isLocked to (password protected of nt)")
+        let guarded = script.range(of: "if folderName is not \"Recently Deleted\" and not isLocked then")
+        let titleRead = script.range(of: "(name of nt)")
+        check(script.contains("set isLocked to false") && lockRead != nil && guarded != nil && titleRead != nil
+              && lockRead!.lowerBound < guarded!.lowerBound && guarded!.lowerBound < titleRead!.lowerBound,
+              "the script checks password protected before it reads a note's title or body")
 
         // Current layout. Rows: two folders (one is the trash, under a
         // localized name, so its type decides), a folder deleted whole inside
