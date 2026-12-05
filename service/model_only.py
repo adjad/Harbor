@@ -1686,14 +1686,17 @@ def advice_question(prompt: str) -> bool:
                 and not _DEVICE_STATE.search(text))
 
 
-def knowledge_question(prompt: str) -> bool:
+def knowledge_question(prompt: str, last_tools: str = "") -> bool:
     """General knowledge or a general how-to ("How many ounces are in a cup?",
     "How do I take a screenshot on a Mac?", "Give me tips for studying"): no
     personal data, nothing live, nothing about Harbor. Answered from knowledge in
-    one tool-free step, since a tool path only added failures and refusals."""
+    one tool-free step, since a tool path only added failures and refusals.
+    `last_tools`: the tools behind the chat's last answer, if any."""
     text = (prompt or "").strip()
     head = _KNOWLEDGE.match(text)
-    if not head or _DEVICE_STATE.search(text):
+    if not head or _DEVICE_STATE.search(text) or _OWNED_RECORD.search(text):
+        return False
+    if (last_tools or "").strip() and _BARE_FOLLOW_UP.match(text):
         return False
     if advice_question(text):
         return not _ABOUT_HARBOR.search(text) and not _SECOND_CLAUSE.search(text)
@@ -1719,6 +1722,25 @@ _SOURCE_RECORD = re.compile(
 _PERSONAL_RECORD = re.compile(
     r"(?<!\ba\s)(?<!\ban\s)\b(?:schedules?|calendars?|agendas?|tasks?|to-?dos?|todos?|birthdays?|"
     r"projects?|deadlines?|anniversar(?:y|ies)|assignments?|homework)\b", re.I)
+# One of the user's own records named without "my": a booking or parcel
+# number ("What's the tracking number for the Amazon order?"), a household
+# code ("What is the gate code?"), something a person sent, texted or
+# recommended ("the doc Priya emailed", "the restaurant Sam recommended") or a
+# bare "Why did Dana cancel?". All sit in the user's mail and texts. "What's
+# the area code for Boston?", "What is a tracking number?" and "Why did Netflix
+# cancel Firefly?" stay general. A miss only keeps the tools on ("the letter
+# Lincoln sent", "Why did Netflix cancel?"), so the person words lean wide.
+_OWNED_RECORD = re.compile(
+    r"\bthe\s+(?:tracking|confirmation|order|reservation|booking)\s+(?:number|code|reference|#)"
+    r"(?=\s*(?:[?.!]|$)|\s+(?:for|of|on|from|with)\b)"
+    r"|\bthe\s+(?:wi-?fi|gate|door|garage|alarm|lockbox)\s+(?:code|password|pin)\b"
+    r"|\bthe\s+(?:[\w'-]+\s+){1,2}?(?:(?-i:[A-Z])[\w'-]*|he|she|they)\s+"
+    r"(?:texted|e-?mailed|messaged|forwarded|sent|shared|recommended|mentioned|suggested)\b"
+    r"|^why\s+did\s+[\w'-]+\s+(?:cancel|reschedule|bail|flake|back\s+out)\s*[?.!]*$", re.I)
+# "What is the address?" with nothing more, right after an answer a tool gave:
+# it asks about that answer, which the tool-free step cannot see again.
+_BARE_FOLLOW_UP = re.compile(r"^(?:so\s+)?what(?:'s|\s+is|\s+are|\s+was|\s+were)\s+the\s+[\w'-]+(?:\s+[\w'-]+)?\s*[?.!]*$",
+                             re.I)
 _SECOND_CLAUSE = re.compile(r"[;]|\b(?:and|then|also)\s+(?:please\s+)?(?:delete|remove|clear|send|"
                             r"text|e-?mail|add|create|set|remind|cancel|move|mark|reply|forward|save|"
                             r"schedule|open|show|read|summari[sz]e|check)\b", re.I)

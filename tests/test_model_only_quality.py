@@ -690,6 +690,55 @@ def test_record_or_compound_questions_keep_their_tools(prompt):
     assert not mo.knowledge_question(prompt)
 
 
+# One of the user's own records named without "my": a booking or parcel number,
+# a household code, something a person texted or emailed, a bare "why did X
+# cancel?". Each sits in the user's mail or texts, not in general knowledge.
+@pytest.mark.parametrize("prompt", [
+    "What's the tracking number for the Amazon order?", "What's the confirmation number for the hotel?",
+    "What is the confirmation code?", "What's the order number?", "What is the reservation number for dinner?",
+    "What is the booking reference?", "What is the gate code?", "What's the wifi password?",
+    "What is the wi-fi password?", "What's the door code?", "What is the garage code?",
+    "Why did Dana cancel?", "why did sam reschedule", "Why did Priya bail?",
+    "What's the address Dana texted?", "Explain the doc Priya emailed",
+    "What is the article Mom forwarded about?", "Explain the meme he messaged",
+    "Explain the plan Dana sent", "What's the name of the restaurant Sam recommended?",
+    "What is the link Jake shared?", "What's the book she mentioned?", "What is the place Priya suggested?"])
+def test_an_unowned_personal_record_keeps_its_tools(prompt):
+    assert not mo.knowledge_question(prompt)
+
+
+# The same words in a general question stay knowledge.
+@pytest.mark.parametrize("prompt", [
+    "Why did Napoleon invade Russia?", "Why did Rome fall?", "Why did the Titanic sink?",
+    "Why did Netflix cancel Firefly?", "Why did NASA cancel the Constellation program?",
+    "What is the boiling point of water?", "Explain the theory of relativity", "What is the order of the planets?",
+    "What is the bill of rights?", "What's the area code for Boston?", "What is the zip code for Beverly Hills?",
+    "What's the tracking number format for UPS?", "What is a tracking number?", "What is a confirmation code?",
+    "What is the order of operations?", "Explain the theory Einstein proposed",
+    "What is the default wifi password for Netgear routers?", "What is the Morse code for SOS?",
+    "What is the Da Vinci Code about?", "What is the building code for deck railings?",
+    "What is the access code in Star Trek?", "What's the country code for France?",
+    "What is the password manager everyone uses?", "Explain the Marshall Plan", "What is the capital?",
+    "What is the most forwarded meme?", "Explain how texted words get autocorrected", "Who wrote Hamlet?"])
+def test_general_questions_with_record_words_stay_knowledge(prompt):
+    assert mo.knowledge_question(prompt)
+
+
+# A bare "What is the address?" right after a turn that read the user's data is
+# about that data; with no tool behind the last answer it is still general.
+@pytest.mark.parametrize("prompt", ["What is the address?", "What's the address?", "What are the dates?",
+                                    "What is the plan?", "What is the capital?"])
+def test_a_bare_follow_up_to_a_tool_answer_keeps_its_tools(prompt):
+    assert not mo.knowledge_question(prompt, last_tools="get_upcoming")
+    assert mo.knowledge_question(prompt) and mo.knowledge_question(prompt, last_tools="")
+
+
+@pytest.mark.parametrize("prompt", ["What is the speed of light?", "What is the address of the Louvre?",
+                                    "Why is the sky blue?", "How many ounces are in a cup?"])
+def test_a_full_question_after_a_tool_answer_is_still_knowledge(prompt):
+    assert mo.knowledge_question(prompt, last_tools="get_upcoming")
+
+
 def test_google_connect_how_to_is_a_capability_answer():
     assert mo.capability_question("How do I connect my Google account to you?")
     assert not mo.capability_question("How do I take a screenshot on a Mac?")
