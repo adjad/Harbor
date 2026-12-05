@@ -86,8 +86,11 @@ Settings → iPhone lists the models on the phone and which one is in use. Each 
   top-p 0.95, top-k 64.
 - **Ling 3.0 tiny** (12 GB iPhones): copied from the Mac. Needs about 5.8 GB free.
 
-Both paths check every file's size and SHA-256 before it counts, resume a stopped download,
-write the same `harbor-verified.json` receipt and keep the folder out of iCloud backup.
+Both paths check every file's size and SHA-256 before it counts, write the same
+`harbor-verified.json` receipt and keep the folder out of iCloud backup. A connection that drops
+mid-file is retried a few times from where it stopped. A download that is stopped (Cancel, no
+Wi-Fi, Harbor closed) keeps the files it finished, so downloading again fetches only the rest;
+the file it was on starts over. Settings lists such a folder so it can be deleted instead.
 
 ## Tests
 

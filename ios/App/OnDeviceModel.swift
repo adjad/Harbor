@@ -75,7 +75,11 @@ final class OnDeviceModel {
         var totalBytes: Int64
     }
 
-    init() { refresh() }
+    init() {
+        // Nothing downloads before this runs, so any partial file left in tmp is from an app iOS ended.
+        VerifiedFileDownloader.removeStalePartials(in: FileManager.default.temporaryDirectory)
+        refresh()
+    }
 
     /// The model chats use: the one picked in Settings, else the first verified one.
     var active: Installed? {
@@ -264,8 +268,9 @@ final class OnDeviceModel {
     }
 
     /// The one install path for both sources: free-space check, files fetched one by one (a file
-    /// already there at the right size and hash is kept, so a stopped download resumes), each
-    /// SHA-256 checked before it's moved into place, then the receipt that makes it count.
+    /// already there at the right size and hash is kept, so downloading again after a stop
+    /// fetches only the files still missing; a file cut off part-way starts over), each SHA-256
+    /// checked before it's moved into place, then the receipt that makes it count.
     private func install(id: String, kind: OnDeviceModelKind, files: [ModelBundle.File], source: String,
                          fetch: (ModelBundle.File) async throws -> URL) async throws {
         let listing = ModelBundle(id: id, modelType: kind.modelType, totalBytes: 0, files: files)

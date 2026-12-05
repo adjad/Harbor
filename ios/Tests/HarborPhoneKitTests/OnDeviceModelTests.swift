@@ -223,6 +223,19 @@ private func webDownload(port: Int, maxBytes: Int64 = 11, allowedHosts: [String]
     #expect(StubProtocol.requests(port: port).count == 1)
 }
 
+@Test func partialsLeftByAKilledAppAreRemoved() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("harbor-partials-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let stale = directory.appendingPathComponent("harbor-download-\(UUID().uuidString)")
+    let other = directory.appendingPathComponent("photo-upload.jpg")
+    try Data("half a model".utf8).write(to: stale)
+    try Data("keep".utf8).write(to: other)
+    VerifiedFileDownloader.removeStalePartials(in: directory)
+    #expect(!FileManager.default.fileExists(atPath: stale.path))
+    #expect(FileManager.default.fileExists(atPath: other.path))
+}
+
 @Test func webDownloadStopsPastTheListedSize() async throws {
     await #expect(throws: VerifiedFileDownloader.Failure.oversized) {
         _ = try await webDownload(port: 18_902) { _ in StubReply(status: 200, body: Data("hello world, and more".utf8)) }
