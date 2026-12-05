@@ -27,6 +27,8 @@ enum AskRecallChecks {
         // The seeded brief turn was never typed.
         check(AskRecall.history(userTurns: ["Daily summary", "Real question"]) == ["Real question"], "no seeded Daily summary")
         check(AskRecall.history(userTurns: ["Daily summary"]) == [], "a chat of only the seeded turn recalls nothing")
+        check(AskRecall.history(userTurns: ["Daily summary", "Real question", "Daily summary"]) == ["Daily summary", "Real question"],
+              "a Daily summary typed later is a real question")
         let many = (1...80).map { "q\($0)" }
         let capped = AskRecall.history(userTurns: many)
         check(capped.count == AskRecall.limit && capped.first == "q80" && capped.last == "q31", "at most the newest fifty")

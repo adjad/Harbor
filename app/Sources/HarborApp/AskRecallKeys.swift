@@ -46,7 +46,9 @@ struct AskRecallKeys: NSViewRepresentable {
         private func start() {
             guard monitor == nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                self?.handle(event) ?? event
+                // handle returns nil to swallow the arrow; only a gone view passes it on.
+                guard let self else { return event }
+                return self.handle(event)
             }
         }
 

@@ -40,11 +40,14 @@ struct AskRecall: Equatable {
 
     /// The questions in a chat's user turns (oldest first, as the chat holds
     /// them), newest first: trimmed, without the attachment marker the transcript
-    /// keeps in place of an attachment, no blanks, not the seeded Daily summary turn, no question repeated straight
-    /// after itself, at most `limit`.
+    /// keeps in place of an attachment, no blanks, not the Daily summary turn Brief
+    /// seeds as a chat's first question (one typed later stays), no question
+    /// repeated straight after itself, at most `limit`.
     static func history(userTurns: [String]) -> [String] {
         var result: [String] = []
-        for raw in userTurns.reversed() {
+        var turns = userTurns
+        if turns.first?.trimmingCharacters(in: .whitespacesAndNewlines) == dailySummaryQuestion { turns.removeFirst() }
+        for raw in turns.reversed() {
             var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if let marker = QueuedPrompt.historyMarkers.first(where: { text.hasSuffix(" " + $0) }) {
                 text = String(text.dropLast(marker.count + 1)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -53,7 +56,7 @@ struct AskRecall: Equatable {
             if let marker = serviceMarkers.first(where: { text.hasSuffix("\n" + $0) }) {
                 text = String(text.dropLast(marker.count + 1)).trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            guard !text.isEmpty, text != dailySummaryQuestion, result.last != text else { continue }
+            guard !text.isEmpty, result.last != text else { continue }
             result.append(text)
             if result.count == limit { break }
         }
