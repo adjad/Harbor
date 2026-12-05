@@ -175,9 +175,10 @@ def test_plain_programs_stay_grantable(cmd):
 
 # diskutil under full access: (command, a permanent delete, tier). The erasing
 # verbs are refused outright (tests/test_rc3_dangerous_commands.py); the rest
-# that lose data (a volume, volume group or snapshot deleted, partitions split
-# or merged) and every spelling the refusal misses (`quiet`, the `ap` short
-# name) ask every time; reads, mounts and the non-destructive resizes run.
+# that lose data (a volume, volume group, snapshot or RAID set deleted,
+# partitions split or merged, a container or RAID set made over the disks
+# named) and every spelling the refusal misses (`quiet`, the `ap` short name)
+# ask every time; reads, mounts and the non-destructive resizes run.
 _DISKUTIL = [
     ("diskutil list", False, "ALLOW"),
     ("diskutil list -plist external physical", False, "ALLOW"),
@@ -204,6 +205,11 @@ _DISKUTIL = [
     ("diskutil appleRAID list", False, "ALLOW"),
     ("diskutil cs list", False, "ALLOW"),
     ("diskutil coreStorage info disk4s2", False, "ALLOW"),
+    ("diskutil listRAID", False, "ALLOW"),
+    ("diskutil checkRAID", False, "ALLOW"),
+    ("diskutil apfs addVolume disk4 APFS Spare", False, "ALLOW"),
+    ("diskutil apfs convert disk4s2", False, "ALLOW"),
+    ("diskutil rename disk4s1 createMe", False, "ALLOW"),
     # Lose data and are not refused: asked every time.
     ("diskutil apfs deleteSnapshot disk4s1 -name nightly", True, "CONFIRM"),
     ("DISKUTIL APFS DELETESNAPSHOT disk4s1 -xid 42", True, "CONFIRM"),
@@ -215,6 +221,15 @@ _DISKUTIL = [
     ("diskutil quiet eraseDisk APFS Blank disk4", True, "CONFIRM"),
     ("diskutil quiet secureErase 0 disk4", True, "CONFIRM"),
     ("diskutil quiet apfs deleteContainer disk4", True, "CONFIRM"),
+    # A RAID set destroyed by its older name, and a container or RAID set made
+    # over the disks named, which erases what they held.
+    ("diskutil destroyRAID disk6", True, "CONFIRM"),
+    ("diskutil apfs createContainer disk4s2", True, "CONFIRM"),
+    ("diskutil ap createContainer disk4s2", True, "CONFIRM"),
+    ("diskutil apfs create disk4 Blank", True, "CONFIRM"),
+    ("diskutil appleRAID create stripe Set JHFS+ disk4 disk5", True, "CONFIRM"),
+    ("diskutil ar create mirror Set JHFS+ disk4 disk5", True, "CONFIRM"),
+    ("diskutil createRAID stripe Set JHFS+ disk4 disk5", True, "CONFIRM"),
     # Refused outright, and a permanent delete too.
     ("diskutil eraseDisk APFS Blank disk4", True, "DENY"),
     ("diskutil eraseVolume APFS Blank disk4s1", True, "DENY"),

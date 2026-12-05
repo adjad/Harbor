@@ -910,11 +910,16 @@ _DESTRUCTIVE_SHELL = [
     # from git precisely because the files were never tracked.
     r"\bgit\s+clean\s+-[a-zA-Z]*[dx]",
     # diskutil verbs that lose data (man diskutil): erasing a disk or volume,
-    # repartitioning, splitting or merging partitions, and deleting a volume,
-    # volume group, container, RAID set or snapshot. It also reads them after
-    # `quiet` and under `ap`, two spellings the outright refusal misses.
+    # repartitioning, splitting or merging partitions, deleting a volume,
+    # volume group, container, RAID set (destroyRAID too) or snapshot, and
+    # creating an APFS container or a RAID set (apfs create, createContainer,
+    # appleRAID create, createRAID), which takes over the disks named. It also
+    # reads them after `quiet` and under `ap`, two spellings the outright
+    # refusal misses.
     r"\bdiskutil\s+(?:quiet\s+)?(?:(?:apfs|ap|appleRAID|ar|coreStorage|cs)\s+(?:delete|erase)\w*"
-    r"|erase\w*|reformat|secureErase|partitionDisk|splitPartition|mergePartitions|zeroDisk|randomDisk)\b",
+    r"|(?:apfs|ap)\s+create(?:Container)?|(?:appleRAID|ar)\s+create"
+    r"|erase\w*|reformat|secureErase|partitionDisk|splitPartition|mergePartitions|zeroDisk|randomDisk"
+    r"|destroyRAID|createRAID)\b",
 ]
 
 
