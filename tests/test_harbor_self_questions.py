@@ -401,13 +401,62 @@ def test_full_access_after_the_routine_hold(monkeypatch):
 
 def test_auto_add_combines_with_routine_actions(monkeypatch):
     _access(monkeypatch, full=True, held=False)
-    monkeypatch.setattr(harbor_about, "_auto_add_on", lambda: True)
+    _gate(monkeypatch, "add")   # an older yes, before "add_more" was named
     text = harbor_about.privacy()
     assert ("On my own I may add a time-sensitive event or deadline from an iMessage to your Calendar or Reminders, a reminder to reply to an email in a Google account you linked, and a held hour on my own Day plan "
             "(you let me act for you); and reminders or Tentative holds in Harbor's own schedule, from your routine, "
             "and tell you "
             "each time.") in text
     assert CALENDAR_PROMISE not in text
+
+
+def _gate(monkeypatch, *covers):
+    """"Let Harbor act for me" as a yes naming exactly `covers` (acting.enabled)."""
+    from service.proactive import acting
+    monkeypatch.setattr(acting, "enabled", lambda action=None: bool(covers) and (action is None or action in covers))
+    monkeypatch.setattr(harbor_about, "_auto_add_on", lambda: bool(covers))
+
+
+def test_a_yes_to_add_more_says_texts_group_chats_and_verified_email_are_added(monkeypatch):
+    # Every yes given today covers "add_more" (acting.KIND_KEYS["add"]): autoadd
+    # then adds from SMS/RCS, group chats and, with MAIL_ACTS, a verified email.
+    from service.proactive import autoadd
+    _access(monkeypatch, full=True, learning=False)
+    _gate(monkeypatch, "add", "add_more")
+    assert autoadd.MAIL_ACTS is True
+    for text in (harbor_about.privacy(), harbor_about.overview(), harbor_about.leaves()):
+        assert "For a date in an email I show a card" not in text
+        assert "SMS or RCS" in text and "group chat" in text
+        assert "an email from someone you know that Google verified" in text
+        assert "For any other date in an email I show a card and wait for your tap." in text
+    # Combined with routine actions, the fragment names them too.
+    _access(monkeypatch, full=True, held=False)
+    text = harbor_about.privacy()
+    assert ("On my own I may add a time-sensitive event or deadline from an iMessage, a text, a group chat "
+            "or a verified email to your Calendar or Reminders") in text
+    # Email switched off in autoadd: texts are still added, email waits for a tap.
+    monkeypatch.setattr(autoadd, "MAIL_ACTS", False)
+    _access(monkeypatch, full=True, learning=False)
+    text = harbor_about.privacy()
+    assert "SMS or RCS" in text and "Google verified" not in text
+    assert "For a date in an email I show a card and wait for your tap." in text
+
+
+def test_an_older_yes_to_add_only_keeps_the_imessage_wording(monkeypatch):
+    _access(monkeypatch, full=True, learning=False)
+    _gate(monkeypatch, "add")
+    text = harbor_about.privacy()
+    assert "from an iMessage with a saved contact" in text
+    assert "For a date in an email I show a card and wait for your tap." in text
+    assert "SMS or RCS" not in text and "Google verified" not in text
+    # Unreadable: the wider claim, never "email always waits".
+    from service.proactive import acting
+
+    def broken(action=None):
+        raise RuntimeError("gate unreadable")
+    monkeypatch.setattr(acting, "enabled", broken)
+    text = harbor_about.privacy()
+    assert "SMS or RCS" in text and "For a date in an email I show a card" not in text
 
 
 def test_cant_tell_says_the_cautious_version(monkeypatch):

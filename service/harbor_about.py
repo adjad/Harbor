@@ -336,10 +336,10 @@ def _attention_state() -> tuple[str, bool] | None:
 
 _SEND_OK = "Before anything is sent, I show it to you and wait for your OK."
 _CALENDAR_OK = "Before anything is sent, or your calendar changes, I show it to you and wait for your OK."
-_AUTO_ADD = ("Because you let me act for you, I may add a time-sensitive event or deadline from an iMessage with a "
-             "saved contact to your Calendar or Reminders on my own, add a reminder to reply when someone you email "
+_AUTO_ADD = ("Because you let me act for you, I may add a time-sensitive event or deadline from {source} "
+             "to your Calendar or Reminders on my own, add a reminder to reply when someone you email "
              "asked you something by email over a day ago, in a Google account you linked, and hold a free hour on my own Day plan (never on your calendar) "
-             "for work due soon, then tell you, with Undo. For a date in an email I show a card and wait for your tap.")
+             "for work due soon, then tell you, with Undo. {email}")
 _ROUTINE = {
     "held": ("For your first few days I only suggest reminders from your routine. After that I may "
              "add a reminder or a Tentative hold in Harbor's own schedule on my own and tell you, with Undo."),
@@ -353,6 +353,40 @@ _ROUTINE = {
 _CAUGHT = "what Caught for you finds in your mail and messages"
 
 
+def _auto_add_more() -> tuple[bool, bool]:
+    """(texts, email): whether the yes also names "add_more" (acting.ACTIONS),
+    so autoadd adds from a green-bubble text or a group-chat line from a saved
+    contact, and, while autoadd.MAIL_ACTS is on, from an email that passes its
+    mail proof. Every yes given now names it (acting.KIND_KEYS["add"]); an
+    older yes named only "add". Unreadable: say it may (claim no more waiting)."""
+    try:
+        from service.proactive import acting, autoadd
+        more = acting.enabled("add_more")
+        return more, more and autoadd.MAIL_ACTS is True
+    except Exception:  # noqa: BLE001
+        return True, True
+
+
+def _auto_add_lines() -> tuple[str, str]:
+    """(full sentence, fragment) for proactive auto-add, by what the yes names."""
+    texts, email = _auto_add_more()
+    if not texts:
+        source, short = "an iMessage with a saved contact", "an iMessage"
+    elif not email:
+        source = "an iMessage, a text (SMS or RCS) or a group chat message from a saved contact"
+        short = "an iMessage, a text or a group chat"
+    else:
+        source = ("an iMessage, a text (SMS or RCS) or a group chat message from a saved contact, or from "
+                  "an email from someone you know that Google verified")
+        short = "an iMessage, a text, a group chat or a verified email"
+    tail = ("For any other date in an email I show a card and wait for your tap." if email else
+            "For a date in an email I show a card and wait for your tap.")
+    return (_AUTO_ADD.format(source=source, email=tail),
+            f"a time-sensitive event or deadline from {short} to your "
+            "Calendar or Reminders, a reminder to reply to an email in a Google account you linked, and a held hour on my "
+            "own Day plan (you let me act for you)")
+
+
 def _automatic_adds() -> tuple[str, list[tuple[str, str, bool]]]:
     """(write mode, the automatic Calendar/Reminders writers that may act now)
     as (full sentence, fragment for a combined sentence, cautious). Every
@@ -363,9 +397,7 @@ def _automatic_adds() -> tuple[str, list[tuple[str, str, bool]]]:
     mode = _write_mode()
     adds: list[tuple[str, str, bool]] = []
     if _auto_add_on():
-        adds.append((_AUTO_ADD, "a time-sensitive event or deadline from an iMessage to your "
-                                "Calendar or Reminders, a reminder to reply to an email in a Google account you linked, and a held hour on my "
-                                "own Day plan (you let me act for you)", False))
+        adds.append((*_auto_add_lines(), False))
     routine = _routine_state()
     if mode == "unknown" and routine != "off":
         routine = "unknown"
