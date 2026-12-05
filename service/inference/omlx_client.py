@@ -518,6 +518,12 @@ def _sampling_fields(client, model: str | None = None, *,
             from service.setup.catalog import GEMMA_E2B_MTP
             profile = {key: value for key, value in GEMMA_E2B_MTP.engine_profile.items()
                        if key in ("temperature", "top_p", "top_k")}
+            # A temperature given to llama-server at launch (HARBOR_ENGINE_TEMPERATURE,
+            # linux/harbor_shell/launcher.py) is for requests that name none: Gemma's
+            # catalog temperature is not sent over it. The person's own still is.
+            import os
+            if (os.environ.get("HARBOR_ENGINE_TEMPERATURE") or "").strip():
+                profile.pop("temperature", None)
     elif not (managed and getattr(provider, "omlx_health", True)):
         return {}
     try:

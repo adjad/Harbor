@@ -213,6 +213,26 @@ def test_on_the_linux_engine_a_calls_own_value_and_then_the_persons_still_win():
     assert all((b["temperature"], b["top_p"], b["top_k"]) == (0.2, 0.95, 32) for b in bodies)
 
 
+def test_a_temperature_set_for_the_linux_engine_at_launch_is_not_overridden(monkeypatch):
+    # HARBOR_ENGINE_TEMPERATURE starts llama-server with that temperature for requests
+    # that name none (the package's smoke test uses 0). Gemma's catalog temperature must
+    # not be sent over it; its top-p and top-k still are, and the person's own setting
+    # and a call's own value still win.
+    monkeypatch.setenv("HARBOR_ENGINE_TEMPERATURE", "  ")      # blank is unset
+    assert all(b["temperature"] == 0.8 for b in _sent_bodies(_LINUX, model=_GEMMA_LINUX))
+    monkeypatch.setenv("HARBOR_ENGINE_TEMPERATURE", "0")
+    bodies = _sent_bodies(_LINUX, model=_GEMMA_LINUX)
+    assert [_items(b) for b in bodies] == [
+        [("model", _GEMMA_LINUX), ("messages", _HI), ("max_tokens", 64), ("stream", stream),
+         ("top_p", 0.95), ("top_k", 64)]
+        for stream in (False, True)]
+    bodies = _sent_bodies(_LINUX, model=_GEMMA_LINUX, temperature=0.3)
+    assert all(b["temperature"] == 0.3 for b in bodies)
+    A.save({"sampling": {"temperature": 0.6}})
+    bodies = _sent_bodies(_LINUX, model=_GEMMA_LINUX)
+    assert all(b["temperature"] == 0.6 for b in bodies)
+
+
 def test_another_model_on_the_linux_engine_gets_no_gemma_profile():
     # A model set by hand with HARBOR_ENGINE_MODEL: Harbor knows no profile for it, so
     # only the person's own settings are sent and llama-server's defaults do the rest.
