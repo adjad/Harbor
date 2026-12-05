@@ -138,6 +138,7 @@ def _text_policy_problem(to: str, draft: str) -> str | None:
 
 _TEXT_NOT_SENT = "(the message was NOT sent: "
 _TEXT_UNCONFIRMED = "Messages didn't confirm the text. Check Messages before trying again."
+_TEXT_NOT_DELIVERED = "Messages shows it as Not Delivered. Check Messages before trying again."
 
 
 def _text_problem(result) -> str:
@@ -157,10 +158,10 @@ async def _text_reply(card: dict, draft: str) -> dict:
     """The send_message_draft core: a literal handle, the policy floor, and a
     human-reviewed body. A text handed to Messages without delivery evidence ends as
     "handed_over" (ok, not a failure, not a confirmed send); an unconfirmed send is
-    "unknown", never "failed".
+    "unknown", never "failed"; one Messages marked Not Delivered is "not_delivered".
     Anything but a sent text carries `error`, a sentence the card can show."""
     from service.tools.action_tools import human_reviewed_content, send_message
-    from service.tools.registry import _literal_message_recipient, _OutboundUnknownResult
+    from service.tools.registry import _literal_message_recipient, _NotDeliveredResult, _OutboundUnknownResult
     to = _literal_message_recipient(card["action"].get("recipient"))
     if to is None:
         return {"ok": False, "status": "blocked", "error": "This card has no literal phone number or address to text."}
@@ -183,6 +184,10 @@ async def _text_reply(card: dict, draft: str) -> dict:
     if handed:
         return {"ok": True, "status": "handed_over", "result": str(result),
                 "message": MESSAGE_HANDED_OVER_LINE}
+    if type(result) is _NotDeliveredResult:
+        # Messages took it and marked it failed: the next step is in Messages (its own
+        # Send as Text Message), never the same send again from this card.
+        return {"ok": False, "status": "not_delivered", "result": str(result), "error": _TEXT_NOT_DELIVERED}
     return {"ok": False, "status": "unknown" if unknown else "failed", "result": str(result),
             "error": _TEXT_UNCONFIRMED if unknown else _text_problem(result)}
 
@@ -304,6 +309,10 @@ async def fire(card_id: str, draft: str | None = None, recipient: str | None = N
             return {"ok": False, "status": "blocked", "error": "The message is empty."}
         if len(words) > 5000:
             return {"ok": False, "status": "blocked", "error": "The message is too long."}
+    if action.get("locked") == "not_delivered":
+        return {"ok": False, "status": "locked",
+                "error": "Messages shows the last send as Not Delivered. Check Messages before sending again, "
+                         "or dismiss this card."}
     if action.get("locked") == "unknown" or store.locked(card, now):
         where = "Mail" if method == "email_reply" else "Messages"
         return {"ok": False, "status": "locked",
@@ -328,6 +337,12 @@ async def fire(card_id: str, draft: str | None = None, recipient: str | None = N
         current = store.card(card_id)
         if current is not None:
             current["action"]["locked"] = "unknown"
+            store.update_card(current)
+    if not ok and result.get("status") == "not_delivered" and method == "text_reply":
+        # A known outcome, so only this card is held: the conversation's other sends stay open.
+        current = store.card(card_id)
+        if current is not None:
+            current["action"]["locked"] = "not_delivered"
             store.update_card(current)
     _audit("proactive_fire", tool=method, card=card_id, account=card.get("account", ""), ok=ok,
            status=result.get("status", "succeeded" if ok else "failed"),

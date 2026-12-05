@@ -140,6 +140,31 @@ def test_a_brief_text_card_send_answers_its_chat(brief, monkeypatch):
     assert brief.cards() == ["c-mail"]
 
 
+def test_a_brief_text_card_messages_marked_not_delivered_is_never_offered_again(brief, monkeypatch):
+    from service.proactive import executor
+    monkeypatch.setattr(executor, "_text_policy_problem", lambda to, draft: None)
+    monkeypatch.setattr(executor, "_audit", lambda *a, **k: None)
+    calls = []
+
+    async def bridge(kind, payload, **_):
+        calls.append(payload)
+        return {"ok": True, "status": "succeeded", "delivery": "failed", "delivery_service": "iMessage"}
+    monkeypatch.setattr(action_tools, "app_request", bridge)
+    card = brief.store.card("c-text")
+    card["action"].update(recipient=HANDLE, draft="Yes, see you at 7!")
+    brief.store.update_card(card)
+    result = asyncio.run(executor.fire("c-text", "Yes, see you at 7!", store=brief.store, now=NOW))
+    assert result["ok"] is False and result["status"] == "not_delivered"
+    assert "Not Delivered" in result["error"] and "Try again" not in result["error"]
+    assert "Check Messages" in result["error"]
+    assert brief.cards() == ["c-mail", "c-text"] and brief.replied() == set()
+    # A second tap never resends it by the same route.
+    again = asyncio.run(executor.fire("c-text", "Yes, see you at 7!", store=brief.store, now=NOW + 5))
+    assert again["status"] == "locked" and "Not Delivered" in again["error"] and len(calls) == 1
+    # Only this card is held: a Not Delivered text is a known outcome, not an unknown one.
+    assert not brief.store.locked(card, NOW + 5)
+
+
 def test_bookkeeping_never_turns_a_sent_text_into_an_error(brief, monkeypatch):
     monkeypatch.setattr(handled, "retire", lambda *a, **k: 1 / 0)
     assert _text("sent").startswith("Message sent to ")
