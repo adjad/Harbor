@@ -1317,6 +1317,91 @@ print('external venv readable; private home and writes denied')
                     self.assertIn("older than the engine's minimum 26.2",
                                   (self.root / "relocated-engine-smoke.log").read_text())
 
+    def test_signed_builds_never_skip_the_engine_smoke(self):
+        bundle = self.fixture()
+        self.engine_fixture(bundle)
+
+        class Runner:
+            logs = self.root
+
+        with patch.object(p, "guarded", return_value=0), \
+                patch.object(p.engine_build, "_host_macos", return_value="15.5"), \
+                patch.object(p, "engine_smoke") as smoke, patch("builtins.print"):
+            with self.assertRaisesRegex(p.BuildError, "signed release must pass the engine smoke"):
+                p.relocation_smoke(Runner(), bundle, require_engine_smoke=True)
+            with self.assertRaisesRegex(p.BuildError, "must start the signed engine"):
+                release.require_engine_smoke_host(bundle)
+            smoke.assert_not_called()
+        with patch.object(p.engine_build, "_host_macos", return_value="26.2"):
+            release.require_engine_smoke_host(bundle)
+
+    def test_first_launch_note_matches_the_signature(self):
+        digest = "c" * 64
+        ad_hoc = release.first_launch_note(notarized=False, sha256=digest, repository="adjad/Harbor")
+        self.assertIn("ad-hoc signed and not notarized", ad_hoc)
+        self.assertIn(digest, ad_hoc)
+        self.assertIn("gh attestation verify <path to the ZIP> -R adjad/Harbor", ad_hoc)
+        self.assertIn("Open Anyway", ad_hoc)
+        self.assertIn("xattr -dr com.apple.quarantine", ad_hoc)
+        notarized = release.first_launch_note(notarized=True, sha256="", repository="adjad/Harbor")
+        self.assertIn("notarized by Apple", notarized)
+        self.assertIn("asks once more", notarized)
+        for text in ("Open Anyway", "quarantine", "will block it"):
+            self.assertNotIn(text, notarized)
+        with self.assertRaisesRegex(p.BuildError, "SHA-256"):
+            release.first_launch_note(notarized=False, sha256="not-a-digest", repository="adjad/Harbor")
+
+    def test_dry_run_preflight_needs_signing_credentials_but_no_github(self):
+        args = Namespace(allow_dirty=False, test_python=None, offline=False, output=self.root)
+        env = {name: "x" for name in release.DRY_RUN_SECRETS}
+        env["HARBOR_SIGNING_IDENTITY"] = "Developer ID Application: Example (TEAMID1234)"
+        self.assertNotIn("GH_TOKEN", release.DRY_RUN_SECRETS)
+        release.dry_run_preflight(args, env)
+        with self.assertRaisesRegex(p.BuildError, "HARBOR_APPLE_KEY_ID"):
+            release.dry_run_preflight(args, {k: v for k, v in env.items() if k != "HARBOR_APPLE_KEY_ID"})
+        with self.assertRaisesRegex(p.BuildError, "Developer ID Application"):
+            release.dry_run_preflight(args, dict(env, HARBOR_SIGNING_IDENTITY="Apple Development: x"))
+        with self.assertRaisesRegex(p.BuildError, "preview"):
+            release.dry_run_preflight(Namespace(**dict(vars(args), allow_dirty=True)), env)
+
+    def test_plist_purpose_strings_and_store_keys(self):
+        info = p.plist(dict(self.meta, preview=False))
+        self.assertEqual(info["LSApplicationCategoryType"], "public.app-category.productivity")
+        self.assertEqual(info["NSHumanReadableCopyright"], "Copyright © 2026 The Harbor Authors. Apache License 2.0.")
+        self.assertNotIn("ITSAppUsesNonExemptEncryption", info)     # a store build declares it, not this one
+        microphone = info["NSMicrophoneUsageDescription"]
+        self.assertNotIn("never sends", microphone)
+        self.assertIn("cloud model you chose", microphone)
+        self.assertIn("Harbor keeps no recording.", microphone)
+        for key in ("NSDesktopFolderUsageDescription", "NSDocumentsFolderUsageDescription",
+                    "NSDownloadsFolderUsageDescription"):
+            self.assertTrue(info[key])
+        self.assertIn("Let Harbor act for me", info["NSCalendarsFullAccessUsageDescription"])
+        self.assertIn("Contacts", info["NSAppleEventsUsageDescription"].replace("contacts", "Contacts"))
+
+    def test_licence_files_are_required_in_release_and_recorded_in_previews(self):
+        bundle = self.fixture()
+        root = self.root / "repository"
+        root.mkdir()
+        (root / "LICENSE").write_text("Apache License")
+        with patch.object(p, "ROOT", root), patch.object(p.engine_licenses, "write_runtime_notices") as runtime, \
+                patch("sys.stderr"):
+            with self.assertRaisesRegex(p.BuildError, "NOTICE, THIRD_PARTY_NOTICES.md"):
+                p.stage_licences(bundle, dict(self.meta))
+            preview = dict(self.meta, preview=True)
+            p.stage_licences(bundle, preview)
+        runtime.assert_called()
+        self.assertEqual(preview["licenses"]["files"], ["LICENSE"])
+        self.assertEqual(preview["licenses"]["missing"], ["NOTICE", "THIRD_PARTY_NOTICES.md"])
+        self.assertTrue((bundle / "Contents/Resources/Licenses/LICENSE").is_file())
+        with patch.object(p.engine_licenses, "validate_runtime"):
+            p.validate_licences(bundle, preview)
+            with self.assertRaisesRegex(p.BuildError, "Release bundle lacks licence files"):
+                p.validate_licences(bundle, dict(preview, preview=False))
+            (bundle / "Contents/Resources/Licenses/LICENSE").unlink()
+            with self.assertRaisesRegex(p.BuildError, "Missing bundled licence file"):
+                p.validate_licences(bundle, preview)
+
     def test_release_notes_say_when_the_engine_smoke_was_skipped(self):
         meta = dict(self.meta, preview=False, engine={"minimum_macos": "26.2"})
         skipped = dict(meta, engine_smoke={"mode": "skip", "reason": "host macOS 15.5 is older than the engine's minimum 26.2"})
@@ -2708,7 +2793,13 @@ print('external venv readable; private home and writes denied')
         self.assertIn("release-ad-hoc --output dist/candidate", job)
         self.assertIn("HARBOR_AD_HOC_RELEASE_APPROVED: 'true'", job)
         self.assertNotIn("gh release create", job)
-        self.assertNotIn("*.zip", job)
+        # The only ZIP the job names is the one it attests before release-ad-hoc publishes it.
+        self.assertEqual(job.count("*.zip"), 1)
+        attest = self.workflow_step(job, "Attest the app ZIP before it is published")
+        self.assertIn("subject-path: dist/candidate/*.zip", attest)
+        self.assertRegex(attest, r"uses: actions/attest@[0-9a-f]{40} # v")
+        self.assertLess(job.index("Attest the app ZIP before it is published"),
+                        job.index("- name: Publish verified ad-hoc assets"))
 
 
     def workflow_job(self, workflow, job):

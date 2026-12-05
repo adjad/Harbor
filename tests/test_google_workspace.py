@@ -335,7 +335,17 @@ class BundledUV(unittest.TestCase):
              patch.object(G.shutil, "which", return_value=str(self.path_uvx)), \
              patch.object(G, "_UVX_FALLBACKS", (str(self.brew),)):
             self.assertEqual(G.find_uvx(), str(self.bundled))
-            self.bundled.chmod(0o644)              # not executable: skipped
+            # A packaged app never falls back to a uvx it did not ship.
+            self.bundled.chmod(0o644)              # not executable
+            self.assertEqual(G.find_uvx(), "")
+            self.bundled.unlink()
+            self.assertEqual(G.find_uvx(), "")
+            result = asyncio.run(G.enable("id.apps.googleusercontent.com", "s", "a@example.com"))
+            self.assertFalse(result["ok"])
+            self.assertIn("Reinstall Harbor", result["error"])
+        # A source checkout (no bundle): PATH, then the install places.
+        with patch.object(G, "BUNDLED_UVX", None), \
+             patch.object(G.shutil, "which", return_value=str(self.path_uvx)):
             self.assertEqual(G.find_uvx(), str(self.path_uvx))
         with patch.object(G, "BUNDLED_UVX", None), patch.object(G.shutil, "which", return_value=None), \
              patch.object(G, "_UVX_FALLBACKS", (str(self.root / "absent/uvx"), str(self.brew))):
@@ -390,6 +400,14 @@ class BundledUV(unittest.TestCase):
         self.assertEqual(servers["google_workspace"]["command"], str(self.bundled))
         self.assertEqual(servers["google_workspace"]["env"]["UV_TOOL_DIR"], G.uv_env()["UV_TOOL_DIR"])
         self.assertEqual(servers["other"], {"command": "npx", "env": {}})
+        # A packaged app whose own uvx is missing still never runs a uvx from PATH.
+        cfg.write_text(json.dumps({"servers": {"google_workspace": {
+            "command": "/opt/homebrew/bin/uvx", "args": ["--from", G.PACKAGE, "workspace-mcp"]}}}))
+        self.bundled.unlink()
+        with patch.object(G, "CONFIG_PATH", cfg), patch.object(G, "BUNDLED_UVX", self.bundled):
+            G.ensure_env()
+        self.assertEqual(json.loads(cfg.read_text())["servers"]["google_workspace"]["command"],
+                         str(self.bundled))
         # A hand-written, non-uvx entry is never repointed.
         cfg.write_text(json.dumps({"servers": {"google_workspace": {"command": "/usr/local/bin/workspace-mcp"}}}))
         with patch.object(G, "CONFIG_PATH", cfg), patch.object(G, "BUNDLED_UVX", self.bundled):

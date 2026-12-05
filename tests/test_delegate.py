@@ -27,7 +27,7 @@ from service.user_hours import ALL_DAYS, WEEKDAYS, Hours  # noqa: E402
 _REAL_ROWS = freebusy._interval_rows
 _REAL_DAY_BLOCKS = freebusy._day_block_rows
 _REAL_SYNC_FACTS = freebusy._sync_facts
-STRANGER = "I can only answer people my owner has allowed."
+STRANGER = "I'm an automated assistant. I can only answer people my owner has allowed."
 NATIVE = {"Content-Type": "application/json"}
 ZONE = "America/New_York"
 CANARY = "CANARY"
@@ -348,7 +348,8 @@ def test_notes_are_kept_as_data_capped_and_never_acted_on(world):
 def test_help_and_anything_else(world):
     turn_on()
     approve()
-    assert say("help").startswith("I can help with whether Sam is free now")
+    assert say("help").startswith("I'm Harbor, Sam's automated assistant. I can help with whether Sam is free now")
+    assert other_line().startswith("I'm Harbor, Sam's automated assistant. I can only help with ")
     assert "never what's on Sam's calendar" in say("what can you do?")
     assert say("write me a poem about the sea") == other_line()
 
@@ -960,7 +961,7 @@ def test_n5_once_is_used_by_any_first_question(world):
     ask("leave a note: hello there")
     asyncio.run(engine.decide_ask(waiting_ask(), "once"))      # the waiting note isn't an answer
     asyncio.run(delegate.drain("slack"))
-    assert say("what can you do?").startswith("I can help with")     # help uses it too
+    assert say("what can you do?").startswith("I'm Harbor, Sam's automated assistant. I can help with")  # help too
     assert ask("is Sam free now?") is None
     ask("is Sam free now?", asker="U200")
     world.now += 3 * 3600                                    # stale: the grant waits for a question

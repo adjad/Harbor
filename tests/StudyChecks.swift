@@ -335,7 +335,20 @@ func studyChecks(_ check: (Bool, String) -> Void) {
     check(StudyText.problem(code: "missing").contains("Study key"), "missing asks for a Study key")
     check(StudyText.connectorIntro == "Study uses its own cloud model. Your key is kept in the Keychain and used for Study only.",
           "the connector sentence")
-    let copy = problems + [StudyText.emptyBody, StudyText.needsAccessibility, StudyText.noSchoolTabs, StudyText.nothingDue,
+    let sendsOpenRouter: String = StudyText.connectorSends(providerID: "openrouter", label: "OpenRouter")
+    let sendsGemini: String = StudyText.connectorSends(providerID: "gemini", label: "Gemini API")
+    check(sendsOpenRouter == "The course page text, assignment titles and grades Study reads are sent to OpenRouter to write your study material, under OpenRouter's terms.",
+          "the connector names who receives what Study reads")
+    check(sendsGemini.contains("sent to the Gemini API ") && sendsGemini.hasSuffix("under Google's terms."),
+          "the Gemini connector names the Gemini API and Google's terms")
+    check(StudyText.geminiFreeKey.hasPrefix("On a free Gemini API key (outside the EU, UK and Switzerland)")
+          && StudyText.geminiFreeKey.hasSuffix("Use a key with billing turned on to avoid this.")
+          && StudyText.providerAge.contains("18"),
+          "the free-key and minimum-age lines")
+    check(StudyText.aiMadeNote == "AI-made from your course pages. Check it against your materials.",
+          "study material says it was made by AI")
+    let copy = problems + [StudyText.geminiFreeKey, StudyText.providerAge, StudyText.aiMadeNote,
+                           sendsGemini, StudyText.emptyBody, StudyText.needsAccessibility, StudyText.noSchoolTabs, StudyText.nothingDue,
                            StudyText.noMaterials, StudyText.connectorIntro, StudyText.connectorFallback, StudyText.keyNotSaved,
                            StudyText.readOnlyNote, StudyText.clearConfirm, StudyText.sampleNote,
                            StudyText.removeKeyConfirm, StudyText.keyRemoved]

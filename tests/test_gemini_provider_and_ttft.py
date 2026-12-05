@@ -7,8 +7,9 @@ is read. Every transport is a fake. Covers:
 - thought signatures (`extra_content` on each tool call) captured, streamed and whole,
   and sent back unchanged on the next request of the turn, and nowhere else;
 - the shared keep-alive pool, the warm-up endpoint, the readiness proof, no-tools
-  streaming, OpenRouter's provider routing and prompt-cache mark, all only under
-  cloud-everything; everything else unchanged.
+  streaming and OpenRouter's prompt-cache mark, all only under cloud-everything;
+  OpenRouter's provider routing (latency first, no data collection) on every request;
+  everything else unchanged.
 """
 import asyncio
 import contextlib
@@ -228,9 +229,12 @@ class GeminiPayload(CloudBase):
         with self.assertRaises(EndpointConfigurationError):
             router.validate_payload({**rbody, "reasoning": {"effort": "low"}})
         self.everything(True)
-        router.validate_payload({**rbody, "provider": {"sort": "latency"}, "reasoning": {"effort": "low"}})
+        routing = {"sort": "latency", "data_collection": "deny"}
+        router.validate_payload({**rbody, "provider": routing, "reasoning": {"effort": "low"}})
         for bad in ({"reasoning_effort": "low"}, {"provider": {"sort": "price"}},
-                    {"provider": {"sort": "latency", "only": ["x"]}}):
+                    {"provider": {"sort": "latency"}},
+                    {"provider": {"sort": "latency", "data_collection": "allow"}},
+                    {"provider": {**routing, "only": ["x"]}}):
             with self.subTest(bad=bad), self.assertRaises(EndpointConfigurationError):
                 router.validate_payload({**rbody, **bad})
         other = policy.profile_from_config({**self.profile, "base_url": "https://inference.example",
@@ -845,15 +849,17 @@ class OpenRouterTTFT(CloudBase):
         self.events_for([answer("ok")], None)
         self.assertFalse(self.bodies[0]["stream"])
 
-    def test_provider_routing_only_under_the_gate(self):
+    def test_provider_routing_on_every_request(self):
+        routing = {"sort": "latency", "data_collection": "deny"}
+        self.assertEqual(policy.OPENROUTER_PROVIDER_ROUTING, routing)
         self.everything(True)
         self.events_for([answer("ok")], [TOOL])
-        self.assertEqual(self.bodies[0]["provider"], {"sort": "latency"})
+        self.assertEqual(self.bodies[0]["provider"], routing)
         self.assertEqual(self.bodies[0]["reasoning"], {"effort": "low"})
         self.everything(False)
         policy.remote_only_profile.cache_clear()
         self.events_for([answer("ok")], [TOOL])
-        self.assertNotIn("provider", self.bodies[0])
+        self.assertEqual(self.bodies[0]["provider"], routing)
 
     def test_anthropic_system_prompt_cache_mark_only_under_the_gate(self):
         self.use({"model_id": "anthropic/claude-haiku-5.5"})
