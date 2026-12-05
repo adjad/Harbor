@@ -247,6 +247,15 @@ def test_a_question_that_matches_nothing_says_so():
     assert "none matched" in table.note and "Totals above count every data row" in table.note and not table.complete
 
 
+def test_a_small_table_is_shown_whole_whatever_the_question():
+    text = "Month,Sales\nJanuary,1200\nFebruary,900\nMarch,1750\nApril,1100"
+    for question in ("Which month had the highest sales?", "What was March?"):
+        table = L.condense_table(text, "csv", question, 4000)
+        flat = table.text.replace(" | ", ",")
+        assert all(row in flat for row in ("January,1200", "February,900", "March,1750", "April,1100"))
+        assert table.complete and "Showing all 4 rows" in table.note and "none matched" not in table.note
+
+
 def test_a_general_request_shows_the_first_rows():
     table = L.condense_table(sales(), "csv", "summarize this", 2000)
     assert "order0" in table.text and "Showing the first" in table.note and "of 300 rows" in table.note
