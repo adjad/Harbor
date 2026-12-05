@@ -26,6 +26,30 @@ struct NotchSettingsApps: View {
     /// A list longer than this gets a filter field.
     static let filterAbove = 12
 
+    /// Where what Harbor reads from these apps can go. view_chats results are
+    /// personal data like Messages (service/model_only.py): a cloud model in use
+    /// gets the message text it is given to answer.
+    static let cloudNote = "When a cloud model is in use (Settings \u{203A} Models), the messages Harbor reads "
+        + "to answer you can go to that cloud provider, including other people's messages."
+
+    /// WhatsApp has no official API for a person's own account (docs/platforms.md › WhatsApp).
+    static let whatsAppNote = "WhatsApp offers no official API for an app to read your messages or send "
+        + "them for you. Harbor reads the WhatsApp app's own store and sends by opening the chat with "
+        + "WhatsApp's link and pressing Return. WhatsApp's terms may not permit this, and WhatsApp "
+        + "could restrict your account."
+
+    /// Disconnect & erase: what goes (service/platforms/api.py disconnect: the stored
+    /// messages, the chat list and choices, learned names, Keychain items) and the
+    /// copies elsewhere in Harbor that stay (PRIVACY.md lists the same ones). Only Slack
+    /// and Discord have the "People can ask Harbor" bot and its record.
+    static func eraseMessage(_ label: String) -> String {
+        let bot = label == "WhatsApp" ? "" : " and the People can ask Harbor record"
+        return "Harbor stops reading \(label), deletes the messages it kept, the chats you picked and the names "
+            + "it learned, and removes its tokens from your Keychain. \(label) itself is untouched. "
+            + "Earlier Ask chats that quoted its messages, the Learn from my use log, the action log, "
+            + "memory facts learned from them\(bot) stay: delete those separately."
+    }
+
     @MainActor
     init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
         self.model = model
@@ -83,8 +107,7 @@ struct NotchSettingsApps: View {
         if erasing == platform.id {
             NotchSettingsChrome.confirm(
                 "Disconnect \(platform.label) and erase it from Harbor?",
-                message: "Harbor stops reading \(platform.label), deletes the messages it kept and the chats you "
-                    + "picked, and removes its tokens from your Keychain. \(platform.label) itself is untouched.",
+                message: Self.eraseMessage(platform.label),
                 confirmTitle: "Erase", destructive: true,
                 confirm: {
                     erasing = nil
@@ -95,6 +118,8 @@ struct NotchSettingsApps: View {
         } else {
             statusRow(platform)
             if let note = apps.notes[platform.id] { NotchSettingsChrome.note(note) }
+            NotchSettingsChrome.note(Self.cloudNote)
+            if platform.id == "whatsapp" { NotchSettingsChrome.note(Self.whatsAppNote, tone: .warn) }
             if platform.setupKind == "full_disk_access" {
                 NotchSettingsChrome.hairline
                 accessRow(platform)
@@ -166,8 +191,8 @@ struct NotchSettingsApps: View {
         return NotchSettingsRow("Full Disk Access", help: "Harbor reads \(platform.label)'s own store on this Mac; "
                                 + "macOS asks for Full Disk Access first.", detailLines: nil) {
             Text(blocked ? "Harbor can't read \(platform.label) yet: turn on Full Disk Access for Harbor."
-                 : platform.connected ? "Harbor reads \(platform.label) on this Mac only."
-                 : "Turn this on to let Harbor read the \(platform.label) chats you pick, on this Mac only.")
+                 : platform.connected ? "Harbor reads \(platform.label)'s store on this Mac."
+                 : "Turn this on to let Harbor read the \(platform.label) chats you pick from this Mac.")
         } control: {
             HStack(spacing: 6) {
                 if blocked || !platform.connected {

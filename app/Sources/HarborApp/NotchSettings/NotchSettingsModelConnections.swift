@@ -231,17 +231,38 @@ struct NotchSettingsCloud: View {
     /// The kinds a save would send to a provider that hasn't had a yes for them
     /// (the provider changed after they were switched on): asked before saving.
     @State private var askingSave: [String] = []
+    /// The kinds already sending to the saved provider without a yes (switched on
+    /// before Harbor asked): asked once when the page opens. Cancel switches them
+    /// off and saves.
+    @State private var askingExisting: [String] = []
+    @State private var checkedExisting = false
 
     init(settings: SettingsLoader, refreshes: Bool) {
         self.settings = settings
         self.refreshes = refreshes
     }
 
+    /// Once the saved cloud settings are known, asks about any kind already on that
+    /// this provider hasn't had a yes for. Never blocks the page: it asks in place.
+    private func askAboutExisting() {
+        guard refreshes, !checkedExisting, !settings.cloudStateUnknown, !settings.cloudSaving else { return }
+        checkedExisting = true
+        guard settings.cloudConnected else { return }
+        askingExisting = CloudConsent.missing(roles: settings.cloudRoles, superModel: settings.superModelEnabled,
+                                              provider: providerKey)
+    }
+
+    /// No to kinds that were already on: switch them off and save that.
+    private func turnOffExisting(_ kinds: [String]) {
+        for kind in kinds { apply(kind, on: false) }
+        settings.connectCloud()
+    }
+
     /// The provider the page is set to, by the name the person picked.
     private var providerName: String {
-        CloudConsent.providerName(preset: settings.cloudPreset,
-                                  label: settings.cloudPresets.first(where: { $0.id == settings.cloudPreset })?.label,
-                                  baseURL: settings.cloudBaseURL)
+        let preset = settings.cloudPresets.first(where: { $0.id == settings.cloudPreset })
+        return CloudConsent.providerName(preset: settings.cloudPreset, label: preset?.label,
+                                         presetBaseURL: preset?.baseURL, baseURL: settings.cloudBaseURL)
     }
 
     private var providerKey: String {
@@ -279,11 +300,13 @@ struct NotchSettingsCloud: View {
         settings.connectCloud()
     }
 
-    private func consentConfirm(_ kinds: [String], confirm: @escaping () -> Void,
+    private func consentConfirm(_ kinds: [String], existing: Bool = false, confirm: @escaping () -> Void,
                                 cancel: @escaping () -> Void) -> some View {
-        NotchSettingsChrome.confirm(CloudConsent.title(kinds, provider: providerName),
-                                    message: CloudConsent.message(kinds, provider: providerName, gemini: isGemini),
-                                    confirmTitle: "Turn on", confirm: confirm, cancel: cancel)
+        let message = CloudConsent.message(kinds, provider: providerName, gemini: isGemini)
+        return NotchSettingsChrome.confirm(CloudConsent.title(kinds, provider: providerName),
+                                           message: existing ? CloudConsent.existingMessage(message, count: kinds.count) : message,
+                                           confirmTitle: existing ? "Keep on" : "Turn on",
+                                           confirm: confirm, cancel: cancel)
     }
 
     private var statusUnknown: Bool { settings.cloudStateUnknown || settings.cloudTestOutcomeUnknown }
@@ -317,7 +340,10 @@ struct NotchSettingsCloud: View {
         .onChange(of: providerKey) { _, _ in
             askingKind = nil
             askingSave = []
+            askingExisting = []
         }
+        .onAppear(perform: askAboutExisting)
+        .onChange(of: settings.cloudStateUnknown) { _, _ in askAboutExisting() }
     }
 
     private var header: some View {
@@ -401,6 +427,17 @@ struct NotchSettingsCloud: View {
 
     private var workloads: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if !askingExisting.isEmpty {
+                consentConfirm(askingExisting, existing: true, confirm: {
+                    CloudConsent.record(askingExisting, provider: providerKey)
+                    askingExisting = []
+                }, cancel: {
+                    let kinds = askingExisting
+                    askingExisting = []
+                    turnOffExisting(kinds)
+                })
+                NotchSettingsChrome.hairline
+            }
             if askingKind == CloudConsent.superModel {
                 consentConfirm([CloudConsent.superModel], confirm: {
                     CloudConsent.record([CloudConsent.superModel], provider: providerKey)

@@ -22,8 +22,9 @@ struct NotchSettingsModels: View {
     /// Bumped by Refresh models, so the engine rows read again too.
     @State private var engineReload = 0
     /// Set once the person has read and accepted what leaves the Mac; later turns
-    /// on skip the question. Turning it off never asks.
-    @AppStorage("HarborGeminiEverythingConsented") private var geminiEverythingConsented = false
+    /// on skip the question. Turning it off never asks. ".v2" since the disclosure
+    /// gained the free-key sentence: a yes to the older wording is asked again once.
+    @AppStorage("HarborGeminiEverythingConsented.v2") private var geminiEverythingConsented = false
 
     /// What leaves the Mac while Gemini handles everything, said before it is turned on.
     static let geminiEverythingDisclosure =

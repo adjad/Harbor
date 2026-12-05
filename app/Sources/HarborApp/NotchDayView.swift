@@ -177,7 +177,8 @@ struct NotchDayView: View {
             .accessibilityHidden(holding)
             if plan != nil && (addingTask || !model.todayTaskTitle.isEmpty) { addTaskRow.transition(.opacity) }
             ReportDraftCard(draft: today.report, title: "Report a problem with this plan",
-                            detailsLabel: "Include planner details", save: { model.saveReport(today.report) })
+                            detailsLabel: "Include planner details", save: { model.saveReport(today.report) },
+                            openLink: { NotchSettingsAbout.open($0) })
             footer
         }
         // Content fades in while the panel's height follows the same spring.

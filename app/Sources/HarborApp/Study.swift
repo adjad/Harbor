@@ -1575,8 +1575,22 @@ enum StudyText {
         return "The course page text, assignment titles and grades Study reads are sent to \(name) "
             + "to write your study material, under \(terms) terms."
     }
-    static let geminiFreeKey = "On a free Gemini API key (outside the EU, UK and Switzerland), Google may use what Harbor "
-        + "sends to improve its products, and people at Google may read it. Use a key with billing turned on to avoid this."
+    /// While Study uses this Mac's own cloud connection (no Study key yet). Study can't
+    /// tell which provider that is, so it names where it is set rather than a provider.
+    static let connectorSendsMacCloud = "The course page text, assignment titles and grades Study reads "
+        + "are sent to the cloud provider set in Settings › Models › Cloud, under its terms."
+    /// Under connectorSendsMacCloud: where a Study key, once saved, sends them instead.
+    static func connectorSendsAfterKey(providerID: String, label: String) -> String {
+        let gemini = providerID == "gemini"
+        let name = gemini ? "the Gemini API" : label
+        let terms = gemini ? "Google's" : "\(label)'s"
+        return "With a Study key saved, they go to \(name) instead, under \(terms) terms."
+    }
+    /// Word for word GeminiKeyTerms.freeTier (NotchSettings/CloudConsent.swift). A literal
+    /// here because Study.swift is also compiled on its own, without that file.
+    static let geminiFreeKey = "On a free Gemini API key, outside the EEA, Switzerland and the UK, Google may use "
+        + "what Harbor sends, including other people's mail and messages, to improve its products, and "
+        + "people at Google may read it. Use a key from a project with billing turned on."
     static let providerAge = "Each cloud provider sets its own minimum age. For the Gemini API it is 18."
     /// On every Study material header: it was written by a model, not checked by a person.
     static let aiMadeNote = "AI-made from your course pages. Check it against your materials."
@@ -1751,8 +1765,8 @@ enum StudyText {
         case "unreachable": return "Harbor couldn't reach the Study model. Check your connection and try again."
         case "bad_reply": return "The Study model sent back something Harbor couldn't use. Try again."
         case "no_private_provider":
-            return "No provider for this model promises not to keep your data. "
-                + "Pick another model or change your OpenRouter privacy setting."
+            return "OpenRouter found no provider for this model that meets Harbor's request not to keep "
+                + "your data, or the model isn't available. Pick another model."
         case "not_found": return "That isn't here anymore."
         case "google_missing": return driveConnectHint
         case "google_error": return "Google Drive didn't answer. Try again in a moment."

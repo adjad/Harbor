@@ -808,7 +808,10 @@ final class BackendManager {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         do {
-            try handle.seek(toOffset: offset)
+            // A log reset since the offset was taken (shorter file) is read from the start,
+            // so text written after the reset is not lost.
+            let size = try handle.seekToEnd()
+            try handle.seek(toOffset: offset <= size ? offset : 0)
             guard let data = try handle.readToEnd(), !data.isEmpty else { return nil }
             return String(data: data, encoding: .utf8)
         } catch {

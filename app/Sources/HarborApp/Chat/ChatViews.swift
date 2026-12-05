@@ -1136,6 +1136,8 @@ struct ChatComposer: View {
     @State private var text = ""
     @State private var image: (name: String, dataURL: String)?
     @State private var attachNote = ""
+    /// Full access asks before it turns on; "Ask before acting" never asks.
+    @State private var confirmFullAccess = false
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1181,7 +1183,11 @@ struct ChatComposer: View {
                     }
                     Menu {
                         Button { store.setFullAccess(false) } label: { Label("Ask before acting", systemImage: store.fullAccessKnown && !store.fullAccess ? "checkmark" : "") }
-                        Button { store.setFullAccess(true) } label: { Label("Full access", systemImage: store.fullAccessKnown && store.fullAccess ? "checkmark" : "") }
+                        // Turning it on asks first, in the same words as Settings › Privacy.
+                        Button {
+                            if store.fullAccessKnown && store.fullAccess { return }
+                            confirmFullAccess = true
+                        } label: { Label("Full access", systemImage: store.fullAccessKnown && store.fullAccess ? "checkmark" : "") }
                         // Applied but not saved: it lasts until Harbor restarts.
                         if let problem = store.fullAccessSaveProblem {
                             Divider()
@@ -1195,6 +1201,13 @@ struct ChatComposer: View {
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .help(store.fullAccessSaveProblem
                           ?? "Whether Harbor asks before it acts. Sending and bulk deletes always ask.")
+                    .confirmationDialog(QuickSettingsText.fullAccessConfirmTitle,
+                                        isPresented: $confirmFullAccess, titleVisibility: .visible) {
+                        Button("Turn on") { store.setFullAccess(true) }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text(QuickSettingsText.fullAccessConfirm)
+                    }
                     Spacer()
                     if busy {
                         Button(action: stop) {

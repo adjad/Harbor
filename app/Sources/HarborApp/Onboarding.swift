@@ -110,8 +110,7 @@ enum GoogleGrantNames {
         ("Slides", ["https://www.googleapis.com/auth/presentations.readonly"]),
         ("Chat", ["https://www.googleapis.com/auth/chat.messages.readonly",
                   "https://www.googleapis.com/auth/chat.spaces.readonly"]),
-        ("Tasks", ["https://www.googleapis.com/auth/tasks.readonly",
-                   "https://www.googleapis.com/auth/tasks"]),
+        ("Tasks", ["https://www.googleapis.com/auth/tasks.readonly"]),
         ("Contacts", ["https://www.googleapis.com/auth/contacts.readonly"]),
     ]
 

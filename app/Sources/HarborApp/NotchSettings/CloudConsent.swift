@@ -21,19 +21,24 @@ enum CloudConsent {
 
     /// Said under the provider when OpenRouter is chosen: it passes requests on to
     /// the model's own provider, whose rules differ.
-    static let openRouterNote = "OpenRouter passes what Harbor sends to the provider of the model you pick, "
-        + "and whether they keep it or train on it differs by provider. Your OpenRouter privacy settings "
-        + "decide which providers it may use."
+    static let openRouterNote = "OpenRouter passes what Harbor sends to the provider of the model you pick. "
+        + "Harbor asks it to use only providers that don't keep or train on it; your OpenRouter privacy "
+        + "settings can narrow that further."
 
-    /// Who the provider is, for the yes: the preset's id, or the host of a custom endpoint.
+    /// Who the provider is, for the yes: the preset and the host it is pointed at. The
+    /// endpoint can be edited under a preset, so a yes for one host never covers another.
     static func providerKey(preset: String, baseURL: String) -> String {
-        guard preset == "custom" else { return preset }
-        return "custom|" + (host(baseURL) ?? baseURL.lowercased())
+        preset + "|" + (host(baseURL) ?? baseURL.lowercased())
     }
 
-    /// The provider's name, as the person picked it: the preset's label, or the host.
-    static func providerName(preset: String, label: String?, baseURL: String) -> String {
-        if preset != "custom", let label, !label.isEmpty { return label }
+    /// The provider's name, as the person picked it: the preset's label while the
+    /// endpoint is the preset's own host, otherwise the host it is pointed at.
+    static func providerName(preset: String, label: String?, presetBaseURL: String? = nil,
+                             baseURL: String) -> String {
+        if preset != "custom", let label, !label.isEmpty,
+           presetBaseURL.map({ host($0) == host(baseURL) }) ?? true {
+            return label
+        }
         return host(baseURL) ?? "your cloud provider"
     }
 
@@ -70,6 +75,14 @@ enum CloudConsent {
         return lines.joined(separator: " ")
     }
 
+    /// The same question about kinds that were already on before Harbor asked:
+    /// says so, and that Cancel switches them off.
+    static func existingMessage(_ message: String, count: Int) -> String {
+        count > 1
+            ? "These were switched on before Harbor asked. " + message + " Cancel switches them off and saves."
+            : "This was switched on before Harbor asked. " + message + " Cancel switches it off and saves."
+    }
+
     private static func sends(_ kind: String, provider: String) -> String {
         switch kind {
         case superModel:
@@ -79,6 +92,13 @@ enum CloudConsent {
         case "research":
             return "Harbor Research sends your research questions, its web searches and the text of the "
                 + "pages it fetches to \(provider) to plan, pull out facts and write up what it found."
+        case "coding":
+            // service/research/orchestrator.py runs Research on the Coding role when
+            // Research has no model of its own.
+            return "Coding prompts and the conversation so far, which can include mail, messages "
+                + "and files Harbor quoted, go to \(provider). Harbor Research also uses it unless "
+                + "Research has its own model, so research questions, web searches and fetched page "
+                + "text go to \(provider) too."
         default:
             return "\(label(kind)) prompts and the conversation so far, which can include mail, messages "
                 + "and files Harbor quoted, go to \(provider)."
