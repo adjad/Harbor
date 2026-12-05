@@ -39,6 +39,21 @@ def test_spreadsheet_ops_into_a_folder_uses_a_default_name(tmp_path):
     assert "Spreadsheet.xlsx" in spreadsheet
 
 
+@pytest.mark.parametrize("name", ["Notes for Dr. Kim", "Plan v2.1 draft", "Release 1.2"])
+def test_a_dot_inside_a_name_without_an_extension_keeps_the_whole_name(tmp_path, name):
+    out = doc_tools.write_document(str(tmp_path / name), "Synthetic", ["one"])
+    assert (tmp_path / f"{name}.docx").exists(), out
+    spreadsheet = doc_tools.spreadsheet_ops(str(tmp_path / name), ["a"], [[1]])
+    assert (tmp_path / f"{name}.xlsx").exists(), spreadsheet
+    assert sorted(p.name for p in tmp_path.iterdir()) == [f"{name}.docx", f"{name}.xlsx"]
+
+
+def test_a_real_other_extension_is_still_replaced(tmp_path):
+    doc_tools.write_document(str(tmp_path / "notes.txt"), "Synthetic", ["one"])
+    doc_tools.spreadsheet_ops(str(tmp_path / "budget.csv"), ["a"], [[1]])
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["budget.xlsx", "notes.docx"]
+
+
 def test_text_to_speech_into_a_folder_saves_inside_it(monkeypatch, tmp_path):
     seen = {}
     monkeypatch.setattr(speech_tools.subprocess, "run",

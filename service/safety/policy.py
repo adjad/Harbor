@@ -581,6 +581,18 @@ def _speech_save_problem(args: dict) -> str | None:
     return None
 
 
+def office_output_path(target: Path, suffix: str) -> Path:
+    """The file write_document/spreadsheet_ops save for `target`: `suffix` in
+    place of a real extension ("notes.txt"), added after a name that only has a
+    dot in it ("Notes for Dr. Kim", "Plan v2.1 draft"). Shared by the tools and
+    the floor so both judge the same file."""
+    if target.suffix.lower() == suffix:
+        return target
+    if re.fullmatch(r"\.(?=[0-9]*[A-Za-z])[A-Za-z0-9]{1,5}", target.suffix):
+        return target.with_suffix(suffix)
+    return target.with_name(target.name + suffix)
+
+
 def _derived_path_operands(tool: str | None, args: dict):
     """Mirror deterministic output naming, without importing/executing tools.
 
@@ -602,9 +614,7 @@ def _derived_path_operands(tool: str | None, args: dict):
             return
         target = Path(args["path"]).expanduser()
         suffix = ".docx" if tool == "write_document" else ".xlsx"
-        if target.suffix.lower() != suffix:
-            target = target.with_suffix(suffix)
-        yield "derived output", str(target)
+        yield "derived output", str(office_output_path(target, suffix))
     elif tool == "move_path":
         if not isinstance(args.get("source"), str) or not isinstance(args.get("destination"), str):
             return

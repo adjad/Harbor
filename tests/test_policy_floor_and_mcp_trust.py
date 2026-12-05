@@ -522,7 +522,8 @@ def test_explicit_full_access_floor_override_is_unchanged(organize_policy_paths,
 # archive_files, convert_file and encrypt_file were retired, and their
 # output-naming branches left policy.py with them (no registered schema drove them).
 _DERIVED_CASES = [
-    "document", "document_upper", "sheet", "sheet_upper", "move_directory", "move_slash",
+    "document", "document_upper", "document_dotted", "sheet", "sheet_upper", "sheet_dotted",
+    "move_directory", "move_slash",
     "organize_relative", "organize_absolute", "organize_glob",
 ]
 
@@ -531,6 +532,13 @@ def _derived_fixture(source, case):
     """Pure transcription of reviewed output naming; never invoke an action."""
     path = source / "input.txt"
     path.touch()
+    if case.endswith("dotted"):
+        # A dot inside a name without an extension is not where the extension starts.
+        path = source / "Notes for Dr. Kim"
+        tool, ext = ("write_document", ".docx") if case.startswith("document") else ("spreadsheet_ops", ".xlsx")
+        args = {"path": str(path), "title": "Synthetic"} if tool == "write_document" else {
+            "path": str(path), "headers": ["Synthetic"]}
+        return tool, args, source / ("Notes for Dr. Kim" + ext)
     if case.startswith("document"):
         path = source / ("new.DOCX" if case.endswith("upper") else "new.raw")
         return "write_document", {"path": str(path), "title": "Synthetic"}, path if case.endswith("upper") else path.with_suffix(".docx")
