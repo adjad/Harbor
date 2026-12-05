@@ -458,6 +458,17 @@ def test_a_moved_due_date_still_finds_its_row(store, stored, incoming):
     assert len(rows) == 1 and rows[0]["due_ts"] == NOW + 86400 * 3
 
 
+@pytest.mark.parametrize("carried", [1, 3])
+def test_a_row_saved_under_a_dayless_id_meets_its_dated_id(store, carried):
+    """A model-read page once keyed an item without its due day; the dated id finds that row."""
+    days = [NOW + 86400 * 7 * week for week in range(3)][-carried:]
+    store.import_rows([course()], [item(aid="web:5e1f0a2b3c4d", title="Reading Quiz", due=days[-1])])
+    store.import_rows([course()], [item(aid=f"web:5e1f0a2b3c4d:{i}", title="Reading Quiz", due=d)
+                                   for i, d in enumerate(days)])
+    rows = sorted(store.assignments(), key=lambda r: r["due_ts"])
+    assert [r["due_ts"] for r in rows] == days and rows[-1]["id"] == "web:5e1f0a2b3c4d"
+
+
 def test_handed_in_work_is_never_reopened_by_a_later_looking_deadline(tmp_path):
     """A date-only page reads as 23:59, which looks like an extension; done work stays done."""
     store = StudyStore(tmp_path / "study.db")
