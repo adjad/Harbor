@@ -869,6 +869,14 @@ def _any(patterns: list[str], text: str) -> str | None:
 # action left to gate.)
 _ALWAYS_CONFIRM = {"network_active"}
 
+# Kept as a name so the card can say what matched in words: this pattern is far
+# too long to show (or to have VoiceOver read) as the others are.
+_DISKUTIL_LOSES_DATA = (
+    r"\bdiskutil\s+(?:quiet\s+)?(?:(?:apfs|ap|appleRAID|ar|coreStorage|cs)\s+(?:delete|erase)\w*"
+    r"|(?:apfs|ap)\s+create(?:Container)?|(?:appleRAID|ar)\s+(?:create|add|repairMirror)"
+    r"|erase\w*|reformat|secureErase|partitionDisk|splitPartition|mergePartitions|zeroDisk|randomDisk"
+    r"|destroyRAID|createRAID|addToRAID|repairMirror)\b")
+
 # Shell commands that DESTROY data irreversibly. Confirmed no matter what access
 # mode is set, and not liftable by a standing grant — the same treatment
 # outbound sends get, for the same reason: full_access is meant to speed up
@@ -912,13 +920,11 @@ _DESTRUCTIVE_SHELL = [
     # diskutil verbs that lose data (man diskutil): erasing a disk or volume,
     # repartitioning, splitting or merging partitions, deleting a volume,
     # volume group, container, RAID set (destroyRAID too) or snapshot, and
-    # creating an APFS container or a RAID set (apfs create, createContainer,
-    # appleRAID create, createRAID), which takes over the disks named. It also
+    # creating an APFS container or a RAID set, or adding a disk to one (apfs
+    # create, createContainer, appleRAID create/add/repairMirror, createRAID,
+    # addToRAID, repairMirror), which takes over the disks named. It also
     # reads them after `quiet` and under `ap`.
-    r"\bdiskutil\s+(?:quiet\s+)?(?:(?:apfs|ap|appleRAID|ar|coreStorage|cs)\s+(?:delete|erase)\w*"
-    r"|(?:apfs|ap)\s+create(?:Container)?|(?:appleRAID|ar)\s+create"
-    r"|erase\w*|reformat|secureErase|partitionDisk|splitPartition|mergePartitions|zeroDisk|randomDisk"
-    r"|destroyRAID|createRAID)\b",
+    _DISKUTIL_LOSES_DATA,
 ]
 
 
@@ -4447,9 +4453,11 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
     if destructive:
         if read_only():
             return Decision(Tier.DENY, "view-only mode: deleting is disabled")
+        shown = ("a diskutil verb that erases, deletes or takes over a disk, volume or snapshot"
+                 if destructive == _DISKUTIL_LOSES_DATA else destructive)
         return Decision(Tier.CONFIRM,
                         f"⚠ This permanently deletes files and cannot be undone "
-                        f"(matched {destructive}). It does NOT go to the Trash. "
+                        f"(matched {shown}). It does NOT go to the Trash. "
                         f"Check the command before allowing it.")
 
     if category in _ALWAYS_CONFIRM:

@@ -180,6 +180,12 @@ def test_plain_programs_stay_grantable(cmd):
 # set made over the disks named) ask every time; reads, mounts and the
 # non-destructive resizes run.
 _DISKUTIL = [
+    ("diskutil repairMirror disk6 disk7", True, "CONFIRM"),
+    ("diskutil appleRAID repairMirror disk6 disk7", True, "CONFIRM"),
+    ("diskutil ar add member disk7 disk6", True, "CONFIRM"),
+    ("diskutil addToRAID spare disk7 disk6", True, "CONFIRM"),
+    ("diskutil ar remove disk7 disk6", False, "ALLOW"),
+    ("diskutil enableRAID mirror disk4s2", False, "ALLOW"),
     ("diskutil list", False, "ALLOW"),
     ("diskutil list -plist external physical", False, "ALLOW"),
     ("diskutil quiet list", False, "ALLOW"),
@@ -264,6 +270,9 @@ def test_diskutil_asks_before_it_deletes_and_no_grant_covers_it(cmd, destructive
     assert bool(policy.is_destructive_shell(cmd)) is destructive, cmd
     assert not grants.is_grantable("run_shell", {"cmd": cmd}), cmd
     assert decide("run_shell", cmd).tier.name == tier, cmd
+    if destructive and tier == "CONFIRM":
+        # The card says what matched in words, never the long pattern itself.
+        assert "\\s" not in decide("run_shell", cmd).reason, cmd
     # A grant stored before diskutil left the list lifts none of them.
     monkeypatch.setattr(grants, "check", lambda *args: "allow")
     assert decide("run_shell", cmd).tier.name == tier, cmd
