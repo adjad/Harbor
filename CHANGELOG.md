@@ -17,6 +17,7 @@ All notable changes to Harbor are documented here.
 - Models downloaded after the encrypted vault is turned on no longer land inside the vault image.
 - Reset Harbor with the encrypted vault on no longer reports a failed reset because of the folders macOS itself keeps on the vault's volume.
 - The encrypted vault no longer erases the engine's old settings, key, prompt cache and log outside the vault unless the vault is proven to hold the same files or a finished move left its mark; otherwise they are left in place and a warning is logged at every start.
+- If moving the engine's state into the encrypted vault is interrupted, the next start now deletes only the files outside that are still the copy it made, and never while an older engine may be running; anything written outside since then is left in place and a warning is logged at every start.
 - Saving the vault key where a Keychain item already exists now replaces that item, so its access list trusts only Harbor instead of keeping the old item's list.
 - A damaged vault record now stops Harbor with the locked-vault message instead of a crash, and the engine's key stays a protected path for document reading even if the vault's own lookup fails.
 - If turning the encrypted vault on is interrupted, Harbor no longer deletes the vault and its key unless your plain copy is back in place, and it locks the vault on every way out of the app.
