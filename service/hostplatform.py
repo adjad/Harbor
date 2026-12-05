@@ -36,21 +36,36 @@ IS_INTEL_MAC = intel_mac()
 LINUX_GENERAL_MODEL = "gemma-4-E2B-it-qat-q4_0"
 LINUX_DEFAULT_CONTEXT = 16384
 
-# Tools that run Apple-only programs (osascript, open, say, pbcopy, mdfind,
-# screencapture, sandbox-exec...) or drive Mac apps. On Linux they are marked
-# unavailable at startup, so the model is never offered them. Mail, calendar, reminders and
-# messages tools read Harbor's own caches and stay.
-_NEEDS_MACOS = "needs macOS"
-_NEEDS_SANDBOX = "needs macOS's sandbox, which Linux does not have yet"
+# Tools a Linux Harbor cannot make do their job yet. They are marked unavailable at
+# startup (hide_mac_only_tools), so the model is never offered them, and a request that
+# can only be met by one is answered with its reason, which is therefore a whole sentence.
+# Three kinds are here:
+# - tools that run Apple-only programs (osascript, open, say, pbcopy, mdfind,
+#   screencapture, sandbox-exec) or drive Mac apps;
+# - tools whose data only the Mac app supplies: it reads Mail, Messages, Calendar,
+#   Reminders, Contacts, Notes and browser history and pushes them to this service, and
+#   it signs the person in to Google. With no app nothing ever arrives, and these tools
+#   would answer "still syncing, try again" or report an empty inbox or calendar;
+# - tools whose promise only the Mac app keeps: a reminder or timer that must ring, a
+#   draft or confirmation card that must be shown and answered.
+# What stays on Linux: the web, files, documents, arithmetic, memory and saved knowledge.
+_NOT_YET = "isn't available in the Linux build yet."
+_NEEDS_MACOS = "This needs macOS; it " + _NOT_YET
+_NEEDS_SANDBOX = "This needs macOS's sandbox; it " + _NOT_YET
+_NO_MAIL = "Mail " + _NOT_YET
+_NO_MESSAGES = "Messages " + _NOT_YET
+_NO_CONTACTS = "Contacts " + _NOT_YET.replace("isn't", "aren't")
+_NO_CALENDAR = "Calendar " + _NOT_YET
+_NO_REMINDERS = "Reminders " + _NOT_YET.replace("isn't", "aren't")
+_NO_NOTES = "Notes " + _NOT_YET.replace("isn't", "aren't")
+_NO_DAY = "The Brief and Day views need mail, calendar and reminders, which the Linux build doesn't have yet."
+_NO_PROFILE = "Harbor learns your routines from mail and calendar, which the Linux build doesn't have yet."
+_NO_STUDY = "The Study tab " + _NOT_YET
 MAC_ONLY_TOOLS = {
     "open_app": _NEEDS_MACOS,
     "quit_app": _NEEDS_MACOS,
     "run_applescript": _NEEDS_MACOS,
-    "manage_contacts": "needs Contacts on macOS",
-    "find_files": "needs Spotlight on macOS",
-    "create_note": "needs Notes on macOS",
-    "append_note": "needs Notes on macOS",
-    "delete_note": "needs Notes on macOS",
+    "find_files": _NEEDS_MACOS,
     "text_to_speech": _NEEDS_MACOS,
     "clipboard_read": _NEEDS_MACOS,
     "clipboard_write": _NEEDS_MACOS,
@@ -60,12 +75,100 @@ MAC_ONLY_TOOLS = {
     "list_running_apps": _NEEDS_MACOS,
     "window_control": _NEEDS_MACOS,
     # A timer rings through a macOS notification; on Linux it would ring unseen.
-    "set_timer": "needs macOS notifications",
-    "manage_timers": "needs macOS notifications",
+    "set_timer": "Timers " + _NOT_YET.replace("isn't", "aren't"),
+    "manage_timers": "Timers " + _NOT_YET.replace("isn't", "aren't"),
     "run_shell": _NEEDS_SANDBOX,
     "use_skill": _NEEDS_SANDBOX,
     "create_tool": _NEEDS_SANDBOX,
+    "harbor_skills": "Skills need macOS's sandbox; they aren't available in the Linux build yet.",
+    # Moving files with this tool always asks on a card, which the Linux clients cannot
+    # answer; move_path does the same job.
+    "organize_files": "Tidying a folder " + _NOT_YET,
+    # Mail.
+    "view_emails": _NO_MAIL,
+    "summarize_emails": _NO_MAIL,
+    "triage_inbox": _NO_MAIL,
+    "email_triage": _NO_MAIL,
+    "scan_subscriptions": _NO_MAIL,
+    "read_email_attachments": _NO_MAIL,
+    "save_email_attachment": _NO_MAIL,
+    "draft_email": _NO_MAIL,
+    "send_email": _NO_MAIL,
+    "reply_to_email": _NO_MAIL,
+    "forward_email": _NO_MAIL,
+    # Messages.
+    "view_messages": _NO_MESSAGES,
+    "summarize_messages": _NO_MESSAGES,
+    "draft_message": _NO_MESSAGES,
+    "send_message": _NO_MESSAGES,
+    "read_message_attachments": _NO_MESSAGES,
+    "schedule_send": _NO_MESSAGES,
+    "cancel_scheduled_send": _NO_MESSAGES,
+    "list_scheduled_sends": _NO_MESSAGES,
+    # Contacts, Notes, browser history.
+    "manage_contacts": _NO_CONTACTS,
+    "lookup_contact": _NO_CONTACTS,
+    "list_contacts": _NO_CONTACTS,
+    "contact_dates": _NO_CONTACTS,
+    "create_note": _NO_NOTES,
+    "append_note": _NO_NOTES,
+    "delete_note": _NO_NOTES,
+    "search_notes": _NO_NOTES,
+    "search_browser_history": "Browser history " + _NOT_YET,
+    # Calendar.
+    "add_calendar_event": _NO_CALENDAR,
+    "cancel_event": _NO_CALENDAR,
+    "update_event": _NO_CALENDAR,
+    "get_upcoming": _NO_CALENDAR,
+    "get_past_events": _NO_CALENDAR,
+    "find_free_time": _NO_CALENDAR,
+    "plan_meeting": _NO_CALENDAR,
+    "commit_private_meeting": _NO_CALENDAR,
+    # Reminders: one saved here would never ring.
+    "add_reminder": _NO_REMINDERS,
+    "update_reminder": _NO_REMINDERS,
+    "complete_reminder": _NO_REMINDERS,
+    "search_reminders": _NO_REMINDERS,
+    "clear_reminders": _NO_REMINDERS,
+    "clear_past_reminders": _NO_REMINDERS,
+    # The day, and what Harbor learns about the person.
+    "daily_brief": _NO_DAY,
+    "get_my_day_plan": _NO_DAY,
+    "get_recent_activity": _NO_DAY,
+    "collect_task_evidence": _NO_DAY,
+    "search_coverage": _NO_DAY,
+    "predict_my_day": _NO_PROFILE,
+    "my_patterns": _NO_PROFILE,
+    "correct_pattern": _NO_PROFILE,
+    "describe_me": _NO_PROFILE,
+    "study_make": _NO_STUDY,
+    "study_slides": _NO_STUDY,
 }
+
+# Said to the model with its list of tools, so a question about something the Linux build
+# lacks gets "not available yet" and not an invented inbox or calendar.
+LINUX_INDEX_NOTE = (
+    "This is Harbor's Linux build. Not available here yet: mail, messages, contacts, calendar, "
+    "reminders, timers, notes, browser history, the day brief, skills and controlling apps or "
+    "settings. If asked for one of these, say it is not available in the Linux build yet. "
+    "Never invent emails, events, reminders or messages, and never claim to have sent, "
+    "scheduled or changed one.")
+
+# The fixed answer to "who are you", "what can you do", "is my data private" and "how do I
+# use you" on Linux. The macOS answers (service/harbor_about.py) describe the Mac app.
+LINUX_ABOUT = (
+    "I'm Harbor, running as the Linux build. My model runs on this computer through llama.cpp; "
+    "what you ask stays here unless a question needs the web, and then only the search or the "
+    "page request goes out.\n\n"
+    "Here I can answer questions, search and read the web, check the weather and stock prices, "
+    "look up places and drive times, do arithmetic and unit and time-zone conversions, read and "
+    "write files and documents in your home folder, and remember things you ask me to keep.\n\n"
+    "Not in the Linux build yet: mail, messages, contacts, calendar, reminders, timers, notes, "
+    "the Brief and Day views, skills, and controlling apps or settings.\n\n"
+    "Ask with `harbor ask \"your question\"`, or open the window with `harbor window`.")
+
+LINUX_NO_SWITCHES = ("I can't change that myself, and the Linux build has no settings screen yet. "
+                     "Nothing was changed.")
 
 
 def mac_only_reason(tool_name: str) -> str:

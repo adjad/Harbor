@@ -349,6 +349,15 @@ def whats_new() -> str:
 )
 async def harbor_status(topic: str = "models") -> str:
     topic = (topic or "models").strip().lower().replace("-", "_").replace(" ", "_")
+    from service import hostplatform
+    if hostplatform.IS_LINUX and topic in ("sync", "accounts"):
+        return "Mail, messages, notes and accounts aren't available in the Linux build yet, so nothing syncs."
+    if hostplatform.IS_LINUX and topic == "models":
+        from service.config import role_to_model as _role
+        from service.tools.registry import routable_tool_names as _routable
+        return "\n".join([f"Answering with: {_role('agent')}",
+                          "It runs on this computer through llama.cpp, on the CPU.",
+                          f"Usable tools available: {len(_routable())}"])
     if topic == "sync":
         return _sync_report()
     if topic == "accounts":
@@ -426,7 +435,10 @@ def harbor_capabilities(query: str = "", topic: str = "") -> str:
     a general "what can you do?" gets the short live-state welcome; who /
     privacy / how-to get their topics; a question about specific abilities
     ("can you send texts?") gets the Yes/No report, honest "No" rows included."""
-    from service import harbor_about
+    from service import harbor_about, hostplatform
+    if hostplatform.IS_LINUX:
+        # Every other answer here describes the Mac app.
+        return hostplatform.LINUX_ABOUT
     if topic in harbor_about.TOPICS:
         return harbor_about.answer(topic, query)
     if harbor_about.is_general_inventory(query):

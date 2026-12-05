@@ -76,10 +76,19 @@ the terminal carries that key. Closing Harbor stops the service and then the eng
 With the real `~/.moe` the service listens on 127.0.0.1:8765, like the Mac app. With any
 other `HARBOR_HOME` it takes a free port instead.
 
+## What Harbor can do here
+
+Answer questions, search and read the web, check the weather and stock prices, look up
+places and drive times, do arithmetic and unit and time-zone conversions, read and write
+files and documents in your home folder, and remember things you ask it to keep.
+
 ## Not there yet
 
-- Mail, Calendar, Contacts, Reminders, Messages, Notes and every other part that uses
-  macOS apps or system services. Tools that need macOS are not offered to the model.
+- Mail, Messages, Contacts, Calendar, Reminders, timers, Notes, browser history and every
+  other part that uses macOS apps or system services. On a Mac the Harbor app reads these
+  and hands them to the service; there is no such reader on Linux yet. Their tools are not
+  offered to the model, and a question about one is answered with "not available in the
+  Linux build yet".
 - The notch, Brief, Day, settings, onboarding, voice, images and documents.
 - Approving actions: a request that needs confirmation is not approved.
 - Shell commands, document conversion and skills that need the macOS sandbox are

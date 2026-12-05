@@ -2869,6 +2869,10 @@ async def run_agent(
         elif own_kind := own_question(memory_query):
             from service import harbor_about
             own_text = harbor_about.own_answer(own_kind)
+        from service import hostplatform as _host
+        if own_text and _host.IS_LINUX:
+            # The fixed answers describe the Mac app (the notch, its Settings, its hotkeys).
+            own_text = _host.LINUX_NO_SWITCHES if own_kind == "switch" else _host.LINUX_ABOUT
         if own_text:
             audit("ask_own_answer", kind=own_kind)
             await emit({"type": "text", "text": own_text})

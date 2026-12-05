@@ -237,11 +237,23 @@ def test_thinking_rules_unchanged_on_macos(as_macos):
 
 # -- tools and sandboxes -----------------------------------------------------------
 
+# What a Linux Harbor offers the model: the web, files and documents, arithmetic, memory
+# and saved knowledge, and its own status.
+LINUX_TOOLS = {
+    "calculate", "convert_units", "world_time",
+    "web_search", "web_fetch", "wikipedia_summary", "get_weather", "get_stock_price",
+    "find_place", "travel_time", "route_to_arrive",
+    "list_dir", "read_file", "write_file", "move_path", "write_document", "spreadsheet_ops",
+    "remember", "recall", "forget", "search_conversations",
+    "read_knowledge", "save_knowledge", "edit_knowledge", "delete_knowledge",
+    "harbor_capabilities", "harbor_mcp", "harbor_status",
+}
+
 def test_mac_only_tools_are_hidden_on_linux(monkeypatch):
     import service.skills.tools  # noqa: F401
     import service.tools  # noqa: F401
     from service.tools.registry import REGISTRY, routable_tool_names
-    for name in [*hostplatform.MAC_ONLY_TOOLS, "calculate", "view_emails", "get_upcoming"]:
+    for name in [*hostplatform.MAC_ONLY_TOOLS, *LINUX_TOOLS]:
         monkeypatch.setattr(REGISTRY[name], "unavailable_reason", REGISTRY[name].unavailable_reason)
     monkeypatch.setattr(hostplatform, "IS_LINUX", False)
     assert hostplatform.hide_mac_only_tools() == []
@@ -249,10 +261,42 @@ def test_mac_only_tools_are_hidden_on_linux(monkeypatch):
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
     hidden = hostplatform.hide_mac_only_tools()
     assert set(hidden) == set(hostplatform.MAC_ONLY_TOOLS)
-    assert REGISTRY["open_app"].unavailable_reason == "needs macOS"
+    assert REGISTRY["open_app"].unavailable_reason == "This needs macOS; it isn't available in the Linux build yet."
+    assert REGISTRY["view_emails"].unavailable_reason == "Mail isn't available in the Linux build yet."
     routable = routable_tool_names()
     assert not (set(hostplatform.MAC_ONLY_TOOLS) & routable)
-    assert {"calculate", "view_emails", "get_upcoming"} <= routable
+    # Exactly these are offered on Linux: a tool added to the registry later must be
+    # placed on one side or the other on purpose.
+    assert {name for name in routable if not REGISTRY[name].internal} == LINUX_TOOLS
+
+
+def test_every_hidden_reason_is_a_whole_sentence():
+    # A request only a hidden tool could meet is answered with the reason itself.
+    for name, reason in hostplatform.MAC_ONLY_TOOLS.items():
+        assert reason[0].isupper() and reason.endswith(".") and "Linux build" in reason, name
+
+
+def test_the_model_is_told_what_the_linux_build_lacks(monkeypatch):
+    from service.router import model_led
+    spec = model_led.ToolSpec(name="calculate", description="invented", parameters={}, category="compute")
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    assert hostplatform.LINUX_INDEX_NOTE not in model_led.CapabilityCatalog.build([spec]).prompt()
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    for compact in (False, True):
+        assert hostplatform.LINUX_INDEX_NOTE in model_led.CapabilityCatalog.build([spec]).prompt(compact=compact)
+
+
+def test_questions_about_harbor_get_the_linux_answer(monkeypatch):
+    import asyncio
+    import service.tools  # noqa: F401
+    from service.tools import misc_t1
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    for topic in ("", "identity", "privacy", "howto"):
+        text = misc_t1.harbor_capabilities(topic=topic)
+        assert text == hostplatform.LINUX_ABOUT
+    assert "Mac" not in hostplatform.LINUX_ABOUT and "notch" not in hostplatform.LINUX_ABOUT
+    assert "Mac" not in hostplatform.LINUX_NO_SWITCHES and "notch" not in hostplatform.LINUX_NO_SWITCHES
+    assert "Linux build" in asyncio.run(misc_t1.harbor_status(topic="sync"))
 
 
 def test_mac_only_reason_names_real_tools():
@@ -264,6 +308,25 @@ def test_mac_only_reason_names_real_tools():
 
 def test_mac_only_reason_is_empty_on_macos(as_macos):
     assert all(hostplatform.mac_only_reason(name) == "" for name in hostplatform.MAC_ONLY_TOOLS)
+
+
+def test_skill_tools_are_not_offered_on_linux(monkeypatch):
+    from pathlib import Path
+    import service.skills as skills
+    from service.skills import tools as skill_tools
+    from service.tools.registry import REGISTRY
+    skill = skills.Skill(name="fixture-linux", description="invented", body="",
+                         path=Path("/nonexistent") / "fixture-linux",
+                         tools=[{"name": "fixture_linux_tool", "description": "invented", "command": "true"}])
+    try:
+        monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+        assert skill_tools.register_skill_tools({"fixture-linux": skill}) == ["fixture_linux_tool"]
+        monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+        assert skill_tools.register_skill_tools({"fixture-linux": skill}) == []
+        assert "fixture_linux_tool" not in REGISTRY
+    finally:
+        monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+        skill_tools.register_skill_tools({})
 
 
 def test_sandboxes_refuse_on_linux(as_linux):

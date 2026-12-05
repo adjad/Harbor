@@ -31,6 +31,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from service import hostplatform
 from service.identity import skill_environment
 from service.skills import sandbox, scopes
 from service.tools.registry import REGISTRY, register
@@ -352,6 +353,10 @@ def register_skill_tools(skills: dict) -> list[str]:
     for name in _registered:
         REGISTRY.pop(name, None)
     _registered.clear()
+    # Linux has no sandbox for a skill's tool yet (sandbox.refusal), so a registered tool
+    # could only refuse; none is offered there.
+    if hostplatform.IS_LINUX:
+        return []
 
     added: list[str] = []
     # Tool names already claimed in this pass, by skill: a later skill may not
