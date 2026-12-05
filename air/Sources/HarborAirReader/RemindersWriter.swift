@@ -15,6 +15,15 @@ import EventKit
 final class RemindersWriter {
     private let store = EKEventStore()
     private var timer: Timer?
+    // Main queue only. The menu's "Write Pending Reminders" can fire while a
+    // timer drain is still between its GET and its ack, and both would see
+    // the same rows.
+    private var draining = false
+    // "<queue id>|<title>" for rows saved into Reminders but not yet acked,
+    // persisted so a failed ack, a service restart or a quit between the save
+    // and the ack can't save the same row again. The title guards against a
+    // reset queue reusing an id.
+    private static let createdKey = "createdUnackedReminders"
 
     // No pre-macOS-14 fallback: this package targets macOS 14+, and the Air is
     // on a far newer OS than that. The Pro's copy still carries the old
@@ -47,27 +56,50 @@ final class RemindersWriter {
     }
 
     func drain() {
-        guard isAuthorized else { return }
+        guard isAuthorized, !draining else { return }
+        draining = true
         Config.get("reminders/pending") { [weak self] json in
-            guard let self,
-                  let list = json?["reminders"] as? [[String: Any]], !list.isEmpty
-            else { return }
+            let list = json?["reminders"] as? [[String: Any]] ?? []
+            DispatchQueue.main.async { self?.deliver(list) }
+        }
+    }
 
-            var created: [Int] = []
-            for item in list {
-                guard let id = item["id"] as? Int,
-                      let title = item["title"] as? String else { continue }
+    // The queue re-serves every unacked row (it has no lease), so delivery is
+    // made idempotent here: a row already saved is acked again, never saved
+    // again, and is forgotten only once its ack succeeds.
+    private func deliver(_ list: [[String: Any]]) {
+        let defaults = UserDefaults.standard
+        var saved = defaults.stringArray(forKey: RemindersWriter.createdKey) ?? []
+        var ack: [Int] = []
+        var keys: [String] = []
+        for item in list {
+            guard let id = item["id"] as? Int,
+                  let title = item["title"] as? String else { continue }
+            let key = "\(id)|\(title)"
+            if !saved.contains(key) {
                 let due = item["due_ts"] as? Double
-                if self.create(title: title, dueTs: due) { created.append(id) }
+                // Ack ONLY what actually saved. An unsaved row stays queued and
+                // is retried next poll.
+                guard self.create(title: title, dueTs: due) else { continue }
+                saved.append(key)
+                if saved.count > 200 { saved.removeFirst(saved.count - 200) }
+                defaults.set(saved, forKey: RemindersWriter.createdKey)
             }
-            // Ack ONLY what actually saved. An unacked row stays queued and is
-            // retried next poll; the service's hash ledger is separate and
-            // permanent, so a retry can never produce a duplicate reminder.
-            if !created.isEmpty {
-                Config.post("reminders/ack", body: ["ids": created])
-                NSLog("[HarborAirReader] created \(created.count) reminder(s)")
+            ack.append(id)
+            keys.append(key)
+        }
+        guard !ack.isEmpty else { draining = false; return }
+        Config.post("reminders/ack", body: ["ids": ack]) { [weak self] ok in
+            DispatchQueue.main.async {
+                if ok {
+                    let left = (UserDefaults.standard.stringArray(forKey: RemindersWriter.createdKey) ?? [])
+                        .filter { !keys.contains($0) }
+                    UserDefaults.standard.set(left, forKey: RemindersWriter.createdKey)
+                }
+                self?.draining = false
             }
         }
+        NSLog("[HarborAirReader] delivered \(ack.count) reminder(s)")
     }
 
     @discardableResult

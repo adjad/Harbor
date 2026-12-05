@@ -16,6 +16,8 @@ struct NotchSettingsTextMe: View {
     @State private var waitingForNumber = false
     @State private var message: String?
     @State private var messageIsError = false
+    /// The test text Send test is waiting on, by the key the service gave it.
+    @State private var followedTest: String?
 
     static let mainHelp = "Harbor sends a short text to your own phone through Messages on this Mac, "
         + "so a reminder reaches you away from the Mac. Only to the number you save here, never anyone else."
@@ -111,7 +113,7 @@ struct NotchSettingsTextMe: View {
             NotchSettingsChrome.hairline
             NotchSettingsRow("Send a test text", help: "Sends one text to \(shown.handle) within a minute.",
                              detailLines: nil) {
-                Text("\(shown.sentToday) of \(shown.dailyCap) texts sent in the last day")
+                Text(TextMeFlow.countLine(sentToday: shown.sentToday, dailyCap: shown.dailyCap))
             } control: {
                 NotchSettingsChrome.pill("Send test") { sendTest() }
                     .disabled(saving)
@@ -144,6 +146,11 @@ struct NotchSettingsTextMe: View {
         guard !saving else { return }
         state = confirmed
         if let confirmed, handleDraft.isEmpty { handleDraft = confirmed.handle }
+        let line = TextMeFlow.lineAfterCheck(message, readOK: confirmed != nil)
+        if line != message {
+            message = line
+            messageIsError = false
+        }
     }
 
     /// One change at a time; the rows show what the service confirmed. A refusal keeps the
@@ -201,10 +208,33 @@ struct NotchSettingsTextMe: View {
         guard !saving else { return }
         saving = true
         Task {
-            let queued = await HarborClient().sendTextMeTest()
-            message = queued ? TextMeFlow.testQueuedLine : TextMeFlow.testRefusedLine
-            messageIsError = !queued
+            let key = await HarborClient().sendTextMeTest()
+            message = key == nil ? TextMeFlow.testRefusedLine : TextMeFlow.testQueuedLine
+            messageIsError = key == nil
+            followedTest = key
             saving = false
+            if let key, !key.isEmpty { await followTest(key) }
+        }
+    }
+
+    /// The gates run when the test goes, not when it is queued: read the service for up to 90
+    /// seconds and replace "on its way" with what became of this test (sent, or why not).
+    private func followTest(_ key: String) async {
+        for _ in 0..<18 {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            // A newer test, a save or a refusal is on the card now: leave it.
+            guard followedTest == key, message == TextMeFlow.testQueuedLine else { return }
+            guard let read = await HarborClient().textMeState(), let test = read.lastTest, test.key == key,
+                  let outcome = TextMeFlow.testOutcome(state: test.state, reason: test.reason) else { continue }
+            guard followedTest == key, message == TextMeFlow.testQueuedLine else { return }
+            if !saving { state = read }
+            message = outcome.line
+            messageIsError = outcome.isError
+            return
+        }
+        if followedTest == key, message == TextMeFlow.testQueuedLine {
+            message = TextMeFlow.testWaitingLine
+            messageIsError = false
         }
     }
 }
@@ -218,6 +248,14 @@ extension HarborClient {
         let suggestedHandle: String
         let sentToday: Int
         let dailyCap: Int
+        /// The newest test text and what became of it (service/text_me.py status()).
+        var lastTest: TextMeTest? = nil
+    }
+
+    struct TextMeTest: Equatable {
+        let key: String
+        let state: String
+        let reason: String
     }
 
     enum TextMeReply: Equatable {
@@ -252,14 +290,16 @@ extension HarborClient {
         return .lost
     }
 
-    /// POST /assistant/text-me/test: true when a test text was queued.
-    func sendTextMeTest() async -> Bool {
+    /// POST /assistant/text-me/test: the queued test's key ("" from a service that gives none),
+    /// or nil when nothing was queued.
+    func sendTextMeTest() async -> String? {
         var req = URLRequest(url: Self.baseURL.appendingPathComponent("assistant/text-me/test"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = Data("{}".utf8)
-        guard let (_, response) = try? await URLSession.shared.data(for: req) else { return false }
-        return (response as? HTTPURLResponse)?.statusCode == 200
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["key"] as? String ?? ""
     }
 
     static func textMeState(_ data: Data) -> TextMeState? {
@@ -275,8 +315,13 @@ extension HarborClient {
             guard let number = obj[name] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return 0 }
             return max(0, number.intValue)
         }
+        var lastTest: TextMeTest?
+        if let test = obj["last_test"] as? [String: Any], let key = test["key"] as? String,
+           let state = test["state"] as? String {
+            lastTest = TextMeTest(key: key, state: state, reason: test["reason"] as? String ?? "")
+        }
         return TextMeState(enabled: flag.boolValue, handle: obj["handle"] as? String ?? "", kinds: kinds,
                            suggestedHandle: obj["suggested_handle"] as? String ?? "",
-                           sentToday: count("sent_today"), dailyCap: count("daily_cap"))
+                           sentToday: count("sent_today"), dailyCap: count("daily_cap"), lastTest: lastTest)
     }
 }

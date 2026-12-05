@@ -62,7 +62,11 @@ from pathlib import Path
 
 DEFAULT_IDENTITY = "Harbor Dev"
 BUNDLE_ID = "com.harbor.assistant"
-DEFAULT_LOG = Path.home() / ".moe" / "local-installs.jsonl"
+# Outside ~/.moe: with the encrypted vault on, ~/.moe is the vault's mount point, an
+# empty folder while Harbor is quit, and Harbor refuses to unlock over one holding a file.
+DEFAULT_LOG = Path.home() / "Library" / "Application Support" / "Harbor" / "local-installs.jsonl"
+# Where the log used to go: read (never written) until the new log has a line.
+LEGACY_LOG = Path.home() / ".moe" / "local-installs.jsonl"
 CODESIGN = "/usr/bin/codesign"
 SECURITY = "/usr/bin/security"
 DITTO = "/usr/bin/ditto"
@@ -311,6 +315,9 @@ def previous_requirement(log: Path | None, installed: Path | None = None, runner
         runner = runner or run
         code, text = runner([CODESIGN, "-d", "-r-", str(installed)])
         return parse_requirement(text) if not code else None
+    if log and Path(log) == DEFAULT_LOG and not Path(log).is_file() \
+            and LEGACY_LOG.is_file() and not LEGACY_LOG.is_symlink():
+        log = LEGACY_LOG
     if not log or not Path(log).is_file():
         return None
     last = None
@@ -509,7 +516,7 @@ def main(argv=None) -> int:
     parser.add_argument("artifact", type=Path, help="the verified Harbor.app the pipeline built")
     parser.add_argument("--output", type=Path, required=True, help="where the re-signed copy goes (must not exist), e.g. /Applications/Harbor.app.new")
     parser.add_argument("--identity", default=DEFAULT_IDENTITY, help='common name of the code-signing identity (default "Harbor Dev")')
-    parser.add_argument("--log", type=Path, default=DEFAULT_LOG, help="JSONL install log (default ~/.moe/local-installs.jsonl)")
+    parser.add_argument("--log", type=Path, default=DEFAULT_LOG, help="JSONL install log (default ~/Library/Application Support/Harbor/local-installs.jsonl)")
     parser.add_argument("--installed", type=Path, default=Path("/Applications/Harbor.app"),
                         help="the app whose grants should carry over; its requirement is read, never changed (default /Applications/Harbor.app)")
     parser.add_argument("--require", action="store_true", help="exit 2 with nothing staged or logged when not re-signed")

@@ -698,3 +698,52 @@ def test_an_erase_while_inputs_are_read_drops_the_gist(isolated, monkeypatch):
 
     assert asyncio.run(G.refresh(NOW, synth=synth, abort=lambda: False)) is False
     assert "inbox" not in G._load()
+
+
+def test_an_erase_during_a_build_stops_the_gists_not_the_build(isolated, monkeypatch):
+    """invalidate() (Disconnect & erase) cancels the overview calls only; the Brief
+    build that awaits refresh_all carries on and saves its own state."""
+    monkeypatch.setattr(G, "_task", None)
+    monkeypatch.setattr(G, "_remote_background_paused", lambda: False)
+    monkeypatch.setattr(G, "_generation", G._generation)
+
+    async def main():
+        started = asyncio.Event()
+
+        async def synth(system, material):
+            started.set()
+            await asyncio.sleep(30)
+            return "Mostly event updates"
+
+        async def build_tick():
+            written = await asyncio.wait_for(G.refresh_all(NOW, synth=synth, abort=lambda: False), 10)
+            return ("saved", written)
+
+        tick = asyncio.create_task(build_tick())
+        await started.wait()
+        G.invalidate()
+        return await tick
+
+    assert asyncio.run(main()) == ("saved", 0)
+    assert G._task is None
+
+
+def test_a_build_that_times_out_still_stops_its_gists(isolated, monkeypatch):
+    monkeypatch.setattr(G, "_task", None)
+    monkeypatch.setattr(G, "_remote_background_paused", lambda: False)
+    cancelled = []
+
+    async def synth(system, material):
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+        return "Mostly event updates"
+
+    async def main():
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(G.refresh_all(NOW, synth=synth, abort=lambda: False), 0.2)
+
+    asyncio.run(main())
+    assert cancelled == [True] and G._task is None

@@ -533,6 +533,20 @@ struct ProactiveChecks {
         let todoAll = [todoMail, todoDup, todoSame, todoText, todoTitled]
         check(BriefReady.emailTodos(todoAll, besides: [tabMail, tabRead], cards: [draftedMail]).map { $0.id } == ["q1"],
               "a mail to-do joins the tab unless its email already shows (thread or reply card)")
+        // Two emails from one sender: the to-do names its own email (ref), so the other one's thread or card doesn't hide it.
+        let refTodos = decode("""
+        {"state":"ready","todos":[{"id":"q6","title":"Submit the lab report","source":"mail","who":"Dana Okafor","ref":"mail:x2"},
+         {"id":"q7","title":"Lab report due","source":"mail","who":"Dana Okafor","ref":"mail:x1"},
+         {"id":"q8","title":"Confirm","source":"mail","who":"Dana Okafor"}]}
+        """)?.todos ?? []
+        check(refTodos.map(\.ref) == ["mail:x2", "mail:x1", ""], "a to-do's ref decodes; an older service sends none")
+        let danaThread = ProactiveThread(id: "thread:mail:x1", source: "mail", who: "Dana Okafor", needsReply: true)
+        check(BriefReady.emailTodos(refTodos, besides: [danaThread], cards: []).map { $0.id } == ["q6"],
+              "the same sender's thread for another email leaves this email's to-do; one without a ref goes by sender")
+        check(BriefReady.emailTodos(refTodos, besides: [], cards: [draftedMail]).map { $0.id } == ["q6"],
+              "the same sender's reply card for another email leaves this email's to-do")
+        check(BriefReady.emailTodos(refTodos, besides: [], cards: []).map { $0.id } == ["q6", "q7", "q8"],
+              "nothing shown, every mail to-do")
         check(BriefReady.otherTodos(todoAll).map { $0.id } == ["q4"], "otherTodos keeps only the non-email to-dos")
         check(BriefReady.tab(chosen: nil, readyItems: 0, emails: 1) == .emails && BriefReady.tab(chosen: .ready, readyItems: 0, emails: 1) == .emails,
               "one drafted email is enough for the tabs; with Ready empty, Emails is the default")

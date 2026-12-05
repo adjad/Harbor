@@ -72,6 +72,31 @@ def test_an_e2b_folder_that_fails_the_pinned_file_check_is_not_chosen(engine, mo
     assert _resolved()["fast"] == BASE
 
 
+def test_a_right_sized_e2b_that_fails_startups_hash_leaves_the_cached_roles(engine, tmp_path, monkeypatch):
+    # The roles are first read before startup's warm check has hashed anything, so a right-sized
+    # copy passes the cached-only check. Once the hash shows the copy differs, the next read of
+    # the config must stop pointing the roles at it instead of reusing the earlier answer.
+    import dataclasses
+    import hashlib
+    engine(catalog.GEMMA_E2B_MTP.id, owner="Jundot")
+    monkeypatch.setattr(downloads, "check_failed", REAL_CHECK_FAILED)
+    monkeypatch.setattr(hardware, "current_hardware", lambda: hardware.Hardware("Test chip", 8))
+    tested = dataclasses.replace(catalog.GEMMA_E2B_MTP, pinned_files=(
+        ("config.json", hashlib.sha256(b"{}").hexdigest(), 2),
+        ("model.safetensors", hashlib.sha256(b"y" * 16).hexdigest(), 16)))     # same size, other bytes
+    real_by_id = catalog.by_id
+    monkeypatch.setattr(catalog, "by_id", lambda model_id: tested if model_id == tested.id else real_by_id(model_id))
+    monkeypatch.setattr(config, "USER_CONFIG", tmp_path / "cfg" / "config.yaml")
+    config.models_config.cache_clear()
+    try:
+        assert config.models_config()["roles"]["fast"] == tested.id       # not hashed yet: passes
+        downloads.warm_checks()
+        assert downloads.check_failed(tested.id, cached_only=True) == "mismatch"
+        assert config.models_config()["roles"]["fast"] == BASE
+    finally:
+        config.models_config.cache_clear()
+
+
 def test_a_pinned_folder_that_passes_the_check_is_still_chosen(engine, monkeypatch):
     engine(catalog.GEMMA_E2B_MTP.id, owner="Jundot")
     asked = []

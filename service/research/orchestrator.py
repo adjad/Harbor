@@ -62,6 +62,16 @@ _QUERY_STOP = {"about", "against", "among", "between", "compare", "compared", "c
                "when", "where", "which", "with", "across"}
 _QID_RANGE = re.compile(r"\bQ(\d+)\s*[-–—]\s*Q?(\d+)\b", re.I)
 _QID_SINGLE = re.compile(r"\bQ(\d+)\b", re.I)
+# A business quarter written with its year ("Q3 2025", "Q3 FY25", "Q3'25",
+# "2025 Q3", "Q1-Q4 2025") names a period, not a plan subquestion. A list of
+# quarters sharing one year ("Q1 and Q2 2025", "Q1/Q2 2025", "Q2 vs Q3 2025")
+# names periods too. _heading_qids drops a heading's ids only when all of its
+# Q-numbers sit inside such a period.
+_YEAR = r"(?:(?:19|20)\d{2}|FY\s?(?:(?:19|20)\d{2}|\d{2})|['\u2019]\d{2})"
+_ONE_QUARTER = r"Q[1-4](?:\s*[-\u2013\u2014]\s*Q?[1-4])?"
+_QUARTER_SEP = r"(?:\s*[/,&]\s*|\s+(?:and|vs\.?)\s+|\s+)"
+_QUARTER = rf"{_ONE_QUARTER}(?:{_QUARTER_SEP}{_ONE_QUARTER})*"
+_QUARTER_YEAR = re.compile(rf"\b(?:{_QUARTER}[\s/-]?{_YEAR}|{_YEAR}[\s/-]?{_QUARTER})\b", re.I)
 _SCIENTIFIC_NAME = re.compile(r"\(([A-Z][a-z]{2,})\s+[a-z][a-z-]{2,}\)")
 _NAMED_SUBJECT = re.compile(r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b")
 _NAMED_SUBJECT_VERBS = {"analyze", "assess", "characterize", "compare", "determine",
@@ -291,6 +301,11 @@ def _heading_qids(heading: str) -> set[str]:
         start, end = int(start_raw), int(end_raw)
         if 0 < start <= end <= 50:
             out.update(f"Q{i}" for i in range(start, end + 1))
+    # All or nothing: only a heading whose every Q-number is a quarter written
+    # with its year names no subquestion. If any Q-number is left over, the
+    # heading keeps every id it names, so it never restricts more than before.
+    if out and not _QID_SINGLE.search(_QUARTER_YEAR.sub(" ", heading)):
+        return set()
     return out
 
 
@@ -440,10 +455,17 @@ def _annotate_empty_sections(lines: list[str]) -> list[str]:
         # An H1 is normally just the report title; it should not be accused of
         # lacking claims because the H2 executive summary follows immediately.
         if line.strip().startswith("##"):
+            level = len(line.strip()) - len(line.strip().lstrip("#"))
             j = i + 1
             has_content = False
-            while j < len(lines) and not lines[j].strip().startswith("#"):
-                if lines[j].strip():
+            while j < len(lines):
+                nxt = lines[j].strip()
+                if nxt.startswith("#"):
+                    # A deeper subheading belongs to this section; it gets its
+                    # own note if it is empty.
+                    has_content = len(nxt) - len(nxt.lstrip("#")) > level
+                    break
+                if nxt:
                     has_content = True
                     break
                 j += 1

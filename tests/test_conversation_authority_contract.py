@@ -149,6 +149,55 @@ def test_explanation_contract_does_not_consume_private_records_or_other_owners(p
     assert not U.is_complete_explanation(prompt)
 
 
+# The user's own item named by what they did to it: "the event I added" is a
+# record, not a public term. It was searched on the web word for word (or got
+# no tool at all) and the calendar was forbidden.
+OWN_ITEM_EXPLANATIONS = [
+    'Explain the event I added for Friday', 'Can you explain the reminder I set?', 'Explain the note I saved',
+    'Explain the meeting I scheduled', "Explain the event I've added", 'explain the reminder i set',
+    'Explain the flight I booked', 'Explain the event we added', 'Explain the reminder I made',
+    'Explain the plan we made', 'Explain the reminder I just set', 'What does the reminder I set mean?',
+    'Help me understand the event I added',
+    'What is the difference between the note I saved and a reminder?',
+]
+
+
+@pytest.mark.parametrize('prompt', OWN_ITEM_EXPLANATIONS)
+def test_explaining_an_item_the_user_made_is_no_public_explanation(prompt):
+    from service.router.router import routing_guard_contract
+    assert U.explanation_terms(prompt) is None and U.explanation_remainder(prompt) is None
+    for model_led in (False, True):
+        forbidden, bindings = routing_guard_contract(prompt, model_led=model_led)
+        assert not {'get_upcoming', 'search_reminders'} & forbidden
+        assert bindings.get('web_search', {}).get('query') != prompt
+    assert compile_task(prompt) is None and compile_new(prompt) is None
+
+
+@pytest.mark.parametrize('prompt,terms', [
+    ('Explain photosynthesis', ('photosynthesis',)), ('Explain a type I error', ('a type I error',)),
+    ('Explain World War I', ('World War I',)), ('Explain the I Ching', ('the I Ching',)),
+    ('Explain Elizabeth I', ('Elizabeth I',)), ('What does the word set mean?', ('set',)),
+    ('Define booked', ('booked',)), ('Explain what scheduled means', ('scheduled',)),
+    ('Define the term made-up', ('made-up',)), ('Explain set theory', ('set theory',)),
+    ('Explain the phrase "I added it"', ('__literal__',)), ('What is the meaning of "we made it"?', ('__literal__',)),
+    ('Explain the made-for-TV movie genre', ('the made-for-TV movie genre',)),
+    ('Explain the event booked solid', ('the event booked solid',)),
+    ('Explain the Dear John letter', ('the Dear John letter',)),
+    # After a capitalised word I is a numeral, and "set-aside" is one word.
+    ('Explain Title I set-aside requirements', ('Title I set-aside requirements',)),
+    ('Explain the Act I set design', ('the Act I set design',)),
+    ('Explain the Phase I planned trial design', ('the Phase I planned trial design',)),
+    ('Explain the Tier I set of requirements', ('the Tier I set of requirements',)),
+    ('Explain the Stage I planned procedure', ('the Stage I planned procedure',)),
+])
+def test_public_terms_with_the_same_words_stay_explanations(prompt, terms):
+    from service.router.router import routing_guard_contract
+    assert U.explanation_terms(prompt) == terms
+    if ' I ' in prompt and '"' not in prompt:
+        forbidden, _ = routing_guard_contract(prompt, model_led=True)
+        assert not {'web_search', 'wikipedia_summary'} & forbidden
+
+
 def test_quoted_operation_does_not_supply_a_compound_task_verb():
     assert compile_task('What does "delete all reminders" mean? Then list my reminders.') is None
     assert compile_task('Explain the phrase "complete all reminders"; list my reminders.') is None

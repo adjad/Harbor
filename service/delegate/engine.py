@@ -480,7 +480,12 @@ async def handle(request) -> object | None:
                                     "too many questions")
             return reply(text, K.HELP)
         return None
-    if key in state["confirms"]:
+    if not request.private_possible and parsed is not None and _private_only(parsed.kind, cfg):
+        # Its reply can only go privately, and nothing can be posted privately here: do
+        # nothing (no note, watch, meeting or request, and a once grant stays unused).
+        await asyncio.to_thread(_log, request, scope, parsed.kind, "ignored", "", "no private reply here")
+        return None
+    if key in state["confirms"] and request.private_possible:
         done = await _confirm(request, key, scope, ctx)
         if done is not None:
             text, outcome, done_kind = done
@@ -527,6 +532,17 @@ async def handle(request) -> object | None:
     await asyncio.to_thread(_log, request, scope, kind, outcome, text,
                             note=parsed.note if kind == K.LEAVE_NOTE and outcome == "answered" else "")
     return reply(text, kind, follow)
+
+
+def _private_only(kind: str, cfg: dict) -> bool:
+    """True for a type that would be acted on (its switch is on) and whose reply is always
+    private: a note, notify-when-free, a meeting, a cancel or move, or how to ask for one.
+    The model fallback never returns one of these, so the fixed patterns decide it."""
+    if kind in K.AVAILABILITY or kind not in K.ALL:
+        return False
+    if kind == K.MEETING_HOW:
+        return bool(cfg["kinds"].get(K.REQUEST_MEETING) or cfg["kinds"].get(K.CANCEL_MEETING))
+    return bool(cfg["kinds"].get(K.toggle_for(kind)))
 
 
 def _use_once(key: str) -> None:
@@ -630,6 +646,11 @@ def _bookings(state: dict, key: str, now: float, day: date | None, zone: ZoneInf
     return sorted(rows, key=lambda b: b["start_ts"])
 
 
+def _local_minute(ts: float, zone: ZoneInfo) -> int:
+    when = datetime.fromtimestamp(ts, zone)
+    return when.hour * 60 + when.minute
+
+
 def _slot(parsed: parse.Parsed, ctx: Ctx, minutes: int, busy_fn=None):
     """(start_ts | None, problem key | None) for a requested day/time."""
     day, at = parsed.day, parsed.minute
@@ -708,7 +729,7 @@ def _still_ok_for(request_id: str, key: str):
         if not isinstance(person, dict) or person.get("status") == "blocked":
             return False
         if request_id:
-            return request_id in state["requests"]
+            return request_id in state["requests"] and bool(cfg["kinds"].get(K.REQUEST_MEETING))
         return person.get("status") == "approved" and bool(person.get("auto_accept")) \
             and bool(cfg["kinds"].get(K.REQUEST_MEETING))
     return check
@@ -829,8 +850,12 @@ async def _act(request, key: str, scope: str, person: dict, parsed: parse.Parsed
         mine = _bookings(state, key, ctx.now, parsed.day if kind == K.CANCEL_MEETING else None, ctx.zone)
         if not mine:
             return _say(ctx, "cancel_none"), "refused", ""
+        if len(mine) > 1 and kind == K.CANCEL_MEETING and parsed.minute is not None:
+            # Two on one day: the time says which.
+            mine = [b for b in mine if _local_minute(b["start_ts"], ctx.zone) == parsed.minute] or mine
         if len(mine) > 1:
-            return _say(ctx, "cancel_which"), "refused", ""
+            # A move's day and time are where it goes, so they can't say which one.
+            return _say(ctx, "cancel_which" if kind == K.CANCEL_MEETING else "move_which"), "refused", ""
         booking = mine[0]
         old = datetime.fromtimestamp(booking["start_ts"], ctx.zone)
         old_words = dict(day=day_phrase(old.date(), ctx.today), time=clock(booking["start_ts"], ctx.zone))
@@ -899,7 +924,7 @@ async def _book(key: str, platform: str, asker_id: str, start: float, minutes: i
     title = actions.event_title(platform, asker_id)
     try:
         result = await actions.create_event(key=key, title=title, start_ts=start, minutes=minutes,
-                                            zone=ctx.zone_id, still_ok=still_ok)
+                                            zone=ctx.zone_id, still_ok=still_ok, attempt=store.new_id())
     except Exception:  # noqa: BLE001
         result = None
     source_id = result.get("source_id") if isinstance(result, dict) else None
@@ -1041,6 +1066,7 @@ async def decide_ask(ask_id: str, decision: str) -> dict:
     if not isinstance(record, dict):
         return {"ok": False, "error": "That question was already answered."}
     text = ""
+    answered = False
     kind = record.get("kind") or K.OTHER
     if decision != "never":
         slots = record.get("slots") or {}
@@ -1056,9 +1082,9 @@ async def decide_ask(ask_id: str, decision: str) -> dict:
             fresh = fresh and age < 2 * 3600
         if fresh and kind in K.AVAILABILITY and cfg["kinds"].get(K.toggle_for(kind), True) and cfg["enabled"]:
             text = await asyncio.to_thread(answer, parsed, ctx)
+            answered = True
         else:
-            text = _say(ctx, "approved_now")
-    answered = decision != "never" and text != _say(ctx, "approved_now")
+            text = _say(ctx, "approved_once" if decision == "once" else "approved_now")
 
     def apply() -> None:
         with store.edit() as state:
@@ -1119,6 +1145,10 @@ async def decide_request(request_id: str, decision: str) -> dict:
                        "asker_id": record["asker_id"], "asker_name": record.get("name", ""),
                        "kind": kind, "outcome": "owner_declined", "shared": text, "reason": ""})
             return {"ok": True}
+        # Only the switches: a block or a removal already dropped the request, and a "once"
+        # asker's request stays answerable after their day ends.
+        if not _switches_on(cfg, record["platform"], record["key"], kind):
+            return {"ok": False, "error": "That's turned off in Settings › Apps. Decline it instead."}
         if start <= ctx.now:
             return {"ok": False, "error": "That time has passed. Decline it instead."}
         if ctx.now - float(record.get("approving_at") or 0) < store.HOLD_TTL_S:
@@ -1178,27 +1208,37 @@ def _mark_approving(request_id: str, when: float) -> None:
 
 # --- what waits for the bot to post ----------------------------------------------------------
 
-def _allowed_later(state: dict, cfg: dict, platform: str, key, kind, now: float) -> bool:
-    """Checked again for every later reply, when it is handed out: the feature, the app, the
-    question type and the person are all still allowed."""
+def _switches_on(cfg: dict, platform: str, key, kind) -> bool:
+    """The feature, the app and the question type are all still switched on."""
     if not (cfg["enabled"] and cfg["owner_name"] and cfg["platforms"].get(platform, {}).get("enabled")):
         return False
     if not isinstance(key, str) or not key.startswith(platform + "|"):
         return False
-    if kind not in K.ALL or (kind != K.HELP and not cfg["kinds"].get(K.toggle_for(kind))):
+    return kind in K.ALL and (kind == K.HELP or bool(cfg["kinds"].get(K.toggle_for(kind))))
+
+
+def _allowed_later(state: dict, cfg: dict, platform: str, key, kind, now: float) -> bool:
+    """Checked again for every later reply, when it is handed out: the feature, the app, the
+    question type and the person are all still allowed."""
+    if not _switches_on(cfg, platform, key, kind):
         return False
     return _status(state, key, now) in ("approved", "once", "once_used")
 
 
 def purge_disabled(state: dict, cfg: dict, now: float) -> None:
-    """After a settings change: drop queued replies and "tell me when free" requests that are
-    no longer allowed (the feature, an app or a question type turned off)."""
+    """After a settings change: drop queued replies, "tell me when free" requests and
+    meeting or move requests that are no longer allowed (the feature, an app or a question
+    type turned off)."""
     state["outbox"] = [o for o in state["outbox"] if isinstance(o, dict)
                        and _allowed_later(state, cfg, o.get("platform"), o.get("key"), o.get("kind"), now)]
     state["watches"] = {k: w for k, w in state["watches"].items() if isinstance(w, dict)
                         and _allowed_later(state, cfg, w.get("platform"), k, K.NOTIFY_FREE, now)}
     state["confirms"] = {k: c for k, c in state["confirms"].items() if isinstance(c, dict)
                          and _allowed_later(state, cfg, k.split("|", 1)[0], k, K.CANCEL_MEETING, now)}
+    # Requests check only the switches; blocks and removals drop them in store.purge_person.
+    state["requests"] = {i: r for i, r in state["requests"].items() if isinstance(r, dict)
+                         and _switches_on(cfg, r.get("platform"), r.get("key"),
+                                          K.MOVE_MEETING if r.get("kind") == "move" else K.REQUEST_MEETING)}
 
 
 def _drain_sync(platform: str) -> list[Delivery]:

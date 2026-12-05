@@ -162,6 +162,27 @@ private func macBundle(_ names: [String], type: String) -> ModelBundle {
     #expect(OnDeviceModelKind.ling.filesToDownload(from: bundle) == bundle.files)
 }
 
+// MARK: Free space for a resumed download
+
+@Test func spaceCheckCountsOnlyTheFilesStillToFetch() throws {
+    let pinned = PinnedModel.gemma4E2B
+    let weights = try #require(pinned.files.first(where: { $0.name == "model.safetensors" }))
+    #expect(ModelBundle.bytesStillNeeded(for: pinned.files, sizesOnDisk: [:]) == pinned.totalBytes)
+    // The 3.7 GB weight file was in place when the download stopped: only the rest needs room.
+    #expect(ModelBundle.bytesStillNeeded(for: pinned.files, sizesOnDisk: [weights.name: weights.size])
+        == pinned.totalBytes - weights.size)
+    // A file of any other size is fetched again in full.
+    #expect(ModelBundle.bytesStillNeeded(for: pinned.files, sizesOnDisk: [weights.name: weights.size - 1])
+        == pinned.totalBytes)
+    let everything = Dictionary(uniqueKeysWithValues: pinned.files.map { ($0.name, $0.size) })
+    #expect(ModelBundle.bytesStillNeeded(for: pinned.files, sizesOnDisk: everything) == 0)
+    // Absurd listed sizes saturate rather than trap, so the space check refuses them.
+    let hash = String(repeating: "a", count: 64)
+    let absurd: [ModelBundle.File] = [.init(name: "a.safetensors", size: .max, sha256: hash),
+                                      .init(name: "b.safetensors", size: .max, sha256: hash)]
+    #expect(ModelBundle.bytesStillNeeded(for: absurd, sizesOnDisk: [:]) == .max)
+}
+
 // MARK: Web downloads
 
 @Test func webRefusalsAreNotPairingErrors() {
@@ -200,6 +221,19 @@ private func webDownload(port: Int, maxBytes: Int64 = 11, allowedHosts: [String]
         _ = try await webDownload(port: port) { _ in StubReply(status: 401) }
     }
     #expect(StubProtocol.requests(port: port).count == 1)
+}
+
+@Test func partialsLeftByAKilledAppAreRemoved() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("harbor-partials-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let stale = directory.appendingPathComponent("harbor-download-\(UUID().uuidString)")
+    let other = directory.appendingPathComponent("photo-upload.jpg")
+    try Data("half a model".utf8).write(to: stale)
+    try Data("keep".utf8).write(to: other)
+    VerifiedFileDownloader.removeStalePartials(in: directory)
+    #expect(!FileManager.default.fileExists(atPath: stale.path))
+    #expect(FileManager.default.fileExists(atPath: other.path))
 }
 
 @Test func webDownloadStopsPastTheListedSize() async throws {
@@ -295,6 +329,42 @@ private func offered(_ type: String?, id: String) -> ModelBundle {
     // A 12 GB iPhone prefers Ling and still takes Gemma when that's all there is.
     #expect(MacCopyChoice.choose(from: [gemma, ling], physicalMemory: twelveGB) == .copy(ling, .ling))
     #expect(MacCopyChoice.choose(from: [gemma], physicalMemory: twelveGB) == .copy(gemma, .gemma))
+}
+
+/// A Gemma 4 folder as the Mac lists it, drafter included, with `weights` bytes of main weights.
+private func gemmaOffered(id: String, weights: Int64) -> ModelBundle {
+    let hash = String(repeating: "a", count: 64)
+    let files: [ModelBundle.File] = [
+        .init(name: "config.json", size: 33_408, sha256: hash),
+        .init(name: "model-mtp.safetensors", size: 158_000_000, sha256: hash),
+        .init(name: "model.safetensors", size: weights, sha256: hash),
+        .init(name: "tokenizer.json", size: 32_155_733, sha256: hash),
+    ]
+    return ModelBundle(id: id, modelType: "gemma4", totalBytes: files.reduce(0) { $0 + $1.size }, files: files)
+}
+
+@Test func macCopyTakesOnlyAGemmaTheSizeOfE2B() {
+    let gib: UInt64 = 1 << 30
+    let eightGB = 7 * gib + gib / 2, twelveGB = 11 * gib + gib / 4
+    // Every Gemma 4 says model_type "gemma4"; only E2B fits the phone's memory gate and its label.
+    let e2b = gemmaOffered(id: "gemma-4-e2b-it-4bit", weights: 3_724_325_922)
+    let e4b = gemmaOffered(id: "gemma-4-e4b-it-4bit", weights: 5_500_000_000)
+    let large = gemmaOffered(id: "gemma-4-26b-a4b-it-4bit", weights: 15_000_000_000)
+    let ling = offered("bailing_hybrid", id: "ling")
+    #expect(OnDeviceModelKind.gemma.canRun(e2b))
+    #expect(!OnDeviceModelKind.gemma.canRun(e4b))
+    #expect(!OnDeviceModelKind.gemma.canRun(large))
+    #expect(OnDeviceModelKind.gemma.canRun(PinnedModel.gemma4E2B.bundle))
+    #expect(OnDeviceModelKind.ling.canRun(ling))
+    // The E2B folder is taken even when a larger Gemma 4 is listed first.
+    #expect(MacCopyChoice.choose(from: [e4b, e2b], physicalMemory: eightGB) == .copy(e2b, .gemma))
+    // A larger Gemma 4 alone is never copied, whatever the phone's memory.
+    #expect(MacCopyChoice.choose(from: [e4b], physicalMemory: eightGB) == .gemmaNotE2B)
+    #expect(MacCopyChoice.choose(from: [large], physicalMemory: twelveGB) == .gemmaNotE2B)
+    #expect(MacCopyChoice.choose(from: [ling, e4b], physicalMemory: eightGB) == .gemmaNotE2B)
+    // A 12 GB iPhone still takes Ling beside it; a 6 GB one is still told it's too small.
+    #expect(MacCopyChoice.choose(from: [e4b, ling], physicalMemory: twelveGB) == .copy(ling, .ling))
+    #expect(MacCopyChoice.choose(from: [e4b], physicalMemory: 5 * gib + gib / 2) == .tooLarge(.gemma))
 }
 
 @Test func macCopyExplainsWhyNothingWasTaken() {

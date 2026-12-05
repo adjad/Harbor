@@ -62,6 +62,8 @@ _PRE_SEND_CHECKS = {
     "identity_changed": "Mail picked a sending address outside the email's account, so nothing was sent.",
     "note_drops_attachments": ("Mail drops an email's attachments when a note is added to the forward, "
                                "so nothing was sent. Forward it without a note to keep them."),
+    "ambiguous": ("That email is in more than one of your Mail accounts' inboxes, so Harbor couldn't tell "
+                  "which account should forward it, and nothing was sent."),
 }
 
 

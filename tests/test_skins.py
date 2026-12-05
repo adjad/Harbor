@@ -70,3 +70,16 @@ def test_the_decal_is_opt_in_quiet_and_still_with_reduce_motion():
     assert "sin(2 * .pi * (seconds / 10 - Double(y) / 180))" in DECAL
     # Water only: Harbor's mark is not drawn on the panel.
     assert "markSize" not in DECAL and "sunDrop" not in DECAL
+
+
+def test_the_decal_clock_wraps_without_a_jump():
+    """Time is wrapped to keep the sums small. The wrap must be a whole number of drift
+    cycles (one pattern span at the drift speed) and of the ten-second brightening, or
+    every row snaps sideways when it wraps."""
+    pairs = re.search(r"static let rowPattern: \[\(length: CGFloat, gap: CGFloat\)\] = \[(.*)\]", DECAL).group(1)
+    span = sum(float(n) for n in re.findall(r"[\d.]+", pairs))
+    speed = float(re.search(r"static let driftSpeed: Double = ([\d.]+)", DECAL).group(1))
+    wrap = float(re.search(r"static let wrapSeconds: Double = ([\d.]+)", DECAL).group(1))
+    assert "time.map { $0.truncatingRemainder(dividingBy: wrapSeconds) }" in DECAL
+    assert (wrap * speed) % span == 0, (wrap, speed, span)
+    assert wrap % 10 == 0

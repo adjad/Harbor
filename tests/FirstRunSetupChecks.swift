@@ -832,9 +832,9 @@ struct FirstRunSetupChecks {
               && FirstRunBrain.from(status: status(), downloads: [task("downloading")]).modelToFetch == nil,
               "Download and Retry fetch the recommended model")
 
-        // A Mac nothing fits (8 GB, or memory unread): no Download the engine would
+        // A Mac nothing fits (under 8 GB, or memory unread): no Download the engine would
         // refuse; the reason, with the detailed setup's other routes.
-        let tooSmall = "Harbor's models need a Mac with at least 16 GB of memory, and this one has 8 GB."
+        let tooSmall = "Harbor's models need a Mac with at least 8 GB of memory, and this one has 4 GB."
         check(FirstRunBrain.from(status: status(fits: false, download: false, warning: tooSmall), downloads: [])
                 == .unavailable(tooSmall), "Nothing fits: say why, never Download")
         check(FirstRunBrain.from(status: status(fits: false, download: false, warning: tooSmall), downloads: []).footer(stalled: false)

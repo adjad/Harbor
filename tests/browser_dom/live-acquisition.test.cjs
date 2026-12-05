@@ -302,3 +302,27 @@ test('slicing over-long text is flagged as truncation', () => {
   const {collected} = run(fx);
   assert.equal(JSON.parse(collected).stats.truncated, true);
 });
+
+test('a secret the collector already redacted is counted once, a missed one still counts', () => {
+  const fx = {url: 'https://count.invalid/', title: 'Count', body: {tag: 'body', children: [
+    {tag: 'p', children: ['password: hunter2']},
+    {tag: 'p', children: ['Open https://count.invalid/cb?token=abc123def']}]}};
+  const {result, collected} = run(fx);
+  const inPage = JSON.parse(collected).stats.redactions;
+  assert.ok(!JSON.stringify(result).includes('hunter2'));
+  assert.equal(inPage.url_secret, 1);
+  assert.ok(inPage.assignment >= 1);
+  // The trusted re-filter adds nothing for text the collector already redacted.
+  assert.deepEqual(result.coverage.redaction_kinds, inPage);
+  assert.equal(result.coverage.redactions, Object.values(inPage).reduce((a, b) => a + b, 0));
+  // Text the collector let through is redacted and counted by the trusted pass.
+  const {document, window} = D.build(fx);
+  const data = JSON.parse(L.collect(document, window));
+  data.blocks.push({kind: 'text', text: 'leaked password: SENTINELpass'});
+  const s = session();
+  const ctx = JSON.stringify(context(fx));
+  const tampered = s.live.capture(s.live.issueGrant(ctx), JSON.stringify(data), ctx);
+  assert.ok(!JSON.stringify(tampered).includes('SENTINEL'));
+  assert.equal(tampered.coverage.redaction_kinds.assignment, inPage.assignment + 1);
+  assert.equal(tampered.coverage.redactions, result.coverage.redactions + 1);
+});

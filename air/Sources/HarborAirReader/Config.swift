@@ -24,7 +24,9 @@ enum Config {
         return req
     }
 
-    static func post(_ path: String, body: [String: Any]) {
+    /// `done`, when given, gets whether the service answered 200, on
+    /// URLSession's background queue.
+    static func post(_ path: String, body: [String: Any], done: ((Bool) -> Void)? = nil) {
         var req = request(path)
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         URLSession.shared.dataTask(with: req) { _, resp, err in
@@ -33,10 +35,12 @@ enum Config {
             } else if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
                 NSLog("[HarborAirReader] POST \(path) → HTTP \(http.statusCode)")
             }
+            done?(err == nil && (resp as? HTTPURLResponse)?.statusCode == 200)
         }.resume()
     }
 
-    /// GET returning parsed JSON on the main queue. Used for the reminder poll.
+    /// GET returning parsed JSON on URLSession's background queue, not the
+    /// main queue: a caller that touches main-queue state must hop back itself.
     static func get(_ path: String, done: @escaping ([String: Any]?) -> Void) {
         let req = request(path, method: "GET")
         URLSession.shared.dataTask(with: req) { data, _, _ in

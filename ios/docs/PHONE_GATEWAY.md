@@ -92,11 +92,11 @@ re-built from the allowed fields only. Unknown fields are dropped, never forward
 | `GET /phone/v1/ping[?nonce=<hex>]` | — | No auth. `{"harbor_gateway": 2}`, plus `proofs` when a nonce is given (see Ping challenge). Nothing identifying. A proof only shows that a token is paired, and the device count is visible only to tailnet peers. |
 | `GET /phone/v1/hello` | `GET /mode` | `{"gateway_version":2,"mac_name":str,"device":{"id","name"},"backend":{"reachable":bool,"mode":any}}`. Backend down → `reachable:false`, still `200`. |
 | `POST /phone/v1/agent` | `POST /agent` | Body `{prompt:str (1..16000 chars), session_id?:str}`. Gateway always sends `debug:false`. Response is the upstream SSE stream (`text/event-stream`), passed through unbuffered, line for line. |
-| `POST /phone/v1/agent/approve` | `POST /agent/approve` | Body `{session_id, action_id, approved:bool, scope:"once"\|"always"\|"never", request_id?}`. |
+| `POST /phone/v1/agent/approve` | `POST /agent/approve` | Body `{session_id, action_id, approved:bool, scope:"once"\|"always"\|"never", request_id?}`. `"always"` is accepted but sent on as `"once"`: an answer from the phone never sets a standing rule (Always allow is set on the Mac), so the app offers only Allow and Deny. |
 | `GET /phone/v1/sessions` | `GET /sessions` | Pass-through JSON. |
 | `GET /phone/v1/sessions/{sid}` | `GET /sessions/{sid}` | `sid` must match `[A-Za-z0-9_-]{1,64}`. |
 | `DELETE /phone/v1/sessions/{sid}` | `DELETE /sessions/{sid}` | Same `sid` rule. |
-| `GET /phone/v1/today` | `GET /assistant/today` | Pass-through JSON (Today/Day plan). |
+| `GET /phone/v1/today?day=<YYYY-MM-DD>&timezone=<IANA zone>` | `GET /assistant/today?day=&timezone=` | Pass-through JSON (Today/Day plan). Both query parameters are required and checked (a real date, a known zone); only these two are forwarded. |
 | `GET /phone/v1/models` | — | On-device model bundles this Mac offers the phone (below). |
 | `GET /phone/v1/models/{id}/files/{name}` | — | Streams one file. Supports `Range: bytes=a-b` (`206`) and `HEAD`. |
 

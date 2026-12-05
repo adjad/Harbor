@@ -69,3 +69,47 @@ def test_mail_reader_never_asks_and_never_forces():
         assert asking not in block, asking
     assert "config.activates = false" in block and "config.hides = true" in block \
         and "config.addsToRecentItems = false" in block
+
+
+class _Availability:
+    """Stands in for the raw-availability authority: no tokens leave this test."""
+    def token(self):
+        return 1
+
+    def withdraw(self):
+        pass
+
+    def publish(self):
+        pass
+
+
+def test_a_mail_that_never_answers_does_not_leave_reading_mail(monkeypatch):
+    # After a good index read Harbor opens Mail hidden and says "Reading Mail…". If that Mail
+    # never answers (a sheet in front of it) or quits before its index settles, the index read
+    # still stands: the same update must end "Reading Mail…", not leave Email "syncing".
+    src = (Path(__file__).resolve().parents[1] / "app/Sources/HarborApp/MailReader.swift").read_text()
+    block = src[src.index("    private func openMailAndRead("):src.index("    /// Asks a Mail Harbor opened to check")]
+    after = block[block.index("postReadingMail()"):]
+    ending = "if let failure { reportClosedFailure(failure) } else { clearReadingMail() }"
+    no_automation = after[after.index('guard Self.automationAllowed("com.apple.mail") else {'):after.index("if answered {")]
+    assert "if !app.isTerminated { await readIndexWhileMailRuns() }" in no_automation and ending in no_automation
+    assert ending in after[after.index("if answered {"):]
+    clear = src[src.index("    private func clearReadingMail()"):]
+    clear = clear[:clear.index("\n    }\n")]
+    for field in ('"available": true', '"syncing": false', '"reason": ""', '"read_source": "local_index"'):
+        assert field in clear, field
+    assert "reason_kind" not in clear and 'appendingPathComponent("assistant/sync/emails")' in clear
+
+    # The service side, from the reading state to those exact diagnostics.
+    for name, value in {"_email_available": None, "_email_reason": "", "_email_sync_pending": False,
+                        "_email_read_source": "", "_email_reason_kind": "", "_native_headers_at": 0.0,
+                        "_native_source": "", "_mail_automation_refused": False, "_mail_live_at": 0.0,
+                        "_headers_sync_generation": 1, "_external_accounts": {},
+                        "_raw_availability": _Availability()}.items():
+        monkeypatch.setattr(E, name, value)
+    monkeypatch.setattr(E, "_save_email_sources", lambda: True)
+    E.set_email_availability(True, "Reading Mail…", True, reason_kind=E.READING_MAIL_KIND)
+    assert E.reading_mail() is True and E.email_sync_state() == "syncing"
+    E.set_email_availability(True, "", False, "local_index")
+    assert E.reading_mail() is False and E.email_sync_state() == "ready"
+    assert E._email_read_source == "local_index" and E._email_available is True

@@ -139,9 +139,23 @@ def _parse_todo(body: str) -> tuple[str, float | None] | None:
         # deadline — an undated reminder still reaches the user.
         title, when = body, "none"
     title = title.strip().strip("*_`").strip()
-    if not title:
+    if not title or _is_placeholder_title(title):
         return None
     return title, _parse_when(when.strip())
+
+
+# Whole titles a model writes instead of leaving TODO lines out. Matched
+# exactly (after case and edge punctuation), never as a prefix, so a real
+# to-do that merely starts with "None" or "No action" still reaches Reminders.
+_PLACEHOLDER_TITLES = frozenset({
+    "none", "n/a", "na", "null", "nothing", "", "none needed", "not applicable",
+    "nothing to do", "no action needed", "no action required", "no action items",
+    "no actions", "no todo", "no todos", "no to-do", "no to-dos", "no tasks",
+})
+
+
+def _is_placeholder_title(title: str) -> bool:
+    return title.lower().strip(" .!-()[]<>\"'*_`") in _PLACEHOLDER_TITLES
 
 
 def _parse_when(when: str) -> float | None:

@@ -298,7 +298,11 @@ def _collapse_schedule_rows(items: list[dict]) -> list[dict]:
             continue
         title = " ".join(str(item.get("title") or "").split()).casefold()
         when = item.get("when_ts")
-        if not title or when is None:
+        if item.get("source") == "google_tasks" and item.get("id"):
+            # Each Google task is its own record, never a mirror of another row: two
+            # tasks, or a task and an Apple reminder, may share a title and a date.
+            key = ("google_tasks", str(item["id"]), 0)
+        elif not title or when is None:
             key = ("unkeyed", id(item), 0)
         else:
             key = (title, int(float(when) // 60), bool(item.get('all_day')))
@@ -1114,6 +1118,11 @@ async def _update_google_task(title: str, when_iso: str, day: str, new_title: st
                             for c in reminders_matching("all", "", include_stale=True)), default=0.0)
         latest = T.last_created(since=newest_apple)
         if latest is None:
+            if T.created_since(newest_apple):
+                # The to-do Harbor created last is a Google task it no longer shows;
+                # the correction is about that task, never an older reminder.
+                return not_done("(error: the Google task Harbor just added isn't shown in Harbor, "
+                                "so it can't be corrected here; nothing was changed.)")
             return None
         hits = [latest[0]]
         expected_id = latest[0]["id"]
@@ -1822,6 +1831,8 @@ def past_due_matching(query: str = "", days: int = 365) -> list[dict]:
                                   "all past-due items."},
          "days": {"type": "integer",
                   "description": "how far back to reach, in days (default 365)"},
+         "expected_ids": {"type": "array", "items": {"type": "string"},
+                          "description": "leave out: Harbor sets the ids the confirmation card shows"},
      },
      "required": []},
     # calendar_write, so it inherits _ALWAYS_CONFIRM_CALENDAR and the
@@ -1829,8 +1840,18 @@ def past_due_matching(query: str = "", days: int = 365) -> list[dict]:
     # should ever be pre-approvable.
     category="calendar_write",
 )
-async def clear_past_reminders(query: str = "", days: int = 365) -> str:
+async def clear_past_reminders(query: str = "", days: int = 365,
+                               expected_ids: list[str] | None = None) -> str:
     items = past_due_matching(query, days)
+    if expected_ids is not None:
+        # The agent loop binds the call to the items its card listed. Every
+        # minute the card is open, more items go past due, and a sync can bring
+        # some in; then the set differs and nothing is deleted.
+        expected = {str(value) for value in expected_ids if value}
+        actual = {str(item.get("id") or "") for item in items}
+        if actual != expected:
+            return ("(error: the past-due set changed after preview; nothing was "
+                    "deleted. Ask the user to review the updated list.)")
     if not items:
         return ("Nothing past-due to clear"
                 + (f" matching {query!r}" if query else "") + ".")
@@ -2082,6 +2103,7 @@ async def _google_tasks_section(query: str, scope: str) -> str:
     from service.tools.self_send import turn_text
     try:
         await T.refresh_if_stale()
+        priority_word = (query or "").strip() if _is_priority_browse(query) else ""
         words, normalized, horizon = _reminder_query_scope(query, scope)
         # "my Google tasks" names the back end, not a title.
         asked = T.asked_about_google(turn_text(), query)
@@ -2090,7 +2112,8 @@ async def _google_tasks_section(query: str, scope: str) -> str:
             words = ""
         normalized = (normalized or "all").strip().lower()
         return T.search_section(words, normalized if normalized in _REMINDER_SCOPES else "all", horizon,
-                                asked_google=asked)
+                                asked_google=asked, priority_word=priority_word,
+                                soon_days=PRIORITY_SOON_DAYS)
     except Exception as exc:  # noqa: BLE001 — never hide the Apple answer behind it
         return f"Google Tasks couldn't be read just now ({type(exc).__name__}); none are listed."
 

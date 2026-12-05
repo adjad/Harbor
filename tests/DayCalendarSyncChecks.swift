@@ -19,6 +19,7 @@ import Foundation
         floatingChecks()
         settleChecks()
         installChecks()
+        loadChecks()
         settingsAndPickerChecks()
         cardChecks()
         print("synthetic day calendar sync checks passed")
@@ -273,6 +274,52 @@ import Foundation
         DayCalendarSyncSettings.setWroteEvents(false, suite)
         check(DayCalendarSyncSettings.offAction(enabled: false, wroteEvents: DayCalendarSyncSettings.wroteEvents(suite)) == .nothing,
               "after the one removal, off does nothing again")
+    }
+
+    // Just after wake a new event store can hold two of four accounts. Planned from, this Mac's events in
+    // the rest looked missing: every block was written again (into the default calendar when the chosen
+    // one was missing too), and turning the sync off left them behind for good.
+    static func loadChecks() {
+        check(S.storeIsWhole(loaded: 4, expected: 4, chosenLoaded: true, chosenExpected: true), "a whole store is planned from")
+        check(S.storeIsWhole(loaded: 5, expected: 4, chosenLoaded: true, chosenExpected: true), "a calendar added since is fine")
+        check(!S.storeIsWhole(loaded: 2, expected: 4, chosenLoaded: true, chosenExpected: true), "two of four calendars: wait")
+        check(!S.storeIsWhole(loaded: 2, expected: 4, chosenLoaded: false, chosenExpected: false),
+              "two of four with the default calendar: wait")
+        check(!S.storeIsWhole(loaded: 4, expected: 4, chosenLoaded: false, chosenExpected: true),
+              "the chosen calendar not loaded yet: wait, never the default calendar instead")
+        check(S.storeIsWhole(loaded: 3, expected: 3, chosenLoaded: false, chosenExpected: false),
+              "a chosen calendar gone from both stores falls back as before")
+        check(S.storeIsWhole(loaded: 2, expected: 0, chosenLoaded: false, chosenExpected: false),
+              "a long-lived store that knows nothing yet lets the read through, as before")
+        // A calendar, an account or the chosen calendar removed elsewhere: the long-lived store follows
+        // Calendar (EKEventStoreChanged), so a run after it has heard goes through, never only after a relaunch.
+        check(!S.storeIsWhole(loaded: 3, expected: 4, chosenLoaded: true, chosenExpected: true),
+              "a calendar removed: wait while the long-lived store still counts it")
+        check(S.storeIsWhole(loaded: 3, expected: 3, chosenLoaded: true, chosenExpected: true),
+              "then the run goes through")
+        check(S.storeIsWhole(loaded: 2, expected: 2, chosenLoaded: true, chosenExpected: true),
+              "an account removed with two of four calendars: the same")
+        check(!S.storeIsWhole(loaded: 3, expected: 4, chosenLoaded: false, chosenExpected: true),
+              "the chosen calendar deleted: wait while the long-lived store still has it")
+        check(S.storeIsWhole(loaded: 3, expected: 3, chosenLoaded: false, chosenExpected: false),
+              "then it falls back to the default calendar, as before")
+
+        // Which change in Calendar tries a run again (the writer paces the retry). `seen` is the count of
+        // changes when the run read the long-lived store, `heard` the count when the run ended.
+        let seen = 7
+        check(S.retriesAfterChange(waited: true, changedSinceRead: true),
+              "a run that held back is tried again when Calendar announces a change")
+        check(!S.retriesAfterChange(waited: false, changedSinceRead: true),
+              "a run that went through is not: Harbor's own writes are announced too")
+        check(!S.retriesAfterChange(waited: false, changedSinceRead: false), "nor with no change at all")
+        var heard = seen + 1
+        check(S.retriesAfterChange(waited: true, changedSinceRead: heard != seen),
+              "a change heard while a run was under way, after its read, tries it again once it held back")
+        check(!S.retriesAfterChange(waited: false, changedSinceRead: heard != seen),
+              "the same change after a run that went through starts nothing")
+        heard = seen
+        check(!S.retriesAfterChange(waited: true, changedSinceRead: heard != seen),
+              "a run that held back with no change since its read waits for the next change or plan")
     }
 
     static func settingsAndPickerChecks() {

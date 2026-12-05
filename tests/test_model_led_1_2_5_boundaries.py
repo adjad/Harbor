@@ -232,6 +232,57 @@ def test_clear_reminders_runs_bound_to_the_items_its_card_showed(monkeypatch):
                                             "expected_ids": ["r-1", "r-2"]})]
 
 
+@pytest.mark.parametrize("went_past_due, retired_after", [
+    (False, ["p-1", "p-2"]),
+    (True, []),
+])
+def test_clear_past_reminders_deletes_only_the_items_its_card_showed(
+        monkeypatch, went_past_due, retired_after):
+    """The clear_past_reminders card lists the past-due items, and the approved
+    call carries their ids. A reminder that goes past due, or syncs in, while the
+    card is open makes the set differ, and then nothing is deleted."""
+    from tests.test_model_led_integration import Approval, call, discover, run
+    from tests.test_model_led_integration import synthetic as _synthetic
+    from service.assistant.hub import hub as live_hub
+    from service.router.model_led import family_for, registry_specs
+    from service.tools import assistant_tools, registry
+    from service.tools.registry import REGISTRY
+    real = REGISTRY["clear_past_reminders"]
+    _synthetic.__wrapped__(monkeypatch)
+    shown = [{"id": "p-1", "title": "Return library book", "when_ts": 1_700_000_000},
+             {"id": "p-2", "title": "Renew parking permit", "when_ts": 1_700_086_400}]
+    late = {"id": "p-3", "title": "Take vitamins", "when_ts": 1_700_172_800}
+    reads = []
+
+    def past_due(query="", days=365):
+        # The card reads first; the approved call reads again.
+        reads.append((query, days))
+        return list(shown) + ([late] if went_past_due and len(reads) > 1 else [])
+
+    retired = []
+
+    async def retire(item):
+        retired.append(item["id"])
+
+    async def publish(event, **kwargs):
+        pass
+
+    monkeypatch.setattr(assistant_tools, "past_due_matching", past_due)
+    monkeypatch.setattr(assistant_tools, "_retire", retire)
+    monkeypatch.setattr(live_hub, "publish", publish)
+    registry.REGISTRY["clear_past_reminders"] = registry.Tool(
+        "clear_past_reminders", real.description, real.parameters, real.category, real.func)
+    family = family_for(next(t for t in registry_specs(REGISTRY) if t.name == "clear_past_reminders"))
+    approval = Approval(allowed=True)
+    run([[discover(family, "clear_past_reminders")], [call("clear_past_reminders")], "Done."],
+        prompt="clear my past due reminders", approval=approval,
+        claim_effect=lambda tool, a: {"admitted": True}, finish_effect=lambda claim, ok: True)
+    assert len(reads) == 2
+    assert approval.calls and approval.calls[0]["args"]["expected_ids"] == ["p-1", "p-2"]
+    assert "Take vitamins" not in approval.calls[0]["preview"]
+    assert retired == retired_after
+
+
 @pytest.mark.parametrize("name,category,args,prompt", [
     ("cancel_scheduled_send", "assistant_write", {"id": "abcdefabcdef"}, "cancel that send"),
     ("delete_knowledge", "fs_delete", {"record_id": "0" * 32}, "delete that note"),

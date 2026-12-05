@@ -404,6 +404,70 @@ def test_a_deck_over_the_cap_stays_text_only_and_failed(client, decks):  # noqa:
     assert decks.gemini.requests == []
 
 
+def test_drive_fetches_no_pdf_the_deck_reader_would_refuse():
+    # drive never imports deck, so the two caps are kept equal here.
+    assert drive.PDF_BYTES == deck.MAX_PDF_BYTES
+
+
+def test_a_deck_just_over_the_reader_cap_says_it_is_too_large(client, decks):  # noqa: F811
+    decks.meta["mimeType"] = drive.SLIDES
+    decks.pdf = httpx.Response(200, content=b"%" * (deck.MAX_PDF_BYTES + 1))
+    src = client.post("/study/drive/add", json={"file_id": FILE_ID}).json()["source"]
+    assert src["deck_status"] == "failed" and src["pages"] == 0 and src["chars"] > 0
+    assert src["deck_error"] == drive_api.TOO_BIG_DECK and decks.gemini.requests == []
+
+
+def test_a_pdf_just_over_the_reader_cap_is_refused_as_too_large(client, decks):  # noqa: F811
+    decks.meta["mimeType"] = drive.PDF
+    decks.pdf = httpx.Response(200, content=b"%" * (deck.MAX_PDF_BYTES + 1))
+    got = client.post("/study/drive/add", json={"file_id": FILE_ID})
+    assert got.status_code == 422 and got.json()["message"] == drive_api.TOO_BIG_DECK
+    assert decks.gemini.requests == [] and decks.store.sources() == []
+
+
+def _found_deck(store, kind="slides", url=f"https://docs.google.com/presentation/d/{FILE_ID}"):
+    """A deck Find materials saved under its own kind, whose background read failed."""
+    saved = store.save_source({"kind": kind, "url": url, "title": "Week 3 deck", "text": "old text",
+                               "course_id": None})
+    store.set_deck_status(saved["id"], "failed")
+    store.set_deck_error(saved["id"], "Harbor stopped reading this deck. Try again.")
+    return saved["id"]
+
+
+def test_try_again_on_a_found_deck_reads_that_same_source(client, decks):  # noqa: F811
+    decks.meta["mimeType"] = drive.SLIDES
+    sid = _found_deck(decks.store)
+    got = client.post("/study/drive/add", json={"file_id": FILE_ID, "source_id": sid})
+    assert got.status_code == 200, got.text
+    src = got.json()["source"]
+    assert src["id"] == sid and src["kind"] == "slides" and src["deck_status"] == "ready" and src["pages"] == 2
+    assert src["url"] == f"https://docs.google.com/presentation/d/{FILE_ID}"   # Find still knows it
+    assert [s["id"] for s in decks.store.sources()] == [sid]
+
+
+def test_try_again_on_a_found_pdf_reads_that_same_source(client, decks):  # noqa: F811
+    decks.meta["mimeType"] = drive.PDF
+    sid = _found_deck(decks.store, kind="pdf", url=f"https://drive.google.com/file/d/{FILE_ID}")
+    src = client.post("/study/drive/add", json={"file_id": FILE_ID, "source_id": sid}).json()["source"]
+    assert src["id"] == sid and src["kind"] == "pdf" and src["pages"] == 2
+    assert len(decks.store.sources()) == 1
+
+
+@pytest.mark.parametrize("which", ["unknown", "other_file", "page"])
+def test_try_again_refuses_a_source_that_is_not_that_drive_file(client, decks, which):  # noqa: F811
+    decks.meta["mimeType"] = drive.SLIDES
+    if which == "unknown":
+        sid = "src_nothere"
+    elif which == "other_file":
+        sid = _found_deck(decks.store, url="https://docs.google.com/presentation/d/9ZyXwVuTsRqPoNmLk_-1")
+    else:
+        sid = _found_deck(decks.store, kind="page",
+                          url=f"https://school.example.edu/x/presentation/d/{FILE_ID}")
+    got = client.post("/study/drive/add", json={"file_id": FILE_ID, "source_id": sid})
+    assert got.status_code == 404 and got.json()["message"] == drive_api.NO_SOURCE
+    assert decks.gemini.requests == [] and all(s["deck_status"] != "ready" for s in decks.store.sources())
+
+
 def test_a_gemini_failure_keeps_the_text_source(client, decks, monkeypatch):  # noqa: F811
     decks.meta["mimeType"] = drive.DOC
     decks.gemini.responses = [httpx.Response(500)]

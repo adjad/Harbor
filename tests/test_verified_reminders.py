@@ -872,6 +872,32 @@ def test_native_update_refuses_completed_reminder_before_save_and_readback():
     assert 'kind == "update_reminder", !item.isCompleted' in reconcile
 
 
+def test_exact_target_compares_the_title_in_the_form_its_sync_sent():
+    """A dated or all-day reminder with no title is synced as "(untitled)" (syncedTitle), and
+    that is the expected title a Delete, Complete or Update brings back. The check compared
+    EventKit's raw "" instead, so such a reminder could never be changed. A real title is
+    compared exactly as before: syncedTitle returns it unchanged."""
+    source = (Path(__file__).parents[1] /
+              "app/Sources/HarborApp/RemindersWriter.swift").read_text()
+    exact = source.split("switch target {", 1)[1].split('if kind == "update_reminder" {', 1)[0]
+    cases = {name: exact.split(f"case .{name}", 1)[1].split("case .", 1)[0]
+             for name in ("undated", "allDay", "dated")}
+    assert "guard Self.undatedTitle(item.title) == expectedTitle" in cases["undated"]
+    for name in ("allDay", "dated"):
+        assert "guard Self.syncedTitle(item.title) == expectedTitle" in cases[name], name
+    # The sync sends dated and all-day reminders through the same rule.
+    assert '"title": Self.syncedTitle(r.title),' in source
+    # The service sends "(untitled)" as it stored it and never a blank expected title, so a
+    # blank title on the reminder matches only "(untitled)" and a real one must match exactly.
+    from service.assistant.verified_reminders import validate_payload
+    for kind in ("complete_reminder", "delete_reminder"):
+        target = {**payload(kind), "expected_title": "(untitled)"}
+        assert validate_payload(kind, target)["expected_title"] == "(untitled)"
+        for blank in ("", " ", "　\n"):
+            with pytest.raises(ValueError):
+                validate_payload(kind, {**payload(kind), "expected_title": blank})
+
+
 @pytest.mark.parametrize("older_outcome", ["failed", "unknown"])
 def test_completion_native_effect_first_rejects_older_update_and_keeps_history(
         tmp_path: Path, older_outcome: str):

@@ -63,7 +63,9 @@ async def set_text_me(body: TextMe) -> dict:
 
 @router.post("/assistant/text-me/test", dependencies=[Depends(_native_only)])
 async def send_test(body: Empty) -> dict:
-    """Queue one test text; the scheduler's next tick sends it through the same gates."""
-    if not await asyncio.to_thread(text_me.offer_test):
+    """Queue one test text; the scheduler's next tick sends it through the same gates. The key
+    is the one GET's last_test reports once the gates and Messages have answered."""
+    key = await asyncio.to_thread(text_me.offer_test)
+    if not key:
         raise HTTPException(409, "Turn on Text me and save a number first.")
-    return {"queued": True}
+    return {"queued": True, "key": key}

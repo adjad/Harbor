@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -177,16 +178,33 @@ def _authority_projection(value):
     return {key: value.get(key) for key in ("behavior", "roles", "inference")}
 
 
+# How many pinned-file hashes this process had made when the cached config was resolved.
+# _stranded_roles asks the file check cached_only, so a hash made later (startup's
+# warm_checks, a setup poll) can fail a right-sized download the cached roles point at.
+_pinned_hashes_seen = 0
+
+
+def _pinned_hashes_made() -> int:
+    local_models = sys.modules.get("service.setup.local_models")
+    return len(getattr(local_models, "_hashes", ())) if local_models is not None else 0
+
+
 def models_config() -> dict:
     """Resolve config normally; stabilize history authority only after a safe read.
 
     An unsettled read clears private caches first. A concurrent writer changes
     the revision, so that read cannot grant readiness even if its cache result
     arrives late. Direct file edits remain unobserved until an explicit reload.
+    A pinned file hashed since the last read re-resolves the roles from the cached overlay.
     """
+    global _pinned_hashes_seen
     before = _authority_changes.current()
     if not before.ready and before.pending == 0:
         _raw_overlay_cache_clear()
+        _effective_cache_clear()
+    made = _pinned_hashes_made()
+    if made != _pinned_hashes_seen:
+        _pinned_hashes_seen = made
         _effective_cache_clear()
     value = _effective_config()
     _authority_changes.observe(_authority_projection(value), valid=_overlay_valid, expected=before)

@@ -159,14 +159,124 @@ def test_ordinary_files_are_unchanged(full_access, tmp_path):
     "python3 tidy.py", "/usr/bin/python3 x.py", "bash run.sh", "zsh -c 'ls'", "node a.js",
     "osascript a.scpt", "curl https://example.com", "env FOO=1 ls", "xargs rm", "open -a Mail",
     "ls && python3 x.py", "ls | tee out", "FOO=1 ls", "perl -e 1", "ruby a.rb",
+    # A grant on git or brew would cover `git -c alias.x=!cmd x` and `brew sh --cmd=...`.
+    "git status", "brew list",
+    # One on diskutil would cover every later verb, erasing ones included.
+    "diskutil list",
 ])
 def test_interpreters_and_compound_commands_are_never_grantable(cmd):
     assert not grants.is_grantable("run_shell", {"cmd": cmd}), cmd
 
 
-@pytest.mark.parametrize("cmd", ["ls -la", "git status", "brew list", "touch notes.md"])
+@pytest.mark.parametrize("cmd", ["ls -la", "mkdir -p notes", "/bin/mv a.txt b.txt", "touch notes.md"])
 def test_plain_programs_stay_grantable(cmd):
     assert grants.is_grantable("run_shell", {"cmd": cmd})
+
+
+# diskutil under full access: (command, a permanent delete, tier). The erasing
+# verbs are refused outright (tests/test_rc3_dangerous_commands.py), also after
+# `quiet` and under the `ap` short name; the rest that lose data (a volume
+# group or snapshot deleted, partitions split or merged, a container or RAID
+# set made over the disks named) ask every time; reads, mounts and the
+# non-destructive resizes run.
+_DISKUTIL = [
+    ("diskutil repairMirror disk6 disk7", True, "CONFIRM"),
+    ("diskutil appleRAID repairMirror disk6 disk7", True, "CONFIRM"),
+    ("diskutil ar add member disk7 disk6", True, "CONFIRM"),
+    ("diskutil addToRAID spare disk7 disk6", True, "CONFIRM"),
+    ("diskutil ar remove disk7 disk6", False, "ALLOW"),
+    ("diskutil enableRAID mirror disk4s2", False, "ALLOW"),
+    ("diskutil list", False, "ALLOW"),
+    ("diskutil list -plist external physical", False, "ALLOW"),
+    ("diskutil quiet list", False, "ALLOW"),
+    ("diskutil info disk4", False, "ALLOW"),
+    ("diskutil information -plist disk4s1", False, "ALLOW"),
+    ("diskutil activity", False, "ALLOW"),
+    ("diskutil listFilesystems", False, "ALLOW"),
+    ("diskutil verifyVolume disk4s1", False, "ALLOW"),
+    ("diskutil verifyDisk disk4", False, "ALLOW"),
+    ("diskutil mount disk4s1", False, "ALLOW"),
+    ("diskutil unmount disk4s1", False, "ALLOW"),
+    ("diskutil eject disk4", False, "ALLOW"),
+    ("diskutil rename disk4s1 Archive", False, "ALLOW"),
+    ("diskutil resizeVolume disk4s2 limits", False, "ALLOW"),
+    ("diskutil addPartition disk4s2 APFS Spare 0", False, "ALLOW"),
+    ("diskutil apfs list", False, "ALLOW"),
+    ("diskutil ap list disk4", False, "ALLOW"),
+    ("/usr/sbin/diskutil apfs list", False, "ALLOW"),
+    ("diskutil apfs listSnapshots disk4s1", False, "ALLOW"),
+    ("diskutil apfs listVolumeGroups", False, "ALLOW"),
+    ("diskutil apfs listCryptoUsers disk4s1", False, "ALLOW"),
+    ("diskutil apfs resizeContainer disk4 limits", False, "ALLOW"),
+    ("diskutil appleRAID list", False, "ALLOW"),
+    ("diskutil cs list", False, "ALLOW"),
+    ("diskutil coreStorage info disk4s2", False, "ALLOW"),
+    ("diskutil listRAID", False, "ALLOW"),
+    ("diskutil checkRAID", False, "ALLOW"),
+    ("diskutil apfs addVolume disk4 APFS Spare", False, "ALLOW"),
+    ("diskutil apfs convert disk4s2", False, "ALLOW"),
+    ("diskutil rename disk4s1 createMe", False, "ALLOW"),
+    # Lose data and are not refused: asked every time.
+    ("diskutil apfs deleteSnapshot disk4s1 -name nightly", True, "CONFIRM"),
+    ("DISKUTIL APFS DELETESNAPSHOT disk4s1 -xid 42", True, "CONFIRM"),
+    ("diskutil apfs deleteVolumeGroup 11111111-2222-3333-4444-555555555555", True, "CONFIRM"),
+    ("diskutil splitPartition disk4s2 2 APFS A 1G APFS B R", True, "CONFIRM"),
+    ("diskutil mergePartitions APFS Joined disk4s2 disk4s3", True, "CONFIRM"),
+    ("diskutil quiet apfs deleteSnapshot disk4s1 -name nightly", True, "CONFIRM"),
+    ("diskutil ap deleteVolumeGroup 11111111-2222-3333-4444-555555555555", True, "CONFIRM"),
+    # A container or RAID set made over the disks named, which erases what
+    # they held.
+    ("diskutil apfs createContainer disk4s2", True, "CONFIRM"),
+    ("diskutil ap createContainer disk4s2", True, "CONFIRM"),
+    ("diskutil apfs create disk4 Blank", True, "CONFIRM"),
+    ("diskutil appleRAID create stripe Set JHFS+ disk4 disk5", True, "CONFIRM"),
+    ("diskutil ar create mirror Set JHFS+ disk4 disk5", True, "CONFIRM"),
+    ("diskutil createRAID stripe Set JHFS+ disk4 disk5", True, "CONFIRM"),
+    # Refused outright, and a permanent delete too.
+    ("diskutil eraseDisk APFS Blank disk4", True, "DENY"),
+    ("diskutil eraseVolume APFS Blank disk4s1", True, "DENY"),
+    ("diskutil reformat disk4s1", True, "DENY"),
+    ("diskutil eraseOptical disk5", True, "DENY"),
+    ("diskutil zeroDisk disk4", True, "DENY"),
+    ("diskutil randomDisk 3 disk4", True, "DENY"),
+    ("diskutil secureErase freespace 0 /Volumes/Fixture", True, "DENY"),
+    ("diskutil partitionDisk disk4 1 GPT APFS Blank 0", True, "DENY"),
+    ("diskutil apfs deleteVolume disk4s1", True, "DENY"),
+    ("diskutil apfs deleteContainer disk4", True, "DENY"),
+    ("diskutil apfs eraseVolume disk4s1 -name Blank", True, "DENY"),
+    ("diskutil appleRAID delete disk6", True, "DENY"),
+    ("diskutil ar delete disk6", True, "DENY"),
+    ("diskutil coreStorage delete 11111111-2222-3333-4444-555555555555", True, "DENY"),
+    ("diskutil cs deleteLVG 11111111-2222-3333-4444-555555555555", True, "DENY"),
+    # The same verbs after diskutil's `quiet`, under the `ap` short name, and
+    # destroyRAID, the older name of `appleRAID delete`: refused the same way.
+    ("diskutil ap deleteVolume disk4s1", True, "DENY"),
+    ("/usr/sbin/diskutil ap eraseVolume APFS Blank disk4s1", True, "DENY"),
+    ("diskutil AP DELETECONTAINER disk4", True, "DENY"),
+    ("diskutil quiet eraseDisk APFS Blank disk4", True, "DENY"),
+    ("diskutil quiet secureErase 0 disk4", True, "DENY"),
+    ("diskutil QUIET reformat disk4s1", True, "DENY"),
+    ("diskutil quiet apfs deleteContainer disk4", True, "DENY"),
+    ("diskutil quiet ap deleteVolume disk4s1", True, "DENY"),
+    ("diskutil quiet ar delete disk6", True, "DENY"),
+    ("diskutil destroyRAID disk6", True, "DENY"),
+    ("diskutil quiet destroyRAID /Volumes/Fixture", True, "DENY"),
+]
+
+
+@pytest.mark.parametrize("cmd,destructive,tier", _DISKUTIL)
+def test_diskutil_asks_before_it_deletes_and_no_grant_covers_it(cmd, destructive, tier, full_access,
+                                                                  monkeypatch):
+    assert bool(policy.is_destructive_shell(cmd)) is destructive, cmd
+    assert not grants.is_grantable("run_shell", {"cmd": cmd}), cmd
+    assert decide("run_shell", cmd).tier.name == tier, cmd
+    if destructive and tier == "CONFIRM":
+        # The card says what matched in words, never the long pattern itself.
+        assert "\\s" not in decide("run_shell", cmd).reason, cmd
+        assert "a diskutil verb that erases" in decide("run_shell", cmd).reason, cmd
+    # A grant stored before diskutil left the list lifts none of them.
+    monkeypatch.setattr(grants, "check", lambda *args: "allow")
+    assert decide("run_shell", cmd).tier.name == tier, cmd
 
 
 # --- the card shows what will run -------------------------------------------

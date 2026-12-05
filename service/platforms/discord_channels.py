@@ -44,6 +44,7 @@ class ChannelInfo:
     thread: bool
     readable: bool      # VIEW_CHANNEL and READ_MESSAGE_HISTORY
     can_send: bool
+    archived: bool = False   # a thread Discord archived (it went quiet): not posted to
 
     def channel(self) -> Channel:
         return Channel(self.id, self.label, "channel", self.guild_id, self.guild_label)
@@ -158,8 +159,11 @@ async def list_guilds(rest: DiscordREST, *, complete: list | None = None) -> dic
     return guilds
 
 
-async def discover(rest: DiscordREST, bot_id: str) -> Discovery:
-    """Every server the bot is in and the text channels/threads it can see."""
+async def discover(rest: DiscordREST, bot_id: str, picked: dict | None = None) -> Discovery:
+    """Every server the bot is in and the text channels/threads it can see.
+    `picked` ({channel id: server id}) are the owner's picked channels: one
+    missing from its server's listing is looked up, because a thread that went
+    quiet is archived and left out of the active list but still exists."""
     complete: list = []
     guilds = await list_guilds(rest, complete=complete)
     scan = list(guilds.items())[:MAX_GUILDS]
@@ -214,24 +218,48 @@ async def discover(rest: DiscordREST, bot_id: str) -> Discovery:
                 found.no_history += 1
             found.channels[cid] = info
         for thread in (active or {}).get("threads") or [] if isinstance(active, dict) else []:
-            if not isinstance(thread, dict) or _int(thread.get("type")) not in THREAD_TYPES:
+            info = _thread_info(thread, guild_id, guild_label, by_id, perms_of)
+            if info is not None:
+                found.channels[info.id] = info
+        for cid in sorted(c for c, g in (picked or {}).items()
+                          if g == guild_id and c not in found.channels):
+            try:
+                thread = await rest.request("GET", f"/channels/{cid}")
+            except AuthError:
+                raise
+            except DiscordError as exc:
+                if exc.status not in (403, 404):
+                    # Not known to be gone: nothing in this server is retired.
+                    read_in_full.discard(guild_id)
+                    found.complete = False
                 continue
-            tid, parent_id = str(thread.get("id")), str(thread.get("parent_id") or "")
-            parent = by_id.get(parent_id)
-            if parent is None:
-                continue
-            perms = perms_of.get(parent_id, 0)
-            meta = thread.get("thread_metadata") or {}
-            open_ = not meta.get("archived") and not meta.get("locked")
-            name = clean_name(thread.get("name"), tid)
-            parent_name = clean_name(parent.get("name"), parent_id)
-            found.channels[tid] = ChannelInfo(
-                tid, guild_id, guild_label, label_for(name, parent_name), name, True,
-                bool(perms & VIEW_CHANNEL and perms & READ_MESSAGE_HISTORY),
-                bool(open_ and perms & VIEW_CHANNEL and perms & SEND_MESSAGES_IN_THREADS))
+            info = _thread_info(thread, guild_id, guild_label, by_id, perms_of)
+            if info is not None and info.id == cid:
+                found.channels[cid] = info
     found.complete_groups = frozenset(read_in_full)
     found.complete = found.complete and read_in_full == {g for g, _ in scan}
     return found
+
+
+def _thread_info(thread, guild_id: str, guild_label: str, by_id: dict,
+                 perms_of: dict) -> ChannelInfo | None:
+    """A thread of a listed channel (permissions from its parent), or None."""
+    if not isinstance(thread, dict) or _int(thread.get("type")) not in THREAD_TYPES:
+        return None
+    tid, parent_id = str(thread.get("id")), str(thread.get("parent_id") or "")
+    parent = by_id.get(parent_id)
+    if parent is None:
+        return None
+    perms = perms_of.get(parent_id, 0)
+    meta = thread.get("thread_metadata") or {}
+    open_ = not meta.get("archived") and not meta.get("locked")
+    name = clean_name(thread.get("name"), tid)
+    parent_name = clean_name(parent.get("name"), parent_id)
+    return ChannelInfo(
+        tid, guild_id, guild_label, label_for(name, parent_name), name, True,
+        bool(perms & VIEW_CHANNEL and perms & READ_MESSAGE_HISTORY),
+        bool(open_ and perms & VIEW_CHANNEL and perms & SEND_MESSAGES_IN_THREADS),
+        bool(meta.get("archived")))
 
 
 async def channel_info(rest: DiscordREST, bot_id: str, channel_id: str,
@@ -259,8 +287,10 @@ async def channel_info(rest: DiscordREST, bot_id: str, channel_id: str,
                                 roles, bot_id)
     name = clean_name(channel.get("name"), channel_id)
     readable = bool(perms & VIEW_CHANNEL and perms & READ_MESSAGE_HISTORY)
+    archived = False
     if thread:
         meta = channel.get("thread_metadata") or {}
+        archived = bool(meta.get("archived"))
         can_send = bool(not meta.get("archived") and not meta.get("locked")
                         and perms & VIEW_CHANNEL and perms & SEND_MESSAGES_IN_THREADS)
         label = label_for(name, clean_name(source.get("name"), ""))
@@ -268,4 +298,5 @@ async def channel_info(rest: DiscordREST, bot_id: str, channel_id: str,
         can_send = bool(perms & VIEW_CHANNEL and perms & SEND_MESSAGES)
         name = clean_name(channel.get("name"), channel_id, 60)
         label = label_for(name)
-    return ChannelInfo(channel_id, guild_id, guild_label, label, name, thread, readable, can_send)
+    return ChannelInfo(channel_id, guild_id, guild_label, label, name, thread, readable, can_send,
+                       archived)

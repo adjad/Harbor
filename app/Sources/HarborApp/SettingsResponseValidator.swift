@@ -15,11 +15,11 @@ enum SettingsResponseValidator {
 
     /// Check the numeric value before any integer conversion, including NSNumber
     /// values supplied directly rather than through JSONSerialization.
-    static func contextValue(_ value: Any?, minimum: Int = 0) -> Int? {
+    static func contextValue(_ value: Any?, minimum: Int = 0, maximum: Int = 262_144) -> Int? {
         guard let number = value as? NSNumber,
               CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
         let value = number.doubleValue
-        guard value.isFinite, value >= Double(minimum), value <= 262_144,
+        guard value.isFinite, value >= Double(minimum), value <= Double(maximum),
               value.rounded(.towardZero) == value else { return nil }
         let integer = Int(value)
         guard number.compare(NSNumber(value: integer)) == .orderedSame else { return nil }
@@ -108,7 +108,9 @@ enum SettingsResponseValidator {
 
     static func valid(_ object: [String: Any], path: String) -> Bool {
         func bool(_ key: String) -> Bool { boolean(object[key]) != nil }
-        func integer(_ key: String) -> Bool { contextValue(object[key], minimum: 512) != nil }
+        func integer(_ key: String, maximum: Int) -> Bool {
+            contextValue(object[key], minimum: 512, maximum: maximum) != nil
+        }
         func string(_ key: String) -> Bool { object[key] is String }
         if path == "inference/local-provider/qualify" {
             guard let qualified = boolean(object["qualified"]),
@@ -139,9 +141,12 @@ enum SettingsResponseValidator {
         guard path == "inference/cloud" || path == "inference/local-provider" else {
             return true
         }
+        guard let roles = object["roles"] as? [String] else { return false }
+        // "Everything" saves the cloud model's own window, up to the remote profile's
+        // 1,048,576 limit; every other reply keeps the 262,144 cap.
+        let windowLimit = path == "inference/cloud" && roles == ["everything"] ? 1_048_576 : 262_144
         guard bool("enabled"), string("base_url"), string("api_prefix"),
-              string("model_id"), integer("context_window"),
-              let roles = object["roles"] as? [String] else { return false }
+              string("model_id"), integer("context_window", maximum: windowLimit) else { return false }
         if path == "inference/local-provider" {
             let allowedRoles: Set<String> = ["reasoning", "agent", "coding"]
             guard bool("active"), bool("authenticated"),

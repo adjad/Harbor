@@ -92,8 +92,12 @@ struct MailSuggestion: Identifiable, Equatable {
     }
 
     /// "Fri, Jul 2, 2027", "in October", "week of Jun 15" — in the person's calendar.
+    /// `due` is a Gregorian ISO date, so it is resolved in the Gregorian calendar (in the
+    /// person's time zone) and only shown in theirs: Buddhist 2027 is not Gregorian 2027.
     func dueLabel(now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current) -> String {
-        guard let parts = MailSuggestion.day(due), let date = calendar.date(from: parts) else { return due }
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        guard let parts = MailSuggestion.day(due), let date = gregorian.date(from: parts) else { return due }
         let format = DateFormatter()
         format.locale = locale
         format.calendar = calendar

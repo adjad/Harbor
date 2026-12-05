@@ -10,6 +10,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import pytest
+
 from service.assistant.outbound_queue import OutboundQueue
 
 
@@ -279,6 +281,77 @@ def test_a_send_refused_before_dispatch_while_connected_still_fails(monkeypatch)
         assert row["error"] == "Invalid outbound action payload; nothing was sent"
         assert [(e["type"], e["ok"]) for e in events] == [("scheduled_send_result", False)]
         assert queue.due() == []
+    finally:
+        temp.cleanup()
+
+
+def _answered(app, delivery):
+    """The app accepted the text and read its row back from Messages."""
+    async def accepted(operation, payload):
+        app.sent.append({"type": operation, **payload})
+        res = {"ok": True, "status": "succeeded", "dispatch_started": True}
+        if delivery is not None:
+            res["delivery"] = delivery
+        return res
+    app.request = accepted
+
+
+@pytest.mark.parametrize("delivery, needle", [
+    ("failed", "Not Delivered"),
+    ("no_sms_account", "can't send SMS texts"),
+])
+def test_a_scheduled_text_messages_did_not_send_is_reported_failed(monkeypatch, delivery, needle):
+    """Messages marked it Not Delivered, or the script stopped before any send."""
+    temp, queue = _queue()
+    try:
+        sid = _queued(queue, when_ts=time.time() - 5)
+        app, events = _App(connected=True), []
+        _answered(app, delivery)
+
+        _tick(monkeypatch, queue, app, events)
+        row = queue.get(sid)
+        assert row["status"] == "failed"
+        assert needle in row["error"]
+        assert [(e["type"], e["ok"]) for e in events] == [("scheduled_send_result", False)]
+        assert needle in events[0]["error"]
+
+        # Never retried on a later tick.
+        events.clear()
+        _tick(monkeypatch, queue, app, events)
+        assert len(app.sent) == 1 and events == []
+    finally:
+        temp.cleanup()
+
+
+def test_a_scheduled_text_whose_outcome_messages_could_not_tell_is_unknown(monkeypatch):
+    """The send raised and the store couldn't be read: not sent, not failed."""
+    temp, queue = _queue()
+    try:
+        sid = _queued(queue, when_ts=time.time() - 5)
+        app, events = _App(connected=True), []
+        _answered(app, "uncertain")
+
+        _tick(monkeypatch, queue, app, events)
+        assert queue.get(sid)["status"] == "unknown"
+        assert [e["type"] for e in events] == ["scheduled_send_unknown"]
+        assert events[0]["notice_id"] == sid
+        assert len(app.sent) == 1 and queue.due() == []
+    finally:
+        temp.cleanup()
+
+
+@pytest.mark.parametrize("delivery", ["delivered", "sent", "pending", "unknown", None])
+def test_a_scheduled_text_messages_accepted_is_recorded_sent(monkeypatch, delivery):
+    temp, queue = _queue()
+    try:
+        sid = _queued(queue, when_ts=time.time() - 5)
+        app, events = _App(connected=True), []
+        _answered(app, delivery)
+
+        _tick(monkeypatch, queue, app, events)
+        assert queue.get(sid)["status"] == "sent"
+        assert [(e["type"], e["ok"]) for e in events] == [("scheduled_send_result", True)]
+        assert events[0].get("delivery") == delivery
     finally:
         temp.cleanup()
 

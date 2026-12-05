@@ -88,6 +88,16 @@ enum HarborReset {
         defaults.synchronize()
     }
 
+    /// The reset launch's clear: clearDefaults, then the one-time fresh start recorded as run.
+    /// The service erased its record in ~/.moe and the clear took its defaults key, but this
+    /// launch is already a first run: without the record the launch after the reset would run
+    /// it, sending setup back to step 1 and moving the new choices to a backup.
+    static func clearDefaultsForResetLaunch(_ defaults: FreshStartDefaults, domain: String?) {
+        clearDefaults(defaults, domain: domain)
+        defaults.set(FreshStart.id, forKey: FreshStart.doneDefaultsKey)
+        _ = defaults.synchronize()
+    }
+
     /// `tccutil reset All <bundle>`, only ever for Harbor's own bundle id; nil for
     /// any other bundle (an unbundled developer build has none), so it never runs.
     static let tccutil = "/usr/bin/tccutil"
@@ -405,7 +415,7 @@ enum HarborResetLaunch {
     static func run(bundleID: String?) -> [String] {
         var problems: [String] = []
         // Every first-run marker goes, so setup opens at step 1.
-        HarborReset.clearDefaults(UserDefaults.standard, domain: bundleID)
+        HarborReset.clearDefaultsForResetLaunch(UserDefaults.standard, domain: bundleID)
         _ = HarborResetKeychain.removeProviderKeys()
         try? BrowserBridgeCredentials.removeAll()
         // Harbor's own macOS privacy grants, for its own bundle id only.

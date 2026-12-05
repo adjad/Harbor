@@ -81,6 +81,22 @@ def test_message_parsing() -> None:
           items[1]["payload"].endswith("send the | thing"), items[1]["payload"])
     check("context bracketed", items[0]["payload"].startswith("[Group \"Climbing\"]"))
 
+    # Only "\n" separates records. A carriage return or a Unicode line break
+    # inside a body must not cut the rest of it off.
+    for sep in ("\r", "\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\x1c"):
+        got = readers.parse_message_lines(f"1783977044 | Ann | Ann: Pick up at 5{sep}gate B\n")
+        check(f"message with {sep!r} stays whole",
+              [i["payload"] for i in got] == ["[Ann] Ann: Pick up at 5 gate B"], str(got))
+    crlf = readers.parse_message_lines(
+        "1783977044 | Ann | Ann: first\r\n1783977000 | Bo | Bo: second\r\n")
+    check("CRLF records still split",
+          [i["payload"] for i in crlf] == ["[Ann] Ann: first", "[Bo] Bo: second"], str(crlf))
+    subj = readers.parse_email_headers(
+        "1783960000 | Work | Sam Lee | Rent for\u2028flat 2\n1783950000 | Work | Bo | Hi\n")
+    check("subject with a Unicode line break stays whole",
+          [i["payload"] for i in subj]
+          == ["From Sam Lee [Work]: Rent for flat 2", "From Bo [Work]: Hi"], str(subj))
+
 
 def test_dedupe_and_cursor() -> None:
     print("\nitem dedupe + cursor monotonicity")
@@ -136,6 +152,46 @@ TODO:    | 2026-01-01T00:00:00
     check("unformatted response still yields summary", s2.startswith("Just some prose"))
     check("unformatted response yields no todos", t2 == [])
 
+    # A model that writes a placeholder instead of leaving TODO lines out must
+    # not get a Reminder titled "none".
+    placeholders = [
+        "none", "None | none", "N/A", "No action items.", "none.", "(none)",
+        "<none>", "**None**", "n/a | none", "NA", "null", "Nothing", "-",
+        "No TODOs", "No to-dos", "No action needed", "None needed",
+        "No action required", "nothing to do", "Not applicable",
+    ]
+    for body in placeholders:
+        _, got = jobs.parse_response(f"SUMMARY:\nQuiet day.\nTODO: {body}")
+        check(f"placeholder {body!r} makes no todo", got == [], str(got))
+    # Real titles that merely start like a placeholder still parse as before.
+    kept = {
+        "Nonetheless call Sam | none": "Nonetheless call Sam",
+        "None of the invoices are paid, chase Ann | none":
+            "None of the invoices are paid, chase Ann",
+        "No-show fee: call the clinic": "No-show fee: call the clinic",
+        "Note the new address": "Note the new address",
+        "Call Nona | none": "Call Nona",
+        "N/A form: submit to registrar": "N/A form: submit to registrar",
+        "Nothing Bundt cakes pickup": "Nothing Bundt cakes pickup",
+        "Reply to Sam: no action needed?": "Reply to Sam: no action needed?",
+        "Null pointer bug: file a ticket": "Null pointer bug: file a ticket",
+        "Call the dentist": "Call the dentist",
+        "Submit PS4 | none": "Submit PS4",
+        "No action on lease until Sam replies": "No action on lease until Sam replies",
+        "Nobody signed: get signatures": "Nobody signed: get signatures",
+        "Nana's birthday: buy card": "Nana's birthday: buy card",
+        "No parking Friday: move the car | none": "No parking Friday: move the car",
+        "Nothing to declare form | none": "Nothing to declare form",
+        "Pay rent | 2030-01-01": "Pay rent",
+        "Book flights to NA conference": "Book flights to NA conference",
+        "Say no to the offer": "Say no to the offer",
+        "**Pay invoice #4021**": "Pay invoice #4021",
+    }
+    for body, title in kept.items():
+        _, got = jobs.parse_response(f"SUMMARY:\nQuiet day.\nTODO: {body}")
+        check(f"real title {body!r} kept",
+              [t for t, _ in got] == [title], str(got))
+
 
 def test_reminder_dedupe() -> None:
     print("\nreminder dedupe ledger")
@@ -174,6 +230,24 @@ def test_scheduler_slots() -> None:
     check("05:00 exactly → 05:00 slot", slot_of(at(5)) == 5)
     check("04:59 (dark window) → yesterday 23:00", slot_of(at(4, 59)) == 23)
     check("06:40 after dark night → 05:00 slot (catch-up)", slot_of(at(6, 40)) == 5)
+
+    # Yesterday's last slot comes from the calendar, not "today minus 24h":
+    # on the 25-hour fall-back day that landed on 00:00 and fired an extra run.
+    old_tz = os.environ.get("TZ")
+    os.environ["TZ"] = "America/Los_Angeles"
+    time.tzset()
+    try:
+        for now, want in ((datetime(2025, 11, 2, 0, 30), datetime(2025, 11, 1, 23)),
+                          (datetime(2025, 3, 9, 0, 30), datetime(2025, 3, 8, 23))):
+            got = datetime.fromtimestamp(scheduler.most_recent_slot(cfg, now.timestamp()))
+            check(f"{now:%Y-%m-%d %H:%M} across a DST change → {want:%Y-%m-%d %H:%M}",
+                  got == want, str(got))
+    finally:
+        if old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old_tz
+        time.tzset()
 
     nxt = datetime.fromtimestamp(jobs.next_run_ts(cfg, at(12, 30))).hour
     check("next run after 12:30 is 14:00", nxt == 14)
@@ -328,6 +402,61 @@ def test_key_and_errors_stay_private() -> None:
           client.get("/cursors", headers={"X-Harbor-Key": key}).status_code == 200)
 
 
+AIR_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _swift_source(name: str) -> str:
+    path = os.path.join(AIR_ROOT, "Sources", "HarborAirReader", name)
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def test_mail_reader_scans_each_account() -> None:
+    print("\nmail reader scans every account's own inbox")
+    src = _swift_source("MailReader.swift")
+    # Mail's app-level `inbox` is each account's inbox laid end to end, so an
+    # early-exit walk of it never reaches a second account.
+    check("scans each account's INBOX",
+          'mailbox "INBOX" of acct' in src and "every account" in src)
+    fallback = src.find("if not scanned then")
+    unified = src.find("messages of inbox")
+    check("the unified inbox is only a fallback when no account was read",
+          0 <= fallback < unified and src.count("messages of inbox") == 1
+          and src.find("every account") < fallback, f"{fallback} {unified}")
+
+
+def test_messages_reader_decodes_safely() -> None:
+    print("\nmessages reader reads typedstream bodies without an insecure unarchiver")
+    src = _swift_source("MessagesReader.swift")
+    # Most NULL-text rows carry an NSArchiver typedstream, which no keyed
+    # unarchiver can read; those rows used to be dropped.
+    check("falls back to the typedstream scan", "TypedStreamText.decode(data)" in src)
+    check("never turns secure coding off", "requiresSecureCoding = false" not in src)
+    check("never hands the blob to NSUnarchiver", "NSUnarchiver(" not in src)
+    check("the keyed NSString read names its class",
+          'decodeObject(of: NSString.self, forKey: "NSString")' in src)
+
+
+def test_reminder_delivery_is_idempotent() -> None:
+    print("\nreminder delivery survives a lost ack without a duplicate")
+    # The queue re-serves every unacked row with no lease, so the reader is
+    # the one that must not save the same row twice.
+    store.enqueue_reminder("Return the library books", None)
+    first = [r["id"] for r in store.pending_reminders()]
+    check("an unacked row is served again on the next poll",
+          first and first == [r["id"] for r in store.pending_reminders()], str(first))
+    src = _swift_source("RemindersWriter.swift")
+    check("the claim that a retry can't duplicate is gone",
+          "can never produce a duplicate" not in src)
+    check("a drain never overlaps another drain",
+          "guard isAuthorized, !draining else" in src)
+    check("rows saved but not yet acked are remembered across launches",
+          "UserDefaults.standard" in src and "createdKey" in src)
+    check("an id is forgotten only after its ack succeeds",
+          'Config.post("reminders/ack", body: ["ids": ack]) {' in src)
+    store.ack_reminders(first)
+
+
 def main() -> int:
     print(f"state dir: {SCRATCH}")
     test_email_parsing()
@@ -341,6 +470,9 @@ def main() -> int:
     test_stale_rollover_forced()
     test_bind_hosts()
     test_key_and_errors_stay_private()
+    test_mail_reader_scans_each_account()
+    test_messages_reader_decodes_safely()
+    test_reminder_delivery_is_idempotent()
     print(f"\n{PASS} passed, {FAIL} failed")
     shutil.rmtree(SCRATCH, ignore_errors=True)
     return 1 if FAIL else 0

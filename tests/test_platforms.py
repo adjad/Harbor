@@ -263,6 +263,24 @@ def test_a_late_selection_retry_never_undoes_a_newer_choice(monkeypatch):
     assert again["current"] is True and again["selected"] == ["C100"]
 
 
+def test_a_new_pick_tells_the_adapter_which_chats_to_read_now(monkeypatch):
+    fake = connect_fake(monkeypatch)
+    told = []
+    fake.on_selection_changed = lambda added: told.append(list(added))
+    c = client()
+    c.post("/platforms/slack/channels", json={"selected": ["C100"], "revision": 1})
+    c.post("/platforms/slack/channels", json={"selected": ["C100", "D300"], "revision": 2})
+    c.post("/platforms/slack/channels", json={"selected": ["D300"], "revision": 3})   # only removed
+    c.post("/platforms/slack/channels", json={"selected": ["C200"], "revision": 2})   # a late retry
+    assert told == [["C100"], ["D300"]]
+
+    def broken(_added):
+        raise RuntimeError("adapter trouble")
+    fake.on_selection_changed = broken            # advisory: never fails the pick
+    reply = c.post("/platforms/slack/channels", json={"selected": ["C100", "D300"], "revision": 4})
+    assert reply.status_code == 200 and reply.json()["selected"] == ["C100", "D300"]
+
+
 def test_the_app_adopts_the_service_revision_instead_of_retrying_forever():
     # The app side is checked by tests/PlatformSelectionSyncChecks.swift (Simulation QA
     # native/platform-selection-contract); here, that the model uses it and is registered.
@@ -755,6 +773,24 @@ def test_source_check_whatsapp_hooks_and_the_order_of_checks_before_return():
     assert WhatsAppAdapter.result_of({"ok": True, "delivery": "delivered"}).status == "unknown"
 
 
+def test_a_saved_token_can_be_connected_again_from_settings():
+    """A failed connect or start-up reconnect leaves the token saved and the platform not
+    connected, and the service's text says to connect again. Settings offers Connect for
+    that saved token, so nobody has to reset and re-paste it or restart Harbor."""
+    view = _swift("NotchSettings/NotchSettingsApps.swift")
+    status = view[view.index("private func statusRow("):view.index("/// One token: typed into a secure field")]
+    assert "await apps.connect(platform.id)" in status
+    assert 'accessibilityLabel("Connect \\(platform.label)")' in status
+    assert ".disabled(apps.busy.contains(platform.id))" in status
+    ready = view[view.index("static func canConnectSaved("):]
+    ready = ready[:ready.index("\n    }\n")]
+    assert '!platform.connected, platform.setupKind != "full_disk_access"' in ready
+    assert "let required = platform.fields.filter { !$0.optional }" in ready
+    assert "!required.isEmpty" in ready
+    assert "required.allSatisfy { platform.saved[$0.account] ?? false }" in ready
+    assert "Self.canConnectSaved(platform)" in status
+
+
 def test_apps_section_is_in_the_switcher_with_a_slot_for_the_delegate_card():
     text = _swift("QuickSettingsText.swift")
     assert "case .apps: return \"Apps\"" in text
@@ -1210,6 +1246,57 @@ def test_a_late_writer_never_puts_back_what_an_erase_removed(monkeypatch):
     gate.set()
     writer.join(5)
     assert not (store.ROOT / "slack" / "messages.json").exists()
+
+
+def test_a_message_checked_just_before_its_chat_is_unpicked_is_not_kept(monkeypatch):
+    # POST /platforms/<id>/channels unpicks on a worker thread while a listener's
+    # add runs on the loop: an unpick landing between the add's selection check
+    # and its write must not leave the message behind its erase.
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    real = selection.is_selected
+    unpicked = []
+
+    def unpicked_right_after(platform, channel_id):
+        answer = real(platform, channel_id)
+        if answer and not unpicked:
+            unpicked.append(selection.set_selected("slack", []))   # erases C100
+        return answer
+    monkeypatch.setattr(selection, "is_selected", unpicked_right_after)
+    store.add(msg(mid="late", text="the gate code changed"))
+    assert unpicked and store.messages("slack") == []
+    store.flush()
+    path = store.ROOT / "slack" / "messages.json"
+    assert not path.exists() or "gate code" not in path.read_text()
+
+
+def test_a_reset_waits_for_a_save_that_already_started(monkeypatch):
+    """A save running on its timer thread must be over when the reset returns, or
+    it writes into a folder the test has already cleaned up."""
+    import threading
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    store.add(msg(mid="a"))
+    store.add(msg(mid="b"))
+    store.flush()
+    started, release = threading.Event(), threading.Event()
+    real = store.private_write_bytes
+
+    def slow(path, data):
+        started.set()
+        release.wait(2)
+        return real(path, data)
+    monkeypatch.setattr(store, "private_write_bytes", slow)
+
+    async def on_loop():
+        assert store.remove("slack", ["a"]) == 1    # on the loop: written by a timer thread
+    asyncio.run(on_loop())
+    assert started.wait(2)
+    threading.Timer(0.1, release.set).start()
+    store._reset_for_tests()
+    assert release.is_set()                         # the reset waited for the write
+    assert not [t for t in threading.enumerate()
+                if isinstance(t, threading.Timer) and t.function is store._write]
 
 
 # Every name an adapter resolves reaches cloud masking.

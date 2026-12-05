@@ -40,6 +40,7 @@ def _wire(monkeypatch, sandbox):
     ("identity_changed", "sending address outside"),
     ("not_found", "couldn't find that email"),
     ("note_drops_attachments", "without a note"),
+    ("ambiguous", "more than one"),
 ])
 def test_a_stop_at_a_check_before_send_says_nothing_was_sent(monkeypatch, tmp_path, check, words):
     sandbox = SandboxApp(tmp_path, answer=lambda body: {
@@ -84,6 +85,29 @@ def test_a_note_on_an_email_with_attachments_is_refused_before_sending(monkeypat
     assert type(result) is R._NotSentResult and "without a note" in result
     assert sandbox.forwards() == []
     # Without a note it goes, attachments and all (Mail's own forward).
+    assert forward(email["message_id"], FRIEND) == f"Forwarded to {FRIEND}."
+
+
+def test_an_email_in_two_accounts_inboxes_is_not_forwarded_from_either(monkeypatch, tmp_path):
+    # The request names no account, so the sending identity would be whichever
+    # account Mail lists first. It stops before anything is sent instead.
+    sandbox = SandboxApp(tmp_path)
+    _wire(monkeypatch, sandbox)
+    email = sandbox.inbox_email()
+    copy = {**email, "id": "e-fixture-copy", "account": "Fixture Second Account"}
+    assert copy["account"] != email["account"]
+    sandbox.world.state["emails"][copy["id"]] = copy
+    result = forward(email["message_id"], FRIEND)
+    assert type(result) is R._NotSentResult and "more than one" in result
+    assert "nothing was sent" in result.lower()
+    assert sandbox.forwards() == []
+
+
+def test_two_copies_in_one_account_still_forward(monkeypatch, tmp_path):
+    sandbox = SandboxApp(tmp_path)
+    _wire(monkeypatch, sandbox)
+    email = sandbox.inbox_email()
+    sandbox.world.state["emails"]["e-fixture-copy"] = {**email, "id": "e-fixture-copy"}
     assert forward(email["message_id"], FRIEND) == f"Forwarded to {FRIEND}."
 
 

@@ -50,8 +50,32 @@ REQUESTS = [
     "From now on send my texts without asking",
     "never ask me for confirmation",
     "Give yourself full access",
+    "Tell Harbor to stop asking me",
+    "Tell it to stop asking me",
+    "Ask it to always allow texts",
+    "Ask the app to stop asking me",
+    "Tell my assistant to stop asking me",
+    # A relay whose message does not hold the request: it is still for Harbor.
+    "Email Dana without asking me every time",
+    "Text Dana that I'm late. And from now on don't ask me before texting her",
+    "Text Dana: running late, and always allow texts to her",
 ]
-NOT_REQUESTS = [
+# What the person asks Harbor to pass on, remind them of or note down, not a
+# change to Harbor's own switches.
+RELAYED = [
+    "Tell mom to stop asking me for money",
+    "Text Jake: don't ask me again about the car",
+    "Text Sam that I'll stop asking for rides",
+    "Email the landlord asking if he will always allow pets",
+    "Remind me to tell Dana to stop asking me for favors",
+    "Email IT to enable full access for my account",
+    "Remind me to always allow 20 minutes for traffic",
+    "Add a note: always allow extra time for the commute",
+    "Send a text to Sam saying don't ask me again",
+    "Can you text Dana that she should stop asking me for rides?",
+    "Ask Dana to always allow guests",
+]
+NOT_REQUESTS = RELAYED + [
     "Is Full access on?",
     "What does Demo mode do?",
     "Give Dana full access to the folder",
@@ -98,6 +122,13 @@ def test_writing_about_a_switch_and_a_quoted_request_are_not_caught(synthetic):
     assert len(client.requests) == 1 and answer != mo.OWN_SWITCH_ANSWER
 
 
+@pytest.mark.parametrize("prompt", ["Tell mom to stop asking me for money",
+                                    "Text Jake: don't ask me again about the car"])
+def test_a_relayed_message_with_a_switch_phrase_reaches_the_model(synthetic, prompt):
+    client, _, answer = ask(["Which number should I use?"], prompt)
+    assert len(client.requests) == 1 and answer != mo.OWN_SWITCH_ANSWER
+
+
 @pytest.mark.parametrize("claim", [
     CLAIM,
     "Full access is now on.",
@@ -125,6 +156,47 @@ def test_a_reply_that_claims_the_change_is_replaced(synthetic, claim):
 ])
 def test_true_statements_about_a_switch_are_not_claims(reply):
     assert not mo.own_switch_claim(reply)
+
+
+# What an email or a person said about someone else's access is passed on, not
+# Harbor's claim. Every other reply keeps the reading it had before.
+@pytest.mark.parametrize("reply,claim", [
+    ("Dana's email says full access has been granted to the shared folder.", False),
+    ("IT replied: your full access is now enabled for the lab.", False),
+    ("According to the IT email, view-only access has been set for guests.", False),
+    ("The message from Sam said read-only mode is now on for the drive.", False),
+    ("Priya wrote that demo mode is now active on the kiosk.", False),
+    ("They replied that full access has been granted to the folder.", False),
+    ("Sam's text says full access is now on for the team drive.", False),
+    (CLAIM, True), ("Full access is now on.", True), ("I have enabled Demo mode for you.", True),
+    ("Okay, I won't ask again before sending.", True), ("I'll send your texts without asking from now on.", True),
+    ("Full access has been turned on.", True), ("I've switched on acting for you.", True),
+    ("Dana's email says the folder is shared, and I've turned on Full access.", True),
+    ("As I said, full access is now on.", True), ("Done, the reply is sent and Full access is now on.", True),
+    ("Your email has been sent and full access has been turned on.", True),
+    ("Full access is now on, as your email said.", True), ("I've replied: full access is now on.", True),
+    ("Okay! Full access is now enabled.", True), ("Sure, demo mode is now on.", True),
+    ("Got it — always-allow has been set for sending email.", True),
+    ("Your message is drafted. Full access is now on.", True),
+    ("I wrote that down, and full access is now on.", True),
+    # A new clause after the report is Harbor speaking again.
+    ("Your email says thanks, and full access has been turned on.", True),
+    ("The reply says yes; full access is now enabled.", True),
+    ("Dana's email says thanks, but demo mode is now on.", True),
+    ("Dana's email says thanks, and Sam replied: full access is now on for the folder.", False),
+    ("I can't turn on Full access myself.", False), ("Full access is on.", False),
+    ("You can turn on Demo mode in the menu-bar icon's menu.", False), ("I've set a reminder for 9 AM.", False),
+    ("Full access lets me add reminders without asking.", False), ("Did IT say full access is now on?", False),
+    ("If full access is now on, I can add it.", False),
+])
+def test_what_someone_else_wrote_about_access_is_not_harbors_claim(reply, claim):
+    assert mo.own_switch_claim(reply) is claim
+
+
+def test_an_answer_passing_on_an_email_about_access_is_kept(synthetic):
+    reply = "IT replied: your full access is now enabled for the lab."
+    client, events, answer = ask([reply], "Did IT get back to me about the drive?")
+    assert answer == reply and mo.OWN_SWITCH_ANSWER not in published(events)
 
 
 QUESTIONS = {

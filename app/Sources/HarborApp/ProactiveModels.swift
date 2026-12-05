@@ -533,6 +533,9 @@ struct ProactiveTodo: Decodable, Equatable, Identifiable {
     var cardID: String? = nil
     /// What Clear sends back (cycle.item_fingerprint); empty from an older service.
     var fingerprint = ""
+    /// The email or conversation it was made from: its thread's id is "thread:" + ref,
+    /// its card's source carries it. Empty from an older service and for rule-made to-dos.
+    var ref = ""
     /// A dated reminder Mark done can complete in Reminders.
     var canComplete = false
     /// Set for a row the Brief took from Day (DayTimeline.briefTasks), which the
@@ -542,7 +545,7 @@ struct ProactiveTodo: Decodable, Equatable, Identifiable {
     var needID: String? = nil
 
     private enum Keys: String, CodingKey {
-        case id, title, source, account, who, quote, due_ts, due_label, kind, done, card_id, fingerprint, can_complete
+        case id, title, source, account, who, quote, due_ts, due_label, kind, done, card_id, fingerprint, ref, can_complete
     }
 
     init(id: String, title: String, source: String, account: String = "", who: String = "", quote: String = "",
@@ -566,6 +569,7 @@ struct ProactiveTodo: Decodable, Equatable, Identifiable {
         done = c.lenient(.done, Bool.self) ?? false
         cardID = c.lenientString(.card_id).flatMap { $0.isEmpty ? nil : $0 }
         fingerprint = c.lenientString(.fingerprint) ?? ""
+        ref = c.lenientString(.ref) ?? ""
         canComplete = c.lenient(.can_complete, Bool.self) ?? false
     }
 
@@ -1040,7 +1044,8 @@ extension BriefReady {
     }
 
     /// The open to-dos made from email that no thread or reply card already shows
-    /// (the same sender), so an email is never two pages.
+    /// (the same email), so an email is never two pages. Another email from the
+    /// same sender is its own page.
     static func emailTodos(_ todos: [ProactiveTodo], besides threads: [ProactiveThread],
                            cards: [ProactiveCard]) -> [ProactiveTodo] {
         // "Sam Rivera, recruiter" and "Sam Rivera" are one sender.
@@ -1051,7 +1056,15 @@ extension BriefReady {
         var shown = Set(threads.map { key($0.who) })
         for card in cards { for source in card.sources { shown.insert(key(source.who)) } }
         shown.remove("")
-        return todos.filter { isEmail($0.source) && !shown.contains(key($0.who)) }
+        // Each email by its item id: a thread's id is "thread:" + it, a card's source carries it.
+        var refs = Set(threads.map { $0.id.hasPrefix("thread:") ? String($0.id.dropFirst("thread:".count)) : $0.id })
+        for card in cards { for source in card.sources where !source.ref.isEmpty { refs.insert(source.ref) } }
+        refs.remove("")
+        return todos.filter { todo in
+            guard isEmail(todo.source) else { return false }
+            // An older service sends no ref: the same sender stands for the same email.
+            return todo.ref.isEmpty ? !shown.contains(key(todo.who)) : !refs.contains(todo.ref)
+        }
     }
 
     /// The to-dos not made from email (texts, anything else): they stay on Ready.

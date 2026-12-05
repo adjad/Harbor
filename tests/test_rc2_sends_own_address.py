@@ -236,6 +236,65 @@ def test_a_recipient_the_person_named_is_never_rewritten_to_me(world):
         self_send.mark_turn("")
 
 
+_TYPED_TURNS = {
+    "A": "Text 925-555-0100 that I'm running late and send a copy to me",
+    "B": "Text +1 925 555 0100 and send me a copy",
+    "C": "Text (925) 555-0100 the code and copy me",
+    "D": "Text 155-555-0100 and me: hi",
+}
+
+
+@pytest.mark.parametrize("turn, handle, typed", [
+    # The model wrote the typed number with the +1 it dials with: still typed.
+    ("A", "+19255550100", True),
+    ("A", "19255550100", True),
+    ("A", "+1 925 555 0100", True),
+    ("A", "1-925-555-0100", True),
+    ("A", "+1 (925) 555-0100", True),
+    ("C", "+19255550100", True),
+    ("C", "+1 925-555-0100", True),
+    ("D", "+11555550100", True),
+    # Unchanged: as typed, another number, another country code, too short.
+    ("A", "925-555-0100", True),
+    ("A", "(925) 555-0100", True),
+    ("A", "9255550100", True),
+    ("A", "5550100", True),
+    ("A", "+15555550199", False),
+    ("A", "+19255550199", False),
+    ("A", "+12255550100", False),
+    ("A", "+449255550100", False),
+    ("A", "+29255550100", False),
+    ("A", "+1555010", False),
+    ("A", "+1 925 555 01", False),
+    ("A", "+11925555010", False),
+    ("A", "dana@example.com", False),
+    ("A", "", False),
+    ("B", "9255550100", True),
+    ("B", "+19255550100", True),
+    ("B", "925-555-0100", True),
+    ("B", "+19255550101", False),
+    ("C", "+15555550100", False),
+    ("D", "1555550100", True),
+])
+def test_a_typed_number_is_typed_with_or_without_its_plus_one(turn, handle, typed):
+    from service.tools import self_send
+    self_send.mark_turn(_TYPED_TURNS[turn])
+    try:
+        assert self_send.typed_this_turn(handle) is typed
+    finally:
+        self_send.mark_turn("")
+
+
+def test_a_typed_number_the_model_wrote_with_plus_one_is_not_rewritten_to_me(world):
+    from service.tools import self_send
+    self_send.mark_turn(_TYPED_TURNS["A"])
+    try:
+        assert action_tools._self_not_invented("+19255550100", "I'm running late") == "+19255550100"
+        assert action_tools._self_not_invented("+15555550199", "I'm running late") == "me"
+    finally:
+        self_send.mark_turn("")
+
+
 def test_a_speech_save_to_a_folder_is_checked_where_the_file_really_lands(tmp_path):
     from service.safety import policy
     assert policy._speech_target(str(tmp_path)) == tmp_path / "Speech.aiff"

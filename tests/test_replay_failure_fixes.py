@@ -246,6 +246,63 @@ def test_markdown_title_and_bare_clock_correction(session):
     assert datetime.fromisoformat(changed.temporal.absolute_iso) == datetime(2026, 9, 9, 12)
 
 
+CORRECTION_PRIORS = {
+    "tomorrow": "remind me tomorrow at 9am to call the plumber",
+    "later": "remind me on sep 15 at 9am to call the plumber",
+    "today": "remind me at 3pm to call the plumber",
+}
+
+
+@pytest.mark.parametrize("prior, reply, expected", [
+    # A day word in the correction is the day, whatever day the reminder had.
+    ("tomorrow", "actually 6pm today", "2026-09-08T18:00"),
+    ("tomorrow", "6pm today", "2026-09-08T18:00"),
+    ("tomorrow", "6:30pm today.", "2026-09-08T18:30"),
+    ("tomorrow", "6PM Today!", "2026-09-08T18:00"),
+    ("tomorrow", "noon today", "2026-09-08T12:00"),
+    ("later", "8am tomorrow", "2026-09-09T08:00"),
+    ("later", "actually 8am tomorrow", "2026-09-09T08:00"),
+    ("later", "6pm today", "2026-09-08T18:00"),
+    ("later", "noon tomorrow", "2026-09-09T12:00"),
+    ("later", "midnight tomorrow", "2026-09-09T00:00"),
+    ("today", "8am tomorrow", "2026-09-09T08:00"),
+    ("today", "actually 5 pm tomorrow", "2026-09-09T17:00"),
+    ("today", "12am tomorrow", "2026-09-09T00:00"),
+    # Midnight today can only be the one at the end of today.
+    ("tomorrow", "midnight today", "2026-09-09T00:00"),
+    ("later", "12am today", "2026-09-09T00:00"),
+    ("today", "midnight today", "2026-09-09T00:00"),
+    # A day word that matches the reminder's day, and no day word, are unchanged.
+    ("tomorrow", "6pm tomorrow", "2026-09-09T18:00"),
+    ("tomorrow", "actually 8am tomorrow", "2026-09-09T08:00"),
+    ("tomorrow", "6pm", "2026-09-09T18:00"),
+    ("tomorrow", "like 7pm", "2026-09-09T19:00"),
+    ("tomorrow", "midnight", "2026-09-09T00:00"),
+    ("later", "6pm", "2026-09-15T18:00"),
+    ("later", "noon", "2026-09-15T12:00"),
+    ("later", "11:30am", "2026-09-15T11:30"),
+    ("today", "6pm today", "2026-09-08T18:00"),
+    ("today", "actually 6pm", "2026-09-08T18:00"),
+    ("today", "noon today", "2026-09-08T12:00"),
+    # A time that has passed is still not a correction.
+    ("tomorrow", "9am today", None),
+    ("later", "10am today", None),
+    ("today", "midnight", None),
+    ("today", "9am today", None),
+])
+def test_clock_correction_uses_its_day_word(session, prior, reply, expected):
+    store, sid = session
+    plan = compile_task(CORRECTION_PRIORS[prior], now=NOW)
+    plan.status = "completed"
+    store.save_workflow(sid, plan.to_dict())
+    changed = _contextual_update(store, sid, reply, now=NOW, persist=True)
+    if expected is None:
+        assert changed is None
+    else:
+        assert changed.intent == "reminder.update"
+        assert changed.temporal.absolute_iso == expected
+
+
 def test_nope_cancels_pending_target(session):
     store, sid = session
     plan = compile_task("update my reminder", now=NOW)

@@ -10,6 +10,7 @@ IMPORTANT rules:
 from __future__ import annotations
 
 import logging
+import re
 import time
 
 from fastapi import APIRouter, Depends, Request
@@ -34,6 +35,22 @@ class AddBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     file_id: StrictStr = Field(max_length=300)
     course_id: StrictStr | None = Field(default=None, max_length=300)
+    # "Try again" on a deck: the source to read again (Find materials saves Drive files as
+    # "slides", "pdf" or "doc", with a link of its own).
+    source_id: StrictStr | None = Field(default=None, max_length=100)
+
+
+RETRY_KINDS = ("drive", "slides", "pdf", "doc")
+_DRIVE_LINK = re.compile(r"https://(?:docs|drive)\.google\.com/.*?/d/([A-Za-z0-9_-]+)")   # as the app reads it
+
+
+def _retried(source_id: str, file_id: str) -> dict | None:
+    """The Drive source ``source_id`` when its link names ``file_id``; None otherwise."""
+    found = study_store().source(source_id) if study_exists() else None
+    if found is None or found.get("kind") not in RETRY_KINDS:
+        return None
+    link = _DRIVE_LINK.match(found.get("url") or "")
+    return found if link is not None and link.group(1) == file_id else None
 
 
 def _refusal(exc: drive.DriveError) -> api.Refusal:
@@ -111,6 +128,11 @@ async def drive_add(request: Request):
         courses = {c["id"] for c in study_store().courses()} if study_exists() else set()
         if course_id not in courses:
             raise api.Refusal(404, "not_found", NO_COURSE)
+    again = None
+    if body.source_id is not None:
+        again = _retried(body.source_id, body.file_id)
+        if again is None:
+            raise api.Refusal(404, "not_found", NO_SOURCE)
     started = time.monotonic()
     # Pages are read only on the Gemini API with a saved Study key; otherwise today's text-only add.
     can_read = await deck.available_async()
@@ -119,6 +141,8 @@ async def drive_add(request: Request):
     except drive.DriveError as exc:
         raise _refusal(exc) from None
     pages, deck_status, deck_error = await _read_pages(found, started) if can_read else (None, "none", None)
+    if found["kind"] == "pdf" and not pages and deck_error == TOO_BIG_DECK:
+        raise api.Refusal(422, "invalid", TOO_BIG_DECK)   # trying again would not help
     if found["kind"] == "pdf" and not pages:
         raise api.Refusal(502 if deck_status == "failed" else 422,
                           "google_error" if deck_status == "failed" else "invalid",
@@ -126,8 +150,11 @@ async def drive_add(request: Request):
                           else drive.PDF_NEEDS_GEMINI)
     text = found["text"] or _pages_text(pages or [])
     store = study_store()
-    summary = store.save_source({"kind": "drive", "url": found["url"], "title": found["name"],
-                                 "text": text, "course_id": course_id})
+    fields = {"kind": "drive", "url": found["url"], "title": found["name"], "text": text, "course_id": course_id}
+    if again is not None:
+        # Read again into that same row: its id, kind and link stay (Find materials still knows it).
+        fields |= {"id": again["id"], "kind": again["kind"], "url": again["url"]}
+    summary = store.save_source(fields)
     if pages:
         store.save_pages(summary["id"], pages)
         store.set_deck_error(summary["id"], None)

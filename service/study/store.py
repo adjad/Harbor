@@ -291,7 +291,8 @@ class StudyStore:
         merged = dict(defaults) | ({k: old[k] for k in fields} if old else {})
         for other in keep:
             for key in fields:
-                unsaid = _blank(merged.get(key)) or (key == "status" and merged.get(key) == "upcoming")
+                unsaid = (_blank(merged.get(key)) or (key == "status" and merged.get(key) == "upcoming")
+                          or (key == "kind" and merged.get(key) == "assignment"))
                 if (key == "status" and unsaid and other[key] not in _DONE_STATUSES
                         and _extended(merged.get("due_ts"), other["due_ts"])):
                     unsaid = False   # the surviving row's later deadline outranks an old "missing"
@@ -309,6 +310,8 @@ class StudyStore:
                 # stored status. A later deadline reopens missing or late work, but never
                 # work already handed in: a date-only page reads as 23:59 and would look later.
                 continue
+            if key == "kind" and value == "assignment" and not _blank(merged.get(key)):
+                continue   # the parsers' default kind: a page without Canvas's type label never undoes "quiz"
             merged[key] = value
         values = [int(bool(merged[k])) if k in _BOOL_FIELDS else merged.get(k) for k in fields]
         cols = ",".join(("id",) + fields + ("updated_at",))
@@ -381,7 +384,8 @@ class StudyStore:
                     stored = self._db.execute("SELECT 1 FROM assignments WHERE id=?", (aid,)).fetchone()
                     twin = None if stored else self._twin(
                         course_id, a.get("title"), aid, a.get("due_ts"),
-                        alone=carried.get((course_id, merge_key(a.get("title"))), 0) <= 1)
+                        alone=carried.get((course_id, merge_key(a.get("title"))), 0) <= 1,
+                        status=a.get("status"))
                     if twin is not None:
                         a = a | {"id": twin["id"]}   # _write keeps the twin's grade (see _unsaid_status)
                     self._write("assignments", _ASSIGNMENT_FIELDS, a, _ASSIGNMENT_DEFAULTS, now)
@@ -537,10 +541,12 @@ class StudyStore:
         self._db.execute("UPDATE sources SET course_id=? WHERE course_id=?", (canonical, old))
         self._db.execute("DELETE FROM courses WHERE id=?", (old,))
 
-    def _twin(self, course_id, title, aid: str, due_ts=None, *, alone: bool = True):
+    def _twin(self, course_id, title, aid: str, due_ts=None, *, alone: bool = True, status=None):
         """The stored row this incoming one is: same course and title, and the same due day
         (or one side has none). With no such row, a title the import carries once may be the
-        same item with a moved due date, but only when exactly one stored row has that title."""
+        same item with a moved due date, but only when exactly one stored row has that title
+        and it is not handed-in work that the incoming row does not show as handed in (that is
+        next week's "Weekly Reflection", not last week's with a new date)."""
         if not course_id:
             return None
         key = merge_key(title)
@@ -554,7 +560,11 @@ class StudyStore:
             other = _local_day(row["due_ts"]) if row["due_ts"] is not None else None
             if day is None or other is None or day == other:
                 return row
-        return rows[0] if alone and len(rows) == 1 else None
+        if not (alone and len(rows) == 1):
+            return None
+        if rows[0]["status"] in _DONE_STATUSES and status not in _DONE_STATUSES:
+            return None
+        return rows[0]
 
     def _dedupe_assignments(self, course_id: str, now: float) -> None:
         """Rows of one course with the same normalised title become the richest one."""

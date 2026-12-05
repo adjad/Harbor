@@ -22,6 +22,7 @@ struct AccessProbeChecks {
         probeThroughAFakeDisk()
         gains()
         reopenPrompt()
+        reopenPromptPane()
         relaunch()
         names()
         print("AccessProbeChecks: \(count) checks passed")
@@ -118,6 +119,24 @@ struct AccessProbeChecks {
         check(!shows(nil, at: t + 100, .off), "never without a trip to System Settings")
         check(!shows(t, at: t + 100, .off, dismissed: true), "Not now keeps it away")
         check(!shows(t, at: t - 1, .off), "a clock that went back shows nothing")
+    }
+
+    /// Only a trip to Full Disk Access's page arms the prompt: it reads that probe alone.
+    static func reopenPromptPane() {
+        for path in ["com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles",
+                     "com.apple.preference.security?Privacy_AllFiles",
+                     "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"] {
+            check(PrivacyRelaunch.isFullDiskAccessPane(path), "Full Disk Access's page: \(path)")
+        }
+        for path in ["com.apple.preference.security?Privacy_Calendars", "com.apple.preference.security?Privacy_Reminders",
+                     "com.apple.preference.security?Privacy_Contacts", "com.apple.preference.security?Privacy_Automation",
+                     "com.apple.preference.security?Privacy_ScreenCapture",
+                     "com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility",
+                     "com.apple.preference.notifications", "x-apple.systempreferences:com.apple.Internet-Accounts-Settings.extension",
+                     ""] {
+            check(!PrivacyRelaunch.isFullDiskAccessPane(path), "not Full Disk Access's page: \(path)")
+        }
+        check(PrivacyRelaunch.fullDiskAccessPaneKey.hasPrefix("harbor."), "the marker is one /resetharbor clears")
     }
 
     static func relaunch() {

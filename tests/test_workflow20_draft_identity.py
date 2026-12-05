@@ -22,7 +22,7 @@ def isolated(monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", forbidden)
     monkeypatch.setattr(A, "app_request", forbidden)
     monkeypatch.setattr(A, "_resolve_recipient", forbidden)
-    monkeypatch.setattr(A, "_own_address_guard", lambda *a: "")
+    monkeypatch.setattr(A, "_own_address_guard", lambda *a, **kw: "")
     monkeypatch.setattr("service.memory.identity.identity_prompt_block", lambda **kw: "")
     monkeypatch.setattr(importlib.import_module("service.safety.audit"), "audit", lambda *a, **kw: None)
 
@@ -132,6 +132,42 @@ def test_endpoint_rejects_nontext_or_empty_before_effect(monkeypatch, text):
     monkeypatch.setattr(A, "send_message", forbidden_send)
     assert asyncio.run(main.assistant_send_message_draft({"to": PHONE, "text": text}))["ok"] is False
     assert A._unreviewed()
+
+
+@pytest.mark.parametrize("floor, reason", [("view_only", "view-only"),
+                                           ("blocked_recipient", "you blocked send_message")])
+def test_endpoint_keeps_the_policy_floor_before_any_effect(monkeypatch, floor, reason):
+    """The tap confirms the card; it never lifts View-only or a recipient the person
+    blocked, as the Brief's reply card (proactive executor) does not either."""
+    from service import main
+    from service.safety import grants, policy
+    if floor == "view_only":
+        monkeypatch.setattr(policy, "_READ_ONLY", True)
+    else:
+        monkeypatch.setattr(grants, "check", lambda tool, args: "deny" if args.get("to") == PHONE else None)
+    async def forbidden_send(**kwargs):
+        raise AssertionError("A send the policy denies must not call send_message")
+    monkeypatch.setattr(A, "send_message", forbidden_send)
+    audited = []
+    monkeypatch.setattr(importlib.import_module("service.safety.audit"), "audit",
+                        lambda event, **fields: audited.append((event, fields)))
+    result = asyncio.run(main.assistant_send_message_draft({"to": PHONE, "text": "Hi"}))
+    assert result["ok"] is False and reason in result["result"]
+    assert audited == [("deny", {"tool": "send_message", "source": "draft_card", "reason": result["result"]})]
+
+
+def test_endpoint_sends_when_the_policy_only_asks_for_the_tap(monkeypatch):
+    from service import main
+    from service.safety import policy
+    monkeypatch.setattr(policy, "_READ_ONLY", False)
+    monkeypatch.setattr(policy, "_FULL_ACCESS", False)
+    calls = []
+    async def sink(operation, payload):
+        calls.append((operation, payload))
+        return {"ok": True, "status": "succeeded"}
+    monkeypatch.setattr(A, "app_request", sink)
+    assert asyncio.run(main.assistant_send_message_draft({"to": PHONE, "text": "Hi"}))["ok"] is True
+    assert calls == [("send_message", {"to": PHONE, "text": "Hi"})]
 
 
 @pytest.mark.parametrize("mode", ["async", "sync", "awaitable"])
@@ -277,7 +313,7 @@ def test_endpoint_preserves_unknown_result_without_retry(monkeypatch):
 
 def test_self_address_guard_still_prevents_native_dispatch(monkeypatch):
     from service import main
-    monkeypatch.setattr(A, "_own_address_guard", lambda *a: "(NOT sent — confirm self-send first)")
+    monkeypatch.setattr(A, "_own_address_guard", lambda *a, **kw: "(NOT sent — confirm self-send first)")
     result = asyncio.run(main.assistant_send_message_draft({"to": "me@synthetic.invalid", "text": "Hi"}))
     assert result["ok"] is False and "confirm self-send" in result["result"]
     assert A._unreviewed()

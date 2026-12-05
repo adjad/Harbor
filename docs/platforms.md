@@ -93,6 +93,13 @@ class PlatformAdapter:
   to an adapter that defines it. Only string keys with flat values (bool,
   number, short string or null) get through. Treat them as status only, never
   as a credential or an instruction.
+- `on_selection_changed(added: list[str])`: after `POST /platforms/{id}/channels`
+  picks new chats, the API passes their ids to an adapter that isn't a native
+  reader, connected or not. A chat picked again had its messages erased when
+  it was unpicked, so the adapter forgets what it had read of it, and if it is
+  listening starts reading its recent history now, in a task, instead of at its
+  next reconnect. The default does nothing, and a failure there never changes
+  the selection.
 - The default `resolve_target` matches a selected channel by its id or label.
   The default `send` refuses and sends nothing.
 
@@ -787,16 +794,33 @@ this page lists the copies that stay elsewhere).
     - A server the bot has left, seen in a complete listing, keeps its picked
       channels and their messages, marked not found, and nothing is sent to
       them.
+    - A picked channel missing from its server's listing is looked up
+      (`GET /channels/{id}`). A thread Discord archived because it went quiet
+      is left out of the active list but still exists, so it stays listed,
+      not marked not found. Harbor doesn't post to an archived thread, and
+      the refusal says it is archived. Only a 403 or 404 counts as gone; any
+      other failure leaves that server out of `complete_groups`.
 - **Reading**: Gateway intents `GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES |
   MESSAGE_CONTENT`. Only messages in picked channels are stored, and only
   picked channels' history is fetched.
   - Backfill (50 messages, or everything after the newest held message)
     runs after every new session: at connect, and when a session could not
     be resumed. A resumed session is replayed by Discord, so it needs no
-    backfill.
+    backfill. It also runs when channels are picked while connected
+    (`on_selection_changed`). One runs at a time; a request during a running
+    one asks for one more pass after it.
+    - After a gap it reads forward 100 messages at a time, up to 5 pages. A
+      longer gap also gets the newest 50, so what is missing then lies in
+      the middle, never at the end.
+    - A channel whose history request fails (a 5xx, a timeout, a long rate
+      limit) is skipped and the others are still read. The Gateway is live,
+      so Discord stays readable, and the status says some recent history
+      couldn't be fetched. Only a rejected token stops the backfill.
   - Edits replace the held text, and deletes remove the message.
   - Other bots, webhooks and system messages (joins, pins, boosts) are noise.
-    The bot's own posts are kept and labelled "(your bot)".
+    The bot's own posts are kept and labelled "(your bot)". A post that
+    `send_chat` made for the owner is stored as the owner's
+    (`direction="out"`); the bot's answers to people who ask it are not.
 - **Connection**: The token goes only to a checked Gateway URL: `wss://`, a
   `discord.gg` or `discord.com` host, port 443, no credentials, path or
   query. An unchecked URL from `GET /gateway/bot` is replaced by
@@ -938,6 +962,10 @@ covered by Slack's [API Terms of Service](https://slack.com/terms-of-service/api
   - Every name resolved through `users.info` is handed to
     `names.register("slack", …)` for cloud masking. That covers DM partners,
     message senders, and people `<@…>`-mentioned in a picked chat.
+  - A DM's name takes one `users.info` call. In one listing those calls stop
+    after 25 seconds (the notch waits 60 for the whole listing), and a 429
+    there is not waited out. A DM left unnamed shows the person's id until
+    the next refresh; names already found are kept.
   - Archived chats and deleted users are left out.
   - `list_channels` returns a `Discovery`.
     - It is `complete`, with the workspace in `complete_groups`, only when
@@ -965,6 +993,8 @@ covered by Slack's [API Terms of Service](https://slack.com/terms-of-service/api
     by a backfill of the picked chats. It covers 2 days or the time since the
     last read, up to 100 messages a chat, plus the new replies in up to 5
     threads.
+  - Chats picked while the listener runs are read at once the same way
+    (`on_selection_changed`), not at the next `hello` or poll.
   - Only one read of the picked chats runs at a time. A `hello` during a
     backfill asks for one more pass afterwards, not a second one alongside.
   - History reads (`conversations.history` and `conversations.replies`) are
@@ -979,8 +1009,16 @@ covered by Slack's [API Terms of Service](https://slack.com/terms-of-service/api
     instead and tries Socket Mode again every 15 minutes.
   - Polling reads the picked chats every 2 minutes, or every 10 minutes on
     battery or while you're away. Those are only known while Save power is on.
+  - A read asks only for messages newer than the last one. Every 10 minutes
+    (and at the first read) it reads the chat's whole 2-day window again, the
+    newest 100 top-level messages: `conversations.history` holds no replies,
+    so that is how a new reply in an older thread, or an edit of an older
+    message, is found. A chat unpicked and picked again (unpicking erased its
+    messages) is read afresh over its whole window.
   - Thread replies count as messages in their channel. Edits replace the
-    stored text. Deletes remove the message (`store.remove`).
+    stored text. Deletes that arrive over Socket Mode remove the message
+    (`store.remove`). Polling can't see a delete, so a message deleted while
+    Harbor polls stays held.
   - Bot messages and system subtypes (joins, topics, pins and so on) are
     skipped.
   - Redelivered events are dropped by `event_id`.
@@ -1016,11 +1054,14 @@ covered by Slack's [API Terms of Service](https://slack.com/terms-of-service/api
   - Every other `ok: false` is `unknown`, because Slack says it may have
     posted. That includes `fatal_error`, `internal_error`, `request_timeout`,
     `service_unavailable` and codes Harbor doesn't know.
-  - Outbound text can't ping a whole channel or group. Everything Harbor
-    posts, both your sends and the bot's replies, has `<!here>`, `<!channel>`,
-    `<!everyone>` and `<!subteam^…>` escaped. It is sent with `parse: "none"`
-    and `link_names: false`, so those post as plain text. Mentions of one
-    person (`<@U…>`) are left as typed.
+  - Outbound text posts as the card showed it and can't ping a whole channel
+    or group. Everything Harbor posts, both your sends and the bot's replies,
+    has `&`, `<` and `>` escaped as Slack requires
+    (`slack_events.escape_outbound`), so `<!here>`, `<!channel>`,
+    `<!everyone>`, `<!subteam^…>`, a link with its own label
+    (`<https://…|…>`), a channel link, a date and an entity such as `&lt;`
+    post as plain text. It is sent with `parse: "none"` and
+    `link_names: false`. Mentions of one person (`<@U…>`) are left as typed.
 - **The bot**
   - An `app_mention`, or a `message.im` in a DM with the bot (checked with the
     bot token's `conversations.info`), becomes a `DelegateRequest`. The bot's
@@ -1070,6 +1111,9 @@ never waits for it.
   (not `@here`, `@channel` or `@everyone`) or replies in a Slack thread the owner
   started or wrote in.
 - It is gone once the owner writes in that chat afterwards, or after a week.
+  On Discord Harbor can't tell which account is the owner's (it has only a bot
+  token), so there only a reply the owner sent through Harbor (`send_chat`)
+  counts.
 - Bodies go through `filter_summary_message_rows`, so redaction matches texts.
 - The Brief labels each one with its app and chat ("Slack · #design"). Needs you
   shows "a Slack message from Jo" with a button that opens the chat. Only a

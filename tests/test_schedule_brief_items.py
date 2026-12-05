@@ -228,6 +228,14 @@ def test_time_scoped_questions_lead_with_the_day_plan(prompt):
     assert "get_my_day_plan" in preload
 
 
+@pytest.mark.parametrize("prompt", ["Add buy milk to my to-do list", "Remove pay rent from my to-do list",
+                                    "Clear my todo list"])
+def test_a_change_to_the_to_do_list_does_not_lead_with_the_day_plan(prompt):
+    from service import main
+    preload, _ = main._ask_tool_rank(prompt)
+    assert preload[:1] != ["get_my_day_plan"]
+
+
 @pytest.mark.parametrize("prompt", ["whats up", "what's on my email", "what is the weather on friday",
                                     "what's up with the build"])
 def test_greetings_and_other_questions_do_not(prompt):
