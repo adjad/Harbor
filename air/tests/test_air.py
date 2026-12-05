@@ -81,6 +81,22 @@ def test_message_parsing() -> None:
           items[1]["payload"].endswith("send the | thing"), items[1]["payload"])
     check("context bracketed", items[0]["payload"].startswith("[Group \"Climbing\"]"))
 
+    # Only "\n" separates records. A carriage return or a Unicode line break
+    # inside a body must not cut the rest of it off.
+    for sep in ("\r", "\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\x1c"):
+        got = readers.parse_message_lines(f"1783977044 | Ann | Ann: Pick up at 5{sep}gate B\n")
+        check(f"message with {sep!r} stays whole",
+              [i["payload"] for i in got] == ["[Ann] Ann: Pick up at 5 gate B"], str(got))
+    crlf = readers.parse_message_lines(
+        "1783977044 | Ann | Ann: first\r\n1783977000 | Bo | Bo: second\r\n")
+    check("CRLF records still split",
+          [i["payload"] for i in crlf] == ["[Ann] Ann: first", "[Bo] Bo: second"], str(crlf))
+    subj = readers.parse_email_headers(
+        "1783960000 | Work | Sam Lee | Rent for\u2028flat 2\n1783950000 | Work | Bo | Hi\n")
+    check("subject with a Unicode line break stays whole",
+          [i["payload"] for i in subj]
+          == ["From Sam Lee [Work]: Rent for flat 2", "From Bo [Work]: Hi"], str(subj))
+
 
 def test_dedupe_and_cursor() -> None:
     print("\nitem dedupe + cursor monotonicity")

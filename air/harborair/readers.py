@@ -33,6 +33,16 @@ from typing import Any
 # field after that point. `maxsplit` still protects pipes inside the payload.
 _SEP = re.compile(r"\s*\|\s*")
 
+# Only "\n" ends a record: the readers join rows with it. str.splitlines() also
+# breaks on these, which a message body or a subject can carry (a carriage
+# return, a pasted Unicode line break), and the tail of that text then became a
+# separate, unparseable line and was lost. Inside a record they become spaces.
+_INLINE_BREAKS = re.compile("[\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _records(text: str) -> list[str]:
+    return [_INLINE_BREAKS.sub(" ", line.strip()) for line in text.split("\n")]
+
 
 def _dedupe_key(*parts: str) -> str:
     return hashlib.sha256("\x00".join(parts).encode("utf-8", "replace")).hexdigest()[:32]
@@ -55,8 +65,7 @@ def _epoch(raw: str) -> float | None:
 def parse_email_headers(text: str) -> list[dict[str, Any]]:
     """`<epoch> | <account> | <sender> | <subject>` → item dicts."""
     items: list[dict[str, Any]] = []
-    for line in text.splitlines():
-        line = line.strip()
+    for line in _records(text):
         if not line:
             continue
         parts = _SEP.split(line, maxsplit=3)
@@ -87,8 +96,7 @@ def _render_email(ts: float, account: str, sender: str, subject: str) -> str:
 def parse_message_lines(text: str) -> list[dict[str, Any]]:
     """`<epoch> | <conversation> | <who>: <text>` → item dicts."""
     items: list[dict[str, Any]] = []
-    for line in text.splitlines():
-        line = line.strip()
+    for line in _records(text):
         if not line:
             continue
         parts = _SEP.split(line, maxsplit=2)
