@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import socket
 import socketserver
 import stat
@@ -415,6 +416,27 @@ def test_data_root_and_service_port_choice(tmp_path):
     assert paths.model_dir(home) == tmp_path / ".moe" / "engine" / "models"
 
 
+def _service_env(environ):
+    return launcher.service_environment(engine_port=5555, key_file=Path("/invented/engine.key"),
+                                        model_id="m", context=4096, generation="absent",
+                                        site_packages=None, environ=environ)
+
+
+def test_service_gets_the_same_absolute_data_root_as_the_launcher(tmp_path, monkeypatch):
+    # The service starts in the backend folder, so a relative HARBOR_HOME must not reach it.
+    monkeypatch.chdir(tmp_path)
+    home = {"HOME": str(tmp_path / "home")}
+    relative = {**home, "HARBOR_HOME": "harbor-test"}
+    env = _service_env(relative)
+    assert Path(env["HARBOR_HOME"]).is_absolute()
+    assert env["HARBOR_HOME"] == str(paths.data_root(relative)) == str(tmp_path / "harbor-test")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    tilde = {**home, "HARBOR_HOME": "~/x"}
+    assert _service_env(tilde)["HARBOR_HOME"] == str(paths.data_root(tilde)) == str(tmp_path / "home" / "x")
+    assert "HARBOR_HOME" not in _service_env(home)
+    assert _service_env({**home, "HARBOR_HOME": ""}).get("HARBOR_HOME", "") == ""
+
+
 def test_free_port_skips_reserved_ports():
     reason = _loopback_refusal()
     if reason:
@@ -443,6 +465,42 @@ def test_service_on_the_port_must_be_our_childs_listener(tmp_path, monkeypatch):
     # Unknown (no /proc) is accepted, as for the engine.
     monkeypatch.setattr(launcher, "listener_pid_matches", lambda pid, port: None)
     assert launcher_obj._service_ready(77) is True
+
+
+def test_exited_names_the_child_that_stopped_with_its_code_and_log(tmp_path, monkeypatch):
+    (tmp_path / "service.log").write_text("first\nthe last invented line\n")
+    monkeypatch.setattr(Launcher, "service_log", tmp_path / "service.log")
+    monkeypatch.setattr(Launcher, "engine_log", tmp_path / "engine.log")
+    launcher_obj = Launcher.__new__(Launcher)
+    launcher_obj.service = launcher_obj.engine = None
+    assert launcher_obj.exited() is None                   # nothing started yet
+    engine = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    service = subprocess.Popen([sys.executable, "-c", "raise SystemExit(7)"])
+    try:
+        launcher_obj.engine, launcher_obj.service = engine, service
+        service.wait(10)
+        error = launcher_obj.exited()
+        assert str(error) == "Harbor's service stopped (exit code 7)"
+        assert error.tail().endswith("the last invented line\n")
+        launcher_obj.service = None
+        assert launcher_obj.exited(wait=0.2) is None       # the engine still runs
+        engine.kill()
+        engine.wait(10)
+        assert str(launcher_obj.exited()) == ("Harbor's engine stopped "
+                                              "(killed by signal SIGKILL, possibly out of memory)")
+    finally:
+        for child in (engine, service):
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+
+
+def test_exit_status_names_the_signal_rather_than_a_negative_code():
+    assert launcher._how(0) == "exit code 0"
+    assert launcher._how(137) == "exit code 137"
+    assert launcher._how(-signal.SIGTERM) == "killed by signal SIGTERM"
+    assert launcher._how(-signal.SIGKILL) == "killed by signal SIGKILL, possibly out of memory"
+    assert launcher._how(-200) == "killed by signal 200"
 
 
 def test_launcher_entry_makes_a_fresh_data_root_private_under_umask_002(tmp_path, monkeypatch):

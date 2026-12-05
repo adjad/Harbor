@@ -245,10 +245,27 @@ def service_environment(*, engine_port: int, key_file: Path, model_id: str, cont
         "PYTHONNOUSERSITE": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
     })
+    if environ.get("HARBOR_HOME"):
+        # The service runs from the backend folder and does not make HARBOR_HOME
+        # absolute, so a relative value would put its data inside the install tree
+        # while the launcher's logs and run files go where the user meant.
+        env["HARBOR_HOME"] = str(paths.data_root(environ))
     if site_packages is not None:
         # The package's own dependencies, and nothing inherited (removed above).
         env["PYTHONPATH"] = str(site_packages)
     return env
+
+
+def _how(returncode: int) -> str:
+    """Popen gives a child killed by a signal as minus the signal number; say which
+    signal instead, and that SIGKILL is what the kernel sends when memory runs out."""
+    if returncode >= 0:
+        return f"exit code {returncode}"
+    try:
+        how = f"killed by signal {signal.Signals(-returncode).name}"
+    except ValueError:
+        return f"killed by signal {-returncode}"
+    return how + (", possibly out of memory" if -returncode == signal.SIGKILL else "")
 
 
 def _open_log(path: Path):
@@ -472,6 +489,22 @@ class Launcher:
             if time.monotonic() > deadline:
                 raise LaunchError(f"the {name} did not become ready within {int(timeout)} s", log)
             time.sleep(0.25)
+
+    # -- after start-up ------------------------------------------------------------------------
+
+    def exited(self, wait: float = 0) -> LaunchError | None:
+        """A child that is no longer running, as an error naming it, its exit code and
+        its log; None while both run. `wait` gives a child whose connection just closed
+        a moment to finish exiting before it counts as alive."""
+        deadline = time.monotonic() + wait
+        while True:
+            for name, child, log in (("service", self.service, self.service_log),
+                                     ("engine", self.engine, self.engine_log)):
+                if child is not None and child.poll() is not None:
+                    return LaunchError(f"Harbor's {name} stopped ({_how(child.returncode)})", log)
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.05)
 
     # -- stop ----------------------------------------------------------------------------------
 
