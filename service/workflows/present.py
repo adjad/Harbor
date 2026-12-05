@@ -86,6 +86,24 @@ _BRIEF_HEADER = re.compile(
 _BRIEF_POINTER = re.compile(r"^Harbor's Brief also has [^\n]+; get_my_day_plan\([^\n]*\) lists them\.$")
 _PROPER_START = {*calendar.day_name, *calendar.month_name} - {""}
 
+# everyday.daily_brief: its section headings, the lines that only tell the model
+# how to read the evidence, and the evidence-worded lines said plainly.
+_DAILY_SECTION = re.compile(r"^(?:Schedule|Reminders|Weather|Email|Messages):$")
+_DAILY_DROP = re.compile(
+    r"^(?:Reminder window: [^\n]+ \(end excluded\); overdue outside window (?:included|excluded)\."
+    r"|Apple Reminders: current cached incomplete-item read; completed items excluded\."
+    r"|Undated reminders excluded; no due date can place them in this time window\."
+    r"|Messages freshness/coverage unknown: [^\n]*do not prove current absence\."
+    r"|Weather unknown: no explicit location[^\n]*never guess one\.)$")
+_DAILY_REWORD = {
+    "No dated matches in the inspected cached rows; this does not establish absence "
+    "outside the requested scope.": "No dated Apple Reminders found.",
+    "Undated incomplete reminders (no due date; neither overdue nor upcoming):": "Undated reminders:",
+    "No undated reminders in the current snapshot.": "No undated reminders.",
+    "Harbor-only records kept for review; Apple copy/status unverified:":
+        "Added in Harbor; not verified in Apple Reminders:",
+}
+
 
 def sender_name() -> str:
     """The sender's own name, or "" when it can't be determined."""
@@ -183,6 +201,19 @@ def _agenda(raw: str) -> str | None:
     Events/Reminders would have to guess. None when the text is not this
     agenda or any row fails to parse, exactly as `_calendar`.
     """
+    parsed = _agenda_blocks(raw)
+    if parsed is None:
+        return None
+    window, blocks = parsed
+    if window.split(",")[0].split(" ")[0] not in _PROPER_START:
+        window = window[:1].lower() + window[1:]
+    name = sender_name()
+    heading = f"{name}’s schedule" if name else "Schedule"
+    return "\n\n".join([f"{heading} — {window}"] + blocks)
+
+
+def _agenda_blocks(raw: str) -> tuple[str, list[str]] | None:
+    """(window, plain day blocks) for `_agenda`, or None as it describes."""
     lines = raw.strip().splitlines()
     header = _AGENDA_HEADER.match(lines[0]) if lines else None
     if not header:
@@ -223,12 +254,43 @@ def _agenda(raw: str) -> str | None:
         blocks.append("\n".join(current))
     if not rows:
         return None
-    window = header.group("window")
-    if window.split(",")[0].split(" ")[0] not in _PROPER_START:
-        window = window[:1].lower() + window[1:]
-    name = sender_name()
-    heading = f"{name}’s schedule" if name else "Schedule"
-    return "\n\n".join([f"{heading} — {window}"] + blocks)
+    return header.group("window"), blocks
+
+
+def _daily_brief(raw: str) -> str:
+    """everyday.daily_brief's evidence as text a recipient can read.
+
+    Lines that only brief the model on how to read the evidence (the reminder
+    window, cache provenance, "never guess" a city) are dropped, a few
+    evidence-worded lines are said plainly, and the Schedule section's agenda
+    is re-laid like a calendar delivery. Every other line is kept, sanitized.
+    """
+    out, schedule, end = [], None, object()
+    for line in raw.strip().splitlines() + [end]:
+        if schedule is not None:
+            # The agenda has blank lines of its own; the next heading ends it.
+            if line is not end and not _DAILY_SECTION.match(line):
+                if not _DAILY_DROP.match(line):
+                    schedule.append(line)
+                continue
+            parsed = _agenda_blocks("\n".join(schedule))
+            if parsed is None:
+                out.extend(_sanitize("\n".join(schedule)).splitlines())
+            else:
+                out.append("\n\n".join(parsed[1]))
+            out.append("")
+            schedule = None
+        if line is end:
+            break
+        if line == "Schedule:":
+            out.append(line)
+            schedule = []
+            continue
+        if _DAILY_DROP.match(line):
+            continue
+        line = _DAILY_REWORD.get(line, line)
+        out.append(_SCAFFOLD_SENTENCE.sub("", line).rstrip())
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
 
 
 def render(source: str, raw: str) -> tuple[str, bool]:
@@ -243,7 +305,7 @@ def render(source: str, raw: str) -> tuple[str, bool]:
             rendered = _agenda(raw)
         if rendered is not None:
             return rendered, bool(sender_name())
-    body = _sanitize(raw)
+    body = _daily_brief(raw) if source == "daily_brief" else _sanitize(raw)
     heading = source.replace("_", " ").title()
     return f"{heading}:\n{body}", not _SECOND_PERSON.search(body)
 

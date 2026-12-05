@@ -275,3 +275,57 @@ def test_weather_failure_remains_unknown_without_dropping_other_sources(sources)
     result = dispatch(location="SF", include_reminders=False)
     assert "Weather unavailable" in result and "source outcome unknown" in result
     assert "Verified calendar item" in result and "Cached email subject" in result
+
+
+# "text Mom my daily brief" sends this tool's output, run through
+# service/workflows/present.py with no model in between. The text is written for
+# a model, so the recipient got "ask for a city, never guess one" and the
+# reminder-window diagnostics; and with no undated reminders, "No matches in the
+# current undated snapshot." classed the whole brief as no_match, so the
+# delivery always failed.
+
+BRIEF_MODEL_TEXT = (
+    "Reminder window:", "end excluded", "current cached incomplete-item read",
+    "does not establish absence", "never guess", "Weather unknown",
+    "neither overdue nor upcoming", "do not prove current absence",
+    "current undated snapshot", "**",
+)
+
+
+def _deliverable(raw):
+    from service.workflows.executor import usable_source
+    from service.workflows.present import compose
+    assert usable_source("daily_brief", raw), raw
+    return compose([("daily_brief", raw)])
+
+
+def test_a_brief_with_no_undated_reminders_can_still_be_delivered(sources):
+    sources.rows = [reminder("Renew the parking permit", 3600)]
+    raw = dispatch(days=1)
+    body = _deliverable(raw)
+    assert "Renew the parking permit" in body and "No undated reminders." in body
+
+
+def test_a_delivered_brief_keeps_its_facts_and_drops_the_model_notes(sources, monkeypatch):
+    from service.tools.assistant_tools import _format_forward_agenda
+    agenda = _format_forward_agenda(
+        [{"when_ts": STAMP + 3600, "end_ts": STAMP + 7200, "source": "calendar",
+          "kind": "meeting", "title": "Dentist", "location": "Elm St"}],
+        now=STAMP, window_label="today", reminders_read=False)
+    monkeypatch.setattr(assistant_tools, "get_upcoming", AsyncMock(return_value=agenda))
+    sources.rows = [reminder("Water the ferns", -3600),
+                    reminder("Book the vet", 3600, source="manual")]
+    sources.undated = [{"title": "Someday paint the fence"}]
+    sources.view.update(stored=1, total=1)
+    body = _deliverable(dispatch(days=1))
+    leaked = [text for text in BRIEF_MODEL_TEXT if text in body]
+    assert not leaked, f"leaked {leaked}\n{body}"
+    for fact in ("Good morning — Monday, October 12.", "Dentist", "Elm St", "9:00 AM",
+                 "overdue: Water the ferns", "Book the vet", "not verified in Apple Reminders",
+                 "Someday paint the fence", "Cached email subject", "Cached message excerpt"):
+        assert fact in body, f"dropped {fact!r}\n{body}"
+
+
+def test_a_brief_with_no_dated_apple_reminders_says_so_plainly(sources):
+    body = _deliverable(dispatch(days=1))
+    assert "No dated Apple Reminders found." in body
