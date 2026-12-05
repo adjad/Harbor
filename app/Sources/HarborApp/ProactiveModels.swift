@@ -538,6 +538,10 @@ struct ProactiveTodo: Decodable, Equatable, Identifiable {
     var ref = ""
     /// A dated reminder Mark done can complete in Reminders.
     var canComplete = false
+    /// The ask it is about now (the conversation and its latest incoming message):
+    /// someone writing again keeps the id and changes this (BriefTodoMark). Empty
+    /// for a rule-made to-do and from an older service.
+    var ask = ""
     /// Set for a row the Brief took from Day (DayTimeline.briefTasks), which the
     /// engine never sent: a planner task its check completes (TodayModel.edit),
     /// or a Needs you reminder its Mark done completes. Never decoded.
@@ -545,7 +549,7 @@ struct ProactiveTodo: Decodable, Equatable, Identifiable {
     var needID: String? = nil
 
     private enum Keys: String, CodingKey {
-        case id, title, source, account, who, quote, due_ts, due_label, kind, done, card_id, fingerprint, ref, can_complete
+        case id, title, source, account, who, quote, due_ts, due_label, kind, done, card_id, fingerprint, ref, can_complete, ask
     }
 
     init(id: String, title: String, source: String, account: String = "", who: String = "", quote: String = "",
@@ -571,6 +575,7 @@ struct ProactiveTodo: Decodable, Equatable, Identifiable {
         fingerprint = c.lenientString(.fingerprint) ?? ""
         ref = c.lenientString(.ref) ?? ""
         canComplete = c.lenient(.can_complete, Bool.self) ?? false
+        ask = c.lenientString(.ask) ?? ""
     }
 
     /// Its trailing × (NeedsYouActionsModel): Clear for every to-do, Mark done
@@ -607,6 +612,42 @@ struct ProactiveTodo: Decodable, Equatable, Identifiable {
 
     /// A calendar event is already on the Day, and a row taken from Day is on it; anything else can be added to it.
     var canAddToDay: Bool { source != "calendar" && planTaskID == nil && needID == nil }
+}
+
+/// A check-off or Add to Day made on this Mac, shown ahead of the next plan. A
+/// to-do is named by its conversation, so the mark holds for the ask it was made
+/// on, as the service's own done mark does: someone writing again is a new ask,
+/// and the plan's word stands for it. A mark or a to-do with no ask holds by id.
+struct BriefTodoMark: Equatable {
+    /// Checked off (or added to Day), or not.
+    var value: Bool
+    /// The to-do's ask when it was marked (ProactiveTodo.ask).
+    var ask: String
+
+    init(_ value: Bool, for todo: ProactiveTodo?) {
+        self.value = value
+        ask = todo?.ask ?? ""
+    }
+
+    /// Whether the mark is about the to-do as the plan lists it now.
+    func holds(for todo: ProactiveTodo) -> Bool { ask.isEmpty || todo.ask.isEmpty || ask == todo.ask }
+
+    /// A to-do's state: its mark while that holds, else what the plan says.
+    static func state(_ mark: BriefTodoMark?, of todo: ProactiveTodo, plan: Bool) -> Bool {
+        guard let mark, mark.holds(for: todo) else { return plan }
+        return mark.value
+    }
+
+    /// The ids marked on whose mark holds for the plan's to-do of that id; an id
+    /// the plan doesn't list keeps its mark.
+    static func held(_ marks: [String: BriefTodoMark], listed: [ProactiveTodo]) -> Set<String> {
+        var out: Set<String> = []
+        for (id, mark) in marks where mark.value {
+            if let todo = listed.first(where: { $0.id == id }), !mark.holds(for: todo) { continue }
+            out.insert(id)
+        }
+        return out
+    }
 }
 
 /// One mail thread or text conversation, summarized.

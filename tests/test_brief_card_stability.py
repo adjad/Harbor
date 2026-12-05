@@ -526,6 +526,26 @@ def test_carry_drops_a_card_only_for_the_ask_its_to_do_was_done_for():
     assert keep({"todo:a"}) == []                                                     # ids only, as before
 
 
+def test_each_served_to_do_names_the_ask_it_is_about(store):
+    """The app holds its own check-off and Add to Day for the ask they were made on
+    (BriefTodoMark): a to-do is named by its conversation, so each served to-do says
+    which ask it is about now, and someone writing again changes it. A rule-built
+    to-do is about no ask."""
+    model = Counting()
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST]), force=True, now=NOW - 3600)
+    stored = next(t for t in store.state()["todos"] if t["who"] == "Mom")
+    first = next(t for t in brief(store, NOW - 3500)["todos"] if t["who"] == "Mom")
+    assert stored["asks"] and first["ask"] == stored["asks"][0]
+    assert not {"asks", "fingerprints"} & set(first)
+    store.set_todo_done({**stored}, True, now=NOW - 3000)
+    assert [t["ask"] for t in brief(store, NOW - 2900)["todos"] if t["who"] == "Mom"] == [first["ask"]]
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST, MOM_AGAIN]), force=True)
+    again = next(t for t in brief(store)["todos"] if t["who"] == "Mom")
+    assert again["id"] == first["id"] and again["ask"] and again["ask"] != first["ask"] and not again["done"]
+    rules = [t for t in brief(store)["todos"] if t["source"] == "reminders"]
+    assert rules and all(t["ask"] == "" for t in rules)
+
+
 def test_standing_reply_cards_do_not_starve_a_new_ask(store):
     """Five reply cards already fill the Brief; someone new writes. The new ask gets a card
     (the standing ones are not reshuffled among themselves), and the card left out stays a to-do."""

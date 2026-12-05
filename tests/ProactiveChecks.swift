@@ -494,6 +494,40 @@ struct ProactiveChecks {
                 && BriefReady.todoDid(pageMail, addedToDay: true) == "Added to your Day", "a page says what Harbor already did")
         check(BriefReady.todoPageID("m1") != "m1", "a to-do's page id never matches a card's")
 
+        // A check-off or Add to Day made here holds for the ask it was made on: a to-do is
+        // named by its conversation, and someone writing again is a new ask, still open.
+        let askTodos = decode("""
+        {"state":"ready","todos":[{"id":"todo:k","title":"Talk tomorrow","source":"messages","who":"Kim","ask":"ask:messages:k@100"},
+         {"id":"todo:r","title":"Water the plants","source":"reminders"}]}
+        """)?.todos ?? []
+        check(askTodos.map(\.ask) == ["ask:messages:k@100", ""], "a to-do's ask decodes; a rule-made one has none")
+        var askFirst = ProactiveTodo(id: "todo:k", title: "Talk tomorrow", source: "messages", who: "Kim")
+        askFirst.ask = "ask:messages:k@100"
+        var askReworded = askFirst
+        askReworded.title = "Talk with Kim tomorrow"
+        var askAgain = askFirst
+        askAgain.title = "Bring the charger on Saturday"
+        askAgain.ask = "ask:messages:k@900"
+        var askNone = askAgain
+        askNone.ask = ""
+        let ticked = BriefTodoMark(true, for: askFirst)
+        check(BriefTodoMark.state(ticked, of: askFirst, plan: false), "a check-off shows at once, ahead of the plan")
+        check(BriefTodoMark.state(ticked, of: askReworded, plan: false), "the same ask, worded again, stays checked")
+        check(!BriefTodoMark.state(ticked, of: askAgain, plan: false), "a new ask in the same conversation shows open")
+        check(BriefTodoMark.state(ticked, of: askAgain, plan: true), "for a new ask the plan's own word stands")
+        check(!BriefTodoMark.state(BriefTodoMark(false, for: askFirst), of: askFirst, plan: true), "an uncheck shows at once too")
+        check(!BriefTodoMark.state(nil, of: askFirst, plan: false) && BriefTodoMark.state(nil, of: askFirst, plan: true),
+              "with no mark, the plan's word")
+        check(BriefTodoMark.state(BriefTodoMark(true, for: nil), of: askAgain, plan: false), "a mark made by id alone (a planner task) holds by id")
+        check(BriefTodoMark.state(ticked, of: askNone, plan: false), "a to-do with no ask (rule-made, an older service) holds by id")
+        let addedMarks: [String: BriefTodoMark] = ["todo:k": BriefTodoMark(true, for: askFirst),
+                                                   "todo:unlisted": BriefTodoMark(true, for: askAgain),
+                                                   "todo:off": BriefTodoMark(false, for: nil)]
+        check(BriefTodoMark.held(addedMarks, listed: [askFirst]) == ["todo:k", "todo:unlisted"], "added to Day shows at once")
+        check(BriefTodoMark.held(addedMarks, listed: [askReworded]) == ["todo:k", "todo:unlisted"], "the same ask stays added")
+        check(BriefTodoMark.held(addedMarks, listed: [askAgain]) == ["todo:unlisted"], "a new ask in the same conversation isn't added yet")
+        check(BriefTodoMark.held(addedMarks, listed: []) == ["todo:k", "todo:unlisted"], "with no plan to compare, every mark stands")
+
         // READY FOR YOU's Emails tab.
         let tabMail = ProactiveThread(id: "e1", source: "mail", who: "Dana Okafor", title: "Lab report",
                                       summary: "Asks for the lab report by Friday.", needsReply: true)

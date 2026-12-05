@@ -74,9 +74,19 @@ final class ProactiveActions: ObservableObject {
     @Published var dismissing: Set<String> = []
     @Published var cardErrors: [String: String] = [:]
     @Published var todoBusy: Set<String> = []
-    /// Local check-offs the service confirmed, ahead of the next plan.
-    @Published var todoDone: [String: Bool] = [:]
-    @Published var addedToDay: Set<String> = []
+    /// Local check-offs the service confirmed, ahead of the next plan, each for
+    /// the ask it was made on (BriefTodoMark).
+    @Published var todoDone: [String: BriefTodoMark] = [:]
+    /// Add to Day, the same way.
+    @Published private(set) var addedMarks: [String: BriefTodoMark] = [:]
+    /// The model whose plan lists the to-dos the marks were made on.
+    private weak var markedToday: TodayModel?
+    /// The to-dos added to Day from here that still ask what they asked then: a
+    /// to-do is named by its conversation, and someone writing again is a new
+    /// ask, not yet added. With the to-do at hand, isAddedToDay says the same.
+    var addedToDay: Set<String> {
+        BriefTodoMark.held(addedMarks, listed: markedToday?.currentPlan?.workspace?.proactive?.todos ?? [])
+    }
     @Published var todoErrors: [String: String] = [:]
     /// Analyze now was tapped and the engine hasn't reported working yet.
     @Published var analyzeRequested: Date? = nil
@@ -170,7 +180,9 @@ final class ProactiveActions: ObservableObject {
 
     func draft(_ card: ProactiveCard) -> String { drafts[card.id] ?? card.action?.draft ?? "" }
 
-    func isDone(_ todo: ProactiveTodo) -> Bool { todoDone[todo.id] ?? todo.done }
+    func isDone(_ todo: ProactiveTodo) -> Bool { BriefTodoMark.state(todoDone[todo.id], of: todo, plan: todo.done) }
+
+    func isAddedToDay(_ todo: ProactiveTodo) -> Bool { BriefTodoMark.state(addedMarks[todo.id], of: todo, plan: false) }
 
     /// A POST through the Brief's own transport (so fixtures answer it), with
     /// room for a send that takes a while. A non-2xx reply is a failed outcome.
@@ -297,7 +309,9 @@ final class ProactiveActions: ObservableObject {
 
     /// Check a to-do off (or back on).
     func toggleDone(_ todo: ProactiveTodo, today: TodayModel) async {
-        await changeTodo(todo, body: ["done": !isDone(todo)], today: today) { [self] in todoDone[todo.id] = !isDone(todo) }
+        await changeTodo(todo, body: ["done": !isDone(todo)], today: today) { [self] in
+            todoDone[todo.id] = BriefTodoMark(!isDone(todo), for: todo)
+        }
     }
 
     /// Check off a task the planner couldn't place, the way Day's own task list
@@ -310,14 +324,17 @@ final class ProactiveActions: ObservableObject {
         defer { todoBusy.remove(key) }
         if await today.edit(task, values: ["status": "done"]) {
             todoErrors[key] = nil
-            todoDone[key] = true
+            todoDone[key] = BriefTodoMark(true, for: nil)
         } else {
             todoErrors[key] = "That didn't save."
         }
     }
 
     func addToDay(_ todo: ProactiveTodo, today: TodayModel) async {
-        await changeTodo(todo, body: ["add_to_day": true], today: today) { [self] in _ = addedToDay.insert(todo.id) }
+        await changeTodo(todo, body: ["add_to_day": true], today: today) { [self] in
+            addedMarks[todo.id] = BriefTodoMark(true, for: todo)
+            markedToday = today
+        }
     }
 
     private func changeTodo(_ todo: ProactiveTodo, body: [String: Any], today: TodayModel, onSuccess: () -> Void) async {
@@ -1839,7 +1856,7 @@ struct ProactiveBriefSection: View, Equatable {
     private func todoCard(_ todo: ProactiveTodo, position: Int, of pages: [String]) -> some View {
         let now: Double = today.now.timeIntervalSince1970
         let busy: Bool = actions.todoBusy.contains(todo.id)
-        let added: Bool = actions.addedToDay.contains(todo.id)
+        let added: Bool = actions.isAddedToDay(todo)
         let clearing: Bool = itemActions.busy[todo.briefRow.id] != nil
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 8) {
@@ -2595,7 +2612,7 @@ struct ProactiveBriefSection: View, Equatable {
     @ViewBuilder private func addToDayIcon(_ todo: ProactiveTodo, done: Bool) -> some View {
         if !todo.canAddToDay || done {
             Color.clear.frame(width: Theme.iconButtonSize, height: Theme.iconButtonSize).accessibilityHidden(true)
-        } else if actions.addedToDay.contains(todo.id) {
+        } else if actions.isAddedToDay(todo) {
             Image(systemName: "calendar.badge.checkmark").font(.harbor(size: 11)).foregroundStyle(Theme.textMuted)
                 .frame(width: Theme.iconButtonSize, height: Theme.iconButtonSize)
                 .help("On your Day")

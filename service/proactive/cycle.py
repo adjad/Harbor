@@ -1690,6 +1690,13 @@ def _public(record: dict) -> dict:
     return {k: v for k, v in record.items() if k not in ("fingerprints", "asks", "seen_at")}
 
 
+def _public_todo(todo: dict) -> dict:
+    """A to-do as served, with the ask it is about now (stable.ask_key; empty for a
+    rule-built one). A to-do is named by its conversation, so the app holds its own
+    check-off or Add to Day for this ask, not the next one the same person asks."""
+    return {**_public(todo), "ask": stable.card_ask(todo) or ""}
+
+
 _NUMBER = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
 
 
@@ -1963,7 +1970,7 @@ def snapshot(*, account: str | None = None, now: float | None = None, tz: str | 
               "accounts": accounts, "owner": {"id": own, "label": sources.owner_label()}, "summary": summary,
               "cards": [{**_public(c), "members": [_public(m) for m in c["members"]]} if c.get("members") else _public(c)
                         for c in shown],
-              "todos": [_public(t) for t in todos], "threads": [{k: v for k, v in t.items() if k != "asks"} for t in threads],
+              "todos": [_public_todo(t) for t in todos], "threads": [{k: v for k, v in t.items() if k != "asks"} for t in threads],
               "lede": _lede(cards, todos, summary, now, tz), "stats": _stats(state, cards, todos, account),
               "updating": _updating(), **_building()}
     if view_state == "unavailable":
