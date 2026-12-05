@@ -253,7 +253,9 @@ enum WhatsAppStore {
     }
 
     enum ReadOutcome {
-        case success(chats: [Chat], records: [Record])
+        /// `complete`: the chat list holds every chat the store has, so a picked
+        /// chat missing from it is really gone.
+        case success(chats: [Chat], records: [Record], complete: Bool)
         case failure(WhatsAppReadFailure)
     }
 
@@ -345,7 +347,10 @@ enum WhatsAppStore {
         return nil
     }
 
-    static func readChats(_ db: OpaquePointer?) -> [Chat]? {
+    /// The newest `chatLimit` chats, plus any picked chat past them (so a picked
+    /// chat is never left unread for being old). `complete` is false when a chat
+    /// was left out at the cap.
+    static func readChats(_ db: OpaquePointer?, selected: Set<String> = []) -> (chats: [Chat], complete: Bool)? {
         let have = columns(db, "ZWACHATSESSION")
         let name = have.contains("ZPARTNERNAME") ? "ZPARTNERNAME" : "NULL"
         let type = have.contains("ZSESSIONTYPE") ? "ZSESSIONTYPE" : "NULL"
@@ -358,11 +363,16 @@ enum WhatsAppStore {
         defer { sqlite3_finalize(stmt) }
         var out: [Chat] = []
         var seen: Set<String> = []
-        while sqlite3_step(stmt) == SQLITE_ROW && out.count < chatLimit {
+        var complete = true
+        while sqlite3_step(stmt) == SQLITE_ROW {
             guard let jid = text(stmt, 1)?.trimmingCharacters(in: .whitespaces), !jid.isEmpty,
                   !seen.contains(jid) else { continue }
             let sessionType: Int64? = sqlite3_column_type(stmt, 3) == SQLITE_INTEGER ? sqlite3_column_int64(stmt, 3) : nil
             guard let kind = chatKind(jid: jid, sessionType: sessionType) else { continue }
+            if out.count >= chatLimit && !selected.contains(jid) {
+                complete = false
+                continue
+            }
             let named = text(stmt, 2)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let label = !named.isEmpty ? named
                 : phoneLabel(jid) ?? (kind == "group" ? "Unnamed WhatsApp group" : "Unnamed WhatsApp chat")
@@ -371,7 +381,7 @@ enum WhatsAppStore {
             out.append(Chat(pk: sqlite3_column_int64(stmt, 0), id: jid, label: String(label.prefix(200)),
                             kind: kind, unreadCount: unreadCount))
         }
-        return out
+        return (out, complete)
     }
 
     // MARK: messages
@@ -485,27 +495,28 @@ enum WhatsAppStore {
         }
     }
 
-    /// One complete read: every chat (names only) and the selected chats' messages.
+    /// One read: the chat list (names only) and the selected chats' messages.
     static func read(path: String, selected: Set<String>, now: Date = Date()) -> ReadOutcome {
         let (db, failure) = open(path)
         if let failure { return .failure(failure) }
         defer { sqlite3_close(db) }
         if let missing = layoutProblem(db) { return .failure(.layout(missing)) }
-        guard let chats = readChats(db) else { return .failure(.from(db, path: path)) }
+        guard let listed = readChats(db, selected: selected) else { return .failure(.from(db, path: path)) }
+        let chats = listed.chats
         let picked = chats.filter { selected.contains($0.id) }
         guard let records = readMessages(db, chats: picked, now: now) else { return .failure(.from(db, path: path)) }
-        return .success(chats: chats, records: records)
+        return .success(chats: chats, records: records, complete: listed.complete)
     }
 
     /// The JSON body for POST /platforms/whatsapp/sync. A failure carries no chat
     /// list, so the service keeps the known chats and the selection.
     static func syncBody(_ outcome: ReadOutcome, installed: Bool, accessibility: Bool) -> [String: Any] {
         switch outcome {
-        case .success(let chats, let records):
-            // readChats lists every chat in the store (no limit), so this list is
-            // complete: a picked chat missing from it is really gone (it is kept,
-            // marked not found, for the owner to remove).
-            return ["records": records.map(\.wire), "channels": chats.map(\.wire), "channels_complete": true,
+        case .success(let chats, let records, let complete):
+            // Complete only when readChats left nothing out at its cap: then a
+            // picked chat missing from it is really gone (it is kept, marked not
+            // found, for the owner to remove). A cut list never marks anything.
+            return ["records": records.map(\.wire), "channels": chats.map(\.wire), "channels_complete": complete,
                     "diagnostics": ["available": true, "count": records.count, "chats": chats.count,
                                     "installed": installed, "accessibility": accessibility]]
         case .failure(let failure):
