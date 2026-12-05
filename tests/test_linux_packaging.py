@@ -180,6 +180,33 @@ def test_cross_install_pins_platform_and_hashes(inputs, tmp_path, monkeypatch):
     assert not (target / "bin").exists()
 
 
+def test_native_install_writes_no_bytecode_into_the_package(inputs, tmp_path, monkeypatch):
+    commands = []
+    target = tmp_path / "site"
+    target.mkdir()
+
+    def run(command, **kw):
+        # Stand-ins for pip and the smoke import that leave bytecode behind anyway.
+        commands.append((command, kw))
+        cache = target / ("pkg" if len(commands) == 1 else "fastapi") / "__pycache__"
+        cache.mkdir(parents=True, exist_ok=True)
+        (cache / "x.cpython-313.pyc").write_bytes(b"")
+
+    monkeypatch.setattr(build_tarball.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(build_tarball, "host_arch", lambda: "x86_64")
+    monkeypatch.setattr(build_tarball.subprocess, "run", run)
+    python = tmp_path / "python"
+    build_tarball.install_wheels(python_dir=python, arch="x86_64", requirements=inputs["requirements"],
+                                 target=target, wheel_dir=None)
+    (pip, pip_kw), (smoke, smoke_kw) = commands
+    assert pip[:5] == [str(python / "bin" / "python3"), "-I", "-B", "-m", "pip"]
+    assert smoke[:4] == [str(python / "bin" / "python3"), "-I", "-B", "-c"] and "import fastapi" in smoke[4]
+    # -B is what stops bytecode under -I; the variable only covers a child without -I.
+    assert pip_kw["env"]["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert smoke_kw["env"]["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert not list(target.rglob("__pycache__")) and not list(target.rglob("*.pyc"))
+
+
 def _shell_tools_refusal(scratch: Path) -> str | None:
     """Why this process cannot run the small tools the packaged scripts call, or None.
     The macOS Simulation QA sandbox refuses to execute them; the tests that run those
@@ -331,8 +358,34 @@ def test_install_refuses_a_link_to_an_unrelated_program(install_home, tmp_path):
     result = _install(package, install_home)
     assert result.returncode != 0
     assert str(link) in result.stderr and str(other / "harbor") in result.stderr
+    assert "remove it and run this again" in result.stderr
     assert os.readlink(link) == str(other / "harbor")
     assert not (install_home / ".local" / "share" / "applications" / "harbor.desktop").exists()
+
+
+def test_install_refuses_another_programs_menu_entry(install_home, tmp_path):
+    package = _fake_package(tmp_path, "harbor-linux-2.0-x86_64")
+    desktop = install_home / ".local" / "share" / "applications" / "harbor.desktop"
+    desktop.parent.mkdir(parents=True)
+    foreign = "[Desktop Entry]\nName=Harbor Charts\nExec=/opt/charts/run\n"
+    desktop.write_text(foreign)
+    result = _install(package, install_home)
+    assert result.returncode == 1
+    assert str(desktop) in result.stderr
+    assert desktop.read_text() == foreign
+    link = install_home / ".local" / "bin" / "harbor"
+    assert not link.exists() and not link.is_symlink()
+
+
+def test_install_replaces_a_previous_harbor_menu_entry(install_home, tmp_path):
+    package = _fake_package(tmp_path, "harbor-linux-2.0-x86_64")
+    desktop = install_home / ".local" / "share" / "applications" / "harbor.desktop"
+    desktop.parent.mkdir(parents=True)
+    desktop.write_text("[Desktop Entry]\nExec=\"/old/place/bin/harbor\"\nX-Harbor-Linux=true\n")
+    result = _install(package, install_home)
+    assert result.returncode == 0, result.stderr
+    text = desktop.read_text()
+    assert f'Exec="{package}/bin/harbor"' in text and "/old/place" not in text
 
 
 def test_install_replaces_a_link_to_a_previous_harbor_package(install_home, tmp_path):
@@ -382,3 +435,63 @@ def test_a_dangling_link_must_name_a_harbor_package_folder_exactly(install_home,
 
 def test_repo_version_comes_from_the_toolchain():
     assert build_tarball.repo_version() == json.loads((ROOT / "build-support" / "toolchain.json").read_text())["version"]
+
+
+# -- the smoke job's answer checks -------------------------------------------------------------
+
+_FALLBACK_LOAD = r"""printf '%s\n' "$HARBOR_FALLBACK_PHRASES" | sed '/^[[:space:]]*$/d' > "$phrases" """.strip()
+_FALLBACK_CHECK = 'if grep -iF -f "$phrases" "$answer"; then'
+_TIMING_CHECK = """if ! grep -rhF 'eval time =' "$HARBOR_HOME/logs"; then"""
+
+
+def _smoke_job() -> dict:
+    import yaml
+    return yaml.safe_load((ROOT / ".github" / "workflows" / "linux-build.yml").read_text())["jobs"]["linux-smoke"]
+
+
+def _step_lines(job: dict, name: str) -> list[str]:
+    step, = [step for step in job["steps"] if step.get("name") == name]
+    return [line.strip() for line in step["run"].splitlines()]
+
+
+def _fails_after(lines: list[str], check: str) -> None:
+    at = lines.index(check)
+    block = lines[at + 1:lines.index("fi", at)]
+    assert block[-1] == "exit 1" and any(line.startswith("echo ") and ">&2" in line for line in block)
+
+
+def _shell_matches(phrase_list: str, answer: str) -> bool:
+    """What the steps decide: printf and sed keep the non-blank lines of the list, and
+    grep -iF matches any of them as a fixed string, case-insensitive, within one line."""
+    phrases = [line for line in phrase_list.split("\n") if line.strip()]
+    return any(phrase.lower() in line.lower() for phrase in phrases for line in answer.split("\n"))
+
+
+@pytest.mark.parametrize("name", ["harbor ask", "harbor window self-test"])
+def test_smoke_answer_steps_fail_on_the_services_fixed_replies(name):
+    lines = _step_lines(_smoke_job(), name)
+    answer = [line for line in lines if line.startswith('answer="$RUNNER_TEMP/')]
+    assert len(answer) == 1
+    assert any(line.endswith('| tee "$answer"') and "bin/harbor" in line for line in lines)
+    assert lines.index(_FALLBACK_LOAD) < lines.index(_FALLBACK_CHECK)
+    _fails_after(lines, _FALLBACK_CHECK)
+
+
+def test_smoke_ask_requires_an_engine_generation_timing_line():
+    lines = _step_lines(_smoke_job(), "harbor ask")
+    assert "|| true" not in _TIMING_CHECK
+    _fails_after(lines, _TIMING_CHECK)
+
+
+def test_smoke_phrase_list_matches_every_fixed_reply_and_not_an_answer():
+    from service import hostplatform
+    from service.agent import loop
+    phrase_list = _smoke_job()["env"]["HARBOR_FALLBACK_PHRASES"]
+    for reply in (loop._ASK_GUARD_MESSAGE, loop._ASK_NOTHING_MESSAGE, loop._ASK_TOO_LONG_MESSAGE,
+                  loop._EMPTY_MESSAGE, loop._TRUNCATED_MESSAGE, loop._STUCK_MESSAGE,
+                  hostplatform.LINUX_ABOUT, loop._ask_too_long_text("m", 8192, True),
+                  loop._ask_too_long_text("m", 8192, False)):
+        assert _shell_matches(phrase_list, reply), reply
+        assert _shell_matches(phrase_list, "Sure.\n" + reply.upper() + "\n"), reply
+    assert not _shell_matches(phrase_list, "The sky is blue because air scatters blue light more.")
+    assert not _shell_matches(phrase_list, "Paris")

@@ -149,6 +149,18 @@ jobs:
       MODEL_URL: https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf/resolve/675cff42a74c774d6cb76f76d8eacb49b48c9b93/gemma-4-E2B_q4_0-it.gguf
       HARBOR_MODEL_DIR: ${{ github.workspace }}/model-cache
       HARBOR_HOME: ${{ github.workspace }}/harbor-home
+      # The service's fixed replies for a turn the model did not answer (service/agent/loop.py,
+      # and the about text in service/hostplatform.py). They arrive as a normal answer with
+      # exit code 0, so the answer steps fail on any of these, one per line, as grep -iF reads it.
+      HARBOR_FALLBACK_PHRASES: |-
+        short on memory for that request
+        the lookup didn't return anything usable
+        too long for me to read in one go
+        is too small for Harbor's tools
+        I'm Harbor, running as the Linux build
+        I couldn't produce a reliable answer
+        I ran out of room working that one out
+        I don't have a reliable way to do that right now
     steps:
       - name: Download the package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -211,6 +223,17 @@ jobs:
           answer="$RUNNER_TEMP/ask-answer.txt"
           "$HARBOR_PKG/bin/harbor" ask "Why is the sky blue? Answer in one sentence." | tee "$answer"
           grep -q '[^[:space:]]' "$answer"
+          phrases="$RUNNER_TEMP/fallback-phrases.txt"
+          printf '%s\n' "$HARBOR_FALLBACK_PHRASES" | sed '/^[[:space:]]*$/d' > "$phrases"
+          if grep -iF -f "$phrases" "$answer"; then
+            echo "harbor ask printed the service's fixed fallback reply above, not an answer from the model" >&2
+            exit 1
+          fi
+          # llama-server logs its timings after every generation; none means the engine never answered.
+          if ! grep -rhF 'eval time =' "$HARBOR_HOME/logs"; then
+            echo "No engine timing line (eval time =) in $HARBOR_HOME/logs: the engine generated nothing for this answer" >&2
+            exit 1
+          fi
           {
             echo "### harbor ask ($MATRIX_ARCH)"
             echo '```'
@@ -226,7 +249,14 @@ jobs:
       - name: harbor window self-test
         timeout-minutes: 15
         run: |
-          xvfb-run -a "$HARBOR_PKG/bin/harbor" window --self-test "What is the capital of France? Answer in one word."
+          answer="$RUNNER_TEMP/window-answer.txt"
+          xvfb-run -a "$HARBOR_PKG/bin/harbor" window --self-test "What is the capital of France? Answer in one word." | tee "$answer"
+          phrases="$RUNNER_TEMP/fallback-phrases.txt"
+          printf '%s\n' "$HARBOR_FALLBACK_PHRASES" | sed '/^[[:space:]]*$/d' > "$phrases"
+          if grep -iF -f "$phrases" "$answer"; then
+            echo "The window self-test printed the service's fixed fallback reply above, not an answer from the model" >&2
+            exit 1
+          fi
       # A product no small model works out in its head: the right digits in the answer
       # mean the calculator was offered, called, and its result used. The model samples
       # its words, so a miss gets two more tries; three misses fail the job.

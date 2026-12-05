@@ -74,11 +74,16 @@ esac
 
 mkdir -p -- "$bin_dir" "$apps_dir"
 if [ -e "$link" ] && [ ! -L "$link" ]; then
-    echo "install.sh: $link exists and is not a link; leaving it alone" >&2
+    echo "install.sh: $link exists and is not a link; leaving it alone. Move it aside, or run $root/bin/harbor directly" >&2
     exit 1
 fi
 if [ -L "$link" ] && ! is_harbor_link "$link"; then
-    echo "install.sh: $link points at $(readlink -- "$link" || true), which is not a Harbor package; leaving it alone" >&2
+    echo "install.sh: $link points at $(readlink -- "$link" || true), which is not a Harbor package; leaving it alone. If it is an old Harbor link, remove it and run this again; otherwise run $root/bin/harbor directly" >&2
+    exit 1
+fi
+# A menu entry without Harbor's marker belongs to another program; checked before anything changes.
+if { [ -e "$desktop" ] || [ -L "$desktop" ]; } && ! { [ -f "$desktop" ] && grep -q '^X-Harbor-Linux=true$' "$desktop"; }; then
+    echo "install.sh: $desktop is another program's menu entry; leaving it alone. Move it aside and run this again for a Harbor menu entry" >&2
     exit 1
 fi
 ln -sfn -- "$root/bin/harbor" "$link"
