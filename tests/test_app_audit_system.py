@@ -108,6 +108,33 @@ def test_exponent_results_keep_their_exponent(expr, want):
     assert cv.calculate(expr) == want
 
 
+@pytest.mark.parametrize("expr,want", [
+    # "A + N%" adds N percent of A, as a calculator does.
+    ("64.50 + 20%", "77.4"), ("100 - 15%", "85"), ("50 + 10%", "55"),
+    ("50+10%", "55"), ("50 plus 10%", "55"), ("100 minus 15%", "85"),
+    ("50 + 10 percent", "55"), ("-100 + 10%", "-110"), ("1,200 + 10%", "1,320"),
+    ("(5+3) + 10%", "8.8"), ("(50 + 10%) * 2", "110"),
+    ("50 + 10%, 60 + 10%", "55, 66"), ("50 + 10%?", "55"), ("50 + 10% =", "55"),
+    ("1,234.5 - 10%", "1,111.05"),
+    # Unchanged.
+    ("20% of 250", "50"), ("15%", "0.15"), ("18% of 64.50", "11.61"),
+    ("100 * 15%", "15"), ("100 / 50%", "200"), ("15% + 5", "5.15"),
+    ("5% - 3%", "0.02"), ("10% + 5%", "0.15"), ("-15%", "-0.15"),
+    ("20% of 1,250", "250"), ("20% of 100, 30% of 200", "20, 60"),
+    ("64.50 * 1.2", "77.4"), ("64.50 + 20", "84.5"), ("2 * 5%", "0.1"),
+    ("50 + 10% of 200", "70"),
+])
+def test_adding_a_percentage_scales_the_number_before_it(expr, want):
+    assert cv.calculate(expr) == want
+
+
+@pytest.mark.parametrize("expr", ["5 + 3 + 10%", "5 * 3 + 10%",
+                                  "20% of 250 + 10%", "sqrt(16) + 10%"])
+def test_a_percentage_of_an_unclear_base_is_refused(expr):
+    out = cv.calculate(expr)
+    assert out.startswith("(error") and "% of" in out
+
+
 @pytest.mark.parametrize("value,want", [
     (1e15, "1,000,000,000,000,000"), (1e16, "1e+16"), (1.5e16, "1.5e+16"),
     (1234567890123456.5, "1,234,567,890,123,456.5"), (5e-05, "5e-05"),

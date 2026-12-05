@@ -190,6 +190,16 @@ def _tidy(value: float) -> str:
 _PCT_OF_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent)\s+of\s+"
     r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)", re.I)
 _PCT_BARE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+# "64.50 + 20%" is a total with a tip: 64.50 * 1.2, as on any calculator,
+# not 64.50 + 0.2. Only a lone number or bracketed group counts as the base;
+# a percentage added to anything longer is refused rather than guessed.
+_PCT_OP = r"\s*([+-]|\bplus\b|\bminus\b)\s*"
+_PCT_ADD_RE = re.compile(
+    r"(?:^|(?<=[,(]))\s*(-?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)"
+    r"|\([^()]*\))" + _PCT_OP + r"(\d+(?:\.\d+)?)\s*(?:%|percent\b)"
+    r"(?=\s*(?:$|[,)]))", re.I)
+_PCT_ADD_UNCLEAR_RE = re.compile(
+    r"(?<=[\d)])" + _PCT_OP + r"(?:\d+(?:\.\d+)?|\.\d+)\s*(?:%|percent\b)", re.I)
 
 # People say "15 times 32" as often as "15*32", and the model relays it
 # verbatim. Rewritten BEFORE parsing rather than taught to the parser, so the
@@ -232,6 +242,13 @@ def calculate(expression: str) -> str:
 
     expr = raw.rstrip("=?").strip()
     expr = _PCT_OF_RE.sub(lambda m: f"({m.group(1)}/100)*({m.group(2).replace(',', '')})", expr)
+    expr = _PCT_ADD_RE.sub(
+        lambda m: (f"({m.group(1).replace(',', '')})"
+                   f"*(1{'-' if m.group(2).lower() in ('-', 'minus') else '+'}{m.group(3)}/100)"),
+        expr)
+    if _PCT_ADD_UNCLEAR_RE.search(expr):
+        return (f"(error: I can't tell what the percentage in {raw!r} is a percentage of. "
+                f"Write it as '20% of 155', or bracket the base: '(120+35) + 20%'.)")
     expr = _PCT_BARE_RE.sub(lambda m: f"({m.group(1)}/100)", expr)
     expr = expr.replace("×", "*").replace("÷", "/").replace("^", "**")
     expr = _WORD_OPS_RE.sub(lambda m: _WORD_OPS[m.group(0).lower()], expr)
