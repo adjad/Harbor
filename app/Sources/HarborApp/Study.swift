@@ -1159,6 +1159,14 @@ struct StudyDriveFiles: Decodable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         files = c.studyList(StudyDriveFile.self, .files)
     }
+
+    /// The list request's query string. URLComponents leaves "+" as is, and the
+    /// service reads a bare "+" as a space, so it is sent as "%2B" ("C++").
+    static func query(_ search: String, limit: Int) -> String {
+        var parts = URLComponents()
+        parts.queryItems = [URLQueryItem(name: "q", value: search), URLQueryItem(name: "limit", value: String(limit))]
+        return (parts.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
+    }
 }
 
 /// `POST /study/drive/add`'s reply.

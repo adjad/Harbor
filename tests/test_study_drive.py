@@ -215,6 +215,12 @@ def test_the_search_word_is_escaped(client, google):
     assert params["pageSize"] == "5"
 
 
+def test_a_percent_encoded_plus_is_searched_as_a_plus(client, google):
+    # The app sends a typed "+" as %2B (StudyDriveFiles.query); a bare "+" reads as a space.
+    client.get("/study/drive/files?q=C%2B%2B%20lecture&limit=25")
+    assert google.requests[0].url.params["q"].endswith(" and name contains 'C++ lecture'")
+
+
 def test_escaping_drops_control_characters():
     assert drive.escape("a'\n) or name contains ('x") == "a\\' ) or name contains (\\'x"
     assert drive.drive_query("   ") == drive.drive_query("")

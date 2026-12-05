@@ -505,6 +505,11 @@ func studySourceChecks(_ check: (Bool, String) -> Void, now: Date, calendar: Cal
           "Drive files decode; one without an id is dropped")
     check(files?.files[1].symbol == "play.rectangle" && files?.files[1].modified == nil, "a deck and a missing date")
     check(decode(StudyDriveFiles.self, "{}")?.files == [], "no files key: an empty list")
+    check(StudyDriveFiles.query("C++ lecture", limit: 25) == "q=C%2B%2B%20lecture&limit=25",
+          "a typed plus reaches the service as a plus, not a space")
+    check(StudyDriveFiles.query("", limit: 25) == "q=&limit=25"
+          && StudyDriveFiles.query("Q&A notes", limit: 25) == "q=Q%26A%20notes&limit=25",
+          "the Drive search keeps every other character's encoding")
     let addReply = decode(StudyDriveAddReply.self, """
     {"source": {"id": "src_z", "kind": "drive", "title": "Essay draft", "chars": 5}, "state": {}}
     """)

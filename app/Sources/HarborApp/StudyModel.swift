@@ -318,9 +318,7 @@ final class StudyModel: ObservableObject {
         let ticket = driveRequest
         driveQuery = trimmed
         if driveList.isEmpty || drivePhase != .ready { drivePhase = .loading }
-        var parts = URLComponents()
-        parts.queryItems = [URLQueryItem(name: "q", value: trimmed), URLQueryItem(name: "limit", value: "25")]
-        let request = makeRequest("GET", "study/drive/files?" + (parts.percentEncodedQuery ?? ""), timeout: 45)
+        let request = makeRequest("GET", "study/drive/files?" + StudyDriveFiles.query(trimmed, limit: 25), timeout: 45)
         let reply = await call(request)
         guard ticket == driveRequest else { return }
         switch reply {
