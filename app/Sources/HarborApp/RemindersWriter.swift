@@ -500,7 +500,8 @@ final class RemindersWriter {
 
         // An undated target (expected due time null) is allowed for update, complete and
         // delete, only while the reminder still has no due date and is still incomplete. Its
-        // title is compared in the normalised form the undated sync sent (undatedTitle).
+        // title is compared in the normalised form the undated sync sent (undatedTitle); a
+        // dated or all-day one's in the form its sync sent (syncedTitle: "(untitled)" for none).
         guard let target = Self.exactTarget(kind: kind, expectedDueTs: expectedDueTs, expectedDueDate: expectedDueDate),
               !sourceID.isEmpty, !expectedTitle.isEmpty
         else { return failure("Invalid exact reminder target") }
@@ -514,11 +515,11 @@ final class RemindersWriter {
                 return failure("Reminder changed since selection; nothing changed")
             }
         case .allDay(let expectedDate):
-            guard item.title == expectedTitle, allDayDate(item) == expectedDate else {
+            guard Self.syncedTitle(item.title) == expectedTitle, allDayDate(item) == expectedDate else {
                 return failure("Reminder date or mode changed since selection; nothing changed")
             }
         case .dated(let expectedDue):
-            guard item.title == expectedTitle, allDayDate(item) == nil,
+            guard Self.syncedTitle(item.title) == expectedTitle, allDayDate(item) == nil,
                   let expectedMinute = ReminderMinute.of(expectedDue), dueMinute(item) == expectedMinute else {
                 return failure("Reminder changed since selection; nothing changed")
             }
