@@ -192,3 +192,18 @@ def test_the_day_reads_add_to_day_for_the_ask_it_was_made_on():
     assert day.count("proactive.isAddedToDay(todo)") == 2
     assert "if proactive.isAddedToDay(todo) {" in day
     assert "if todo.canAddToDay && !proactive.isAddedToDay(todo) {" in day
+
+
+def test_a_reply_sent_without_its_calendar_hold_is_not_drawn_as_success():
+    """The card says "Sent, but not added to your calendar" through its done
+    capsule, which drew the success checkmark; it now takes the attention mark
+    and colour the Brief uses for a warning."""
+    models = _swift("ProactiveModels.swift")
+    assert "static func doneWarns(_ line: String) -> Bool { line == holdFailedLine }" in models
+    cards = _swift("ProactiveCards.swift")
+    for start, end in (("@ViewBuilder private func compactFire(", "@ViewBuilder private func cardRowAction("),
+                       ("@ViewBuilder private func fireButton(", "private func isFailed(")):
+        done = _between(_between(cards, start, end), "case .done(let message):", "default:")
+        assert "let warns: Bool = ProactiveOutcome.doneWarns(message)" in done
+        assert 'Image(systemName: warns ? "exclamationmark.circle" : "checkmark")' in done
+        assert "? Theme.warn :" in done

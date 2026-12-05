@@ -1554,11 +1554,12 @@ struct ProactiveBriefSection: View, Equatable {
         case .sending:
             ProgressView().controlSize(.small).accessibilityLabel("Working")
         case .done(let message):
+            let warns: Bool = ProactiveOutcome.doneWarns(message)
             HStack(spacing: 4) {
-                Image(systemName: "checkmark").font(.harbor(size: 9, weight: .bold))
+                Image(systemName: warns ? "exclamationmark.circle" : "checkmark").font(.harbor(size: 9, weight: .bold))
                 Text(message).lineLimit(1)
             }
-            .font(.harbor(size: 11, weight: .medium)).foregroundStyle(Theme.textSecondary)
+            .font(.harbor(size: 11, weight: .medium)).foregroundStyle(warns ? Theme.warn : Theme.textSecondary)
             .fixedSize()
         default:
             let undo: Bool = step.method == "undo_add"
@@ -2176,11 +2177,12 @@ struct ProactiveBriefSection: View, Equatable {
             .padding(.horizontal, 12).padding(.vertical, 5)
             .background(Capsule().fill(Theme.chipFill))
         case .done(let message):
+            let warns: Bool = ProactiveOutcome.doneWarns(message)
             HStack(spacing: 5) {
-                Image(systemName: "checkmark").font(.harbor(size: 10.5, weight: .bold))
+                Image(systemName: warns ? "exclamationmark.circle" : "checkmark").font(.harbor(size: 10.5, weight: .bold))
                 Text(message).font(.harbor(size: 12.5, weight: .medium)).lineLimit(1)
             }
-            .foregroundStyle(Theme.textPrimary)
+            .foregroundStyle(warns ? Theme.warn : Theme.textPrimary)
             .padding(.horizontal, 12).padding(.vertical, 5)
             .background(Capsule().fill(Theme.chipOn))
         default:

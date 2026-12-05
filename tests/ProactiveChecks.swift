@@ -192,6 +192,13 @@ struct ProactiveChecks {
                 && ProactiveOutcome.parse(Data(#"{"ok":true,"open_url":"https://mail.google.com/"}"#.utf8)).doneLine(handedBack: true) == "Opened to finish"
                 && ProactiveOutcome.parse(Data(#"{"ok":true}"#.utf8)).doneLine(handedBack: false) == "Done",
               "otherwise the service's sentence, else Opened to finish or Done")
+        // The card draws that line as a warning, not with the success checkmark.
+        check(ProactiveOutcome.doneWarns(holdFailed.doneLine(handedBack: false)),
+              "a reply whose calendar hold failed is drawn as a warning")
+        check(!ProactiveOutcome.doneWarns(holdAdded.doneLine(handedBack: false))
+                && !ProactiveOutcome.doneWarns(handed.doneLine(handedBack: true))
+                && !ProactiveOutcome.doneWarns("Opened to finish") && !ProactiveOutcome.doneWarns(""),
+              "every other done line keeps its checkmark")
 
         // A reply's fire waits as long as the service may take (two round trips
         // to Mail, 45 seconds each); no answer in that time is not "it failed".

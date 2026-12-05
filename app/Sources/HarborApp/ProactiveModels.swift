@@ -759,6 +759,10 @@ struct ProactiveOutcome: Equatable {
 
     static let holdFailedLine = "Sent, but not added to your calendar"
 
+    /// Whether a card's done line is a warning rather than a success: the reply
+    /// went out but its calendar hold didn't. Drawn with the attention mark.
+    static func doneWarns(_ line: String) -> Bool { line == holdFailedLine }
+
     /// A 2xx reply is a success unless it says `ok: false` (or names an error).
     static func parse(_ data: Data) -> ProactiveOutcome {
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
