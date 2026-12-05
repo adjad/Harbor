@@ -35,7 +35,7 @@ switching modes mid-chat starts a new chat.
    ```
 
    Scan the QR code with the iPhone's Camera (it opens Harbor) or from Settings → Mac.
-3. Keep the gateway running while you use Mac mode (`--model` also offers a model folder to the phone, Ling or Gemma 4):
+3. Keep the gateway running while you use Mac mode (`--model` also offers a model folder to the phone, Ling or Gemma 4 E2B):
 
    ```sh
    .venv/bin/python -m service.phone_gateway serve --model ~/Desktop/OMLX_Model_Files/Ling-3.0-tiny-Wisp-V3-merged-oQ4e
@@ -79,7 +79,8 @@ Settings → iPhone lists the models on the phone and which one is in use. Each 
 - **Gemma 4 E2B** (`Jundot/gemma-4-E2B-it-oQ4e-mtp`, recommended below ~10 GB of RAM): downloaded
   from Hugging Face over HTTPS at a pinned commit (`PinnedModel.gemma4E2B` in
   `Sources/HarborPhoneKit/OnDeviceModels.swift`, the one place the file list, sizes and SHA-256s
-  live), or copied from the Mac. About 3.8 GB on disk; `model-mtp.safetensors` and
+  live), or copied from the Mac (a larger Gemma 4, such as E4B, shares the `gemma4` type and is
+  refused before anything is copied). About 3.8 GB on disk; `model-mtp.safetensors` and
   `processor_config.json` are never fetched. Loads only with about 4 GB free
   (`OnDeviceMemory` has the arithmetic). Chat runs with thinking off, temperature 0.8,
   top-p 0.95, top-k 64.

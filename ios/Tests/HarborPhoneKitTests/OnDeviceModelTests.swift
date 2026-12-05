@@ -318,6 +318,42 @@ private func offered(_ type: String?, id: String) -> ModelBundle {
     #expect(MacCopyChoice.choose(from: [gemma], physicalMemory: twelveGB) == .copy(gemma, .gemma))
 }
 
+/// A Gemma 4 folder as the Mac lists it, drafter included, with `weights` bytes of main weights.
+private func gemmaOffered(id: String, weights: Int64) -> ModelBundle {
+    let hash = String(repeating: "a", count: 64)
+    let files: [ModelBundle.File] = [
+        .init(name: "config.json", size: 33_408, sha256: hash),
+        .init(name: "model-mtp.safetensors", size: 158_000_000, sha256: hash),
+        .init(name: "model.safetensors", size: weights, sha256: hash),
+        .init(name: "tokenizer.json", size: 32_155_733, sha256: hash),
+    ]
+    return ModelBundle(id: id, modelType: "gemma4", totalBytes: files.reduce(0) { $0 + $1.size }, files: files)
+}
+
+@Test func macCopyTakesOnlyAGemmaTheSizeOfE2B() {
+    let gib: UInt64 = 1 << 30
+    let eightGB = 7 * gib + gib / 2, twelveGB = 11 * gib + gib / 4
+    // Every Gemma 4 says model_type "gemma4"; only E2B fits the phone's memory gate and its label.
+    let e2b = gemmaOffered(id: "gemma-4-e2b-it-4bit", weights: 3_724_325_922)
+    let e4b = gemmaOffered(id: "gemma-4-e4b-it-4bit", weights: 5_500_000_000)
+    let large = gemmaOffered(id: "gemma-4-26b-a4b-it-4bit", weights: 15_000_000_000)
+    let ling = offered("bailing_hybrid", id: "ling")
+    #expect(OnDeviceModelKind.gemma.canRun(e2b))
+    #expect(!OnDeviceModelKind.gemma.canRun(e4b))
+    #expect(!OnDeviceModelKind.gemma.canRun(large))
+    #expect(OnDeviceModelKind.gemma.canRun(PinnedModel.gemma4E2B.bundle))
+    #expect(OnDeviceModelKind.ling.canRun(ling))
+    // The E2B folder is taken even when a larger Gemma 4 is listed first.
+    #expect(MacCopyChoice.choose(from: [e4b, e2b], physicalMemory: eightGB) == .copy(e2b, .gemma))
+    // A larger Gemma 4 alone is never copied, whatever the phone's memory.
+    #expect(MacCopyChoice.choose(from: [e4b], physicalMemory: eightGB) == .gemmaNotE2B)
+    #expect(MacCopyChoice.choose(from: [large], physicalMemory: twelveGB) == .gemmaNotE2B)
+    #expect(MacCopyChoice.choose(from: [ling, e4b], physicalMemory: eightGB) == .gemmaNotE2B)
+    // A 12 GB iPhone still takes Ling beside it; a 6 GB one is still told it's too small.
+    #expect(MacCopyChoice.choose(from: [e4b, ling], physicalMemory: twelveGB) == .copy(ling, .ling))
+    #expect(MacCopyChoice.choose(from: [e4b], physicalMemory: 5 * gib + gib / 2) == .tooLarge(.gemma))
+}
+
 @Test func macCopyExplainsWhyNothingWasTaken() {
     let gib: UInt64 = 1 << 30
     #expect(MacCopyChoice.choose(from: [], physicalMemory: 8 * gib) == .nothingOffered)

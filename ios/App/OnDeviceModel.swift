@@ -200,10 +200,13 @@ final class OnDeviceModel {
                 state = .failed("Your Mac offered a model with unsafe file names, so nothing was downloaded.")
                 return
             case .cantRun:
-                state = .failed("Your Mac offered a model Harbor can't run on iPhone. Offer a Gemma 4 or Ling folder.")
+                state = .failed("Your Mac offered a model Harbor can't run on iPhone. Offer a Gemma 4 E2B or Ling folder.")
                 return
             case .tooLarge(let smallest):
                 state = .failed(DownloadError.doesNotFit(smallest).localizedDescription)
+                return
+            case .gemmaNotE2B:
+                state = .failed("Your Mac offered a Gemma 4 larger than Gemma 4 E2B, the one iPhone runs, so nothing was copied. Offer a Gemma 4 E2B folder, or download it here.")
                 return
             }
             let files = kind.filesToDownload(from: bundle)

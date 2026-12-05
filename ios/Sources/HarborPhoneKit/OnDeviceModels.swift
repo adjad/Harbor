@@ -85,6 +85,29 @@ public enum OnDeviceModelKind: String, Codable, CaseIterable, Sendable, Identifi
         }
     }
 
+    /// Every Gemma 4 (E2B, E4B, 26B, 31B) says `model_type` "gemma4", but the iPhone runs only
+    /// E2B: `displayName`, `fits` and `OnDeviceMemory.gemmaRequired` are all worked out for it.
+    /// So a Gemma bundle counts only when what the phone would download is at most the pinned
+    /// E2B's files plus a quarter (about 4.7 GB); E4B at 4 bits is well over that.
+    public static let gemmaMaxDownloadBytes: Int64 = PinnedModel.gemma4E2B.totalBytes / 4 * 5
+
+    /// Whether the phone can run `bundle` as this kind: its `model_type` is this kind's, and a
+    /// Gemma bundle is no larger than E2B.
+    public func canRun(_ bundle: ModelBundle) -> Bool {
+        guard OnDeviceModelKind(modelType: bundle.modelType) == self else { return false }
+        switch self {
+        case .ling:
+            return true
+        case .gemma:
+            // Saturating, so absurd listed sizes count as too large instead of trapping.
+            let bytes = filesToDownload(from: bundle).reduce(Int64(0)) { sum, file in
+                let (next, overflow) = sum.addingReportingOverflow(file.size)
+                return overflow ? .max : next
+            }
+            return bytes <= Self.gemmaMaxDownloadBytes
+        }
+    }
+
     /// The iPhone memory this kind needs, for "Needs an iPhone with … of memory".
     public var minimumMemoryName: String {
         switch self {
@@ -145,9 +168,12 @@ public enum MacCopyChoice: Equatable, Sendable {
     case cantRun
     /// Everything runnable the Mac offered needs more memory than this phone has; the smallest of them.
     case tooLarge(OnDeviceModelKind)
+    /// The Mac offered a Gemma 4 larger than E2B (the one Gemma 4 the iPhone runs) and nothing
+    /// else this phone can take.
+    case gemmaNotE2B
 
     /// The recommended kind if the Mac offers it, else any other runnable kind that fits this
-    /// phone. A kind that doesn't fit is never taken.
+    /// phone. A kind that doesn't fit is never taken, nor a Gemma 4 larger than E2B.
     public static func choose(from bundles: [ModelBundle], physicalMemory: UInt64) -> MacCopyChoice {
         if bundles.isEmpty { return .nothingOffered }
         let offered = bundles.filter(\.isSafe)
@@ -157,10 +183,12 @@ public enum MacCopyChoice: Equatable, Sendable {
         }
         if runnable.isEmpty { return .cantRun }
         let fitting = runnable.filter { $0.1.fits(physicalMemory: physicalMemory) }
+        let takeable = fitting.filter { $0.1.canRun($0.0) }
         let preferred = OnDeviceModelKind.recommended(physicalMemory: physicalMemory)
-        if let pick = fitting.first(where: { $0.1 == preferred }) ?? fitting.first {
+        if let pick = takeable.first(where: { $0.1 == preferred }) ?? takeable.first {
             return .copy(pick.0, pick.1)
         }
+        if fitting.contains(where: { $0.1 == .gemma }) { return .gemmaNotE2B }
         let kinds = Set(runnable.map(\.1))
         return .tooLarge(kinds.contains(.gemma) ? .gemma : .ling)
     }
