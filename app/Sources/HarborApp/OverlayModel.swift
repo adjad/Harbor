@@ -1363,7 +1363,7 @@ final class OverlayModel: ObservableObject {
         sessionId = brief.sessionId
         reopenedChatTitle = "Daily summary"
         if !restoreArchivedChat(brief.sessionId) {
-            turns = [Turn(role: "user", text: "Daily summary"), Turn(role: "assistant", text: brief.text)]
+            turns = [Turn(role: "user", text: AskRecall.dailySummaryQuestion), Turn(role: "assistant", text: brief.text)]
         }
         tab = .ask
         onResize()

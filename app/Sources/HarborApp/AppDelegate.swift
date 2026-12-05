@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var searchHotKey: GlobalHotKey?
     private var voiceHotKey: GlobalHotKey?
     private var lookHotKey: GlobalHotKey?
+    /// The Ask key in use: saved in Settings › General, ⌥ Space until changed.
+    private var askShortcut = AskShortcut.stored()
     // Hosted in an OverlayPanel — the SAME notch-fused reveal panel class the
     // chat assistant uses (see createSearchPanelIfNeeded), so Smart Search
     // gets identical chrome and animation rather than a separately-styled
@@ -511,24 +513,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildMenu()
         observeMenuBarStatus()
         installEditMenu()    // enables ⌘C/⌘V/⌘X/⌘A in the text field
-        // ⌥Space summons the overlay
-        hotKey = GlobalHotKey(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey)) { [weak self] in
-            DispatchQueue.main.async { self?.askHotkeyPressed() }
+        // The Ask shortcut (⌥Space unless changed in Settings › General) summons
+        // the overlay; the same key with ⇧ asks by voice.
+        registerAskKeys(askShortcut)
+        AskShortcutCenter.shared.apply = { [weak self] shortcut in
+            self?.changeAskShortcut(to: shortcut) ?? .unavailable
         }
-        // ⌥⇧Space asks by voice, like holding the Siri key: it opens Ask and
-        // listens; pressed again while listening, it sends at once.
-        voiceHotKey = GlobalHotKey(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey | shiftKey)) { [weak self] in
-            DispatchQueue.main.async { self?.askByVoice() }
-        }
+        AskShortcutCenter.shared.pause = { [weak self] paused in self?.pauseHotKeys(paused) }
         // ⌥⇧L looks at the window in front: Ask opens with it as a preview to ask about.
-        lookHotKey = GlobalHotKey(keyCode: UInt32(kVK_ANSI_L), modifiers: UInt32(optionKey | shiftKey)) { [weak self] in
+        lookHotKey = GlobalHotKey(keyCode: AskShortcut.look.keyCode, modifiers: AskShortcut.look.modifiers) { [weak self] in
             DispatchQueue.main.async { self?.lookAtScreen() }
         }
         // ⌘⇧F is Smart Search. Deliberately NOT ⌘F: Carbon would claim that
         // system-wide and break native find in every app on the machine,
         // including the ones (Xcode, terminals) where native find is better.
-        searchHotKey = GlobalHotKey(keyCode: UInt32(kVK_ANSI_F),
-                                    modifiers: UInt32(cmdKey | shiftKey)) { [weak self] in
+        searchHotKey = GlobalHotKey(keyCode: AskShortcut.search.keyCode,
+                                    modifiers: AskShortcut.search.modifiers) { [weak self] in
             DispatchQueue.main.async { self?.toggleSearch() }
         }
         // Notchbox-style: the panel lives at the top-centre permanently — the
@@ -969,17 +969,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// says it instead: a dot on the closed bar and a line in the open panel,
     /// until the person has opened it.
     private func tellReady() {
-        // ⌥ Space is taught only when it is Harbor's: another app may own the key.
-        let askKey = hotKey?.registered ?? false
+        // The Ask key is taught only when it is Harbor's: another app may own it.
+        let askKey = hotKey?.registered == true ? askShortcut.display : nil
         Task { @MainActor [weak self] in
             let shown = await Notifications.postIfAllowed(id: Notifications.readyId, title: ReadyNotice.title,
-                                                          body: ReadyNotice.body(askKeyRegistered: askKey))
+                                                          body: ReadyNotice.body(askKey: askKey))
             OnboardingTimeline.record(shown ? "ready notice delivered" : "ready notice fell back to notch")
             guard !shown, let self else { return }
             self.readyLineUnseen = true
             // An open setup card is left to its Done.
             if self.model.setupCard == .hidden { self.model.setupCard = .ready }
-            self.model.showTransientNotice(ReadyNotice.notchLine(askKeyRegistered: askKey),
+            self.model.showTransientNotice(ReadyNotice.notchLine(askKey: askKey),
                                            duration: ReadyNotice.unseenFor, info: true)
             if self.presentation.desired == .chat { self.readyLineSeen() }
         }
@@ -1418,7 +1418,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.lookAtFrontWindow(frontPID: front)
     }
 
-    /// ⌥Space: what the menu-bar icon does. Each time it opens Ask, the setup
+    // MARK: The Ask shortcut
+
+    /// Registers the Ask key and, when it has one, its voice key (the Ask key
+    /// with ⇧): pressed, voice opens Ask and listens, like holding the Siri key;
+    /// pressed again while listening, it sends at once.
+    private func registerAskKeys(_ shortcut: AskShortcut) {
+        hotKey = GlobalHotKey(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers) { [weak self] in
+            DispatchQueue.main.async { self?.askHotkeyPressed() }
+        }
+        voiceHotKey = shortcut.voice.map { voice in
+            GlobalHotKey(keyCode: voice.keyCode, modifiers: voice.modifiers) { [weak self] in
+                DispatchQueue.main.async { self?.askByVoice() }
+            }
+        }
+        reportAskKeys()
+    }
+
+    private func reportAskKeys() {
+        AskShortcutCenter.shared.report(current: askShortcut, askRegistered: hotKey?.registered ?? false,
+                                        voiceRegistered: voiceHotKey?.registered ?? false)
+    }
+
+    /// Settings › General recorded a new Ask key: the old pair goes and the new
+    /// one is registered at once. A key another app owns is refused and the
+    /// previous shortcut is registered again, so Ask never loses a working key.
+    private func changeAskShortcut(to shortcut: AskShortcut) -> AskShortcutCenter.Outcome {
+        let previous = askShortcut
+        if shortcut == previous, hotKey?.registered == true {
+            // The same key, perhaps named on another layout now: keep the new name.
+            if shortcut.label != previous.label {
+                askShortcut = shortcut
+                shortcut.save()
+                reportAskKeys()
+            }
+            return .applied
+        }
+        // Both go first, so the new key may be the old voice key (or the other way round).
+        hotKey?.unregister(); voiceHotKey?.unregister()
+        hotKey = nil; voiceHotKey = nil
+        askShortcut = shortcut
+        registerAskKeys(shortcut)
+        if hotKey?.registered == true {
+            shortcut.save()
+            return .applied
+        }
+        hotKey?.unregister(); voiceHotKey?.unregister()
+        hotKey = nil; voiceHotKey = nil
+        askShortcut = previous
+        registerAskKeys(previous)
+        return .taken
+    }
+
+    /// While Settings records a key, every Harbor hot key lets go, so the press
+    /// reaches the recorder instead of opening Ask (or Look, or Search).
+    private func pauseHotKeys(_ paused: Bool) {
+        for key in [hotKey, voiceHotKey, lookHotKey, searchHotKey].compactMap({ $0 }) {
+            if paused { key.unregister() } else { key.register() }
+        }
+        reportAskKeys()
+    }
+
+    /// The Ask shortcut: what the menu-bar icon does. Each time it opens Ask, the setup
     /// window's last step hears it (proof the shortcut works on this Mac).
     private func askHotkeyPressed() {
         let opens = presentation.desired != .chat

@@ -158,11 +158,12 @@ struct SurfaceLayout: Equatable {
     /// The first-run tip, naming where Harbor lives on this display.
     var firstRunTip: String {
         let place: String
+        let key = AskShortcut.stored().compact   // the Ask shortcut, as Settings › General has it
         switch style {
-        case .notch: place = "Harbor lives in the notch now. Press ⌥Space or hover here to ask."
-        case .menuBar: place = "Harbor lives at the top of your screen. Press ⌥Space, push the pointer "
+        case .notch: place = "Harbor lives in the notch now. Press \(key) or hover here to ask."
+        case .menuBar: place = "Harbor lives at the top of your screen. Press \(key), push the pointer "
             + "to the top centre, or click the Harbor icon in the menu bar to ask."
-        case .floating: place = "Harbor lives at the top of your screen. Press ⌥Space or hover here to ask."
+        case .floating: place = "Harbor lives at the top of your screen. Press \(key) or hover here to ask."
         }
         return place + " Click Harbor in the Dock for the full window."
     }

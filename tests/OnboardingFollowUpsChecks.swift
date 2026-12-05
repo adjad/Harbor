@@ -21,25 +21,39 @@ struct OnboardingFollowUpsChecks {
               "A reset clears both (its prefix sweep)")
 
         // "Harbor is ready" without notifications.
-        check(ReadyNotice.notchLine(askKeyRegistered: true).contains("⌥ Space")
-              && ReadyNotice.body(askKeyRegistered: true).contains("⌥ Space"),
-              "Both ways of saying it teach the shortcut")
-        // Another app owns ⌥ Space: pressing it does nothing in Harbor, so it is not taught.
-        let readyWithoutKey = [ReadyNotice.notchLine(askKeyRegistered: false), ReadyNotice.body(askKeyRegistered: false)]
+        let standardKey = ReadyNotice.standardKey
+        check(standardKey == "⌥ Space", "The default key as AskShortcut.display writes it")
+        check(ReadyNotice.notchLine(askKey: standardKey) == "Harbor is ready. Ask about your day here, or press ⌥ Space any time."
+              && ReadyNotice.body(askKey: standardKey) == "Press ⌥ Space and ask about your day.",
+              "With the default key, both say exactly what they always did")
+        // A changed Ask shortcut is the one taught.
+        let customKey = "⌃ ⌥ K"
+        check(ReadyNotice.notchLine(askKey: customKey) == "Harbor is ready. Ask about your day here, or press ⌃ ⌥ K any time."
+              && ReadyNotice.body(askKey: customKey) == "Press ⌃ ⌥ K and ask about your day.",
+              "Both teach the shortcut in use")
+        check(!ReadyNotice.notchLine(askKey: customKey).contains("Space"), "Not the old key")
+        // Another app owns the key: pressing it does nothing in Harbor, so it is not taught.
+        let readyWithoutKey = [ReadyNotice.notchLine(askKey: nil), ReadyNotice.body(askKey: nil)]
         for text in readyWithoutKey {
             check(!text.contains("⌥") && !text.contains("Press") && text.contains("top of"),
                   "No shortcut that isn't Harbor's; the top of the screen instead: \(text.debugDescription)")
             check(text.contains("day"), "It still says what to ask about")
         }
         check(readyWithoutKey[0].hasPrefix("Harbor is ready."), "The notch's line still says Harbor is ready")
-        check(ReadyNotice.isNotchLine(ReadyNotice.notchLine(askKeyRegistered: true))
-              && ReadyNotice.isNotchLine(ReadyNotice.notchLine(askKeyRegistered: false)),
-              "Either wording is known as the ready line, so opening the panel still shortens its stay")
+        check(ReadyNotice.isNotchLine(ReadyNotice.notchLine(askKey: standardKey))
+              && ReadyNotice.isNotchLine(ReadyNotice.notchLine(askKey: customKey))
+              && ReadyNotice.isNotchLine(ReadyNotice.notchLine(askKey: "⌘ ⇧ F12"))
+              && ReadyNotice.isNotchLine(ReadyNotice.notchLine(askKey: nil)),
+              "Every wording, whatever key it names, is known as the ready line, so opening the panel still shortens its stay")
         check(!ReadyNotice.isNotchLine(nil) && !ReadyNotice.isNotchLine("Copied")
-              && !ReadyNotice.isNotchLine(ReadyNotice.body(askKeyRegistered: true)),
-              "No notice, or any other notice, is not the ready line")
+              && !ReadyNotice.isNotchLine(ReadyNotice.body(askKey: standardKey))
+              && !ReadyNotice.isNotchLine(ReadyNotice.body(askKey: customKey))
+              && !ReadyNotice.isNotchLine("Harbor is ready. Ask about your day here, or press  any time.")
+              && !ReadyNotice.isNotchLine("Harbor is ready. Ask about your day here, or press ⌥ Space any time. Later"),
+              "No notice, any other notice, or a line with no key, is not the ready line")
         check(ReadyNotice.seenFor < ReadyNotice.unseenFor, "Seen, the line goes soon; unseen, it waits")
-        for text in [ReadyNotice.notchLine(askKeyRegistered: true), ReadyNotice.body(askKeyRegistered: true),
+        for text in [ReadyNotice.notchLine(askKey: standardKey), ReadyNotice.body(askKey: standardKey),
+                     ReadyNotice.notchLine(askKey: customKey), ReadyNotice.body(askKey: customKey),
                      SleepPause.pausedLine, SleepPause.stoppedLine] + readyWithoutKey {
             for word in ["engine", "oMLX", "backend", "Smart Search", "Research"] {
                 check(!text.contains(word), "No \(word) in \(text.debugDescription)")

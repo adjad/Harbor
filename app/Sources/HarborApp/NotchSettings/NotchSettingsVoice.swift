@@ -49,13 +49,17 @@ struct NotchSettingsVoice: View {
     // MARK: Read answers aloud
 
     private var voiceReplies: VoiceReplyMode { VoiceReplyMode(rawValue: voiceRepliesRaw) ?? .afterVoice }
+    /// The voice key as the Ask shortcut makes it (⌥⇧Space by default); none when it has none.
+    private var voiceKey: String? { AskShortcut.stored().voice?.compact }
 
     /// When Harbor says its answer out loud (VoiceReplyMode). Three chips, not a
     /// menu: the panel is non-activating, so no popup.
     private var voiceRepliesRow: some View {
         NotchSettingsRow("Read answers aloud",
-                         help: "Harbor speaks its answer with one of your Mac's voices, chosen in the Voice row below. Ask by voice with the mic or ⌥⇧Space.") {
-            Text(voiceReplies == .afterVoice ? "When you ask by voice (⌥⇧Space)" : voiceReplies == .always ? "Every answer" : "Never")
+                         help: "Harbor speaks its answer with one of your Mac's voices, chosen in the Voice row below. Ask by voice with the mic"
+                            + (voiceKey.map { " or \($0)." } ?? ".")) {
+            Text(voiceReplies == .afterVoice ? "When you ask by voice" + (voiceKey.map { " (\($0))" } ?? "")
+                 : voiceReplies == .always ? "Every answer" : "Never")
         } control: {
             HStack(spacing: 6) {
                 ForEach([VoiceReplyMode.afterVoice, .always, .off], id: \.self) { mode in

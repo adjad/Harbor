@@ -544,7 +544,7 @@ struct OverlayView: View {
         // Hover-to-expand is driven by the panel's tracking area; tap is a
         // fallback for click-to-open.
         .onTapGesture { model.requestExpand() }
-        .help("Harbor — hover to open (⌥Space)")
+        .modifier(AskShortcutHelp { ask, _ in AskShortcut.notchHelp(ask: ask) })
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Harbor")
         .accessibilityValue(notchBarStatus)
@@ -720,7 +720,9 @@ struct OverlayView: View {
             }
             // Brief and Day: ask about your day out loud; it opens Ask and listens.
             if model.tab != .ask && model.tab != .research {
-                ctrl("mic", "Ask about your day by voice (⌥⇧Space)", label: "Ask by voice", { model.toggleVoice() })
+                AskShortcutReader { _, voice in
+                    ctrl("mic", AskShortcut.voiceHelp(voice: voice), label: "Ask by voice", { model.toggleVoice() })
+                }
             }
             ctrl("gearshape", model.showingQuickSettings ? "Close settings" : "Settings",
                  label: model.showingQuickSettings ? "Close settings" : "Settings",
@@ -1032,6 +1034,8 @@ struct OverlayView: View {
                 .focused($focused, equals: tab)
                 .accessibilityLabel(model.researchMode ? "Research question" : "Ask Harbor")
                 .onSubmit { model.submit() }
+                // ↑ in the empty field brings back earlier questions (AskRecall).
+                .background(AskRecallKeys(model: model, enabled: tab == .ask && focused == tab))
                 // Enlarge the click target well beyond the glyph height and make
                 // the whole padded area focus the field, so a click lands in text
                 // mode immediately instead of needing to hit the thin text line.
@@ -1226,7 +1230,14 @@ struct OverlayView: View {
                 }
                 let hasDetails = !debugHeadline(for: turn).isEmpty || !(turn.routeReason ?? "").isEmpty
                 let showDetails = hasDetails && (model.debugMode != detailsToggled.contains(turn.id))
+                // Turns here are finished; the reply still streaming is liveTurn.
+                // The newest reply still holds an unsent draft card: Copy waits for
+                // the Send (the card, not this line, carries the message). A node
+                // result can land after it, so it is the newest turn that isn't one.
+                let awaitsDraft = turn.id == model.turns.last(where: { $0.nodeResultID == nil })?.id && (model.messageDraft.map { !$0.sent } ?? false)
+                let copyText = AnswerCopy.text(turn.text, finished: true, isError: turn.isError, awaitsDecision: awaitsDraft)
                 HStack(spacing: 14) {
+                    if let copyText { AnswerCopyButton(text: copyText) }
                     if hasDetails {
                         Button {
                             if detailsToggled.contains(turn.id) { detailsToggled.remove(turn.id) }
@@ -1620,9 +1631,14 @@ struct OverlayView: View {
                 Text("Ready").font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
             }
             Spacer()
-            Text("⌥ Space").font(.harbor(.footnote)).foregroundStyle(Theme.textMuted)
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(Capsule().fill(Theme.chipFill))
+            // The Ask key as Harbor holds it now; none when another app owns it.
+            AskShortcutReader { ask, _ in
+                if let ask {
+                    Text(ask.display).font(.harbor(.footnote)).foregroundStyle(Theme.textMuted)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(Theme.chipFill))
+                }
+            }
         }
         .lineLimit(1)
     }
