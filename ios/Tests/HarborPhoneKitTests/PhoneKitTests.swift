@@ -240,6 +240,10 @@ struct StubReply: Sendable {
     var dropAfterBody = false
     /// Never finish after the body, like a slow multi-GB transfer.
     var hangAfterBody = false
+    /// Fail before any response, as URLSession does when the only network is refused.
+    var failWith: URLError? = nil
+    /// Answer with a 302 to this URL instead.
+    var redirectTo: URL? = nil
 }
 
 /// Answers requests for one port from a per-test handler, so parallel tests never share state.
@@ -271,6 +275,15 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         let handler = Self.lock.withLock { Self.seen[port, default: []].append(request); return Self.handlers[port] }
         guard let url = request.url, let reply = handler?(request) else {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost)); return
+        }
+        if let error = reply.failWith {
+            client?.urlProtocol(self, didFailWithError: error); return
+        }
+        if let target = reply.redirectTo {
+            let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: nil,
+                                           headerFields: ["Location": target.absoluteString])!
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
+            return
         }
         // A Content-Type, as the gateway sends, so URLSession doesn't hold the response back to sniff it.
         let headers = ["Content-Type": "application/octet-stream"].merging(reply.headers) { $1 }
