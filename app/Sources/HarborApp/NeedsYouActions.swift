@@ -10,8 +10,10 @@ import Combine
 /// Clear only hides a row from Needs you; the reminder, mail or text stays where
 /// it is, and the row comes back if it changes. Mark done completes a reminder
 /// through the service's verified native path, and the row leaves only once the
-/// service says the completion was read back. Both run only from the person's
-/// click. Its own transport, so render fixtures never reach the service.
+/// service says the completion was read back. Later hides the row on this Mac
+/// until tomorrow morning (NeedsYouSnooze), kept across launches; it reads the
+/// person's hours and posts nothing. All run only from the person's click. Its
+/// own transport, so render fixtures never reach the service.
 @MainActor
 final class NeedsYouActionsModel: ObservableObject {
     /// The row waiting on the service, and for what.
@@ -24,21 +26,51 @@ final class NeedsYouActionsModel: ObservableObject {
     /// Rows whose Mark done failed or ended unknown: no second try from here, so
     /// a retry can never act on a reminder that already changed.
     @Published private(set) var doneBlocked: Set<String> = []
+    /// Rows put off with Later (NeedsYouRow.dismissalKey) and when each comes
+    /// back, seconds since 1970. An expired one stops hiding its row at once,
+    /// and is dropped at the next launch or Later.
+    @Published private(set) var snoozed: [String: Double]
 
     private let transport: (URLRequest) async throws -> (Data, URLResponse)
     private let baseURL: URL
+    private let snoozeStore: NeedsYouSnoozeStore
+    private let now: () -> Date
+    private let calendar: Calendar
 
     init(baseURL: URL,
+         snoozeStore: NeedsYouSnoozeStore = NeedsYouActionsModel.defaultSnoozeStore,
+         now: @escaping () -> Date = Date.init,
+         calendar: Calendar = .autoupdatingCurrent,
          transport: @escaping (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) }) {
         self.baseURL = baseURL
         self.transport = transport
+        self.snoozeStore = snoozeStore
+        self.now = now
+        self.calendar = calendar
+        let kept = snoozeStore.load()
+        let running = NeedsYouSnooze.pruned(kept, now: now())
+        snoozed = running
+        if running.count != kept.count { snoozeStore.save(running) }
     }
 
-    func isHidden(_ row: NeedsYouRow) -> Bool { hidden.contains(row.dismissalKey) }
+    #if HARBOR_NOTCH_QA
+    nonisolated static var defaultSnoozeStore: NeedsYouSnoozeStore { .memory() }
+    #else
+    nonisolated static var defaultSnoozeStore: NeedsYouSnoozeStore { .defaults() }
+    #endif
 
-    /// What the row offers now: Mark done goes once it failed.
+    /// Out of the Brief: cleared or done, or put off and not yet back. Read
+    /// against the clock each time, so a snoozed row returns on the Brief's next
+    /// minute redraw even while the notch stays open.
+    func isHidden(_ row: NeedsYouRow) -> Bool {
+        hidden.contains(row.dismissalKey) || NeedsYouSnooze.isSnoozed(row.dismissalKey, in: snoozed, now: now())
+    }
+
+    /// What the row offers now: Mark done goes once it failed; Later wherever
+    /// the row offers anything.
     func actions(for row: NeedsYouRow) -> [NeedsYouRowAction] {
-        row.actions.filter { $0 != .markDone || !doneBlocked.contains(row.id) }
+        let offered = row.actions.filter { $0 != .markDone || !doneBlocked.contains(row.id) }
+        return offered.isEmpty ? [] : offered + [.later]
     }
 
     /// Runs one answer; true when the service confirmed it.
@@ -48,6 +80,10 @@ final class NeedsYouActionsModel: ObservableObject {
         busy[row.id] = action
         failures[row.id] = nil
         defer { busy[row.id] = nil }
+        if action == .later {
+            snooze(row, hours: await workingHours())
+            return true
+        }
         let base = row.route.split(separator: "/").reduce(baseURL) { $0.appendingPathComponent(String($1)) }
         var request = URLRequest(url: base.appendingPathComponent(row.id).appendingPathComponent(action.path))
         request.httpMethod = "POST"
@@ -72,6 +108,26 @@ final class NeedsYouActionsModel: ObservableObject {
             if action == .markDone { doneBlocked.insert(row.id) }
         }
         return false
+    }
+
+    /// Puts a row away until tomorrow morning, and keeps that on this Mac.
+    private func snooze(_ row: NeedsYouRow, hours: UserHours?) {
+        let moment = now()
+        var next = NeedsYouSnooze.pruned(snoozed, now: moment)
+        next[row.dismissalKey] = NeedsYouSnooze.until(now: moment, hours: hours, calendar: calendar).timeIntervalSince1970
+        snoozed = next
+        snoozeStore.save(next)
+    }
+
+    /// The person's hours (GET /assistant/hours), or nil when the service doesn't
+    /// answer soon, so Later falls back to 8:00 rather than wait.
+    private func workingHours() async -> UserHours? {
+        var request = URLRequest(url: baseURL.appendingPathComponent("assistant").appendingPathComponent("hours"))
+        request.timeoutInterval = 3
+        guard let (data, response) = try? await transport(request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        return UserHours(json: object)
     }
 
     /// A failed answer in plain words. The service's own detail wins for the

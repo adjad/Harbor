@@ -435,7 +435,8 @@ struct NotchBriefView: View {
                          studyCards: StudyBriefCards = StudyBriefCards(),
                          unread: [String] = [], uncheckedMail: UncheckedMail = UncheckedMail()) -> some View {
         // A row the service just confirmed cleared or done leaves at once; the
-        // refreshed plan then fills its place.
+        // refreshed plan then fills its place. A row put off with Later stays out
+        // until its morning, read again on each minute's redraw.
         let lines = all.filter { line in line.need.map { !needActions.isHidden($0) } ?? true }
         let width = Self.labelWidth(lines + glance)
         return VStack(alignment: .leading, spacing: 12) {
@@ -601,7 +602,7 @@ struct NotchBriefView: View {
 
     /// The tab's one row style: a mono label column, then the text. A row
     /// without a label keeps the column, so every list's text lines up. A Needs
-    /// you row adds its trailing × (Clear, and Mark done for a reminder).
+    /// you row adds its trailing × (Clear, Mark done for a reminder, and Later).
     @ViewBuilder private func row(_ line: BriefDetail.Line, width: CGFloat, secondary: Bool = false) -> some View {
         if let need = line.need, !needActions.actions(for: need).isEmpty {
             VStack(alignment: .leading, spacing: 3) {
@@ -950,7 +951,8 @@ enum BriefFix {
 
 /// A Brief row's trailing control (the Top 3's Needs you rows, and the proactive
 /// Brief's to-dos and mail/text threads): a dim × that clears the row at once,
-/// with no confirm step, plus a ✓ for Mark done when the row is a reminder.
+/// with no confirm step, plus a ✓ for Mark done when the row is a reminder, and
+/// a moon for Later, which hides the row until tomorrow morning.
 /// Never a sheet or alert (the panel doesn't take focus). While the service
 /// works it says so; the row leaves only on its confirmation.
 struct NeedsYouRowControls: View {
@@ -961,14 +963,14 @@ struct NeedsYouRowControls: View {
     var onConfirmed: () async -> Void = {}
     /// Each icon's hit area; the Brief's lists use Theme.iconButtonSize (24 pt).
     var hitSize: CGFloat = 16
-    /// Keep Mark done's and Clear's places when they aren't offered, so the
-    /// icons line up down a list.
+    /// Keep Later's, Mark done's and Clear's places when they aren't offered,
+    /// so the icons line up down a list.
     var keepsSlots = false
 
     var body: some View {
         let offered = actions.actions(for: row)
         if offered.isEmpty {
-            if keepsSlots { slot; slot } else { EmptyView() }
+            if keepsSlots { slot; slot; slot } else { EmptyView() }
         } else if let working = actions.busy[row.id] {
             HStack(spacing: 5) {
                 ProgressView().controlSize(.mini)
@@ -979,6 +981,11 @@ struct NeedsYouRowControls: View {
             .accessibilityLabel(working.progress)
         } else {
             HStack(spacing: keepsSlots ? 0 : 4) {
+                if offered.contains(.later) {
+                    icon("moon.zzz", action: .later)
+                } else if keepsSlots {
+                    slot
+                }
                 if offered.contains(.markDone) {
                     icon("checkmark", action: .markDone)
                 } else if keepsSlots {
@@ -1014,7 +1021,8 @@ struct NeedsYouRowControls: View {
         Task {
             let confirmed = await actions.perform(action, on: row)
             onResize()
-            if confirmed { await onConfirmed() }
+            // Later changed nothing at the service, so there is nothing to read again.
+            if confirmed, action != .later { await onConfirmed() }
         }
     }
 }

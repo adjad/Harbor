@@ -1,7 +1,8 @@
-// Contract for the Brief's Needs you Clear and Mark done
-// (app/Sources/HarborApp/NeedsYouActions.swift). Compiled with NotchTabChecks.swift,
-// which calls needsYouActionChecks. A fake transport stands in for the service:
-// nothing is launched, contacted, completed or deleted.
+// Contract for the Brief's Needs you Clear, Mark done and Later
+// (app/Sources/HarborApp/NeedsYouActions.swift, NeedsYouSnooze.swift). Compiled
+// with NotchTabChecks.swift, which calls needsYouActionChecks. A fake transport
+// stands in for the service and Later's snoozes stay in memory: nothing is
+// launched, contacted, completed, deleted or written to the person's defaults.
 import Foundation
 
 @MainActor
@@ -16,15 +17,26 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
     var status = 200
     var throwsError = false
     var hold = false
-    let model = NeedsYouActionsModel(baseURL: URL(string: "http://fixture.invalid")!) { request in
+    var hoursReply: [String: Any] = [:]
+    var clock = Date(timeIntervalSince1970: 1_788_000_000)
+    var newYork = Calendar(identifier: .gregorian)
+    newYork.timeZone = TimeZone(identifier: "America/New_York")!
+    let store = NeedsYouSnoozeStore.memory()
+    let transport: (URLRequest) async throws -> (Data, URLResponse) = { request in
         let body = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any]
         requests.append(((request.httpMethod ?? "GET") + " " + (request.url?.path ?? ""), body?["fingerprint"] as? String))
         while hold { try await Task.sleep(nanoseconds: 5_000_000) }
         if throwsError { throw URLError(.timedOut) }
+        if request.url?.path == "/assistant/hours" {
+            return (try JSONSerialization.data(withJSONObject: hoursReply),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
         let reply: [String: Any] = status == 200 ? ["ok": true] : ["detail": status == 502 ? "Native completion was not verified." : "Gone."]
         return (try JSONSerialization.data(withJSONObject: reply),
                 HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
     }
+    let model = NeedsYouActionsModel(baseURL: URL(string: "http://fixture.invalid")!, snoozeStore: store,
+                                     now: { clock }, calendar: newYork, transport: transport)
     func run(_ work: @escaping @MainActor () async -> Void) {
         var done = false
         Task { @MainActor in await work(); done = true }
@@ -35,7 +47,7 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
 
     // The × clears at once; a reminder also offers its ✓ Mark done.
     check(model.actions(for: reminder).contains(.markDone), "a reminder offers Mark done")
-    check(model.actions(for: mail) == [.clear], "mail offers Clear only")
+    check(model.actions(for: mail) == [.clear, .later], "mail offers Clear and Later, not Mark done")
 
     // Clear: one POST with the row's fingerprint, then the row hides.
     run { await model.perform(.clear, on: mail) }
@@ -69,7 +81,7 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
     status = 502
     run { await model.perform(.markDone, on: other) }
     check(!model.isHidden(other) && model.failures[other.id] == "Native completion was not verified."
-          && model.actions(for: other) == [.clear], "an unverified completion says so and keeps Clear only")
+          && model.actions(for: other) == [.clear, .later], "an unverified completion says so and keeps Clear and Later")
     let sent = requests.count
     run { await model.perform(.markDone, on: other) }
     check(requests.count == sent, "a blocked Mark done sends nothing")
@@ -102,7 +114,113 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
     let bare = NeedsYouRow(id: "reminders:444444444444444444444444", label: "DUE", text: "Old", overdue: false)
     let before = requests.count
     run { await model.perform(.clear, on: bare) }
-    check(requests.count == before && bare.actions.isEmpty, "no fingerprint, no Clear")
+    check(requests.count == before && bare.actions.isEmpty && model.actions(for: bare).isEmpty,
+          "no fingerprint, no Clear and no Later")
     check(NeedsYouActionsModel.failure(status: 404, detail: nil, action: .clear) == "That's no longer in Needs you.",
           "a gone row")
+
+    // Later: hidden until tomorrow morning, on this Mac only.
+    func at(_ calendar: Calendar, _ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int = 0) -> Date {
+        calendar.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min))!
+    }
+    func wall(_ calendar: Calendar, _ date: Date) -> [Int] {
+        let c = calendar.dateComponents([.month, .day, .hour, .minute], from: date)
+        return [c.month!, c.day!, c.hour!, c.minute!]
+    }
+    var weekdays = UserHours()
+    weekdays.isSet = true
+    weekdays.working = UserHours.Window(start: 9 * 60 + 30, end: 17 * 60)
+    let until = { (now: Date, hours: UserHours?) in NeedsYouSnooze.until(now: now, hours: hours, calendar: newYork) }
+    // Wednesday 4 March 2026, 15:00.
+    check(wall(newYork, until(at(newYork, 2026, 3, 4, 15), nil)) == [3, 5, 8, 0], "hours unknown: 8:00 tomorrow")
+    check(wall(newYork, until(at(newYork, 2026, 3, 4, 15), weekdays)) == [3, 5, 9, 30],
+          "the start of tomorrow's working hours")
+    var unset = weekdays
+    unset.isSet = false
+    check(wall(newYork, until(at(newYork, 2026, 3, 4, 15), unset)) == [3, 5, 8, 0], "default hours aren't the person's: 8:00")
+    // Friday: Saturday isn't a working day.
+    check(wall(newYork, until(at(newYork, 2026, 3, 6, 15), weekdays)) == [3, 7, 8, 0], "no working hours tomorrow: 8:00")
+    var sundays = weekdays
+    sundays.workingDays = [6]
+    sundays.working = UserHours.Window(start: 10 * 60, end: 14 * 60)
+    check(wall(newYork, until(at(newYork, 2026, 3, 7, 15), sundays)) == [3, 8, 10, 0], "Sunday is the service's day 6")
+    var nights = weekdays
+    nights.working = UserHours.Window(start: 22 * 60, end: 6 * 60)
+    check(wall(newYork, until(at(newYork, 2026, 3, 4, 15), nights)) == [3, 5, 8, 0], "a night shift's start isn't a morning")
+    // After midnight, "tomorrow" is the coming morning.
+    check(wall(newYork, until(at(newYork, 2026, 3, 5, 0, 30), weekdays)) == [3, 5, 9, 30], "00:30: this morning")
+    check(wall(newYork, until(at(newYork, 2026, 3, 5, 3, 59), nil)) == [3, 5, 8, 0], "03:59: this morning")
+    check(wall(newYork, until(at(newYork, 2026, 3, 5, 4, 0), nil)) == [3, 6, 8, 0], "04:00 on: the next morning")
+    check(wall(newYork, until(at(newYork, 2026, 3, 5, 23, 59), nil)) == [3, 6, 8, 0], "late evening: the next morning")
+    var early = weekdays
+    early.working = UserHours.Window(start: 3 * 60, end: 11 * 60)
+    check(wall(newYork, until(at(newYork, 2026, 3, 5, 3, 30), early)) == [3, 6, 3, 0], "never a time already past")
+    // Daylight saving: the wall clock holds, not the interval.
+    let springEve = at(newYork, 2026, 3, 7, 22)
+    let spring = until(springEve, nil)
+    check(wall(newYork, spring) == [3, 8, 8, 0] && spring.timeIntervalSince(springEve) == 9 * 3600,
+          "spring forward: 8:00 is nine hours away, not ten")
+    let fallEve = at(newYork, 2026, 10, 31, 22)
+    let fall = until(fallEve, nil)
+    check(wall(newYork, fall) == [11, 1, 8, 0] && fall.timeIntervalSince(fallEve) == 11 * 3600,
+          "fall back: 8:00 is eleven hours away")
+    // A zone whose clocks skip midnight still finds its morning.
+    var santiago = Calendar(identifier: .gregorian)
+    santiago.timeZone = TimeZone(identifier: "America/Santiago")!
+    let skipEve = at(santiago, 2026, 9, 5, 15)
+    let skip = NeedsYouSnooze.until(now: skipEve, hours: nil, calendar: santiago)
+    check(wall(santiago, skip) == [9, 6, 8, 0], "a day with no midnight: \(wall(santiago, skip))")
+    var midnightStart = weekdays
+    midnightStart.workingDays = Set(0...6)
+    midnightStart.working = UserHours.Window(start: 0, end: 8 * 60)
+    let gap = NeedsYouSnooze.until(now: skipEve, hours: midnightStart, calendar: santiago)
+    check(gap > skipEve && santiago.component(.day, from: gap) == 6 && santiago.component(.hour, from: gap) <= 1,
+          "a start that doesn't exist that day moves to the first time that does: \(wall(santiago, gap))")
+
+    // Pure filtering and pruning.
+    let t = Date(timeIntervalSince1970: 1_000)
+    check(NeedsYouSnooze.isSnoozed("a", in: ["a": 1_001], now: t) && !NeedsYouSnooze.isSnoozed("a", in: ["a": 1_000], now: t)
+          && !NeedsYouSnooze.isSnoozed("b", in: ["a": 1_001], now: t), "snoozed only until its time")
+    check(NeedsYouSnooze.pruned(["a": 999, "b": 1_000, "c": 1_001], now: t) == ["c": 1_001], "pruning drops the ones back")
+
+    // The model: Later reads the hours, posts nothing, hides the row, keeps it.
+    clock = at(newYork, 2026, 3, 4, 15)
+    hoursReply = ["working": ["start_minute": 570, "end_minute": 1020, "days": [0, 1, 2, 3, 4]], "is_set": true]
+    requests = []
+    let later = NeedsYouRow(id: "email:777777777777777777777777", label: "MAIL", text: "“Budget” from Sam", overdue: false,
+                            fingerprint: "888888888888888888888888")
+    var confirmed = false
+    run { confirmed = await model.perform(.later, on: later) }
+    let back = at(newYork, 2026, 3, 5, 9, 30).timeIntervalSince1970
+    check(confirmed && requests.map(\.0) == ["GET /assistant/hours"], "Later reads the hours and posts nothing: \(requests)")
+    check(model.isHidden(later) && model.snoozed[later.dismissalKey] == back && store.load()[later.dismissalKey] == back,
+          "Later hides the row until 9:30 tomorrow and keeps that")
+    check(model.busy.isEmpty && model.failures[later.id] == nil, "Later leaves nothing pending or failed")
+    let reworded = NeedsYouRow(id: later.id, label: "MAIL", text: "“Budget v2” from Sam", overdue: false,
+                               fingerprint: "999999999999999999999999")
+    check(!model.isHidden(reworded), "the same item, changed, comes back early")
+    clock = Date(timeIntervalSince1970: back - 60)
+    check(model.isHidden(later), "still away a minute before its morning")
+    clock = Date(timeIntervalSince1970: back)
+    check(!model.isHidden(later), "back at its morning, with no new request")
+    // A new launch drops what has come back.
+    let relaunched = NeedsYouActionsModel(baseURL: URL(string: "http://fixture.invalid")!, snoozeStore: store,
+                                          now: { clock }, calendar: newYork, transport: transport)
+    check(relaunched.snoozed.isEmpty && store.load().isEmpty, "an expired snooze is pruned at launch")
+    // Kept across launches while it runs.
+    clock = at(newYork, 2026, 3, 4, 15)
+    run { await model.perform(.later, on: later) }
+    let again = NeedsYouActionsModel(baseURL: URL(string: "http://fixture.invalid")!, snoozeStore: store,
+                                     now: { clock }, calendar: newYork, transport: transport)
+    check(again.isHidden(later), "a running snooze survives a relaunch")
+    // The service doesn't answer: 8:00, and Later still works.
+    throwsError = true
+    let quiet = NeedsYouRow(id: "thread:t9", label: nil, text: "Alex: Lunch?", overdue: false,
+                            fingerprint: "121212121212121212121212", route: NeedsYouRow.threadRoute)
+    confirmed = false
+    run { confirmed = await model.perform(.later, on: quiet) }
+    throwsError = false
+    check(confirmed && model.snoozed[quiet.dismissalKey] == at(newYork, 2026, 3, 5, 8).timeIntervalSince1970,
+          "no hours from the service: 8:00 tomorrow")
+    check(NeedsYouRowAction.later.title == "Later" && NeedsYouRowAction.later.path.isEmpty, "Later's words, and no route")
 }

@@ -79,21 +79,47 @@ struct NeedsYouInput: Equatable {
 
 /// What a Needs you row offers behind its ×. Clear only hides the row from
 /// Needs you (service/assistant/needs_you_api.py); the reminder itself stays.
-/// Mark done completes a reminder through the verified native path.
+/// Mark done completes a reminder through the verified native path. Later hides
+/// the row until tomorrow morning, on this Mac only (NeedsYouSnooze).
 enum NeedsYouRowAction: String, Equatable, CaseIterable {
-    case clear, markDone
+    case clear, markDone, later
 
-    var title: String { self == .clear ? "Clear" : "Mark done" }
+    var title: String {
+        switch self {
+        case .clear: return "Clear"
+        case .markDone: return "Mark done"
+        case .later: return "Later"
+        }
+    }
     /// Said while the service works on it.
-    var progress: String { self == .clear ? "Clearing…" : "Marking done…" }
-    /// The service path under /assistant/needs_you/<id>/.
-    var path: String { self == .clear ? "clear" : "done" }
+    var progress: String {
+        switch self {
+        case .clear: return "Clearing…"
+        case .markDone: return "Marking done…"
+        case .later: return "Hiding till tomorrow…"
+        }
+    }
+    /// The service path under /assistant/needs_you/<id>/. Later never posts.
+    var path: String {
+        switch self {
+        case .clear: return "clear"
+        case .markDone: return "done"
+        case .later: return ""
+        }
+    }
     func accessibilityLabel(_ text: String) -> String {
-        self == .clear ? "Clear \u{201C}\(text)\u{201D} from Needs you" : "Mark \u{201C}\(text)\u{201D} done in Reminders"
+        switch self {
+        case .clear: return "Clear \u{201C}\(text)\u{201D} from Needs you"
+        case .markDone: return "Mark \u{201C}\(text)\u{201D} done in Reminders"
+        case .later: return "Hide \u{201C}\(text)\u{201D} until tomorrow morning"
+        }
     }
     func help(_ text: String) -> String {
-        self == .clear ? "Hide this from Needs you. It stays in Reminders, and comes back if it changes."
-            : "Complete this reminder in Reminders"
+        switch self {
+        case .clear: return "Hide this from Needs you. It stays in Reminders, and comes back if it changes."
+        case .markDone: return "Complete this reminder in Reminders"
+        case .later: return "Later: hide this until tomorrow morning. It comes back by itself."
+        }
     }
 }
 
