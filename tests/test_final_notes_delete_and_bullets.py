@@ -51,12 +51,21 @@ class FakeNotes:
                     if n["fid"] == fid and n["title"].lower() == title.lower()]
             return ok("LEFT:" + "".join(t + "\n" for t in left))
         if '"HITS:"' in script:
-            title = self._quoted(script, 'whose name is "')
-            if 'exists folder "' in script:
-                folder = self._quoted(script, 'exists folder "')
+            title = self._quoted(script, 'note whose name is "' if 'every note whose' in script
+                                 else 'note of f whose name is "')
+            if 'every folder whose name is "' in script:
+                # Every folder of that name, in every account.
+                folder = self._quoted(script, 'every folder whose name is "')
                 if not any(n["folder"] == folder for n in self.notes):
                     return ok("NOFOLDER\n")
                 pool = [n for n in self.notes if n["folder"] == folder]
+            elif 'exists folder "' in script:
+                # `folder "<name>"` asked of the app is the first account's.
+                folder = self._quoted(script, 'exists folder "')
+                first = next((n["fid"] for n in self.notes if n["folder"] == folder), None)
+                if first is None:
+                    return ok("NOFOLDER\n")
+                pool = [n for n in self.notes if n["fid"] == first]
             else:
                 pool = [n for n in self.notes if n["folder"] != "Recently Deleted"]
             # Notes' `is` compares without case, like AppleScript.
@@ -181,6 +190,30 @@ def test_the_card_names_the_note_and_its_folder(fake):
                       "in Recently Deleted for 30 days — always confirmed")
     assert notes_write.delete_note_card({"title": "Ideas"}) is None
     assert notes_write.delete_note_card({"title": "Groceries"}) is None
+
+
+def test_the_card_bound_to_a_folder_name_reaches_a_second_accounts_folder(fake):
+    # Two accounts each have a folder called "Notes"; the note is only in the second.
+    f = fake([
+        {"id": "n1", "fid": "icloud-notes", "folder": "Notes", "title": "Packing list"},
+        {"id": "n2", "fid": "mail-notes", "folder": "Notes", "title": "Trip ideas"},
+    ])
+    bound, reason = notes_write.delete_note_card({"title": "Trip ideas"})
+    assert bound == {"title": "Trip ideas", "folder": "Notes"}
+    out = notes_write.delete_note(**bound)
+    assert out.startswith("Deleted the note “Trip ideas” from Notes.")
+    assert [n["id"] for n in f.notes if n["folder"] == "Recently Deleted"] == ["n2"]
+
+
+def test_one_title_in_two_same_named_folders_is_refused(fake):
+    f = fake([
+        {"id": "n1", "fid": "icloud-notes", "folder": "Notes", "title": "Trip ideas"},
+        {"id": "n2", "fid": "mail-notes", "folder": "Notes", "title": "Trip ideas"},
+    ])
+    assert notes_write.delete_note_card({"title": "Trip ideas", "folder": "Notes"}) is None
+    out = notes_write.delete_note("Trip ideas", folder="Notes")
+    assert type(out).__name__ == "_NotDoneResult" and "nothing was deleted" in out
+    assert not any("delete note id" in s for s in f.scripts)
 
 
 # ------------------------------------------------------- confirm and grants
