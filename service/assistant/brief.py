@@ -2127,7 +2127,10 @@ def _today_card(now: float) -> str:
         # A partial scan gets no counts (they could undercount) and no caveat.
         complete = not (mail["scan_cap_accounts"] or mail["scan_skipped"] or
                         mail["scan_incomplete_accounts"])
-        if complete and (people or automated):
+        # Older mail shown because nothing came in the last 24 hours is not
+        # today's mail: no count for it.
+        fallback = str(mail.get("label") or "").startswith("recent fallback")
+        if complete and not fallback and (people or automated):
             lines.append(f"Mail: {people} from people, {automated} automated.")
     return "\n".join(lines)
 

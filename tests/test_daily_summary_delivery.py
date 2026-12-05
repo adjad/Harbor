@@ -371,6 +371,20 @@ class TestReadability:
         monkeypatch.setattr(E, "_headers", row)
         assert "Mail: 1 from people, 0 automated." in B._today_card(now)
 
+    def test_today_card_does_not_count_old_mail_as_todays(self, sources, monkeypatch):
+        # With nothing in the last 24 hours the brief falls back to older mail;
+        # the notification must not count it as if it had just arrived.
+        now = sources
+        old = "\x01".join(["H2", str(now - 3 * 86400), "U", "School", "b", "Nina",
+                           "nina@example.test", "school", "School update"])
+        monkeypatch.setattr(E, "_headers", old)
+        assert B._mail_split(now)["label"].startswith("recent fallback")
+        assert "Mail:" not in B._today_card(now)
+        fresh = "\x01".join(["H2", str(now - 10), "U", "School", "b", "Nina",
+                             "nina@example.test", "school", "School update"])
+        monkeypatch.setattr(E, "_headers", fresh)
+        assert "Mail: 1 from people, 0 automated." in B._today_card(now)
+
     def test_daily_empty_window_keeps_cap_detail_in_model_block_only(self, sources, monkeypatch):
         now = sources
         rows = ["\x01".join(["H2", str(now + 3600 + i), "U", "Gmail", "a1",
