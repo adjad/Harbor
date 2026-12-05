@@ -1903,7 +1903,8 @@ def snapshot(*, account: str | None = None, now: float | None = None, tz: str | 
             merged[todo_id_] = {**entry["todo"], "done": True, "card_id": None}
     added = store.added_to_day()
     for todo in merged.values():
-        todo["added_to_day"] = todo["id"] in added
+        # Like a done mark, it covers the ask it was made for: someone writing again is a new ask.
+        todo["added_to_day"] = todo["id"] in added and stable.done_covers(added[todo["id"]], todo.get("asks"))
     handled_asks = store.suppressed_fingerprints() if hasattr(store, "suppressed_fingerprints") else set()
     dismissed_ids = set(store.decisions()["dismissed"]) | set(store.decisions()["fired"])
     cards = [c for c in state.get("cards") or []

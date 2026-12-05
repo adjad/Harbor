@@ -546,6 +546,37 @@ def test_each_served_to_do_names_the_ask_it_is_about(store):
     assert rules and all(t["ask"] == "" for t in rules)
 
 
+def test_an_add_to_day_covers_only_the_ask_it_was_made_for(store):
+    """Added to Day is kept by to-do id, and a to-do is named by its conversation:
+    the mark covers the ask it was made for, not the next one the same person asks."""
+    model = Counting()
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST]), force=True, now=NOW - 3600)
+    todo = next(t for t in store.state()["todos"] if t["who"] == "Mom")
+    store.mark_added_to_day(todo["id"], "task-1", now=NOW - 3000)
+    store = reopen(store)
+
+    def added(now=NOW):
+        return [t["added_to_day"] for t in brief(store, now)["todos"] if t["who"] == "Mom"]
+    assert added(NOW - 2900) == [True]
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST, MOM_AGAIN]), force=True)
+    assert added() == [False], "the new ask arrived already added to Day"
+    store.mark_added_to_day(todo["id"], "task-2", now=NOW + 60)
+    assert added(NOW + 120) == [True]
+
+
+def test_an_add_to_day_record_from_an_older_build_still_covers_its_to_do(store):
+    """Stored before an Add to Day mark named its asks: it covers its to-do by id, as before."""
+    model = Counting()
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST]), force=True, now=NOW - 3600)
+    todo = next(t for t in store.state()["todos"] if t["who"] == "Mom")
+    with store._lock:
+        data = store.decisions()
+        data.setdefault("added_to_day", {})[todo["id"]] = {"at": NOW - 3000, "task_id": "task-1"}
+        store._write("decisions.json")
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST, MOM_AGAIN]), force=True)
+    assert [t["added_to_day"] for t in brief(reopen(store))["todos"] if t["who"] == "Mom"] == [True]
+
+
 def test_standing_reply_cards_do_not_starve_a_new_ask(store):
     """Five reply cards already fill the Brief; someone new writes. The new ask gets a card
     (the standing ones are not reshuffled among themselves), and the card left out stays a to-do."""

@@ -65,9 +65,11 @@ def done_covers(entry, asks) -> bool:
     to-do or card about `asks`. A to-do is named by its conversation, so the
     mark covers only the asks it was made for: someone writing again is a new
     ask, still open. A mark with no asks (an older build's) or a record with
-    none (a rule-built to-do) is covered by its id alone."""
+    none (a rule-built to-do) is covered by its id alone. An Add to Day mark
+    (decisions["added_to_day"][to-do id]) is read the same way: its asks sit
+    beside its time rather than in a stored to-do."""
     todo = entry.get("todo") if isinstance(entry, dict) else None
-    marked = todo.get("asks") if isinstance(todo, dict) else None
+    marked = todo.get("asks") if isinstance(todo, dict) else entry.get("asks") if isinstance(entry, dict) else None
     marked = {a for a in marked if isinstance(a, str) and a} if isinstance(marked, list) else set()
     asks = {a for a in asks if isinstance(a, str) and a} if isinstance(asks, list) else set()
     return not marked or not asks or bool(marked & asks)
