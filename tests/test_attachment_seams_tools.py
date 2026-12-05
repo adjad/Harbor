@@ -234,6 +234,7 @@ async def test_the_frozen_object_reaches_the_engine_unchanged(world, fakehome, f
     assert set(seen["frozen"]) == set(sv._FIELDS)
 
 
+@MAC_ONLY_SAVE
 async def test_a_float_timestamp_with_a_long_fraction_survives_the_tools_json_round_trip(world, fakehome, finder):
     serve_invoice(world, ts=1_788_000_000.123456789)
     prepared, stopped = await actions.prepare_save_args({"query": "acme", "name": "invoice.pdf"})
@@ -1264,6 +1265,7 @@ def test_a_user_denial_still_reads_as_denied_and_a_real_not_done_as_failed():
     assert registry.classify_tool_outcome(SAVE, "(error: boom)").status == "failed"
 
 
+@MAC_ONLY_SAVE
 @pytest.mark.parametrize("name", HOSTILE_NAMES[:4])
 async def test_a_real_save_of_a_hostile_file_name_is_a_saved_result(world, fakehome, finder, name):
     from service.router.model_led import trusted_effect_receipt
@@ -1322,6 +1324,7 @@ def _call(args):
     return {"id": "c1", "type": "function", "function": {"name": SAVE, "arguments": json.dumps(args)}}
 
 
+@MAC_ONLY_SAVE
 @pytest.mark.parametrize("path", ["direct", "model"])
 async def test_each_card_path_prepares_the_save_before_the_card_and_yes_saves_that_file(
         world, fakehome, finder, modes, path):

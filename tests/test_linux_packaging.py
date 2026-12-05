@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -179,7 +180,33 @@ def test_cross_install_pins_platform_and_hashes(inputs, tmp_path, monkeypatch):
     assert not (target / "bin").exists()
 
 
+def _shell_tools_refusal(scratch: Path) -> str | None:
+    """Why this process cannot run the small tools the packaged scripts call, or None.
+    The macOS Simulation QA sandbox refuses to execute them; the tests that run those
+    scripts skip there and run for real on Linux."""
+    harmless = (("readlink", "/"), ("dirname", "/"), ("rm", "-f", str(scratch / "absent")), ("env",))
+    for tool, *arguments in harmless:
+        path = shutil.which(tool)
+        if path is None:
+            return f"needs {tool}"
+        try:
+            subprocess.run([path, *arguments], capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return f"needs to run {tool} (refused by this sandbox)"
+    return None
+
+
+def test_shell_tools_probe_reports_a_refused_tool(tmp_path, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise PermissionError("denied")
+    monkeypatch.setattr(subprocess, "run", refuse)
+    assert "refused" in _shell_tools_refusal(tmp_path)
+
+
 def test_packaged_command_runs_from_a_path_with_spaces(inputs, tmp_path):
+    reason = _shell_tools_refusal(tmp_path)
+    if reason:
+        pytest.skip(reason)
     tarball, _ = _build(inputs, tmp_path / "dist")
     place = tmp_path / "My Apps"
     place.mkdir()
@@ -193,6 +220,9 @@ def test_packaged_command_runs_from_a_path_with_spaces(inputs, tmp_path):
 
 
 def test_packaged_command_ignores_the_working_directory(inputs, tmp_path):
+    reason = _shell_tools_refusal(tmp_path)
+    if reason:
+        pytest.skip(reason)
     tarball, _ = _build(inputs, tmp_path / "dist")
     with tarfile.open(tarball) as tar:
         tar.extractall(tmp_path / "unpacked", filter="data")
@@ -216,6 +246,9 @@ def _uninstall(home: Path) -> subprocess.CompletedProcess:
 
 
 def test_uninstall_removes_only_links_into_a_harbor_package(tmp_path):
+    reason = _shell_tools_refusal(tmp_path)
+    if reason:
+        pytest.skip(reason)
     home = tmp_path / "home"
     bin_dir = home / ".local" / "bin"
     bin_dir.mkdir(parents=True)

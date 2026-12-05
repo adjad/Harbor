@@ -742,6 +742,7 @@ def test_fit_name_cuts_the_stem_and_keeps_the_extension():
 
 # --- identity between the card and the save -------------------------------------------------
 
+@MAC_ONLY_SAVE
 async def test_a_renumbered_apple_mail_row_with_the_same_message_id_is_the_same_file(world, home):
     frozen = await frozen_of(world)
     world.emails[0].files[0].rowid = 9999
@@ -810,6 +811,7 @@ async def test_no_identity_another_sender_or_subject_is_not_a_twin(world, home):
     assert (await sv.save(frozen))["ok"] is True
 
 
+@MAC_ONLY_SAVE
 async def test_with_a_message_id_a_look_alike_without_one_does_not_confuse_the_save(world, home):
     frozen = await frozen_of(world)
     world.add("invoice.pdf", rfc="<other@x.test>")

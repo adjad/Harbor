@@ -179,9 +179,9 @@ def test_old_recovery_approval_cannot_reset_a_later_ledger_incident(tmp_path):
     assert not ledger.exists()
 
 
+@needs_mac_rename
 @pytest.mark.parametrize('swap',['directory','file'])
 def test_reclaim_post_rename_substitution_preserves_unrelated_state(tmp_path,swap):
-    if swap=='file' and sys.platform!='darwin':pytest.skip('macOS only: the Mac mini receiver uses renameatx_np(RENAME_EXCL), which Linux libc lacks')
     root=tmp_path.resolve();ids=releases(root);rid=ids[0]
     report=receiver.release_inventory(root,now=100000)
     def activity(path):
