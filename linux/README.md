@@ -71,6 +71,10 @@ when the window cannot open.
   `harbor` downloads it at a time; a second one started meanwhile waits for the first.
 - Per-launch keys: `$XDG_RUNTIME_DIR/harbor` (or `<data>/run`), mode 0700, removed on exit.
 
+`HARBOR_ENGINE_TEMPERATURE` (a number from 0 to 2) sets how freely the engine picks its
+words. Leave it unset for the engine's own default. At 0 it always takes the most likely
+word; the package's own tests use that for one step.
+
 ## How it starts
 
 `harbor` starts `llama-server` on a free port on 127.0.0.1 with a fresh random key in a

@@ -207,7 +207,7 @@ def test_start_hands_over_keys_and_environment_then_stops_in_order(setup):
                         ("--api-key-file", str(key_file)), ("--alias", "invented-model-id"),
                         ("--ctx-size", "16384"), ("--parallel", "1"), ("--threads", "2")):
         assert argv[argv.index(flag) + 1] == value
-    assert "--no-webui" in argv
+    assert "--no-webui" in argv and "--temp" not in argv
     assert engine["key_mode"] == 0o600 and len(engine["key"].strip()) == 64
     assert not any(name.startswith("LLAMA") for name in engine["env"])
     # macOS adds __CF_USER_TEXT_ENCODING to every process it starts.
@@ -414,6 +414,66 @@ def test_data_root_and_service_port_choice(tmp_path):
     assert not paths.is_real_data_root({**home, "HARBOR_SANDBOX_HOME": "1"})
     assert paths.model_dir({**home, "HARBOR_MODEL_DIR": str(tmp_path / "cache")}) == tmp_path / "cache"
     assert paths.model_dir(home) == tmp_path / ".moe" / "engine" / "models"
+
+
+def _engine_command(**extra):
+    return launcher.engine_command(Path("/invented/llama-server"), Path("/invented/model.gguf"),
+                                   port=5555, key_file=Path("/invented/engine.key"), model_id="m",
+                                   context=4096, threads=2, **extra)
+
+
+def test_engine_keeps_its_own_temperature_unless_one_is_set():
+    assert "--temp" not in _engine_command() and "--temp" not in _engine_command(temperature=None)
+    for environ in ({}, {"HARBOR_ENGINE_TEMPERATURE": ""}, {"HARBOR_ENGINE_TEMPERATURE": "  "}):
+        assert launcher.engine_temperature(environ) is None
+
+
+@pytest.mark.parametrize("raw,argument", [("0", "0"), ("0.0", "0"), ("-0", "0"), ("0.7", "0.7"),
+                                          (" 2 ", "2"), ("1e-1", "0.1")])
+def test_engine_temperature_reaches_the_engine_command(raw, argument):
+    value = launcher.engine_temperature({"HARBOR_ENGINE_TEMPERATURE": raw})
+    command = _engine_command(temperature=value)
+    assert command[command.index("--temp") + 1] == argument
+    assert command.count("--temp") == 1
+
+
+@pytest.mark.parametrize("raw", ["-0.1", "2.1", "warm", "nan", "inf", "-inf", "0,5", "1 2", "--port"])
+def test_a_temperature_that_is_not_0_to_2_is_refused_by_name(raw):
+    with pytest.raises(LaunchError, match="HARBOR_ENGINE_TEMPERATURE must be a number from 0 to 2") as caught:
+        launcher.engine_temperature({"HARBOR_ENGINE_TEMPERATURE": raw})
+    assert repr(raw) in str(caught.value)
+
+
+def test_settings_take_the_temperature_from_the_environment(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(launcher, "Settings", lambda **values: seen.update(values) or values)
+
+    class _Lock:
+        model_id, model_context = "m", 4096
+
+    class _Layout:
+        engine_server = python = backend_root = tmp_path
+        site_packages = None
+
+        def lock(self):
+            return _Lock()
+
+    monkeypatch.setattr(paths, "model_path", lambda lock, environ: tmp_path / "model.gguf")
+    environ = {"HOME": str(tmp_path), "HARBOR_HOME": str(tmp_path / "data"),
+               "XDG_RUNTIME_DIR": "", "HARBOR_ENGINE_TEMPERATURE": "0"}
+    launcher.settings_from_layout(_Layout(), environ)
+    assert seen["temperature"] == 0.0
+    launcher.settings_from_layout(_Layout(), {**environ, "HARBOR_ENGINE_TEMPERATURE": ""})
+    assert seen["temperature"] is None
+    with pytest.raises(LaunchError):
+        launcher.settings_from_layout(_Layout(), {**environ, "HARBOR_ENGINE_TEMPERATURE": "hot"})
+
+
+def test_start_passes_a_set_temperature_to_the_engine(setup):
+    make, record, _ = setup
+    with Launcher(make(temperature=0.0)):
+        argv = _json(record / "engine.json")["argv"]
+    assert argv[argv.index("--temp") + 1] == "0"
 
 
 def _service_env(environ):
