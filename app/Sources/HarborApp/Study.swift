@@ -1306,7 +1306,7 @@ struct StudyPage: Encodable, Equatable, Sendable {
 /// `canvas_parse.is_school_url`.
 enum StudySchoolURL {
     private static let namedLabels: Set<String> = [
-        "canvas", "schoology", "powerschool", "blackboard", "brightspace", "d2l", "moodle",
+        "canvas", "schoology", "powerschool", "blackboard", "brightspace", "d2l",
     ]
 
     static func isSchool(_ url: String) -> Bool {
@@ -1323,6 +1323,8 @@ enum StudySchoolURL {
             return true
         }
         if labels.contains(where: { namedLabels.contains($0) }) { return true }
+        // Moodle sites are often numbered or branded ("moodle2", "moodlecloud"), as the backend allows.
+        if labels.contains(where: { $0.hasPrefix("moodle") }) { return true }
         if labels.last == "edu" { return true }
         // *.k12.<state>.us
         if labels.count >= 4, labels[labels.count - 1] == "us", labels[labels.count - 3] == "k12" { return true }

@@ -170,10 +170,11 @@ func studyChecks(_ check: (Bool, String) -> Void) {
     let school = ["https://canvas.example.edu/courses/1", "https://school.instructure.com/", "https://classroom.google.com/u/0",
                   "https://app.schoology.com/home", "https://district.powerschool.com/", "https://learn.d2l.com/",
                   "https://moodle.school.org/my", "https://edstem.org/us/dashboard", "https://www.gradescope.com/",
-                  "https://my.example.edu/", "https://district.k12.ca.us/grades", "https://blackboard.example.com/"]
+                  "https://my.example.edu/", "https://district.k12.ca.us/grades", "https://blackboard.example.com/",
+                  "https://moodle2.example.ac.uk/my", "https://moodlecloud.example.org/"]
     let notSchool = ["http://canvas.example.edu/", "https://example.com/", "https://google.com/classroom",
                      "https://canvasfake.com/", "https://edu.example.com/", "file:///Users/x/edu", "not a url",
-                     "https://k12.ca.us/", "https://instructure.com.evil.net/"]
+                     "https://k12.ca.us/", "https://instructure.com.evil.net/", "https://notmoodle.example.org/"]
     check(school.allSatisfy { StudySchoolURL.isSchool($0) }, "school sites are recognised: "
           + school.filter { !StudySchoolURL.isSchool($0) }.joined(separator: ", "))
     check(!notSchool.contains { StudySchoolURL.isSchool($0) }, "other pages are not: "
