@@ -106,7 +106,11 @@ struct GoogleConnectChecks {
                                        "proactive": "erased", "daily_summary": "failed: OSError"]]])
         check(otherFailed.contains("Not confirmed erased: saved daily summary."), "any other failed part is called out too")
         let silentFailure = GoogleErase.note(account: "a@gmail.com", response: ["ok": false, "removed": ["a@gmail.com"], "erased": [String: Any]()])
-        check(silentFailure.contains("Some local data may remain."), "an erase that is not ok never reads as complete")
+        check(silentFailure.hasSuffix("Not confirmed erased: calendar events, mail, mail summary, to-dos."),
+              "an erase that reports nothing names every part as not confirmed")
+        let unnamedFailure = GoogleErase.note(account: "a@gmail.com", response: ["ok": false, "removed": ["a@gmail.com"],
+            "erased": ["a@gmail.com": ["mail": "erased", "calendar": "erased 3", "mail_overviews": "erased", "proactive": "erased"]]])
+        check(unnamedFailure.hasSuffix("Some local data may remain."), "an erase that is not ok never reads as complete")
         let oldService = GoogleErase.note(account: "a@gmail.com", response: ["ok": false, "removed": ["a@gmail.com"],
             "erased": ["a@gmail.com": ["mail": "erased", "calendar": "erased 3", "mail_overviews": "erased", "proactive": "failed: OSError"]]])
         check(oldService.hasSuffix("Not confirmed erased: to-dos."), "a part not reported by an older service is not named")
