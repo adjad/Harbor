@@ -73,12 +73,15 @@ struct AskSuggestionsChecks {
 
         // A newer refresh wins over one still waiting to ask again.
         urls = []
-        store.settleDelay = 150_000_000
+        // The first refresh's wait to ask again is far longer than anything a loaded runner
+        // takes to start the second, and the second starts once the first has asked (not
+        // after a fixed sleep), so the order never depends on timing.
+        store.settleDelay = 2_000_000_000
         replies = [(200, ["prompts": ["old"], "nudged": ["email"]]),
                    (200, ["prompts": ["new"], "nudged": []]),
                    (200, ["prompts": ["stale"], "nudged": []])]
         async let first: Void = store.refresh()
-        try? await Task.sleep(nanoseconds: 30_000_000)
+        while store.prompts != ["old"] { try? await Task.sleep(nanoseconds: 1_000_000) }
         await store.refresh()
         await first
         check(store.prompts == ["new"] && urls.count == 2, "the superseded refresh does not ask again: \(urls.count) \(store.prompts ?? [])")
