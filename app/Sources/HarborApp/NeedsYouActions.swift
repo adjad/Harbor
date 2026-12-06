@@ -57,9 +57,18 @@ final class NeedsYouActionsModel: ObservableObject {
         self.now = now
         self.calendar = calendar
         let kept = snoozeStore.load()
-        let running = NeedsYouSnooze.pruned(kept, now: now())
+        let running = NeedsYouSnooze.carriedOver(NeedsYouSnooze.pruned(kept, now: now()))
         snoozed = running
-        if running.count != kept.count { snoozeStore.save(running) }
+        if running != kept { snoozeStore.save(running) }
+    }
+
+    /// Reads the person's hours ahead of the first Later (the Brief calls it as
+    /// it appears), so even a Later whose own read fails is timed by them, quiet
+    /// hours included. Does nothing once they are known; a failed read is tried
+    /// again here next time, and after every Later.
+    func loadHoursIfNeeded() async {
+        guard knownHours == nil, let hours = await workingHours() else { return }
+        knownHours = hours
     }
 
     #if HARBOR_NOTCH_QA
@@ -73,7 +82,10 @@ final class NeedsYouActionsModel: ObservableObject {
     /// minute redraw even while the notch stays open.
     /// Only the Brief's own lists hide a snoozed row; elsewhere use `wasCleared`.
     func isHidden(_ row: NeedsYouRow) -> Bool {
-        wasCleared(row) || NeedsYouSnooze.isSnoozed(row.snoozeKey, in: snoozed, now: now())
+        let moment = now()
+        return wasCleared(row) || NeedsYouSnooze.isSnoozed(row.snoozeKey, in: snoozed, now: moment)
+            || (row.route == NeedsYouRow.needsYouRoute
+                && NeedsYouSnooze.isSnoozed(NeedsYouSnooze.carriedKey(route: row.route, id: row.id), in: snoozed, now: moment))
     }
 
     /// The service confirmed it cleared or done. Later doesn't count: the item

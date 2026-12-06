@@ -74,6 +74,28 @@ enum NeedsYouSnooze {
     static func pruned(_ snoozed: [String: Double], now: Date) -> [String: Double] {
         snoozed.filter { $0.value > now.timeIntervalSince1970 }
     }
+
+    /// The first Later (build 174) keyed a Day reminder in the to-do list on its
+    /// id and due minute; it now shares the Needs you item's key, which needs a
+    /// fingerprint the stored key doesn't hold. Such a snooze is carried over to
+    /// the item's id alone, so it stays away until its morning after the update.
+    static func carriedOver(_ snoozed: [String: Double]) -> [String: Double] {
+        let old = "later:" + NeedsYouRow.needsYouRoute + "/"
+        var out: [String: Double] = [:]
+        for (key, until) in snoozed {
+            if key.hasPrefix(old), let at = key.lastIndex(of: "@") {
+                let id = String(key[key.index(key.startIndex, offsetBy: old.count)..<at])
+                let carried = carriedKey(route: NeedsYouRow.needsYouRoute, id: id)
+                out[carried] = max(out[carried] ?? 0, until)
+            } else {
+                out[key] = max(out[key] ?? 0, until)
+            }
+        }
+        return out
+    }
+
+    /// A carried-over snooze's key: the row's route and id, any wording.
+    static func carriedKey(route: String, id: String) -> String { "later-id:" + route + "/" + id }
 }
 
 /// Where Later's snoozes are kept between launches: `[snoozeKey: until]`,

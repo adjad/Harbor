@@ -289,6 +289,48 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
           && racing.snoozed[quiet.snoozeKey] == at(newYork, 2026, 3, 6, 9, 30).timeIntervalSince1970,
           "a second Later wins over the first one's late answer")
     clock = at(newYork, 2026, 3, 4, 15)
+    // Hours read ahead (as the Brief appears): a Later whose own read fails is
+    // still timed by them, quiet hours included.
+    let ahead = NeedsYouActionsModel(baseURL: URL(string: "http://fixture.invalid")!, snoozeStore: .memory(),
+                                     now: { clock }, calendar: newYork, transport: transport)
+    hoursReply = ["quiet": ["start_minute": 23 * 60, "end_minute": 9 * 60], "is_set": false]
+    throwsError = true
+    run { await ahead.loadHoursIfNeeded() }
+    check(ahead.knownHours == nil, "a failed early read leaves the hours unknown")
+    throwsError = false
+    requests = []
+    run { await ahead.loadHoursIfNeeded() }
+    check(ahead.knownHours?.quiet == UserHours.Window(start: 23 * 60, end: 9 * 60)
+          && requests.map(\.0) == ["GET /assistant/hours"], "and the next try reads them")
+    requests = []
+    run { await ahead.loadHoursIfNeeded() }
+    check(requests.isEmpty, "once known, not read again ahead")
+    throwsError = true
+    run { await ahead.perform(.later, on: quiet) }
+    throwsError = false
+    check(ahead.snoozed[quiet.snoozeKey] == at(newYork, 2026, 3, 5, 9).timeIntervalSince1970,
+          "the Later's own read fails: 9:00 from the hours read ahead, not 8:00 inside quiet hours")
+    hoursReply = ["working": ["start_minute": 570, "end_minute": 1020, "days": [0, 1, 2, 3, 4]], "is_set": true]
+    // A Day reminder's snooze from build 174, keyed on its id and due minute,
+    // still hides it after the update, under either key.
+    let carriedStore = NeedsYouSnoozeStore.memory([
+        "later:assistant/needs_you/reminders:a9@29800000": back,
+        "later:assistant/proactive/todos/todo:b@29800000": back,
+        "email:x#y": back,
+    ])
+    let upgraded = NeedsYouActionsModel(baseURL: URL(string: "http://fixture.invalid")!, snoozeStore: carriedStore,
+                                        now: { clock }, calendar: newYork, transport: transport)
+    check(upgraded.snoozed == ["later-id:assistant/needs_you/reminders:a9": back,
+                               "later:assistant/proactive/todos/todo:b@29800000": back, "email:x#y": back]
+          && carriedStore.load() == upgraded.snoozed, "an old Day reminder key is carried to its id, and kept")
+    let a9 = NeedsYouRow(id: "reminders:a9", label: "DUE", text: "Invented chore", overdue: false,
+                         fingerprint: "676767676767676767676767", canComplete: true)
+    check(upgraded.isHidden(a9) && upgraded.isHidden(a9.laterTied(to: 1)), "carried over: hidden in the Top 3 and the list")
+    check(!upgraded.isHidden(NeedsYouRow(id: "reminders:a10", label: nil, text: "Invented chore", overdue: false,
+                                         fingerprint: "676767676767676767676767")), "another reminder isn't")
+    clock = Date(timeIntervalSince1970: back)
+    check(!upgraded.isHidden(a9), "and it comes back at its morning")
+    clock = at(newYork, 2026, 3, 4, 15)
     check(NeedsYouRowAction.later.title == "Later" && NeedsYouRowAction.later.path.isEmpty, "Later's words, and no route")
 
     // Later hides from the Brief only: Day's Done reads wasCleared, which a

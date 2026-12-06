@@ -138,6 +138,13 @@ struct NotchBriefView: View {
             }
         }
         .onChange(of: buildingFirstBrief) { _, _ in model.onResize() }
+        // Later's hours, read before the first Later needs them.
+        // Not in a QA render, which never reaches the service.
+        .task {
+            #if !HARBOR_NOTCH_QA
+            await needActions.loadHoursIfNeeded()
+            #endif
+        }
         // The full Brief replaces the building one with a short fade, not a jump.
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: plan?.workspace?.proactive?.building ?? false)
         .onChange(of: plan?.workspace?.proactive?.building ?? false) { _, _ in model.onResize() }
