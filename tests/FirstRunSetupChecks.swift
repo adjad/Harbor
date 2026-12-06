@@ -338,6 +338,14 @@ struct FirstRunSetupChecks {
               && FirstRunPermissions.effectiveStatus(.notDetermined, grantedThisLaunch: false) == .notDetermined
               && FirstRunPermissions.effectiveStatus(.denied, grantedThisLaunch: true) == .denied,
               "A confirmed yes reads as full access; nothing else changes")
+        // Start over drops macOS's answer, so a yes noted earlier in the launch is forgotten with it.
+        FirstRunPermissions.noteGranted(.event)
+        FirstRunPermissions.noteGranted(.reminder)
+        FirstRunPermissions.forgetGranted(.calendar)
+        check(!FirstRunPermissions.isGrantedThisLaunch(.event) && FirstRunPermissions.isGrantedThisLaunch(.reminder),
+              "Start over for Calendar forgets only Calendar's yes")
+        FirstRunPermissions.forgetGranted(.reminders)
+        check(!FirstRunPermissions.isGrantedThisLaunch(.reminder), "Start over for Reminders forgets Reminders' yes")
         // An Automation question nobody answers: "Asking…" while it is new, then Ask again.
         // 2026-11-13, a tester on 0.5.0: one click on Allow for Reminders showed no
         // question. An ask macOS leaves unanswered is made once more by the same

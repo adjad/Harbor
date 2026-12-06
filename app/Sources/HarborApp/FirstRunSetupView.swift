@@ -1132,6 +1132,19 @@ final class FirstRunPermissions: ObservableObject {
 
     static func noteGranted(_ entity: EKEntityType) { grantedThisLaunch.insert(entity) }
 
+    /// Start over drops macOS's saved answer, so the yes noted for this launch no
+    /// longer stands for anything: the row must read what macOS says now.
+    static func forgetGranted(_ item: Item) {
+        switch item {
+        case .calendar: grantedThisLaunch.remove(.event)
+        case .reminders: grantedThisLaunch.remove(.reminder)
+        default: break
+        }
+    }
+
+    /// Whether a yes was noted for this launch (the checks read it).
+    static func isGrantedThisLaunch(_ entity: EKEntityType) -> Bool { grantedThisLaunch.contains(entity) }
+
     /// macOS's answer for Calendar or Reminders, counting a yes it gave this launch.
     nonisolated static func eventKitStatus(_ entity: EKEntityType) -> EKAuthorizationStatus {
         effectiveStatus(EKEventStore.authorizationStatus(for: entity), grantedThisLaunch: grantedThisLaunch.contains(entity))

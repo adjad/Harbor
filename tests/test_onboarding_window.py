@@ -998,3 +998,16 @@ def test_a_stalled_download_flag_does_not_outlive_its_wait():
     # A new download starts a new wait.
     start = _body(setup, "private func startDownload(_ model: String)")
     assert "stuckDownload = nil" in start
+
+
+def test_start_over_forgets_a_grant_noted_earlier_in_the_launch():
+    """A yes noted this launch stands in for a lagging status. After Start over
+    (tccutil reset) the answer is really gone, so the note must go too, or the row
+    reads Allowed with no button while nothing can be read."""
+    setup = _sources()["FirstRunSetupView.swift"]
+    forget = _body(setup, "static func forgetGranted(_ item: Item)")
+    assert "grantedThisLaunch.remove(.event)" in forget and "grantedThisLaunch.remove(.reminder)" in forget
+    page = _sources()["NotchPermissionPage.swift"]
+    start_over = _body(page, "func startOver(_ item: Item)")
+    assert "FirstRunPermissions.forgetGranted(item)" in start_over
+    assert start_over.index("Permissions.startOver(item)") < start_over.index("FirstRunPermissions.forgetGranted(item)")
