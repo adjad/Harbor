@@ -60,6 +60,38 @@ def private_dir(path: Path) -> Path:
     return path
 
 
+def close_data_root(environ=os.environ) -> bool:
+    """Create the data root if it is missing and close it to other accounts: no
+    permission bit for group or others. True when it is this user's folder and closed.
+
+    The service runs under the user's own umask, so what it creates inside is only as
+    private as this folder, and one that already existed may be 0755. False when the
+    folder cannot be closed: another user owns it, or its filesystem does not keep
+    permissions (FAT, some network mounts). Nothing is refused or raised here; the
+    launcher then keeps the service's umask private instead. HARBOR_HOME may name a
+    link to a folder on another disk: the folder it leads to is the one checked and
+    closed, through one descriptor, so it cannot be swapped in between."""
+    root = data_root(environ)
+    try:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid():
+            return False
+        if info.st_mode & 0o077:
+            try:
+                os.fchmod(fd, stat.S_IMODE(info.st_mode) & 0o700)
+            except OSError:
+                return False
+            info = os.fstat(fd)     # a filesystem may accept the call and keep the old mode
+        return not info.st_mode & 0o077
+    finally:
+        os.close(fd)
+
+
 def runtime_dir(environ=os.environ) -> Path:
     """$XDG_RUNTIME_DIR/harbor when that directory is this user's own and private
     (systemd's /run/user/<uid>), else <data root>/run. Always mode 0700."""
