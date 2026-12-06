@@ -1176,6 +1176,11 @@ _SHELL_SECRET = [
     # folder is not one).
     r"\.config/git/credentials(?![\w-])",
     r"(?:~|\$HOME|\$\{HOME\}|/Users/[^/\s]+|/home/[^/\s]+)/\.claude(?:\.json)?(?![\w.-])",
+    # The vault's folder (service/vault.py support_dir), spelled from Application Support: its
+    # vault.json can mark a locked vault as off or point the engine elsewhere, and the image is
+    # beside it. The shell's write guard (shell_sandbox.protected_roots) closes it whatever the
+    # spelling; this makes the plain spellings ask.
+    r"\bSupport/Harbor/Vault(?![\w-])",
 ]
 # The ~/.moe folder itself (not a file in it): moving or replacing it swaps
 # grants.json and access_mode.json without naming them (#409 audit). Any run
