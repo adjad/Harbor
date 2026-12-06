@@ -383,6 +383,19 @@ def _light_candidates(items: list[dict], store) -> list[dict]:
     return out
 
 
+def sweep_unpicked_chats(store) -> None:
+    """The backstop for a write that raced an unpick: every record or card from a chat that
+    is not picked now loses the chat's words (ProactiveStore.forget_unpicked_chat_quotes).
+    Run at the start of each cycle and again after it saves its cards."""
+    picked = sources.picked_chat_ids()
+    if picked is None:
+        return                       # the selection unreadable: nothing is judged unpicked
+    try:
+        store.forget_unpicked_chat_quotes(picked)
+    except Exception:  # noqa: BLE001 — never takes a cycle with it; the next one tries again
+        traceback.print_exc()
+
+
 def _read_chats(read, now: float, own: str) -> list[dict]:
     """The picked chats' items (sources.chat_items), or none. Never fails the cycle."""
     if read is None:
@@ -824,6 +837,8 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
     # An injected collect (tests) reads none unless chat_collect is injected too.
     chats = await asyncio.to_thread(_read_chats, chat_collect if chat_collect is not None else
                                     (None if collect is not None else sources.chat_items), now, own)
+    if collect is None:
+        await asyncio.to_thread(sweep_unpicked_chats, store)
     if account:
         items.sort(key=lambda i: str(i.get("account", "")).casefold() != account.casefold())
 
@@ -1123,6 +1138,9 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         debug={a: v for a, v in debug_by_account.items() if a in accounts},
         # Every account looked at counts, even one whose mail was all bulk.
         stats=looked_stats)
+    if collect is None:
+        # Again after saving: a chat unpicked while this cycle ran had its cards written back.
+        await asyncio.to_thread(sweep_unpicked_chats, store)
     if collect is None:
         # The few items that cannot wait for the Brief get one quiet notification
         # (urgent_notice.py). Only from the real caches: an injected collect (tests) announces nothing.

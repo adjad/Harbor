@@ -12,6 +12,8 @@ All notable changes to Harbor are documented here.
 - **Privacy policy, terms and third-party notices**: [PRIVACY.md](PRIVACY.md), [TERMS.md](TERMS.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), plus a NOTICE file, [SUPPORT.md](SUPPORT.md) and a code of conduct. Records of where Harbor stands under the EU AI Act and export rules are in [docs/ai-act.md](docs/ai-act.md) and [docs/export-compliance.md](docs/export-compliance.md).
 
 ### Fixed
+- **Chat apps, log redaction**: secrets are now removed from every log line written by the two HTTP libraries Harbor uses, including lines from their child loggers, which the earlier filter never saw. Removed: a Discord interaction or webhook token in a URL, the value of an `Authorization` header (so a header dump at the most detailed log level is safe), `Bot` and `Bearer` tokens, Slack `xox…` and `xapp-` tokens, and secrets in a URL's query string such as `token=` or Slack's `ticket=`. Tracebacks in those lines are scrubbed the same way. It is switched on when Harbor's service starts, for Slack as well as Discord. Nothing was leaking before: at Harbor's normal log level these lines are not written. The chat tools' descriptions again say a chat is one "the user picked" and that a read returns the "exact text".
+- When you unpick a WhatsApp, Slack or Discord chat, or disconnect and erase its app, Harbor now also forgets the quote, the sender and the app it kept for each date it added from that chat. The event stays on your calendar and its Undo still works.
 - **Google sign-in is not read-only.** Since 0.1.9 it includes read and write access to Google Tasks, so Harbor can add and complete your tasks. The README still called it read-only; it now says so.
 - Harbor now asks before reading a key, token or private file even when the path is written with the /System/Volumes/Data prefix.
 - With a cloud model on, a short first name sent on its own (for example a one-word reply) is now hidden from the provider like any other known name.
@@ -92,7 +94,6 @@ All notable changes to Harbor are documented here.
 - Cloud settings no longer show Status unknown while the Gemini model handles everything.
 - Choosing a General or Coding model while Super Model pauses your local app no longer takes that app's roles away.
 - Settings › Apps now has a Connect button to retry Slack or Discord with the token you already saved.
-- The water decal no longer jumps sideways once an hour.
 - A WhatsApp chat you picked no longer shows as "Not found" or loses its messages when you have more than 2,000 chats.
 - If WhatsApp's chat store is busy during a read, Harbor retries and keeps your WhatsApp messages instead of briefly showing none.
 - On a Mac set up for the Mac mini, Harbor's service no longer fails to start with "stopped while starting" after the Mac has been on for a while.
@@ -509,6 +510,9 @@ All notable changes to Harbor are documented here.
 - Tapping Ask about on a second item now replaces the first item's untouched quote instead of stacking both, while a question you typed is still kept.
 - A text Messages shows as Not Delivered no longer offers Send or Try again on its card.
 - Opening Reply on Ready's first page no longer gets hidden by a new card while the notch stays open.
+
+### Removed
+- **Skins and the water decal** are gone, and Settings › General no longer has a Look card. Harbor has one look again, the black and white it had before 0.1.9. A skin or decal you had chosen is ignored.
 
 ## [0.1.10] - 2026-12-04
 

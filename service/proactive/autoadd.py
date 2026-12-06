@@ -1496,6 +1496,11 @@ async def step(survivors: list[dict], sched: dict, *, now: float, tz: str, store
         if abort():
             note(item, "a turn started")
             break
+        if not _still_picked(item, plan):
+            # Unpicked since chat_items read it (a cycle can take minutes): never added, and
+            # nothing of its words recorded.
+            note(item, "chat no longer picked")
+            continue
         attempts += 1
         write = writers["calendar" if plan["kind"] == "calendar" else "reminder"]
         # Recorded BEFORE the write: if this cycle is cancelled or times out while Calendar or
@@ -1520,8 +1525,8 @@ async def step(survivors: list[dict], sched: dict, *, now: float, tz: str, store
             # Nothing was dispatched (the app away, view-only, the policy, a
             # turn): a later cycle may try again; the attempt cap still binds.
             note(item, "blocked: " + str(outcome.get("error") or ""))
-            store.auto_add_put(fp, {**_record(plan, now), "status": "blocked",
-                                    "attempts": int(record.get("attempts") or 0)})
+            store.auto_add_put(fp, _unless_unpicked(item, plan, {**_record(plan, now), "status": "blocked",
+                                                                 "attempts": int(record.get("attempts") or 0)}))
             continue
         entry = {**_record(plan, now), "status": status, "attempts": int(record.get("attempts") or 0) + 1}
         if status in ("added", "unknown"):
@@ -1543,13 +1548,35 @@ async def step(survivors: list[dict], sched: dict, *, now: float, tz: str, store
             _announce(fp, entry, now)
         else:
             note(item, f"write {status}")
-        store.auto_add_put(fp, entry)
+        # Unpicked while Calendar or Reminders answered: the outcome is kept (Undo, never twice),
+        # the chat's words are not.
+        store.auto_add_put(fp, _unless_unpicked(item, plan, entry))
     # Only what auto-add itself put on Calendar or Reminders hides a message's own add-card: a
     # reply reminder or a held hour on the same item does not make the date "already added".
     items = {r.get("item_id") for r in store.auto_added().values()
              if isinstance(r, dict) and r.get("status") == "added" and r.get("item_id")
              and r.get("kind") in ("calendar", "reminder")}
     return {"tap": tap, "added": added, "items": {"autoadd:" + i for i in items} | items}
+
+
+def _still_picked(item: dict, plan: dict) -> bool:
+    """A chat plan's chat is still picked now (selection read again): any other plan is."""
+    if plan.get("source") != "chats":
+        return True
+    ref = item.get("ref") if isinstance(item.get("ref"), dict) else {}
+    try:
+        from service.platforms import selection
+        return selection.is_selected(str(ref.get("platform") or ""), str(ref.get("channel_id") or ""))
+    except Exception:  # noqa: BLE001 — unreadable: treated as unpicked, the safe side
+        return False
+
+
+def _unless_unpicked(item: dict, plan: dict, entry: dict) -> dict:
+    """`entry` as recorded: without the chat's words if its chat was unpicked meanwhile."""
+    if _still_picked(item, plan):
+        return entry
+    from service.proactive.store import CHAT_WORDS
+    return {k: v for k, v in entry.items() if k not in CHAT_WORDS}
 
 
 def _announce(fp: str, entry: dict, now: float) -> None:
@@ -1599,6 +1626,10 @@ async def undo(card: dict, store, *, undoers: dict | None = None, now: float | N
         result = {"ok": False, "status": "unknown", "error": type(exc).__name__}
     result = result if isinstance(result, dict) else {"ok": False, "status": "unknown"}
     ok = result.get("ok") is True
+    # Read again after the await: a chat unpicked meanwhile had its words scrubbed, and the
+    # record put back here must not restore them.
+    latest = store.auto_added().get(fp)
+    record = latest if isinstance(latest, dict) else record
     _audit("proactive_auto_add_undo", tool="cancel_calendar_event" if record.get("kind") == "calendar"
            else "delete_reminder", source="proactive_card", ok=ok,
            status="succeeded" if ok else result.get("status", "failed"), args={"fingerprint": fp})

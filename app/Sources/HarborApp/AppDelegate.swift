@@ -1446,9 +1446,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         reportAskKeys()
     }
 
+    private var hotKeysPaused = false
+
     private func reportAskKeys() {
         AskShortcutCenter.shared.report(current: askShortcut, askRegistered: hotKey?.registered ?? false,
-                                        voiceRegistered: voiceHotKey?.registered ?? false)
+                                        voiceRegistered: voiceHotKey?.registered ?? false, paused: hotKeysPaused)
     }
 
     /// Settings › General recorded a new Ask key: the old pair goes and the new
@@ -1481,9 +1483,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .taken
     }
 
+    /// Opening the notch while another app held the Ask key: try it again, so the
+    /// notch's "taken" line clears once that app has let it go. Only then; a key
+    /// Harbor holds, or one let go for recording, is left as it is.
+    private func retryAskKeys() {
+        guard AskShortcut.retriesOnOpen(registered: hotKey?.registered ?? true, paused: hotKeysPaused),
+              let hotKey else { return }
+        guard hotKey.register() else { return }
+        if voiceHotKey?.registered == false { _ = voiceHotKey?.register() }
+        reportAskKeys()
+    }
+
     /// While Settings records a key, every Harbor hot key lets go, so the press
     /// reaches the recorder instead of opening Ask (or Look, or Search).
     private func pauseHotKeys(_ paused: Bool) {
+        hotKeysPaused = paused
         for key in [hotKey, voiceHotKey, lookHotKey, searchHotKey].compactMap({ $0 }) {
             if paused { key.unregister() } else { key.register() }
         }
@@ -1579,6 +1593,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // memory unloaded starts loading while the user types. Not while setup holds
         // the app: the model may not be downloaded yet.
         if surface == .chat && !modelGateHolds { client.prewarmModel() }
+        if surface == .chat { retryAskKeys() }
         cancelScheduledCollapse()
         cancelHoverDwell()
         if surface != .search {

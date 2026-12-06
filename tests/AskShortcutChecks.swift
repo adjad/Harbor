@@ -185,6 +185,19 @@ struct AskShortcutChecks {
         check(AskShortcut.voiceHelp(voice: withShift.voice) == "Ask about your day by voice",
               "No voice key: the tooltip names none")
 
+        // The notch warns only when another app owns the key, never while Settings records one.
+        check(AskShortcut.takenNotice(current: standard, registered: true) == nil, "Held key: no warning")
+        check(AskShortcut.takenNotice(current: standard, registered: false) == "⌥Space is taken by another app.",
+              "Taken default key: warned by name")
+        check(AskShortcut.takenNotice(current: shortcut(kVK_ANSI_K, controlKey | optionKey), registered: false)
+              == "⌃⌥K is taken by another app.", "Taken chosen key: warned by name")
+        check(AskShortcut.takenNotice(current: standard, registered: false, paused: true) == nil,
+              "Recording a key: no warning")
+        check(AskShortcut.takenNoticeAction == "Pick another", "The warning's button")
+        check(AskShortcut.retriesOnOpen(registered: false, paused: false), "Opening the notch retries a taken key")
+        check(!AskShortcut.retriesOnOpen(registered: true, paused: false), "A held key isn't touched")
+        check(!AskShortcut.retriesOnOpen(registered: false, paused: true), "Nor one let go for recording")
+
         print("AskShortcutChecks passed")
     }
 }

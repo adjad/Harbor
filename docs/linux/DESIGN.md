@@ -54,7 +54,7 @@ The Flatpak that would cover all three comes after v1. No local engine is promis
 
 The Air node, the mini node as a managed feature, the Safari extension, the local reranker, drafts
 in the person's own writing style, iMessage in any form, Signal, Microsoft To Do, Study's "Find
-materials" course walk, the animated water decal, the headless mode, and the Flatpak. Sections 3, 6 and 9 say what replaces each or why it waits.
+materials" course walk, the headless mode, and the Flatpak. Sections 3, 6 and 9 say what replaces each or why it waits.
 
 ## 2. What carries over
 
@@ -505,14 +505,14 @@ rung; a missed card shows instead.
 - **Local reranker.** Tool retrieval stays lexical, which is today's default.
 - **Later, hidden in v1:** Study's "Find materials" course walk (Swift, Accessibility and
   AppleScript; Canvas pages come through the extension or the paste-text form), Signal,
-  Microsoft To Do, and the animated water decal behind the skins.
+  and Microsoft To Do.
 
 Other fates: Settings keeps its five sections (General, Brief, Models, Privacy, Advanced). The
 "Google accounts" card in Privacy becomes "Accounts" (Google, Microsoft, IMAP and SMTP, CalDAV and
 CardDAV, the notes folder, the phone link and browser pairing), and "General" gains the hotkey row
 and, on GNOME, the extension row. Ideate ships in v1: it is a creative chat on the General model
 Ask uses, with no harness, sandbox or model of its own, so it works wherever Ask works, on the
-local engine or the cloud model. The four skins are rebuilt as GTK CSS colour sets. The Brief's
+local engine or the cloud model. The Brief's
 email cards and Emails board, rolling answers, the Ask scroll position and the Harbor window
 fitted to the display are rebuilt in the GTK shell over the same service data, and wording that
 names the notch always uses the non-notch form.
