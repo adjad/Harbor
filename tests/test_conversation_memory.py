@@ -1746,6 +1746,12 @@ def test_a_stored_checkpoint_with_an_inline_heading_keeps_its_plain_lines_where_
     merged = context.merge_notes(prior, stored)
     assert merged['Open threads'] == []
     assert merged['Done or decided'] == ['Booked the vet', 'Paid the invoice']
+    # The note the old code filed under Closed threads is read back from the stored
+    # checkpoint and must survive the next fold, in Done or decided, once.
+    kept = context.merge_notes(context.parse_checkpoint(stored), 'Nothing new to add.')
+    assert kept['Done or decided'] == ['Booked the vet', 'Paid the invoice', 'Book the dentist']
+    again = context.merge_notes(context.parse_checkpoint(stored), 'Done or decided:\n- Book the dentist')
+    assert again['Done or decided'].count('Book the dentist') == 1
     # "none" in an inline Open threads line does not pull later Done notes into Open threads.
     merged = context.merge_notes({}, 'Done or decided:\n- Open threads: none\n- Booked the vet')
     assert merged['Open threads'] == [] and merged['Done or decided'] == ['Booked the vet']

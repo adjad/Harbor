@@ -701,11 +701,23 @@ def _likeness(a: str, b: str) -> float:
     return len(x & y) / len(x | y) if x and y else 0.0
 
 
+def _keep_closed(merged: dict[str, list[str]], prior: dict[str, list[str]]) -> None:
+    """A checkpoint stored by an earlier Harbor can hold notes read as Closed
+    threads; keep them as Done or decided so the next fold does not drop them."""
+    seen = {_norm_note(n) for notes in merged.values() for n in notes}
+    for note in prior.get(_CLOSED) or []:
+        key = _norm_note(note)
+        if key and key not in seen:
+            merged[_DEFAULT_SECTION].append(note)
+            seen.add(key)
+
+
 def merge_notes(prior: dict[str, list[str]], delta: str) -> dict[str, list[str]]:
     """`prior` plus the notes in the model's `delta`: new notes appended to their
     sections (never a repeat of a kept note), closed threads taken out of Open
     threads. Nothing already kept is rewritten."""
     merged = {name: list(prior.get(name) or []) for name in _ALL_SECTIONS}
+    _keep_closed(merged, prior)
     new = parse_checkpoint(delta, default=_DEFAULT_SECTION)
     for closed in new[_CLOSED]:
         # The thread it copies word for word, else the one it is most like:
@@ -952,6 +964,7 @@ async def maybe_summarize(client: OMLXClient, sid: str, model: str, prepare=None
         if count < _MAX_FOLD_FAILURES:
             return
         merged = {name: list(prior.get(name) or []) for name in _ALL_SECTIONS}
+        _keep_closed(merged, prior)
         merged[CONDENSED] += [_clip(n, _NOTE_MAX_CHARS) for n in notes]
         store.set_summary(sid, cap_checkpoint(merged), end_idx)
         if sid not in _fallback_logged:
