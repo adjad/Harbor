@@ -793,6 +793,23 @@ def test_serve_refuses_0000_and_never_starts_uvicorn(tmp_path, monkeypatch, caps
     assert "refused" in capsys.readouterr().err
 
 
+def _fake_listener(monkeypatch):
+    """Record the addresses serve binds; the sandbox can't open a real listener."""
+    import socket
+    bound = []
+
+    class Listener:
+        def close(self):
+            pass
+
+    def create_server(address, **kwargs):
+        bound.append(address)
+        return Listener()
+
+    monkeypatch.setattr(socket, "create_server", create_server)
+    return bound
+
+
 def test_serve_binds_tailscale_ip_and_loopback_override(tmp_path, monkeypatch):
     import uvicorn
     monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "moe"))
@@ -801,9 +818,11 @@ def test_serve_binds_tailscale_ip_and_loopback_override(tmp_path, monkeypatch):
                         lambda self, *a, **k: started.append((self.config.host, self.config.port)))
     monkeypatch.setattr(tailscale, "_run", lambda a, timeout=8.0: "100.88.1.2\n")
     monkeypatch.setattr(cli, "_computer_name", lambda: "Mac")
+    bound = _fake_listener(monkeypatch)
     assert cli.main(["serve"]) == 0
     assert cli.main(["serve", "--host", "127.0.0.1", "--port", "18799"]) == 0
     assert started == [("100.88.1.2", 8799), ("127.0.0.1", 18799)]
+    assert bound == [("100.88.1.2", 8799), ("127.0.0.1", 18799)]
 
 
 def test_backend_must_be_loopback(tmp_path, monkeypatch):
@@ -813,6 +832,7 @@ def test_backend_must_be_loopback(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         create_app(backend="https://127.0.0.1:8765")
     create_app(backend="http://127.0.0.1:8775")
+    _fake_listener(monkeypatch)
     assert cli.main(["serve", "--host", "127.0.0.1", "--backend", "http://10.0.0.1:1"]) == 2
 
 

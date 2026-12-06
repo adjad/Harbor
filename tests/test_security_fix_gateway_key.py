@@ -57,8 +57,9 @@ def test_serve_rotates_and_cleans_up(home, monkeypatch):
         def __init__(self, config):
             pass
 
-        def run(self):
+        def run(self, sockets=None):
             seen["during"] = gateway_link.read_secret()
+            seen["sockets"] = sockets
 
     import uvicorn
     monkeypatch.setattr(uvicorn, "Server", FakeServer)
@@ -67,9 +68,52 @@ def test_serve_rotates_and_cleans_up(home, monkeypatch):
     monkeypatch.setattr(cli, "state_dir", lambda: home / "phone_gateway")
     from service.phone_gateway import app as gateway_app
     monkeypatch.setattr(gateway_app, "create_app", lambda **kwargs: object())
+    bound = _fake_bind(monkeypatch)
     assert cli.main(["serve", "--host", "127.0.0.1"]) == 0
     assert seen["during"] not in (None, stale)
     assert not gateway_link.secret_path().exists()
+    assert seen["sockets"] == bound and bound[0].closed
+
+
+def _fake_bind(monkeypatch):
+    """Stand in for the listening socket; the sandbox can't bind a real one."""
+    import socket
+    made = []
+
+    class FakeSocket:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    def create_server(address, **kwargs):
+        made.append(FakeSocket())
+        return made[-1]
+
+    monkeypatch.setattr(socket, "create_server", create_server)
+    return made
+
+
+def test_a_serve_that_cannot_bind_leaves_the_running_gateways_key(home, monkeypatch, capsys):
+    import errno
+    import socket
+    import uvicorn
+    from service.phone_gateway import __main__ as cli
+    running = gateway_link.ensure_secret()
+    ran = []
+
+    def refuse(address, **kwargs):
+        raise OSError(errno.EADDRINUSE, "Address already in use")
+
+    monkeypatch.setattr(socket, "create_server", refuse)
+    monkeypatch.setattr(uvicorn.Server, "run", lambda self, *a, **k: ran.append(True))
+    monkeypatch.setattr(cli.tailscale, "resolve_bind_host", lambda host: "127.0.0.1")
+    monkeypatch.setattr(cli, "_computer_name", lambda: "Fixture Mac")
+    monkeypatch.setattr(cli, "state_dir", lambda: home / "phone_gateway")
+    assert cli.main(["serve", "--host", "127.0.0.1"]) == 2
+    assert gateway_link.read_secret() == running
+    assert not ran
+    assert "in use" in capsys.readouterr().err
 
 
 # ---- #20: no standing "always" through the gateway ----
