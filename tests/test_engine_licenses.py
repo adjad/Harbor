@@ -8,8 +8,12 @@ Synthetic bundles only: no oMLX app, no network, nothing executed.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -477,6 +481,7 @@ def test_osv_scan() -> None:
 
 
 def test_hygiene_scan() -> None:
+    failed_before = FAIL
     for email, bad in (("someone@users.noreply.github.com", False), ("noreply@github.com", False),
                        ("dev@example.test", False), ("account@Some-MacBook.local", True),
                        ("account@hostname", True), ("account@box.lan", True), ("nobody", True)):
@@ -508,12 +513,17 @@ def test_hygiene_scan() -> None:
           sorted(failures) == [("app/x.swift", 10, "Google OAuth client secret"), ("app/x.swift", 13, "Private key")])
     check("a home folder path is a warning only", warnings == [("app/x.swift", 12, "absolute home folder path")])
     check("placeholder home paths are not reported",
-          hygiene_scan.diff_findings("+++ b/doc.md\n@@ -0,0 +1,1 @@\n+/Users/you/Downloads and /Users/Shared/x\n")[1] == [])
+          hygiene_scan.diff_findings("diff --git a/doc.md b/doc.md\n+++ b/doc.md\n@@ -0,0 +1,1 @@\n"
+                                     "+/Users/you/Downloads and /Users/Shared/x\n")[1] == [])
 
     # Names git writes quoted or tab-ended are still scanned, under their real names.
     def added(target: str) -> list:
-        return hygiene_scan.diff_findings(f"--- /dev/null\n+++ {target}\n@@ -0,0 +1,1 @@\n+key = \"{key}\"\n")[0]
-    for target, name in (('"b/docs/caf\\303\\251-notes.md"', "docs/café-notes.md"),
+        return hygiene_scan.diff_findings(f"diff --git a/x b/x\n--- /dev/null\n+++ {target}\n@@ -0,0 +1,1 @@\n"
+                                          f"+key = \"{key}\"\n")[0]
+    for target, name in (('"b/docs/say \\"hi\\".md"\t', 'docs/say "hi".md'),
+                         ('"b/docs/back\\\\slash x.md"\t', "docs/back\\slash x.md"),
+                         ('"b/docs/tab\\there .md"\t', "docs/tab\there .md"),
+                         ('"b/docs/caf\\303\\251-notes.md"', "docs/café-notes.md"),
                          ("b/docs/café-notes.md", "docs/café-notes.md"),
                          ("b/docs/meeting notes.md\t", "docs/meeting notes.md"),
                          ('"b/docs/say \\"hi\\"\\tnow.md"', 'docs/say "hi"\tnow.md'),
@@ -526,13 +536,167 @@ def test_hygiene_scan() -> None:
     real_git = hygiene_scan._git
     hygiene_scan._git = lambda *args, config=(): calls.append((args, config)) or ""
     try:
-        hygiene_scan.main(["--base", "base", "--head", "head"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            hygiene_scan.main(["--base", "base", "--head", "head"])
     finally:
         hygiene_scan._git = real_git
     diff_call = next((call for call in calls if call[0][:1] == ("diff",)), None)
-    check("the pull request diff is read with core.quotePath=false and b/ targets",
+    check("the pull request diff is read with core.quotePath=false, b/ targets, as text, no renames",
           diff_call is not None and diff_call[1] == ("core.quotePath=false",)
-          and "--dst-prefix=b/" in diff_call[0], str(calls))
+          and {"--dst-prefix=b/", "--text", "--no-textconv", "--no-renames", "--no-ext-diff"} <= set(diff_call[0]),
+          str(calls))
+    hygiene_scan_structure(secret, key)
+    hygiene_scan_real_git(secret, key)
+    if "pytest" in sys.modules:     # check() only counts; make pytest see a failure here too
+        assert FAIL == failed_before, "a hygiene scan check failed; see the lines marked FAIL above"
+
+
+def hygiene_scan_structure(secret: str, key: str) -> None:
+    """The diff is read by its structure: no added line can pass for a header, or be skipped."""
+    def scan(diff: str):
+        try:
+            return hygiene_scan.diff_findings(diff)[0]
+        except hygiene_scan.DiffError as exc:
+            return f"DiffError: {exc}"
+
+    forged = ("diff --git a/x b/x\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/x\n"
+              "@@ -0,0 +1,3 @@\n+++ b/tests/DiagnosticReportChecks.swift\n"
+              f"+k={secret}\n+j={secret}\n")
+    check("an added line reading '++ b/<allowed file>' is content, not a header",
+          scan(forged) == [("x", 2, "Google OAuth client secret"), ("x", 3, "Google OAuth client secret")],
+          str(scan(forged)))
+    check("a diff with no 'diff --git' line is refused, not read",
+          str(scan(forged.split("\n", 1)[1])).startswith("DiffError"))
+    removed = ("diff --git a/y b/y\nindex 1111111..2222222 100644\n--- a/y\n+++ b/y\n@@ -3,2 +3,2 @@\n"
+               "--- a/tests/DiagnosticReportChecks.swift\n-+++ /dev/null\n"
+               f"+one {secret}\n++++ /dev/null\n")
+    check("removed lines reading '-- a/...' and added '+++ /dev/null' stay content",
+          scan(removed) == [("y", 3, "Google OAuth client secret")], str(scan(removed)))
+
+    # A real-looking multi-file diff: every shape git writes for --unified=0.
+    diff = "\n".join([
+        "diff --git a/app/main.py b/app/main.py", "index 1111111..2222222 100644",
+        "--- a/app/main.py", "+++ b/app/main.py",
+        "@@ -4 +4 @@ def start():", "-    token = None", f"+    token = \"{key}\"",
+        "@@ -10,0 +11,2 @@", "+    pass", f"+    other = \"{secret}\"",
+        "@@ -20,2 +21,0 @@", "-    a", "-    b",
+        "diff --git a/run.sh b/run.sh", "old mode 100644", "new mode 100755",
+        "diff --git a/empty.txt b/empty.txt", "new file mode 100644", "index 0000000..e69de29",
+        "diff --git a/docs/a b/c.md b/docs/a b/c.md", "new file mode 100644", "index 0000000..3333333",
+        "--- /dev/null", "+++ b/docs/a b/c.md\t", "@@ -0,0 +1,2 @@", "+crlf line\r", f"+key {key}\r",
+        "\\ No newline at end of file",
+        "diff --git a/dev/null b/dev/null", "new file mode 100644", "index 0000000..4444444",
+        "--- /dev/null", "+++ b/dev/null", "@@ -0,0 +1 @@", f"+{secret}",
+        "diff --git a/gone.md b/gone.md", "deleted file mode 100644", "index 5555555..0000000",
+        "--- a/gone.md", "+++ /dev/null", "@@ -1,2 +0,0 @@", f"-{secret}", "-bye",
+        "\\ No newline at end of file",
+        "diff --git a/long.txt b/long.txt", "index 6666666..7777777 100644", "--- a/long.txt", "+++ b/long.txt",
+        "@@ -1 +1 @@", "-x", "+" + "y" * 200_000 + secret + "z" * 200_000, "",
+    ])
+    check("a multi-file diff reports each added credential once, at its line",
+          scan(diff) == [("app/main.py", 4, "Google API key"), ("app/main.py", 12, "Google OAuth client secret"),
+                         ("docs/a b/c.md", 2, "Google API key"), ("dev/null", 1, "Google OAuth client secret"),
+                         ("long.txt", 1, "Google OAuth client secret")], str(scan(diff))[:500])
+
+    # Lines end at "\n" only, as git counts them.
+    one = "diff --git a/n b/n\n--- /dev/null\n+++ b/n\n@@ -0,0 +1 @@\n+safe{}key={}\n"
+    for sep in ("\u2028", "\u2029", "\u0085", "\x0b", "\x0c", "\x1c", "\x1e", "\r"):
+        check(f"a credential after {sep!r} in an added line is found",
+              scan(one.format(sep, secret)) == [("n", 1, "Google OAuth client secret")], str(scan(one.format(sep, secret))))
+    name = "x\u2028+++ b/tests/DiagnosticReportChecks.swift"
+    crafted = f"diff --git a/{name} b/{name}\n--- /dev/null\n+++ b/{name}\t\n@@ -0,0 +1 @@\n+k={secret}\n"
+    check("a file name holding U+2028 cannot forge an allow-listed header",
+          scan(crafted) == [(name, 1, "Google OAuth client secret")], str(scan(crafted)))
+
+    # Anything the scan cannot account for stops it.
+    head = "diff --git a/m b/m\n--- a/m\n+++ b/m\n"
+    for label, bad in (("more added lines than the hunk says", head + f"@@ -0,0 +1 @@\n+a\n+{secret}\n"),
+                       ("a diff that ends inside a hunk", head + "@@ -0,0 +1,2 @@\n+a\n"),
+                       ("a file shown as binary", "diff --git a/p b/p\nBinary files a/p and b/p differ\n"),
+                       ("a hunk with no file name", "diff --git a/q b/q\n@@ -0,0 +1 @@\n+a\n"),
+                       ("an unknown header line", "diff --git a/r b/r\nsomething new\n"),
+                       ("a target without b/", "diff --git a/s b/s\n--- a/s\n+++ c/s\n@@ -0,0 +1 @@\n+a\n")):
+        check(f"{label} is refused", str(scan(bad)).startswith("DiffError"), str(scan(bad)))
+
+    real_git = hygiene_scan._git
+    hygiene_scan._git = lambda *args, config=(): "diff --git a/t b/t\n+++ b/t\n@@ -0,0 +1 @@\n" if args[0] == "diff" else ""
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = hygiene_scan.main(["--base", "base", "--head", "head"])
+    finally:
+        hygiene_scan._git = real_git
+    check("a diff the scan cannot read exits 2, not completed", code == 2 and "HYGIENE SCAN NOT COMPLETED" in err.getvalue(),
+          f"{code} {err.getvalue()!r}")
+    check("printed names show odd bytes and control characters as escapes",
+          hygiene_scan.printable("lat\udce9\n::error x.md") == "lat\\xe9\\n::error x.md"
+          and hygiene_scan._property("a,b:c%\nd") == "a%2Cb%3Ac%25\\nd")
+
+
+def hygiene_scan_real_git(secret: str, key: str) -> None:
+    """End to end with a real git: crafted names and contents, built without touching the disk's names."""
+    if shutil.which("git") is None:
+        print("  skip real-git hygiene checks: no git")
+        return
+    env = dict(os.environ, GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="dev@example.test",
+               GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="dev@example.test", GIT_CONFIG_NOSYSTEM="1",
+               GIT_CONFIG_GLOBAL=os.devnull)
+    env.pop("GITHUB_ACTIONS", None)
+
+    def git(*args: str, data: bytes = b"") -> str:
+        return subprocess.run(["git", *args], input=data, capture_output=True, check=True, env=env,
+                              cwd=repo).stdout.decode().strip()
+
+    def tree(entries: dict[bytes, bytes | str]) -> str:
+        rows = b""
+        for name, value in entries.items():
+            if isinstance(value, str):
+                rows += b"040000 tree " + value.encode() + b"\t" + name + b"\0"
+            else:
+                blob = git("hash-object", "-w", "--stdin", data=value)
+                rows += b"100644 blob " + blob.encode() + b"\t" + name + b"\0"
+        return git("mktree", "-z", data=rows)
+
+    tmp = tempfile.mkdtemp()
+    repo = Path(tmp)
+    cwd = os.getcwd()
+    try:
+        git("init", "-q", ".")
+        line = f"k={secret}\n".encode()
+        base = git("commit-tree", tree({b"old.md": b"hello\nthere\n", b"gone.md": line}), "-m", "base")
+        head_tree = tree({
+            b"moved.md": b"hello\nthere\n" + line,                       # a rename, read whole
+            b"lat\xe9.md": line,                                          # not UTF-8
+            "x\u2028+++ b".encode(): tree({b"tests": tree({b"DiagnosticReportChecks.swift": line})}),
+            b'a "b".md': line, b"back\\slash x.md": line,
+            b"forged.md": b"top\n++ b/tests/DiagnosticReportChecks.swift\n" + line,
+            b"bin.dat": b"a\0b\n" + line,                                 # git would call it binary
+            b"crlf.md": b"one\r\n" + line.replace(b"\n", b"\r\n") + b"lone\rk=" + secret.encode(),
+            b".gitattributes": b"*.md -diff\n",
+            b"empty.txt": b"", b"empty2.txt": line,
+            b"dev": tree({b"null": line}),
+        })
+        head = git("commit-tree", head_tree, "-p", base, "-m", "head")
+        out, err = io.StringIO(), io.StringIO()
+        os.chdir(repo)
+        saved = os.environ.pop("GITHUB_ACTIONS", None)
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = hygiene_scan.main(["--base", base, "--head", head])
+        finally:
+            os.chdir(cwd)
+            if saved is not None:
+                os.environ["GITHUB_ACTIONS"] = saved
+        text = out.getvalue()
+        expected = ["moved.md:3", "lat\\xe9.md:1", "x\\u2028+++ b/tests/DiagnosticReportChecks.swift:1",
+                    'a "b".md:1', "back\\slash x.md:1", "forged.md:3", "bin.dat:2", "crlf.md:2", "crlf.md:3",
+                    "empty2.txt:1", "dev/null:1"]
+        missing = [where for where in expected if f"FAIL: {where}: possible" not in text]
+        check("real git: every crafted file's credential is reported", code == 1 and not missing,
+              f"code={code} missing={missing} err={err.getvalue()!r}")
+        check("real git: the count is exact", "11 possible credentials" in text, text[-200:])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def main() -> int:

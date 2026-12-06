@@ -750,9 +750,13 @@ Anyone can check a download with `gh attestation verify <zip> -R adjad/Harbor`.
   Google, OpenRouter, Anthropic, GitHub, AWS or Slack credential or a private key, or
   when a commit's author or committer email is a machine-local address (what git
   makes up from the account and host name when no identity is set). It reports the
-  rule, file and line, never the matched text. It reads the diff with `core.quotePath=false` and
-  decodes the names git still quotes (and the tab git puts after a name with a space), so a file
-  with a non-ASCII or unusual name is scanned too. Home-folder paths are warnings. The
+  rule, file and line, never the matched text. It reads the diff as text (so a file git would
+  call binary is scanned too), with `core.quotePath=false`, and decodes the names git still
+  quotes, so a file with a non-ASCII, non-UTF-8 or unusual name is scanned and reported under a
+  readable form of its name. It reads the diff by its structure, counting each hunk's lines, so
+  no added line can pass for a file header. If the diff is not in the shape git writes, the scan
+  stops with "HYGIENE SCAN NOT COMPLETED" and exit 2, the same as when git cannot answer.
+  Home-folder paths are warnings. The
   three fake-credential test fixtures are listed in `ALLOWED_FILES`; any other line
   can opt out with `hygiene-scan: allow`. Neither job is a required check until it is
   added to branch protection.
