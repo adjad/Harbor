@@ -13,8 +13,8 @@ struct NotchSettingsGeneral: View {
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool
 
-    /// The login item, read from macOS as the section appears.
-    @StateObject private var launchAtLogin = LaunchAtLogin()
+    /// The login item, read from macOS as the section is made (LaunchAtLogin's init).
+    @StateObject private var launchAtLogin = LaunchAtLogin(readNow: true)
     /// The panel's Text size scale (Theme.textScale reads the same key).
     @AppStorage(Theme.textSizeKey) private var textSize: Double = 1.0
     /// The skin and its decal (HarborSkin reads the same keys).
@@ -95,7 +95,6 @@ struct NotchSettingsGeneral: View {
                                  set: { launchAtLogin.set($0) }))
                 .toggleStyle(NotchSwitch())
         }
-        .onAppear { launchAtLogin.read() }
     }
 
     /// The key that opens Ask from anywhere. Change, then press the combination:

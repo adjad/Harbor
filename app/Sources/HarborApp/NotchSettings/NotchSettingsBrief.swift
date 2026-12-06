@@ -14,6 +14,9 @@ struct NotchSettingsBrief: View {
     /// The Daily Summary time whose hour list is open.
     @State private var picking: NotchBriefSlot?
     /// The working hours and chosen Brief times; nil until the service says.
+    /// Starts from the ones the service last confirmed this launch
+    /// (SettingsLoader.lastUserHours), so the Brief updates row and its hour grid
+    /// are in the first frame instead of growing the panel as the read lands.
     @State private var hours: UserHours?
     @State private var briefTimesError: String?
     @State private var briefTimesSaving = false
@@ -24,21 +27,35 @@ struct NotchSettingsBrief: View {
     @State private var hoursSaving = false
     @State private var hoursChecking = false
     @State private var hoursError: String?
+    /// Bumped when either save starts. The kept hours show from the first frame,
+    /// so a save can start before the open-time read lands; that read is older
+    /// than the save and is dropped when this moved while it was out.
+    @State private var saveGeneration = 0
 
     @State private var calendarOn: Bool
-    @State private var calendarChoices: [DayCalendarChoice] = []
-    @State private var calendarSelection = ""
+    /// Seeded from the list read the last time the section opened (in memory
+    /// only), so the calendar picker is in the first frame when the sync is on.
+    @State private var calendarChoices: [DayCalendarChoice]
+    @State private var calendarSelection: String
     @State private var calendarMessage: String?
     @State private var calendarTurning = false
 
+    @MainActor
     init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
         self.model = model
         self.settings = settings
         self.refreshes = refreshes
         _picking = State(initialValue: preset.picking)
-        _hours = State(initialValue: preset.hours)
+        _hours = State(initialValue: preset.hours ?? (refreshes ? settings.lastUserHours : nil))
         _calendarOn = State(initialValue: refreshes ? DayCalendarSyncSettings.isEnabled() : false)
+        let kept = refreshes ? Self.keptCalendars : nil
+        _calendarChoices = State(initialValue: kept?.choices ?? [])
+        _calendarSelection = State(initialValue: kept?.selection ?? "")
     }
+
+    /// The writable calendars and the chosen one as last read here, for the app's
+    /// lifetime only; every open reads them again (loadCalendars).
+    @MainActor private static var keptCalendars: (choices: [DayCalendarChoice], selection: String)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -59,10 +76,21 @@ struct NotchSettingsBrief: View {
             guard refreshes else { return }
             calendarOn = DayCalendarSyncSettings.isEnabled()
         }
+        // Every confirmed read or save is kept for the next open.
+        .onChange(of: hours) { _, confirmed in
+            if refreshes, let confirmed { settings.rememberUserHours(confirmed) }
+        }
         .task {
             guard refreshes else { return }
             loadCalendars()
-            if hours == nil { hours = await HarborClient().userHours() }
+            // Read on every open, also when the kept hours are showing. A failed
+            // read keeps what is shown, as Check does, and a save started or
+            // finished meanwhile wins over it.
+            let generation = saveGeneration
+            if let read = await HarborClient().userHours(),
+               generation == saveGeneration, !briefTimesSaving, !hoursSaving {
+                hours = read
+            }
         }
     }
 
@@ -235,10 +263,18 @@ struct NotchSettingsBrief: View {
         guard refreshes else { return }
         briefTimesSaving = true
         briefTimesError = nil
+        saveGeneration += 1
         Task {
             let reply = await HarborClient().saveBriefTimes(minutes)
             briefTimesSaving = false
-            if let saved = reply.hours { hours = saved } else { briefTimesError = reply.error }
+            if let saved = reply.hours {
+                hours = saved
+                // Also kept here, not only by onChange(of: hours): the section
+                // may have closed before the save came back.
+                settings.rememberUserHours(saved)
+            } else {
+                briefTimesError = reply.error
+            }
         }
     }
 
@@ -433,11 +469,13 @@ struct NotchSettingsBrief: View {
         guard refreshes, let draft = hoursEdit, draft.canSave, !hoursSaving else { return }
         hoursSaving = true
         hoursError = nil
+        saveGeneration += 1
         Task {
             let reply = await HarborClient().saveUserHours(draft)
             hoursSaving = false
             if let saved = reply.hours {
                 hours = saved
+                settings.rememberUserHours(saved)
                 hoursEdit = nil
             } else {
                 hoursError = reply.error ?? "Couldn't save your hours. They're still here; try again."
@@ -536,6 +574,7 @@ struct NotchSettingsBrief: View {
         calendarOn = DayCalendarSyncSettings.isEnabled()
         calendarChoices = DayCalendarWriter.choices()
         calendarSelection = DayCalendarChoices.selection(calendarChoices, stored: DayCalendarSyncSettings.calendarID()) ?? ""
+        Self.keptCalendars = (calendarChoices, calendarSelection)
         if calendarOn, let problem = DayCalendarWriter.shared.problem { calendarMessage = problem }
     }
 

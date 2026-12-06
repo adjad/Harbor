@@ -21,6 +21,21 @@ extension ReadAloudVoice {
     }
     @MainActor private static var keptVoices: [Candidate]?
 
+    /// What installedForOpening would return without asking macOS: the voices
+    /// as last read, or none before the first read. A view seeds its list with
+    /// it in init, so the Voice row's first frame already names the voice.
+    @MainActor static var keptForOpening: [Candidate] { keptVoices ?? [] }
+
+    /// Reads the voices off the main thread when nothing has read them yet, so
+    /// even the first Settings › General draws the Voice row from a kept list.
+    @MainActor static func warmForOpening() {
+        guard keptVoices == nil else { return }
+        Task.detached(priority: .utility) {
+            let fresh = installed()
+            await MainActor.run { if keptVoices == nil { keptVoices = fresh } }
+        }
+    }
+
     /// The Mac's installed speech voices, as Candidates.
     static func installed() -> [Candidate] {
         AVSpeechSynthesisVoice.speechVoices().map { voice in
