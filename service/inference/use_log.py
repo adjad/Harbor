@@ -174,7 +174,9 @@ Limits
 
 Recording never slows or breaks an Ask: a bounded queue (drops when full), one
 daemon writer thread, and every error swallowed. Turning the setting off stops
-writes at once, including lines already queued.
+writes at once, including lines already queued. close() (the test run's teardown)
+waits for any file work in progress, then stops all of it for the rest of the process:
+lines still queued are dropped, and the latch is still set in memory but not saved.
 """
 from __future__ import annotations
 
@@ -215,6 +217,7 @@ _epoch = 0                           # bumped by delete_all: older queued lines 
 _last: "OrderedDict[str, dict]" = OrderedDict()   # conversation -> its latest exchange
 _last_prune = 0.0
 _dir_ready: Path | None = None
+_closed = False                      # set by close(): no more file work in this process
 
 # ---- Google: state ----
 
@@ -313,6 +316,8 @@ def delete_all() -> int:
     with _lock:
         _epoch += 1
         _last.clear()
+        if _closed:
+            return 0
         for p in _files():
             try:
                 size = p.stat().st_size
@@ -334,6 +339,8 @@ def _exclude_from_backup(path: Path) -> None:
 
 def _ensure_dir() -> Path:
     global _dir_ready
+    if _closed:                       # callers hold _lock or _google_lock
+        raise OSError("use log closed")
     directory = log_dir()
     if _dir_ready != directory or not directory.is_dir():
         from service.paths import private_mkdirs
@@ -349,6 +356,8 @@ def _ensure_dir() -> Path:
 def _prune(now: float) -> None:
     """Drop files older than MAX_AGE_DAYS, then the oldest until under MAX_BYTES."""
     global _last_prune
+    if _closed:                       # callers hold _lock
+        return
     _last_prune = now
     files = _files()
     cutoff = datetime.fromtimestamp(now - MAX_AGE_DAYS * 86400).strftime("%Y-%m-%d")
@@ -384,6 +393,8 @@ def prune_now() -> None:
     only to save the latch; never raises."""
     try:
         with _lock:
+            if _closed:
+                return
             _prune(time.time())
     except Exception as exc:  # noqa: BLE001 - a failed prune is retried on the next check
         log.debug("use log prune skipped: %s", exc)
@@ -485,6 +496,8 @@ def _save(*, scrubbed: bool = False) -> None:
     older lines, so it is marked scrubbed. Raises on failure."""
     global _latch_saved, _scrubbed
     with _google_lock:
+        if _closed:
+            return                    # the latch stays set in memory
         _load()
         if not log_dir().is_dir():
             if not _latched:
@@ -513,6 +526,8 @@ def _save_if_pending() -> None:
 
 
 def _save_in_background() -> None:
+    if _closed:
+        return
     def run():
         try:
             _save_if_pending()
@@ -710,7 +725,9 @@ def _scrub_file(path: Path) -> int | None:
     changes: each exchange line and earlier "google" line becomes a "google" line
     rebuilt by _marker; every other line goes, a line that is not a JSON object too;
     blank lines stay. Splits on "\\n" only: a raw U+2028 inside a string is part of its
-    line. Returns the bytes written, or None when nothing changed."""
+    line. Returns the bytes written, or None when nothing changed (or closed)."""
+    if _closed:                       # callers hold _lock
+        return None
     raw = path.read_bytes().decode("utf-8", errors="replace")
     out, changed = [], False
     for line in raw.split("\n"):
@@ -746,6 +763,8 @@ def _clean_later_lines() -> None:
         return
     try:
         with _lock:
+            if _closed:
+                return
             with _google_lock:
                 _load()
             clean: dict = {}
@@ -800,7 +819,7 @@ def scrub_google_once(*, retry: bool = False) -> None:
         return
     try:
         with _lock:
-            if _scrub_done or (_scrub_tried and not retry):
+            if _closed or _scrub_done or (_scrub_tried and not retry):
                 return
             _scrub_tried = True
             if not log_dir().is_dir():
@@ -938,9 +957,11 @@ def note_user_message(conversation: str | None, text: Any) -> None:
 
 def _enqueue(item: dict) -> None:
     global _thread
-    if not enabled():
+    if _closed or not enabled():
         return
     with _start_lock:
+        if _closed:
+            return
         if _thread is None or not _thread.is_alive():
             _thread = threading.Thread(target=_worker, name="use-log", daemon=True)
             _thread.start()
@@ -956,6 +977,34 @@ def flush(timeout: float = 5.0) -> bool:
     while _queue.unfinished_tasks and time.monotonic() < end:
         time.sleep(0.005)
     return not _queue.unfinished_tasks
+
+
+def close(timeout: float = 30.0) -> bool:
+    """Stop all file work of this module for the rest of the process (the test run's
+    teardown, before its home folder is deleted). Waits, up to `timeout`, for work in
+    progress (a write, prune, scrub or latch save), then no thread of this module
+    touches the log folder or the anchor again. Lines still queued are dropped, not
+    written. False when a lock could not be taken in time (closed all the same).
+    Idempotent; never raises."""
+    global _closed
+    # Set first, then wait: each path checks it under its lock, so taking both locks
+    # once means work begun before is done. Set later, the writer could win the
+    # lock back and write more queued lines first.
+    _closed = True
+    got_files = got_google = False
+    try:
+        end = time.monotonic() + max(timeout, 0.0)
+        got_files = _lock.acquire(timeout=max(end - time.monotonic(), 0.0))
+        if got_files:
+            got_google = _google_lock.acquire(timeout=max(end - time.monotonic(), 0.0))
+        return got_files and got_google
+    except Exception:  # noqa: BLE001 - teardown must go on
+        return False
+    finally:
+        if got_google:
+            _google_lock.release()
+        if got_files:
+            _lock.release()
 
 
 # ---- writer thread ----
@@ -1009,6 +1058,8 @@ def _write_line(record: dict) -> None:
                       separators=(",", ":")) + "\n"
     now = time.time()
     with _lock:
+        if _closed:
+            return
         if record.get("kind") != "google" and google_latched():
             return                                       # latched: count lines only
         directory = _ensure_dir()
@@ -1023,6 +1074,8 @@ def _write_line(record: dict) -> None:
 
 
 def _handle(item: dict) -> None:
+    if _closed:                       # _worker holds _lock
+        return
     scrub_google_once()        # first: it can set the latch from an older line (_lock is reentrant)
     conv = item.get("conversation")
     if _google_now():
@@ -1059,7 +1112,7 @@ def _worker() -> None:
         epoch, item = _queue.get()
         try:
             with _lock:
-                if enabled() and epoch == _epoch:
+                if not _closed and enabled() and epoch == _epoch:
                     _handle(item)
         except Exception as exc:  # noqa: BLE001 - never raise, never stop the writer
             log.debug("use log write skipped: %s", exc)

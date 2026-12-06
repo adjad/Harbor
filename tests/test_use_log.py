@@ -27,6 +27,7 @@ def log(tmp_path, monkeypatch):
     monkeypatch.setattr(use_log, "_enabled", True)
     monkeypatch.setattr(use_log, "_dir_ready", None)
     monkeypatch.setattr(use_log, "_last_prune", 0.0)
+    monkeypatch.setattr(use_log, "_closed", False)       # a test of close() never leaks
     _fresh_latch(monkeypatch)
     # No Google here unless a test says so (tests that need the real check use real_presence).
     monkeypatch.setattr(use_log, "_google_present", lambda: False)
@@ -1591,3 +1592,314 @@ def test_without_the_latch_the_clean_up_never_rewrites(log, monkeypatch):
         _fresh_latch(monkeypatch)
         use_log.prune_now()
     assert calls == [] and path.read_bytes() == before and not use_log._latched
+
+
+# -- close(): the test run's teardown stops every writer before its home is deleted --
+
+@pytest.fixture
+def hold(monkeypatch):
+    """hold(name): service.paths.<name> (the writer's append, or the latch's save) waits
+    for `release` once it is called; `entered` says it has been. Every hold is released
+    when the test ends, so a failed test never leaves a writer holding the lock."""
+    import threading
+    from service import paths
+    releases = []
+
+    def start(name):
+        entered, release, order = threading.Event(), threading.Event(), []
+        real = getattr(paths, name)
+
+        def held(path, data):
+            entered.set()
+            release.wait(10)
+            real(path, data)
+            order.append("written")
+        monkeypatch.setattr(paths, name, held)
+        releases.append(release)
+        return entered, release, order
+    yield start
+    for release in releases:
+        release.set()
+
+
+def _in_thread(fn, order):
+    import threading
+    out = {}
+    t = threading.Thread(target=lambda: (out.setdefault("value", fn()), order.append("returned")),
+                         daemon=True)
+    t.start()
+    return t, out
+
+
+def _tree(folder):
+    """Every file and its bytes under the state folder (the log folder and the anchor)."""
+    root = folder.parent
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()} \
+        if root.exists() else {}
+
+
+def test_close_waits_for_a_write_in_progress_and_drops_queued_lines(log, hold):
+    entered, release, order = hold("private_append_text")
+    use_log._enqueue(_ex("held-1", "c-close", BASE, {"content": "first", "tool_calls": None}))
+    assert entered.wait(10)                                # the writer is inside the append
+    use_log._enqueue(_ex("queued-2", "c-close", BASE, {"content": "second", "tool_calls": None}))
+    closer, out = _in_thread(use_log.close, order)
+    closer.join(0.2)
+    assert closer.is_alive() and order == []              # still waiting for the write
+    release.set()
+    closer.join(10)
+    assert order == ["written", "returned"] and out["value"] is True
+    assert use_log.flush()
+    [rec] = _lines(log)                                    # the held line whole, the queued one dropped
+    assert rec["id"] == "held-1" and rec["reply"]["content"] == "first"
+
+
+def test_after_close_nothing_touches_the_disk(log, monkeypatch):
+    monkeypatch.setattr(use_log, "_thread", None)
+    assert use_log.close() is True
+    use_log._enqueue(_ex("late", "c-late", BASE, {"content": "late", "tool_calls": None}))
+    use_log.note_user_message("c-late", "a later message")
+    assert use_log._thread is None and use_log._queue.unfinished_tasks == 0   # no writer started
+    use_log.prune_now()
+    use_log.scrub_google_once(retry=True)
+    assert use_log.delete_all() == 0
+    monkeypatch.setattr("service.config.set_learn_from_use_enabled", lambda on: None)
+    use_log.set_enabled(True)
+    use_log._write_line(_ex("direct", "c-late", BASE, {"content": "x", "tool_calls": None}))
+    assert not log.exists() and _tree(log) == {}            # the folder was never created
+
+
+def test_after_close_an_existing_folder_is_left_as_it_is(log, monkeypatch):
+    old, recent = _seed(log, 100, 10), _seed(log, 2, 10)
+    _write_old(log, _plain_old_lines(), days_ago=3)
+    before = _tree(log)
+    assert use_log.close() is True
+    use_log._set_latch()                                   # latched: the scrub and clean-up would rewrite
+    use_log.prune_now()                                    # would drop `old`
+    use_log.scrub_google_once(retry=True)
+    use_log._clean_later_lines()
+    assert use_log.delete_all() == 0
+    use_log._enqueue(_ex("late", "c-late", BASE, {"content": "late", "tool_calls": None}))
+    use_log._queue.put((use_log._epoch, _ex("q", "c-late", BASE, {"content": "q", "tool_calls": None})))
+    assert use_log.flush()
+    assert old.exists() and recent.exists() and _tree(log) == before
+
+
+def test_after_close_the_latch_is_set_in_memory_but_not_saved(log, monkeypatch):
+    assert use_log.close() is True
+    use_log.note_google_read()
+    assert use_log.google_latched() is True and use_log.wants_google_note() is False
+    use_log._save_if_pending()
+    assert not (log / use_log.GOOGLE_FILE).exists()
+    assert not (log.parent / use_log.ANCHOR_FILE).exists() and _tree(log) == {}
+
+
+def test_close_waits_for_a_latch_save_in_progress(log, hold):
+    entered, release, order = hold("private_write_bytes")
+    use_log.note_google_read()                             # the "use-log-latch" thread saves
+    assert entered.wait(10)
+    closer, out = _in_thread(use_log.close, order)
+    closer.join(0.2)
+    assert closer.is_alive() and order == []
+    release.set()
+    closer.join(10)
+    assert order == ["written", "written", "returned"] and out["value"] is True
+    assert json.loads((log.parent / use_log.ANCHOR_FILE).read_text())["latched_at"]
+    assert _state(log)["latched"] is True                  # both copies whole
+
+
+@pytest.mark.parametrize("lock", ["_lock", "_google_lock"])
+def test_close_gives_up_in_time_closes_anyway_and_never_raises(log, monkeypatch, lock):
+    import threading
+    taken, release = threading.Event(), threading.Event()
+
+    def holder():
+        with getattr(use_log, lock):
+            taken.set()
+            release.wait(10)
+    t = threading.Thread(target=holder, daemon=True)
+    t.start()
+    assert taken.wait(10)
+    try:
+        assert use_log.close(timeout=0.01) is False and use_log._closed is True
+        assert use_log.close(timeout=0.01) is False          # idempotent while still held
+    finally:
+        release.set()
+        t.join(10)
+    assert use_log.close() is True and use_log._closed is True
+    assert use_log.close() is True
+
+    class Broken:
+        def acquire(self, *a, **k):
+            raise RuntimeError("invented")
+    monkeypatch.setattr(use_log, "_closed", False)
+    with monkeypatch.context() as m:
+        m.setattr(use_log, lock, Broken())
+        assert use_log.close() is False and use_log._closed is True
+
+
+def _root_conftest():
+    """The repository-root conftest pytest already loaded (never imported again here:
+    importing it runs its setup a second time)."""
+    from pathlib import Path
+    mod = sys.modules.get("conftest")
+    root = Path(__file__).resolve().parent.parent / "conftest.py"
+    assert mod is not None and Path(mod.__file__).resolve() == root
+    return mod
+
+
+def test_teardown_stops_the_writer_before_the_home_is_deleted(log, hold):
+    import shutil
+    home = log.parent                                      # this test's stand-in for the test home
+    entered, release, order = hold("private_append_text")
+    use_log._enqueue(_ex("held", "c-end", BASE, {"content": "end", "tool_calls": None}))
+    assert entered.wait(10)
+    use_log._enqueue(_ex("queued", "c-end", BASE, {"content": "after", "tool_calls": None}))
+    stopper, _ = _in_thread(_root_conftest()._stop_background_writers, order)
+    stopper.join(0.2)
+    assert stopper.is_alive() and order == []
+    release.set()
+    stopper.join(10)
+    assert order == ["written", "returned"]
+    shutil.rmtree(home)                                    # no writer left to race it
+    use_log._enqueue(_ex("later", "c-end", BASE, {"content": "later", "tool_calls": None}))
+    use_log.note_google_read()
+    use_log.prune_now()
+    assert use_log.flush() and not home.exists()
+
+
+def test_teardown_helper_does_nothing_when_the_log_was_never_loaded(monkeypatch):
+    monkeypatch.delitem(sys.modules, "service.inference.use_log")
+    monkeypatch.delitem(sys.modules, "service.platforms.store", raising=False)
+    _root_conftest()._stop_background_writers()
+    assert "service.inference.use_log" not in sys.modules  # nothing imported
+    assert "service.platforms.store" not in sys.modules
+    assert use_log._closed is False
+
+
+def _one_shot(name):
+    """A stand-in for a one-shot service writer: a daemon thread of that name that ends
+    when `release` is set."""
+    import threading
+    started, release = threading.Event(), threading.Event()
+    t = threading.Thread(target=lambda: (started.set(), release.wait(10)), name=name, daemon=True)
+    t.start()
+    assert started.wait(10)
+    return t, release
+
+
+@pytest.mark.parametrize("name", ["use-log-latch", "harbor-behavior-card", "harbor-style-card",
+                                  "gmail-keychain-sync", "study-prepare"])
+def test_teardown_waits_for_the_other_one_shot_writers(log, name):
+    conftest = _root_conftest()
+    assert name in conftest._ONE_SHOT_WRITERS
+    writer, release = _one_shot(name)
+    order = []
+    try:
+        stopper, _ = _in_thread(conftest._stop_background_writers, order)
+        stopper.join(0.2)
+        assert stopper.is_alive() and order == []          # waiting for the writer to end
+    finally:
+        release.set()
+    stopper.join(10)
+    writer.join(10)
+    assert order == ["returned"] and not writer.is_alive()
+
+
+def test_teardown_names_a_writer_that_never_ends(log, monkeypatch):
+    conftest = _root_conftest()
+    monkeypatch.setattr(conftest, "_WRITER_WAIT_S", 0.05)
+    writer, release = _one_shot("gmail-keychain-sync")
+    try:
+        with pytest.raises(RuntimeError, match="gmail-keychain-sync"):
+            conftest._stop_background_writers()
+    finally:
+        release.set()
+        writer.join(10)
+
+
+def test_teardown_stops_the_chat_stores_save_timers_when_that_module_is_loaded(log, monkeypatch):
+    import types
+    calls = []
+    fake = types.SimpleNamespace(_reset_for_tests=lambda: calls.append("reset"))
+    monkeypatch.setitem(sys.modules, "service.platforms.store", fake)
+    _root_conftest()._stop_background_writers()
+    assert calls == ["reset"]
+
+
+def test_teardown_waits_for_a_chat_store_save_that_had_already_started(log, monkeypatch):
+    import threading
+    import types
+    conftest = _root_conftest()
+    started, release, order = threading.Event(), threading.Event(), []
+
+    def write(platform):                                   # stands in for store._write
+        started.set()
+        release.wait(10)
+        order.append("written")
+    fake = types.SimpleNamespace(_reset_for_tests=lambda: None, _write=write)
+    monkeypatch.setitem(sys.modules, "service.platforms.store", fake)
+    timer = threading.Timer(0, fake._write, args=("slack",))
+    timer.daemon = True
+    timer.start()
+    assert started.wait(10)
+    try:
+        stopper, _ = _in_thread(conftest._stop_background_writers, order)
+        stopper.join(0.2)
+        assert stopper.is_alive() and order == []
+    finally:
+        release.set()
+    stopper.join(10)
+    assert order == ["written", "returned"]
+
+    started.clear(), release.clear()
+    monkeypatch.setattr(conftest, "_WRITER_WAIT_S", 0.05)
+    timer = threading.Timer(0, fake._write, args=("slack",))
+    timer.daemon = True
+    timer.start()
+    assert started.wait(10)
+    try:
+        with pytest.raises(RuntimeError, match="chat store save"):
+            conftest._stop_background_writers()
+    finally:
+        release.set()
+        timer.join(10)
+
+
+# Every other thread service/ starts by name, and why the teardown guard leaves it alone.
+_THREADS_THE_GUARD_LEAVES = {
+    "use-log": "the use log's writer: never ends; use_log.close() stops its file work",
+    "harbor-parent-watch": "watches the parent process; writes no file",
+    "browser-bridge-control": "a socket client; writes no file",
+    "google-token-read": "reads the Keychain into memory; writes no file",
+    "harbor-attest-refresh": "refreshes an in-memory store; writes no file",
+}
+
+
+def test_the_teardown_guard_accounts_for_every_thread_the_service_starts():
+    """A new or renamed thread in service/ must be classified: waited for at teardown
+    (conftest._ONE_SHOT_WRITERS) or listed above with the reason it need not be. Timers
+    stay in the chat store, whose saves the guard cancels and waits for."""
+    import ast
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    named, unnamed, timers = {}, [], set()
+    for path in sorted((root / "service").rglob("*.py")):
+        rel = path.relative_to(root).as_posix()
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            callee = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if callee == "Timer":
+                timers.add(rel)
+            elif callee == "Thread":
+                name = next((k.value for k in node.keywords if k.arg == "name"), None)
+                if isinstance(name, ast.Constant) and isinstance(name.value, str):
+                    named[name.value] = rel
+                else:
+                    unnamed.append(f"{rel}:{node.lineno}")
+    waited = _root_conftest()._ONE_SHOT_WRITERS
+    assert unnamed == []                                   # the guard finds writers by name
+    assert set(named) == set(waited) | set(_THREADS_THE_GUARD_LEAVES), named
+    assert not set(waited) & set(_THREADS_THE_GUARD_LEAVES)
+    assert timers == {"service/platforms/store.py"}

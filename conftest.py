@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
+import time
 
 import pytest
 
@@ -94,7 +96,49 @@ def pytest_sessionstart(session: pytest.Session) -> None:
         )
 
 
+# One-shot service threads that write under the data home and that nothing joins: the
+# use log's latch save, the two behavior cards (behavior.db), Gmail's Keychain sync
+# (gmail.json) and Study's prepare run (study.db). tests/test_use_log.py checks this
+# list against every thread service/ starts.
+_ONE_SHOT_WRITERS = frozenset({"use-log-latch", "harbor-behavior-card", "harbor-style-card",
+                               "gmail-keychain-sync", "study-prepare"})
+_WRITER_WAIT_S = 30.0
+
+
+def _stop_background_writers() -> None:
+    """Stop or wait out service threads that write under the test home before it is
+    deleted. A writer still at work creates files inside the tree while it is removed
+    ("Directory not empty"): the use log's writer, handling lines queued by the last
+    tests, did exactly that. Modules are looked up, never imported here; a writer that
+    does not end in time is an error that names it, not a silent wait."""
+    use_log = sys.modules.get("service.inference.use_log")
+    if use_log is not None and not use_log.close():
+        raise RuntimeError(
+            "the use log (service/inference/use_log.py) did not stop its writer in time, so "
+            f"it may still be writing under the test home {_ISOLATED_ROOT}")
+    store = sys.modules.get("service.platforms.store")
+    if store is not None:
+        store._reset_for_tests()     # cancels the chat store's pending save timers
+    saving = getattr(store, "_write", None)
+    end = time.monotonic() + _WRITER_WAIT_S
+    for thread in threading.enumerate():
+        if thread is threading.current_thread():
+            continue
+        if thread.name in _ONE_SHOT_WRITERS:
+            what = f"the service thread {thread.name!r}"
+        elif saving is not None and getattr(thread, "function", None) is saving:
+            what = "a chat store save (service/platforms/store.py)"   # a timer that had fired
+        else:
+            continue
+        thread.join(max(end - time.monotonic(), 0.0))
+        if thread.is_alive():
+            raise RuntimeError(
+                f"{what} was still running {_WRITER_WAIT_S:g} s after the tests ended, so it "
+                f"may still be writing under the test home {_ISOLATED_ROOT}")
+
+
 def pytest_unconfigure(config: pytest.Config) -> None:
+    _stop_background_writers()
     _PYTEST_STATE.cleanup()
 
 
