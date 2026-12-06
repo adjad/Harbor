@@ -468,13 +468,17 @@ def _saved(folder):
 
 
 @pytest.fixture
-def real_presence(monkeypatch):
-    """The real presence check, over this test's own (empty) Harbor home."""
+def real_presence(monkeypatch, tmp_path):
+    """The real presence check, over this test's own (empty) Harbor home: its files and
+    folders live under tmp_path/"home" and mcp.json is empty."""
     from service import gmail_source, google_workspace, google_tasks_source
     from service.tools import email_tools
+    home = tmp_path / "home"
     monkeypatch.setattr(use_log, "_google_present", _REAL_PRESENT)
-    monkeypatch.setattr(gmail_source, "named_accounts", lambda: set())
-    monkeypatch.setattr(google_workspace, "_entry", lambda: {})
+    monkeypatch.setattr(gmail_source, "CONFIG_PATH", home / "gmail.json")
+    monkeypatch.setattr(google_workspace, "_read_file", lambda: {})
+    monkeypatch.setattr(google_workspace, "CREDENTIALS_DIR", home / "google_workspace" / "credentials")
+    monkeypatch.setattr(google_tasks_source, "CACHE_PATH", home / "google_tasks" / "tasks.json")
     monkeypatch.setattr(email_tools, "_external_accounts", {})
     monkeypatch.setattr(google_tasks_source, "_cache", {"accounts": {}})
     assert _REAL_PRESENT() is False, "this test's Harbor home already holds Google rows"
@@ -682,30 +686,67 @@ def test_a_canvas_deck_and_an_apple_mail_row_set_nothing(log, monkeypatch, tmp_p
     assert not use_log._latched
 
 
-@pytest.mark.parametrize("name,result", [
-    ("mcp_google_workspace_get_doc_content", DOC_TEXT),          # Harbor's own helper entry
-    ("mcp_gw_search_gmail_messages", DOC_TEXT),                  # another server name: by tool name
-    ("search_reminders", "- " + TASK_TEXT + " [gtask:ab12:l9:t3]"),
-    ("get_upcoming", "Lunch [gcal:" + GMAIL + ":e1]"),
-])
-def test_a_google_tool_result_sets_the_latch_off_the_event_loop(log, monkeypatch, name, result):
+# A person's own MCP servers (invented names) whose tools share names with the Google
+# helper's, and results that merely mention the id prefixes: none of them is Google.
+OWN_SERVERS = {"todo": {"command": "npx", "args": ["-y", "todo-mcp-invented"]},
+               "workspace-tools": {"command": "/usr/local/bin/workspace-tools"},
+               "google-search": {"command": "uvx", "args": ["google-search-mcp-invented"]}}
+OWN_TOOLS = (("mcp_todo_create_task", "Created task 7"), ("mcp_todo_send_message", "Sent"),
+             ("mcp_todo_list_tasks", "1. Water plants"),
+             ("mcp_workspace_tools_read_file", "notes.txt: " + WEB_TEXT),
+             ("mcp_google_search_search", "3 results"),
+             ("web_fetch", "Shortcut tip -- gcal: add an event"),
+             ("read_file", "gtask:abc renew the passport"),
+             ("web_search", "see gcal:" + GMAIL + ":e1 in the docs"))
+
+
+def test_a_persons_own_mcp_servers_and_stray_ids_never_set_the_latch(log, monkeypatch, real_presence):
+    # The latch is for good and blanks the log, so a Mac that never linked Google must
+    # never get it from tool names or text that only look like Google's.
+    from service import google_workspace
     from service.tools import registry
-    seen = []
-    real = use_log.note_tool_result
+    monkeypatch.setattr(google_workspace, "_read_file", lambda: {"servers": OWN_SERVERS})
+    assert use_log._google_present() is False
 
-    def note(n, r):
-        try:
-            asyncio.get_running_loop()
-            seen.append("on the loop")
-        except RuntimeError:
-            seen.append("thread")
-        real(n, r)
-    monkeypatch.setattr(use_log, "note_tool_result", note)
+    async def run():
+        with cloud_mask.conversation("conv-own"):
+            for name, text in OWN_TOOLS:
+                assert await registry.run_tool(_tool(name, lambda text=text: text), {}) == text
+    asyncio.run(run())
+    _answer(monkeypatch, "Done: " + WEB_TEXT)
+    _ask(_client(), MSGS + [{"role": "tool", "tool_call_id": "c1", "content": OWN_TOOLS[3][1]}], conv="conv-own")
+    assert [r["kind"] for r in _lines(log)] == ["exchange"] and not use_log._latched
 
-    async def run():                                     # no conversation either
-        return await registry.run_tool(_tool(name, lambda: result), {})
-    assert asyncio.run(run()) == result
-    assert use_log._latched and seen == ["thread"]
+
+@pytest.mark.parametrize("servers", [
+    {"google_workspace": {"command": "/Applications/Harbor.app/Contents/Resources/bin/uvx",
+                          "args": ["--from", "workspace-mcp==2.2.0", "workspace-mcp"]}},   # Harbor's own entry
+    {"gw": {"command": "uvx", "args": ["workspace-mcp@latest", "--tool-tier", "core"]}},  # another name
+    {"gw": {"command": "/opt/tools/workspace-mcp", "enabled": False}},
+])
+def test_the_google_helper_in_mcp_json_sets_the_latch(log, monkeypatch, real_presence, servers):
+    from service import google_workspace
+    monkeypatch.setattr(google_workspace, "_read_file", lambda: {"servers": {**OWN_SERVERS, **servers}})
+    _answer(monkeypatch)
+    _ask(_client(), MSGS, conv="conv-h")
+    assert [r["kind"] for r in _lines(log)] == ["google"] and use_log._latched
+
+
+@pytest.mark.parametrize("sign", ["gmail_json", "helper_folder", "tasks_folder"])
+def test_a_sign_left_by_an_earlier_link_sets_the_latch(log, monkeypatch, real_presence, sign):
+    # What "Disconnect & erase" leaves: gmail.json with only the person's own client,
+    # and the helper's and Google Tasks' (now empty) folders.
+    from service import gmail_source, google_tasks_source, google_workspace
+    if sign == "gmail_json":
+        gmail_source.CONFIG_PATH.parent.mkdir(parents=True)
+        gmail_source.CONFIG_PATH.write_text(json.dumps({"client_id": "cid-invented", "client_secret": "",
+                                                         "accounts": {}}))
+    if sign == "helper_folder":
+        google_workspace.CREDENTIALS_DIR.parent.mkdir(parents=True)
+    if sign == "tasks_folder":
+        google_tasks_source.CACHE_PATH.parent.mkdir(parents=True)
+    use_log.prune_now()                                                   # what startup runs
+    assert use_log._latched and _state(log)["latched"] is True
 
 
 def test_ordinary_tool_results_set_nothing(log, monkeypatch):
@@ -1091,41 +1132,57 @@ def _write_old(folder, records, days_ago=1, cut=True):
     return path, lines
 
 
-def test_unlatched_scrub_keeps_the_name_rule(log, monkeypatch):
+def test_unlatched_scrub_changes_no_line(log, monkeypatch):
+    # Without the latch an upgrade keeps every older line as it was, a cut one too.
     path, lines = _write_old(log, _plain_old_lines())
+    before = path.read_bytes()
     use_log.prune_now()                                           # what service start runs
-    raw = path.read_bytes()
-    assert _clean(raw), raw
-    assert lines[0].encode() in raw                               # before any read: as it was
-    assert lines[-2].encode() in raw and lines[-1].encode() in raw   # the web chat (with a U+2028) untouched
-    assert raw.endswith(b"\n\n")                                  # the cut line went; the blank stayed
-    rows = [json.loads(x) for x in raw.decode().split("\n") if x.strip()]
-    assert [(r["conversation"], r["kind"]) for r in rows] == [
-        ("old-m", "exchange"), ("old-m", "google"), ("old-m", "google"), ("old-s", "google"),
-        ("old-w", "exchange"), ("old-w", "followup")]
-    assert rows[1] == {"v": 1, "kind": "google", "id": "e1", "ts": 1, "conversation": "old-m",
-                       "model": "m", "endpoint": "local", "calls": ["view_emails"]}
+    assert path.read_bytes() == before
     assert _state(log) == {"latched": False, "latched_at": None, "scrubbed": use_log.SCRUB_MARK}
-    assert not use_log._latched                                  # names alone never set it
+    assert not use_log._latched and not (log.parent / use_log.ANCHOR_FILE).exists()
 
     _fresh_latch(monkeypatch)                                     # a later start: the mark holds
     use_log.prune_now()
-    assert path.read_bytes() == raw
-    (log / use_log.GOOGLE_FILE).write_text(json.dumps({"conversations": [], "scrubbed": 2}))
-    _fresh_latch(monkeypatch)
-    use_log.scrub_google_once()                                   # an earlier mark: run again, same bytes
-    assert path.read_bytes() == raw
+    assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("why", ["linked", "old_marks", "helper_trace", "id_trace"])
+def test_a_persons_own_tools_and_stray_ids_in_older_lines_are_not_traces(log, monkeypatch):
+    calls = [_call("c%d" % i, name, {}) for i, (name, _) in enumerate(OWN_TOOLS)]
+    records = [_ex("o1", "old-own", BASE, {"content": "", "tool_calls": calls},
+                   tools=[name for name, _ in OWN_TOOLS]),
+               {"v": 1, "kind": "followup", "ref": "o1", "ts": 2, "conversation": "old-own",
+                "tool_results": [{"tool_call_id": c["id"], "content": text, "error": False}
+                                 for c, (_, text) in zip(calls, OWN_TOOLS)]},
+               _ex("o2", "old-own", BASE + [{"role": "user", "content": "my note says gcal:" + GMAIL + ":e1"}],
+                   {"content": "gtask:0123456789ab:l9:t3 is what you typed", "tool_calls": None})]
+    path, _ = _write_old(log, records, cut=False)
+    before = path.read_bytes()
+    use_log.prune_now()
+    assert path.read_bytes() == before and not use_log._latched
+
+
+@pytest.mark.parametrize("why", ["linked", "old_marks", "helper_trace", "id_trace", "followup_id_trace",
+                                 "early_id_trace"])
 def test_latched_scrub_blanks_every_older_exchange_and_drops_every_followup(log, monkeypatch, why):
     records = _plain_old_lines()
     gcall = _call("c1", "mcp_google_workspace_search_gmail_messages", {"query": "invoice"})
+    rcall = _call("t", "search_reminders", {})
+    ucall = _call("c8", "get_upcoming", {})
     extra = {
         "helper_trace": [_ex("g1", "old-g", BASE, {"content": "", "tool_calls": [gcall]})],
-        "id_trace": [_ex("g2", "old-g", BASE + [{"role": "tool", "tool_call_id": "t", "content":
-                                                 "- " + TASK_TEXT + " [gtask:ab12:l9:t3]"}],
+        "id_trace": [_ex("g2", "old-g", BASE + [{"role": "assistant", "content": "", "tool_calls": [rcall]},
+                                                {"role": "tool", "tool_call_id": "t", "content":
+                                                 "- " + TASK_TEXT + " [gtask:0123456789ab:l9:t3]"}],
                          {"content": TASK_TEXT, "tool_calls": None})],
+        "followup_id_trace": [
+            _ex("g5", "old-g", BASE, {"content": "", "tool_calls": [ucall]}),
+            {"v": 1, "kind": "followup", "ref": "g5", "ts": 5, "conversation": "old-g",
+             "tool_results": [{"tool_call_id": "c8", "content": EVENT_TEXT + " [gcal:" + GMAIL + ":e1]",
+                               "error": False}]}],
+        "early_id_trace": [_ex("g6", "old-g", BASE + [{"role": "tool", "name": "search_reminders",
+                                                       "tool_call_id": "t", "content":
+                                                       TASK_TEXT + " [gtask:" + GMAIL + ":l9:t3]"}],
+                               {"content": "", "tool_calls": None})],
     }.get(why, [])
     older, _ = _write_old(log, records[:4], days_ago=3, cut=False)
     path, _ = _write_old(log, records[4:] + extra)
@@ -1187,6 +1244,7 @@ def test_read_api_never_returns_google_text_and_runs_the_scrub(log, monkeypatch)
     from fastapi.testclient import TestClient
     from service.use_log_api import router
     path, _ = _write_old(log, _plain_old_lines())
+    monkeypatch.setattr(use_log, "_google_present", lambda: True)
     app = FastAPI()
     app.include_router(router)
     got = TestClient(app).get("/use_log")
@@ -1196,18 +1254,151 @@ def test_read_api_never_returns_google_text_and_runs_the_scrub(log, monkeypatch)
 
 
 def test_earlier_scrub_markers_and_placeholders_are_not_google_traces(log, monkeypatch):
-    # The earlier versions decided these by tool name too: they don't prove a Google read.
+    # The earlier versions decided these by tool name: they don't prove a Google read.
     records = [{"v": 1, "kind": "google", "id": "g3", "ts": 1, "conversation": "old-g", "model": "m",
                 "endpoint": "local", "calls": []},
                _ex("g4", "old-v2", BASE, {"content": "[not kept: this turn read from Google]",
                                           "tool_calls": None}, v=2),
                _ex("e9", "old-w", BASE, {"content": "Web says " + WEB_TEXT, "tool_calls": None})]
     path, lines = _write_old(log, records, cut=False)
+    before = path.read_bytes()
     use_log.prune_now()
-    raw = path.read_bytes()
-    assert not use_log._latched
-    assert lines[0].encode() in raw and lines[2].encode() in raw
-    assert b"not kept" not in raw
+    assert not use_log._latched and path.read_bytes() == before
+
+
+def test_latched_scrub_rebuilds_an_earlier_count_line(log, monkeypatch):
+    # A "google" line with a field the rule does not list (hand-edited, say) loses it.
+    odd = {"v": 1, "kind": "google", "id": "g7", "ts": 1, "conversation": "old-g", "model": "m",
+           "endpoint": "local", "calls": ["view_emails", "Brightwave invoice 4471"],
+           "messages": [{"role": "user", "content": MAIL_TEXT}]}
+    path, _ = _write_old(log, [odd], cut=False)
+    monkeypatch.setattr(use_log, "_google_present", lambda: True)
+    use_log.prune_now()
+    [row] = [json.loads(x) for x in path.read_text().split("\n") if x.strip()]
+    assert row == {"v": 1, "kind": "google", "id": "g7", "ts": 1, "conversation": "old-g", "model": "m",
+                   "endpoint": "local", "calls": ["view_emails"]}
+    assert _clean(path.read_bytes())
+
+
+# -- the writer and the scrub's order, and a scrub that is cut short --
+
+def _helper_trace_line():
+    gcall = _call("c1", "mcp_google_workspace_search_gmail_messages", {"query": "invoice"})
+    return _ex("g1", "old-g", BASE, {"content": "", "tool_calls": [gcall]})
+
+
+def test_the_first_write_runs_the_scrub_before_it_decides(log, monkeypatch):
+    # An older line with a real helper trace, no Google on the Mac now, and the start-up
+    # scrub not yet run: the first write of the process must already be a count line.
+    old, _ = _write_old(log, [_helper_trace_line()], cut=False)
+    _answer(monkeypatch, "Hello " + DOC_TEXT)
+    _ask(_client(), MSGS, conv="conv-first")
+    today = [p for p in log.glob("use-*.jsonl") if p != old]
+    assert today and [json.loads(x)["kind"] for x in today[0].read_text().splitlines()] == ["google"]
+    assert _clean(_raw(log)) and use_log._latched
+
+
+def test_the_writer_refuses_any_other_line_once_latched(log, monkeypatch):
+    use_log.note_google_read()
+    _saved(log)
+    use_log._write_line({"v": 1, "kind": "exchange", "id": "x", "ts": 1, "conversation": "c",
+                         "messages": [{"role": "user", "content": MAIL_TEXT}]})
+    assert _lines(log) == []
+
+
+def test_a_scrub_cut_short_after_the_first_file_keeps_the_latch(log, monkeypatch):
+    first, _ = _write_old(log, [_helper_trace_line()], days_ago=3, cut=False)
+    second, _ = _write_old(log, _plain_old_lines()[5:], days_ago=2, cut=False)
+    real = use_log._scrub_file
+
+    def quit_on_the_second(path):
+        if path == second:
+            raise KeyboardInterrupt                               # the app quits mid-scrub
+        real(path)
+    monkeypatch.setattr(use_log, "_scrub_file", quit_on_the_second)
+    with pytest.raises(KeyboardInterrupt):
+        use_log.prune_now()
+    assert b"mcp_google_workspace" not in first.read_bytes()      # the trace is gone from the file
+    assert _state(log)["latched"] is True and (log.parent / use_log.ANCHOR_FILE).exists()
+
+    _fresh_latch(monkeypatch)                                     # a restart
+    monkeypatch.setattr(use_log, "_scrub_file", real)
+    use_log.prune_now()
+    assert use_log._latched
+    assert {json.loads(x)["kind"] for x in second.read_text().split("\n") if x.strip()} == {"google"}
+    assert b"larch" not in second.read_bytes() and _state(log)["scrubbed"] == use_log.SCRUB_MARK
+
+
+def test_a_scrub_whose_latch_cannot_be_saved_rewrites_nothing(log, monkeypatch):
+    from service import paths
+    path, _ = _write_old(log, [_helper_trace_line()] + _plain_old_lines()[5:], cut=False)
+    before = path.read_bytes()
+    real = paths.private_write_bytes
+    broken = {"on": True}
+
+    def write(target, data):
+        if broken["on"] and target.name in (use_log.GOOGLE_FILE, use_log.ANCHOR_FILE):
+            raise OSError("disk full (invented)")
+        return real(target, data)
+    monkeypatch.setattr(paths, "private_write_bytes", write)
+    use_log.prune_now()
+    assert path.read_bytes() == before and use_log._latched       # the trace stays for a later try
+    broken["on"] = False
+    use_log.prune_now()
+    assert _clean(path.read_bytes()) and _state(log)["scrubbed"] == use_log.SCRUB_MARK
+
+
+# -- the latch's second copy, outside the log folder --
+
+def _latched_and_saved(log):
+    use_log.note_google_read()
+    _saved(log)
+    anchor = log.parent / use_log.ANCHOR_FILE
+    assert anchor.exists() and stat.S_IMODE(os.stat(anchor).st_mode) == 0o600
+    assert set(json.loads(anchor.read_text())) == {"latched_at"}  # only the time
+    return anchor
+
+
+def test_deleting_the_log_folder_keeps_the_latch_and_brings_google_json_back(log, monkeypatch):
+    import shutil
+    _latched_and_saved(log)
+    shutil.rmtree(log)                                            # deleted, or never restored
+    _fresh_latch(monkeypatch)                                     # a restart
+    use_log.prune_now()
+    assert use_log.google_latched() and _state(log)["latched"] is True
+    _marker_only(log, monkeypatch, "c-gone")
+
+
+def test_deleting_the_anchor_keeps_the_latch_and_brings_it_back(log, monkeypatch):
+    anchor = _latched_and_saved(log)
+    anchor.unlink()
+    _fresh_latch(monkeypatch)
+    use_log.prune_now()
+    assert use_log.google_latched() and anchor.exists()
+
+
+@pytest.mark.parametrize("content", [b"{not json", b"[]", b""])
+def test_an_anchor_alone_even_a_malformed_one_counts_as_latched(log, monkeypatch, content):
+    log.parent.mkdir(parents=True)
+    (log.parent / use_log.ANCHOR_FILE).write_bytes(content)
+    assert use_log.google_latched()
+    _marker_only(log, monkeypatch, "c-anchor")
+    assert _state(log)["latched"] is True
+    assert set(json.loads((log.parent / use_log.ANCHOR_FILE).read_text())) == {"latched_at"}
+
+
+def test_both_copies_gone_and_nothing_google_left_is_not_latched(log, monkeypatch, real_presence):
+    # The stated limit: with both copies removed and no sign of Google, content is kept again.
+    import shutil
+    anchor = _latched_and_saved(log)
+    shutil.rmtree(log)
+    anchor.unlink()
+    _fresh_latch(monkeypatch)
+    use_log.prune_now()
+    assert not use_log.google_latched()
+    _answer(monkeypatch)
+    _ask(_client(), MSGS, conv="conv-limit")
+    assert [r["kind"] for r in _lines(log)] == ["exchange"]
 
 
 # ---- review [0] nit: the Google tools note on a packaged build ----

@@ -806,22 +806,6 @@ def private_shell_problem(tool: Tool, args: dict) -> str | None:
 
 
 async def run_tool(tool: Tool, args: dict, *, private_shell_read_only: bool = False) -> str:
-    """Runs the tool (see _run_tool) as the one place every tool executes.
-
-    "Learn from my use" (service/inference/use_log.py): until its Google latch is set,
-    a Google tools helper result, or one holding a Google Tasks or Calendar row id,
-    sets it (note_tool_result, off the event loop)."""
-    result = await _run_tool(tool, args, private_shell_read_only=private_shell_read_only)
-    try:
-        from service.inference import use_log
-        if use_log.wants_google_note():
-            await asyncio.to_thread(use_log.note_tool_result, getattr(tool, "name", ""), result)
-    except Exception:  # noqa: BLE001 - a trimmed copy with no use log records nothing
-        pass
-    return result
-
-
-async def _run_tool(tool: Tool, args: dict, *, private_shell_read_only: bool = False) -> str:
     """Runs the tool and returns its result as a tool_result string.
 
     Previously an unhandled exception here (missing/misnamed/wrong-typed

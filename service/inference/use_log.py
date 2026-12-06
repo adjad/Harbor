@@ -21,6 +21,9 @@ Files (service.paths.MOE_DIR / "use-log", folder 0700, files 0600)
 - ``google.json``: the Google latch (below) and the scrub mark. No content.
 - Excluded from Time Machine once, when the folder is created (``tmutil
   addexclusion``, best effort). It is not under an iCloud-synced folder.
+- Outside this folder, in Harbor's data folder itself: ``.google-linked-once``
+  (0600), the latch's second copy (only the time it was set). Not excluded from
+  backups.
 
 Line format (v = 1). Every string passes service.safety.redaction before it is
 written; the engine key, headers and credentials are never read here.
@@ -55,59 +58,85 @@ Nothing read from Google is kept (Google's Limited Use rules): the Google latch
   mail, the day plan and the profile card. So the rule is per install, not per
   conversation: once a Google account has been linked on this install, the log
   keeps no content at all, from any conversation.
-- The latch is set (note_google_read, _set_latch) when a Google account is linked
-  (gmail_source, before its first fetch); at every read point of Google data
-  (Gmail rows out of the mail caches, Gmail searches, sent mail and attachments,
-  Google Tasks rows, Google Calendar rows, text kept from a Gmail attachment, Study
-  pages from Google Drive), whatever conversation is or is not bound; when a tool
-  result is a Google tools helper's (workspace-mcp) or holds a Google Tasks or
-  Calendar row id (note_tool_result); and by a presence check at service start
-  and at every write until it is set: an account named in gmail.json, the Google
-  tools helper set up, Gmail rows in the mail caches, Google Tasks or Google
-  Calendar rows stored. A presence check that fails keeps that one line's content
-  out without setting the latch.
+- The latch is set (note_google_read, _set_latch):
+  - when a Google account is linked (gmail_source._finish, before the account is
+    saved or fetched);
+  - at every read point of Google data (Gmail rows out of the mail caches, Gmail
+    searches, sent mail and attachments, Google Tasks rows, Google Calendar rows,
+    text kept from a Gmail attachment, Study pages from Google Drive), whatever
+    conversation is or is not bound;
+  - by the presence check (_google_present), at service start and at every write
+    until it is set, when it finds a sign that Google is or was linked on this Mac:
+    ~/.moe/gmail.json exists (only a Google sign-in writes it, in Harbor or in a
+    build sharing ~/.moe; "Disconnect & erase" deletes it unless the person's own
+    OAuth client is saved there); mcp.json sets up the Google tools helper
+    (Harbor's own "google_workspace" entry, or any server whose command or
+    arguments run ``workspace-mcp``); the helper's folder ~/.moe/google_workspace
+    or the Google Tasks folder ~/.moe/google_tasks exists (only a linked account
+    creates them, and an erase leaves the folders); Gmail rows are in Harbor's
+    mail caches; Google Tasks or Google Calendar rows are stored. A presence check
+    that fails keeps that one line's content out without setting the latch;
+  - by the one-time scrub below, when an older line shows a Google trace or an
+    earlier version's google.json names any conversation.
+  A tool's result never sets it by itself: the helper's tools exist only while its
+  mcp.json entry does, which the presence check counts, and Harbor's own Calendar
+  and Tasks tools read their rows through the read points above.
 - Harbor never clears it: not by disconnecting or "Disconnect & erase", not by
   deleting the log's history, not by switching the log off and on. It is in
-  memory at once and saved in google.json from a background thread (retried at
-  later writes and checks). A google.json that exists but can't be read or parsed
-  counts as set. Erasing Harbor's data folder (or this log folder) is the only way
-  to clear it; the presence check sets it again while an account is still linked.
+  memory at once and saved, from a background thread and never on the event
+  loop, in two copies: google.json in this folder and ``.google-linked-once`` in
+  the data folder. Either copy present means set, and so does either one present
+  but unreadable or malformed; when one is missing while the other says set, it is
+  written again at the next save (later writes and checks retry a failed save).
+  Erasing Harbor's data folder (/resetharbor) is the only way to clear it; the
+  presence check sets it again while any of its signs is left.
 - While it is set, each exchange leaves one "google" line (its time, ids, model,
   endpoint and the names of the tools its reply called) and nothing else: no
   request, system prompt, user text, answer, argument or tool result, and no
-  followup line. The writer checks the latch when it writes, so an exchange
-  queued just before the latch was set is covered too.
+  followup line. The writer runs the scrub, then checks the latch, when it
+  writes, so an exchange queued just before the latch was set is covered too, and
+  it refuses any other line once the latch is set.
 - While it is not set, everything is logged as before the rule, including model
   calls a tool makes inside a conversation.
 
 The one-time scrub of older lines (scrub_google_once, SCRUB_MARK; run by prune_now
 at service start, on the settings read and switch, always off the event loop, and
-by the writer before its first write)
-- If the latch is set when it runs (the presence check finds Google, an earlier
-  version's google.json names any conversation, or an older line shows a Google
-  trace: a Google tools helper's tool or a ``gtask:``/``gcal:`` id; each of these
-  sets the latch), every exchange line becomes a "google" line, earlier "google"
-  lines stay, and every other line goes.
-- If not, older lines carry no provenance (an account may have been linked and
-  disconnected before this build), so it is decided by name: from the first line of
-  a conversation that called or read any mail, calendar, reminder, task, day,
-  brief, pattern, recall, past-chat, attachment, Study, knowledge or Google tool,
-  every exchange becomes a "google" line and every followup goes.
-- Lines that are not JSON objects are dropped; blank lines stay. Each day file is
-  replaced whole (a new file, then rename), so a second run changes nothing. A day
-  file that can't be read or written leaves the scrub unfinished: the mark is not
-  saved, writes go on (each checks the latch itself), and the scrub is tried again
-  at the next service start or settings read, never at every write.
+by the writer before its first write of a process)
+- It decides the latch first: already set, or the presence check finds a sign, or
+  an older line shows a Google trace. A trace is a call to or a result of a tool
+  of Harbor's own Google tools helper entry (``mcp_google_workspace_``, the name
+  every build gave its tools), or a Google Tasks or Calendar row id in its real
+  shape (``gtask:<account key>:<list>:<task>``, ``gcal:<address>:<event>``)
+  inside a result of one of Harbor's own calendar, reminder, task, day or brief
+  tools. A latch decided here is saved (both copies) before any file changes; if
+  that save fails, nothing is rewritten and the scrub is tried again later.
+- Latched: every exchange line and every earlier "google" line becomes a "google"
+  line rebuilt by _marker, and every other line goes (followups, other kinds and
+  lines that are not JSON objects).
+- Not latched: no line is changed; only the scrub mark is saved.
+- Blank lines stay. Each day file is replaced whole (a new file, then rename), so
+  a second run changes nothing. A day file that can't be read or written leaves
+  the scrub unfinished: the mark is not saved, writes go on (each checks the latch
+  itself), and the scrub is tried again at the next service start or settings
+  read, never at every write.
 
 Limits
 - The rule is only as complete as its triggers. Google data that reaches the log
   before any trigger fires would be kept: an account linked by another app sharing
   gmail.json is seen at the next write's presence check; a Google read through a
-  path that none of the read points, the tool check or the presence check covers
-  would not set it.
-- If google.json is never saved (a full disk) and Harbor restarts after every
-  account was disconnected and its rows erased, the latch is lost; while an account
-  is linked or its rows are stored, the start-time check sets it again.
+  path that none of the read points or the presence check covers would not set it.
+- A Mac where Google was linked and fully erased before this build, with no sign
+  left (no gmail.json, because no own OAuth client was saved; the helper's
+  mcp.json entry disabled; no ~/.moe/google_workspace or ~/.moe/google_tasks
+  folder, because the helper never wrote a sign-in and Tasks never synced), and no
+  trace in its older lines, is not latched: its older lines and later lines keep
+  their content. The Keychain is never read here.
+- If neither copy of the latch is ever saved (a full disk), or both are removed
+  (the use-log folder and ``.google-linked-once``, or a restore of a backup made
+  before the link) and none of the presence check's signs is left, the latch is
+  lost.
+- An earlier "google" line keeps its called-tool names when they have a tool
+  name's shape; a hand-written word of that shape would stay.
 - The scrub rewrites the day files in place (a new file, then rename); the old
   blocks are not overwritten on the disk.
 
@@ -158,6 +187,7 @@ _dir_ready: Path | None = None
 # ---- Google: state ----
 
 GOOGLE_FILE = "google.json"           # in log_dir(): the latch and the scrub mark
+ANCHOR_FILE = ".google-linked-once"   # in the data folder (log_dir().parent): the latch's second copy
 SCRUB_MARK = 3                        # 1 and 2 were the earlier versions' scrubs
 _google_lock = threading.RLock()      # guards google.json; never taken on the event loop
 _latched = False                      # only ever goes False -> True in a process
@@ -168,31 +198,23 @@ _scrubbed: Any = None                 # the scrub mark google.json holds
 _scrub_tried = False                  # the writer tries the scrub once per process
 _scrub_done = False
 
-# Google Tasks and Google Calendar row ids (google_tasks_source, google_calendar_source.PREFIX).
-_GOOGLE_IDS = re.compile(r"\bgtask:|\bgcal:")
-# A Google tools helper tool registered under any server name.
-_GOOGLE_NAME = re.compile(r"google|gmail|gdrive|gcal|workspace", re.I)
-# workspace-mcp's tool names (google_workspace.TRUSTED_READ_ONLY plus its writers).
-_WORKSPACE_TOOLS = frozenset({
-    "search_gmail_messages", "get_gmail_message_content", "get_gmail_messages_content_batch",
-    "get_gmail_thread_content", "get_gmail_threads_content_batch", "list_gmail_labels",
-    "send_gmail_message", "draft_gmail_message", "modify_gmail_message_labels",
-    "manage_gmail_label", "list_calendars", "get_events", "create_event", "modify_event",
-    "delete_event", "query_freebusy", "search_drive_files", "list_drive_items",
-    "get_drive_file_content", "get_drive_file_download_url", "create_drive_file",
-    "get_doc_content", "search_docs", "list_docs_in_folder", "create_doc", "modify_doc_text",
-    "read_sheet_values", "list_spreadsheets", "get_spreadsheet_info", "modify_sheet_values",
-    "create_spreadsheet", "get_presentation", "create_presentation", "get_form",
-    "get_messages", "search_messages", "list_spaces", "send_message",
-    "list_tasks", "get_task", "list_task_lists", "create_task", "update_task", "delete_task",
-    "list_contacts", "get_contact", "search_contacts", "start_google_auth",
-})
-# The unlatched scrub's net for older lines, which carry no provenance.
-_SCRUB_NAME = re.compile(
-    r"google|gmail|gdrive|gcal|workspace|mail|inbox|calendar|event|meeting|remind|task|"
-    r"agenda|upcoming|free_time|brief|day_plan|my_day|recent_activity|pattern|describe_me|"
-    r"recall|conversation|triage|subscription|attachment|schedul|study|knowledge", re.I)
-_PLACEHOLDER = "[not kept:"           # the first version's markers, in v = 2 lines
+# The Google tools helper's tools in older lines. Harbor's own mcp.json entry
+# (google_workspace.SERVER, "google_workspace" in every build) registers each tool as
+# mcp_google_workspace_<tool> (service/mcp MCPManager._register).
+_HELPER_PREFIX = "mcp_google_workspace_"
+# Google Tasks and Google Calendar row ids in their real shapes: gtask:<account key
+# (12 hex; the address in the first builds)>:<list id>:<task id> (google_tasks_source.sid)
+# and gcal:<address>:<event id> (google_calendar_source._prefix). A bare "gcal:" is not one.
+_ID_ACCOUNT = r"[^\s:@\"'<>\[\]]+@[^\s:\"'<>\[\]]+"
+_ID_PART = r"[^\s:\"'<>\[\]]+"
+_GOOGLE_IDS = re.compile(rf"\bgtask:(?:[0-9a-f]{{12}}|{_ID_ACCOUNT}):{_ID_PART}:{_ID_PART}"
+                         rf"|\bgcal:{_ID_ACCOUNT}:{_ID_PART}")
+# Harbor's own tools whose results list Calendar, Tasks, Day or Brief rows; an mcp_
+# tool (a server the person added) never counts.
+_ROW_TOOLS = re.compile(r"calendar|event|remind|task|upcoming|agenda|schedul|free_time|meeting|"
+                        r"day|brief|recent_activity", re.I)
+# What a count line may name as a called tool: a tool name's shape, never free text.
+_TOOL_NAME = re.compile(r"[A-Za-z0-9_.\-]{1,64}")
 
 
 # ---- the switch ----
@@ -346,35 +368,54 @@ def _google_path() -> Path:
     return log_dir() / GOOGLE_FILE
 
 
-def _load() -> None:
-    """Read google.json once (call with _google_lock held). Missing: not set.
-    Unreadable, not a JSON object, an odd value, or an earlier version's file that
-    names any conversation: set (fail closed). Never clears the latch."""
-    global _loaded, _latched_at, _scrubbed, _latch_saved
-    if _loaded:
-        return
-    path = _google_path()
+def _anchor_path() -> Path:
+    """The latch's second copy, in the data folder itself: outside the log folder, which
+    is left out of backups and may be deleted on its own."""
+    return log_dir().parent / ANCHOR_FILE
+
+
+def _read_state(path: Path) -> tuple[bool, dict | None]:
+    """(present, its JSON object or None when unreadable or malformed)."""
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
-        _loaded = True
-        return
+        return os.path.lexists(path), None
     except OSError:
-        raw = None
+        return True, None
     try:
-        data = json.loads(raw) if raw is not None else None
+        data = json.loads(raw)
     except ValueError:
-        data = None
-    if not isinstance(data, dict):
-        _set_latch()                      # saved again whole at the next save
-    else:
-        _scrubbed = data.get("scrubbed")
-        convs = data.get("conversations", [])
-        if data.get("latched", False) is not False or convs != []:
-            at = data.get("latched_at")
-            if _set_latch() and isinstance(at, (int, float)) and not isinstance(at, bool):
-                _latched_at = float(at)
-                _latch_saved = "conversations" not in data
+        return True, None
+    return True, data if isinstance(data, dict) else None
+
+
+def _time(data: dict | None) -> float | None:
+    at = data.get("latched_at") if data is not None else None
+    return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None
+
+
+def _load() -> None:
+    """Read both copies of the latch once (call with _google_lock held). Neither
+    present: not set. Either present: set, also when it is unreadable, not a JSON
+    object or holds an odd value (fail closed), and so is an earlier version's
+    google.json that names any conversation. Unless both are present and well formed,
+    both are written again at the next save. Never clears the latch."""
+    global _loaded, _latched_at, _scrubbed, _latch_saved
+    if _loaded:
+        return
+    state_here, state = _read_state(_google_path())
+    if state is not None:
+        _scrubbed = state.get("scrubbed")
+    state_says = state_here and (state is None or state.get("latched", False) is not False
+                                 or state.get("conversations", []) != [])
+    anchor_here, anchor = _read_state(_anchor_path())
+    if (state_says or anchor_here) and _set_latch():
+        at = _time(state) or _time(anchor)
+        if at is not None:
+            _latched_at = at
+        _latch_saved = (state is not None and state.get("latched") is True
+                        and "conversations" not in state and _time(state) is not None
+                        and _time(anchor) is not None)
     _loaded = True
 
 
@@ -401,8 +442,9 @@ def _set_latch() -> bool:
 
 
 def _save(*, scrubbed: bool = False) -> None:
-    """Write google.json (off the event loop). Creates the folder only for the latch;
-    a new folder holds no older lines, so it is marked scrubbed. Raises on failure."""
+    """Write google.json and, while latched, the anchor in the data folder (off the
+    event loop). Creates the log folder only for the latch; a new folder holds no
+    older lines, so it is marked scrubbed. Raises on failure."""
     global _latch_saved, _scrubbed
     with _google_lock:
         _load()
@@ -418,6 +460,8 @@ def _save(*, scrubbed: bool = False) -> None:
         if _scrubbed is not None:
             data["scrubbed"] = _scrubbed
         from service.paths import private_write_bytes
+        if saved:
+            private_write_bytes(_anchor_path(), json.dumps({"latched_at": _latched_at}).encode())
         private_write_bytes(_google_path(), json.dumps(data).encode())
         if saved:
             _latch_saved = True
@@ -450,43 +494,9 @@ def note_google_read(conversation: str | None = None) -> None:
 
 
 def wants_google_note() -> bool:
-    """Not latched yet in this process: worth checking a read or a result for Google.
+    """Not latched yet in this process: worth checking a read for Google data.
     Memory only, for callers on the event loop."""
     return not _latched
-
-
-def _google_mcp_prefixes() -> set[str]:
-    """The tool-name prefix of every running MCP server that is the Google helper."""
-    prefixes = {"mcp_google_workspace_"}
-    try:
-        mcp = sys.modules.get("service.mcp")
-        if mcp is not None:
-            for name, server in list(mcp.manager.servers.items()):
-                config = getattr(server, "config", None) or {}
-                args = config.get("args") if isinstance(config.get("args"), list) else []
-                blob = " ".join([str(name), str(config.get("command") or ""), *map(str, args)])
-                if re.search(r"google|gmail|workspace[-_]mcp", blob, re.I):
-                    prefixes.add(mcp._local_name(f"mcp_{name}_"))
-    except Exception:  # noqa: BLE001 - the name checks below still apply
-        pass
-    return prefixes
-
-
-def _workspace_tools() -> frozenset[str]:
-    gw = sys.modules.get("service.google_workspace")
-    extra = getattr(gw, "TRUSTED_READ_ONLY", None) if gw is not None else None
-    return _WORKSPACE_TOOLS | frozenset(str(n).lower() for n in (extra or ()))
-
-
-def is_google_helper_tool(name: Any) -> bool:
-    """A tool of the Google tools helper (workspace-mcp). Only MCP tools (``mcp_``):
-    Harbor's own tools never match."""
-    name = str(name or "").strip().lower()
-    if not name.startswith("mcp_"):
-        return False
-    if _GOOGLE_NAME.search(name[4:]) or any(name.startswith(p) for p in _google_mcp_prefixes()):
-        return True
-    return any(name.endswith("_" + tool) for tool in _workspace_tools())
 
 
 def _text(value: Any) -> str:
@@ -498,17 +508,20 @@ def _text(value: Any) -> str:
         return str(value)
 
 
-def note_tool_result(name: Any, result: Any) -> None:
-    """After a tool ran (registry.run_tool, off the event loop): a Google tools helper
-    result, or one holding a Google Tasks or Calendar row id, sets the latch. Never
-    raises."""
-    try:
-        if _latched:
-            return
-        if is_google_helper_tool(name) or _GOOGLE_IDS.search(_text(result)):
-            note_google_read()
-    except Exception as exc:  # noqa: BLE001
-        log.debug("use log tool check skipped: %s", exc)
+def _helper_in_mcp_json(google_workspace: Any) -> bool:
+    """mcp.json sets up the Google tools helper: Harbor's own entry, or any server whose
+    command or an argument runs workspace-mcp (a path, or pinned with == or @)."""
+    servers = google_workspace._read_file().get("servers")
+    for name, entry in (servers.items() if isinstance(servers, dict) else ()):
+        if not isinstance(entry, dict):
+            continue
+        if name == google_workspace.SERVER:
+            return True
+        args = entry.get("args") if isinstance(entry.get("args"), list) else []
+        for word in (entry.get("command"), *args):
+            if Path(str(word or "")).name.split("@")[0].split("==")[0] == "workspace-mcp":
+                return True
+    return False
 
 
 def _gmail_rows_cached() -> bool:
@@ -522,20 +535,24 @@ def _gmail_rows_cached() -> bool:
 
 
 def _google_present() -> bool | None:
-    """The presence check: a Google account is linked now (gmail.json names one, or
-    the Google tools helper is set up), Gmail rows are in Harbor's mail caches, or
-    Google Tasks or Google Calendar rows are stored. None when it can't tell.
-    Blocking reads: off the event loop."""
+    """The presence check: a sign that a Google account is or was linked on this Mac.
+    gmail.json exists (only a Google sign-in writes it; it outlives "Disconnect &
+    erase" while the person's own OAuth client is saved in it), mcp.json sets up the
+    Google tools helper, the helper's folder or the Google Tasks folder exists (only a
+    linked account creates them; an erase empties them but leaves the folders), Gmail
+    rows are in Harbor's mail caches, or Google Tasks or Google Calendar rows are
+    stored. None when it can't tell. Blocking reads: off the event loop."""
     try:
-        from service import gmail_source
-        if gmail_source.named_accounts():
+        from service import gmail_source, google_tasks_source, google_workspace
+        if os.path.lexists(gmail_source.CONFIG_PATH):
             return True
-        from service import google_workspace
-        if google_workspace._entry():
+        if _helper_in_mcp_json(google_workspace):
+            return True
+        if (os.path.lexists(google_workspace.CREDENTIALS_DIR.parent)
+                or os.path.lexists(google_tasks_source.CACHE_PATH.parent)):
             return True
         if _gmail_rows_cached():
             return True
-        from service import google_tasks_source
         if google_tasks_source.has_stored_rows():
             return True
         from service import google_calendar_source
@@ -567,11 +584,17 @@ def _call_name(call: Any) -> str:
 
 def _marker(item: dict) -> dict:
     """The one line an exchange leaves while latched: no text of any kind. Only names
-    of tools the request offered, so a made-up name can't carry text."""
-    reply = item.get("reply") if isinstance(item.get("reply"), dict) else {}
-    offered = set(item.get("tools") or []) if isinstance(item.get("tools"), list) else set()
-    calls = [n for n in (_call_name(c) for c in (reply.get("tool_calls") or [])
-                         if isinstance(c, dict)) if n and n in offered]
+    of tools the request offered, so a made-up name can't carry text; rebuilding an
+    earlier "google" line keeps its names that have a tool name's shape."""
+    if item.get("kind") == "google":
+        calls = item.get("calls") if isinstance(item.get("calls"), list) else []
+    else:
+        reply = item.get("reply") if isinstance(item.get("reply"), dict) else {}
+        tools = item.get("tools") if isinstance(item.get("tools"), list) else []
+        offered = {t for t in tools if isinstance(t, str)}
+        calls = [n for n in (_call_name(c) for c in (reply.get("tool_calls") or [])
+                             if isinstance(c, dict)) if n and n in offered]
+    calls = [n for n in calls if isinstance(n, str) and _TOOL_NAME.fullmatch(n)]
     return {"v": VERSION, "kind": "google", "id": item.get("id"), "ts": item.get("ts"),
             "conversation": item.get("conversation"), "model": item.get("model"),
             "endpoint": item.get("endpoint"), "calls": calls}
@@ -587,50 +610,51 @@ def _parse(line: str) -> dict | None:
     return rec if isinstance(rec, dict) else None
 
 
-def _line_names(rec: dict) -> tuple[list[str], list[str]]:
-    """Tool names an older line called or read, and its tool results' text."""
-    names, texts = [], []
+def _call_ids(calls: Any) -> dict[str, str]:
+    """Call id -> tool name, for the tool calls of one message or reply."""
+    return {str(c.get("id")): _call_name(c) for c in (calls if isinstance(calls, list) else [])
+            if isinstance(c, dict)}
+
+
+def _google_trace(rec: dict, calls: dict) -> bool:
+    """An older line shows Google was read: a call to or a result of a tool of Harbor's
+    own Google tools helper entry (_HELPER_PREFIX), or a Google Tasks or Calendar row id
+    in its real shape inside a result of one of Harbor's own row tools (_ROW_TOOLS).
+    `calls` maps each earlier exchange's id to its reply's calls, so a followup's
+    results are named. Earlier "google" lines were decided by tool name, so they prove
+    nothing; ids in a web page, a file or the person's own text prove nothing either."""
+    results: list[tuple[str, str]] = []                  # (tool name, result text)
     if rec.get("kind") == "exchange":
         reply = rec.get("reply") if isinstance(rec.get("reply"), dict) else {}
-        names += [_call_name(c) for c in (reply.get("tool_calls") or []) if isinstance(c, dict)]
-        for m in rec.get("messages") if isinstance(rec.get("messages"), list) else []:
-            if isinstance(m, dict):
-                names += [_call_name(c) for c in (m.get("tool_calls") or []) if isinstance(c, dict)]
-                if m.get("role") == "tool":
-                    names.append(str(m.get("name") or ""))
-                    texts.append(_text(m.get("content")))
+        named = _call_ids(reply.get("tool_calls"))
+        calls[str(rec.get("id"))] = dict(named)
+        messages = [m for m in (rec.get("messages") if isinstance(rec.get("messages"), list) else [])
+                    if isinstance(m, dict)]
+        for m in messages:
+            named.update(_call_ids(m.get("tool_calls")))
+        results = [(str(m.get("name") or named.get(str(m.get("tool_call_id"))) or ""), _text(m.get("content")))
+                   for m in messages if m.get("role") == "tool"]
+        names = [*named.values(), *(n for n, _ in results)]
     elif rec.get("kind") == "followup":
-        results = rec.get("tool_results") if isinstance(rec.get("tool_results"), list) else []
-        names += [str(r.get("tool") or "") for r in results if isinstance(r, dict)]
-        texts += [_text(r) for r in results]
-    return names, texts
-
-
-def _google_trace(line: str, rec: dict) -> bool:
-    """An older line shows Google was read: a Google tools helper's tool, or a Google
-    Tasks/Calendar row id anywhere in it. (An earlier version's "google" lines and
-    placeholders were decided by tool name, so they prove nothing.)"""
-    return bool(_GOOGLE_IDS.search(line)) or any(is_google_helper_tool(n) for n in _line_names(rec)[0] if n)
-
-
-def _old_line_reads_google(rec: dict, exchange_calls: dict) -> bool:
-    """The unlatched scrub's name rule for one older line."""
-    if _PLACEHOLDER in _text(rec):
+        named = calls.get(str(rec.get("ref"))) or {}
+        found = rec.get("tool_results") if isinstance(rec.get("tool_results"), list) else []
+        results = [(str(r.get("tool") or named.get(str(r.get("tool_call_id"))) or ""), _text(r.get("content")))
+                   for r in found if isinstance(r, dict)]
+        names = [n for n, _ in results]
+    else:
+        return False
+    if any(str(n).lower().startswith(_HELPER_PREFIX) for n in names):
         return True
-    names, texts = _line_names(rec)
-    if rec.get("kind") == "exchange":
-        reply = rec.get("reply") if isinstance(rec.get("reply"), dict) else {}
-        exchange_calls[rec.get("id")] = [_call_name(c) for c in (reply.get("tool_calls") or [])
-                                         if isinstance(c, dict)]
-    elif rec.get("kind") == "followup" and rec.get("tool_results"):
-        names += list(exchange_calls.get(rec.get("ref")) or [])
-    return (any(_SCRUB_NAME.search(n) or is_google_helper_tool(n) for n in names if n)
-            or any(_GOOGLE_IDS.search(t) for t in texts))
+    return any(_GOOGLE_IDS.search(text) for name, text in results
+               if not name.lower().startswith("mcp_") and _ROW_TOOLS.search(name))
 
 
-def _scrub_file(path: Path, latched: bool, seen: set, exchange_calls: dict) -> None:
-    """Rewrite one day file's older lines (a new file, then rename) when anything
-    changes. Splits on "\\n" only: a raw U+2028 inside a string is part of its line."""
+def _scrub_file(path: Path) -> None:
+    """With the latch set, rewrite one day file (a new file, then rename) when anything
+    changes: each exchange line and earlier "google" line becomes a "google" line
+    rebuilt by _marker; every other line goes, a line that is not a JSON object too;
+    blank lines stay. Splits on "\\n" only: a raw U+2028 inside a string is part of its
+    line."""
     raw = path.read_bytes().decode("utf-8", errors="replace")
     out, changed = [], False
     for line in raw.split("\n"):
@@ -638,24 +662,12 @@ def _scrub_file(path: Path, latched: bool, seen: set, exchange_calls: dict) -> N
             out.append(line)
             continue
         rec = _parse(line)
-        kind = rec.get("kind") if rec else None
-        if rec is None:
-            changed = True                         # not ours to keep: may hold old text
-        elif kind == "google":
-            out.append(line)
-        elif latched:
-            changed = True
-            if kind == "exchange":
-                out.append(json.dumps(_marker(rec), ensure_ascii=False, separators=(",", ":")))
-        elif rec.get("v") not in (1, 2):
-            out.append(line)
-        elif rec.get("conversation") in seen or _old_line_reads_google(rec, exchange_calls):
-            seen.add(rec.get("conversation"))
-            changed = True
-            if kind == "exchange":
-                out.append(json.dumps(_marker(rec), ensure_ascii=False, separators=(",", ":")))
+        if rec is not None and rec.get("kind") in ("exchange", "google"):
+            count = json.dumps(_marker(rec), ensure_ascii=False, separators=(",", ":"))
+            out.append(count)
+            changed = changed or count != line
         else:
-            out.append(line)
+            changed = True                         # not a count line: may hold old text
     if changed:
         from service.paths import private_write_bytes
         private_write_bytes(path, "\n".join(out).encode("utf-8"))
@@ -664,7 +676,8 @@ def _scrub_file(path: Path, latched: bool, seen: set, exchange_calls: dict) -> N
 def _traces_in(files: list[Path]) -> tuple[bool, bool]:
     """(a Google trace in any older line, a day file could not be read)."""
     failed = False
-    for path in files:
+    calls: dict = {}
+    for path in files:                            # oldest first: a followup follows its exchange
         try:
             raw = path.read_bytes().decode("utf-8", errors="replace")
         except OSError:
@@ -672,15 +685,16 @@ def _traces_in(files: list[Path]) -> tuple[bool, bool]:
             continue
         for line in raw.split("\n"):
             rec = _parse(line) if line.strip() else None
-            if rec is not None and _google_trace(line, rec):
+            if rec is not None and _google_trace(rec, calls):
                 return True, failed
     return False, failed
 
 
 def scrub_google_once(*, retry: bool = False) -> None:
-    """Once per log folder (SCRUB_MARK): replace what older lines kept. Safe to run
-    again or after an interruption; never creates the folder; never raises. Blocking
-    file work: the writer tries it once per process before its first write; prune_now
+    """Once per log folder (SCRUB_MARK): with the latch set, replace what older lines
+    kept; without it, change nothing and only save the mark. Safe to run again or
+    after an interruption; never creates the folder; never raises. Blocking file
+    work: the writer tries it once per process before its first write; prune_now
     (service start, the settings read and switch, all off the event loop) retries an
     unfinished one."""
     global _scrub_tried, _scrub_done
@@ -700,31 +714,31 @@ def scrub_google_once(*, retry: bool = False) -> None:
                     _scrub_done = True
                     return
             files = _files()
-            latched = google_latched()
-            if not latched:
+            if not google_latched():
                 trace, unread = _traces_in(files)
-                if trace:
-                    latched = True
-                elif unread:
-                    return                        # can't tell which rule: try again later
-                else:
+                if not trace:
+                    if unread:
+                        return                    # an unread file may hold a trace: try again later
                     present = _google_present()
                     if present is None:
                         return
-                    latched = present
-                if latched:
-                    _set_latch()
+                    if not present:
+                        _save(scrubbed=True)      # no latch: no line changes
+                        _scrub_done = True
+                        return
+                _set_latch()
+            # Both copies of the latch before any file changes: a rewrite removes the
+            # trace that decided it, so a quit after it must not lose the latch. A
+            # failed save raises here, and nothing is rewritten until a later try.
+            _save_if_pending()
             failed = False
-            seen: set = set()
-            exchange_calls: dict = {}
-            for path in files:                    # oldest first: a conversation spans days
+            for path in files:
                 try:
-                    _scrub_file(path, latched, seen, exchange_calls)
+                    _scrub_file(path)
                 except OSError as exc:
                     failed = True
                     log.debug("use log scrub of a day file failed: %s", exc)
             if failed:
-                _save_if_pending()
                 return                            # the mark waits for every file
             _save(scrubbed=True)
             _scrub_done = True
@@ -897,7 +911,8 @@ def _write_line(record: dict) -> None:
                       separators=(",", ":")) + "\n"
     now = time.time()
     with _lock:
-        scrub_google_once()                              # before anything new is appended
+        if record.get("kind") != "google" and google_latched():
+            return                                       # latched: count lines only
         directory = _ensure_dir()
         if not _google_path().exists():
             _save(scrubbed=_scrub_done)                  # a scrubbed folder stays scrubbed
@@ -910,6 +925,7 @@ def _write_line(record: dict) -> None:
 
 
 def _handle(item: dict) -> None:
+    scrub_google_once()        # first: it can set the latch from an older line (_lock is reentrant)
     conv = item.get("conversation")
     if _google_now():
         _last.clear()                                    # no followup line from now on
