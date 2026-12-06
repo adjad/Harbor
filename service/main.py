@@ -2739,6 +2739,15 @@ _ABOUT_EARLIER_ACTION = re.compile(
     r"|\b(?:get|got|gets|see|sees|saw|seen|read|reads|open(?:ed)?)\s+my\s+" + _SENT_THING + r"\b"
     r"|\bmy\s+" + _SENT_THING + r"\s+(?:is\s+|was\s+|has\s+)?(?:out|gone|there|ok|okay|through|up)\b"
     r"|\b(?:is|was|has)\s+my\s+" + _SENT_THING + r"\s+(?:out|gone|there|ok|okay|through)\b"
+    # Someone else and "the" message, the whole question ("did Sam get the email?",
+    # "has Dana read the message yet?"); not "did I get the email from Dana?".
+    r"|\b(?:did|has|have)\s+(?!(?:i|we|you)\b)[\w'’.-]+(?:\s+[\w'’.-]+)?\s+"
+    r"(?:get|got|gotten|see|seen|saw|read|open(?:ed)?)\s+(?:the|that|this)\s+" + _SENT_THING
+    + r"(?:\s+(?:yet|already))?\s*[?.!]*$"
+    # "did the text reach Sam?", "did the reminder get made?"
+    r"|\b(?:the|my|that|this)\s+" + _SENT_THING + r"\s+(?:\w+\s+)?reach(?:ed|es)?\b(?!\s+(?:me|us)\b)"
+    r"|\b(?:the|my|that|this)\s+(?:reminder|event|task|draft|" + _SENT_THING + r")\s+"
+    r"(?:get|got)\s+(?:made|created|added|saved|scheduled|set|through)\b"
     r"|\bthe\s+mail\s+app\b",
     re.I)
 

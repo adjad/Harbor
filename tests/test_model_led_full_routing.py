@@ -788,3 +788,42 @@ def test_a_question_about_an_earlier_action_is_never_a_plain_read():
     # has_write_intent alone would have let most of these through.
     from service.router.router import has_write_intent
     assert not has_write_intent("did my email to Sam go through?") and not has_write_intent("what's the status?")
+
+
+@pytest.mark.parametrize("text,plain", [
+    # After the held action without "my": whether they got it, whether it reached them or was made.
+    ("did Sam get the email?", False), ("did the text reach Sam?", False),
+    ("did Sam get the message?", False), ("did the reminder get made?", False),
+    ("did my mom get the text?", False), ("has Dana seen the message?", False),
+    ("has the email reached Dana?", False), ("did the message actually reach her?", False),
+    ("did the event get created?", False), ("did my note get saved?", False),
+    ("did the email get through?", False), ("did they get the email?", False),
+    ("did the landlord get the message yet?", False), ("has Dana read the message?", False),
+    ("did Sam open the email?", False), ("did the reminder get set?", False),
+    ("has anyone read the message?", False), ("did my text reach Sam?", False),
+    # Unchanged: already about the action.
+    ("did Sam Lee get the email I sent?", False), ("did Sam see that text?", False),
+    ("did Sam get my email?", False), ("did Sam get it?", False), ("did the email get sent?", False),
+    ("did Dana email me?", False), ("did Sam text me back?", False), ("has the package arrived?", False),
+    ("what time did the email arrive?", False), ("did Sam reply to the email", False),
+    ("did that email reach Dana?", False),
+    # Unchanged: ordinary reads, including near misses of the shapes above.
+    ("did I get the email from Dana?", True), ("did we get the newsletter?", True),
+    ("did you get the email?", True), ("did I get any email from Sam?", True),
+    ("did Sam get back to me?", True), ("did mom see the text from dad?", True),
+    ("did Sam get the email from Dana?", True), ("did anyone see the message in the group?", True),
+    ("read the email from Dana", True), ("read the email", True), ("show the email from Dana", True),
+    ("what did the email say", True), ("how do I reach Sam?", True),
+    ("what's the best way to reach Dana?", True), ("who can I reach about enrollment?", True),
+    ("did any text reach me today?", True), ("did the email reach me?", True),
+    ("did the email reach us?", True), ("has the newsletter reached me yet?", True),
+    ("any email reaching out about jobs?", True), ("did I get added to the group chat?", True),
+    ("how many reminders got created today?", True), ("which events got added this week?", True),
+    ("which events were created today?", True), ("did my order get shipped?", True),
+    ("did the meeting get moved?", True), ("did the event get moved to Friday?", True),
+    ("did the professor post the grades?", True), ("did the email from Dana come in?", True),
+    ("find the email from Sam", True), ("check the message from Dana", True),
+    ("did I miss the email from the school?", True),
+])
+def test_asking_after_the_held_action_without_my_is_not_a_plain_read(text, plain):
+    assert main._plain_read_request(text) is plain
