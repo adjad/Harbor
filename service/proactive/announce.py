@@ -139,12 +139,15 @@ _WORD_NAMES = frozenset({
 _GREETED = re.compile(r"(?:\b(?:hi|hey|hello|dear|thanks|thank you|thx|ty|cc)\W{0,3}|@)$", re.I)
 # Right after a capitalised word that opens a sentence, the everyday word's own company:
 # "Will everyone…", "May I…", "Mark your calendars", "Hope to see you", "Max 20 per team".
-# Not a contraction: "Mark you're up first" is said to Mark.
-_ORDINARY_AFTER = re.compile(r"\s+(?:you|your|we|i|everyone|everybody|all|there|the|this|that|these|those|"
-                             r"someone|anyone|they|he|she|it|our|my|us|to)\b(?!['’])|\s*\d", re.I)
-# A word that takes a whole clause, contraction and all: "Hope you're well", "Hope everyone's rested".
+# Not a pronoun's contraction: "Mark you're up first" is said to Mark. A possessive still is the
+# word's own company: "Will everyone's slides be ready?", "Mark someone's name".
+_ORDINARY_AFTER = re.compile(r"\s+(?:(?:you|your|we|i|all|there|the|this|that|these|those|"
+                             r"they|he|she|it|our|my|us|to)\b(?!['’])|(?:everyone|everybody|someone|anyone)\b)"
+                             r"|\s*\d", re.I)
+# A word that takes a whole clause, contraction and all: "Hope you're well", "Hope everyone's rested",
+# "Hope that's helpful".
 _TAKES_A_CLAUSE = frozenset({"hope"})
-_CLAUSE_AFTER = re.compile(r"\s+(?:you|we|i|everyone|everybody|all|they|he|she|it|there)['’]\w", re.I)
+_CLAUSE_AFTER = re.compile(r"\s+(?:you|we|i|everyone|everybody|all|they|he|she|it|there|this|that)['’]\w", re.I)
 # Names that are also a month or a season, read as a date: "on May 12", "in June", "by the end
 # of April", "mid-August", "this Summer", "Summer 2027".
 _DATE_NAMES = frozenset({"may", "june", "april", "august", "summer", "autumn", "winter"})

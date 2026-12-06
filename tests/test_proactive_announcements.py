@@ -288,6 +288,23 @@ WORD_NAME_MAIL = [
     ("Hope", "Hope you're all rested after the break.", False),
     ("Hope", "Hope everyone's ready for Friday.", False),
     ("Hope", "Hope you'll join us Friday.", False),
+    ("Hope", "Hope that's helpful.", False),
+    ("Hope", "Hope this'll help.", False),
+    ("Hope", "Hope that'll work for everyone.", False),
+    ("Hope", "Hope that helps.", False),
+    ("Hope", "Hope it's useful.", False),
+    ("Hope", "Hope there's enough pizza.", False),
+    # A possessive after the everyday word is still its own company, not a clause said to the name.
+    ("Will", "Will everyone's slides be ready Friday?", False),
+    ("Will", "Will someone's car be moved?", False),
+    ("Mark", "Mark everyone's attendance on the sheet.", False),
+    ("Will", "Will anyone's parents be joining?", False),
+    ("Will", "Will everybody's badge work Monday?", False),
+    ("Mark", "Mark someone's name if they are absent.", False),
+    ("May", "May everyone's travels be safe.", False),
+    ("Will", "Hello all,\nWill everyone's projects be graded by Friday?", False),
+    ("Will", "Will someone please take notes?", False),
+    ("Will", "Will there be snacks?", False),
     # The name itself: it named the user before and still does.
     ("Will", "Hi Will, can you take the QA checklist?", True),
     ("Will", "Will, can you take the QA checklist?", True),
@@ -314,7 +331,16 @@ WORD_NAME_MAIL = [
     ("June", "Thanks June for the notes from June 3.", True),
     ("Mark", "Hi all, here is the order.\nMark you're up first, then Priya.", True),
     ("Drew", "Drew you'll present first.", True),
-    ("Rowan", "i asked rowan to take QA", True),            # not an everyday word: as before
+    ("Mark", "Mark it's your turn to present.", True),
+    ("Mark", "Mark that's your slot, okay?", True),
+    ("Mark", "Mark we're starting at 5.", True),
+    ("Will", "Will, everyone's slides are due Friday.", True),
+    ("Will", "Hi Will, everyone's slides are due Friday.", True),
+    ("Hope", "Hope, that's a great idea.", True),
+    ("Hope", "Thanks Hope, that's helpful.", True),
+    ("Hope", "Hope is bringing the snacks. Hope that's okay.", True),
+    ("Will", "Will and Priya will check everyone's slides.", True),
+    ("Rowan", "i asked rowan to take QA", True),           # not an everyday word: as before
     ("Rowan", "Rowan you should take QA", True),
 ]
 
