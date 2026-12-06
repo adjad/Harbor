@@ -1524,6 +1524,14 @@ async def step(survivors: list[dict], sched: dict, *, now: float, tz: str, store
                                     "attempts": int(record.get("attempts") or 0)})
             continue
         entry = {**_record(plan, now), "status": status, "attempts": int(record.get("attempts") or 0) + 1}
+        if status in ("added", "unknown"):
+            # On Calendar or Reminders now, or it may be: for a later item in this pass that
+            # names the same event or deadline it is already there, as the synced schedule
+            # says on the next pass.
+            calendar = plan["kind"] == "calendar"
+            rows.append({"title": plan["title"], "when_ts": plan["start_ts"] if calendar else plan["due_ts"],
+                         "source": "calendar" if calendar else "reminders",
+                         "kind": "event" if calendar else "reminder", "all_day": False})
         if isinstance(outcome.get("reminders"), list) and outcome["reminders"]:
             entry["reminders"] = [r for r in outcome["reminders"] if isinstance(r, dict)]
         if verified:

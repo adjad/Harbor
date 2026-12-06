@@ -250,9 +250,10 @@ def test_a_turn_starting_stops_every_write(store):
 
 
 def _many(n):
+    # One recital a day: a recital within 3 hours of one already added is the same one (already_there).
     out = []
     for i in range(n):
-        out.append(text(f"Friend{chr(65 + i)}", f"can you come to my recital Sat Oct 31 at {i + 1}pm?",
+        out.append(text(f"Friend{chr(65 + i)}", f"can you come to my recital on Nov {i + 1} at 6pm?",
                         ago_h=1 + i / 10))
     return out
 
@@ -710,6 +711,32 @@ def production_step(store, items, writers):
     out = asyncio.run(autoadd.step(list(items), {"calendar": [], "reminders": []}, now=NOW, tz=TZ, store=store,
                                    abort=lambda: False, writers=writers.table(), existing=lambda n: [], debug=notes))
     return out, [n["auto_add"] for n in notes]
+
+
+OTHER_SAVED = "+15551230002"               # another saved contact's handle
+SAME_EVENT = {"calendar": ("dinner Fri Oct 30 at 7pm, you coming?", "Dinner at Luigi's Fri Oct 30 at 7pm"),
+              "reminder": ("the club form is due Fri Oct 30 at 5pm", "reminder: club form due Fri Oct 30 at 5pm")}
+
+
+@pytest.mark.parametrize("kind", sorted(SAME_EVENT))
+@pytest.mark.parametrize("outcome,writes", [(None, 1), ({"ok": False, "status": "unknown"}, 1),
+                                            ({"ok": False, "status": "failed", "error": "access denied"}, 2),
+                                            ({"ok": False, "status": "blocked", "error": "app away"}, 2)])
+def test_two_messages_naming_one_event_are_written_once_in_one_pass(store, monkeypatch, yes, kind, outcome, writes):
+    # Two saved contacts text the same plan. This pass's own write (verified, or unknown: it may
+    # have landed) counts as already there for the second, as the synced schedule would on the
+    # next pass. A write that surely landed nothing (failed, blocked) does not.
+    monkeypatch.setattr(autoadd, "_contact_name", lambda handle: "Saved Contact" if handle in (SAVED, OTHER_SAVED) else "")
+    yes(NOW - 3 * 3600)
+    first = text("Maya Chen", SAME_EVENT[kind][0])
+    second = text("Jon Reyes", SAME_EVENT[kind][1], ago_h=2.0, chat="iMessage;-;" + OTHER_SAVED)
+    assert first["id"] != second["id"]
+    writers = Writers(outcome=outcome)
+    out, notes = production_step(store, survivors(first, second), writers)
+    assert [k for k, _ in writers.calls] == [kind] * writes, notes
+    assert len(out["added"]) == (1 if outcome is None else 0)
+    if writes == 1:
+        assert notes[-1] == ("already on Calendar" if kind == "calendar" else "already on your list"), notes
 
 
 def test_an_old_text_is_not_added_because_a_newer_line_arrived_after_the_yes(store, yes):
