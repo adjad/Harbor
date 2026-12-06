@@ -267,6 +267,20 @@ def test_specific_howto_answers_only_that_step(monkeypatch):
     assert full.startswith("**Getting started with Harbor**") and "⌥Space" in full
 
 
+def test_the_ask_shortcut_is_named_as_the_default_the_person_can_change(monkeypatch):
+    # The Ask key is picked in Settings › General and the service never learns
+    # it: every answer that names ⌥Space says it is the one unless changed there.
+    from service import model_only as mo
+    monkeypatch.setattr(harbor_about, "_user_name", lambda: "")
+    for question in ("how do I change the shortcut?", "what's the shortcut to open Harbor?",
+                     "how do I ask by voice?"):
+        text = harbor_about.howto(question)
+        assert "⌥" in text and "Settings › General" in text, question
+    assert "a shortcut that already uses ⇧ has none" in harbor_about.howto("how do I ask by voice?")
+    for text in (harbor_about.overview(), harbor_about.identity(), mo.ASK_CAPABILITY_HINT):
+        assert "Settings › General" in text.replace("**", "")
+
+
 def test_howto_points_at_settings_google_only_when_it_can_be_used(monkeypatch):
     # A build with no Google sign-in and no account: the guide never sends
     # anyone to connect Google in Settings, and a direct question gets a plain answer.

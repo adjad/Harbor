@@ -660,7 +660,8 @@ def overview() -> str:
     out += ["", "**Try asking**"] + [f"- \"{prompt}\"" for prompt in _try_its(sources, tools)]
     out += ["",
             "**Where things are**",
-            "- Press ⌥ Space to ask me from anywhere, or ⌥⇧Space to ask out loud.",
+            "- Press ⌥ Space to ask me from anywhere, or ⌥⇧Space to ask out loud. If you picked "
+            "another Ask shortcut in Settings › General, use it (with ⇧ added for voice).",
             "- Type / in Ask to see shortcuts, like /today and /report.",
             "- Brief and Day are the tabs next to Ask: a summary of what's new, and your plan for today.",
             "- Getting to know you (type /about) tells me your name and what matters to you, "
@@ -698,7 +699,8 @@ def identity() -> str:
                  "to a server.")
     out = [intro,
            "",
-           "Open me any time with **⌥Space** or by moving the pointer to the notch. Ask me anything "
+           "Open me any time with **⌥Space** (or the shortcut you picked in **Settings › General**) "
+           "or by moving the pointer to the notch. Ask me anything "
            "(press **⌥⇧Space** to ask out loud), check **Brief** for your day at a glance, or **Day** "
            "for today's timeline."]
     if name:
@@ -928,9 +930,12 @@ _MAIL_PAUSED = "paused while a cloud model answers for me, so I read none of you
 # gets the whole guide.
 _HOWTO = (
     (r"open|start|launch|find|summon|shortcut|hotkey|notch",
-     "**Open Harbor**: press **⌥Space** from any app, or move the pointer to the notch."),
+     "**Open Harbor**: press **⌥Space** from any app, or move the pointer to the notch. Another "
+     "app already uses ⌥Space? Pick a different Ask shortcut in **Settings › General**."),
     (r"voice|speak|talk|dictat|microphone|\bmic\b|siri|out loud|aloud|hands.free|say it",
-     "**Ask by voice**: press **⌥⇧Space** from any app, or click the mic in Ask (or in Brief and "
+     "**Ask by voice**: press **⌥⇧Space** from any app (if you changed the Ask shortcut in "
+     "**Settings › General**, it's that one with ⇧ added; a shortcut that already uses ⇧ has none), "
+     "or click the mic in Ask (or in Brief and "
      "Day to ask about your day). Harbor sends your question when you pause and reads the answer "
      "aloud; choose when in Settings (the gear) → **Read answers aloud**. " + _VOICE_LOCAL),
     (r"ask|talk|chat|use|question|type",
