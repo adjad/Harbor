@@ -424,6 +424,48 @@ class ProactiveStore:
         with self._lock:
             return todo_id in self.decisions()["done"]
 
+    def adopt_note_marks(self, notes) -> int:
+        """Once, after an update: a Notes to-do's id was its line number and is now its
+        words (sources.note_items). A done mark, a Clear or a handled fingerprint kept
+        under the old id moves to the new one, but only when it is provably about the
+        same words: the old fingerprint carries the line's content hash, a done mark's
+        stored to-do carries that fingerprint, a Clear carries the row's text. A mark
+        whose line now reads differently stays where it was and hides nothing.
+        Returns how many marks moved."""
+        from service.proactive.cycle import item_fingerprint
+        from service.proactive.prepare import todo_id
+        moved = 0
+        with self._lock:
+            data = self.decisions()
+            cleared = data.get("cleared") if isinstance(data.get("cleared"), dict) else {}
+            for note in notes or []:
+                legacy, new, digest = note.get("legacy_id"), note.get("id"), note.get("hash")
+                if not (isinstance(legacy, str) and legacy and isinstance(new, str) and new
+                        and legacy != new and isinstance(digest, str) and digest):
+                    continue
+                old_fp, new_fp = f"{legacy}:{digest}", f"{new}:{digest}"
+                if old_fp in data["suppressed"] and new_fp not in data["suppressed"]:
+                    data["suppressed"][new_fp] = data["suppressed"].pop(old_fp)
+                    moved += 1
+                old_todo, new_todo = todo_id(legacy), todo_id(new)
+                entry = data["done"].get(old_todo)
+                todo = entry.get("todo") if isinstance(entry, dict) else None
+                if isinstance(todo, dict) and new_todo not in data["done"] \
+                        and old_fp in (todo.get("fingerprints") or []):
+                    data["done"][new_todo] = {**entry, "todo": {**todo, "id": new_todo, "fingerprints": [
+                        new_fp if fp == old_fp else fp for fp in todo.get("fingerprints") or []]}}
+                    del data["done"][old_todo]
+                    moved += 1
+                row = cleared.get(old_todo)
+                if isinstance(row, dict) and new_todo not in cleared \
+                        and row.get("fp") == item_fingerprint(note.get("title"), None):
+                    cleared[new_todo] = cleared.pop(old_todo)
+                    data["cleared"] = cleared
+                    moved += 1
+            if moved:
+                self._write("decisions.json")
+        return moved
+
     def mark_added_to_day(self, todo_id: str, task_id: str, now: float | None = None) -> None:
         with self._lock:
             # What the mark covers: the to-do's ask now, not the next one in its conversation.

@@ -276,6 +276,90 @@ def test_a_note_todo_keeps_its_id_when_lines_above_it_change(monkeypatch):
     assert len({ident for _t, ident in twice}) == 3
 
 
+def _legacy_note_id(reference, index):
+    # How a Notes to-do was named before its words became its id: its line number.
+    return "notes:" + sources._digest(f"{reference}:{index}")
+
+
+def _note_marks_store(tmp_path, monkeypatch, body, *, reference="note-7"):
+    from service.proactive.store import ProactiveStore
+    from service.tools import notes_tools
+    snapshot = SimpleNamespace(origin="live", records=[{"reference": reference, "title": "Errands", "body": body}])
+    monkeypatch.setattr(notes_tools, "raw_notes_snapshot", lambda *a, **k: snapshot)
+    return ProactiveStore(tmp_path / "proactive"), sources.note_items(own="me")
+
+
+def _old_marks(store, legacy, title):
+    # Marks as an earlier build left them: done, cleared and handled under the line-number id.
+    from service.proactive.cycle import deterministic_todos, item_fingerprint
+    old = {"id": legacy, "title": title, "account": "me", "who": "Errands", "hash": sources._digest(title)}
+    todo = deterministic_todos({}, [old], NOW, TZ)[0]
+    store.set_todo_done(todo, True, now=NOW)
+    store.clear_item(todo["id"], item_fingerprint(title, None), now=NOW)
+    return todo
+
+
+def test_an_old_line_number_mark_still_hides_the_same_note_todo(tmp_path, monkeypatch):
+    from service.proactive.prepare import todo_id
+    store, items = _note_marks_store(tmp_path, monkeypatch, "Saturday\n- [ ] Return the ladder\n- [ ] Buy stamps")
+    ladder = next(i for i in items if i["title"] == "Return the ladder")
+    assert ladder["legacy_id"] == _legacy_note_id("note-7", 1)
+    old = _old_marks(store, ladder["legacy_id"], "Return the ladder")
+    assert store.adopt_note_marks(items) == 3
+    new = todo_id(ladder["id"])
+    assert store.is_done(new) and not store.is_done(old["id"])
+    assert f"{ladder['id']}:{ladder['hash']}" in store.suppressed_fingerprints()
+    assert new in store.cleared() and old["id"] not in store.cleared()
+    # One-shot: nothing left to move the second time.
+    assert store.adopt_note_marks(items) == 0
+    stamps = next(i for i in items if i["title"] == "Buy stamps")
+    assert not store.is_done(todo_id(stamps["id"]))
+
+
+def test_an_old_mark_never_hides_another_note_todo_on_the_same_line(tmp_path, monkeypatch):
+    from service.proactive.prepare import todo_id
+    # The ladder was line 1 when it was marked; a line added above has moved "Buy stamps" there.
+    store, items = _note_marks_store(tmp_path, monkeypatch, "Saturday\n- [ ] Buy stamps\n- [ ] Return the ladder")
+    _old_marks(store, _legacy_note_id("note-7", 1), "Return the ladder")
+    assert store.adopt_note_marks(items) == 0
+    for item in items:
+        assert not store.is_done(todo_id(item["id"]))
+        assert f"{item['id']}:{item['hash']}" not in store.suppressed_fingerprints()
+        assert todo_id(item["id"]) not in store.cleared()
+    # The same words twice in a note: neither line can say which one the mark was for.
+    store, items = _note_marks_store(tmp_path / "twice", monkeypatch, "- [ ] Buy stamps\n- [ ] Buy stamps")
+    assert all("legacy_id" not in i for i in items)
+    _old_marks(store, _legacy_note_id("note-7", 0), "Buy stamps")
+    assert store.adopt_note_marks(items) == 0
+    assert not any(store.is_done(todo_id(i["id"])) for i in items)
+    # Another note's line 1 is another reference: its mark stays where it was.
+    store, items = _note_marks_store(tmp_path / "other", monkeypatch, "Saturday\n- [ ] Return the ladder")
+    _old_marks(store, _legacy_note_id("note-8", 1), "Return the ladder")
+    assert store.adopt_note_marks(items) == 0 and not store.is_done(todo_id(items[0]["id"]))
+
+
+def test_a_new_format_note_mark_is_left_as_it_is(tmp_path, monkeypatch):
+    from service.proactive.cycle import deterministic_todos
+    from service.proactive.prepare import todo_id
+    store, items = _note_marks_store(tmp_path, monkeypatch, "Saturday\n- [ ] Return the ladder")
+    todo = deterministic_todos({}, items, NOW, TZ)[0]
+    store.set_todo_done(todo, True, now=NOW)
+    before = store.decisions()
+    assert store.adopt_note_marks(items) == 0
+    assert store.decisions()["done"] == before["done"] and store.is_done(todo_id(items[0]["id"]))
+    assert store.decisions()["suppressed"] == before["suppressed"]
+
+
+def test_the_cycle_moves_old_note_marks_before_it_reads_them():
+    import inspect
+
+    from service.proactive import cycle
+    source = inspect.getsource(cycle._cycle)
+    collect = source.index("items = await asyncio.to_thread(collect")
+    adopt = source.index("store.adopt_note_marks(")
+    assert collect < adopt < source.index("store.triage_get(") and adopt < source.index("store.suppressed_fingerprints()")
+
+
 # --- 6. texts from unknown senders --------------------------------------------------------------
 
 KEPT_TEXTS = [

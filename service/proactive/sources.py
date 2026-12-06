@@ -1953,11 +1953,17 @@ def note_items(*, own: str | None = None, counts: dict | None = None) -> list[di
     items = []
     for row in snapshot.records:
         same: dict[str, int] = {}          # a to-do's words -> how many earlier lines had them
-        for line in str(row.get("body") or "").splitlines():
-            match = _TODO_LINE.match(line)
-            if not match:
+        lines = str(row.get("body") or "").splitlines()
+        quotes = [clean(redact_summary_codes(m.group(1)), 200) if (m := _TODO_LINE.match(line)) else None
+                  for line in lines]
+        # How many to-do lines in this note carry each set of words (legacy_id below).
+        total: dict[str, int] = {}
+        for quote in quotes:
+            if quote:
+                total[quote.casefold()] = total.get(quote.casefold(), 0) + 1
+        for index, quote in enumerate(quotes):
+            if quote is None:
                 continue
-            quote = clean(redact_summary_codes(match.group(1)), 200)
             if not quote or re.search(r"details omitted", quote, re.I):
                 continue
             from service.proactive.guard import source_sensitive
@@ -1973,10 +1979,16 @@ def note_items(*, own: str | None = None, counts: dict | None = None) -> list[di
             words = quote.casefold()
             same[words] = same.get(words, 0) + 1
             ident = f"{row.get('reference')}:{words}:{same[words]}"
-            items.append(dict(id="notes:" + _digest(ident), source="notes", account=own, raw_account="",
-                              who=clean(row.get("title"), 80), title=quote, text=quote, lines=[quote],
-                              received_ts=None, replied=False, ref={"kind": "note", "reference": row.get("reference")},
-                              reply_ref=None, hash=_digest(quote)))
+            item = dict(id="notes:" + _digest(ident), source="notes", account=own, raw_account="",
+                        who=clean(row.get("title"), 80), title=quote, text=quote, lines=[quote],
+                        received_ts=None, replied=False, ref={"kind": "note", "reference": row.get("reference")},
+                        reply_ref=None, hash=_digest(quote))
+            if total.get(words) == 1:
+                # The id an earlier Harbor gave this line (its line number), so a done mark or
+                # dismissal kept under it still finds this to-do once (store.adopt_note_marks).
+                # Only for words this note has once: a repeated to-do can't say which line it was.
+                item["legacy_id"] = "notes:" + _digest(f"{row.get('reference')}:{index}")
+            items.append(item)
     return items
 
 
