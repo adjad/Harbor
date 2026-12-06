@@ -416,20 +416,24 @@ def last_cycle_ts() -> float | None:
     return float(stamp) if _finite(stamp) else None
 
 
-def known_item_ids() -> set[str]:
+def known_item_ids() -> dict[str, str]:
     """The mail and text item ids the last saved cycle had (its `seen` and its
-    threads), or none."""
+    threads), each with the address its newest incoming mail came from ("" when
+    none is on record), or none."""
     try:
         from service.proactive.store import store
         state = store().state() or {}
-        ids = {str(k) for k in state.get("seen") or {}}
+        ids: dict[str, str] = {}
+        for key, entry in (state.get("seen") or {}).items():
+            sender = entry.get("sender") if isinstance(entry, dict) else None
+            ids[str(key)] = sender.strip().casefold() if isinstance(sender, str) else ""
         for thread in state.get("threads") or []:
             tid = thread.get("id") if isinstance(thread, dict) else None
             if isinstance(tid, str) and tid.startswith("thread:"):
-                ids.add(tid[len("thread:"):])
+                ids.setdefault(tid[len("thread:"):], "")
         return ids
     except Exception:  # noqa: BLE001 — no state: every subject's first conversation keeps the subject's id
-        return set()
+        return {}
 
 
 def mail_rows(now: float, linked: set[str] | None = None, window: float = MAIL_WINDOW_S,
@@ -1084,14 +1088,17 @@ def _body_timing(messages: list[dict], newest: dict | None) -> dict:
 def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
                linked: set[str] | None = None, own: str | None = None,
                counts: dict | None = None, sent: list[dict] | None = None,
-               on_device: bool | None = None, known_ids: set[str] | None = None) -> list[dict]:
+               on_device: bool | None = None,
+               known_ids: dict[str, str] | set[str] | None = None) -> list[dict]:
     """One item per thread (account + bare subject), newest first. Threads made
     only of mass mail, or only of the user's own mail, are left out. `sent`
     (the user's own sent mail, sent_rows) marks a thread answered elsewhere.
     `on_device` (reading_on_device() by default): False keeps item text strictly
     redacted, for a model off this Mac. `known_ids` (known_item_ids()): the ids the
-    last cycle had, so a conversation told apart by its people keeps that id."""
+    last cycle had, with the sender each was about when on record, so a
+    conversation keeps its id when the order under its subject changes."""
     on_device = reading_on_device() if on_device is None else on_device
+    last_ids = known_ids if isinstance(known_ids, dict) else dict.fromkeys(known_ids or (), "")
     from service.proactive.triage import raw_secret
     from service.tools.email_tools import critical_account_mail, critical_mail_title
     from service.tools.imessage_tools import redact_summary_codes
@@ -1138,14 +1145,28 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
     split = []
     for (bucket, account, thread_subject), messages in threads.items():
         parts = split_threads(messages, mine)
-        tags = ["|" + ",".join(sorted(set().union(*(_participants(m, mine) for m in part)))) for part in parts]
+        people_of = [set().union(*(_participants(m, mine) for m in part)) for part in parts]
+        tags = ["|" + ",".join(sorted(people)) for people in people_of]
         for n, part in enumerate(parts):
             # The first conversation keeps the subject's id; another is told apart by its people.
             # The first one's own tag is kept aside: told apart last cycle, it keeps that id below
             # when an older conversation under the subject has left the window.
             people = tags[0] if n == 0 and tags[0] not in tags[1:] else ""
-            split.append(((bucket, account, thread_subject), "" if n == 0 else tags[n], part, people))
-    for (bucket, account, thread_subject), split_tag, messages, people_tag in split:
+            split.append(((bucket, account, thread_subject), n, "" if n == 0 else tags[n], part, people,
+                          people_of[n]))
+
+    def held(account: str, id_subject: str, thread_subject: str, tag: str) -> str | None:
+        """The id a conversation under this tag had last cycle, if any."""
+        for item_key in ("mail:" + _digest(account, id_subject + tag),
+                         "mail:" + _digest(account, "critical", thread_subject + tag)):
+            if item_key in last_ids:
+                return item_key
+        return None
+
+    # Subjects whose first conversation took the id its people had last cycle: the
+    # subject's own id is free for the conversation that held it.
+    released: set[tuple[str, str, str]] = set()
+    for (bucket, account, thread_subject), n, split_tag, messages, people_tag, part_people in split:
         incoming = [m for m in messages if not _is_mine(m, mine)]
         if not incoming:
             continue
@@ -1213,10 +1234,19 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
         id_subject = bare_subject(raw_subject).casefold() if subject == raw_subject else "withheld:" + thread_subject
         # Told apart by its people last cycle, a conversation keeps that id now that it is
         # its subject's first: its dismissal, cleared row and done mark still match.
-        if people_tag and known_ids and (
-                "mail:" + _digest(account, id_subject + people_tag) in known_ids
-                or "mail:" + _digest(account, "critical", thread_subject + people_tag) in known_ids):
+        thread = (bucket, account, thread_subject)
+        if n == 0 and people_tag and held(account, id_subject, thread_subject, people_tag):
             split_tag = people_tag
+            released.add(thread)
+        elif n and thread in released and not held(account, id_subject, thread_subject, split_tag):
+            # The conversation that had the subject's own id, now behind the one above (its
+            # oldest mail left the window), keeps it too. Only one does, and only the one
+            # whose sender it was about, when that is on record: a new conversation never
+            # takes over another's dismissal.
+            bare = held(account, id_subject, thread_subject, "")
+            if bare is not None and (not last_ids[bare] or last_ids[bare] in part_people):
+                split_tag = ""
+                released.discard(thread)
         item_id = "mail:" + _digest(account, id_subject + split_tag)
         ref = {"kind": "email", "message_id": str(last_in.get("message_id") or ""), "account": account,
                "account_id": str(last_in.get("account_id") or ""), "to": _address(last_in),

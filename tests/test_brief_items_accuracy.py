@@ -170,6 +170,58 @@ def test_a_conversation_keeps_its_id_when_an_older_one_under_its_subject_leaves_
     assert again["id"] == ben_later["id"]
 
 
+def _saved_cycle(tmp_path, monkeypatch, cycle_items):
+    """What the next cycle knows after a cycle that listed `cycle_items`."""
+    from service.proactive import handled, store as store_mod
+    s = store_mod.ProactiveStore(tmp_path / "proactive")
+    monkeypatch.setattr(store_mod, "_store", s)
+    s.save_state(seen={i["id"]: e for i in cycle_items if (e := handled.seen_entry(i)) is not None})
+    return sources.known_item_ids()
+
+
+def test_both_conversations_keep_their_ids_when_only_part_of_the_older_one_leaves_the_window(
+        tmp_path, monkeypatch):
+    ana_old = _question_from("Ana Placeholder", "ana@example.org", "<ana1@example.org>", 6.5 * 24)
+    ana_new = _question_from("Ana Placeholder", "ana@example.org", "<ana2@example.org>", 12)
+    ben = _question_from("Ben Placeholder", "ben@example.org", "<ben1@example.org>", 24)
+    today = {i["who"]: i for i in items([ana_old, ana_new, ben])}
+    assert today["Ana Placeholder"]["id"] != today["Ben Placeholder"]["id"]
+    # A day later Ana's first mail is out of the window: her newer one is now younger than
+    # Ben's, so his conversation comes first under the subject.
+    known = _saved_cycle(tmp_path, monkeypatch, today.values())
+    later = {i["who"]: i for i in sources.mail_items([ana_new, ben], mine={ME, ALIAS}, now=NOW + 86400, tz=TZ,
+                                                      linked=set(), own="me", known_ids=known)}
+    assert later["Ben Placeholder"]["id"] == today["Ben Placeholder"]["id"]
+    assert later["Ana Placeholder"]["id"] == today["Ana Placeholder"]["id"], "a dismissal of Ana's card must still match"
+    # Without a sender on record (ids alone), the same.
+    by_id = {i["who"]: i["id"] for i in sources.mail_items(
+        [ana_new, ben], mine={ME, ALIAS}, now=NOW + 86400, tz=TZ, linked=set(), own="me",
+        known_ids={i["id"] for i in today.values()})}
+    assert by_id == {who: i["id"] for who, i in today.items()}
+    # And both keep them on the cycle after.
+    known = _saved_cycle(tmp_path, monkeypatch, later.values())
+    again = {i["who"]: i["id"] for i in sources.mail_items([ana_new, ben], mine={ME, ALIAS}, now=NOW + 2 * 86400,
+                                                            tz=TZ, linked=set(), own="me", known_ids=known)}
+    assert again == {who: i["id"] for who, i in today.items()}
+
+
+def test_a_new_conversation_never_takes_the_id_of_one_that_left(tmp_path, monkeypatch):
+    ana = _question_from("Ana Placeholder", "ana@example.org", "<ana1@example.org>", 6.5 * 24)
+    ben = _question_from("Ben Placeholder", "ben@example.org", "<ben1@example.org>", 24)
+    today = {i["who"]: i for i in items([ana, ben])}
+    known = _saved_cycle(tmp_path, monkeypatch, today.values())
+    # A day later Ana's mail has left and Dee writes under the subject for the first time.
+    dee = _question_from("Dee Placeholder", "dee@example.org", "<dee1@example.org>", -20)
+    later = {i["who"]: i for i in sources.mail_items([ben, dee], mine={ME, ALIAS}, now=NOW + 86400, tz=TZ,
+                                                      linked=set(), own="me", known_ids=known)}
+    assert later["Ben Placeholder"]["id"] == today["Ben Placeholder"]["id"]
+    assert later["Dee Placeholder"]["id"] != today["Ana Placeholder"]["id"], "Ana's dismissal must not hide Dee"
+    # She is told apart by her people, as she would be without anything known.
+    plain = {i["who"]: i["id"] for i in sources.mail_items([ben, dee], mine={ME, ALIAS}, now=NOW + 86400, tz=TZ,
+                                                            linked=set(), own="me")}
+    assert later["Dee Placeholder"]["id"] == plain["Dee Placeholder"]
+
+
 def test_ids_are_unchanged_without_a_conversation_told_apart_before():
     ana = _question_from("Ana Placeholder", "ana@example.org", "<ana1@example.org>", 6.5 * 24)
     ben = _question_from("Ben Placeholder", "ben@example.org", "<ben1@example.org>", 24)
@@ -188,12 +240,15 @@ def test_known_item_ids_come_from_the_last_saved_cycle(tmp_path, monkeypatch):
     from service.proactive import store as store_mod
     s = store_mod.ProactiveStore(tmp_path / "proactive")
     monkeypatch.setattr(store_mod, "_store", s)
-    assert sources.known_item_ids() == set()
-    s.save_state(seen={"mail:aaa": {"source": "mail"}},
-                 threads=[{"id": "thread:mail:bbb"}, {"id": "thread:messages:ccc"}, "junk", {"id": None}])
-    assert sources.known_item_ids() == {"mail:aaa", "mail:bbb", "messages:ccc"}
+    assert sources.known_item_ids() == {}
+    s.save_state(seen={"mail:aaa": {"source": "mail"}, "mail:ddd": {"source": "mail", "sender": " Ana@Example.org"},
+                       "mail:eee": "junk"},
+                 threads=[{"id": "thread:mail:bbb"}, {"id": "thread:messages:ccc"}, "junk", {"id": None},
+                          {"id": "thread:mail:ddd"}])
+    assert sources.known_item_ids() == {"mail:aaa": "", "mail:bbb": "", "messages:ccc": "",
+                                        "mail:ddd": "ana@example.org", "mail:eee": ""}
     monkeypatch.setattr(store_mod, "_store", type("Broken", (), {"state": lambda self: 1 / 0})())
-    assert sources.known_item_ids() == set()
+    assert sources.known_item_ids() == {}
 
 
 def test_subject_match_alone_never_answers_another_sender():
