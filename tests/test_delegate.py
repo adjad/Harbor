@@ -1452,6 +1452,47 @@ def test_free_and_book_at_a_bare_twelve(world):
     assert made["start_ts"] == at(10, 12)
 
 
+# A time said right next to lunch is the time asked about; anything else that names lunch is
+# still noon, as before.
+LUNCH_CLOCKS = {
+    # Next to lunch: that time.
+    "is Sam free for a lunch meeting at 1pm tomorrow?": 780, "is 1:30pm after lunch ok tomorrow?": 810,
+    "lunch at 1": 780, "lunch at 1pm": 780, "can we grab lunch at 1 tomorrow?": 780, "lunch at 12:30": 750,
+    "lunch at 11:30am": 690, "is Sam free for lunch tomorrow at 1pm?": 780, "lunch on friday at 1:15pm": 795,
+    "is 2pm after lunch ok?": 840, "is Sam free for a 1pm lunch?": 780, "lunch around 1pm friday": 780,
+    "lunch call at 1:30 tomorrow": 810, "is 11am before lunch ok?": 660, "lunchtime at 1pm?": 780,
+    "LUNCH AT 1PM": 780, "is Sam free after lunch at 3pm?": 900, "can we grab lunch with Sam at 1pm?": 780,
+    "lunch with Sam tomorrow at 12:30?": 750, "lunch at 13:00": 780, "is 12:30 lunch ok for Sam?": 750,
+    "Lunch at 12:45pm on dec 11?": 765, "lunch at 1.": 780,
+    # Everything else: as before.
+    "Sam free for lunch?": 720, "lunch at 12": 720, "lunch at noon": 720, "at 12 noon": 720,
+    "at 12 noon tonight": 720, "at 12 noon tomorrow": 720, "is Sam free at noon tomorrow?": 720,
+    "midday friday": 720, "noon": 720, "I have a meeting at 10am, is Sam free for lunch?": 720,
+    "Is Sam free for lunch? I'm busy at 3pm": 720, "can we do lunch instead of 3pm?": 720,
+    "is Sam free for lunch or at 3pm?": 720, "Sam has lunch at 1pm, is he free at noon?": 720,
+    "lunch at 1pm, not noon": 720, "lunch around 1": 720, "lunch at 1/5": 720, "lunch at 12/10": 720,
+    "lunchtime tomorrow?": 720, "is Sam around at lunchtime?": 720, "is Sam free before lunch?": 720,
+    "lunch for 30 minutes at 1pm": 720, "after lunch, say 2pm": 720, "at 1pm after noon": 720,
+    "is Sam free at 3pm? not lunch": 720, "lunch at 13": 720, "lunch at 1 hour": 720, "lunch at 2 min": 720,
+    "lunch with the team at 1pm": 720, "lunch at 12 tonight": 720, "is 1 lunch ok": 720, "lunch at 1.30": 720,
+    "lunch 1pm": 720, "lunch @ 1pm": 720, "is Sam free at 1pm": 780, "is Sam free at 12:30?": 750,
+    "at 12 tonight": 0, "free at 2 tomorrow?": 840, "brunch at 11am": 660, "lunches at 1pm": 780,
+}
+
+
+@pytest.mark.parametrize("text", LUNCH_CLOCKS)
+def test_a_time_said_with_lunch_is_that_time(text):
+    assert parse.find_clock(text) == LUNCH_CLOCKS[text]
+
+
+def test_free_at_a_time_said_with_lunch(world):
+    turn_on()
+    approve()
+    assert say("is Sam free for a lunch meeting at 1pm tomorrow?") == "Sam is free tomorrow at 1:00 PM (EST)."
+    assert say("is 11:30am before lunch ok tomorrow?") == "Sam is busy tomorrow at 11:30 AM (EST)."
+    assert say("Sam free for lunch tomorrow?") == "Sam is free tomorrow at 12:00 PM (EST)."
+
+
 def test_na_the_request_form_by_construction():
     today = date(2026, 12, 9)
     for text, kind in [("book 30 minutes with Sam tomorrow at 3pm", K.REQUEST_MEETING),
