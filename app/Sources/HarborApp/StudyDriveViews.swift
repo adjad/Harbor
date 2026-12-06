@@ -421,6 +421,7 @@ private struct StudySourceRow: View {
         if confirming {
             HStack(spacing: 4) {
                 NotchChrome.small("Remove") { onRemove() }
+                    .disabled(disabled)
                     .accessibilityLabel("Remove \(source.title) from Study")
                 NotchChrome.small("Keep") { onKeep() }
             }

@@ -537,6 +537,8 @@ struct NotchStudyView: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                // clearAll does nothing while Study is busy: don't close the confirm on a no-op.
+                .disabled(study.busy != nil)
                 StudyChrome.pill(Copy.clearNo) { confirmingClear = false }
             }
         }
@@ -1051,6 +1053,7 @@ private struct StudyLibraryRow: View {
         if confirming {
             HStack(spacing: 4) {
                 NotchChrome.small("Delete") { onDelete() }
+                    .disabled(disabled)
                     .accessibilityLabel("Delete \(item.title)")
                 NotchChrome.small("Keep") { onKeep() }
             }
