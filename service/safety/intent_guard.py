@@ -310,7 +310,11 @@ def _channel_patterns(app: str) -> dict[str, re.Pattern]:
                               r"members?|history|export|backup)\b)", re.I),
         "way": re.compile(
             r"\b(?:on|via|through|thru|over|by|in|into|to|using|with)\s+(?:" + _DET + r"\s+(?:[\w'’-]+\s+)?)?"
-            + app + r"|" + not_about + r"\b(?:a|an)\s+(?:[\w'’-]+\s+)?" + app + r"(?!\s+" + _APP_THING + r")"
+            + app + r"|" + not_about + r"\b(?:a|an)\s+" + app + r"(?!\s+" + _APP_THING + r")"
+            # "a quick WhatsApp": the app is the thing sent only when it ends the words or a message
+            # follows; "a good WhatsApp alternative" and "a new WhatsApp feature is out" are content.
+            + r"|" + not_about + r"\b(?:a|an)\s+[\w'’-]+\s+" + app
+            + r"(?=\s*$|\s*[:,\"“]|\s+(?:to|saying|that|message|msg|text)\b)"
             + r"|" + not_about + r"\b(?:a|an|the)\s+" + app + _LEFT_OUT_NOUN, re.I),
         "up_front": re.compile(r"(?:on|via|over|through|thru|using|by)\s+(?:the\s+|my\s+)?" + app
                                + r"(?:\s*,|\s+(?=" + _SEND_HEAD.pattern + r"))", re.I),

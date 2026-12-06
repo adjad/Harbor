@@ -248,6 +248,8 @@ OFF_CHILD = textwrap.dedent('''
         (message, to_messages, "send Sam a whatsapp"),
         (message, to_messages, "send a quick WhatsApp to Sam that I'm running late"),
         (message, to_messages, "send Sam a short WhatsApp saying running late"),
+        (message, to_messages, "send Sam a quick WhatsApp"),
+        (message, to_messages, "send Sam a quick WhatsApp: running late"),
         # whose WhatsApp it answers
         (message, to_messages, "reply to Sam's WhatsApp saying I'm on my way"),
         (message, to_messages, "respond to Sam's WhatsApp message saying I'm on my way"),
@@ -293,6 +295,12 @@ OFF_CHILD = textwrap.dedent('''
          "send Dana a note that I made a WhatsApp group"),
         (chat, {"app": "slack", "to": "#ops", "text": "It is down right now"}, "post in #ops that whatsapp is down"),
         (message, to_messages, 'tell Sam "see you on WhatsApp"'),
+        # "a <word> WhatsApp <noun or clause>" is what the message says
+        (message, {"to": "Sam", "text": "Try this one instead"}, "send Sam a good WhatsApp alternative"),
+        (message, {"to": "Sam", "text": "A new feature is out"}, "text Sam a new WhatsApp feature is out"),
+        (message, {"to": "Sam", "text": "Here is a trick"}, "text Sam a cool WhatsApp trick"),
+        (message, {"to": "Sam", "text": "New stickers"}, "send Sam a new WhatsApp sticker pack"),
+        (message, {"to": "Sam", "text": "You will laugh"}, "text Sam a funny WhatsApp story"),
         # "to <verb>" after the person is what they are asked to do
         (message, {"to": "Sam", "text": "Call me"}, "tell Sam to call me on WhatsApp"),
         (message, {"to": "Sam", "text": "Add me please"}, "message Sam to add me to the WhatsApp group"),
