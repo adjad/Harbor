@@ -165,6 +165,7 @@ class _Runtime:
     backfill_again: bool = False
     history_calls: deque = field(default_factory=deque)
     truncated: int = 0                  # chats left out of the picker past MAX_CHANNELS
+    unreadable: set = field(default_factory=set)     # picked chats Slack refused on the last read
 
 
 class SlackAdapter(PlatformAdapter):
@@ -325,6 +326,9 @@ class SlackAdapter(PlatformAdapter):
         if rt.truncated:
             parts.append(f"Slack lists more chats than the picker holds; {rt.truncated} aren't "
                          "shown. Every chat you picked is kept.")
+        if rt.unreadable and rt.unreadable & selection.selected(PLATFORM):
+            parts.append("Slack won't let Harbor read some chats you picked, such as ones you "
+                         "left or that were archived or deleted.")
         if rt.missing:
             parts.append("Add these user scopes to your Slack app and reinstall it: "
                          + ", ".join(sorted(rt.missing)) + ".")
@@ -639,6 +643,7 @@ class SlackAdapter(PlatformAdapter):
         from service.platforms import store
         rt = self._rt
         ok = True
+        unreadable = set()
         for channel_id in sorted(selection.selected(PLATFORM)):
             if rt.conn is None:
                 return False
@@ -650,8 +655,7 @@ class SlackAdapter(PlatformAdapter):
                 return False   # quietly: the next cycle continues where this stopped
             except RateLimited as err:
                 await self._sleep(min(err.retry_after, MAX_BACKOFF_S))
-                ok = False
-                break
+                return False
             except (NotDispatched, DispatchUnknown):
                 store.mark_unavailable(PLATFORM, "Slack couldn't be reached", "network")
                 return False
@@ -662,10 +666,14 @@ class SlackAdapter(PlatformAdapter):
                 elif err.code in AUTH_ERRORS:
                     store.mark_unavailable(PLATFORM, self._token_problem("user", err.code), "auth")
                     return False
+                else:
+                    unreadable.add(channel_id)
                 ok = False   # not_in_channel, channel_not_found...: skip that one
             await self._sleep(0.5)   # gentle on Slack and on the Mac
-        if ok:
-            store.mark_ready(PLATFORM)
+        # A picked chat Slack refuses (left, deleted, a scope missing: named in
+        # status) holds back none of the others: what could be read is current.
+        rt.unreadable = unreadable
+        store.mark_ready(PLATFORM)
         return ok
 
     # -- listening ----------------------------------------------------------

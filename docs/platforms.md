@@ -1019,6 +1019,10 @@ covered by Slack's [API Terms of Service](https://slack.com/terms-of-service/api
     thread left out by the 5-thread limit is read by a later pass. A chat
     unpicked and picked again (unpicking erased its messages) is read afresh
     over its whole window.
+  - A picked chat Slack refuses to read (one you left, or that was archived
+    or deleted, or a missing scope) is skipped and named in the status. The
+    other chats are still read, and Slack becomes ready. A rate limit holds
+    readiness back until a pass gets through.
   - Thread replies count as messages in their channel. Edits replace the
     stored text. Deletes that arrive over Socket Mode remove the message
     (`store.remove`). Polling can't see a delete, so a message deleted while

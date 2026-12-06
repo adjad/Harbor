@@ -642,6 +642,48 @@ def test_a_thread_left_out_by_the_per_pass_cap_is_read_by_a_later_pass(tokens):
     assert {"answer 0", "more 1", "more 5"} <= texts
 
 
+@pytest.mark.parametrize("code", ["channel_not_found", "not_in_channel", "missing_scope"])
+def test_a_picked_chat_slack_refuses_holds_back_none_of_the_others(tokens, code):
+    # A picked chat the owner left, or one deleted or archived, stays picked
+    # ("Not found"). It is skipped and named in the status; the chats that
+    # were read are ready to ask about.
+    fake = FakeSlack()
+    fake.history = {"C0GEN": [msg("C0GEN", 300, "standup moved to 10")]}
+
+    def history(params, kind, request):
+        if params["channel"] == "G0SEC":
+            return {"ok": False, "error": code, "needed": "groups:history"}
+        return fake.r_conversations_history(params, kind, request)
+    fake.routes["conversations.history"] = history
+    adapter, _ = make(fake)
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN", "G0SEC"])
+        await adapter._read_picked(store.add)
+        await adapter._read_picked(store.add)
+    asyncio.run(run())
+    assert [m.text for m in store.messages("slack")] == ["standup moved to 10"]
+    assert store.sync_state("slack") == "ready"
+    detail = adapter.status().detail
+    if code == "missing_scope":
+        assert "groups:history" in detail and "won't let" not in detail
+    else:
+        assert "won't let Harbor read some chats you picked" in detail
+
+
+def test_a_rate_limited_pass_still_holds_back_readiness(tokens):
+    fake = FakeSlack()
+    fake.routes["conversations.history"] = {"ok": False, "error": "ratelimited",
+                                            "_status": 429, "_headers": {"retry-after": "120"}}
+    adapter, _ = make(fake)
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN"])
+        return await adapter._read_picked(store.add)
+    assert asyncio.run(run()) is False
+    assert store.sync_state("slack") == "syncing"
+
+
 @pytest.mark.parametrize("while_connected", [True, False])
 def test_a_chat_unpicked_and_picked_again_gets_its_history_back(tokens, slack_in_registry,
                                                                 while_connected):
