@@ -235,9 +235,11 @@ struct ResearchView: View {
                                 }
                             }
                         }
-                        Button { model.subquestions.append("") } label: {
-                            Label("Add question", systemImage: "plus")
-                        }.buttonStyle(.plain).foregroundStyle(Theme.textSecondary)
+                        if model.subquestions.count < ResearchModel.maxSubquestions {
+                            Button { model.subquestions.append("") } label: {
+                                Label("Add question", systemImage: "plus")
+                            }.buttonStyle(.plain).foregroundStyle(Theme.textSecondary)
+                        }
                     }
                 }
                 labeled("Sources (optional)") {

@@ -128,13 +128,37 @@ final class ResearchModel: ObservableObject {
         }
     }
 
+    /// The most subquestions the service researches, and the longest one it keeps
+    /// whole (service/research/orchestrator.py's _normalize_plan).
+    static let maxSubquestions = 6
+    static let maxQuestionLength = 400
+
+    /// Why the edited plan can't be sent as it stands, or nil. The service refuses
+    /// more than six questions and shortens a longer one, so say so here instead.
+    static func planProblem(objective: String, questions: [String]) -> String? {
+        let trimmed = questions.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let count = trimmed.filter { !$0.isEmpty }.count
+        guard !objective.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, count >= 2 else {
+            return "The plan needs an objective and at least two subquestions."
+        }
+        if count > maxSubquestions {
+            return "The plan can have at most \(maxSubquestions) subquestions."
+        }
+        if let index = trimmed.firstIndex(where: { question in
+            question.split(whereSeparator: { character in character.isWhitespace })
+                .joined(separator: " ").unicodeScalars.count > maxQuestionLength
+        }) {
+            return "Subquestion \(index + 1) is too long. Keep it to \(maxQuestionLength) characters or fewer."
+        }
+        return nil
+    }
+
     func start() {
         guard !jobId.isEmpty, phase == .awaitingApproval, !actionInProgress else { return }
         let cleanQuestions = subquestions.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        guard !objective.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              cleanQuestions.count >= 2 else {
-            errorText = "The plan needs an objective and at least two subquestions."
+        if let problem = Self.planProblem(objective: objective, questions: subquestions) {
+            errorText = problem
             return
         }
         status = "Saving plan…"; errorText = ""

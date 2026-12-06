@@ -1502,6 +1502,82 @@ class PlanFallbackLeniencyTests(unittest.TestCase):
         plan = _normalize_plan({"subquestions": "not even a list"}, "topic", "quick")
         self.assertEqual(plan["subquestions"], _fallback_plan("topic", "quick")["subquestions"])
 
+    def test_an_over_long_question_is_shortened_not_dropped(self):
+        long_question = "How do tide pool snails survive " + "the long dry hours at low tide " * 15 + "?"
+        self.assertGreater(len(long_question), 400)
+        raw = {"subquestions": [{"id": "Q1", "question": long_question},
+                                {"id": "Q2", "question": "Which snails live highest on the rocks?"}]}
+        plan = _normalize_plan(raw, "Tide pools", "standard")
+        questions = [q["question"] for q in plan["subquestions"]]
+        self.assertEqual(questions, [" ".join(long_question.split())[:400],
+                                     "Which snails live highest on the rocks?"])
+
+    def test_spaces_beyond_400_characters_do_not_drop_a_question(self):
+        spaced = "Which   tide pool animals   " * 15 + "are most common?"
+        self.assertGreater(len(spaced), 400)
+        self.assertLessEqual(len(" ".join(spaced.split())), 400)
+        raw = {"subquestions": [spaced, "Where do sea stars hide at low tide?"]}
+        plan = _normalize_plan(raw, "Tide pools", "standard")
+        self.assertEqual([q["question"] for q in plan["subquestions"]],
+                         [" ".join(spaced.split()), "Where do sea stars hide at low tide?"])
+
+
+class PlanEditTests(unittest.TestCase):
+    """The person's own edits are never silently cut to six or swapped for the
+    template questions: an edit the service can't keep is refused."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = ResearchStore(Path(self.tmp.name) / "research.db")
+        self.manager = ResearchManager(self.store)
+        self.plan = _normalize_plan({"subquestions": ["Where do hermit crabs find shells?",
+                                                      "What do anemones eat?"]},
+                                    "Tide pools", "deep")
+        self.job = self.store.create_job("Tide pools", self.plan, state="awaiting_approval")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def edit(self, questions):
+        return {"title": "Tide pools", "objective": "Tide pools", "depth": "deep",
+                "subquestions": [{"id": f"Q{i}", "question": q} for i, q in enumerate(questions, 1)],
+                "allowed_domains": [], "blocked_domains": []}
+
+    def test_six_edited_questions_are_kept_as_written(self):
+        questions = [f"Which tide pool animal number {i} is most common?" for i in range(1, 7)]
+        detail = self.manager.update_plan(self.job["id"], self.edit(questions))
+        self.assertEqual([q["question"] for q in detail["plan"]["subquestions"]], questions)
+
+    def test_a_seventh_question_is_refused_not_dropped(self):
+        questions = [f"Which tide pool animal number {i} is most common?" for i in range(1, 8)]
+        with self.assertRaises(ValueError):
+            self.manager.update_plan(self.job["id"], self.edit(questions))
+        self.assertEqual(self.store.get_job(self.job["id"])["plan"], self.plan)
+
+    def test_an_edit_left_with_one_question_is_refused_not_replaced(self):
+        for questions in (["What do anemones eat?", "   "], ["What do anemones eat?", 42]):
+            with self.subTest(questions=questions):
+                with self.assertRaises(ValueError):
+                    self.manager.update_plan(self.job["id"], self.edit(questions))
+                self.assertEqual(self.store.get_job(self.job["id"])["plan"], self.plan)
+
+    def test_an_over_long_edited_question_is_kept_shortened(self):
+        long_question = "Why do tide pool snails cluster " + "in the shade of the rocks " * 20 + "?"
+        detail = self.manager.update_plan(self.job["id"], self.edit([long_question, "What do anemones eat?"]))
+        self.assertEqual([q["question"] for q in detail["plan"]["subquestions"]],
+                         [" ".join(long_question.split())[:400], "What do anemones eat?"])
+
+    def test_the_endpoint_answers_a_refused_edit_with_422(self):
+        from fastapi import HTTPException
+        from service import main
+        questions = [f"Which tide pool animal number {i} is most common?" for i in range(1, 8)]
+        with patch.object(main, "research_manager", self.manager):
+            with self.assertRaises(HTTPException) as refused:
+                asyncio.run(main.research_plan(self.job["id"], {"plan": self.edit(questions)}))
+        self.assertEqual(refused.exception.status_code, 422)
+        self.assertEqual(self.store.get_job(self.job["id"])["plan"], self.plan)
+
 
 class ReportRenderingTests(unittest.TestCase):
     def test_report_title_does_not_get_an_empty_section_warning(self):

@@ -5922,7 +5922,10 @@ async def research_get(job_id: str) -> dict[str, Any]:
 @app.patch("/research/jobs/{job_id}/plan")
 async def research_plan(job_id: str, body: dict[str, Any]) -> dict[str, Any]:
     _research_job_or_404(job_id)
-    return research_manager.update_plan(job_id, body.get("plan") or body)
+    try:
+        return research_manager.update_plan(job_id, body.get("plan") or body)
+    except ValueError as exc:  # an edit the service would otherwise cut or replace
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.patch("/research/jobs/{job_id}/domains")

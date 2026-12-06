@@ -195,9 +195,13 @@ def _fallback_plan(prompt: str, depth: str = "standard") -> dict:
             "max_model_calls": _MODEL_CALL_BUDGET_BY_DEPTH[depth], **budgets}
 
 
-def _normalize_plan(raw: Any, prompt: str, depth: str) -> dict:
+def _normalize_plan(raw: Any, prompt: str, depth: str, *, edited: bool = False) -> dict:
+    """`edited`: the person's own plan from the editor. Questions it can't keep
+    (more than six, or fewer than two usable) raise ValueError, never the fallback."""
     fallback = _fallback_plan(prompt, depth)
     if not isinstance(raw, dict):
+        if edited:
+            raise ValueError("The plan must be an object.")
         return fallback
     # Each subquestion is validated INDIVIDUALLY and a bad one is skipped, not
     # fatal. A single malformed item (wrong key, a bare string, a null field)
@@ -207,9 +211,14 @@ def _normalize_plan(raw: Any, prompt: str, depth: str) -> dict:
     # vaccinations" run: one bad item dropped four good ones.
     normalized = []
     raw_questions = raw.get("subquestions")
+    if edited and isinstance(raw_questions, list) and len(raw_questions) > 6:
+        raise ValueError("A research plan can have at most 6 subquestions.")
     if isinstance(raw_questions, list):
         for i, row in enumerate(raw_questions[:6], 1):
             candidate = row if isinstance(row, dict) else {"question": row}
+            if isinstance(candidate.get("question"), str):
+                # Shortened, not dropped: an over-long question is still the one asked.
+                candidate = {**candidate, "question": " ".join(candidate["question"].split())[:400]}
             try:
                 sq = SubquestionDraft.model_validate(candidate)
             except ValidationError:
@@ -218,6 +227,8 @@ def _normalize_plan(raw: Any, prompt: str, depth: str) -> dict:
             if question:
                 normalized.append({"id": f"Q{i}", "question": question[:400]})
     if len(normalized) < 2:
+        if edited:
+            raise ValueError("A research plan needs at least two subquestions.")
         normalized = fallback["subquestions"]
     chosen = str(raw.get("depth") or depth).lower()
     if chosen not in {"quick", "standard", "deep"}:
@@ -679,7 +690,8 @@ class ResearchManager:
         job = self.store.get_job(job_id)
         if not job:
             raise KeyError(job_id)
-        normalized = _normalize_plan(plan, job["prompt"], str(plan.get("depth") or "standard"))
+        normalized = _normalize_plan(plan, job["prompt"], str(plan.get("depth") or "standard"),
+                                     edited=True)
         self.store.update_job(job_id, plan=normalized)
         self.store.event(job_id, "plan", {"plan": normalized, "edited": True})
         return self.detail(job_id)
