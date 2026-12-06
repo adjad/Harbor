@@ -1880,7 +1880,8 @@ def note_items(*, own: str | None = None, counts: dict | None = None) -> list[di
         return []
     items = []
     for row in snapshot.records:
-        for index, line in enumerate(str(row.get("body") or "").splitlines()):
+        same: dict[str, int] = {}          # a to-do's words -> how many earlier lines had them
+        for line in str(row.get("body") or "").splitlines():
             match = _TODO_LINE.match(line)
             if not match:
                 continue
@@ -1895,7 +1896,11 @@ def note_items(*, own: str | None = None, counts: dict | None = None) -> list[di
                     return items
                 note_cut(counts, own, "notes")
                 continue
-            ident = f"{row.get('reference')}:{index}"
+            # Keyed by the words, not the line number: a line added or deleted above must
+            # not hand this to-do's id, and its done mark, to the line that takes its place.
+            words = quote.casefold()
+            same[words] = same.get(words, 0) + 1
+            ident = f"{row.get('reference')}:{words}:{same[words]}"
             items.append(dict(id="notes:" + _digest(ident), source="notes", account=own, raw_account="",
                               who=clean(row.get("title"), 80), title=quote, text=quote, lines=[quote],
                               received_ts=None, replied=False, ref={"kind": "note", "reference": row.get("reference")},
