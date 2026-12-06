@@ -1,5 +1,7 @@
 """Local Today endpoints. No source writes, model calls, or outbound effects."""
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from service.assistant.store import assistant_store
@@ -209,10 +211,24 @@ def week_day(day: str, timezone: str, now: float) -> dict:
         if end > cursor:
             minutes += end - max(start, cursor)
             cursor = end
+    zone = ZoneInfo(timezone)
+
+    def clock(t: float, up: bool) -> int:
+        # The minute on the day's clock face, which is what the app draws against: on a
+        # daylight-saving day the time elapsed since midnight is an hour off it. 24:00 at the end.
+        if t >= hi:
+            return 24 * 60
+        at = datetime.fromtimestamp(t, zone)
+        return at.hour * 60 + at.minute + (1 if up and (at.second or at.microsecond) else 0)
+    rows = []
+    for s, e, k in sorted(spans):
+        a, b = clock(s, False), clock(e, True)
+        if b <= a:  # wholly inside the repeated hour of a fall-back night: keep its length
+            b = min(24 * 60, a + int(-(-(e - s) // 60)))
+        rows.append([a, b, k])
     return {"day": day, "calendar_ready": True, "on_clock": len(spans),
             "on_clock_minutes": int(minutes // 60), "due": len(plan["deadlines"]),
-            "all_day": len(plan["all_day"]),
-            "spans": [[int((s - lo) // 60), int(-(-(e - lo) // 60)), k] for s, e, k in sorted(spans)]}
+            "all_day": len(plan["all_day"]), "spans": rows}
 
 
 @router.get("/week")
