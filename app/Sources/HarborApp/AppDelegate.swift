@@ -772,8 +772,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         setupModel.show(in: "first-run")
         // "Harbor is ready" is promised only for when the person isn't looking at
-        // this window (FirstRunSetup.notifiesReady).
-        if setupModel.status?.canAnswer != true { notifyWhenReady() }
+        // this window (FirstRunSetup.notifiesReady), and only during setup: opened
+        // later (Permissions…, Change Setup…) nothing has read the status yet.
+        if FirstRunSetup.isUnfinished({ defaults.bool(forKey: $0) }), setupModel.status?.canAnswer != true { notifyWhenReady() }
         NSApp.activate(ignoringOtherApps: true)
         win.makeKeyAndOrderFront(nil)
     }
@@ -839,15 +840,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func finishFirstRun(asking prompt: String? = nil) {
         firstRunFinishing = true
         let ready = setupModel.status?.canAnswer == true
+        // Read before the window closes: its close is what marks setup done.
+        let setupUnfinished = FirstRunSetup.isUnfinished({ UserDefaults.standard.bool(forKey: $0) })
         // Finishing setup answers everything the first Brief waits on; without
         // the model yet, the readiness watch asks for it when the model arrives.
         // (Done in Permissions… opened later is not setup, and owes nothing.)
-        if FirstRunSetup.isUnfinished({ UserDefaults.standard.bool(forKey: $0) }) { oweFirstBrief() }
+        if setupUnfinished { oweFirstBrief() }
         settleFirstBrief(canAnswer: ready)
         firstRunWindow?.close()
         // Not ready yet: the quiet cue (a line on Ask) carries the download in the
-        // notch, and a notification says when Harbor can answer.
-        if !ready {
+        // notch, and a notification says when Harbor can answer. Not after setup:
+        // `ready` is only unknown there, and nothing is downloading.
+        if !ready, setupUnfinished {
             if model.setupCard == .hidden || model.setupCard == .ready { model.setupCard = .later }
             notifyWhenReady()
         }
@@ -895,8 +899,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard ending == .closedEarly else { return }
         // An early close opens nothing by itself: the notch keeps its quiet setup
         // cue, the Dock or Continue setup brings the window back at this step, and
-        // "Harbor is ready" follows once the model has arrived.
-        if !canAnswer {
+        // "Harbor is ready" follows once the model has arrived. Permissions… closed
+        // after setup is none of that.
+        if !canAnswer, FirstRunSetup.isUnfinished({ defaults.bool(forKey: $0) }) {
             if model.setupCard == .hidden || model.setupCard == .ready { model.setupCard = .later }
             notifyWhenReady()
         }
