@@ -114,6 +114,47 @@ def test_an_account_whose_body_read_skipped_messages_counts_all_its_headers(cach
     assert "Urgent: sign by 5pm" in [r["subject"] for r in E.attention_mail_rows(snapshot(rows), now=NOW)]
 
 
+def test_a_mail_index_header_does_not_repeat_a_message_the_snapshot_has(caches, monkeypatch):
+    # With Mail closed, headers come from Mail's own index and carry its numeric
+    # message id, never the RFC Message-ID the snapshot row has. For an account
+    # whose body read skipped messages, every header counted, so the same email
+    # was listed twice: once from the snapshot, once from its header.
+    rows = [snap_row(NOW - 600, "Budget review", "<w1@work.example>", "Can you review the budget today?"),
+            snap_row(NOW - 7200, "Notes", "<w3@work.example>", "Notes attached.")]
+    headers = "\n".join([
+        # The snapshot's own two messages, under Mail's numeric ids.
+        header_line(NOW - 600, "Work", "acct-work", "Rosa Vintner", "rosa@work.example",
+                    "-4412345678901234567", "Budget review"),
+        header_line(NOW - 7200, "Work", "acct-work", "Rosa Vintner", "rosa@work.example",
+                    "2209876543210987654", "Re: Notes"),
+        # A message the body read skipped, and one under the same subject a minute
+        # later: both their own emails.
+        header_line(NOW - 3600, "Work", "acct-work", "Rosa Vintner", "rosa@work.example",
+                    "-1234567890123456789", "Urgent: sign by 5pm"),
+        header_line(NOW - 540, "Work", "acct-work", "Rosa Vintner", "rosa@work.example",
+                    "3456789012345678901", "Budget review"),
+    ])
+    caches(headers=headers)
+    monkeypatch.setattr(E, "_raw_reference_scan", {"account_status": [
+        {"id": "acct-work", "state": "skipped_messages", "complete": False, "read": 2, "skipped": 1}]})
+    got = [(r["subject"], r["_origin"]) for r in E.attention_mail_rows(snapshot(rows), now=NOW)]
+    assert got == [("Budget review", "header"), ("Budget review", "snapshot"),
+                   ("Urgent: sign by 5pm", "header"), ("Notes", "snapshot")]
+    # The Brief's selection sees the email once.
+    caches(headers="\n".join(headers.split("\n")[:3]))
+    picked = [row["subject"] for row, _ in dw.important_email_rows(snapshot(rows), now=NOW)]
+    assert picked.count("Budget review") == 1, picked
+
+
+def test_two_index_headers_of_one_message_are_one_row(caches, monkeypatch):
+    line = header_line(NOW - 900, "Work", "acct-work", "Rosa Vintner", "rosa@work.example",
+                       "-4412345678901234567", "Budget review")
+    caches(headers=line + "\n" + line)
+    monkeypatch.setattr(E, "_raw_reference_scan", {})
+    rows = E.attention_mail_rows(None, now=NOW)
+    assert [(r["subject"], r["_origin"]) for r in rows] == [("Budget review", "header")]
+
+
 def test_rows_given_directly_are_read_as_given(caches):
     caches(headers=header_line(NOW - 60, "Home", "acct-home", "Theo Marsh", "theo@friends.example",
                                "<x@friends.example>", "Urgent: call me"))

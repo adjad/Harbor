@@ -2373,7 +2373,8 @@ def _one_row_per_message(rows: list[dict]) -> list[dict]:
     """The same email reaches Harbor through Mail's snapshot, the body cache and
     the headers, and through Mail and Gmail for one mailbox: keep one, the copy
     with a body first, then the snapshot's. Copies match by RFC Message-ID, and
-    a header without one by sender, subject and minute."""
+    a header without one by sender, subject and minute. Mail's own index gives
+    only a numeric id, which never equals the snapshot's RFC id: that is no id."""
     def rank(row):
         return (bool(row.get("body")), _ORIGIN_RANK.get(row.get("_origin"), 0))
 
@@ -2385,7 +2386,7 @@ def _one_row_per_message(rows: list[dict]) -> list[dict]:
     best: dict[str, dict] = {}
     without: list[dict] = []
     for row in rows:
-        key = _norm_mid(row.get("message_id") or "")
+        key = _rfc_mid(row)
         if not key:
             without.append(row)
         elif key not in best or rank(row) > rank(best[key]):
