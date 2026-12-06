@@ -190,6 +190,38 @@ def test_conversions() -> None:
           convert_units(3, "flurbs", "kg").startswith("(error"))
 
 
+def test_window_zoom() -> None:
+    print("\nzoom fills the screen instead of entering full screen")
+    # "zoom (maximize)" clicked `button 2` of the window: the green button, which on
+    # most windows enters full screen in a new Space. It now sets the window to the
+    # visible frame of its screen, as tiling does with half of it. No script runs.
+    import subprocess
+    from service.tools import window_tools
+    ran: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        ran.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    real = window_tools.subprocess.run
+    window_tools.subprocess.run = fake_run
+    try:
+        said = window_tools.window_control("zoom")
+        zoom = ran[-1][-1]
+        window_tools.window_control("left")
+        left = ran[-1][-1]
+        named = window_tools.window_control("zoom", "Safari")
+    finally:
+        window_tools.subprocess.run = real
+    check("zoom clicks no positional button", "button" not in zoom, zoom)
+    check("zoom uses the screen's visible frame", "visibleFrame" in zoom and "NSScreen" in zoom, zoom)
+    check("zoom fills the visible frame",
+          "set position of win to {vx, vy}" in zoom and "set size of win to {vw, vh}" in zoom, zoom)
+    check("zoom says what it did", said == "Zoomed the front window.", said)
+    check("a named app's window is zoomed", named == "Zoomed the Safari window."
+          and 'front window of process "Safari"' in ran[-1][-1], named)
+    check("tiling still takes half", "set size of win to {vw / 2, vh}" in left, left)
+
+
 def test_world_time() -> None:
     print("\nthe clock")
     out = world_time()
@@ -340,6 +372,7 @@ def main() -> int:
     test_duration_parsing()
     test_calculate()
     test_conversions()
+    test_window_zoom()
     test_world_time()
     asyncio.run(test_routes_reach_the_new_tools())
     print(f"\n{PASS} passed, {FAIL} failed")

@@ -98,7 +98,10 @@ def list_running_apps() -> str:
 
 
 def _tile_script(target: str, action: str) -> str:
-    x_expr = "vx" if action == "left" else "vx + vw / 2"
+    """Moves the window to the left or right half of its screen's visible frame,
+    or for "zoom" to all of it."""
+    x_expr = "vx" if action in ("left", "zoom") else "vx + vw / 2"
+    w_expr = "vw" if action == "zoom" else "vw / 2"
     return (
         'use framework "AppKit"\n'
         'use scripting additions\n'
@@ -139,7 +142,7 @@ def _tile_script(target: str, action: str) -> str:
         'end try\n'
         'tell application "System Events"\n'
         f'  set position of win to {{{x_expr}, vy}}\n'
-        '  set size of win to {vw / 2, vh}\n'
+        f'  set size of win to {{{w_expr}, vh}}\n'
         'end tell')
 
 
@@ -174,31 +177,34 @@ def window_control(action: str, app: str = "") -> str:
     target = (f"process {_as_str(app.strip())}" if app.strip()
               else "(first application process whose frontmost is true)")
 
-    if action in ("left", "right"):
+    if action in ("left", "right", "zoom"):
         # Tiling has no AppleScript verb; it is a position+size write on the
         # window. The target is the VISIBLE frame of the screen the window is
         # on (menu bar, notch and Dock already excluded, any monitor), not a
         # fixed menu-bar height on the main display. Cocoa measures y from the
         # bottom of the main screen and System Events from its top, so the
         # script converts. If the screen lookup fails it falls back to the
-        # main display's bounds minus a standard menu bar.
+        # main display's bounds minus a standard menu bar. Zoom is the same
+        # write over the whole visible frame: the green title-bar button it
+        # used to click enters full screen on most windows instead.
         script = _tile_script(target, action)
         p = _osa(script)
         if (e := _guard(p)) is not None:
             return e
+        if action == "zoom":
+            return f"Zoomed the {'front' if not app.strip() else app.strip()} window."
         return f"Tiled the window to the {action} half."
 
     verb = {
         "close": 'click button 1 of front window of {t}',
         "minimize": 'set value of attribute "AXMinimized" of front window of {t} to true',
-        "zoom": 'click button 2 of front window of {t}',
         "fullscreen": 'set value of attribute "AXFullScreen" of front window of {t} to true',
         "exit_fullscreen": 'set value of attribute "AXFullScreen" of front window of {t} to false',
     }[action]
     p = _osa(f'tell application "System Events"\n  {verb.format(t=target)}\nend tell')
     if (e := _guard(p)) is not None:
         return e
-    said = {"close": "Closed", "minimize": "Minimized", "zoom": "Zoomed",
+    said = {"close": "Closed", "minimize": "Minimized",
             "fullscreen": "Entered full screen for", "exit_fullscreen": "Exited full screen for"}
     return f"{said[action]} the {'front' if not app.strip() else app.strip()} window."
 
