@@ -556,8 +556,12 @@ async def fetch_account(http: httpx.AsyncClient, account: str) -> dict:
             "tasks_truncated": tasks_truncated}
 
 
-async def refresh_account(account: str, *, transport: httpx.AsyncBaseTransport | None = None) -> int:
-    """Read one account's lists and open tasks and replace its cache. Returns the count."""
+async def refresh_account(account: str, *, transport: httpx.AsyncBaseTransport | None = None,
+                          keep_schedule: bool = False) -> int:
+    """Read one account's lists and open tasks and replace its cache. Returns the count.
+    With `keep_schedule` (Ask's bounded read), a read cancelled before it saved leaves the
+    time of the last attempt as it was, so the background pass still runs on time; after
+    a failure the new time stays, holding the next searches off."""
     account = account.strip().lower()
     item = G.connected_accounts().get(account)
     if item is None or not account_settings(account)["enabled"] or not can_read(account, item):
@@ -565,7 +569,8 @@ async def refresh_account(account: str, *, transport: httpx.AsyncBaseTransport |
         return 0
     async with _account_lock(account):
         state = _status.setdefault(account, {})
-        state["attempted"] = time.time()
+        before = state.get("attempted", 0)
+        stamp = state["attempted"] = time.time()
         generation = _generation.get(account, 0)
         try:
             with G.bound_account(account):
@@ -594,6 +599,10 @@ async def refresh_account(account: str, *, transport: httpx.AsyncBaseTransport |
         except OSError as exc:
             state["error"] = f"Harbor couldn't save the Google Tasks copy ({type(exc).__name__})"
             return 0
+        except asyncio.CancelledError:
+            if keep_schedule and not state.get("error") and state.get("attempted") == stamp:
+                state["attempted"] = before
+            raise
         state.update(error="", scope_lost=False)
     await _publish_changed()
     return len(fetched["tasks"])
@@ -633,7 +642,7 @@ async def refresh_if_stale(max_age: float = 120.0, timeout: float = 3.0) -> None
 
     async def one(account: str) -> None:
         try:
-            await asyncio.wait_for(refresh_account(account), timeout)
+            await asyncio.wait_for(refresh_account(account, keep_schedule=True), timeout)
         except asyncio.TimeoutError:
             pass
         except Exception:  # noqa: BLE001 — the cached copy still answers

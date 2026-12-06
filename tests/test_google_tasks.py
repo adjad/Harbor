@@ -812,6 +812,36 @@ def test_google_unreachable_keeps_the_copy_says_so_and_does_not_hold_ask(world):
     assert world["fake"].calls[calls:] == [], "no Google call while the last one just failed"
 
 
+def test_a_search_read_that_runs_out_of_time_keeps_the_background_schedule(world):
+    # Ask's bounded read gives up after its timeout; it read nothing, so it must not push the
+    # background pass (TASKS_EVERY after the last attempt) back by another five minutes.
+    refresh(PAT, SAM)
+    long_ago = time.time() - 600
+    for account in (PAT, SAM):
+        T._load()["accounts"][account]["synced_at"] = long_ago
+        T._status[account]["attempted"] = long_ago
+    world["fake"].gate = asyncio.Event()             # Google is slow: every task listing waits
+    started = time.monotonic()
+    asyncio.run(T.refresh_if_stale(timeout=0.05))
+    assert time.monotonic() - started < 1.0
+    assert T._status[PAT]["attempted"] == long_ago and not T._status[PAT].get("error")
+    world["fake"].gate = None
+    calls = len(world["fake"].calls)
+    asyncio.run(T.refresh_due(G.connected_accounts()))
+    assert ("GET", "users/@me/lists") in world["fake"].calls[calls:], "the background pass still reads"
+    assert time.time() - T._account_cache(PAT)["synced_at"] < 60
+    # After a failure the new try's time is kept: it holds the next searches off.
+    T._load()["accounts"][PAT]["synced_at"] = long_ago
+    T._status[PAT].update(error="Google Tasks could not be reached; try again when online", attempted=long_ago)
+    world["fake"].gate = asyncio.Event()
+    asyncio.run(T.refresh_if_stale(timeout=0.05))
+    assert T._status[PAT]["attempted"] > long_ago
+    world["fake"].gate = None
+    calls = len(world["fake"].calls)
+    asyncio.run(T.refresh_if_stale())
+    assert ("GET", "users/@me/lists") not in world["fake"].calls[calls:]
+
+
 def test_an_expired_sign_in_withholds_its_frozen_copy_from_the_day_and_brief(world, monkeypatch, tmp_path):
     from service.assistant import brief
     from service.assistant import daily_workspace as dw
