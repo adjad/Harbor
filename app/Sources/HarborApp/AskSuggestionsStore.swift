@@ -103,10 +103,18 @@ struct AskSuggestionsDiskCache: Sendable {
         Self.queue.async {
             let folder = url.deletingLastPathComponent()
             guard FileManager.default.fileExists(atPath: folder.path) else { return }
+            // Plain open/write/rename: FileManager.createFile stages its write in a
+            // folder of its own, which a sandboxed check (and nothing here) needs.
             let temporary = folder.appendingPathComponent("." + Self.fileName + ".tmp")
-            guard FileManager.default.createFile(atPath: temporary.path, contents: data,
-                                                 attributes: [.posixPermissions: 0o600]) else { return }
-            if rename(temporary.path, url.path) != 0 { try? FileManager.default.removeItem(at: temporary) }
+            let fd = open(temporary.path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o600)
+            guard fd >= 0 else { return }
+            let written = data.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+            fchmod(fd, 0o600)
+            close(fd)
+            guard written == data.count, rename(temporary.path, url.path) == 0 else {
+                unlink(temporary.path)
+                return
+            }
         }
     }
 
