@@ -23,8 +23,13 @@ _READ_REPORT = re.compile(
     r"|(?:(?-i:\b[A-Z])\w+|\b(?:she|he|they|who))\s+(?:replied|responded|answered|wrote\s+back|read\s+it|opened\s+it)\b"
     r"|\bby\s+(?:(?!harbor\b)(?-i:[A-Z])\w+|(?:your|his|her|their)\s+\w+)", re.I)
 # "I've scheduled it for noon" after one of these is the booking itself.
-_CALENDAR_WRITES = frozenset({"add_calendar_event", "update_event", "commit_private_meeting"})
+_BOOKING_WRITES = frozenset({"add_calendar_event", "update_event", "commit_private_meeting",
+                             "add_reminder", "update_reminder"})
 _MESSAGE_NOUN = r"\b(?:message|email|text|report|summary)\b"
+# A clause joined by "and" with another past-tense verb is another action: in
+# "I've scheduled the call and added the email thread to its notes" the email
+# is not what was scheduled.
+_ANOTHER_ACTION = re.compile(r"\band\s+(?:also\s+)?(?!scheduled\b|queued\b)\w+ed\b", re.I)
 
 
 def verify_delivery_claims(text: str, outcomes: list) -> str:
@@ -64,15 +69,18 @@ def verify_delivery_claims(text: str, outcomes: list) -> str:
                             and _READ_REPORT.search(sentence, claim.end())):
                         continue
                     claims.add(effect)
-                    if effect == "scheduled" and re.search(_MESSAGE_NOUN + r"|\bqueued\b", sentence, re.I):
+                    if effect == "scheduled" and any(
+                            re.search(r"\b(?:scheduled|queued)\b", clause, re.I)
+                            and re.search(_MESSAGE_NOUN + r"|\bqueued\b", clause, re.I)
+                            for clause in _ANOTHER_ACTION.split(sentence)):
                         scheduled_message = True
     successful = {outcome.effect for _, outcome in outcomes if outcome.status == "succeeded"}
     missing = claims - successful
     if ("scheduled" in missing and not scheduled_message
-            and any(name in _CALENDAR_WRITES and outcome.status == "succeeded" for name, outcome in outcomes)
+            and any(name in _BOOKING_WRITES and outcome.status == "succeeded" for name, outcome in outcomes)
             and not any(outcome.effect == "scheduled" for _, outcome in outcomes)):
-        # Only "it/this/that" was scheduled, a calendar write succeeded and no
-        # scheduled send was tried: the claim is the booking.
+        # Only "it/this/that" was scheduled, a calendar or reminder write
+        # succeeded and no scheduled send was tried: the claim is the booking.
         missing.discard("scheduled")
     if not missing:
         return text
