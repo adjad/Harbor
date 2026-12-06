@@ -10,6 +10,8 @@ decorator already sets retrieval_description is left alone.
 """
 from __future__ import annotations
 
+from service.platforms.base import chat_app_names
+
 PINS = {
     'get_upcoming': (
         "Read the user's upcoming schedule — calendar events, meetings, "
@@ -182,6 +184,19 @@ PINS = {
         "right after creating a reminder, omit title and the most recently created "
         "reminder is updated. Supply either when_iso for an exact new time or day="
         "'today'/'tomorrow' to keep its existing time of day on that date."
+    ),
+    # The connected chat apps keep the text routing was validated on (PR #39),
+    # so trimming what the model reads moves no lexical rank or embedding.
+    # They name the chat apps this build has (service/build_features.py): the
+    # same text as before in a build with WhatsApp, and no WhatsApp without.
+    'view_chats': (
+        f"Read the {chat_app_names()} chats the user picked: exact text, newest last. `app` "
+        "required. iMessage/SMS is view_messages, not this."
+    ),
+    'send_chat': (
+        f"Send a {chat_app_names()} message to a chat the user picked; always confirmed first. "
+        "`app` required. Full text once in `text`, short, in the user's voice. iMessage/SMS is "
+        "send_message, not this."
     ),
 }
 

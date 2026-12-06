@@ -258,8 +258,8 @@ async def _view_one_app(adapter, channel, query, period, day, count, unread) -> 
 
 @register(
     "view_chats",
-    f"Read or search the user's picked {chat_app_names()} chats, newest last. Leave out "
-    "`app` to search every picked chat. iMessage/SMS: view_messages.",
+    f"Read or search the {chat_app_names()} chats the user picked: exact text, newest last. "
+    "Leave out `app` to search every picked chat. iMessage/SMS: view_messages.",
     {"type": "object",
      "properties": {
          "app": {**APP_ARG, "description": "one app; leave out to search all picked chats"},
@@ -273,11 +273,7 @@ async def _view_one_app(adapter, channel, query, period, day, count, unread) -> 
      "required": []},
     category="chats_read",
     unavailable_reason=platforms.NOT_CONNECTED_REASON,
-    # Retrieval keeps the text routing was validated on (PR #39), so trimming
-    # what the model reads moves no lexical rank or embedding.
-    retrieval_description=(
-        f"Read the {chat_app_names()} chats the user picked: exact text, newest last. `app` "
-        "required. iMessage/SMS is view_messages, not this."),
+    # Retrieval text: service/tools/retrieval_pins.py.
     aliases=[*(["what did Priya say on whatsapp"] if "whatsapp" in PLATFORM_IDS else []),
              "what did Dana post in the design slack channel",
              "read the discord server's game night channel"],

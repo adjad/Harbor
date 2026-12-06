@@ -1356,6 +1356,9 @@ def test_chat_tool_descriptions_keep_the_routing_words_and_retrieval_text():
         assert tool.effective_retrieval_description != text
         assert f"iMessage/SMS is {other}, not this" in tool.effective_retrieval_description
     assert "always confirmed first" in send.description
+    # Whose choice a chat is, and that a read quotes rather than summarises.
+    assert "chats the user picked: exact text" in view.description
+    assert "to a chat the user picked" in send.description
     assert send.parameters["properties"]["text"]["description"] == "the full message, written once"
 
 

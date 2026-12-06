@@ -25,6 +25,7 @@ All notable changes to Harbor are documented here.
 - Notarized releases no longer fail after stapling: the stapled ticket (`Contents/CodeResources`) is left out of the after-stapling payload check, and must be a regular file.
 - The pull-request secret scan now also scans files whose names git quotes (non-ASCII letters, quotes, backslashes, tabs), names with spaces or bytes that are not UTF-8, and files git treats as binary; it reads the diff by its structure, so no added line can pass for a file header or hide behind an unusual line break, and it stops with "HYGIENE SCAN NOT COMPLETED" (exit 2) when the diff is not in the shape git writes.
 - `--no-uv` no longer promises that uv is used from the Mac: such a build has no Google tools, and Settings › Google now says "This build of Harbor was made without uv, so it has no Google tools."
+- **Chat apps, log redaction**: secrets are now removed from every log line written by the two HTTP libraries Harbor uses, including lines from their child loggers, which the earlier filter never saw. Removed: a Discord interaction or webhook token in a URL, the value of an `Authorization` header (so a header dump at the most detailed log level is safe), `Bot` and `Bearer` tokens, Slack `xox…` and `xapp-` tokens, and secrets in a URL's query string such as `token=` or Slack's `ticket=`. Tracebacks in those lines are scrubbed the same way. It is switched on when Harbor's service starts, for Slack as well as Discord. Nothing was leaking before: at Harbor's normal log level these lines are not written. The chat tools' descriptions again say a chat is one "the user picked" and that a read returns the "exact text".
 - When you unpick a Slack or Discord chat (or a WhatsApp chat, in a build with WhatsApp turned on), or disconnect and erase its app, Harbor now also forgets the quote, the sender and the app it kept for each date it added from that chat. The event stays on your calendar and its Undo still works.
 - **Google sign-in is not read-only.** Since 0.1.9 it includes read and write access to Google Tasks, so Harbor can add and complete your tasks. The README still called it read-only; it now says so.
 - Harbor now asks before reading a key, token or private file even when the path is written with the /System/Volumes/Data prefix.
@@ -106,7 +107,6 @@ All notable changes to Harbor are documented here.
 - Cloud settings no longer show Status unknown while the Gemini model handles everything.
 - Choosing a General or Coding model while Super Model pauses your local app no longer takes that app's roles away.
 - Settings › Apps now has a Connect button to retry Slack or Discord with the token you already saved.
-- The water decal no longer jumps sideways once an hour.
 - In a build with WhatsApp turned on, a WhatsApp chat you picked no longer shows as "Not found" or loses its messages when you have more than 2,000 chats.
 - In a build with WhatsApp turned on, if WhatsApp's chat store is busy during a read, Harbor retries and keeps your WhatsApp messages instead of briefly showing none.
 - On a Mac set up for the Mac mini, Harbor's service no longer fails to start with "stopped while starting" after the Mac has been on for a while.
@@ -272,6 +272,9 @@ All notable changes to Harbor are documented here.
 - A reply that went out without its calendar hold now shows a warning mark instead of a success checkmark.
 - When Harbor's service is too slow to reply to an Allow or Deny, Ask never says "nothing was done" for an action that may have run, even if you answer the card again after it comes back; it says nothing was done only when Harbor can be sure, such as when the answer never reached the service.
 - A text sent from a draft card now updates its own line in Ask's transcript even when Send was tapped before the reply finished and a new question cleared the card.
+
+### Removed
+- **Skins and the water decal** are gone, and Settings › General no longer has a Look card. Harbor has one look again, the black and white it had before 0.1.9. A skin or decal you had chosen is ignored.
 
 ## [0.1.10] - 2026-12-04
 

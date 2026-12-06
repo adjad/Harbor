@@ -15,6 +15,8 @@ import time
 import urllib.parse
 
 import httpx
+import pathlib
+
 import pytest
 
 from service import delegate
@@ -1554,3 +1556,46 @@ def test_a_failed_call_never_shows_the_token(failure, caplog):
     shown = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
     assert USER_TOKEN not in shown + str(exc) + repr(exc.args)
     assert USER_TOKEN not in caplog.text
+
+
+# --- what httpx and httpcore log (service/platforms/log_redaction.py) ---------
+
+TRACE = 5      # httpcore's and httpx's own TRACE level, below DEBUG
+
+
+@pytest.mark.parametrize("token", [USER_TOKEN, BOT_TOKEN, "-".join(["xapp", "1", _FAKE, "0" * 8])])
+def test_a_slack_token_in_an_authorization_header_at_trace_is_scrubbed(token, caplog):
+    import logging
+    headers = [(b"Host", b"slack.com"), (b"Authorization", f"Bearer {token}".encode()),
+               (b"Content-Type", b"application/json")]
+    log = logging.getLogger("httpcore.http11")
+    with caplog.at_level(TRACE, logger="httpcore.http11"):
+        log.log(TRACE, "send_request_headers.started request=<Request [b'POST']> headers=%r", headers)
+        log.log(TRACE, "send_request_headers.started headers=" + repr(headers))
+        log.log(TRACE, "Authorization: Bearer %s", token)
+        log.log(TRACE, "token on its own %s", token)
+        log.log(TRACE, "wss://wss-primary.slack.com/link/?ticket=%s&app_id=A0", "t" * 40)
+    mine = [r for r in caplog.records if r.name == "httpcore.http11"]
+    assert len(mine) == 5
+    shown = caplog.text + "".join(r.getMessage() + repr(r.args) + repr(r.msg) for r in mine)
+    assert token not in shown and _FAKE not in shown and "t" * 40 not in shown
+    assert "slack.com" in shown and "application/json" in shown and "app_id=A0" in shown
+
+
+def test_log_redaction_is_installed_with_the_package_for_a_slack_only_session():
+    """Importing only the Slack client (no Discord module) already installs it,
+    and so does the service's own start-up import."""
+    import subprocess
+    import sys
+    code = (
+        "import logging, sys\n"
+        "import service.platforms.slack_api\n"
+        "assert 'service.platforms.discord_rest' not in sys.modules\n"
+        "assert getattr(logging.getLogRecordFactory(), '_harbor_redacts_http_logs', False)\n"
+        "r = logging.getLogRecordFactory()('httpcore.connection', 10, 'f', 1, 'Authorization: Bearer %s', ('s' * 30,), None)\n"
+        "assert 's' * 30 not in r.getMessage(), r.getMessage()\n"
+        "print('ok')\n")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and done.stdout.strip() == "ok", done.stderr
+    main = (pathlib.Path(__file__).resolve().parents[1] / "service" / "main.py").read_text()
+    assert "from service.platforms.api import router as platforms_router" in main
