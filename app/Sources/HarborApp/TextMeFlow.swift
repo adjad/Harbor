@@ -115,6 +115,13 @@ enum TextMeFlow {
         enabled || waitingForNumber
     }
 
+    /// Whether the switch keeps waiting after the service refused a write. A refused turn-on
+    /// (a typed number it won't take) leaves Text me off, so the switch stays on and waits for
+    /// a corrected number; a kind change, a turn-off or a write while already on starts no wait.
+    static func waitingAfterRefusal(waiting: Bool, askedOn: Bool, kindChange: Bool, serviceEnabled: Bool) -> Bool {
+        waiting || (askedOn && !kindChange && !serviceEnabled)
+    }
+
     /// The Save pill's title: it also turns Text me on when the switch is waiting.
     static func saveTitle(waitingForNumber: Bool) -> String {
         waitingForNumber ? "Save and turn on" : "Save"

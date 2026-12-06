@@ -167,6 +167,11 @@ struct NotchSettingsTextMe: View {
             case .refused(let reason):
                 message = reason
                 messageIsError = true
+                // A refused turn-on leaves Text me off: keep the switch on, waiting for a
+                // corrected number, so the next Save turns it on.
+                waitingForNumber = TextMeFlow.waitingAfterRefusal(
+                    waiting: waitingForNumber, askedOn: enabled, kindChange: kinds != nil,
+                    serviceEnabled: state?.enabled ?? false)
             case .lost:
                 // A lost reply may mean the write happened; only a fresh read can tell, by
                 // comparing what it shows with what was asked for.

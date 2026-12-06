@@ -112,6 +112,21 @@ func textMeFlowChecks(_ check: (Bool, String) -> Void) {
         }
     }
 
+    // Turning on with a typed number the service refuses keeps the switch waiting, so the
+    // corrected Save turns Text me on instead of only changing the number.
+    check(TextMeFlow.waitingAfterRefusal(waiting: false, askedOn: true, kindChange: false, serviceEnabled: false),
+          "a refused turn-on keeps waiting for a number")
+    check(!TextMeFlow.waitingAfterRefusal(waiting: false, askedOn: true, kindChange: true, serviceEnabled: true),
+          "a refused kind change while on starts no wait")
+    check(!TextMeFlow.waitingAfterRefusal(waiting: false, askedOn: false, kindChange: false, serviceEnabled: false),
+          "a refused turn-off starts no wait")
+    check(!TextMeFlow.waitingAfterRefusal(waiting: false, askedOn: true, kindChange: false, serviceEnabled: true),
+          "a refused number change while already on starts no wait")
+    check(TextMeFlow.waitingAfterRefusal(waiting: true, askedOn: true, kindChange: false, serviceEnabled: false),
+          "a refusal while waiting keeps waiting")
+    check(TextMeFlow.submit(draft: "+15550100199", saved: "", enabled: false, waitingForNumber: true)
+          == .save(enabled: true, handle: "+15550100199"), "the corrected Save after a refused turn-on turns Text me on")
+
     // The saved line shows the stored number, and a half-typed one stands out.
     check(TextMeFlow.savedLine(handle: "+15550100199") == "Saved. Texts go to +15550100199.", "a full number is just saved")
     check(TextMeFlow.savedLine(handle: "+1555010").contains("looks short"), "a 7-digit number is flagged")
