@@ -355,7 +355,9 @@ def resolve_alert_datetime(text: str, *, now: datetime | None = None) -> datetim
             rf"\b(?P<next>{_NEXT_DAY})(?P<day>today|tomorrow|tonight|{_WEEKDAY})\b"
             rf"(?:\s+(?:in\s+the\s+)?(?P<word>{_TIME_WORD}))?"
             r"(?:\s+(?:at\s+)?(?P<named>noon|midnight)\b"
-            r"|\s+at\s+(?P<clock>\d{1,2}(?::\d{2})?\s*(?:am|pm)?))?",
+            r"|\s+at\s+(?P<clock>\d{1,2}(?::\d{2})?\s*(?:am|pm)?)"
+            # "tomorrow 7pm": without "at" only an am/pm clock is a time.
+            r"|\s+(?P<meridiem>\d{1,2}(?::\d{2})?\s*(?:am|pm))\b)?",
             lowered, re.I):
         phrase = m.group("next") + m.group("day")
         if word := m.group("word"):
@@ -364,12 +366,21 @@ def resolve_alert_datetime(text: str, *, now: datetime | None = None) -> datetim
         # "tomorrow noon" and "tomorrow at noon" are the same time.
         if named := m.group("named"):
             phrase += (" at " if word else " ") + named
-        elif m.group("clock"):
-            phrase += " at " + m.group("clock")
+        elif said := m.group("clock") or m.group("meridiem"):
+            phrase += " at " + said
         candidates.append(phrase)
-    if m := re.search(
-            r"\b(?P<clock>\d{1,2}(?::\d{2})?\s*(?:am|pm))\s+"
-            rf"(?P<next>{_NEXT_DAY})(?P<day>today|tomorrow|{_WEEKDAY})\b", lowered, re.I):
+
+    def other_day(m: re.Match) -> bool:
+        # "at 10pm on friday" is that day's time, unless another day was said
+        # first ("on friday ... the 10pm on friday party") or a date is said
+        # ("on friday the 11th", "on friday dec 11").
+        return bool(m.group("on") and (_SAID_DAY.search(lowered[:m.start()]) or date_match
+                                       or re.match(r",?\s+(?:the\s+)?\d", lowered[m.end():])))
+
+    if (m := re.search(
+            r"\b(?P<clock>\d{1,2}(?::\d{2})?\s*(?:am|pm))\s+(?P<on>on\s+)?"
+            rf"(?P<next>{_NEXT_DAY})(?P<day>today|tomorrow|{_WEEKDAY})\b", lowered, re.I)
+            ) and not other_day(m):
         candidates.insert(0, f"{m.group('next')}{m.group('day')} at {m.group('clock')}")
     # "at 10 tonight" is "tonight at 10". An am clock is left out: "tonight
     # at 1am" would resolve to this morning. It is the alert only when no
@@ -382,9 +393,9 @@ def resolve_alert_datetime(text: str, *, now: datetime | None = None) -> datetim
             or re.search(r"\btonight\b|\bat\s+\d", lowered[:m.start()])
             or _CLOCK.search(lowered[:m.start()])):
         candidates.insert(0, f"tonight at {m.group('bare') or m.group('pm')}")
-    if m := re.search(
-            rf"\b(?P<word>noon|midnight)\s+(?P<next>{_NEXT_DAY})(?P<day>today|tomorrow|{_WEEKDAY})\b",
-            lowered, re.I):
+    if (m := re.search(
+            rf"\b(?P<word>noon|midnight)\s+(?P<on>on\s+)?(?P<next>{_NEXT_DAY})(?P<day>today|tomorrow|{_WEEKDAY})\b",
+            lowered, re.I)) and not other_day(m):
         candidates.insert(0, f"{m.group('next')}{m.group('day')} {m.group('word')}")
     if clock:
         candidates.append(clock.group(0))

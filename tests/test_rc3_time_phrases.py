@@ -395,3 +395,51 @@ def test_the_route_binds_a_named_dates_clock_at_night():
 ])
 def test_a_date_in_the_title_is_not_the_alert_day(text, expected):
     assert resolve_alert_datetime(text, now=NOW) == expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    # A clock said before "on <day>" is that day's time.
+    ("remind me at 10pm on friday", datetime(2026, 11, 13, 22, 0)),
+    ("remind me at 10pm on friday to call Mom", datetime(2026, 11, 13, 22, 0)),
+    ("remind me to call Mom at 10pm on friday", datetime(2026, 11, 13, 22, 0)),
+    ("remind me at 6 pm on wednesday to call Mom", datetime(2026, 11, 11, 18, 0)),
+    ("remind me 6pm on friday to call Mom", datetime(2026, 11, 13, 18, 0)),
+    ("remind me at 7am on monday to call Mom", datetime(2026, 11, 16, 7, 0)),
+    ("remind me at 5pm on next friday to call Mom", datetime(2026, 11, 13, 17, 0)),
+    ("remind me at noon on friday", datetime(2026, 11, 13, 12, 0)),
+    ("remind me at noon on monday to pay rent", datetime(2026, 11, 16, 12, 0)),
+    # An am/pm clock right after the day needs no "at".
+    ("set a reminder for tomorrow 7pm", datetime(2026, 11, 11, 19, 0)),
+    ("remind me tomorrow 7:30pm to call Mom", datetime(2026, 11, 11, 19, 30)),
+    ("remind me tomorrow 7 am to call Mom", datetime(2026, 11, 11, 7, 0)),
+    ("remind me friday 5 pm to call Mom", datetime(2026, 11, 13, 17, 0)),
+    ("remind me to water plants friday 8am", datetime(2026, 11, 13, 8, 0)),
+    ("remind me wednesday 2pm", datetime(2026, 11, 11, 14, 0)),
+    ("remind me today 6pm to call Mom", datetime(2026, 11, 10, 18, 0)),
+    ("remind me tonight 9pm to lock the door", datetime(2026, 11, 10, 21, 0)),
+    ("remind me friday evening 7pm to call Mom", datetime(2026, 11, 13, 19, 0)),
+    # Unchanged neighbours.
+    ("remind me friday at 5pm to call Mom", datetime(2026, 11, 13, 17, 0)),
+    ("remind me at 5pm friday to call Mom", datetime(2026, 11, 13, 17, 0)),
+    ("remind me tomorrow at 7pm", datetime(2026, 11, 11, 19, 0)),
+    ("remind me at 9pm tonight", datetime(2026, 11, 10, 21, 0)),
+    ("remind me tomorrow 7 apples", datetime(2026, 11, 11, 9, 0)),
+    ("remind me on friday to call Mom about the 10pm on friday party",
+     datetime(2026, 11, 13, 9, 0)),
+    ("remind me tomorrow about the 7pm on friday show", datetime(2026, 11, 11, 9, 0)),
+])
+def test_a_clock_said_before_on_a_day_or_without_at_is_that_clock(text, expected):
+    assert resolve_alert_datetime(text, now=NOW) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "remind me at 5pm on friday the 13th",
+    "remind me at 5pm on friday, the 13th",
+    "remind me at 5pm on friday nov 13",
+    "remind me at noon on friday nov 13",
+])
+def test_a_clock_on_a_day_with_a_date_keeps_that_date(text):
+    # Said on Friday 6 November: "on friday" is not read as today's Friday
+    # when the user also gave the 13th.
+    assert resolve_alert_datetime(text, now=datetime(2026, 11, 6, 10, 0)).date() == (
+        datetime(2026, 11, 13).date())
