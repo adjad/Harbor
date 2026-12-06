@@ -510,6 +510,30 @@ def test_hygiene_scan() -> None:
     check("placeholder home paths are not reported",
           hygiene_scan.diff_findings("+++ b/doc.md\n@@ -0,0 +1,1 @@\n+/Users/you/Downloads and /Users/Shared/x\n")[1] == [])
 
+    # Names git writes quoted or tab-ended are still scanned, under their real names.
+    def added(target: str) -> list:
+        return hygiene_scan.diff_findings(f"--- /dev/null\n+++ {target}\n@@ -0,0 +1,1 @@\n+key = \"{key}\"\n")[0]
+    for target, name in (('"b/docs/caf\\303\\251-notes.md"', "docs/café-notes.md"),
+                         ("b/docs/café-notes.md", "docs/café-notes.md"),
+                         ("b/docs/meeting notes.md\t", "docs/meeting notes.md"),
+                         ('"b/docs/say \\"hi\\"\\tnow.md"', 'docs/say "hi"\tnow.md'),
+                         ('"b/docs/back\\\\slash.md"', "docs/back\\slash.md")):
+        check(f"a credential in {target!r} is found under {name!r}",
+              added(target) == [(name, 1, "Google API key")], str(added(target)))
+    check("a quoted name keeps the allow list",
+          added('"b/tests/DiagnosticReportChecks.swift"') == [])
+    calls = []
+    real_git = hygiene_scan._git
+    hygiene_scan._git = lambda *args, config=(): calls.append((args, config)) or ""
+    try:
+        hygiene_scan.main(["--base", "base", "--head", "head"])
+    finally:
+        hygiene_scan._git = real_git
+    diff_call = next((call for call in calls if call[0][:1] == ("diff",)), None)
+    check("the pull request diff is read with core.quotePath=false and b/ targets",
+          diff_call is not None and diff_call[1] == ("core.quotePath=false",)
+          and "--dst-prefix=b/" in diff_call[0], str(calls))
+
 
 def main() -> int:
     for fn in (test_classification, test_packages_and_gate, test_notices_written, test_reviewed_file,

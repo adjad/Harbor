@@ -54,9 +54,10 @@ class GitError(RuntimeError):
     pass
 
 
-def _git(*args: str) -> str:
+def _git(*args: str, config: tuple[str, ...] = ()) -> str:
+    options = [part for setting in config for part in ("-c", setting)]
     try:
-        result = subprocess.run(["git", *args], capture_output=True, text=True, timeout=300,
+        result = subprocess.run(["git", *options, *args], capture_output=True, text=True, timeout=300,
                                 env=dict(os.environ, GIT_CONFIG_NOSYSTEM="1", LC_ALL="C"))
     except (OSError, subprocess.SubprocessError) as exc:
         raise GitError(f"git {args[0]} failed ({type(exc).__name__})") from None
@@ -94,13 +95,44 @@ def commit_findings(base: str, head: str, log=None) -> list[str]:
     return findings
 
 
+_C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def diff_path(target: str) -> str:
+    """A ---/+++ file name as git wrote it, decoded.
+
+    git C-quotes a name with a quote, backslash or control character (and, without
+    core.quotePath=false, any non-ASCII byte): "b/caf\\303\\251.md". It ends a plain name
+    that holds a space with a tab."""
+    if not (len(target) >= 2 and target.startswith('"') and target.endswith('"')):
+        return target[:-1] if target.endswith("\t") else target
+    body, out, index = target[1:-1], bytearray(), 0
+    while index < len(body):
+        char = body[index]
+        if char != "\\":
+            out += char.encode("utf-8", "surrogateescape")
+            index += 1
+            continue
+        escape = body[index + 1:index + 2]
+        if escape in _C_ESCAPES:
+            out.append(_C_ESCAPES[escape])
+            index += 2
+        elif len(body[index + 1:index + 4]) == 3 and all(c in "01234567" for c in body[index + 1:index + 4]):
+            out.append(int(body[index + 1:index + 4], 8) & 0xFF)
+            index += 4
+        else:                       # not a form git writes; keep the text as it is
+            out += b"\\"
+            index += 1
+    return out.decode("utf-8", "replace")
+
+
 def diff_findings(diff: str) -> tuple[list[tuple[str, int, str]], list[tuple[str, int, str]]]:
     """(failures, warnings) as (path, line, rule) for the added lines of a unified diff."""
     failures, warnings = [], []
     path, line = None, 0
     for raw in diff.splitlines():
         if raw.startswith("+++ "):
-            target = raw[4:]
+            target = diff_path(raw[4:])
             path = target[2:] if target.startswith("b/") else None
             continue
         if raw.startswith("--- ") or raw.startswith("diff --git"):
@@ -133,8 +165,10 @@ def main(argv=None) -> int:
     try:
         merge_base = _git("merge-base", args.base, args.head).strip()
         identities = commit_findings(merge_base, args.head)
+        # quotePath=false keeps non-ASCII names readable; diff_path decodes the names git still quotes.
         diff = _git("diff", "--no-color", "--no-ext-diff", "--unified=0", "--no-renames",
-                    f"{merge_base}..{args.head}")
+                    "--src-prefix=a/", "--dst-prefix=b/", f"{merge_base}..{args.head}",
+                    config=("core.quotePath=false",))
     except GitError as exc:
         print(f"HYGIENE SCAN NOT COMPLETED: {exc}", file=sys.stderr)
         return 2

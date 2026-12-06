@@ -190,6 +190,24 @@ def find_uvx() -> str:
     return ""
 
 
+def built_without_uv() -> bool:
+    """True when this packaged app was built with --no-uv, so it ships no uvx on purpose.
+
+    The bundle's build-info.json records "uv": null for such a build (build-support/pipeline.py).
+    A build-info with no "uv" key comes from before bundled uv, which shipped none either. When
+    build-info cannot be read the bundle is damaged, so this is False and Harbor asks for a
+    reinstall. A packaged app still never runs a uvx it did not ship."""
+    if BUNDLED_UVX is None:
+        return False
+    try:
+        info = json.loads((BUNDLED_UVX.parent.parent / "build-info.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(info, dict):
+        return False
+    return not info.get("uv")
+
+
 def _read_file() -> dict:
     try:
         data = json.loads(CONFIG_PATH.read_text())
@@ -285,6 +303,9 @@ def _cancel_warm() -> None:
 async def enable(client_id: str, client_secret: str, email: str, tier: str = "core",
                  client_source: str = "user") -> dict:
     uvx = find_uvx()
+    if not uvx and BUNDLED_UVX is not None and built_without_uv():
+        return {"ok": False, "error": "This build of Harbor was made without uv, so it "
+                                      "has no Google tools."}
     if not uvx and BUNDLED_UVX is not None:
         return {"ok": False, "error": "Harbor's copy of uv is missing from the app. "
                                       "Reinstall Harbor, then connect Google again."}
