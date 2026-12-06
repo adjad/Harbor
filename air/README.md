@@ -231,7 +231,7 @@ You can also run the offline suite (no model, no permissions needed) to confirm
 nothing broke in transit:
 
 ```bash
-python3 tests/test_air.py     # expect 192 passed, 0 failed
+python3 tests/test_air.py     # expect 194 passed, 0 failed
 ```
 
 ---
