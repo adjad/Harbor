@@ -194,11 +194,17 @@ def test_whatsapp_dm_label_and_link():
 ZONE = "UTC"
 
 
-def _state(day):
+def _state(day, now=NOW):
     return dict(tasks=[], commitments=[], preferences=dict(start_minute=540, end_minute=1200, not_before=None),
-                sources={s: dict(available=True, last_sync=NOW, snapshot_started_at=NOW,
-                                 diagnostics=dict(coverage_start=NOW - 86400, coverage_end=NOW + 86400))
+                sources={s: dict(available=True, last_sync=now, snapshot_started_at=now,
+                                 diagnostics=dict(coverage_start=now - 86400, coverage_end=now + 86400))
                          for s in ("calendar", "reminders")})
+
+
+# 10:00 UTC on a fixed weekday, inside the 9:00-20:00 working day above, so a
+# review block always has room. The wall clock made the day's plan empty after
+# 20:00 UTC (12:00 Pacific) and the ranking checks fail every afternoon.
+PLAN_NOW = datetime(2026, 3, 4, 10, 0, tzinfo=ZoneInfo(ZONE)).timestamp()
 
 
 def test_day_and_needs_you_carry_the_chat_with_its_open_link():
@@ -215,14 +221,14 @@ def test_day_and_needs_you_carry_the_chat_with_its_open_link():
     assert len(needs[0]["fingerprint"]) == 24 and needs[0]["id"].startswith("chats:")
 
 
-def _chat_and_mail_evidence(chats, emails):
+def _chat_and_mail_evidence(chats, emails, now=NOW):
     chat_records = [dict(id=f"chats:c{n}", title=f"Can you check item {n}?", quote=f"Can you check item {n}?",
-                         reference=f"slack:C100:m{n}", received_ts=NOW - 600 - n, sender=f"Sam Lee{n}",
+                         reference=f"slack:C100:m{n}", received_ts=now - 600 - n, sender=f"Sam Lee{n}",
                          person=True, replied=False, app="Slack", chat="#proj7", url="",
                          review_reason="Needs you in Slack; review the original before choosing an action.")
                     for n in range(chats)]
     mail_records = [dict(id=f"email:e{n}", title=f"Budget question {n}", quote=f"Could you send the budget {n}?",
-                         reference=f"mail:e{n}", received_ts=NOW - 3600 - n, sender=f"Dana Fox{n}",
+                         reference=f"mail:e{n}", received_ts=now - 3600 - n, sender=f"Dana Fox{n}",
                          person=True, replied=False, review_reason="A person wrote to you; review the reply.")
                     for n in range(emails)]
     return {"chats": dict(ready=True, records=chat_records), "email": dict(ready=True, records=mail_records)}
@@ -230,8 +236,9 @@ def _chat_and_mail_evidence(chats, emails):
 
 @pytest.mark.parametrize("chats", [8, 90])
 def test_chats_rank_after_mail_in_the_day_and_needs_you(chats):
-    day = datetime.fromtimestamp(NOW, ZoneInfo(ZONE)).date().isoformat()
-    workspace = daily_workspace.assess(day, ZONE, _state(day), _chat_and_mail_evidence(chats, 5), now=NOW)
+    day = datetime.fromtimestamp(PLAN_NOW, ZoneInfo(ZONE)).date().isoformat()
+    workspace = daily_workspace.assess(day, ZONE, _state(day, PLAN_NOW), _chat_and_mail_evidence(chats, 5, PLAN_NOW),
+                                       now=PLAN_NOW)
     sources = [i["source"] for i in workspace["attention"]]
     assert sources[:5] == ["email"] * 5 and set(sources[5:]) == {"chats"}
     assert [i["kind"] for i in workspace["needs_you"]["items"]][:4] == ["mail"] * 4
