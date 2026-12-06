@@ -16,6 +16,11 @@ docs/vault.md). The service never touches the key or the image. It only:
   folder out, moves that state into the vault at the next start
   (``move_engine_state_in``).
 
+Turning the vault off is the app's too (HarborVault.disable): it puts a plain ~/.moe
+back, with the engine's state and models in ~/.moe/engine as a Harbor without the vault
+keeps them, and removes the record, so everything here reads "off" again. While it runs
+the record says "disabling", and the service refuses to start.
+
 The state file sits outside ~/.moe so it can be read while the vault is locked:
 ``~/Library/Application Support/Harbor/Vault/vault.json``. The app writes it; the
 service only reads it. A HARBOR_HOME override (tests, the QA sandbox) is never
@@ -33,6 +38,7 @@ from pathlib import Path
 import shutil
 import stat
 import sys
+import time
 
 log = logging.getLogger(__name__)
 
@@ -40,7 +46,11 @@ SCHEMA_VERSION = 1
 # service/harbor_reset.REFUSED_EXIT is 75; BackendManager.swift maps this one.
 LOCKED_EXIT = 76
 MARKER = ".harbor-vault"
-_STATES = {"migrating", "active"}
+# "off": the vault was turned off and ~/.moe is plain again; the app still has to delete the
+# old image (HarborVault.cleanUpAfterTurnOff). Read as off everywhere here.
+_STATES = {"migrating", "active", "disabling", "off"}
+# The service refuses to start while the vault is part way through being turned off.
+TURNING_OFF_EXIT = 77
 
 
 def support_dir(user_home: Path | None = None) -> Path:
@@ -99,41 +109,58 @@ def locked_reason(user_home: Path | None = None) -> str | None:
     if not applies():
         return None
     state = read_state(user_home)
-    if state is None:
+    if state is None or state["state"] == "off":
         return None
     if state["state"] == "unreadable":
         return "Harbor's vault record can't be read"
     if state["state"] == "migrating":
         return "Harbor is still moving its data into the vault"
+    if state["state"] == "disabling":
+        return "Harbor is still moving its data out of the vault"
     if not is_unlocked(state, user_home):
         return "Harbor's encrypted vault is locked"
     return None
 
 
 PLAIN_COPY = ".moe-vault-migrating"
+# The plain copy a turn-off makes (HarborVault.Layout.returning); one an undone turn-off left
+# is erased by the app at every launch, as the one above.
+PLAIN_COPY_RETURNING = ".moe-vault-returning"
 
 
 def plain_copy_left(user_home: Path | None = None) -> Path | None:
-    """The plain copy of ~/.moe that turning the vault on left beside it
-    (HarborVault.Layout.staging), while the vault is on and it is still there, else None.
-    The app erases it at every launch (eraseLeftoverPlainCopy); with the vault off or
-    still moving in, a folder of that name is never called one."""
+    """A plain copy of ~/.moe left beside it while the vault is on: the one turning the
+    vault on moved in (HarborVault.Layout.staging), or the one a turn-off that was undone
+    had made (Layout.returning), whichever is there first; else None. The app erases both
+    at every launch (eraseLeftoverPlainCopy); with the vault off or moving, a folder of
+    either name is never called one."""
     if not applies():
         return None
     state = read_state(user_home)
     if not state or state.get("state") != "active":
         return None
-    plain = (user_home or Path.home()) / PLAIN_COPY
-    return plain if os.path.lexists(plain) else None
+    for name in (PLAIN_COPY, PLAIN_COPY_RETURNING):
+        plain = (user_home or Path.home()) / name
+        if os.path.lexists(plain):
+            return plain
+    return None
 
 
 def require_unlocked_or_exit(user_home: Path | None = None) -> None:
-    """service/main.py's first check: never write user data outside an unlocked vault."""
+    """service/main.py's first check: never write user data outside an unlocked vault.
+    A vault part way through being turned off has its own sentence and exit status
+    (TURNING_OFF_EXIT), which the app tells apart (BackendManager.vaultTurningOffStatus)."""
     reason = locked_reason(user_home)
-    if reason:
-        print(f"Harbor's service is not starting: {reason}. Quit and reopen Harbor to unlock it.",
-              file=sys.stderr, flush=True)
-        raise SystemExit(LOCKED_EXIT)
+    if not reason:
+        return
+    state = read_state(user_home) or {}
+    if state.get("state") == "disabling":
+        print(f"Harbor's service is not starting: {reason}. Quit and reopen Harbor to finish turning the "
+              "vault off.", file=sys.stderr, flush=True)
+        raise SystemExit(TURNING_OFF_EXIT)
+    print(f"Harbor's service is not starting: {reason}. Quit and reopen Harbor to unlock it.",
+          file=sys.stderr, flush=True)
+    raise SystemExit(LOCKED_EXIT)
 
 
 # What the bundled engine keeps beside its models (service/engine/manager.EngineLayout).
@@ -235,6 +262,15 @@ MOVED_IN = ".moved-in.json"
 # it away again if an engine turns out to run before anything is erased). It names
 # only ENGINE_STATE entries. With it, what an older Harbor writes outside again is stale.
 MOVED_MARK = ".state-moved-in"
+# In the folder outside: what an older Harbor wrote there after a move, kept rather than erased
+# where it differs from ~/.moe/engine (_erase_stale_outside), one dated folder per start that
+# kept anything. Private (0700), never read as the engine's state, and never erased by Harbor.
+# It can hold the engine's settings and key, so it is a credential root in the tool policy.
+KEPT = "kept-from-an-older-harbor"
+# The engine's own state that holds nothing the person set: logs, the pid file, TMPDIR, and the
+# prompt cache and logs inside base/. Erased with the rest even where it differs.
+_DISPOSABLE = ("engine.log", "engine.log.1", "engine.pid", "tmp")
+_DISPOSABLE_IN_BASE = ("cache", "logs")
 _SPACE_MARGIN = 512 * 1024 * 1024
 
 
@@ -267,7 +303,7 @@ def move_engine_state_in(user_home: Path | None = None, engine_running=None) -> 
         outcome = f"not moved in ({type(exc).__name__}); the engine keeps using the folder outside"
     if outcome:
         line = f"[vault] the engine's log and prompt cache: {outcome}"
-        if outcome.startswith("left where it is"):
+        if outcome.startswith(("left where it is", "kept")):
             log.warning(line)
         else:
             print(line, file=sys.stderr, flush=True)
@@ -554,7 +590,7 @@ def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
     """~/.moe/engine is already in the vault and in use, with no note of a move under way,
     and engine_dir never reads the folder outside again. The engine's state still outside
     (its log and prompt cache, and its settings and API key, HOME, TMPDIR, pid file and
-    records too) is erased only once it is proven to be a stale copy, one of two ways:
+    records too) is cleared away only once it is proven to be a stale copy, one of two ways:
 
     - the mark a move left in ~/.moe/engine (MOVED_MARK): the state there is the copy that
       move checked file by file, so what is outside was written after it (by an older
@@ -562,11 +598,18 @@ def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
       ~/.moe/engine emptied by hand (`rm -rf ~/.moe/engine/*` skips a dot file), so while
       the folder outside holds base/settings.json and ~/.moe/engine has none of its own as a
       plain file, the mark proves nothing: that file may be the only copy of the engine's
-      settings and key;
+      settings and key. What that older Harbor wrote may hold settings, a key or per-model
+      settings the person changed while using it, so on the mark an entry is erased only
+      where ~/.moe/engine holds every folder and file of it as it is (the comparison below),
+      or where it holds nothing the person set (_DISPOSABLE: the log, pid file and TMPDIR,
+      and base/'s prompt cache and logs). Anything else is kept: moved, by a rename, into a
+      new dated folder in KEPT in the folder outside, private, which nothing reads as the
+      engine's state and Harbor never erases;
     - ~/.moe/engine holds every folder and file of it as it is outside, by the move's own
       SHA-256 check (_first_not_held). What is only in ~/.moe/engine never counts: the
       engine goes on writing there. The mark is written first, so an erase cut short
-      finishes at a later start even once the engine has written over the copy inside.
+      finishes at a later start even once the engine has written over the copy inside
+      (on the mark, as above: whatever no longer matches is kept, never erased).
       If an engine may run from the folder outside when it is asked again (below),
       or the question fails, nothing is erased and the mark just written is taken away
       again, so a later start compares afresh instead of erasing what that engine writes
@@ -580,29 +623,35 @@ def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
     Once proven, and once no engine may run from there, asked again right before erasing on
     either proof (comparing can take a while, and an engine that has just started may not
     have written its pid file at the first question), every ENGINE_STATE entry outside is
-    erased, each as _delete_outside erases it: a link only as a link, never what it points
-    at, and never a folder holding another file system. Models, and anything else in that
-    folder, are never touched, and nothing is erased while the engine may reach the folder
-    outside through a link in ~/.moe/engine (_reaches_outside), mark or no mark. What can't
-    be erased is named and tried at the next start."""
+    erased or kept, each erased as _delete_outside erases it: a link only as a link, never
+    what it points at, and never a folder holding another file system (a link is kept as a
+    link). Models, and anything else in that folder, are never touched, and nothing is
+    erased or kept while the engine may reach the folder outside through a link in
+    ~/.moe/engine (_reaches_outside), mark or no mark. What can't be erased or kept is named
+    and tried at the next start."""
     linked = _reaches_outside(inside, outside)
     if linked:
         return f"left where it is: {linked}"
     if engine_running(outside):
         return _MAY_STILL_RUN
     wrote_mark = False
+    present = [name for name in ENGINE_STATE if os.path.lexists(outside / name)]
     if not _moved_in_here(inside):
         missing = _first_not_held(outside, inside)
         if missing:
             return f"left where it is: ~/.moe/engine was made without moving the engine's state in, and {missing}"
         try:
-            _write_note(inside / MOVED_MARK, [name for name in ENGINE_STATE if os.path.lexists(outside / name)])
+            _write_note(inside / MOVED_MARK, present)
             os.sync()
             wrote_mark = True
         except OSError as exc:
             return f"left where it is: ~/.moe/engine/{MOVED_MARK} can't be written ({type(exc).__name__})"
+        keep = []
     elif os.path.lexists(outside / "base" / "settings.json") and not _plain_file(inside / "base" / "settings.json"):
         return "left where it is: ~/.moe/engine/base/settings.json is missing there"
+    else:
+        # Compared before the engine is asked about again: comparing can take a while.
+        keep = [name for name in present if name not in _DISPOSABLE and not _held_inside(outside, inside, name)]
     # Asked again right before erasing, on either proof: one may have started while every file
     # was compared, or since the first question, before it had written its pid file.
     running = True
@@ -618,19 +667,86 @@ def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
                 (inside / MOVED_MARK).unlink()
     if running:
         return _MAY_STILL_RUN
-    left = []
+    unerased, unkept, kept, appeared, folder = [], [], [], [], None
     for name in ENGINE_STATE:
         path = outside / name
-        try:
+        if name not in present:
+            # Written outside while the rest was compared: never compared, so never erased or
+            # kept now; the next start compares it.
             if os.path.lexists(path):
+                appeared.append(name)
+            continue
+        try:
+            if not os.path.lexists(path):
+                continue
+            if name not in keep:
                 _remove(path)
+                continue
         except FileNotFoundError:
             continue
         except OSError:
-            left.append(name)
-    if left:
-        return "~/.moe/engine was already in the vault; still to erase from the folder outside: " + ", ".join(left)
+            unerased.append(name)
+            continue
+        try:
+            if name == "base" and stat.S_ISDIR(path.lstat().st_mode):
+                for sub in _DISPOSABLE_IN_BASE:
+                    if os.path.lexists(path / sub):
+                        _remove(path / sub)
+            folder = folder or _kept_folder(outside)
+            os.rename(path, folder / name)
+            kept.append(name)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unkept.append(name)
+    if folder is not None and not kept:
+        with contextlib.suppress(OSError):
+            folder.rmdir()      # nothing moved in: no empty dated folder is left at each start
+    still = "".join(f"; still to {verb} from the folder outside: " + ", ".join(names)
+                    for verb, names in (("erase", unerased), ("clear", unkept)) if names)
+    if appeared:
+        still += "; " + ", ".join(appeared) + " appeared outside while it was compared, so it is compared at the next start"
+    if kept:
+        return (f"kept what differs from ~/.moe/engine in the folder outside's {KEPT}/{folder.name}: "
+                + ", ".join(kept) + "; the rest was erased" + still)
+    if still:
+        return "~/.moe/engine was already in the vault" + still
     return "erased from the folder outside: ~/.moe/engine was already in the vault"
+
+
+def _held_inside(outside: Path, inside: Path, name: str) -> bool:
+    """Whether ~/.moe/engine holds every folder, link and file of the ENGINE_STATE entry
+    ``name`` in the folder outside, at the same place, of the same kind, a file with the same
+    size and SHA-256 (sizes first, as _first_not_held compares). base/'s prompt cache and
+    logs are left out: they are erased either way. What can't be read is not held."""
+    def held(rel, _under, digest):
+        return _entry(inside / rel, digest=digest)
+
+    skip = _DISPOSABLE_IN_BASE if name == "base" else ()
+    return all(_first_unlike(outside / name, name, held, digest, skip=skip) is None for digest in (False, True))
+
+
+def _kept_folder(outside: Path) -> Path:
+    """A new, dated folder in KEPT in the folder outside, both private (0700): where an entry
+    that differs from ~/.moe/engine goes instead of being erased. KEPT must be a real folder
+    of this user (a link there is never followed); one that isn't stops the keeping, and the
+    entry stays where it is."""
+    kept = outside / KEPT
+    with contextlib.suppress(FileExistsError):
+        kept.mkdir(mode=0o700)
+    info = kept.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise OSError(errno.EEXIST, f"{KEPT} isn't a folder of Harbor's")
+    os.chmod(kept, 0o700)
+    stamp = time.strftime("%Y-%m-%d-%H%M%S")
+    for n in range(1000):
+        folder = kept / (stamp if n == 0 else f"{stamp}-{n}")
+        try:
+            folder.mkdir(mode=0o700)
+            return folder
+        except FileExistsError:
+            continue
+    raise OSError(errno.EEXIST, "no new folder for what is kept")
 
 
 def _remove(path: Path) -> None:
@@ -771,17 +887,20 @@ def _first_not_held(outside: Path, inside: Path) -> str | None:
 _NOT_HELD = {"missing": "is missing there", "differs": "differs there", "unreadable": "can't be read"}
 
 
-def _first_unlike(source: Path, name: str, held, digest: bool) -> tuple[str, str] | None:
+def _first_unlike(source: Path, name: str, held, digest: bool, skip=()) -> tuple[str, str] | None:
     """The first folder, link or file at or under ``source``, the ENGINE_STATE entry ``name``
     in the folder outside, that isn't as ``held`` has it: its path from the folder outside and
     "missing", "differs" or "unreadable"; None when every one is. ``held(rel, under, digest)``
     gives the entry at that path (``under`` is its path from ``source``) as _entry gives it,
     raising KeyError, FileNotFoundError or NotADirectoryError when there is none. Without
     ``digest``, kinds, link targets and sizes are compared and no file is read. Sockets and
-    pipes are not data. Read without following a link; what can't be read is "unreadable"."""
+    pipes are not data. Read without following a link; what can't be read is "unreadable".
+    Entries named in ``skip`` (paths from ``source``), and everything under them, are left out."""
     rel = name
     try:
         for path, under in _under(source):
+            if any(under == part or under.startswith(part + "/") for part in skip):
+                continue
             rel = f"{name}/{under}" if under else name
             there = _entry(path, digest=digest)
             if there is None:

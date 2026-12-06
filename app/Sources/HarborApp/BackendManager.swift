@@ -489,10 +489,15 @@ final class BackendManager {
     nonisolated static let vaultLockedStatus: Int32 = 76
     nonisolated static let vaultLockedReason = "Harbor's encrypted vault is locked, so its service didn't start. "
         + "Quit and reopen Harbor to unlock it."
+    /// service/vault.TURNING_OFF_EXIT: the vault is part way through being turned off.
+    nonisolated static let vaultTurningOffStatus: Int32 = 77
+    nonisolated static let vaultTurningOffReason = "Harbor is still turning off its encrypted vault, so its "
+        + "service didn't start. Quit and reopen Harbor to finish."
 
     nonisolated static func startFailureReason(status: Int32, logTail: String?) -> String {
         if status == resetUnfinishedStatus { return resetUnfinishedReason }
         if status == vaultLockedStatus { return vaultLockedReason }
+        if status == vaultTurningOffStatus { return vaultTurningOffReason }
         var reason = "Harbor's service stopped while starting (exit status \(status))."
         if let logTail, !logTail.isEmpty { reason += " Last log line: " + logTail }
         return reason
