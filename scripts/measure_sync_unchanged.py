@@ -13,6 +13,12 @@ never writes outside its temp directory.
   email_raw  before: JSON decode of {"raw", "raw_coverage"} + assistant_sync_emails.
              after:  JSON decode of the unchanged body + assistant_sync_unchanged.
 
+A second table shows how long a FULL post blocks the event loop, with the lane hash
+on the loop (as before; sync_lanes.INLINE_HASH_MAX_CHARS raised past the content)
+vs in a worker thread (now): a 1 ms ticker task runs beside the handler and the
+longest gap between its ticks is reported (1 ms of it is the ticker's own sleep),
+with the handler's wall time. Same synthetic data, a fresh body object per run.
+
 Run:  .venv/bin/python scripts/measure_sync_unchanged.py [--records 10000] [--repeat 5]
 """
 from __future__ import annotations
@@ -93,6 +99,41 @@ def measure(fn, repeat: int) -> dict:
     return {"wall": statistics.median(walls), "cpu": statistics.median(cpus), "peak": statistics.median(peaks)}
 
 
+async def _loop_block(handler) -> tuple[float, float]:
+    """(longest gap between 1 ms ticks while `handler()` runs, handler wall time)."""
+    gaps: list[float] = []
+    running = True
+
+    async def ticker():
+        last = time.perf_counter()
+        while running:
+            await asyncio.sleep(0.001)
+            now = time.perf_counter()
+            gaps.append(now - last)
+            last = now
+
+    task = asyncio.create_task(ticker())
+    await asyncio.sleep(0.01)
+    gaps.clear()
+    start = time.perf_counter()
+    await handler()
+    wall = time.perf_counter() - start
+    await asyncio.sleep(0.002)          # let the ticker record the gap the handler ended
+    running = False
+    await task
+    return max(gaps), wall
+
+
+def measure_loop(handler, repeat: int) -> dict:
+    gaps, walls = [], []
+    for _ in range(repeat):
+        gc.collect()
+        gap, wall = asyncio.run(_loop_block(handler))
+        gaps.append(gap)
+        walls.append(wall)
+    return {"gap": statistics.median(gaps), "gap_max": max(gaps), "wall": statistics.median(walls)}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--records", type=int, default=10_000)
@@ -153,6 +194,46 @@ def main() -> None:
               f"{m['peak'] / 1e6:>9.1f}")
     print("peak MB: tracemalloc peak of Python allocations during the cycle, including the decoded body"
           " (the raw request bytes, which also no longer cross the socket, are not counted).")
+
+    # --- event-loop blocking of a full post: hash on the loop vs off it -------------
+    from service.tools import sync_lanes
+    default_inline = sync_lanes.INLINE_HASH_MAX_CHARS
+
+    async def messages_full():
+        await service.assistant_sync_messages(json.loads(full_body))
+
+    async def raw_full():
+        await service.assistant_sync_emails(json.loads(raw_body))
+
+    hash_ms = {}
+    for lane, content, name in (("messages", lines, "lines"), ("email_raw", raw, "raw")):
+        w = time.perf_counter()
+        for _ in range(args.repeat):
+            lane_hash(((name, content),))
+        hash_ms[lane] = (time.perf_counter() - w) / args.repeat * 1e3
+
+    loop_rows = []
+    for lane, handler in (("messages", messages_full), ("email_raw", raw_full)):
+        for label, inline in (("hash on loop (before)", 10 ** 12), ("hash in thread (now)", default_inline)):
+            sync_lanes.INLINE_HASH_MAX_CHARS = inline
+            try:
+                asyncio.run(handler())          # warm
+                loop_rows.append((lane, label, measure_loop(handler, args.repeat)))
+            finally:
+                sync_lanes.INLINE_HASH_MAX_CHARS = default_inline
+    # Every full post above still left a replayable record.
+    assert M.replay_messages_receipt(digest)
+    from service.tools import email_tools as E
+    assert E.raw_lane_value(lane_hash((("raw", raw),))) is not None
+
+    print()
+    print(f"Event loop during one full post (median of {args.repeat}; 1 ms ticker beside the handler). "
+          f"lane_hash alone: messages {hash_ms['messages']:.1f} ms, email_raw {hash_ms['email_raw']:.1f} ms.")
+    print(f"{'lane':<10} {'path':<22} {'longest gap ms':>15} {'worst ms':>9} {'wall ms':>9}")
+    for lane, label, m in loop_rows:
+        print(f"{lane:<10} {label:<22} {m['gap'] * 1e3:>15.1f} {m['gap_max'] * 1e3:>9.1f} {m['wall'] * 1e3:>9.1f}")
+    print("longest gap: the longest the loop could not run anything else (includes the ticker's own 1 ms);"
+          " the rest of it is the handler's other synchronous work (cache update, parse, disk save).")
 
 
 if __name__ == "__main__":

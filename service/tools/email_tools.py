@@ -1517,7 +1517,11 @@ def raw_email_scan_status() -> dict:
 
 
 @mutating
-def cache_raw_emails(raw: str, coverage: dict | None = None) -> None:
+def cache_raw_emails(raw: str, coverage: dict | None = None, *,
+                     defer_lane_hash: bool = False) -> tuple[int, str] | None:
+    """Adopt one raw scan. With defer_lane_hash (the async handler) the raw lane
+    hash is left to the caller: returns the ticket for attach_raw_lane, or None
+    when there is nothing to hash. Without it the hash runs here; returns None."""
     global _raw_emails, _raw_emails_at, _raw_reference_scan
     global _raw_mail_snapshot, _raw_snapshot_generation, _swift_raw, _native_raw_at
     global _raw_publication_clock, _raw_publication_monotonic
@@ -1550,10 +1554,11 @@ def cache_raw_emails(raw: str, coverage: dict | None = None) -> None:
         _raw_reference_scan = {**scan, "synced_at": stamp,
                                "decode_complete": candidate.decode_complete}
         _raw_mail_snapshot = snapshot  # Atomic body + identity + coverage publication.
-        _remember_raw_lane(raw)
+        ticket = _remember_raw_lane(raw, defer=defer_lane_hash)
         _persist_composed_sources()
         if snapshot.complete:
             _raw_publication.publish()
+        return ticket
 
 
 @mutating
@@ -2266,6 +2271,22 @@ def cache_junk_headers(text: str) -> None:
 # raw TTL purge, a later full post) retires it; the purge also drops it.
 _header_lane: tuple[str, dict[str, str]] | None = None
 _raw_lane: tuple[str, str] | None = None
+# The async handler hashes off the event loop (sync_lanes.lane_hash_off_loop):
+# it takes a ticket when the caches adopt new lane content, awaits the hash and
+# then attaches it. Each counter moves whenever its lane's content changes, so a
+# ticket attaches only if no later post (or purge, or failed scan) touched that
+# lane meanwhile AND every cache still holds the ticket's very objects:
+#   - post B lands while A is hashing: B takes a newer ticket and clears the
+#     record; A's digest, whenever it arrives, is dropped (stale counter), and
+#     B's record, attached before or after, is never overwritten by A;
+#   - a failed raw scan or the TTL purge while A is hashing: the record is
+#     cleared and the counter moves, so A's digest cannot resurrect it;
+#   - an unchanged request before the digest arrives finds no record and
+#     answers applied false: the app posts in full, always safe;
+#   - a replay (POST /assistant/sync/unchanged re-running the handler with the
+#     record's own objects) takes no ticket and hashes nothing.
+_header_lane_seq = 0
+_raw_lane_seq = 0
 
 
 def _native_lane_value(field: str) -> str:
@@ -2273,26 +2294,53 @@ def _native_lane_value(field: str) -> str:
             "junk_headers": _swift_junk}[field]
 
 
-def remember_header_lane(body: dict) -> None:
+def header_lane_ticket(body: dict) -> tuple[int, dict[str, str]] | None:
     """After a full /assistant/sync/emails post was applied: when it carried any
-    email_headers field (with or without history), the lane's record becomes
-    exactly that body's lane fields. Called with the same body the handler just
-    applied; a value the caches did not adopt as that very object clears it."""
-    global _header_lane
-    from service.tools.sync_lanes import LANE_FIELDS, lane_hash
+    email_headers field (with or without history), the lane's record is to
+    become exactly that body's lane fields. Clears the current record and
+    returns a ticket (counter, fields in lane order) for attach_header_lane once
+    their hash is known; None when there is nothing to hash: no lane field, a
+    value the caches did not adopt as that very object (the record is cleared),
+    or a replay of the record itself (it stays)."""
+    global _header_lane, _header_lane_seq
+    from service.tools.sync_lanes import LANE_FIELDS
     names = [name for name in LANE_FIELDS["email_headers"] if name in body]
     if not names:
-        return
+        return None
     fields = {name: str(body.get(name) or "") for name in names}
-    if any(_native_lane_value(name) is not value for name, value in fields.items()):
-        _header_lane = None
-        return
     previous = _header_lane
+    if any(_native_lane_value(name) is not value for name, value in fields.items()):
+        _header_lane, _header_lane_seq = None, _header_lane_seq + 1
+        return None
     if (previous is not None and list(previous[1]) == names
             and all(previous[1][name] is fields[name] for name in names)):
-        return  # A replay of the record itself: same objects, same hash.
-    digest = lane_hash((name, fields[name]) for name in names)
-    _header_lane = (digest, fields) if digest else None
+        return None  # A replay of the record itself: same objects, same hash.
+    _header_lane, _header_lane_seq = None, _header_lane_seq + 1
+    return (_header_lane_seq, fields)
+
+
+def attach_header_lane(ticket: tuple[int, dict[str, str]] | None, digest: str | None) -> bool:
+    """Record `digest` (computed over exactly ticket's fields) as the lane's,
+    only while no later post moved the lane and the caches still hold those
+    very objects. Runs on the event loop, like every header cache writer."""
+    global _header_lane
+    if ticket is None or not digest:
+        return False
+    seq, fields = ticket
+    if seq != _header_lane_seq or any(_native_lane_value(name) is not value
+                                      for name, value in fields.items()):
+        return False
+    _header_lane = (digest, fields)
+    return True
+
+
+def remember_header_lane(body: dict) -> None:
+    """header_lane_ticket + the hash on this thread + attach_header_lane: the
+    synchronous form, for callers that are not the async handler."""
+    from service.tools.sync_lanes import lane_hash
+    ticket = header_lane_ticket(body)
+    if ticket is not None:
+        attach_header_lane(ticket, lane_hash(ticket[1].items()))
 
 
 def header_lane_fields(content_hash: str) -> dict[str, str] | None:
@@ -2306,17 +2354,39 @@ def header_lane_fields(content_hash: str) -> dict[str, str] | None:
     return dict(record[1])
 
 
-def _remember_raw_lane(raw: str | None) -> None:
-    """cache_raw_emails adopted `raw` as the native bodies (None: it did not)."""
-    global _raw_lane
+def _remember_raw_lane(raw: str | None, *, defer: bool = False) -> tuple[int, str] | None:
+    """cache_raw_emails adopted `raw` as the native bodies (None: it did not, or
+    the purge dropped them). Called under _raw_snapshot_lock. With `defer`, the
+    hash is left to the caller: returns a ticket for attach_raw_lane (None when
+    there is nothing to hash, e.g. a replay of the record's own object)."""
+    global _raw_lane, _raw_lane_seq
     if raw is None:
-        _raw_lane = None
-        return
+        _raw_lane, _raw_lane_seq = None, _raw_lane_seq + 1
+        return None
     if _raw_lane is not None and _raw_lane[1] is raw:
-        return
+        return None
+    _raw_lane, _raw_lane_seq = None, _raw_lane_seq + 1
+    if defer:
+        return (_raw_lane_seq, raw)
     from service.tools.sync_lanes import lane_hash
     digest = lane_hash((("raw", raw),))
     _raw_lane = (digest, raw) if digest else None
+    return None
+
+
+def attach_raw_lane(ticket: tuple[int, str] | None, digest: str | None) -> bool:
+    """Record `digest` (computed over exactly ticket's str) for the raw lane,
+    only while no later post, failed scan or purge moved the lane and the native
+    bodies are still that very object."""
+    global _raw_lane
+    if ticket is None or not digest:
+        return False
+    seq, raw = ticket
+    with _raw_snapshot_lock:
+        if seq != _raw_lane_seq or _swift_raw is not raw:
+            return False
+        _raw_lane = (digest, raw)
+        return True
 
 
 def raw_lane_value(content_hash: str) -> str | None:
@@ -2331,9 +2401,10 @@ def raw_lane_value(content_hash: str) -> str | None:
 
 def forget_sync_lanes() -> None:
     """Drop both mail lane records (the next post from the app is a full one)."""
-    global _header_lane, _raw_lane
-    _header_lane = None
-    _raw_lane = None
+    global _header_lane, _raw_lane, _header_lane_seq, _raw_lane_seq
+    _header_lane, _header_lane_seq = None, _header_lane_seq + 1
+    with _raw_snapshot_lock:
+        _raw_lane, _raw_lane_seq = None, _raw_lane_seq + 1
 
 
 def junk_rows(*, since_ts: float | None = None) -> list[dict]:

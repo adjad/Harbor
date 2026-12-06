@@ -436,13 +436,22 @@ _lane_receipt: tuple[str, str] | None = None
 
 
 @mutating
-def cache_messages(lines: str, available: bool, reason: str = "", kind: str = "") -> None:
+def cache_messages(lines: str, available: bool, reason: str = "", kind: str = "",
+                   *, defer_lane_hash: bool = False) -> tuple[str, int] | None:
+    """Apply one read from the app. With defer_lane_hash (the async handler),
+    the lane hash is not computed here: the call returns a ticket (the stored
+    `_lines` object, its generation) when the read is replayable, and the
+    handler hashes that object off the event loop and hands both to
+    attach_messages_receipt. Until then the lane has no receipt. Without it
+    (tests, other callers) the hash is computed here as before; returns None."""
     kind = kind if not available and kind in _READ_FAILURE_KINDS else ""
     if kind == "full_disk_access":
         reason = FULL_DISK_ACCESS_REASON
     # Hashed before the lock: the lock guards state, not this pure computation.
     from service.tools.sync_lanes import lane_hash
-    digest = lane_hash((("lines", lines),)) if available and lines else None
+    digest = (lane_hash((("lines", lines),))
+              if available and lines and not defer_lane_hash else None)
+    ticket = None
     with _snapshot_lock:
         global _lines, _available, _unavailable_reason, _unavailable_kind, _sync_completed
         global _snapshot_generation, _snapshot_captured_at, _publication_expires_monotonic, _issued_snapshot
@@ -482,8 +491,38 @@ def cache_messages(lines: str, available: bool, reason: str = "", kind: str = ""
         if available:
             _publication_authority.publish()
             # Replayable only while this very publication is still the current one.
-            if digest and _lines is body and _snapshot_generation == generation:
-                _lane_receipt = (body, digest)
+            if _lines is body and _snapshot_generation == generation:
+                if digest:
+                    _lane_receipt = (body, digest)
+                elif defer_lane_hash and body:
+                    ticket = (body, generation)
+    return ticket
+
+
+def attach_messages_receipt(ticket: tuple[str, int] | None, digest: str | None) -> bool:
+    """Second half of a deferred cache_messages: make `digest`, computed off the
+    loop over exactly ticket's str, the replayable receipt, but only if that
+    publication is still the current one. The hash may finish long after other
+    writers ran; every one of them moves `_snapshot_generation`:
+      - a newer post (B) landed while A was hashing: B took a new generation
+        and cleared the receipt, so A's late digest is dropped whether B's hash
+        finished before it (B's receipt stays) or after (B attaches its own);
+      - a failed, empty or stale read landed: it cleared the receipt and took a
+        new generation (a transient failure keeps `_lines` as the same object,
+        so identity alone would not do), so the late digest cannot resurrect it;
+      - an unchanged request before the digest arrives finds no receipt and
+        answers applied false: the app posts in full, which is always safe.
+    Returns whether the receipt was attached."""
+    global _lane_receipt
+    if ticket is None or not digest:
+        return False
+    body, generation = ticket
+    with _snapshot_lock:
+        if (_lines is not body or not body or _snapshot_generation != generation
+                or _available is not True or _sync_completed is not True or _stale_since):
+            return False
+        _lane_receipt = (body, digest)
+        return True
 
 
 @mutating
