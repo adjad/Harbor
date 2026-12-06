@@ -1398,6 +1398,107 @@ async def test_a_failed_interaction_request_never_shows_its_token(method, path, 
         f"https://discord.com/api/v10{path}".replace(ITOKEN, "[token]")
 
 
+@pytest.mark.parametrize("name", ["httpx", "httpcore", "httpcore.connection", "httpcore.http11",
+                                  "httpcore.http2", "httpcore.proxy", "httpx.future_child"])
+def test_a_token_path_is_scrubbed_from_any_httpx_or_httpcore_logger(name, caplog):
+    """httpcore logs from child loggers, which a filter on the parent logger
+    never sees: the record itself is rewritten, whichever logger made it."""
+    from service.platforms import discord_rest
+    discord_rest.install_log_redaction()      # a second call adds no second wrapper
+    url = f"https://discord.com/api/v10/webhooks/{APP_ID}/{ITOKEN}/messages/@original"
+    log = logging.getLogger(name)
+    with caplog.at_level(logging.DEBUG, logger=name):
+        log.debug("send_request_headers.started request=<Request [b'POST']> url=" + url)
+        log.debug("HTTP Request: %s %s", "POST", url)
+        log.debug("HTTP Request: %s %s", "POST", httpx.URL(url))
+        log.debug("target %(url)s", {"url": url})
+    mine = [r for r in caplog.records if r.name == name]
+    assert len(mine) == 4
+    for record in mine:
+        assert _token_free(record.getMessage(), repr(record.msg), repr(record.args))
+        assert "[token]" in record.getMessage()
+    assert _token_free(caplog.text)
+
+
+def test_log_redaction_leaves_other_loggers_alone_and_installs_once(caplog):
+    from service.platforms import discord_rest
+    first = logging.getLogRecordFactory()
+    discord_rest.install_log_redaction()
+    assert logging.getLogRecordFactory() is first
+    text = f"/webhooks/{APP_ID}/not-a-secret-here/messages"
+    with caplog.at_level(logging.DEBUG, logger="harbor.unrelated"):
+        logging.getLogger("harbor.unrelated").debug(text)
+    assert [r.getMessage() for r in caplog.records if r.name == "harbor.unrelated"] == [text]
+
+
+def test_a_traceback_that_carries_a_webhook_url_is_scrubbed(caplog):
+    """An exception whose text holds the URL: the traceback is formatted at
+    redaction time, and only its scrubbed text reaches a handler."""
+    url = f"https://discord.com/api/v10/webhooks/{APP_ID}/{ITOKEN}/messages/@original"
+    log = logging.getLogger("httpcore.http11")
+    with caplog.at_level(logging.DEBUG, logger="httpcore.http11"):
+        try:
+            raise RuntimeError(f"connect failed for {url}")
+        except RuntimeError:
+            log.exception("receive_response_headers.failed")
+            log.debug("where", stack_info=True)
+    records = [r for r in caplog.records if r.name == "httpcore.http11"]
+    assert len(records) == 2
+    failed = records[0]
+    assert "RuntimeError: connect failed" in failed.exc_text and "[token]" in failed.exc_text
+    assert _token_free(failed.exc_text, records[1].stack_info or "")
+    # What a handler writes: a plain Formatter, and pytest's own.
+    assert _token_free(logging.Formatter("%(message)s").format(failed), caplog.text)
+    assert "[token]" in logging.Formatter("%(message)s").format(failed)
+
+
+def test_log_redaction_chains_over_a_factory_that_was_there_first():
+    from service.platforms import log_redaction
+    url = f"https://discord.com/api/v10/interactions/900000000000000001/{ITOKEN}/callback"
+    before = logging.getLogRecordFactory()
+    seen = []
+
+    def earlier(*args, **kwargs):
+        record = logging.LogRecord(*args, **kwargs)
+        record.from_earlier_factory = True
+        seen.append(record.name)
+        return record
+
+    logging.setLogRecordFactory(earlier)
+    try:
+        log_redaction.install()
+        wrapper = logging.getLogRecordFactory()
+        assert wrapper is not earlier
+        log_redaction.install()                               # idempotent
+        assert logging.getLogRecordFactory() is wrapper
+        record = wrapper("httpx", logging.INFO, __file__, 1, "HTTP Request: %s %s", ("POST", url), None)
+        other = wrapper("harbor.unrelated", logging.INFO, __file__, 1, "see %s", (url,), None)
+    finally:
+        logging.setLogRecordFactory(before)
+    assert record.from_earlier_factory and other.from_earlier_factory
+    assert seen == ["httpx", "harbor.unrelated"]
+    assert _token_free(record.getMessage()) and "[token]" in record.getMessage()
+    assert other.getMessage() == f"see {url}"                 # only the two HTTP libraries
+
+
+def test_a_record_that_cannot_be_checked_is_withheld_not_written(monkeypatch):
+    from service.platforms import log_redaction
+    monkeypatch.setattr(log_redaction, "redact_record", lambda record: 1 / 0)
+    url = f"https://discord.com/api/v10/webhooks/{APP_ID}/{ITOKEN}"
+    record = logging.getLogRecordFactory()("httpx", logging.INFO, __file__, 1, "GET %s", (url,), None)
+    assert record.getMessage() == log_redaction.WITHHELD
+
+
+def test_the_discord_bot_token_in_a_header_dump_is_scrubbed(caplog):
+    headers = [(b"host", b"discord.com"), (b"authorization", f"Bot {TOKEN}".encode())]
+    with caplog.at_level(logging.DEBUG, logger="httpcore.http2"):
+        logging.getLogger("httpcore.http2").debug("send_request_headers headers=%r", headers)
+        logging.getLogger("httpcore.http2").debug(f"Authorization: Bot {TOKEN}")
+        logging.getLogger("httpcore.http2").debug(f"retrying with Bot {TOKEN} after 429")
+    assert TOKEN not in caplog.text and TOKEN.split(".")[-1] not in caplog.text
+    assert "discord.com" in caplog.text
+
+
 async def test_a_failing_slash_command_keeps_its_token_out_of_logs_and_state(
         adapter, fake, delegate_calls, caplog):
     from service.delegate import DelegateReply
