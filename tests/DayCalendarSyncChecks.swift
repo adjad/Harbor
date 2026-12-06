@@ -166,9 +166,14 @@ import Foundation
         check(S.plan(wanted: [block("task:u", start: now + 3 * hour, end: now + 4 * hour)], existing: [underway],
                      scope: nil, canRemove: true, calendarID: "cal-1", now: now, installID: me).updates.count == 1,
               "an event still ahead in part can move")
+        // An event that is over is history: never moved or removed. A pinned block moved to a new time
+        // gets an event of its own there.
         let past = event("e4", block: "task:p2", start: now - 3 * hour, end: now - 2 * hour)
-        check(S.plan(wanted: [block("task:p2", start: now + hour, end: now + 2 * hour)], existing: [past], scope: nil,
-                     canRemove: true, calendarID: "cal-1", now: now, installID: me).isEmpty, "an event that is over is history")
+        let repinned = block("task:p2", start: now + hour, end: now + 2 * hour)
+        let history = S.plan(wanted: [repinned], existing: [past], scope: nil, canRemove: true, calendarID: "cal-1",
+                             now: now, installID: me)
+        check(history.creates == [repinned] && history.updates.isEmpty && history.deletes.isEmpty,
+              "an event that is over is history; the pinned block's new time is written: \(history)")
     }
 
     // The reported bug: an unstarted floating block slid later every few minutes, its event moved with
@@ -216,6 +221,17 @@ import Foundation
         check(carry.creates == [carried] && carry.deletes.isEmpty && carry.updates.isEmpty, "carried: a new event \(carry)")
         check(plan([block("task:pa", "PA 6", start: now + hour, end: now + 2 * hour, floating: true)], over).isEmpty,
               "the same day, a past event isn't chased")
+        // A pinned block the person moved later the same day, after its event ended, gets a new event
+        // there; the past one stays, and the next run keeps the new one without writing it again.
+        let repinned = block("task:pa", "PA 6", start: now + hour, end: now + 2 * hour)
+        let moved = plan([repinned], over)
+        check(moved.creates == [repinned] && moved.updates.isEmpty && moved.deletes.isEmpty,
+              "pinned, moved later the same day: one new event \(moved)")
+        let written = over + [event("e5", block: "task:pa", "PA 6", start: now + hour, end: now + 2 * hour)]
+        check(plan([repinned], written).isEmpty, "the new event is kept, not written again: \(plan([repinned], written))")
+        // A pinned block still at its old start (only its end changed) is not written again over its past event.
+        let stretched = block("task:pa", "PA 6", start: now - 3 * hour, end: now + hour)
+        check(plan([stretched], over).isEmpty, "a pinned block at the same start isn't written again")
 
         // With a past and a future event for one block, the future one is kept, not the lower id.
         let both = [event("a-past", block: "task:pa", "PA 6", start: now - 3 * hour, end: now - 2 * hour),

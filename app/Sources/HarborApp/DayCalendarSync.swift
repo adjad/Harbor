@@ -156,8 +156,11 @@ enum DayCalendarSync {
             // A second event for the same block is a duplicate: it goes, unless it is history.
             for extra in events.dropFirst() where extra.start > now { plan.deletes.append(extra.eventID) }
             if keep.end <= now {
-                // Over: history stays. A block carried to a later day gets an event of its own there.
-                if block.end > now && !sameDay(keep.start, block.start)
+                // Over: history stays. A block carried to a later day gets an event of its own there,
+                // and so does a pinned block the person moved to a new start.
+                let carried = !sameDay(keep.start, block.start)
+                    || (!block.floating && abs(keep.start - block.start) >= exactTolerance)
+                if block.end > now && carried
                     && !(block.floating && block.start < now + floatingLead) {
                     plan.creates.append(block)
                 }
