@@ -430,6 +430,9 @@ final class OverlayModel: ObservableObject {
         }
     }
     @Published var turns: [Turn] = []      // conversation history
+    // Moves on every reset (New chat, a reopened chat, Ask about this), so Ask's
+    // kept scroll position is never used for another conversation of the same length.
+    @Published private(set) var chatGeneration = 0
     // Keepalive pings since the answer last moved (a long think, a stall): a
     // delta, text, reasoning or a cleared answer starts the count again.
     @Published var heartbeats = 0
@@ -2005,6 +2008,7 @@ final class OverlayModel: ObservableObject {
         routeSource = ""; statusText = ""
         clearAttachmentState(); messageDraft = nil; phase = .idle
         collapsed = false; turns = []
+        chatGeneration &+= 1
         reopenedChatTitle = nil
         liveChatForgotten = false
     }

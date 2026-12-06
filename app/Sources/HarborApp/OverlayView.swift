@@ -1115,6 +1115,15 @@ struct OverlayView: View {
                         if !scrollToReplyStart(proxy, animated: false) { proxy.scrollTo("bottom", anchor: .bottom) }
                     }
                 }
+                // Another chat swapped in within one update (Ask about this, a chat
+                // reopened from this launch's archive) keeps this ScrollView and its
+                // offset: it reads from its latest reply's start like a fresh one.
+                .onChange(of: model.chatGeneration) {
+                    PanelScrollMemory.forget(Self.askScrollKey)
+                    DispatchQueue.main.async {
+                        if !scrollToReplyStart(proxy, animated: false) { proxy.scrollTo("bottom", anchor: .bottom) }
+                    }
+                }
                 // A question just sent goes to the end, under the thinking row.
                 // A reply goes to its start: the question at the top and the
                 // answer reading down from there, never parked at its last line.
@@ -1196,8 +1205,11 @@ struct OverlayView: View {
 
     private static let askScrollKey = PanelScrollMemory.key(.ask)
     /// Changes whenever the conversation does, so a kept position is only
-    /// used for the conversation it was kept for.
-    private var askScrollVersion: Int { model.turns.count &* 1_000_003 &+ model.answer.count }
+    /// used for the conversation it was kept for (another chat of the same
+    /// length included: chatGeneration moves on every New chat).
+    private var askScrollVersion: Int {
+        model.chatGeneration &* 1_000_000_007 &+ model.turns.count &* 1_000_003 &+ model.answer.count
+    }
 
     // A completed exchange: user prompt as a chip, assistant reply as markdown.
     @ViewBuilder private func turnView(_ turn: OverlayModel.Turn) -> some View {
