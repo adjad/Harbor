@@ -431,6 +431,9 @@ class ProactiveStore:
         same words: the old fingerprint carries the line's content hash, a done mark's
         stored to-do carries that fingerprint, a Clear carries the row's text. A mark
         whose line now reads differently stays where it was and hides nothing.
+        A note's reference (notes_tools.raw_notes_snapshot) hashes the whole note and
+        its place in the list, so this only finds marks while the notes are unchanged
+        since the mark: after any edit or reorder the to-do shows again, once.
         Returns how many marks moved."""
         from service.proactive.cycle import item_fingerprint
         from service.proactive.prepare import todo_id
