@@ -188,3 +188,68 @@ def test_only_registered_tool_names_with_call_brackets_are_removed():
     for kept in ("Use f(x) = max_value(3) in math.", "Call web_search to look (it finds pages).",
                  "Lunch (with Dana) at noon."):
         assert mo.strip_call_text(kept, names) == kept
+
+
+_CODE_NAMES = ["get_my_day_plan", "get_upcoming", "web_search", "read_file", "write_file", "send_email",
+               "get_weather", "set_timer", "list_dir"]
+_READ_FILE_ANSWER = ('Here is a function:\n\n```python\ndef read_file(path):\n    with open(path) as f:\n'
+                     '        return f.read()\n\ntext = read_file("notes.txt")\nprint(len(text))\n```\n\n'
+                     'Call `read_file("notes.txt")` to load it.')
+
+
+# Code written for the user keeps a function that shares a tool's name.
+@pytest.mark.parametrize("code", [
+    _READ_FILE_ANSWER,
+    "In Python, `write_file(path, data)` would overwrite it.",
+    '```python\nresult = web_search("cats")\n```',
+    "```python\ndef send_email(to, subject, body):\n    smtp.send(to, subject, body)\n```",
+    "Define it with `def set_timer(seconds):` and then call `set_timer(30)`.",
+    "```js\nfunction get_weather(city) {\n  return fetch(url + city);\n}\nget_weather('Paris');\n```",
+    "Use `self.send_email(msg)` inside the class.",
+    'files = list_dir("/tmp")',
+    "```python\nfor name in list_dir('.'):\n    print(name)\n```",
+    "    data = read_file(path)\n    return data",
+    "The helper `read_file(path)` returns the file's text.",
+    "```python\ndef read_file(path):\n    return open(path).read()",
+    "```python\nimport os\nprint(os.listdir('.'))\n```",
+])
+def test_code_that_names_a_tool_is_kept(code):
+    assert mo.strip_call_text(code, _CODE_NAMES) == code
+
+
+# A tool call the model wrote as text still goes, in a sentence, on its own
+# line or in a block that holds only calls.
+@pytest.mark.parametrize("leak, plain", [
+    ("`get_my_day_plan(day='tomorrow')`", ""),
+    ("You have 2 events. `get_upcoming()`", "You have 2 events."),
+    ("Tomorrow you have lunch at noon.\n\n`get_my_day_plan(day='tomorrow')`", "Tomorrow you have lunch at noon."),
+    ("```python\nprint(get_upcoming(period='tomorrow'))\n```", ""),
+    ("```\nget_upcoming(period='tomorrow')\n```\nYou have nothing tomorrow.", "You have nothing tomorrow."),
+    ("```tool_call\nweb_search(query='weather Paris')\n```", ""),
+    ("```json\nget_weather(location='Paris')\n```", ""),
+    ("```python\nget_weather('Paris')\n```\nIt will be sunny.", "It will be sunny."),
+    ("```python\n# check the calendar\nprint(get_upcoming(period='today'))\n```", "# check the calendar"),
+    ("```tool_code\nprint(web_search(query='x'))\nprint(get_upcoming(period='today'))\n```", ""),
+    ('Sure!\n\n```tool_code\nget_weather(location="Paris", period="tomorrow")\n```', "Sure!"),
+    ("```get_upcoming(period='x')```\nYou're free.", "You're free."),
+    ("Calling: get_upcoming(period='today')", ""),
+    ("- get_upcoming(period='today')", ""),
+    ("Let me check. `get_upcoming(period=\"tomorrow\")`", "Let me check."),
+    ('web_search("weather in Paris")', ""),
+    ('`web_search("weather in Paris")`', ""),
+    ("print(web_search('cats'))", ""),
+    ("I'll look that up: web_search(query='cats')", "I'll look that up:"),
+    ("Let me search for that.\nweb_search('best pizza near me')", "Let me search for that."),
+    ("Done.`get_upcoming(period='today')`", "Done."),
+    ("`get_upcoming(period='tomorrow')`\nYou're free tomorrow.", "You're free tomorrow."),
+])
+def test_a_call_written_as_text_is_still_removed(leak, plain):
+    assert mo.strip_call_text(leak, _CODE_NAMES) == plain
+
+
+def test_a_coding_answer_reaches_the_user_whole(synthetic):
+    _, register = synthetic
+    register("read_file", "fs_tools", "fs_read")
+    _, events, answer = run([_READ_FILE_ANSWER], prompt="Write a Python function that reads a file",
+                            ask_quality=True)
+    assert answer == _READ_FILE_ANSWER

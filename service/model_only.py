@@ -910,8 +910,18 @@ def email_reply_hint(sender: str) -> str:
 # printed in the reply. Only a registered tool's name followed by a call's
 # brackets is removed, with its backticks.
 _CALL_TEXT = re.compile(r"`{0,3}\s*(?:print\s*\(\s*)?\b([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+)\s*"
-                        r"\((?:[^()\n`]|\([^()\n`]*\)){0,300}\)\s*\)?\s*`{0,3}")
+                        r"\(((?:[^()\n`]|\([^()\n`]*\)){0,300})\)\s*\)?\s*`{0,3}")
 _CALL_FENCE = re.compile(r"```(?:tool_code|tool_call|python|json)?\s*```", re.I)
+# Code the reply writes for the user is not a call: a name it defines ("def
+# read_file(path):"), a code block with more in it than calls, a call that is
+# assigned, a method or after def/return/await ("text = read_file(p)"), and a
+# call with positional arguments that a sentence goes on after ("`write_file(path,
+# data)` would overwrite it").
+_DEFINED_NAME = re.compile(r"\bdef\s+([A-Za-z_]\w*)\s*\(|\bfunction\s+([A-Za-z_]\w*)\s*\([^()\n]*\)\s*\{"
+                           r"|\b(?:const|let|var)\s+([A-Za-z_]\w*)\s*=")
+_CODE_BLOCK = re.compile(r"^[ \t]*```([\w-]*)[^\n`]*\n(.*?)(?:^[ \t]*```|\Z)", re.S | re.M)
+_CODE_BEFORE = re.compile(r"(?:=[ \t]*|\w\.|\b(?:def|return|await)[ \t]+)\Z")
+_CALL_DEBRIS = re.compile(r"\s*(?:[-*•]\s*)?(?:(?:calling|tool\s+call|call)\s*:?)?\s*[.:]?\s*", re.I)
 
 
 def strip_call_text(text: str, tool_names) -> str:
@@ -919,8 +929,32 @@ def strip_call_text(text: str, tool_names) -> str:
     names = set(tool_names or ())
     if not text or "(" not in text or not names:
         return text or ""
-    out = _CALL_TEXT.sub(lambda m: "" if m.group(1) in names else m.group(0), text)
-    if out == text:
+    names -= {a or b or c for a, b, c in _DEFINED_NAME.findall(text)}
+    blocks = []
+
+    def keep_code(m):
+        calls = [_CALL_TEXT.fullmatch(line.strip()) for line in m.group(2).splitlines()
+                 if line.strip() and not line.strip().startswith(("#", "//"))]
+        if m.group(1).lower() in ("tool_code", "tool_call") or (
+                calls and all(c and c.group(1) in names for c in calls)):
+            return m.group(0)
+        blocks.append(m.group(0))
+        return f"\x00{len(blocks) - 1}\x00"
+
+    prose = _CODE_BLOCK.sub(keep_code, text)
+
+    def drop(m):
+        if m.group(1) not in names or _CODE_BEFORE.search(prose[:m.start(1)]):
+            return m.group(0)
+        call_end = m.start() + len(m.group(0).rstrip())
+        after = prose[call_end:].split("\n", 1)[0]
+        if (m.group(2).strip() and not re.search(r"\w\s*=", m.group(2))
+                and not _CALL_DEBRIS.fullmatch(after)):
+            return m.group(0)
+        return ""
+
+    out = _CALL_TEXT.sub(drop, prose)
+    if out == prose:
         return text
     out = _CALL_FENCE.sub("", out)
     if out.count("```") % 2:
@@ -928,9 +962,9 @@ def strip_call_text(text: str, tool_names) -> str:
         out = re.sub(r"(?m)^[ \t]*```\w*[ \t]*\n?", "", out, count=1)
     lines = [line.rstrip() for line in out.splitlines()]
     # A line left with only list or label debris ("- ", "Calling:") goes too.
-    debris = re.compile(r"\s*(?:[-*•]\s*)?(?:(?:calling|tool\s+call|call)\s*:?)?\s*[.:]?\s*", re.I)
-    lines = [line for line in lines if not line.strip() or not debris.fullmatch(line)]
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    lines = [line for line in lines if not line.strip() or not _CALL_DEBRIS.fullmatch(line)]
+    out = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return re.sub(r"\x00(\d+)\x00", lambda m: blocks[int(m.group(1))], out)
 
 
 # --- Harbor's own permissions and switches ------------------------------------
