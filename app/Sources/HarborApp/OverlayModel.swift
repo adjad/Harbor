@@ -1457,11 +1457,21 @@ final class OverlayModel: ObservableObject {
         onResize()
     }
 
-    /// The box is shared across tabs, so text already typed stays and the new
-    /// request goes after it, as a nudge's prefill does.
+    /// The last text a prefill put in the box, so a second prefill can tell an
+    /// untouched earlier one (replace it) from the person's own typing (keep it).
+    private var lastPrefill: String?
+
+    /// The box is shared across tabs, so text the person typed stays and the new
+    /// request goes after it, as a nudge's prefill does. A box still holding an
+    /// earlier prefill, untouched, is replaced so its stale context is not sent.
     private func prefillInput(_ text: String) {
         let draft = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        input = draft.isEmpty ? text : input + "\n\n" + text
+        if draft.isEmpty || input == lastPrefill {
+            input = text
+        } else {
+            input = input + "\n\n" + text
+        }
+        lastPrefill = input
     }
 
     /// Ask Harbor about something Today says needs you: Ask opens with it quoted.
