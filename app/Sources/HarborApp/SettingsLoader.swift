@@ -240,6 +240,10 @@ final class SettingsLoader: ObservableObject {
     /// until confirmed, never shown as off while nil.
     @Published private(set) var attachmentBackground: HarborClient.AttachmentBackground?
     @Published private(set) var attachmentBackgroundPending = false
+    /// "Mark mail drafted by Harbor" as the service last confirmed it; nil until confirmed,
+    /// never shown as off while nil.
+    @Published private(set) var mailDraftedLine: Bool?
+    @Published private(set) var mailDraftedLinePending = false
     /// False when the service says Save power caps nothing on this engine (the
     /// person's own oMLX app, or a remote-only setup). Nil when it didn't say.
     @Published private(set) var saveWhenAwayApplies: Bool?
@@ -445,6 +449,7 @@ final class SettingsLoader: ObservableObject {
             await self.refreshUseLog()
             await self.refreshBehavior()
             await self.refreshAttachmentBackground()
+            await self.refreshMailDraftedLine()
             await self.refreshCloud()
             await self.refreshLocalProvider()
             await self.refreshGeminiEverything()
@@ -1359,6 +1364,26 @@ final class SettingsLoader: ObservableObject {
             if confirmed == nil { confirmed = await self.client.attachmentBackgroundState() }
             self.attachmentBackground = confirmed
             self.attachmentBackgroundPending = false
+        }
+    }
+
+    func refreshMailDraftedLine() async {
+        guard !mailDraftedLinePending else { return }
+        let confirmed = await client.mailDraftedLineState()
+        guard !mailDraftedLinePending else { return }
+        mailDraftedLine = confirmed
+    }
+
+    /// One change at a time; the row shows what the service confirmed.
+    func setMailDraftedLine(_ on: Bool) {
+        guard !mailDraftedLinePending else { return }
+        mailDraftedLinePending = true
+        Task {
+            var confirmed = await self.client.setMailDraftedLine(on)
+            // A lost reply may mean the write happened; only a fresh read can tell.
+            if confirmed == nil { confirmed = await self.client.mailDraftedLineState() }
+            self.mailDraftedLine = confirmed
+            self.mailDraftedLinePending = false
         }
     }
 

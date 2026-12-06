@@ -289,3 +289,61 @@ class WhatsAppAdapter(PlatformAdapter):
 
 
 ADAPTER = WhatsAppAdapter()
+
+
+def erase_left_over() -> bool:
+    """In a build without WhatsApp (service/build_features.py), at service start
+    (registry.start_all): erase what an earlier build that had it left of Harbor's
+    own copy: the on flag, the stored messages, the chat list and picks, and the
+    chat words auto-add kept. Disconnect & erase does the same, but it cannot
+    name a platform this build does not list. Nothing in WhatsApp is touched.
+    Blocking; never raises. True when something was erased."""
+    try:
+        import json
+        import sys
+
+        from service.paths import private_temp_files
+        from service.platforms import names, selection, store
+
+        folder = _flag_path().parent
+        known: set[str] = set()
+        with selection._lock:
+            try:
+                raw = json.loads(selection.PATH.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raw = None
+            listed = isinstance(raw, dict) and "whatsapp" in raw
+            if listed:
+                entry = raw.get("whatsapp") if isinstance(raw.get("whatsapp"), dict) else {}
+                for key in ("selected", "missing"):
+                    known.update(str(c) for c in entry.get(key) or () if str(c))
+                known.update(str(c.get("id")) for c in entry.get("channels") or ()
+                             if isinstance(c, dict) and c.get("id"))
+                # The selection keeps only this build's apps, so saving it drops WhatsApp's.
+                selection._load()
+                selection._save()
+        if not listed and not folder.exists():
+            return False
+        messages = store._path("whatsapp")
+        for leftover in (_flag_path(), messages, *private_temp_files(messages)):
+            try:
+                leftover.unlink()
+            except OSError:
+                pass
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
+        names.forget("whatsapp")
+        try:
+            from service.proactive import sources
+            from service.proactive.store import store as proactive_store
+            proactive_store().forget_chat_quotes({sources.chat_item_id("whatsapp", c) for c in known},
+                                                 app=WhatsAppAdapter.label)
+        except Exception:  # noqa: BLE001 - the chat data is gone either way
+            pass
+        print("[platforms] WhatsApp isn't part of this build: erased Harbor's copy of its chats.",
+              file=sys.stderr, flush=True)
+        return True
+    except Exception:  # noqa: BLE001 - never blocks service start
+        return False

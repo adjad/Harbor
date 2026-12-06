@@ -12,6 +12,7 @@ import pytest
 
 from service.assistant import email_reply_api as api
 from service.proactive import cycle, draft_context
+from service.mail_mark import mark_drafted_body as _marked  # the drafted-by-Harbor line
 
 TZ = "America/Chicago"
 ME = "robin@example.edu"
@@ -59,14 +60,14 @@ NAMED = "Hi Alex, sorry I missed the community meeting on Monday. Can you share 
 
 def test_the_composer_names_the_day_an_old_email_was_sent(mail, monkeypatch):
     out, model = draft(mail, monkeypatch, 3, NAMED)
-    assert out["draft"] == NAMED and len(model.prompts) == 1
+    assert out["draft"] == _marked(NAMED) and len(model.prompts) == 1
     assert "The message to answer was sent on" in model.prompts[0]
     assert "Never write today, tonight or tomorrow" in model.prompts[0]
 
 
 def test_a_composer_draft_saying_today_about_an_old_email_is_asked_again(mail, monkeypatch):
     out, model = draft(mail, monkeypatch, 3, STALE, NAMED)
-    assert out["draft"] == NAMED and len(model.prompts) == 2
+    assert out["draft"] == _marked(NAMED) and len(model.prompts) == 2
 
 
 def test_a_composer_draft_that_keeps_saying_today_leaves_the_box_empty(mail, monkeypatch):
@@ -76,7 +77,7 @@ def test_a_composer_draft_that_keeps_saying_today_leaves_the_box_empty(mail, mon
 
 def test_an_email_from_today_gets_no_note_and_may_say_today(mail, monkeypatch):
     out, model = draft(mail, monkeypatch, 0, STALE)
-    assert out["draft"] == STALE and len(model.prompts) == 1
+    assert out["draft"] == _marked(STALE) and len(model.prompts) == 1
     assert "The message to answer was sent on" not in model.prompts[0]
 
 
@@ -120,5 +121,5 @@ def test_the_second_try_gets_only_the_time_that_is_left(mail, monkeypatch):
     model = Slow(STALE, NAMED)
     monkeypatch.setattr(api, "_model_reply", model)
     out = asyncio.run(api.draft_reply({"message_id": "m1@example.org", "account": "Home", "account_id": ""}))
-    assert out["draft"] == NAMED and len(model.prompts) == 2
+    assert out["draft"] == _marked(NAMED) and len(model.prompts) == 2
     assert waits == [api._DRAFT_REPLY_S - 50.0]

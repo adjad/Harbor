@@ -710,6 +710,10 @@ async def draft_reply(reply_ref: Any) -> dict:
                 pass
         again = _fix_greeting(clean_draft(again), row)
         draft = "" if _stale_draft(again, row) else again
+    # The model wrote it: "Drafted with Harbor, an AI assistant." goes under it (service/
+    # mail_mark.py). The person can delete it in the composer before Send.
+    from service.mail_mark import mark_drafted_body, strip_mark
+    draft = mark_drafted_body(strip_mark(draft)) if draft else draft
     out = {**_envelope_view(ref, row), "draft": draft}
     if not draft:
         out["draft_error"] = "Harbor couldn't draft this one. Write your reply below."

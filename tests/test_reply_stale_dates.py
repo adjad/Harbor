@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from service.proactive import draft_context, prepare, stable
+from service.mail_mark import mark_drafted_body as _marked  # the drafted-by-Harbor line
 
 TZ = "America/Chicago"
 NOW = datetime(2026, 11, 26, 10, 0, tzinfo=ZoneInfo(TZ)).timestamp()      # a Thursday
@@ -139,7 +140,7 @@ def test_a_reused_draft_from_the_day_it_arrived_is_rewritten():
     item = judged(1, **MEETING)
     model = Model(NAMED)
     cards = run([item], model, drafts={(item["primary"], item["asks"][0], "email_reply"): STALE})
-    assert cards[0]["action"]["draft"] == NAMED and len(model.calls) == 1
+    assert cards[0]["action"]["draft"] == _marked(NAMED) and len(model.calls) == 1
 
 
 # --- cards kept from an earlier Brief --------------------------------------------------------

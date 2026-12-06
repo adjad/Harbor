@@ -13,6 +13,7 @@ server lifespan, native tool, network or user data.
 import pytest
 
 from service import model_only as mo
+from service.mail_mark import mark_drafted_body
 from service.tools import notes_write
 from tests.test_model_led_integration import Approval, call, run  # noqa: F401
 from tests.test_model_led_integration import synthetic  # noqa: F401  (fixture)
@@ -238,7 +239,8 @@ def test_reply_turn_reads_danas_mail_then_shows_the_reply_card(synthetic, monkey
     assert effects == [("view_emails", {"query": "Dana"})]                # the name, and nothing sent
     assert [a["tool"] for a in approval.calls] == ["reply_to_email"]
     assert approval.calls[0]["args"]["message_id"] == "<m1@example.test>"
-    assert approval.calls[0]["args"]["body"] == "Yes, that works for me."
+    # The model worded it, so the card shows the drafted-by-Harbor line under it.
+    assert approval.calls[0]["args"]["body"] == mark_drafted_body("Yes, that works for me.")
 
 
 def test_the_real_head_start_reads_mail_then_replies():

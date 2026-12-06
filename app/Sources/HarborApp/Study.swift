@@ -1615,7 +1615,8 @@ enum StudyText {
     static let geminiFreeKey = "On a free Gemini API key, outside the EEA, Switzerland and the UK, Google may use "
         + "what Harbor sends, including other people's mail and messages, to improve its products, and "
         + "people at Google may read it. Use a key from a project with billing turned on."
-    static let providerAge = "Each cloud provider sets its own minimum age. For the Gemini API it is 18."
+    static let providerAge = "Harbor is for people 18 and over. Each cloud provider also sets its own minimum age; "
+        + "for the Gemini API it is 18."
     /// On every Study material header: it was written by a model, not checked by a person.
     static let aiMadeNote = "AI-made from your course pages. Check it against your materials."
     static let connectorFallback = "Study is using this Mac's cloud connection. Add a Study key to keep them separate."

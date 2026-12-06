@@ -396,7 +396,8 @@ def _auto_add_lines() -> tuple[str, str]:
                   "an email from someone you know that Google verified")
         short = "an iMessage, a text, a group chat or a verified email"
     if _auto_add_chats():
-        source += ", or a message written to you in a WhatsApp, Slack or Discord chat you picked"
+        from service.platforms.base import chat_app_names
+        source += f", or a message written to you in a {chat_app_names()} chat you picked"
         short += " or a picked chat"
     tail = ("For any other date in an email I show a card and wait for your tap." if email else
             "For a date in an email I show a card and wait for your tap.")
@@ -537,19 +538,20 @@ def _try_its(sources: list[dict] | None, tools: set[str]) -> list[str]:
 
 
 def _can_lines(tools: set[str]) -> list[str]:
+    from service.platforms.base import chat_app_names
     lines = []
     reads = [label for label, needed in (
         ("calendar", {"get_upcoming"}), ("reminders", {"get_upcoming"}),
         ("mail", {"summarize_emails"}), ("messages", {"summarize_messages"}),
         ("notes", {"search_notes"}),
-        ("WhatsApp, Slack and Discord chats you picked", {"view_chats"})) if needed <= tools]
+        (f"{chat_app_names('and')} chats you picked", {"view_chats"})) if needed <= tools]
     if reads:
         lines.append(f"Read and sum up your {_join(reads)}, and tell you what needs a reply.")
     acts = [label for label, needed in (
         ("draft and send emails and texts", {"send_email", "send_message"}),
         ("add reminders and calendar events", {"add_reminder", "add_calendar_event"}),
         ("move events on your calendar", {"update_event"}),
-        ("send chat messages on WhatsApp, Slack or Discord", {"send_chat"})) if needed <= tools]
+        (f"send chat messages on {chat_app_names()}", {"send_chat"})) if needed <= tools]
     if acts:
         joined = "; ".join(acts) if len(acts) > 2 else " and ".join(acts)
         lines.append(joined[0].upper() + joined[1:] + ". " + _confirm_line())

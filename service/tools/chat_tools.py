@@ -19,7 +19,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from service.platforms import registry as platforms
-from service.platforms.base import PLATFORM_IDS
+from service.platforms.base import PLATFORM_IDS, chat_app_names
 from service.tools.registry import register
 from service.tools.timeranges import PERIOD_ARG, BadPeriod, resolve_span
 
@@ -104,6 +104,9 @@ async def view_chats_impl(app: str | None = None, channel: str | None = None, qu
     if not str(app or "").strip():
         return await _view_all_chats(channel, query, period, day, count, unread)
     adapter = platforms.resolve_app(app)
+    if adapter is None and str(app).strip().casefold() == "whatsapp":
+        return (f"(WhatsApp isn't part of this build of Harbor, so it can't be read. Use one of "
+                f"{', '.join(PLATFORM_IDS)}, or leave it out to search them all.)")
     if adapter is None:
         return f"(Unknown app {app!r}: use one of {', '.join(PLATFORM_IDS)}, or leave it out to search them all.)"
     return await _view_one_app(adapter, channel, query, period, day, count, unread)
@@ -115,7 +118,7 @@ async def _view_all_chats(channel, query, period, day, count, unread) -> str:
     now says so in a note; it never hides what the others hold."""
     apps = _search_apps()
     if not apps:
-        return ("(No WhatsApp, Slack or Discord chats are connected and picked for Harbor to read. "
+        return (f"(No {chat_app_names()} chats are connected and picked for Harbor to read. "
                 "Pick them in Harbor's notch › Settings › Apps.)")
     notes, rows = [], []
     for adapter in apps:
@@ -255,7 +258,7 @@ async def _view_one_app(adapter, channel, query, period, day, count, unread) -> 
 
 @register(
     "view_chats",
-    "Read or search the user's picked WhatsApp, Slack or Discord chats, newest last. Leave out "
+    f"Read or search the user's picked {chat_app_names()} chats, newest last. Leave out "
     "`app` to search every picked chat. iMessage/SMS: view_messages.",
     {"type": "object",
      "properties": {
@@ -273,9 +276,10 @@ async def _view_one_app(adapter, channel, query, period, day, count, unread) -> 
     # Retrieval keeps the text routing was validated on (PR #39), so trimming
     # what the model reads moves no lexical rank or embedding.
     retrieval_description=(
-        "Read the WhatsApp, Slack or Discord chats the user picked: exact text, newest last. `app` "
+        f"Read the {chat_app_names()} chats the user picked: exact text, newest last. `app` "
         "required. iMessage/SMS is view_messages, not this."),
-    aliases=["what did Priya say on whatsapp", "what did Dana post in the design slack channel",
+    aliases=[*(["what did Priya say on whatsapp"] if "whatsapp" in PLATFORM_IDS else []),
+             "what did Dana post in the design slack channel",
              "read the discord server's game night channel"],
 )
 async def view_chats(app: str | None = None, channel: str | None = None, query: str | None = None,

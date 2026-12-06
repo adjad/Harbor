@@ -74,7 +74,7 @@ ROW_TITLES = [
     "Disconnect & erase…",
     "Full access", "Browser history", "Contacts", "Read new attachments in the background",
     "Learn my routines", "Learn from my use", "Mac permissions",
-    "Reply details", "Human-sounding replies", "Chat debug log",
+    "Reply details", "Human-sounding replies", "Mark mail drafted by Harbor", "Chat debug log",
     # Models › Advanced, from the window's Settings › Models › Advanced.
     "Model folders", "Add a folder", "Use the usual folders", "Show in Finder", "Remove",
     "Sampling", "Temperature", "Top-p", "Top-k", "Save sampling", "Use model defaults",

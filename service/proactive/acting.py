@@ -55,6 +55,7 @@ import threading
 import time
 from typing import Any, Awaitable, Callable
 
+from service.platforms.base import chat_app_names
 from service.proactive import guard
 
 FILE = "act_for_me.json"               # in Harbor's home; see _path()
@@ -91,7 +92,7 @@ ACTIONS: dict[str, str] = {
     "add_more": ("Does the same for a green-bubble text (SMS or RCS) or a group-chat message from someone saved in "
                  "your Contacts, and for an email from someone you know that your mail provider verified (Google "
                  "accounts you linked in Harbor). Never from an unknown number."),
-    "add_chats": ("Does the same for a WhatsApp, Slack or Discord message written to you in a chat you picked "
+    "add_chats": (f"Does the same for a {chat_app_names()} message written to you in a chat you picked "
                   "in Settings › Apps: a direct message, or a group or channel message that @mentions you."),
     "hold": ("Holds a free hour on your Day plan for work due today or in the next three days "
              "(in Harbor only, never on your calendar)."),

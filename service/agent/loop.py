@@ -29,6 +29,7 @@ from service.config import (narration_mode, no_thinking_kwargs, role_to_model,
 from service.inference.omlx_client import (OMLXClient, replay_reasoning_details,
                                            replay_tool_calls, without_replay_reasoning)
 from service.memory import prompt_blocks
+from service.platforms.base import chat_app_names as _chat_app_names
 from service.safety import Tier, audit, decide
 from service.tools import (classify_tool_outcome, get_tool, is_tool_error,
                            tool_schemas)
@@ -330,7 +331,7 @@ SYSTEM = (
     "their messages through these tools — never claim you cannot and never "
     "give a generic tutorial on how to use the Messages app. If the user "
     "names a specific day, pass it as `day`.\n"
-    "  WhatsApp, Slack and Discord chats the user picked are read with `view_chats` "
+    "  " + _chat_app_names("and") + " chats the user picked are read with `view_chats` "
     "(`app` when the user names one; leave it out to search them all). When the user names NO "
     "channel ('what did Jo say about the launch?'), check `view_chats` too, and say which app "
     "and chat an answer came from. Send there with `send_chat` only when the user names the app.\n"
@@ -6058,6 +6059,14 @@ async def run_agent(
                 if binding := recipient_requirements.get(name):
                     args["to"] = resolved_contacts[name]
 
+            # Mail the model wrote gets "Drafted with Harbor, an AI assistant." under it
+            # (service/mail_mark.py) once its recipient is bound and before the repeat check,
+            # the content preflight, the reply envelope and the approval card, so the card
+            # shows the text that is sent. A body the person typed word for word is theirs.
+            if name in ("send_email", "draft_email", "reply_to_email", "schedule_send"):
+                from service.mail_mark import mark_drafted_mail
+                args = mark_drafted_mail(name, args, said=memory_query)
+
             fingerprint = _action_fingerprint(name, args)
             from service.tools.registry import _validate_args
             if problem := _validate_args(tool, args):
@@ -6125,6 +6134,9 @@ async def run_agent(
                 from service.tools.action_tools import (
                     _OUTBOUND_PREVIEW_TOOLS, human_reviewed_content,
                     outbound_content_problem)
+                # The preflight reads the model's own words: the added line must not hide
+                # a body cut off mid-sentence.
+                from service.mail_mark import unmarked_mail as _unmarked_mail
 
                 if _chat_reminder and name == "cancel_event":
                     # "that reminder" is the one made in this chat, by its title.
@@ -6170,7 +6182,7 @@ async def run_agent(
                 # checks are skipped inside the tool — see human_reviewed_
                 # content below and in tools/action_tools.py.
                 elif dec.tier is Tier.CONFIRM and (
-                        _preflight := outbound_content_problem(name, args)):
+                        _preflight := outbound_content_problem(name, _unmarked_mail(name, args))):
                     result = _preflight
                     audit("content_preflight", tool=name, args=args,
                           reason=_preflight)

@@ -684,6 +684,8 @@ UNGATED_CHANGES = {
     "POST /assistant/mail_memory/dismiss", "PUT /assistant/mail_memory/facts",
     "POST /assistant/mail_memory/forget_facts", "PUT /assistant/mail_memory/settings",
     "POST /assistant/sync/mail_memory",
+    # service/mail_mark_api.py: the setting only; the line goes on mail a Mac sends.
+    "PUT /assistant/mail/drafted-line",
     # service/main.py. /agent, /chat and /agent/approve reach tools only through the dispatch,
     # which never runs a hidden one; /assistant/sync/* store the Mac app's own reads; POST
     # /assistant/commitments adds a Harbor-only item.

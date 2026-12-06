@@ -23,7 +23,27 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Callable
 
-PLATFORM_IDS = ("whatsapp", "slack", "discord")
+from service.build_features import whatsapp_enabled
+
+# WhatsApp is listed only in a build that includes it (service/build_features.py).
+PLATFORM_IDS = ("whatsapp", "slack", "discord") if whatsapp_enabled() else ("slack", "discord")
+_APP_LABELS = {"whatsapp": "WhatsApp", "slack": "Slack", "discord": "Discord"}
+
+
+def chat_app_labels() -> tuple[str, ...]:
+    """The chat apps of this build, as the person names them."""
+    return tuple(_APP_LABELS[pid] for pid in PLATFORM_IDS)
+
+
+def chat_app_names(conjunction: str = "or") -> str:
+    """"WhatsApp, Slack or Discord" ("Slack or Discord" in a build without
+    WhatsApp), for every sentence that lists the chat apps."""
+    labels = chat_app_labels()
+    if len(labels) < 2:
+        return "".join(labels)
+    return f"{', '.join(labels[:-1])} {conjunction} {labels[-1]}"
+
+
 CHANNEL_KINDS = ("dm", "group", "channel")
 
 # What send() may report. "handed_over": the app took the text but gave no

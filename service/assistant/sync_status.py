@@ -12,12 +12,14 @@ import time
 from typing import Iterable
 
 from service.assistant import scheduler
+from service.platforms.base import PLATFORM_IDS
 
 DAILY_SOURCE_IDS = ("calendar", "reminders", "email", "messages")
 SOURCE_IDS = (*DAILY_SOURCE_IDS, "notes", "browser_history")
 # Connected chat apps (service/platforms). Shown only while connected
 # (shown_source_ids), and never daily sources: the daily summary never waits on them.
-PLATFORM_SOURCE_IDS = ("whatsapp", "slack", "discord")
+# WhatsApp only in a build that includes it (service/build_features.py).
+PLATFORM_SOURCE_IDS = tuple(PLATFORM_IDS)
 _LABELS = {"calendar": "Calendar", "reminders": "Reminders",
            "email": "Email", "messages": "Messages", "notes": "Notes",
            "browser_history": "Browser History",

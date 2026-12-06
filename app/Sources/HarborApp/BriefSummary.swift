@@ -1167,11 +1167,21 @@ enum BriefReady {
     }
 
     /// A drafted reply as one quoted line: its lines joined, blank ones and
-    /// runs of spaces gone. Nil for an empty draft.
+    /// runs of spaces gone, and Harbor's "Drafted with Harbor, an AI assistant."
+    /// line (service/mail_mark.py) left out. Nil for an empty draft.
     static func draftQuote(_ draft: String) -> String? {
-        let words = draft.split(whereSeparator: { $0.isWhitespace || $0.isNewline })
+        let lines: [Substring] = draft.split(whereSeparator: { $0.isNewline })
+            .filter { line in !isMailDraftMark(String(line)) }
+        let words: [Substring] = lines.flatMap { line in line.split(whereSeparator: { $0.isWhitespace }) }
         guard !words.isEmpty else { return nil }
         return "“" + words.joined(separator: " ") + "”"
+    }
+
+    /// A whole line that is the mail mark: any case, spaces around it, its full stop optional.
+    static func isMailDraftMark(_ line: String) -> Bool {
+        var folded = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if folded.hasSuffix(".") { folded.removeLast() }
+        return folded == "drafted with harbor, an ai assistant"
     }
 }
 

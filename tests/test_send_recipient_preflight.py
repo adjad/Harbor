@@ -17,6 +17,7 @@ from service.memory import subject
 from service.memory.store import SessionStore
 from service.router.model_led import family_for, registry_specs
 from service.tools import action_tools, imessage_tools, registry
+from service.mail_mark import mark_drafted_body as _marked  # the drafted-by-Harbor line
 from tests.test_model_led_entrypoint import endpoint, tool_call  # noqa: F401
 
 REAL_TOOLS = {name: registry.REGISTRY[name] for name in ("send_email", "send_message")}
@@ -214,7 +215,10 @@ def test_an_address_reply_sends_the_kept_draft_through_the_normal_card(chat):
     assert card["tool"] == "send_email" and card["args"]["to"] == ADDRESS
     assert f"To: {ADDRESS}" in card["preview"] and SUBJECT in card["preview"] and BODY in card["preview"]
     assert "junk" not in card["preview"]
-    assert chat.dispatched == [("send_email", {"to": [ADDRESS], "cc": [], "subject": SUBJECT, "body": BODY})]
+    # The model wrote it, so it goes with the drafted-by-Harbor line the card showed.
+    assert _marked(BODY) in card["preview"]
+    assert chat.dispatched == [("send_email", {"to": [ADDRESS], "cc": [], "subject": SUBJECT,
+                                               "body": _marked(BODY)})]
     assert chat.store.unresolved_action(chat.sid) is None
 
 
@@ -306,7 +310,8 @@ def test_a_draft_with_a_placeholder_goes_back_to_the_model_for_a_rewrite(chat):
     assert any("NOT sent" in text and "[Your Name]" in text for text in bounced)
     assert len(chat.cards.shown) == 1, "the rewritten draft still gets its card"
     assert _SIGNED in chat.cards.shown[0]["preview"] and "[Your Name]" not in chat.cards.shown[0]["preview"]
-    assert chat.dispatched == [("send_email", {"to": [ADDRESS], "cc": [], "subject": "Report", "body": _SIGNED})]
+    assert chat.dispatched == [("send_email", {"to": [ADDRESS], "cc": [], "subject": "Report",
+                                               "body": _marked(_SIGNED)})]
     text = _text(events)
     assert "verified success" not in text and "placeholders" not in text and "call send_email" not in text
     assert chat.store.unresolved_action(chat.sid) is None
@@ -685,7 +690,7 @@ def test_a_saved_name_in_cc_goes_on_the_card_as_its_address(chat):
     assert card["args"]["cc"] == "one.fixture@example.com"
     assert f"To: {ADDRESS}\nCc: one.fixture@example.com\nSubject: {SUBJECT}" in card["preview"]
     assert chat.dispatched == [("send_email", {
-        "to": [ADDRESS], "cc": ["one.fixture@example.com"], "subject": SUBJECT, "body": BODY})]
+        "to": [ADDRESS], "cc": ["one.fixture@example.com"], "subject": SUBJECT, "body": _marked(BODY)})]
 
 
 @pytest.mark.parametrize("cc, expected", [

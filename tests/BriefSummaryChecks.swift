@@ -579,6 +579,11 @@ func briefWordingChecks(_ check: (Bool, String) -> Void) {
     check(BriefReady.draftQuote("Hi Dana,\n\nYes, Tuesday works.\n\nBest,\nAlex") == "“Hi Dana, Yes, Tuesday works. Best, Alex”",
           "a draft as one quoted line")
     check(BriefReady.draftQuote(" \n ") == nil, "no draft, no quote")
+    check(BriefReady.draftQuote("Hi Dana,\n\nYes, Tuesday works.\n\nDrafted with Harbor, an AI assistant.")
+          == "“Hi Dana, Yes, Tuesday works.”", "the drafted-by-Harbor line is not quoted")
+    check(BriefReady.draftQuote("  drafted with harbor, an ai assistant  ") == nil, "the line alone is no quote")
+    check(BriefReady.isMailDraftMark("Drafted with Harbor, an AI assistant") && !BriefReady.isMailDraftMark("Drafted with Harbor today"),
+          "only the whole line is the mark")
     // YOUR LISTS' headings and short lists.
     check(BriefLists.schoolHeading(dueToday: 1, total: 4) == "SCHOOL · 1 DUE TODAY", "school due today")
     check(BriefLists.schoolHeading(dueToday: 0, total: 4) == "SCHOOL · 4", "nothing due today: how many")

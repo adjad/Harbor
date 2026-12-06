@@ -109,11 +109,12 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
         case .brief: return "Daily summary, Brief updates, your working and quiet hours, and Harbor's plan on your calendar"
         case .models: return "The engine, the model for each kind of work, Save power, Save memory, local apps, cloud keys, "
             + "the setup guide, and model folders and GPU power limits"
-        case .apps: return "WhatsApp, Slack and Discord: connect, pick the chats Harbor reads, and disconnect and erase"
+        case .apps: return (BuildFeatures.whatsApp ? "WhatsApp, Slack and Discord" : "Slack and Discord")
+            + ": connect, pick the chats Harbor reads, and disconnect and erase"
         case .privacy: return "Full access, acting for you, your Google accounts, Mac permissions and the privacy policy"
         case .advanced: return "Sampling, idle unloading and Model memory; standing rules, what Harbor reads and learns, "
-            + "and the encrypted vault; reply details and human-sounding replies; background activity; "
-            + "Setup and Memory; the chat debug log, reporting a problem and Reset Harbor"
+            + "and the encrypted vault; reply details, human-sounding replies and marking mail Harbor drafts; "
+            + "background activity; Setup and Memory; the chat debug log, reporting a problem and Reset Harbor"
         }
     }
 
@@ -159,7 +160,7 @@ enum NotchAdvancedGroup: String, CaseIterable, Identifiable {
         switch self {
         case .models: return "Sampling, Auto-unload idle models, Model memory"
         case .privacy: return "Standing rules, what Harbor reads and learns, encrypted vault"
-        case .replies: return "Reply details, Human-sounding replies"
+        case .replies: return "Reply details, Human-sounding replies, Mark mail drafted by Harbor"
         case .background: return "Mail history (up to a year)"
         case .setup: return "Setup again, Memory and Research"
         case .troubleshooting: return "Chat debug log, Report a problem, Reset Harbor"
@@ -190,6 +191,10 @@ enum QuickSettingsText {
     /// The notch's Setup row: always there, unlike the menu bar's two-day Change Setup….
     static let setupHelp = "Open setup again to change permissions, Google, About you or open at login. "
         + "Your model stays as it is."
+
+    /// "Mark mail drafted by Harbor" (Advanced › Replies): the line service/mail_mark.py adds.
+    static let mailDraftedLineHelp = "Adds “Drafted with Harbor, an AI assistant.” under mail Harbor writes "
+        + "for you. Mail you word yourself is left alone."
 
     /// The Extra tabs row's tooltip. Its title, subtitle and state line are WildcardTabs'.
     static let tabsHelp = "Choose up to two of Study, Meet and Ideate to sit after Ask, Brief and Day. "
