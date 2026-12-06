@@ -1052,6 +1052,38 @@ struct OverlayTransitionChecks {
         print("PASS: Unload reports success only when the service confirmed it")
     }
 
+    /// Ask Harbor about this, tapped on one item and then another: the second
+    /// replaces the first's text and keeps what the person had typed before either.
+    @MainActor
+    static func askAboutPrefillChecks() {
+        let model = OverlayModel(loadDebugMode: { false }, saveDebugMode: { _ in })
+        model.askAbout("About the lease: ")
+        check(model.input == "About the lease: ", "An empty box takes the prefill as it is")
+        model.askAbout("About the invoice: ")
+        check(model.input == "About the invoice: ", "A second item replaces an untouched first one")
+
+        model.input = "What changed?"
+        model.askAbout("About the lease: ")
+        check(model.input == "What changed?\n\nAbout the lease: ", "A typed question stays ahead of the prefill")
+        model.askAbout("About the invoice: ")
+        check(model.input == "What changed?\n\nAbout the invoice: ",
+              "A second item keeps the typed question and drops only the first item's text")
+        model.askAbout("About the invoice: ")
+        check(model.input == "What changed?\n\nAbout the invoice: ", "The same item twice adds nothing")
+        model.askAbout("Lease renewal", reference: "from Dana")
+        check(model.input == "What changed?\n\nAbout “Lease renewal” (from Dana): ",
+              "The quoted form shares the same rule")
+
+        model.input = model.input + "is it due?"
+        model.askAbout("About the invoice: ")
+        check(model.input == "What changed?\n\nAbout “Lease renewal” (from Dana): is it due?\n\nAbout the invoice: ",
+              "A prefill the person typed after is theirs, so the next one goes after it")
+        model.input = ""
+        model.askAbout("About the lease: ")
+        check(model.input == "About the lease: ", "A cleared box starts over")
+        print("PASS: Ask about a second item keeps what was typed and replaces only the first item's text")
+    }
+
     /// Export Chat Debug Log… covers every chat since Harbor opened: New chat and opening
     /// another chat archive the one left, whole; reopening it continues it with its
     /// detail; the export lists each chat and keeps the open one's top-level fields.
@@ -1249,6 +1281,7 @@ struct OverlayTransitionChecks {
         await AppDelegate.checkReportSaveHoldsUntilAnswered()
         await attachmentLabelChecks()
         await unloadNoticeChecks()
+        askAboutPrefillChecks()
         await chatArchiveChecks()
         await contentVeilChecks()
         await AppDelegate.checkMenuExportsDebugLog()

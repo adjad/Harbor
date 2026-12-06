@@ -1460,17 +1460,20 @@ final class OverlayModel: ObservableObject {
     /// The last text a prefill put in the box, so a second prefill can tell an
     /// untouched earlier one (replace it) from the person's own typing (keep it).
     private var lastPrefill: String?
+    /// What the person had typed before that prefill, kept so a second prefill
+    /// replaces only the first one's text and not their own.
+    private var prefillBase = ""
 
     /// The box is shared across tabs, so text the person typed stays and the new
     /// request goes after it, as a nudge's prefill does. A box still holding an
-    /// earlier prefill, untouched, is replaced so its stale context is not sent.
+    /// earlier prefill, untouched, has that prefill swapped for the new one so its
+    /// stale context is not sent; what was typed before it stays.
     private func prefillInput(_ text: String) {
-        let draft = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if draft.isEmpty || input == lastPrefill {
-            input = text
-        } else {
-            input = input + "\n\n" + text
+        if input != lastPrefill {
+            let draft = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            prefillBase = draft.isEmpty ? "" : input
         }
+        input = prefillBase.isEmpty ? text : prefillBase + "\n\n" + text
         lastPrefill = input
     }
 

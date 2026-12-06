@@ -364,12 +364,13 @@ def test_ask_about_keeps_a_question_already_typed_in_ask():
     assert "prefillInput(text)" in plain and "prefillInput(quoted)" in ref
     helper = body(model, "private func prefillInput(_ text: String) {")
     assert "input.trimmingCharacters(in: .whitespacesAndNewlines)" in helper
-    assert 'input = input + "\\n\\n" + text' in helper
-    # A box still holding an earlier prefill, untouched, is replaced rather than
-    # stacked, so a stale item's context is not sent with the new question.
+    # A box still holding an earlier prefill, untouched, has that prefill swapped
+    # for the new one, so a stale item's context is not sent and what was typed
+    # before the first prefill stays. tests/OverlayTransitionChecks.swift runs it.
     assert "private var lastPrefill: String?" in model
-    assert "draft.isEmpty || input == lastPrefill" in helper
-    assert helper.index("input == lastPrefill") < helper.index('input = input + "\\n\\n" + text')
+    assert 'private var prefillBase = ""' in model
+    assert "if input != lastPrefill {" in helper
+    assert 'input = prefillBase.isEmpty ? text : prefillBase + "\\n\\n" + text' in helper
     assert "lastPrefill = input" in helper
     # Both open Ask and resize the panel for the text now in the box.
     for part in (plain, ref):
