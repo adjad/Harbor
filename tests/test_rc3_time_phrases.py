@@ -242,6 +242,78 @@ def test_a_named_date_is_kept_on_the_rules_path(text, expected):
     assert resolve_named_time(text, now=NOW) == (expected, "")
 
 
+@pytest.mark.parametrize("text, expected, now", [
+    # Midnight on a date still ahead is the start of that date, as "friday at
+    # midnight" is; it was read as the midnight that ends it, a day late.
+    ("remind me dec 4 at midnight to pay rent", datetime(2026, 12, 4, 0, 0), NOW),
+    ("remind me to pay rent on december 4 at midnight", datetime(2026, 12, 4, 0, 0), NOW),
+    ("remind me to pay rent dec 4th at midnight", datetime(2026, 12, 4, 0, 0), NOW),
+    ("remind me to pay rent at midnight on dec 4", datetime(2026, 12, 4, 0, 0), NOW),
+    ("remind me to pay rent midnight dec 4", datetime(2026, 12, 4, 0, 0), NOW),
+    ("remind me to pay rent dec 4 at 12am", datetime(2026, 12, 4, 0, 0), NOW),
+    ("remind me to pay rent dec 4 at 12:00 am", datetime(2026, 12, 4, 0, 0), NOW),
+    ("remind me at 12am on dec 4 to pay rent", datetime(2026, 12, 4, 0, 0), NOW),
+    ("remind me to pay rent 2026-12-04 at midnight", datetime(2026, 12, 4, 0, 0), NOW),
+    ("remind me on friday dec 4 at midnight to pay rent", datetime(2026, 12, 4, 0, 0), NOW),
+    ("remind me jan 1 at midnight to call mom", datetime(2027, 1, 1, 0, 0), NOW),
+    ("remind me dec 4 at midnight to pay rent", datetime(2026, 12, 4, 0, 0),
+     datetime(2026, 12, 3, 23, 30)),
+    # Unchanged neighbours: other clocks on the date, and a night said anywhere
+    # keeps the midnight that ends it.
+    ("remind me to pay rent dec 4 at 12:30 am", datetime(2026, 12, 4, 0, 30), NOW),
+    ("remind me to pay rent dec 4 at 1am", datetime(2026, 12, 4, 1, 0), NOW),
+    ("remind me to pay rent dec 4 at noon", datetime(2026, 12, 4, 12, 0), NOW),
+    ("remind me to pay rent dec 4 at 12", datetime(2026, 12, 4, 12, 0), NOW),
+    ("remind me to pay rent dec 4 at 0:00", datetime(2026, 12, 4, 0, 0), NOW),
+    ("remind me to pay rent dec 4 at 11:59pm", datetime(2026, 12, 4, 23, 59), NOW),
+    ("remind me to pay rent dec 4 at 12 at night", datetime(2026, 12, 5, 0, 0), NOW),
+    ("pay rent friday night dec 4 at midnight", datetime(2026, 12, 5, 0, 0), NOW),
+    ("remind me to pay rent friday night dec 4 at midnight", datetime(2026, 12, 5, 0, 0), NOW),
+    ("remind me about the friday night get-together dec 4 at midnight",
+     datetime(2026, 12, 5, 0, 0), NOW),
+    ("remind me on new year's eve dec 31 at midnight to call mom", datetime(2027, 1, 1, 0, 0), NOW),
+    ("remind me the night of dec 4 at midnight to pay rent", datetime(2026, 12, 5, 0, 0), NOW),
+    ("remind me dec 4 evening at midnight to pay rent", datetime(2026, 12, 5, 0, 0), NOW),
+    ("remind me tonight dec 4 at midnight to pay rent", datetime(2026, 12, 5, 0, 0),
+     datetime(2026, 12, 4, 10, 0)),
+    # Said on the date itself, its start has passed: the coming midnight.
+    ("remind me dec 4 at midnight to pay rent", datetime(2026, 12, 5, 0, 0),
+     datetime(2026, 12, 4, 10, 0)),
+    ("remind me dec 4 2025 at midnight to pay rent", datetime(2025, 12, 5, 0, 0), NOW),
+    # No named date: unchanged.
+    ("remind me friday at midnight to pay rent", datetime(2026, 11, 13, 0, 0), NOW),
+    ("remind me friday night at midnight to pay rent", datetime(2026, 11, 14, 0, 0), NOW),
+    ("remind me at midnight to pay rent", datetime(2026, 11, 11, 0, 0), NOW),
+])
+def test_midnight_on_a_named_date_is_the_start_of_that_date(text, expected, now):
+    assert resolve_named_time(text, now=now) == (expected, "")
+
+
+@pytest.mark.parametrize("text, expected", [
+    # Noon and midnight attached to a named date keep that date on the rules
+    # path too; they became the next noon or midnight from now.
+    ("remind me on dec 4 at noon to pay rent", datetime(2026, 12, 4, 12, 0)),
+    ("remind me dec 4 at midnight to pay rent", datetime(2026, 12, 4, 0, 0)),
+    ("remind me at midnight on dec 4 to pay rent", datetime(2026, 12, 4, 0, 0)),
+    ("remind me at noon on 2026-12-04", datetime(2026, 12, 4, 12, 0)),
+    ("remind me to pay rent dec 4 at 12am", datetime(2026, 12, 4, 0, 0)),
+    ("remind me the night of dec 4 at midnight to pay rent", datetime(2026, 12, 5, 0, 0)),
+    # Unchanged: a date in the title, and a clock not attached to the date.
+    ("remind me at noon about the oct 30 form", datetime(2026, 11, 10, 12, 0)),
+    ("remind me friday at noon about the oct 30 form", datetime(2026, 11, 13, 12, 0)),
+])
+def test_noon_and_midnight_on_a_named_date_keep_it_on_the_rules_path(text, expected):
+    assert resolve_alert_datetime(text, now=NOW) == expected
+
+
+def test_typed_reminder_files_midnight_on_a_named_date_on_that_date():
+    from service import model_only as mo
+    assert mo.typed_reminder("remind me dec 4 at midnight to pay rent", now=NOW) == {
+        "title": "pay rent", "when_iso": "2026-12-04T00:00", "kind": "reminder"}
+    assert mo.typed_reminder("remind me to pay rent friday night dec 4 at midnight", now=NOW)[
+        "when_iso"] == "2026-12-05T00:00"
+
+
 @pytest.mark.parametrize("text, expected", [
     # A part of day after a named date's clock picks the half of the day.
     ("remind me on december 15 at 10 at night to lock the door", datetime(2026, 12, 15, 22, 0)),

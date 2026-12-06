@@ -87,12 +87,14 @@ def unambiguous_local_time(value: datetime) -> bool:
 
 
 def resolve_named_time(text: str, *, now: datetime | None = None,
-                       clock_check: bool = True) -> tuple[datetime | None, str]:
+                       clock_check: bool = True, request: str = "") -> tuple[datetime | None, str]:
     """Resolve a user time and report which daypart default was applied.
 
     A default hour is refused when the text names a clock the day phrase did
     not take. clock_check=False is for a caller that knows every such clock
-    came from quoted title words, which are not alert evidence.
+    came from quoted title words, which are not alert evidence. request is
+    the whole request when text holds only its time words: a night said
+    there still decides which midnight a named date's is.
     """
     now = now or datetime.now()
     value = re.sub(r"\b(?:tommorow|tommorrow|tmrw|tmrow)\b", "tomorrow",
@@ -175,6 +177,13 @@ def resolve_named_time(text: str, *, now: datetime | None = None,
         except BadWhen:
             return None, ""
         chosen = resolved.replace(second=0, microsecond=0, tzinfo=now.tzinfo)
+        # Midnight on a date still ahead is the start of that date, as "friday
+        # at midnight" is: "dec 4 at midnight" and "dec 4 at 12am" are 00:00 on
+        # Dec 4. A night said anywhere ("friday night dec 4 at midnight",
+        # "new year's eve") keeps the midnight that ends it.
+        if (chosen == day + timedelta(days=1) and day > now
+                and not re.search(r"\b(?:night|tonight|evening|eve)\b", f"{value} {request}", re.I)):
+            chosen = day
         return (chosen, "") if unambiguous_local_time(chosen) else (None, "")
 
     phrases: list[tuple[str, str, tuple[int, int]]] = []

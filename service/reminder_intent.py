@@ -53,9 +53,10 @@ _APPOINTMENT = re.compile(r"\b(?:appointment|repair|meeting|reservation|event)\b
 _TIME_WORD = r"morning|afternoon|evening|night"
 _WEEKDAY = r"monday|tuesday|wednesday|thursday|friday|saturday|sunday"
 _SAID_DAY = re.compile(rf"\b(?:today|tomorrow|tonight|{_WEEKDAY})\b")
-# A clock stated right before "on <date>": "at 3pm on", "at 3 on", "3pm on".
+# A clock stated right before "on <date>": "at 3pm on", "at 3 on", "3pm on",
+# "at midnight on".
 _CLOCK_ON = re.compile(
-    r"(?:\bat\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?|\b\d{1,2}(?::\d{2})?\s*(?:am|pm))"
+    r"(?:\bat\s+(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)?|noon|midnight)|\b\d{1,2}(?::\d{2})?\s*(?:am|pm))"
     r"\s+on\s+$")
 _NAMED_ALERT = re.compile(
     rf"\b(?:today|tomorrow|tonight|{_WEEKDAY})"
@@ -159,7 +160,7 @@ def reminder_command_parts(text: str) -> tuple[str, str] | None:
                     from service.tasks.temporal import resolve_named_time
                     schedule = suffix['schedule']
                     now = datetime.now()
-                    resolved = resolve_named_time(schedule, now=now)[0]
+                    resolved = resolve_named_time(schedule, now=now, request=text)[0]
                     day = resolve_named_time(suffix['date'], now=now)[0]
                     if resolved is not None and day is not None and resolved.date() == day.date():
                         # Parts are semantic operands, not source offsets.
@@ -319,7 +320,7 @@ def has_alert_time(text: str) -> bool:
 
 def resolve_alert_datetime(text: str, *, now: datetime | None = None) -> datetime | None:
     """Resolve common user time phrases to Harbor's standardized local time."""
-    text = reminder_temporal_text(text)
+    request, text = text, reminder_temporal_text(text)
     if has_unsupported_alert_clock(text):
         return None
     now = now or datetime.now()
@@ -339,9 +340,9 @@ def resolve_alert_datetime(text: str, *, now: datetime | None = None) -> datetim
     from service.tasks.temporal import _ISO_DATE, _NAMED_DATE, resolve_named_time
     date_match = _ISO_DATE.search(lowered) or _NAMED_DATE.search(lowered)
     if (date_match and not _SAID_DAY.search(lowered)
-            and (re.match(r",?\s+at\s+\d", lowered[date_match.end():])
+            and (re.match(r",?\s+at\s+(?:\d|noon\b|midnight\b)", lowered[date_match.end():])
                  or _CLOCK_ON.search(lowered[:date_match.start()]))):
-        dated, defaulted = resolve_named_time(lowered, now=now)
+        dated, defaulted = resolve_named_time(lowered, now=now, request=request)
         if dated is not None and not defaulted:
             return dated.replace(second=0, microsecond=0)
 

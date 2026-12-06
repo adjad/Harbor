@@ -994,7 +994,7 @@ def compile_reminder_create(text: str, *, now: datetime | None = None,
                                temporal_text, now=now,
                                # A clock only inside the quoted title is not a
                                # stated alert time; keep the day's default.
-                               clock_check=has_clock_token(unquoted_request)))
+                               clock_check=has_clock_token(unquoted_request), request=text))
     temporal_source = "explicit" if (resolved or reference) else ""
     plan = TaskPlan(
         original_request=text,
