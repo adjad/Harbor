@@ -49,7 +49,9 @@ final class AdvancedSettingsModel: ObservableObject {
         }
     }
 
-    private func save(section: Section, _ body: [String: Any]) async {
+    /// True when the service confirmed the save (the typed values were taken).
+    @discardableResult
+    private func save(section: Section, _ body: [String: Any]) async -> Bool {
         busy = true
         defer { busy = false }
         var req = URLRequest(url: HarborClient.baseURL.appendingPathComponent("settings/advanced"))
@@ -62,9 +64,11 @@ final class AdvancedSettingsModel: ObservableObject {
             problem = nil
             apply(read, sections: [section])
             NotificationCenter.default.post(name: .harborInferenceConfigurationChanged, object: nil)
+            return true
         } else {
             // Nothing was saved; the typed values stay so the person can fix them.
             problem = AdvancedSettingsRules.problem(status: status, data: reply?.0)
+            return false
         }
     }
 
@@ -97,8 +101,8 @@ final class AdvancedSettingsModel: ObservableObject {
         switch result {
         case .failure(let why): problem = why.message
         case .success(let folders):
-            folderPath = ""
-            Task { await save(section: .folders, AdvancedSettingsRules.foldersBody(folders)) }
+            // The typed path stays until the service takes it, so a refused path can be fixed.
+            Task { if await save(section: .folders, AdvancedSettingsRules.foldersBody(folders)) { folderPath = "" } }
         }
     }
 

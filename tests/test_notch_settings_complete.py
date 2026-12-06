@@ -427,3 +427,13 @@ def test_the_linked_accounts_line_points_at_privacy_not_a_google_section():
     line = sources.split("static let linkedAccountsLine =")[1].split("static let writingStyleTitle")[0]
     assert "Google section" not in line
     assert "Settings ▸ Privacy" in line and "Google accounts" in line
+
+
+def test_a_refused_model_folder_keeps_the_typed_path():
+    """The path field is cleared only after the service accepted the folders."""
+    model = _read("AdvancedSettingsView.swift")
+    save = _body(model, "private func saveFolders(")
+    assert "Task { if await save(section: .folders" in save
+    assert save.index('folderPath = ""') > save.index("await save(section: .folders")
+    assert "@discardableResult" in model[model.index("func save(section") - 40:model.index("func save(section")]
+    assert re.search(r"func save\(section: Section, _ body: \[String: Any\]\) async -> Bool", model)
