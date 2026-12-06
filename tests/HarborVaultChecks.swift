@@ -204,6 +204,17 @@ struct HarborVaultChecks {
             check([errSecItemNotFound, Store.missingEntitlement, errSecNotAvailable, errSecInteractionNotAllowed,
                    errSecAuthFailed].allSatisfy { Store.lookup($0, at: .dataProtection) == .absent },
                   "key: any answer from the old place is no key there")
+            // Removing: a build without the keychain entitlement is refused at the old place, where
+            // it can't have kept a key, so that is nothing to remove; anything else may leave a key.
+            check(Store.removed(errSecSuccess, at: .login) && Store.removed(errSecItemNotFound, at: .login)
+                  && Store.removed(errSecSuccess, at: .dataProtection)
+                  && Store.removed(errSecItemNotFound, at: .dataProtection), "key: removed or not there is removed")
+            check(Store.removed(Store.missingEntitlement, at: .dataProtection),
+                  "key: the old place refusing a build without the entitlement has nothing to remove")
+            check(!Store.removed(Store.missingEntitlement, at: .login)
+                  && [errSecAuthFailed, errSecInteractionNotAllowed, errSecNotAvailable]
+                    .allSatisfy { !Store.removed($0, at: .login) && !Store.removed($0, at: .dataProtection) },
+                  "key: any other refusal may leave the key")
             check(HarborVault.recoveryHelps(HarborVault.Failure.keyMissing)
                   && HarborVault.recoveryHelps(HarborVault.Failure.keyUnreadable(errSecAuthFailed))
                   && HarborVault.recoveryHelps(HarborVault.Failure.wrongKey),
@@ -1203,6 +1214,7 @@ struct HarborVaultChecks {
                   "off image-stays: recorded off, never part way")
             check(HarborVault.present(l.bundle), "off image-stays: the image is still there")
             check(HarborVault.lastProblem(l) == HarborVault.turnOffCleanupProblem(l), "off image-stays: Settings says so")
+            check(!HarborVault.turnOnAvailable(l), "off image-stays: Turn On isn't offered while it is cleaned up")
             check(try HarborVault.listTree(l.home) == before && !HarborVault.mountedOn(l.home), "off image-stays: the data is out")
             check(!HarborVault.mountedOn(l.home) && HarborVault.lockAtQuit(l), "off image-stays: nothing to lock")
             try HarborVault.prepareAtLaunch(l, keys: keys)
@@ -1339,6 +1351,86 @@ struct HarborVaultChecks {
             }
         } catch {
             check(false, "off sticky key threw \(error)")
+        }
+
+        // The mark outlives a turn-on that is rolled back: that turn-on's new key couldn't be
+        // removed either, and the next turn-on must not load it.
+        do {
+            let l = layout(scratch.appendingPathComponent("off-sticky-rollback"))
+            try populate(l)
+            let keys = StickyKeys()
+            try HarborVault.enable(l, keys: keys)
+            let old = keys.key
+            try HarborVault.disable(l, keys: keys)
+            let realTool = HarborVault.runTool
+            HarborVault.runTool = { path, arguments, stdin in
+                path == "/usr/bin/ditto" ? (1, "") : realTool(path, arguments, stdin)
+            }
+            check((try? HarborVault.enable(l, keys: keys)) == nil, "off sticky rollback: the turn-on fails")
+            HarborVault.runTool = realTool
+            let rolledBack = keys.key
+            check(HarborVault.status(l) == .off && rolledBack != nil && rolledBack != old,
+                  "off sticky rollback: rolled back, its new key still there")
+            check(manager.fileExists(atPath: l.freshKeyFile.path), "off sticky rollback: the mark stays")
+            try HarborVault.enable(l, keys: keys)
+            check(keys.key != nil && keys.key != rolledBack && keys.key != old,
+                  "off sticky rollback: the next turn-on makes a new key again")
+            check(!manager.fileExists(atPath: l.freshKeyFile.path), "off sticky rollback: the mark goes once on")
+            check(HarborVault.lockIfActive(l), "off sticky rollback: locks")
+        } catch {
+            check(false, "off sticky rollback threw \(error)")
+        }
+
+        // An undo before the models began to move: the vault's own empty engine/models in the
+        // copy is never taken for models that came back, so nothing is kept aside.
+        do {
+            let (l, keys, _) = try turnedOn("off-empty-models")
+            let key = keys.key
+            try manager.createDirectory(at: l.home.appendingPathComponent("engine/models"), withIntermediateDirectories: true)
+            HarborVault.crashAfterStep = "cleaned"
+            defer { HarborVault.crashAfterStep = nil }
+            do { try HarborVault.disable(l, keys: keys) } catch is HarborVault.SimulatedCrash {}
+            HarborVault.crashAfterStep = nil
+            try HarborVault.prepareAtLaunch(l, keys: keys)
+            check(HarborVault.status(l) == .active(unlocked: true) && (try? keys.load()) == key
+                  && !HarborVault.present(l.returning), "off empty models: on again")
+            check(manager.fileExists(atPath: l.engine.appendingPathComponent("models/tiny/w.bin").path),
+                  "off empty models: the models outside never moved")
+            check(!HarborVault.present(l.engine.deletingLastPathComponent().appendingPathComponent("models-kept-from-turning-off")),
+                  "off empty models: nothing kept aside")
+            check(HarborVault.lastProblem(l) == nil, "off empty models: no note")
+            check(HarborVault.lockIfActive(l), "off empty models: locks")
+        } catch {
+            check(false, "off empty models threw \(error)")
+        }
+
+        // No room even for the "off" record: the image goes first (the plain copy, already in
+        // place, was checked against it) and the record is tried again; failing that, the record
+        // stays at "detached", never removed, and the next launch finishes from it.
+        do {
+            let (l, keys, before) = try turnedOn("off-unrecorded")
+            HarborVault.crashAfterStep = "detached"
+            defer { HarborVault.crashAfterStep = nil }
+            do { try HarborVault.disable(l, keys: keys) } catch is HarborVault.SimulatedCrash {}
+            HarborVault.crashAfterStep = nil
+            let blocker = l.support.appendingPathComponent(".vault.json.\(getpid()).tmp")
+            try manager.createDirectory(at: blocker, withIntermediateDirectories: false)
+            try HarborVault.prepareAtLaunch(l, keys: keys)
+            check(HarborVault.status(l) == .turningOff && HarborVault.readState(l)?.step == "detached",
+                  "off unrecorded: the record still says part way, so the service waits")
+            check(!HarborVault.present(l.bundle), "off unrecorded: the image went to make room")
+            check(try HarborVault.listTree(l.home) == before && !HarborVault.mountedOn(l.home),
+                  "off unrecorded: the data is in ~/.moe")
+            check(HarborVault.lastProblem(l) == HarborVault.turnOffUnrecordedProblem, "off unrecorded: Settings says so")
+            check(!HarborVault.turnOnAvailable(l), "off unrecorded: Turn On isn't offered")
+            check(HarborVault.lockAtQuit(l), "off unrecorded: nothing to lock")
+            try manager.removeItem(at: blocker)
+            try HarborVault.prepareAtLaunch(l, keys: keys)
+            isOff(l, keys, before, "off unrecorded, then recorded")
+            check(HarborVault.lastProblem(l) == nil, "off unrecorded: the note goes once recorded")
+            check(HarborVault.turnOnAvailable(l), "off unrecorded: Turn On is offered once done")
+        } catch {
+            check(false, "off unrecorded threw \(error)")
         }
 
         // Steps whose action finished but wasn't recorded yet: the models already renamed into

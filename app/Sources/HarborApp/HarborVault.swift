@@ -287,6 +287,16 @@ enum HarborVault {
             return location == .login ? .unreadable : .absent
         }
 
+        /// Whether a delete's status leaves no key in that place. Pure (no Keychain call), so it
+        /// is checked. A build without the keychain entitlement is refused at the old place
+        /// (missingEntitlement), as every lookup there is: it can't have kept a key there, and
+        /// lookup reads it as no key, so a delete refused that way has nothing to remove. Any
+        /// other answer may leave the key, so it counts as a failure.
+        static func removed(_ status: OSStatus, at location: Location) -> Bool {
+            if status == errSecSuccess || status == errSecItemNotFound { return true }
+            return location == .dataProtection && status == missingEntitlement
+        }
+
         /// A new item: the key and its label, never synchronized, in the login keychain.
         /// save adds the access list (that needs a Keychain call).
         static func item(_ key: Data) -> [String: Any] {
@@ -390,8 +400,9 @@ enum HarborVault {
         func remove() throws {
             let status = SecItemDelete(Self.query(.login) as CFDictionary)
             let old = SecItemDelete(Self.query(.dataProtection) as CFDictionary)
-            for (place, answer) in [("login keychain", status), ("old place", old)]
-            where answer != errSecSuccess && answer != errSecItemNotFound {
+            for (place, location, answer) in [("login keychain", Location.login, status),
+                                              ("old place", Location.dataProtection, old)]
+            where !Self.removed(answer, at: location) {
                 throw Failure.unavailable("Harbor couldn't remove its vault key from the \(place) (\(answer)).")
             }
         }
@@ -853,7 +864,6 @@ enum HarborVault {
                 guard try keys.load() == key else {
                     throw Failure.unavailable("Harbor couldn't read back its new vault key.")
                 }
-                try? manager.removeItem(at: layout.freshKeyFile)
             }
             try record("key")
             try createImage(layout, key: key)
@@ -906,6 +916,9 @@ enum HarborVault {
         state.erase_pending = true
         try writeState(state, layout)
         sync()
+        // Only now: a turn-on rolled back would remove the new key, and one it couldn't remove
+        // must never be loaded by the next turn-on either, so the mark stays until this point.
+        try? manager.removeItem(at: layout.freshKeyFile)
         eraseLeftoverPlainCopy(layout)
     }
 
@@ -1106,6 +1119,12 @@ enum HarborVault {
         "Harbor's vault is off and your data is back in ~/.moe, but Harbor couldn't delete the old vault image "
             + "at \(layout.bundle.path) yet. It tries again each time it opens."
     }
+    /// The plain copy is ~/.moe, but the disk had no room for even the record saying so. The
+    /// record still says the turn-off is part way ("detached"), which every launch finishes
+    /// from; the service waits until then.
+    static let turnOffUnrecordedProblem = "Harbor's vault is off and your data is back in ~/.moe, but the disk "
+        + "is too full for Harbor to record that, so its service can't start yet. Free some disk space, and open "
+        + "Harbor again."
     /// An undone turn-off found models both in its copy and outside: the copy's are kept aside.
     static func modelsKeptAsideProblem(_ folder: URL) -> String {
         "Harbor's vault is still on. Turning it off was undone, and models had appeared outside the vault "
@@ -1151,6 +1170,14 @@ enum HarborVault {
         return first == second
     }
 
+    /// Whether Settings offers Turn On… now: no record and no image, as the launch that honours
+    /// the request needs (prepareAtLaunch). Not while a turned-off vault's image or record is
+    /// still being cleaned up.
+    static func turnOnAvailable(_ layout: Layout = .standard) -> Bool {
+        let manager = FileManager.default
+        return !manager.fileExists(atPath: layout.stateFile.path) && !manager.fileExists(atPath: layout.bundle.path)
+    }
+
     /// Whether Settings offers Turn Off… now: the vault is on and open, with no plain copy
     /// still waiting to be erased (disable refuses then) and no turn-off asked for already.
     static func turnOffAvailable(_ layout: Layout = .standard) -> Bool {
@@ -1166,6 +1193,7 @@ enum HarborVault {
         guard isTurnOffRequested(layout) else { return }
         try? FileManager.default.removeItem(at: layout.turnOffRequestFile)
         guard readState(layout)?.state == "active" else { return }
+        let noteBefore = lastProblem(layout)
         do {
             try disable(layout, keys: keys)
         } catch {
@@ -1175,10 +1203,13 @@ enum HarborVault {
             if !(error is SimulatedCrash), readState(layout)?.state == "disabling" {
                 try resumeTurnOff(layout, keys: keys)
             }
-            // Past the point where the vault was closed, that retry may have finished it.
-            if mayBeMounted(layout) {
+            // Past the point where the vault was closed, that retry may have finished it. A note
+            // the undo left (models kept aside, say) is kept, after the reason.
+            if let after = readState(layout),
+               after.state == "active" || (after.state == "disabling" && after.step != "detached") {
+                let undone = lastProblem(layout).flatMap { $0 == noteBefore ? nil : $0 }
                 noteProblem("Harbor couldn't turn off its vault: \(plainWords(error)) Your data is still in "
-                            + "the vault.", layout)
+                            + "the vault." + (undone.map { " " + $0 } ?? ""), layout)
             }
         }
         // Back to a working vault after a refusal or an undo: open again if it was closed.
@@ -1287,7 +1318,7 @@ enum HarborVault {
             state.plain_copy_inode = folderInode(layout.returning)
             try record("detached")
             try putPlainCopyInPlace(layout, state)
-            try recordOff(state, layout)
+            guard recordOff(state, layout) else { return }
             if crashAfterStep == "in-place" { throw SimulatedCrash() }
         } catch let crash as SimulatedCrash {
             throw crash
@@ -1354,21 +1385,24 @@ enum HarborVault {
 
     /// The plain copy is ~/.moe: from here the vault is off. Recorded as "off" in one rename
     /// (service/vault.py reads it as off), so a launch that can't delete the image yet still
-    /// starts. With no room even for that record, it goes instead: the image is then left
-    /// for the person, and Settings says so.
-    private static func recordOff(_ state: State, _ layout: Layout) throws {
+    /// starts. With no room even for that record, the image goes first (it holds nothing the
+    /// plain copy doesn't: that copy was verified against it, and is the very folder that was
+    /// checked) to free its space, and the record is tried again. If that fails too, the
+    /// record is never removed: it still says "detached", which every launch finishes from
+    /// (resumeTurnOff, plainCopyIsBack), so no image is ever left without a record that says
+    /// what it is. False then, and Settings says so.
+    @discardableResult
+    private static func recordOff(_ state: State, _ layout: Layout) -> Bool {
         var state = state
         state.state = "off"
         state.step = nil
         state.models_back = nil
         state.erase_pending = nil
-        do {
-            try writeState(state, layout)
-        } catch {
-            try FileManager.default.removeItem(at: layout.stateFile)
-            fsyncPath(layout.support)
-            noteProblem(turnOffCleanupProblem(layout), layout)
-        }
+        if (try? writeState(state, layout)) != nil { return true }
+        if present(layout.bundle) { try? FileManager.default.removeItem(at: layout.bundle) }
+        if (try? writeState(state, layout)) != nil { return true }
+        noteProblem(turnOffUnrecordedProblem, layout)
+        return false
     }
 
     /// After a turn-off, at once and at every launch until it is done; never a reason not to
@@ -1397,7 +1431,9 @@ enum HarborVault {
             try? manager.removeItem(at: layout.stateFile)
             fsyncPath(layout.support)
         }
-        if lastProblem(layout) == turnOffCleanupProblem(layout) { noteProblem(nil, layout) }
+        if let note = lastProblem(layout), [turnOffCleanupProblem(layout), turnOffUnrecordedProblem].contains(note) {
+            noteProblem(nil, layout)
+        }
     }
 
     /// A turn-off cut short (a crash, power lost) or that failed. Before the vault was closed
@@ -1422,16 +1458,18 @@ enum HarborVault {
                 noteProblem(turnOffLostCopyProblem, layout)
                 return
             }
-            try recordOff(state, layout)
-            cleanUpAfterTurnOff(layout, keys: keys)
+            if recordOff(state, layout) { cleanUpAfterTurnOff(layout, keys: keys) }
             return
         }
         // Undone in this order, so that a disk too full for the record still loses no copy:
         // the models first, then the plain copy (the image holds all of it), then the record.
         let modelsBack = layout.returning.appendingPathComponent("engine/models")
         let modelsOutside = layout.engine.appendingPathComponent("models")
-        // Only models that came from outside go back there; a copy of the vault's own stays.
-        if state.models_back == true, present(modelsBack) {
+        // Only models that came from outside go back there, and only once they had begun to
+        // move ("models-moving" or "models-back"): before that, engine/models in the copy is
+        // the vault's own (empty) folder, erased with the copy.
+        if state.models_back == true, ["models-moving", "models-back"].contains(state.step ?? ""),
+           present(modelsBack) {
             if !present(modelsOutside) {
                 try manager.createDirectory(at: layout.engine, withIntermediateDirectories: true,
                                             attributes: [.posixPermissions: 0o700])

@@ -10,6 +10,7 @@ struct NotchSettingsVault: View {
     @State private var requested = false
     @State private var offRequested = false
     @State private var turnOffAvailable = false
+    @State private var turnOnAvailable = false
     @State private var confirmingOff = false
     @State private var problem: String?
     @State private var confirmingOn = false
@@ -53,7 +54,9 @@ struct NotchSettingsVault: View {
                     Text(line)
                 } control: {
                     switch status {
-                    case .off where !requested:
+                    // Not while a turned-off vault is still being cleaned up: launch only turns
+                    // it on with no record and no image there.
+                    case .off where !requested && turnOnAvailable:
                         NotchSettingsChrome.pill("Turn On…") { confirmingOn = true }
                             .accessibilityLabel("Turn on the encrypted vault")
                     case .active(let unlocked):
@@ -113,6 +116,7 @@ struct NotchSettingsVault: View {
         requested = HarborVault.isRequested()
         offRequested = HarborVault.isTurnOffRequested()
         turnOffAvailable = HarborVault.turnOffAvailable()
+        turnOnAvailable = HarborVault.turnOnAvailable()
         // The interrupted turn-on's note stays on screen while this view lives, though showing
         // the recovery key cleared it.
         let shownOnce = problem == HarborVault.rollbackTurnedOnProblem ? problem : nil

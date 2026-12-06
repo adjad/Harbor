@@ -1986,7 +1986,7 @@ def test_turning_off_is_recorded_at_every_step_and_deletes_the_image_and_key_las
              'try record("cleaned")', 'try record("models-moving")', 'try record("models-back")',
              "try syncTree(layout.returning)", "guard detach(layout)", "state.plain_copy_inode = folderInode",
              'try record("detached")', "try putPlainCopyInPlace(layout, state)",
-             "try recordOff(state, layout)", "cleanUpAfterTurnOff(layout, keys: keys)"]
+             "guard recordOff(state, layout) else { return }", "cleanUpAfterTurnOff(layout, keys: keys)"]
     found = [off.index(step) for step in order]
     assert found == sorted(found), order
     # S1: the vault is proven the same and mounted twice: after the check, and before the close.
@@ -2032,22 +2032,78 @@ def test_quit_closes_a_vault_part_way_through_turning_off():
 
 
 def test_a_launch_opened_with_the_recovery_key_runs_a_pending_turn_off():
-    """S6: both of HarborVaultLaunch's recovery branches run the turn-off asked for, right
-    before the plain copy is erased and launch goes on."""
+    """S6, N6, N7: each of HarborVaultLaunch's two recovery branches runs the turn-off asked
+    for before the plain copy is erased and launch goes on; if it fails, the branch goes round
+    prepare's loop again (prepareAtLaunch, and its alert with the recovery key or Try Again)
+    instead of starting the service on a vault that may be closed. Checked branch by branch, so
+    losing the call from either fails."""
     launch = _swift("HarborVaultLaunch.swift")
     prepare = _body(launch, "static func prepare(", "private static func turnOffAfterRecovery(")
-    assert prepare.count("turnOffAfterRecovery()\n                    HarborVault.eraseLeftoverPlainCopy(.standard)\n"
-                         "                    return true") == 2
+    saved = _body(prepare, "try HarborVault.unlock(withRecovery: typed)", "} catch let error where HarborVault.isUnlocked")
+    unsaved = _body(prepare, "} catch let error where HarborVault.isUnlocked", "} catch {")
+    for branch in (saved, unsaved):
+        steps = ["guard turnOffAfterRecovery() else { continue }", "HarborVault.eraseLeftoverPlainCopy(.standard)",
+                 "return true"]
+        assert [branch.count(step) for step in steps] == [1, 1, 1], branch
+        found = [branch.index(step) for step in steps]
+        assert found == sorted(found), branch
+    assert prepare.index("guard turnOffAfterRecovery() else { continue }") < prepare.index("try HarborVault.prepareAtLaunch()")
     helper = _body(launch, "private static func turnOffAfterRecovery(", "\n    }\n")
-    assert "try HarborVault.turnOffIfRequested(.standard)" in helper
+    assert "-> Bool" in helper and "try HarborVault.turnOffIfRequested(.standard)" in helper
+    assert helper.index("return true") < helper.index("} catch {") < helper.index("return false")
+
+
+def test_turn_on_is_offered_only_when_a_launch_would_honour_it():
+    """N5: prepareAtLaunch turns the vault on only with no record and no image, so Settings
+    hides Turn On while a turned-off vault's "off" record or image is still being cleaned up."""
+    swift = _swift("HarborVault.swift")
+    available = _body(swift, "static func turnOnAvailable(", "\n    }\n")
+    assert "layout.stateFile.path" in available and "layout.bundle.path" in available
+    prepare = _body(swift, "static func prepareAtLaunch(", "\n    }\n")
+    assert "!FileManager.default.fileExists(atPath: layout.stateFile.path)" in prepare
+    assert "!FileManager.default.fileExists(atPath: layout.bundle.path)" in prepare
+    view = _swift("NotchSettings/NotchSettingsVault.swift")
+    assert "case .off where !requested && turnOnAvailable:" in view
+    assert "turnOnAvailable = HarborVault.turnOnAvailable()" in _body(view, "private func refresh(", "\n    }\n")
+
+
+def test_the_second_marker_check_sits_between_the_sync_and_the_close():
+    """N8: the contract's hooks can't close the vault between the sync and the close, so the
+    order is pinned here: the vault is proven the same and mounted once more right before it
+    is closed, after the copy is on the disk."""
+    swift = _swift("HarborVault.swift")
+    off = _body(swift, "static func disable(", "private static func copyOut(")
+    sync = off.index("try syncTree(layout.returning)")
+    second = off.index("guard mountedVault(layout) == vault else { throw Failure.unavailable(turnOffClosedReason) }", sync)
+    assert sync < second < off.index("guard detach(layout)") < off.index('try record("detached")')
+
+
+def test_an_undo_keeps_models_aside_only_once_they_had_begun_to_move():
+    """N1: before "models-moving", engine/models in the copy is the vault's own folder."""
+    swift = _swift("HarborVault.swift")
+    resume = _body(swift, "static func resumeTurnOff(", "\n    }\n")
+    assert '["models-moving", "models-back"].contains(state.step ?? "")' in resume
+    requested = _body(swift, "static func turnOffIfRequested(", "\n    }\n")
+    assert "noteBefore" in requested and 'undone.map { " " + $0 }' in requested
+
+
+def test_the_new_key_mark_goes_only_once_the_vault_is_recorded_on():
+    """N2: a turn-on rolled back keeps the mark, so its own new key (which it may not remove
+    either) is never loaded by the next turn-on."""
+    swift = _swift("HarborVault.swift")
+    enable = _body(swift, "static func enable(", "static func eraseLeftoverPlainCopy(")
+    assert enable.count("removeItem(at: layout.freshKeyFile)") == 1
+    assert enable.index('state.state = "active"') < enable.index("removeItem(at: layout.freshKeyFile)")
 
 
 def test_a_failed_turn_off_says_the_data_is_in_the_vault_only_while_it_is():
     """S9: a retry that finished the turn-off never leaves "Your data is still in the vault"."""
     swift = _swift("HarborVault.swift")
     body = _body(swift, "static func turnOffIfRequested(", "\n    }\n")
-    assert body.index("try resumeTurnOff(layout, keys: keys)") < body.index("if mayBeMounted(layout) {") \
+    assert body.index("try resumeTurnOff(layout, keys: keys)") < body.index('after.state == "active"') \
         < body.index("Your data is still in")
+    # Never once the copy is in place (a record left at "detached" when the disk was full).
+    assert '(after.state == "disabling" && after.step != "detached")' in body
 
 
 def test_a_record_turned_off_reads_off_everywhere(user_home):
