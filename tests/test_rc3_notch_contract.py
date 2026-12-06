@@ -446,3 +446,38 @@ def test_added_to_day_reads_the_plans_word_behind_the_local_mark():
     todo = region(models, "struct ProactiveTodo: Decodable, Equatable, Identifiable {", "\n}\n")
     assert "case added_to_day" in todo
     assert "addedToDay = c.lenient(.added_to_day, Bool.self) ?? false" in todo
+
+
+# --- A fired card stays while its question or warning shows ------------------
+
+
+def test_a_fired_card_is_kept_from_before_the_send_until_its_question_or_warning_is_done():
+    # The service drops a fired card and says "changed" at once, so the plan can
+    # lose the card before the fire's answer arrives: it is kept from the send on.
+    cards = swift("ProactiveCards.swift")
+    fire = region(cards, "func fire(_ card: ProactiveCard, today: TodayModel) async {", "\n    }\n")
+    sending = fire.index("fires[card.id] = .sending")
+    keep = fire.index("kept[card.id] = BriefKeptCard(card: card, listed:")
+    post = fire.index("try await post(")
+    assert sending < keep < post
+    # Every way out lets it go, but the question, which waits for an answer, and
+    # the calendar warning, which waits a few seconds to be read.
+    assert "defer { if !keepShown { withAnimation(.easeOut(duration: 0.2)) { _ = kept.removeValue(forKey: card.id) } } }" in fire
+    failed = region(fire, "if outcome.eventFailed {", "\n            }\n")
+    assert "try? await Task.sleep(for: .seconds(8))" in failed
+    assert "keepShown" not in failed
+    asked = region(fire, "if let kind = await ActForConsent.kindToAsk(", "\n            }\n")
+    assert "keepShown = true" in asked
+    answer = region(cards, "func answerConsent(_ card: ProactiveCard, yes: Bool, today: TodayModel) async {", "\n    }\n")
+    assert answer.index("hidden.insert(card.id)") < answer.index("kept.removeValue(forKey: card.id)")
+
+
+def test_the_brief_draws_the_kept_cards_the_plan_dropped():
+    cards = swift("ProactiveCards.swift")
+    assert "@Published private(set) var kept: [String: BriefKeptCard] = [:]" in cards
+    live = region(cards, "private func liveCards(_ shown: ProactiveState) -> [ProactiveCard] {", "\n    }\n")
+    assert ("BriefKeptCard.merged(shown.cards, kept: Array(actions.kept.values), "
+            "belongs: { shown.belongs($0.account, to: chosen) })") in live
+    assert "!actions.hidden.contains(card.id)" in live
+    models = swift("ProactiveModels.swift")
+    assert "struct BriefKeptCard: Equatable {" in models

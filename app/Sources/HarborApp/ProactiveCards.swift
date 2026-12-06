@@ -71,6 +71,8 @@ final class ProactiveActions: ObservableObject {
     /// Cards whose tapped action Harbor could do on its own, with the one short question shown on
     /// them (ActForConsent). The card stays, done, until the question is answered.
     @Published var consentAsk: [String: ActForConsent.Kind] = [:]
+    /// Fired cards the Brief keeps after the plan drops them (BriefKeptCard), by card id.
+    @Published private(set) var kept: [String: BriefKeptCard] = [:]
     @Published var dismissing: Set<String> = []
     @Published var cardErrors: [String: String] = [:]
     @Published var todoBusy: Set<String> = []
@@ -257,6 +259,12 @@ final class ProactiveActions: ObservableObject {
             return
         }
         fires[card.id] = .sending
+        // The service drops a fired card and says so at once, so the next read of
+        // the plan can lose it before this answer arrives: the card is kept, in its
+        // place, until the fire is over, or its question answered.
+        kept[card.id] = BriefKeptCard(card: card, listed: today.currentPlan?.workspace?.proactive?.cards.map(\.id) ?? [])
+        var keepShown = false
+        defer { if !keepShown { withAnimation(.easeOut(duration: 0.2)) { _ = kept.removeValue(forKey: card.id) } } }
         var body: [String: Any] = ["draft": draft(card)]
         if !action.recipient.isEmpty { body["recipient"] = action.recipient }
         // The service books the slot it stored on the card and rechecks it; the
@@ -294,14 +302,16 @@ final class ProactiveActions: ObservableObject {
             fires[card.id] = .done(outcome.doneLine(handedBack: handedBack))
             guard !handedBack else { return }
             // The reply went out but its calendar hold didn't: the card keeps saying so (no
-            // question, no quick hide) until the next read of the plan, which no longer has it.
+            // question, no quick hide) for long enough to read, then goes with the plan's next read.
             if outcome.eventFailed {
                 openDrafts.remove(card.id)
+                try? await Task.sleep(for: .seconds(8))
                 return
             }
             // An action Harbor could do by itself next time: ask once, on this card, before it goes.
             if let kind = await ActForConsent.kindToAsk(method: action.method, title: card.title) {
                 withAnimation(.easeOut(duration: 0.2)) { consentAsk[card.id] = kind }
+                keepShown = true
                 return
             }
             try? await Task.sleep(for: .milliseconds(1400))
@@ -332,6 +342,7 @@ final class ProactiveActions: ObservableObject {
         withAnimation(.easeOut(duration: 0.2)) { _ = consentAsk.removeValue(forKey: card.id) }
         try? await Task.sleep(for: .milliseconds(yes ? 900 : 200))
         withAnimation(.easeOut(duration: 0.2)) { _ = hidden.insert(card.id) }
+        kept.removeValue(forKey: card.id)
         openDrafts.remove(card.id)
         await today.refresh(afterMutation: true)
     }
@@ -875,13 +886,14 @@ struct ProactiveBriefSection: View, Equatable {
     }
 
     /// The cards still to show: one the service confirmed fired or dismissed
-    /// has gone, and a grouped "Harbor did this" card goes once every one of its
-    /// rows has been undone.
+    /// has gone (a fired one kept while its question or warning shows), and a
+    /// grouped "Harbor did this" card goes once every one of its rows has been undone.
     private func liveCards(_ shown: ProactiveState) -> [ProactiveCard] {
-        shown.cards.filter { card in
-            !actions.hidden.contains(card.id)
-                && !(card.isGroup && card.notes.isEmpty && card.members.allSatisfy { actions.hidden.contains($0.id) })
-        }
+        BriefKeptCard.merged(shown.cards, kept: Array(actions.kept.values), belongs: { shown.belongs($0.account, to: chosen) })
+            .filter { card in
+                !actions.hidden.contains(card.id)
+                    && !(card.isGroup && card.notes.isEmpty && card.members.allSatisfy { actions.hidden.contains($0.id) })
+            }
     }
 
     /// The panel: the heading, the large card, one row per other ready

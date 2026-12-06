@@ -562,6 +562,30 @@ struct ProactiveChecks {
         check(addedTodos.first.map { BriefTodoMark.state(nil, of: $0, plan: $0.addedToDay) } == true,
               "after a relaunch, with no local mark, a to-do the service added shows added")
 
+        // The service drops a fired card at once, so the next read of the plan can come
+        // before its question is answered or its warning read: the Brief keeps the card,
+        // in its place, until it lets it go (BriefKeptCard).
+        let cardBefore = ProactiveCard(id: "c-a", title: "Reply to Dana")
+        let cardFired = ProactiveCard(id: "c-b", title: "Set the reminder?")
+        let cardAfter = ProactiveCard(id: "c-c", title: "Book the room", account: "work@example.com")
+        let keptFired = BriefKeptCard(card: cardFired, listed: ["c-a", "c-b", "c-c"])
+        let everyCard: (ProactiveCard) -> Bool = { _ in true }
+        check(keptFired.before == ["c-a"], "a kept card remembers what was listed before it")
+        check(BriefKeptCard.merged([cardBefore, cardAfter], kept: [keptFired], belongs: everyCard).map(\.id) == ["c-a", "c-b", "c-c"],
+              "after the plan drops a fired card, it is still shown, in its place")
+        check(BriefKeptCard.merged([cardBefore, cardFired, cardAfter], kept: [keptFired], belongs: everyCard).map(\.id)
+                == ["c-a", "c-b", "c-c"], "a kept card the plan still lists is shown once")
+        check(BriefKeptCard.merged([cardAfter], kept: [BriefKeptCard(card: cardBefore, listed: ["c-a", "c-c"])],
+                                   belongs: everyCard).map(\.id) == ["c-a", "c-c"], "a kept card that was first stays first")
+        check(BriefKeptCard.merged([cardBefore], kept: [BriefKeptCard(card: cardAfter, listed: ["c-a", "c-b", "c-c"]), keptFired],
+                                   belongs: everyCard).map(\.id) == ["c-a", "c-b", "c-c"], "two kept cards keep their order")
+        let workChip = ProactiveState(accounts: ["me", "work@example.com"])
+        check(BriefKeptCard.merged([cardAfter], kept: [keptFired],
+                                   belongs: { workChip.belongs($0.account, to: "work@example.com") }).map(\.id) == ["c-c"],
+              "a kept card from another account than the chosen chip isn't shown")
+        check(BriefKeptCard.merged([cardBefore, cardAfter], kept: [], belongs: everyCard).map(\.id) == ["c-a", "c-c"],
+              "once let go, a fired card the plan dropped is gone")
+
         // READY FOR YOU's Emails tab.
         let tabMail = ProactiveThread(id: "e1", source: "mail", who: "Dana Okafor", title: "Lab report",
                                       summary: "Asks for the lab report by Friday.", needsReply: true)

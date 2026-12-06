@@ -670,6 +670,34 @@ struct BriefTodoMark: Equatable {
     }
 }
 
+/// A card fired from the Brief, kept on it after the service drops it. A fired
+/// card leaves the service's store at once and the next read of the plan no
+/// longer lists it, while the card still asks its one question (ActForConsent)
+/// or says its calendar hold failed. Kept, it stays in its place until let go.
+struct BriefKeptCard: Equatable {
+    var card: ProactiveCard
+    /// The ids listed before it when it was fired.
+    var before: [String]
+
+    init(card: ProactiveCard, listed: [String]) {
+        self.card = card
+        before = Array(listed.prefix(while: { $0 != card.id }))
+    }
+
+    /// The plan's cards with each kept card the plan no longer lists, and that
+    /// belongs to the chosen account, back after the last card listed before it
+    /// (else first).
+    static func merged(_ cards: [ProactiveCard], kept: [BriefKeptCard], belongs: (ProactiveCard) -> Bool) -> [ProactiveCard] {
+        var out = cards
+        let ordered = kept.sorted { ($0.before.count, $0.card.id) < ($1.before.count, $1.card.id) }
+        for held in ordered where belongs(held.card) && !out.contains(where: { $0.id == held.card.id }) {
+            let at = out.lastIndex(where: { held.before.contains($0.id) }).map { $0 + 1 } ?? 0
+            out.insert(held.card, at: at)
+        }
+        return out
+    }
+}
+
 /// One mail thread or text conversation, summarized.
 struct ProactiveThread: Decodable, Equatable, Identifiable {
     var id = ""
