@@ -909,6 +909,30 @@ def test_a_held_back_lead_time_text_says_how_long_is_left_when_it_goes(home):
     assert next(iter(queue(home).values()))["text"] == bridge.calls[0]["text"]     # what went is recorded
 
 
+def test_a_stage_messages_never_delivered_does_not_stop_the_next_one(home):
+    on(events=True)
+    meeting = note(kind="meeting", commitment_id="m1", when_ts=NOW + 1800, stage="T-30m",
+                   when_label="in 30 min", expires_at=NOW + 1920)
+    text_me.offer_reminder(meeting, now=NOW)
+    bridge = Bridge({"ok": True, "status": "succeeded", "delivery": "failed"})
+    run(text_me.flush(NOW + 5, bridge=bridge, connected=connected()))
+    assert next(iter(queue(home).values()))["state"] == "not_sent"
+    later = {**meeting, "stage": "T-10m", "when_label": "in 10 min"}
+    assert text_me.offer_reminder(later, now=NOW + 1200) is True
+
+
+def test_a_stage_that_may_have_gone_still_stops_the_next_one(home):
+    on(events=True)
+    meeting = note(kind="meeting", commitment_id="m1", when_ts=NOW + 1800, stage="T-30m",
+                   when_label="in 30 min", expires_at=NOW + 1920)
+    text_me.offer_reminder(meeting, now=NOW)
+    bridge = Bridge({"ok": True, "status": "succeeded", "delivery": "unknown"})
+    run(text_me.flush(NOW + 5, bridge=bridge, connected=connected()))
+    assert next(iter(queue(home).values()))["state"] == "unknown"
+    later = {**meeting, "stage": "T-10m", "when_label": "in 10 min"}
+    assert text_me.offer_reminder(later, now=NOW + 1200) is False
+
+
 def test_a_skipped_stage_does_not_stop_the_next_one(home, monkeypatch):
     on(events=True)
     meeting = note(kind="meeting", commitment_id="m1", when_ts=NOW + 1800, stage="T-30m",
