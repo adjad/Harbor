@@ -523,6 +523,9 @@ All notable changes to Harbor are documented here.
 
 ### Removed
 - **Skins and the water decal** are gone, and Settings › General no longer has a Look card. Harbor has one look again, the black and white it had before 0.1.9. A skin or decal you had chosen is ignored.
+- To-dos from Notes that you had finished or cleared before this update stay finished: their marks are carried over to the new way Harbor names them. To-dos you had added to Day from a note may show once more.
+- A Calendar add that an older Harbor left unsure whether it saved is no longer tried again, so the event can't be added twice.
+- After only reading, Ask no longer lets "It was sent just now" or "sent a moment ago by Mail" stand as if Harbor had sent something in this chat.
 
 ## [0.1.10] - 2026-12-04
 
