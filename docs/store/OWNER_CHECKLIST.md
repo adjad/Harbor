@@ -315,15 +315,14 @@ the service or app owners, listed here so they are not lost.
   everything the bot kept" action when the bot is turned off or its app is disconnected.
 - [ ] **Licences inside the Linux package** (NEW-08, **repo change**, partly done). Why: the Linux
   package now carries llama.cpp's own licence and the licences of the libraries built into CPython,
-  but two gaps remain. (1) llama.cpp builds in nlohmann/json (MIT); its licence file,
-  `licenses/LICENSE-jsonhpp` at the pinned tag, is pinned by hash in
-  `linux/packaging/build_tarball.py` but is not in the repository yet, so the build prints a
-  warning and the package's notices point to the file upstream instead of carrying it. (2) The
-  CPython library licences are the set from the macOS build (python-build-standalone 3.13.14,
-  20260728); the Linux interpreter is 3.13.18 (20261201) and also builds in libX11, libXau and
-  libxcb, whose licences that set lacks. Next: add `linux/packaging/llama.cpp-licenses/LICENSE-jsonhpp`
-  unchanged from the pinned tag (the build then checks its hash), and add a Linux licence set taken
-  from the 20261201 archives, before any Linux release.
+  and one gap remains. Done: llama.cpp builds in nlohmann/json (MIT), and its licence file,
+  `licenses/LICENSE-jsonhpp` at the pinned tag, is now in `linux/packaging/llama.cpp-licenses/`,
+  checked against its pinned hash by the build and by a test, and carried in the package. A new
+  engine tag needs the file taken from that tag again. Still open: the CPython library licences
+  are the set from the macOS build (python-build-standalone 3.13.14, 20260728); the Linux
+  interpreter is 3.13.18 (20261201) and also builds in libX11, libXau and libxcb, whose licences
+  that set lacks. Next: add a Linux licence set taken from the 20261201 archives, before any
+  Linux release.
 
 ## 14. Pointers for reviewers
 
