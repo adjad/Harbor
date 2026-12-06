@@ -262,7 +262,7 @@ struct NotchSettingsModelsAdvanced: View {
 
     private func gpuCaption(_ state: AdvancedSettingsState) -> String {
         if !state.gpuApplies { return "These limits apply only to Harbor's built-in engine." }
-        if !state.savePower { return "Save power is off in General, so no limit applies now. 0 W means no limit." }
+        if !state.savePower { return "Save power is off in Models › Power, so no limit applies now. 0 W means no limit." }
         return "Harbor's work runs under these limits when other apps aren't using the GPU. 0 W means no limit."
     }
 
