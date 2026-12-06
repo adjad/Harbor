@@ -342,10 +342,13 @@ _TEXT_ME_KINDS = (("reminders", "your reminders when they're due"),
                   ("deadlines", "exams and assignments 3 hours before"),
                   ("events", "meetings and events before they start"),
                   ("urgent", "urgent mail and texts"))
-_AUTO_ADD = ("Because you let me act for you, I may add a time-sensitive event or deadline from {source} "
-             "to your Calendar or Reminders on my own, add a reminder to reply when someone you email "
-             "asked you something by email over a day ago, in a Google account you linked, and hold a free hour on my own Day plan (never on your calendar) "
-             "for work due soon, then tell you, with Undo. {email}")
+_AUTO_ADD = "Because you let me act for you, I may {does}, then tell you, with Undo."
+# Reply reminders and held hours, each a kind of its own (acting.KIND_KEYS): as said in the
+# sentence above, and as a fragment of a combined one.
+_AUTO_REPLY = ("add a reminder to reply when someone you email asked you something by email over a day ago, "
+               "in a Google account you linked", "a reminder to reply to an email in a Google account you linked")
+_AUTO_HOLD = ("hold a free hour on my own Day plan (never on your calendar) for work due soon",
+              "a held hour on my own Day plan")
 _ROUTINE = {
     "held": ("For your first few days I only suggest reminders from your routine. After that I may "
              "add a reminder or a Tentative hold in Harbor's own schedule on my own and tell you, with Undo."),
@@ -384,28 +387,52 @@ def _auto_add_chats() -> bool:
         return False
 
 
-def _auto_add_lines() -> tuple[str, str]:
-    """(full sentence, fragment) for proactive auto-add, by what the yes names."""
-    texts, email = _auto_add_more()
-    if not texts:
-        source, short = "an iMessage with a saved contact", "an iMessage"
-    elif not email:
-        source = "an iMessage, a text (SMS or RCS) or a group chat message from a saved contact"
-        short = "an iMessage, a text or a group chat"
-    else:
-        source = ("an iMessage, a text (SMS or RCS) or a group chat message from a saved contact, or from "
-                  "an email from someone you know that Google verified")
-        short = "an iMessage, a text, a group chat or a verified email"
-    if _auto_add_chats():
-        source += (", or a WhatsApp or Slack direct message, or a Slack message that @mentions you, "
-                   "in a chat you picked")
-        short += " or a picked chat"
-    tail = ("For any other date in an email I show a card and wait for your tap." if email else
-            "For a date in an email I show a card and wait for your tap.")
-    return (_AUTO_ADD.format(source=source, email=tail),
-            f"a time-sensitive event or deadline from {short} to your "
-            "Calendar or Reminders, a reminder to reply to an email in a Google account you linked, and a held hour on my "
-            "own Day plan (you let me act for you)")
+def _auto_also() -> tuple[bool, bool]:
+    """(reply reminders, held hours): whether the yes names "follow_up" and "hold"
+    (acting.ACTIONS). Each is a kind of its own (acting.KIND_KEYS), checked by
+    followups.py and autohold.py: a yes to adding alone names neither.
+    Unreadable: say they may."""
+    try:
+        from service.proactive import acting
+        return acting.enabled("follow_up"), acting.enabled("hold")
+    except Exception:  # noqa: BLE001
+        return True, True
+
+
+def _auto_add_lines(add: bool = True, reply: bool = True, hold: bool = True) -> tuple[str, str]:
+    """(full sentence, fragment) for what "Let Harbor act for me" does on its own,
+    naming only the kinds the yes covers (`add`, `reply`, `hold`), and what it adds
+    from by what the yes names."""
+    does: list[tuple[str, str]] = []
+    tail = ""
+    if add:
+        texts, email = _auto_add_more()
+        if not texts:
+            source, short = "an iMessage with a saved contact", "an iMessage"
+        elif not email:
+            source = "an iMessage, a text (SMS or RCS) or a group chat message from a saved contact"
+            short = "an iMessage, a text or a group chat"
+        else:
+            source = ("an iMessage, a text (SMS or RCS) or a group chat message from a saved contact, or from "
+                      "an email from someone you know that Google verified")
+            short = "an iMessage, a text, a group chat or a verified email"
+        if _auto_add_chats():
+            source += (", or a WhatsApp or Slack direct message, or a Slack message that @mentions you, "
+                       "in a chat you picked")
+            short += " or a picked chat"
+        does.append((f"add a time-sensitive event or deadline from {source} to your Calendar or Reminders on my own",
+                     f"a time-sensitive event or deadline from {short} to your Calendar or Reminders"))
+        tail = (" For any other date in an email I show a card and wait for your tap." if email else
+                " For a date in an email I show a card and wait for your tap.")
+    if reply:
+        does.append(_AUTO_REPLY)
+    if hold:
+        does.append(_AUTO_HOLD)
+
+    def listed(parts: list[str]) -> str:
+        return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + ", and " + parts[-1]
+    return (_AUTO_ADD.format(does=listed([full for full, _ in does])) + tail,
+            listed([short for _, short in does]) + " (you let me act for you)")
 
 
 def _automatic_adds() -> tuple[str, list[tuple[str, str, bool]]]:
@@ -417,8 +444,10 @@ def _automatic_adds() -> tuple[str, list[tuple[str, str, bool]]]:
     _write_mode, so a refusal there means they don't write."""
     mode = _write_mode()
     adds: list[tuple[str, str, bool]] = []
-    if _auto_add_on():
-        adds.append((*_auto_add_lines(), False))
+    add = _auto_add_on()
+    reply, hold = _auto_also()
+    if add or reply or hold:
+        adds.append((*_auto_add_lines(add, reply, hold), False))
     routine = _routine_state()
     if mode == "unknown" and routine != "off":
         routine = "unknown"

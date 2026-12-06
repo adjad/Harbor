@@ -453,11 +453,72 @@ def test_auto_add_combines_with_routine_actions(monkeypatch):
     _access(monkeypatch, full=True, held=False)
     _gate(monkeypatch, "add")   # an older yes, before "add_more" was named
     text = harbor_about.privacy()
+    assert ("On my own I may add a time-sensitive event or deadline from an iMessage to your Calendar or Reminders "
+            "(you let me act for you); and reminders or Tentative holds in Harbor's own schedule, from your routine, "
+            "and tell you "
+            "each time.") in text
+    # Replies and held hours are kinds of their own (acting.KIND_KEYS): this yes named neither.
+    assert "reminder to reply" not in text and "held hour" not in text
+    assert CALENDAR_PROMISE not in text
+    # A yes naming them too says all three.
+    _gate(monkeypatch, "add", "hold", "follow_up")
+    text = harbor_about.privacy()
     assert ("On my own I may add a time-sensitive event or deadline from an iMessage to your Calendar or Reminders, a reminder to reply to an email in a Google account you linked, and a held hour on my own Day plan "
             "(you let me act for you); and reminders or Tentative holds in Harbor's own schedule, from your routine, "
             "and tell you "
             "each time.") in text
-    assert CALENDAR_PROMISE not in text
+
+
+_REPLY_CLAUSE = ("add a reminder to reply when someone you email asked you something by email over a day ago, "
+                 "in a Google account you linked")
+_HOLD_CLAUSE = "hold a free hour on my own Day plan (never on your calendar) for work due soon"
+
+
+@pytest.mark.parametrize("kinds,said,unsaid", [
+    # The inline "add these on its own?" yes (acting.set_kind("add")) names add and add_more only.
+    (("add",), ["Because you let me act for you, I may add a time-sensitive event or deadline from an iMessage, "
+                "a text (SMS or RCS) or a group chat message", "on my own, then tell you, with Undo.",
+                "For any other date in an email I show a card"],
+     ["reminder to reply", "Day plan", "held hour"]),
+    (("follow_up",), ["Because you let me act for you, I may " + _REPLY_CLAUSE + ", then tell you, with Undo."],
+     ["time-sensitive", "Day plan", "show a card"]),
+    (("hold",), ["Because you let me act for you, I may " + _HOLD_CLAUSE + ", then tell you, with Undo."],
+     ["time-sensitive", "reminder to reply", "show a card"]),
+    (("hold", "follow_up"), ["Because you let me act for you, I may " + _REPLY_CLAUSE + ", and " + _HOLD_CLAUSE
+                             + ", then tell you, with Undo."], ["time-sensitive", "show a card"]),
+    (("add", "hold", "follow_up"), ["to your Calendar or Reminders on my own, " + _REPLY_CLAUSE + ", and "
+                                    + _HOLD_CLAUSE + ", then tell you, with Undo. For any other date"], []),
+])
+def test_the_act_for_me_line_names_only_the_kinds_the_yes_covers(monkeypatch, tmp_path, kinds, said, unsaid):
+    # The real gate, given per-kind yeses in a Harbor home of its own. followups.py and autohold.py
+    # check their own keys, so a reply reminder or a held hour is claimed only under its own yes.
+    from service.proactive import acting
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path))
+    _access(monkeypatch, full=True, learning=False)
+    for kind in kinds:
+        acting.set_kind(kind)
+    for text in (harbor_about.privacy(), harbor_about.overview(), harbor_about.leaves()):
+        for needle in said:
+            assert needle in text, (kinds, needle)
+        for needle in unsaid:
+            assert needle not in text, (kinds, needle)
+        assert CALENDAR_PROMISE not in text
+    # What acting() lists as not agreed yet is never claimed here.
+    if "follow_up" not in kinds:
+        assert "replies you owe" in harbor_about.acting().split("**Not agreed yet**", 1)[1].split("\n", 1)[0]
+    if "hold" not in kinds:
+        assert "deadlines" in harbor_about.acting().split("**Not agreed yet**", 1)[1].split("\n", 1)[0]
+
+
+def test_an_unreadable_gate_names_every_kind_it_may_do(monkeypatch):
+    from service.proactive import acting
+    _access(monkeypatch, full=True, learning=False)
+
+    def broken(action=None):
+        raise RuntimeError("gate unreadable")
+    monkeypatch.setattr(acting, "enabled", broken)
+    text = harbor_about.privacy()
+    assert "time-sensitive event" in text and _REPLY_CLAUSE in text and _HOLD_CLAUSE in text
 
 
 def _gate(monkeypatch, *covers):
@@ -599,7 +660,7 @@ def test_with_learning_off_and_no_auto_add_calendar_changes_wait(monkeypatch):
     _access(monkeypatch, full=True, learning=False)
     monkeypatch.setattr(harbor_about, "_auto_add_on", lambda: False)
     assert CALENDAR_PROMISE in harbor_about.overview()
-    monkeypatch.setattr(harbor_about, "_auto_add_on", lambda: True)
+    _gate(monkeypatch, "add", "add_more", "hold", "follow_up")
     for text in (harbor_about.privacy(), harbor_about.overview()):
         assert "change your calendar" not in text and "calendar changes" not in text
         assert "you let me act for you" in text and "Undo" in text
