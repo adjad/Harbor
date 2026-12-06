@@ -148,6 +148,16 @@ def test_proposal_maps_to_real_tool_arguments():
         "title": "Spring Concert", "when_iso": "2099-11-14", "kind": "reminder", "all_day": True})
 
 
+@pytest.mark.parametrize("start,end,minutes", [
+    ("22:00", "01:00", 180), ("22:00", "02:00", 240), ("18:00", "06:00", 720),
+    ("20:00", "07:00", 60), ("22:00", "22:00", 60), ("18:30", "21:00", 150), ("09:00", "09:30", 30),
+    ("23:30", "00:15", 45), ("12:00", "00:00", 720), ("12:00", "23:59", 719), ("18:00", None, 60)])
+def test_a_stated_end_past_midnight_gives_the_real_duration(start, end, minutes):
+    proposal = {"kind": "event", "title": "Party", "date": "2099-11-14", "start_time": start,
+                "end_time": end, "location": None}
+    assert V.proposal_call(proposal)[1]["duration_min"] == minutes
+
+
 # ---------------------------------------------------------------- validation
 
 def test_media_validation():
