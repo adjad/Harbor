@@ -513,9 +513,12 @@ async def flush(now: float | None = None, *, bridge=None, connected=None) -> lis
                 _finish(queue, key, "not_sent", "This Mac can't send SMS texts", t)
             elif ok and delivery == "uncertain":
                 _finish(queue, key, "unknown", "Sending was not confirmed", t)
-            elif ok:
+            elif ok and delivery in (None, "delivered", "sent"):
                 _finish(queue, key, "sent", "", t)
                 sent.append(key)
+            elif ok:
+                # Messages never showed it as sent (still unsent, or not seen): not a clear success.
+                _finish(queue, key, "unknown", "Sending was not confirmed", t)
             elif not_started:
                 _finish(queue, key, "not_sent", str(result.get("error") or "Messages did not send it")[:200], t)
             else:

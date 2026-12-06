@@ -648,6 +648,8 @@ def test_not_attempted_with_the_app_there_is_not_sent(home):
     ("failed", "not_sent", "Not Delivered"),
     ("no_sms_account", "not_sent", "can't send SMS"),
     ("uncertain", "unknown", "not confirmed"),
+    ("unknown", "unknown", "not confirmed"),
+    ("pending", "unknown", "not confirmed"),
 ])
 def test_what_messages_says_about_delivery_decides_sent(home, delivery, state, words):
     on()
