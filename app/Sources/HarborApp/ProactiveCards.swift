@@ -221,7 +221,7 @@ final class ProactiveActions: ObservableObject {
 
     func isDone(_ todo: ProactiveTodo) -> Bool { BriefTodoMark.state(todoDone[todo.id], of: todo, plan: todo.done) }
 
-    func isAddedToDay(_ todo: ProactiveTodo) -> Bool { BriefTodoMark.state(addedMarks[todo.id], of: todo, plan: false) }
+    func isAddedToDay(_ todo: ProactiveTodo) -> Bool { BriefTodoMark.state(addedMarks[todo.id], of: todo, plan: todo.addedToDay) }
 
     /// A POST through the Brief's own transport (so fixtures answer it), with
     /// room for a send that takes a while. A non-2xx reply is a failed outcome.

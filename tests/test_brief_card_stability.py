@@ -564,6 +564,51 @@ def test_an_add_to_day_covers_only_the_ask_it_was_made_for(store):
     assert added(NOW + 120) == [True]
 
 
+class DayTasks:
+    """The Day plan's task table, as executor.add_to_day and the to-do route use it."""
+
+    def __init__(self):
+        self.tasks = {}
+        self.made = 0
+
+    def today_save_task(self, values):
+        self.made += 1
+        task = {**values, "id": f"task-{self.made}"}
+        self.tasks[task["id"]] = task
+        return task
+
+    def today_task(self, task_id):
+        return self.tasks.get(task_id)
+
+
+def test_add_to_day_again_for_the_same_ask_answers_with_the_task_it_made(store, client, monkeypatch):
+    """A second Add to Day for an ask already added (a Brief that relaunched before it read
+    added_to_day, a double tap) answers with the task it made, not a copy on the Day plan.
+    Someone writing again is a new ask, and a task deleted from Day can be added again."""
+    from service.assistant import store as assistant_store_mod
+    day = DayTasks()
+    monkeypatch.setattr(assistant_store_mod, "assistant_store", day)
+    model = Counting()
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST]), force=True)
+    todo = next(t for t in cycle.snapshot()["todos"] if t["who"] == "Mom")
+    path = f"/assistant/proactive/todos/{todo['id']}"
+    first = client.post(path, json={"add_to_day": True}).json()
+    again = client.post(path, json={"add_to_day": True}).json()
+    assert first["ok"] is True and again["ok"] is True and again["task_id"] == first["task_id"]
+    assert list(day.tasks) == [first["task_id"]]
+    assert [t["added_to_day"] for t in cycle.snapshot()["todos"] if t["who"] == "Mom"] == [True]
+    # Deleted from Day since: added again.
+    del day.tasks[first["task_id"]]
+    readded = client.post(path, json={"add_to_day": True}).json()
+    assert readded["ok"] is True and readded["task_id"] != first["task_id"] and list(day.tasks) == [readded["task_id"]]
+    # Mom writes again: a new ask, not yet added.
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST, MOM_AGAIN]), force=True)
+    assert [t["added_to_day"] for t in cycle.snapshot()["todos"] if t["who"] == "Mom"] == [False]
+    newer = client.post(path, json={"add_to_day": True}).json()
+    assert newer["ok"] is True and newer["task_id"] not in (first["task_id"], readded["task_id"])
+    assert len(day.tasks) == 2
+
+
 def test_a_reply_whose_calendar_hold_fails_says_so_in_its_result(store):
     """"Text back & add to calendar?": the reply went out, the hold didn't. The send
     stands (ok, the card goes) and the result's event says the hold failed: the app

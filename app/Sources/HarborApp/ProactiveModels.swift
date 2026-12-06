@@ -557,6 +557,9 @@ struct ProactiveTodo: Decodable, Equatable, Identifiable {
     /// someone writing again keeps the id and changes this (BriefTodoMark). Empty
     /// for a rule-made to-do and from an older service.
     var ask = ""
+    /// The service added it to Day for the ask it is about now (cycle.snapshot's
+    /// added_to_day): kept across a relaunch, unlike the Brief's own marks.
+    var addedToDay = false
     /// Set for a row the Brief took from Day (DayTimeline.briefTasks), which the
     /// engine never sent: a planner task its check completes (TodayModel.edit),
     /// or a Needs you reminder its Mark done completes. Never decoded.
@@ -565,6 +568,7 @@ struct ProactiveTodo: Decodable, Equatable, Identifiable {
 
     private enum Keys: String, CodingKey {
         case id, title, source, account, who, quote, due_ts, due_label, kind, done, card_id, fingerprint, ref, can_complete, ask
+        case added_to_day
     }
 
     init(id: String, title: String, source: String, account: String = "", who: String = "", quote: String = "",
@@ -591,6 +595,7 @@ struct ProactiveTodo: Decodable, Equatable, Identifiable {
         ref = c.lenientString(.ref) ?? ""
         canComplete = c.lenient(.can_complete, Bool.self) ?? false
         ask = c.lenientString(.ask) ?? ""
+        addedToDay = c.lenient(.added_to_day, Bool.self) ?? false
     }
 
     /// Its trailing × (NeedsYouActionsModel): Clear for every to-do, Mark done

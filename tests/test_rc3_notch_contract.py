@@ -431,3 +431,18 @@ def test_a_spoken_question_with_an_attachment_is_still_known_as_spoken():
     # Ask's ↑ recall drops the marker by the same rule.
     recall = swift("AskRecall.swift")
     assert "QueuedPrompt.withoutHistoryMarker(text)" in recall
+
+
+# --- Added to Day survives a relaunch (the plan's added_to_day) --------------
+
+
+def test_added_to_day_reads_the_plans_word_behind_the_local_mark():
+    # The local mark is memory only; the service's added_to_day, for the ask it
+    # was made on, is what holds after a relaunch, as `done` does for a check-off.
+    cards = swift("ProactiveCards.swift")
+    assert ("func isAddedToDay(_ todo: ProactiveTodo) -> Bool { BriefTodoMark.state(addedMarks[todo.id], of: todo, "
+            "plan: todo.addedToDay) }") in cards
+    models = swift("ProactiveModels.swift")
+    todo = region(models, "struct ProactiveTodo: Decodable, Equatable, Identifiable {", "\n}\n")
+    assert "case added_to_day" in todo
+    assert "addedToDay = c.lenient(.added_to_day, Bool.self) ?? false" in todo

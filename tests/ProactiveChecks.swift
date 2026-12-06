@@ -552,6 +552,15 @@ struct ProactiveChecks {
         check(BriefTodoMark.held(addedMarks, listed: [askReworded]) == ["todo:k", "todo:unlisted"], "the same ask stays added")
         check(BriefTodoMark.held(addedMarks, listed: [askAgain]) == ["todo:unlisted"], "a new ask in the same conversation isn't added yet")
         check(BriefTodoMark.held(addedMarks, listed: []) == ["todo:k", "todo:unlisted"], "with no plan to compare, every mark stands")
+        // The service's own record of Add to Day (added_to_day, for the ask it was made
+        // on) outlives a relaunch: with no local mark, it is the plan's word.
+        let addedTodos = decode("""
+        {"state":"ready","todos":[{"id":"todo:k","title":"Talk tomorrow","source":"messages","ask":"ask:messages:k@100","added_to_day":true},
+         {"id":"todo:r","title":"Water the plants","source":"reminders"}]}
+        """)?.todos ?? []
+        check(addedTodos.map(\.addedToDay) == [true, false], "added to Day decodes; a to-do without it isn't added")
+        check(addedTodos.first.map { BriefTodoMark.state(nil, of: $0, plan: $0.addedToDay) } == true,
+              "after a relaunch, with no local mark, a to-do the service added shows added")
 
         // READY FOR YOU's Emails tab.
         let tabMail = ProactiveThread(id: "e1", source: "mail", who: "Dana Okafor", title: "Lab report",
