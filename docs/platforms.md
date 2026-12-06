@@ -437,9 +437,12 @@ file (`~/.moe/platforms/whatsapp/enabled`, 0600). Disconnect & erase removes it.
   - the chat is a group, since WhatsApp's link can't open one exact group;
   - the chat has no number (`@lid`);
   - the text is empty or over 4,000 characters;
-  - the last read says WhatsApp is missing, or Full Disk Access is off;
+  - the last read says WhatsApp is missing, its store can't be read, or Full
+    Disk Access is off;
   - the app reported no Accessibility.
-- When none of those applies, the app opens
+- When none of those applies, the app reads the store's newest row. A store it
+  can't read opens nothing (`check: "store_unreadable"`), since no row could
+  ever confirm the send. Otherwise it opens
   `whatsapp://send?phone=<digits>&text=<text>` in WhatsApp itself.
 - It presses Return only after it has seen, through Accessibility, a WhatsApp
   text field holding exactly the text, with WhatsApp frontmost, that field
