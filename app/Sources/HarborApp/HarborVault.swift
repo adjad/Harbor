@@ -422,11 +422,16 @@ enum HarborVault {
     static let hdiutil = "/usr/bin/hdiutil"
 
     static func createImage(_ layout: Layout, key: Data) throws {
-        let (status, _) = runTool(hdiutil, ["create", "-quiet", "-type", "SPARSEBUNDLE", "-fs", "APFS",
-                                            "-encryption", "AES-256", "-stdinpass", "-size", maximumSize,
-                                            "-volname", volumeName, layout.bundle.path],
-                                  passphrase(key) + Data([0]))
-        guard status == 0 else { throw Failure.tool("hdiutil create", status) }
+        let (status, said) = runTool(hdiutil, ["create", "-quiet", "-type", "SPARSEBUNDLE", "-fs", "APFS",
+                                               "-encryption", "AES-256", "-stdinpass", "-size", maximumSize,
+                                               "-volname", volumeName, layout.bundle.path],
+                                     passphrase(key) + Data([0]))
+        guard status == 0 else {
+            // What hdiutil said goes to the log only; the passphrase is never in its output.
+            NSLog("%@", "Harbor vault: hdiutil create ended with \(status): "
+                  + said.trimmingCharacters(in: .whitespacesAndNewlines))
+            throw Failure.tool("hdiutil create", status)
+        }
     }
 
     static func attach(_ layout: Layout, key: Data) throws {
