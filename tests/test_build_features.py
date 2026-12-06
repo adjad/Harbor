@@ -45,6 +45,16 @@ def test_a_source_checkout_has_whatsapp_unless_told_not_to(tmp_path):
     assert build_features.decide_whatsapp(service, {"HARBOR_WHATSAPP": " 0 "}) is False
 
 
+def test_the_source_tree_carries_no_features_file():
+    # Only a build writes it. A tracked copy would be packaged as it stands by a build that
+    # copies the sources and does not write its own (the Linux package).
+    assert not (ROOT / "service" / build_features.FEATURES_FILE).exists()
+    tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "--", "service/" + build_features.FEATURES_FILE],
+                             text=True, capture_output=True, timeout=60)
+    if tracked.returncode == 0:                      # not every test run has git or a checkout
+        assert tracked.stdout.strip() == ""
+
+
 def test_this_checkout_runs_with_whatsapp_on():
     if os.environ.get("HARBOR_WHATSAPP", "").strip() == "0":
         pytest.skip("run with HARBOR_WHATSAPP=0")

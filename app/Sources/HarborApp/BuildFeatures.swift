@@ -2,7 +2,7 @@ import Foundation
 
 /// What this build of Harbor includes, read once from the build itself (its Info.plist,
 /// written by build-support/pipeline.py), never from the environment. The service reads
-/// the same fact from Resources/build-info.json (service/build_features.py).
+/// the same fact from build_features.json in its own folder (service/build_features.py).
 enum BuildFeatures {
     /// WhatsApp: its reader (WhatsAppReader), its Send (WhatsAppSender) and its words in
     /// Settings › Apps. WhatsApp's terms may not allow Harbor's automated sending, so a

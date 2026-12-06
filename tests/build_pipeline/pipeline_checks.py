@@ -2475,6 +2475,17 @@ print('external venv readable; private home and writes denied')
         body = source[source.index("def notarize_dry_run("):]
         self.assertIn("require_no_whatsapp(meta)", body[:body.index("prepare_private_candidate(")])
 
+    def test_assemble_writes_the_services_copy_before_modes_inventory_and_signing(self):
+        source = (ROOT / "build-support/pipeline.py").read_text()
+        body = source[source.index("def assemble("):source.index("def is_macho(")]
+        copied = body.index("compile_bytecode(runner, python, backend)")
+        recorded = body.index('json_write(resources / "build-info.json", meta)')
+        written = body.index("write_build_features(bundle, meta)")
+        self.assertLess(copied, recorded)
+        self.assertLess(recorded, written)
+        self.assertLess(written, body.index("# Normalize modes before signing"))
+        self.assertLess(written, body.index('"bundle-dependency-inventory"'))
+
     def test_structure_validation_binds_whatsapp_in_plist_and_build_info(self):
         self.meta = dict(self.meta, whatsapp=True, preview=True)
         bundle = self.fixture()
