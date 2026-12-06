@@ -593,3 +593,74 @@ def test_a_style_for_someone_or_something_else_is_not_saved(text):
     ("be direct with me from now on", {"tone": "direct"})])
 def test_more_ways_to_ask_for_a_standing_style(text, patch):
     assert A.standing_style(text) == patch
+
+
+# --- knowledge notes and style examples are data (service/main.py) -----------------
+
+_ID = "0123456789abcdef0123456789abcdef"
+
+
+@pytest.mark.parametrize("text,saved,carried", [
+    # The user is saving or editing a note: its title and body are never their style.
+    ("Save a knowledge note titled Feedback from my manager:\nKeep your answers short "
+     "and use bullet points from now on.", None, []),
+    ("Save a knowledge note titled Writing rules:\nAlways keep answers short.", None, []),
+    ("Save a knowledge note titled Writing rules:\nGoing forward be more detailed.", None, []),
+    ("Save as a style example:\nKeep answers short from now on.", None, []),
+    ("Save a style example titled Short replies:\nFrom now on keep answers short.", None, []),
+    ("Please save a knowledge note titled Team norms:\nAlways be concise.", None, []),
+    ("Remember a knowledge note titled Team norms:\nNo emoji from now on.", None, []),
+    ("Store a style example titled Tone:\nFrom now on be more upbeat.", None, []),
+    (f"Update knowledge {_ID} titled Rules:\nAlways keep answers short.", None, []),
+    ("Save a follow-up candidate titled Reply style:\nFrom now on use bullet points.", None, []),
+    ("Please save as knowledge:\nAlways keep answers short.", None, []),
+    ("save as a knowledge note:\nfrom now on no emoji", None, []),
+    # Near misses keep what they did before.
+    ("Save a knowledge note titled From now on keep answers short:\nThe team prefers brevity.",
+     None, []),
+    ("Remember as knowledge: keep answers short from now on.", None, []),
+    ("Save this as a style example: keep answers short from now on", None, []),
+    ("Save a knowledge note titled Rules: keep answers short from now on", None, []),
+    ("Save a knowledge note about keeping answers short", None, []),
+    ("Save email abc123 in account work as a style example titled From now on be brief", None, []),
+    ("Read my knowledge notes", None, []),
+    ("Show my style examples", None, []),
+    (f"Delete knowledge {_ID}", None, []),
+    ("From now on keep answers short", {"detail": "short"}, ["keep answers short"]),
+    ("From now on keep answers short and don't save style examples.",
+     {"detail": "short"}, ["keep answers short"]),
+    ("Don't save style examples. From now on keep answers short.",
+     {"detail": "short"}, ["keep answers short"]),
+    ("Don't save style examples:\nFrom now on keep answers short.",
+     {"detail": "short"}, ["keep answers short"]),
+    ("From now on keep it short, I'll save knowledge notes myself",
+     {"detail": "short"}, ["keep answers short"]),
+    ("Remember this:\nFrom now on keep answers short.", {"detail": "short"}, ["keep answers short"]),
+    ("Remember this:\nFrom now on keep answers short. Don't save it as a knowledge note.",
+     {"detail": "short"}, ["keep answers short"]),
+    ("Note for you:\nAlways be concise.", {"detail": "short"}, ["keep answers short"]),
+    ("From now on keep answers short.\nAlso, what's a knowledge note?",
+     {"detail": "short"}, ["keep answers short"]),
+    ("What is a style example? From now on keep answers short.",
+     {"detail": "short"}, ["keep answers short"]),
+    ("Keep answers short from now on. Save a knowledge note titled Groceries:\nmilk, eggs",
+     {"detail": "short"}, ["keep answers short"]),
+    ("Always be concise", {"detail": "short"}, ["keep answers short"]),
+    ("Going forward, be brief.", {"detail": "short"}, []),
+    ("By default, give me detailed answers", {"detail": "thorough"},
+     ["give fuller, more detailed answers"]),
+    ("From now on be gentler with me", {"tone": "gentle"}, ["be gentle"]),
+    ("From now on use bullet points", None, ["use bullet points"]),
+    ("No more lists from now on", None, ["no lists or bullet points"]),
+])
+def test_a_knowledge_note_or_style_example_is_never_the_users_style(
+        isolated_profile, monkeypatch, text, saved, carried):
+    import re
+    import service.main as main
+    updates = []
+    monkeypatch.setattr(P, "update", lambda patch: updates.append(dict(patch)))
+    main._answer_style_for_turn(text, [])
+    assert updates == ([saved] if saved else [])
+    # The same message earlier in the chat.
+    hint = main._answer_style_for_turn("thanks", [text])
+    assert re.findall(r"Earlier in this chat they asked you to: (.+?)\. Keep following it", hint) == carried

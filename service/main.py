@@ -2604,6 +2604,31 @@ def _plain_chat_skill_blocks(prompt: str, active_skill: str, *, role: str,
     return selected_skill_block(prompt, active_skill) + (always_skills_block() if role != "coding" else "")
 
 
+_KNOWLEDGE_FIELDS_HEADER = re.compile(
+    r"\s*(?:please\s+)?(?:save|store|remember|update|edit|replace)\b[^\r\n]*"
+    r"\b(?:knowledge|style\s+examples?|follow-up\s+candidates?)\b[^\r\n]*:\r?\n", re.I)
+
+
+def _knowledge_fields(text: str) -> bool:
+    """A knowledge note, style example or follow-up candidate the user is saving or
+    editing: its title and body are their data, never an instruction to Harbor, even
+    when a note reads "keep answers short from now on"."""
+    from service.knowledge_intent import knowledge_envelope
+    envelope = knowledge_envelope(text)
+    if envelope is None:
+        return False
+    return (bool({"save_knowledge", "edit_knowledge"} & set(envelope.tools))
+            or _KNOWLEDGE_FIELDS_HEADER.match(text) is not None)
+
+
+def _answer_style_for_turn(prompt: str, earlier_texts: list[str]) -> str:
+    """answer_style.apply_for_turn, leaving out the fields of a knowledge save or edit:
+    this turn's fields save nothing to the profile, and an earlier turn's are not carried."""
+    from service.memory.answer_style import apply_for_turn
+    return apply_for_turn("" if _knowledge_fields(prompt) else prompt,
+                          [text for text in earlier_texts if not _knowledge_fields(text)])
+
+
 def _local_provider_direct_messages(role: str, prompt: str) -> list[dict[str, str]]:
     """Send only the current prompt and static role guidance to an external local app."""
     return [
@@ -4271,11 +4296,10 @@ async def agent(body: dict[str, Any]):
                     # so a later topic hint cannot out-rank the user's own rule.
                     if not test_mode:
                         try:
-                            from service.memory.answer_style import apply_for_turn
                             earlier_texts = store.recent_user_turns(sid, limit=40) if sess else []
                             if persisted_user_idx is not None and earlier_texts:
                                 earlier_texts = earlier_texts[:-1]  # this turn, already stored
-                            answer_style_guidance = apply_for_turn(prompt, earlier_texts)
+                            answer_style_guidance = _answer_style_for_turn(prompt, earlier_texts)
                         except Exception:  # noqa: BLE001
                             pass  # a style note never breaks the turn
                     # One tool-free step: writing with no destination, general
