@@ -1134,8 +1134,9 @@ final class TodayModel: ObservableObject {
     /// week and zone (`weekReply(start:)`).
     @Published private(set) var weekReply: DayWeekReply?
     /// What the last finished read was for: one read per week, zone and plan
-    /// revision, a failed one included, so a service without the route (404)
-    /// is asked once, not at every redraw.
+    /// revision, a refused one included, so a service without the route (404)
+    /// is asked once, not at every redraw. A passing failure (timeout, 5xx)
+    /// is not recorded, so the next opening of the Day asks again.
     private var weekReadFor: (start: String, zone: String, revision: Int)?
     /// The week row's form for this opening of the Day, chosen at its first frame.
     private var weekFormLatch: (key: String, full: Bool)?
@@ -1169,15 +1170,24 @@ final class TodayModel: ObservableObject {
     /// after today's plan is on screen, from a task that ends with the Day's
     /// view, so closing the panel cancels a read in flight. No timer and no
     /// loop: a new plan revision or another week is the only reason to read
-    /// again. A failure keeps what was read before; a reply for another week,
-    /// zone or day count is no data.
+    /// again, except after a passing failure. A failure keeps what was read
+    /// before; a reply for another week, zone or day count is no data.
     func refreshWeek(start: String, days: [String], revision: Int) async {
         let zone = timezone.identifier
         if let read = weekReadFor, read.start == start, read.zone == zone, read.revision == revision { return }
-        let data = try? await request(DayWeekReply.query(start: start, timezone: zone))
+        let data: Data
+        do {
+            data = try await request(DayWeekReply.query(start: start, timezone: zone))
+        } catch {
+            guard !Task.isCancelled, zone == timezone.identifier else { return }
+            // A passing failure (timeout, dropped connection, 429, 5xx) is not an
+            // answer: leave the week unread so the next opening asks again.
+            if !Self.isTransient(error) { weekReadFor = (start, zone, revision) }
+            return
+        }
         guard !Task.isCancelled, zone == timezone.identifier else { return }
         weekReadFor = (start, zone, revision)
-        guard let data, let reply = DayWeekReply.decode(data, start: start, timezone: zone, days: days) else { return }
+        guard let reply = DayWeekReply.decode(data, start: start, timezone: zone, days: days) else { return }
         if reply != weekReply { weekReply = reply }
     }
 
