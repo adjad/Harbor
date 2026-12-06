@@ -183,6 +183,9 @@ struct AskShortcutChecks {
         check(AskShortcut.takenNotice(current: standard, registered: false, paused: true) == nil,
               "Recording a key: no warning")
         check(AskShortcut.takenNoticeAction == "Pick another", "The warning's button")
+        check(AskShortcut.retriesOnOpen(registered: false, paused: false), "Opening the notch retries a taken key")
+        check(!AskShortcut.retriesOnOpen(registered: true, paused: false), "A held key isn't touched")
+        check(!AskShortcut.retriesOnOpen(registered: false, paused: true), "Nor one let go for recording")
 
         print("AskShortcutChecks passed")
     }

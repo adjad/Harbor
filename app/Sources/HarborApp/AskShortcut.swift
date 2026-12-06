@@ -234,6 +234,10 @@ struct AskShortcut: Equatable, Hashable {
     /// The button beside that line: it opens Settings \u{203A} General, where the key is changed.
     static let takenNoticeAction = "Pick another"
 
+    /// Whether opening the notch tries the Ask key again: only while another app
+    /// held it and Settings isn't recording a new one.
+    static func retriesOnOpen(registered: Bool, paused: Bool) -> Bool { !registered && !paused }
+
     /// The Brief and Day mic's tooltip; the voice key only when Harbor holds one.
     static func voiceHelp(voice: AskShortcut?) -> String {
         guard let voice else { return "Ask about your day by voice" }

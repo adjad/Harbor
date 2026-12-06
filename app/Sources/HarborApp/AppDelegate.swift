@@ -1475,6 +1475,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .taken
     }
 
+    /// Opening the notch while another app held the Ask key: try it again, so the
+    /// notch's "taken" line clears once that app has let it go. Only then; a key
+    /// Harbor holds, or one let go for recording, is left as it is.
+    private func retryAskKeys() {
+        guard AskShortcut.retriesOnOpen(registered: hotKey?.registered ?? true, paused: hotKeysPaused),
+              let hotKey else { return }
+        guard hotKey.register() else { return }
+        if voiceHotKey?.registered == false { _ = voiceHotKey?.register() }
+        reportAskKeys()
+    }
+
     /// While Settings records a key, every Harbor hot key lets go, so the press
     /// reaches the recorder instead of opening Ask (or Look, or Search).
     private func pauseHotKeys(_ paused: Bool) {
@@ -1574,6 +1585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // memory unloaded starts loading while the user types. Not while setup holds
         // the app: the model may not be downloaded yet.
         if surface == .chat && !modelGateHolds { client.prewarmModel() }
+        if surface == .chat { retryAskKeys() }
         cancelScheduledCollapse()
         cancelHoverDwell()
         if surface != .search {
