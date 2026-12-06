@@ -156,7 +156,19 @@
   const RULES = [
     ['private_key', /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, null],
     ['jwt', /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g, null],
-    ['auth_header', /\b(Bearer|Basic|Token|Digest)(\s+)([A-Za-z0-9._~+/=-]{8,})/gi, (m, a, s) => a + s + MARK],
+    ['auth_header', /\b(Bearer|Basic|Token|Digest)(\s+)([A-Za-z0-9._~+/=-]{8,})/gi, (m, a, s, v, at, whole) => {
+      // 'Basic Statistics' and 'Token Authentication' are prose: a capitalised
+      // scheme word before a single capitalised (or all-capital) plain word,
+      // and no Authorization header in front, is left readable.
+      const word = v.replace(/\.+$/, '');
+      // Bearer is always a credential scheme; an all-capital value is prose
+      // only after an all-capital scheme word ('BASIC STATISTICS').
+      const prose = /^(?:[A-Z][a-z]+(?:-[A-Za-z][a-z]+)*|(?:[A-Z][a-z]+){2,})$/.test(word) ||
+        (a === a.toUpperCase() && /^[A-Z]{8,}$/.test(word));
+      if (/^[A-Z]/.test(a) && !/^bearer$/i.test(a) && prose &&
+          !/authorization["']?\s*[:=]?\s*["']?$/i.test(whole.slice(0, at))) return m;
+      return a + s + MARK;
+    }],
     ['api_key', /\b(?:sk|pk|rk)[-_](?:live|test|proj|ant)?[-_]?[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{30,}|\bglpat-[A-Za-z0-9_-]{16,}|\bnpm_[A-Za-z0-9]{30,}|\bhf_[A-Za-z0-9]{30,}/g, null],
     ['url_secret', /([?&#;](?:access_?token|refresh_?token|id_?token|token|auth_?token|authenticity_token|csrf_?token|nonce|code|session(?:_?id)?|sid|sig|signature|key|api_?key|apikey|secret|client_secret|password|passwd|pwd|otp|x-amz-signature|x-amz-credential|x-amz-security-token)=)([^&#\s"'<>]+)/gi, (m, k) => k + MARK],
     ['assignment', /\b(password|passwd|pwd|passcode|pass ?phrase|secret|api[ _-]?key|access[ _-]?token|auth[ _-]?token|refresh[ _-]?token|client[ _-]?secret|private[ _-]?key|session[ _-]?id|token|pin)(\s*[:=]\s*|\s+is\s+)("?)([^\s"',;]{3,})/gi,
@@ -170,7 +182,14 @@
     // 'Your code is 2000 lines long' stays readable.
     ['code_label', /\b((?:your|my)\s+code\s+is:?\s+)(\d{3,4}[ -]?\d{3,4})(?![\d-]|\s\d)/gi, (m, k) => k + MARK],
     ['code_label', /\b((?:verification|security|login|sign[- ]in|authentication|access|recovery|backup|reset|confirmation|one[- ]time|2fa|mfa)?\s?code)(\s*[:=]\s*|\s+)(\d[\d -]{2,10}\d|(?=[A-Za-z0-9-]*\d)(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9-]{8,32})(?![\w-])/gi,
-      (m, k, sep, v) => (/\d{4,}/.test(v.replace(/[ -]/g, '')) || /[:=]/.test(sep) || /recovery|backup/i.test(k)) ? k + sep + MARK : m],
+      (m, k, sep, v, at, whole) => {
+        // A bare 'code' after a catalogue noun ('Course code: BIO-2210-F24',
+        // 'Zip code 90210') labels an identifier, not a secret. A qualified
+        // label ('Course verification code') is never exempt.
+        if (/^\s?code$/i.test(k) &&
+            /\b(?:course|section|subject|department|building|campus|zip|postal|area|country)\s+$/i.test(whole.slice(0, at + k.length - 4))) return m;
+        return (/\d{4,}/.test(v.replace(/[ -]/g, '')) || /[:=]/.test(sep) || /recovery|backup/i.test(k)) ? k + sep + MARK : m;
+      }],
     ['bare_secret', /\b(password|passwd|passcode|secret|api[ _-]?key)(\s+)(?=[^\s]*\d)(?=[^\s]*[A-Za-z])([^\s"',;]{8,})/gi, (m, k, s) => k + s + MARK],
     // AWS-style 40-char secret keys: base64 with '/' or '+' and all three classes.
     // '/' stays out of RUN so path prefixes never hide hex tokens.

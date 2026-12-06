@@ -68,11 +68,66 @@ test('ordinary course text is preserved', () => {
     'Supercalifragilisticexpialidociousness',
     'Order number 1234 5678 9012 3456',
     'Tokenization and passwords are discussed in week 5.',
+    'Unit 2: Basic Statistics review',
+    'CS 101 Basic Programming',
+    'Basic Programming.',
+    'Basic Self-Assessment due Friday',
+    'BASIC STATISTICS',
+    'Token Authentication overview',
+    'Course code: BIO-2210-F24',
+    'course code ENGL1010',
+    'Section code: ENGL1010-02',
+    'Department code: CSCI-0420',
+    'Zip code 90210',
   ];
   for (const text of benign) {
     assert.equal(F.redact(text), text.replace(/\s+/g, ' ').trim(), text);
     assert.equal(F.looksSecret(text), false, text);
   }
+});
+
+test('credentials and qualified codes keep their redaction beside plain course words', () => {
+  const cases = [
+    ['Basic Math/Statistics', 'Basic [redacted]'],
+    ['Authorization: Bearer abcDEF123456789xyz', 'Authorization: Bearer [redacted]'],
+    ['Authorization: Basic dXNlcjpwYXNz', 'Authorization: Basic [redacted]'],
+    ['Authorization: Basic Statistics', 'Authorization: Basic [redacted]'],
+    ['Basic dXNlcjpwYXNz', 'Basic [redacted]'],
+    ['Basic dXNlcjpwYXNzd29yZA==', 'Basic [redacted]'],
+    ['Bearer abcdefghij', 'Bearer [redacted]'],
+    ['Bearer abc12345', 'Bearer [redacted]'],
+    ['Token ghijklmnopqrst', 'Token [redacted]'],
+    ['Digest username=alice', 'Digest [redacted]'],
+    ['bearer Zm9vYmFy', 'bearer [redacted]'],
+    ['Authorization: bearer abcdefghij', 'Authorization: bearer [redacted]'],
+    ['Proxy-Authorization: Basic abcdefghij', 'Proxy-Authorization: Basic [redacted]'],
+    ['Room code 1203 in building 42', 'Room code [redacted] in building 42'],
+    ['Promo code SAVE2024', 'Promo code [redacted]'],
+    ['Invite code: X7K2M9PQ', 'Invite code: [redacted]'],
+    ['Source code 12345 lines', 'Source code [redacted] lines'],
+    ['Verification code 482913', 'Verification code [redacted]'],
+    ['verification code: ab12cd34ef', 'verification code: [redacted]'],
+    ['Course verification code: 482913', 'Course verification code: [redacted]'],
+    ['Course recovery code: ab12-cd34', 'Course recovery code: [redacted]'],
+    ['recovery code: ab12-cd34', 'recovery code: [redacted]'],
+    ['Backup code 12345678', 'Backup code [redacted]'],
+    ['Code: 482913', 'Code: [redacted]'],
+    ['Login code 4829', 'Login code [redacted]'],
+    ['Reset code ab12cd34ef', 'Reset code ab12cd34ef'],
+    ['Your code is 482913', 'Your code is [redacted]'],
+    ['Subject code MATH101A', 'Subject code MATH101A'],
+    ['Course code MATH 101', 'Course code MATH 101'],
+    ['Room code: 1203', 'Room code: [redacted]'],
+    ['Product code: 7KJ2M-9PQXR-4TW8N', 'Product code: [redacted]'],
+    ['Item code ABCD1234EFGH', 'Item code [redacted]'],
+    ['Bearer ABCDEFGHJKLMNPQR', 'Bearer [redacted]'],
+    ['Bearer AbCdEfGhIjKlMn', 'Bearer [redacted]'],
+    ['X-Auth: Bearer Abcdefghijklmnop', 'X-Auth: Bearer [redacted]'],
+    ['{"Authorization": "Bearer Abcdefghijklmnop"}', '{"Authorization": "Bearer [redacted]"}'],
+    ['Authorization: Basic Abcdefghijklmnop', 'Authorization: Basic [redacted]'],
+    ['Basic ABCDEFGHJKLMNPQR', 'Basic [redacted]'],
+  ];
+  for (const [input, expected] of cases) assert.equal(F.redact(input), expected, input);
 });
 
 test('normalization removes controls and lone surrogates without changing content', () => {
