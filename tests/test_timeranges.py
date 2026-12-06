@@ -366,6 +366,59 @@ def test_noon_and_midnight_are_clock_times() -> None:
             check(f"{bad!r} rejected", True)
 
 
+def test_tonight_said_after_midnight_keeps_a_small_hour_still_ahead() -> None:
+    # At 00:30, "tonight at 2" was the next night's 2 AM, about 25 hours out, not
+    # the one an hour and a half away. Said in the small hours, "tonight" (and
+    # "today night") keeps a 12 to 4:59 that is still ahead; one already past, or
+    # said in the day or the evening, is still the morning after.
+    print("\n'tonight' said after midnight keeps a small hour still ahead")
+    tue = lambda h, m=0: datetime(2026, 11, 10, h, m)   # noqa: E731
+    wed = lambda h, m=0: datetime(2026, 11, 11, h, m)   # noqa: E731
+    for phrase, now, expected in (
+            ("tonight at 2", tue(0, 30), tue(2)),
+            ("tonight at 2:00", tue(0, 30), tue(2)),
+            ("tonight at 1", tue(0, 30), tue(1)),
+            ("tonight at 1:45", tue(0, 30), tue(1, 45)),
+            ("tonight at 4", tue(0, 30), tue(4)),
+            ("tonight at 4:30", tue(3), tue(4, 30)),
+            ("tonight at 3:59", tue(2), tue(3, 59)),
+            ("tonight at 2", tue(0, 0), tue(2)),
+            ("tonight at 2", tue(1, 59), tue(2)),
+            ("tonight at 12:30", tue(0, 0), tue(0, 30)),
+            ("today night at 2", tue(0, 30), tue(2)),
+            ("tonight at 2am", tue(0, 30), tue(2)),
+            # Already past, or 12 at night: the next one.
+            ("tonight at 2", tue(2), wed(2)),
+            ("tonight at 2", tue(3), wed(2)),
+            ("tonight at 1", tue(1, 59), wed(1)),
+            ("tonight at 12:30", tue(0, 30), wed(0, 30)),
+            ("tonight at 12", tue(0, 30), wed(0)),
+            ("tonight at 12", tue(0, 0), wed(0)),
+            ("tonight at midnight", tue(0, 30), wed(0)),
+            ("tonight at 2am", tue(3), wed(2)),
+            # Said in the day or the evening: the coming night, as before.
+            ("tonight at 2", tue(10, 30), wed(2)),
+            ("tonight at 2", tue(20), wed(2)),
+            ("tonight at 2", tue(23, 30), wed(2)),
+            ("tonight at 1", tue(6), wed(1)),
+            ("tonight at 4", tue(4, 59), wed(4)),
+            ("today night at 2", tue(10, 30), wed(2)),
+            # Unchanged: another night, a pm, 5 and later, or no night at all.
+            ("tomorrow night at 2", tue(0, 30), datetime(2026, 11, 12, 2, 0)),
+            ("tuesday night at 2", tue(0, 30), wed(2)),
+            ("monday night at 2", tue(0, 30), datetime(2026, 11, 17, 2, 0)),
+            ("tonight at 5", tue(0, 30), tue(17)),
+            ("tonight at 11", tue(0, 30), tue(23)),
+            ("tonight at 3pm", tue(0, 30), tue(15)),
+            ("tonight at 0:30", tue(0, 30), tue(0, 30)),
+            ("today at 2", tue(0, 30), tue(14)),
+            ("tuesday at 2", tue(0, 30), tue(14)),
+            ("at 2", tue(0, 30), tue(2)),
+            ("tonight", tue(0, 30), tue(20))):
+        got = resolve_when(phrase, now=now)[0]
+        check(f"{phrase!r} at {now:%H:%M} -> {expected:%a %H:%M}", got == expected, f"got {got}")
+
+
 def test_iso_fallback_and_bad_input() -> None:
     print("\nISO fallback and bad input teaches the vocabulary")
     dt, _ = when("2026-08-25T15:00")
@@ -395,6 +448,7 @@ if __name__ == "__main__":
     test_day_words()
     test_part_of_day_decides_a_bare_hour()
     test_noon_and_midnight_are_clock_times()
+    test_tonight_said_after_midnight_keeps_a_small_hour_still_ahead()
     test_iso_fallback_and_bad_input()
     print(f"\n{PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)

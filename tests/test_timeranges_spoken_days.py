@@ -633,7 +633,7 @@ def test_a_small_hour_at_night_names_the_morning_after():
     ("tonight at 1am", WED_SMALL, datetime(2026, 11, 11, 1, 0)),
     ("today night at 1am", WED_SMALL, datetime(2026, 11, 11, 1, 0)),
     ("tonight at 4am", WED_3AM, datetime(2026, 11, 11, 4, 0)),
-    ("tonight at 1", WED_SMALL, datetime(2026, 11, 12, 1, 0)),
+    ("tonight at 1", WED_SMALL, datetime(2026, 11, 11, 1, 0)),
     ("tonight at midnight", WED_SMALL, datetime(2026, 11, 12, 0, 0)),
     # Unchanged: 5am and later, pm, and an am said without a night.
     ("tonight at 5am", TUE, datetime(2026, 11, 10, 5, 0)),
