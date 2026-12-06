@@ -24,7 +24,7 @@ SHORT: dict[str, str] = {
     "add_calendar_event": "Create a real Calendar event (not a reminder); needs title and start time.",
     "add_reminder": "Create a Harbor reminder that notifies at a set time; not a calendar event or alarm.",
     "cancel_event": "Delete an upcoming event or reminder by title.",
-    "clear_past_reminders": "Bulk-delete past-due reminders and events; never touches upcoming.",
+    "clear_past_reminders": "Bulk-delete past-due reminders, never events or upcoming ones.",
     "clear_reminders": "Bulk-delete active reminders in one scope; scope=all only if the user asks for all.",
     "complete_reminder": "Mark a reminder or task done by title; does not delete it.",
     "find_free_time": "Find open gaps in the schedule for a meeting or call.",
