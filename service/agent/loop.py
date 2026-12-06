@@ -124,8 +124,12 @@ def _denied_outbound_text(result: object = "") -> str:
     return f"{_DENIED_OUTBOUND_TEXT[:-1]}: {reason}."
 
 
-async def _finish_denied_outbound(emit: Emit, result: object = "") -> str:
+async def _finish_denied_outbound(emit: Emit, result: object = "",
+                                  wrap: Callable[[str], str] | None = None) -> str:
+    """`wrap` puts the receipts of writes that already succeeded this turn first."""
     text = _denied_outbound_text(result)
+    if wrap is not None:
+        text = wrap(text)
     await emit({"type": "text", "text": text})
     await emit({"type": "done"})
     return text
@@ -3722,7 +3726,8 @@ async def run_agent(
         if uncertain:
             # A missing receipt proves neither sent nor not sent. Stop before
             # the generic verifier can replace it with a definite negative.
-            return uncertain[-1].text
+            # Writes that did succeed this turn are still said first.
+            return _earlier_effect_receipts(uncertain[-1].text)
         if "BLOCKED by safety policy" in (text or ""):
             # A denied tool's line is for the model, never the answer.
             if ask_blocked & {"web_search", "web_fetch", "http_request"} or "Private data is in context" in text:
@@ -4083,7 +4088,7 @@ async def run_agent(
             hard_failed.add(_name)
             if _direct_outcome.effect != "read":
                 if _name in _TERMINAL_OUTBOUND_DENIALS:
-                    return await _finish_denied_outbound(emit, _result)
+                    return await _finish_denied_outbound(emit, _result, _earlier_effect_receipts)
                 response = (_reminder_update_receipts() or
                             _earlier_effect_receipts(
                                 "The requested action was not completed because approval was denied."))
@@ -4115,7 +4120,7 @@ async def run_agent(
                 return ""
         if (_direct_outcome.status == "denied"
                 and _name in _TERMINAL_OUTBOUND_DENIALS):
-            return await _finish_denied_outbound(emit, _result)
+            return await _finish_denied_outbound(emit, _result, _earlier_effect_receipts)
         # Typed workflow source groups are singletons. Once one of those
         # required reads fails, later contact lookups cannot make the payload
         # complete and only add latency. Stop dispatching downstream reads;
@@ -6438,7 +6443,7 @@ async def run_agent(
                 hard_failed.add(name)
                 if outcome.effect != "read":
                     if name in _TERMINAL_OUTBOUND_DENIALS:
-                        return await _finish_denied_outbound(emit, result)
+                        return await _finish_denied_outbound(emit, result, _earlier_effect_receipts)
                     response = (_reminder_update_receipts() or
                                 _earlier_effect_receipts(
                                     "The requested action was not completed because approval was denied."))
@@ -6517,7 +6522,7 @@ async def run_agent(
                     await emit({"type": "done"})
                     return ""
             if outcome.status == "denied" and name in _TERMINAL_OUTBOUND_DENIALS:
-                return await _finish_denied_outbound(emit, result)
+                return await _finish_denied_outbound(emit, result, _earlier_effect_receipts)
             if name == "create_tool" and get_tool(str(args.get("name", "")).strip().lower()):
                 # A tool created THIS turn is usable for the rest of it. The
                 # schema list is otherwise built once before the loop, so a
