@@ -41,10 +41,12 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   the Mac of your requests and of the mail, messages and files Harbor read to answer them, for 90
   days (at most 200 MB), left out of Time Machine. Once a Google account has been linked on the Mac,
   it keeps no content, only a count line per exchange (time, ids, model, engine and tool names), and
-  that does not start again after disconnecting. The pause is kept in two small files with no
+  that does not start again after disconnecting (not yet released: 0.1.10 keeps Google results in this log). The pause is kept in two small files with no
   content, one of them outside the log's folder. The first run of this version blanks the content
   of older lines once, on a Mac where Google is linked or shows signs of having been; on any other
-  Mac no older line is changed (`service/inference/use_log.py`; limits in
+  Mac no older line is changed. While the pause is set, lines that another copy of Harbor without
+  this rule (an older version sharing the same data folder) adds are blanked to count lines at
+  the next start or when Settings is opened (`service/inference/use_log.py`; limits in
   [PRIVACY.md](PRIVACY.md#learn-from-my-use)). Nothing is trained on it or sent anywhere.
   Settings › Advanced › Privacy and data turns it off or deletes it.
 - **Approval for risky actions.** Full access is on by default (`service/config/policy.yaml`), and
@@ -92,15 +94,18 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   build, and a release build refuses that flag (`build-support/pipeline.py`,
   `service/build_features.py`; a packaged layout it cannot read counts as off). A build without it
   never starts the reader or the sender, erases Harbor's copy of WhatsApp chats an earlier build
-  kept. In Ask with the local model (the model-led path, `service/agent/loop.py`) it also refuses
-  a send as a best effort when the person's words name WhatsApp as the way to send it, for example
-  as the verb ("WhatsApp Sam that..."), after the send ("tell Sam on WhatsApp", "via WhatsApp"), as
-  the noun ("send Sam a WhatsApp"), as who gets it ("the family WhatsApp group") or in front ("on
-  WhatsApp, tell Sam...", "use WhatsApp to..."), unless another app is named too
-  (`service/safety/intent_guard.py`), so the request is not quietly sent another way. A follow-up
-  such as "send it" after such a request is stopped too. A mention of WhatsApp inside the
-  message's own words does not count, and unclear phrasings are let through. The words that
-  decide are the person's, never what the model put in its call. On other paths (a cloud model
+  kept. In Ask on the model-led path (the local model, or a cloud model with parity routing;
+  `service/agent/loop.py`) it also refuses a send as a best effort when the person's words name
+  WhatsApp as the way to send it, for example as the verb ("WhatsApp Sam that..."), after a send
+  word ("send Sam the address on WhatsApp", "tell Sam on WhatsApp", "tell Sam I'm late via
+  WhatsApp"), as the noun ("send Sam a WhatsApp"), as who gets it ("the family WhatsApp group") or
+  in front ("on WhatsApp, tell Sam...", "use WhatsApp to..."), unless another app is named too
+  (`service/safety/intent_guard.py`), so the request is not quietly sent another way. A bare
+  go-ahead such as "send it" or "ok, send it" right after such a request is stopped too; one that
+  names someone else, or comes two messages later, is not. A mention of WhatsApp inside the
+  message's own words ("tell Sam to call me on WhatsApp"), or after "not" or "instead of", is
+  sent as asked, and unclear phrasings are let through. The words that decide are the person's,
+  never what the model put in its call. On other paths (a cloud model
   without parity routing, for example) there is no such stop: WhatsApp is not offered. Every send
   still shows its confirm card naming the real app and waits for a yes.
 - **Study never acts on school sites.** It reads pages, and never submits, posts, clicks or types a

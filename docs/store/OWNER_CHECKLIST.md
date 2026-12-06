@@ -111,10 +111,11 @@ marked **counsel** need a lawyer's answer.
   `service/inference/use_log.py` pauses it for good on a Mac once a Google account is linked (at
   linking, at every read of Google data and at a start-up and before-write check for signs that
   Google is or was linked; the pause is set whether the log is on or off, and while the log is off
-  nothing is written at all). From then on each exchange leaves only a count line with its time,
+  no log line is written). From then on each exchange leaves only a count line with its time,
   ids, model, engine and tool names, from every conversation. Earlier lines are changed once, the
   first time this version runs: with the pause set, every exchange becomes a count line and the
-  rest is deleted; without it no older line is changed. Limits (a trigger that does not fire; a Mac
+  rest is deleted; without it no older line is changed. While the pause is set, lines another copy of Harbor
+  without this rule adds are blanked to count lines at the next start or when Settings is opened. Limits (a trigger that does not fire; a Mac
   that linked and fully erased Google before this version and left no sign; both pause files lost;
   rewritten files on disk) are stated in PRIVACY.md (Learn from my use, Limited Use), which the
   README, SECURITY.md and the verification kit follow.
@@ -125,7 +126,10 @@ marked **counsel** need a lawyer's answer.
   a Mac upgraded with Google linked has its existing log's content blanked on first run.
   **Decided 2026-12-05:** "Counts only after Google (Recommended)". With a Google account linked
   the log keeps only counts, permanently, and the existing log is blanked on first run. Nothing is
-  left for the owner to confirm.
+  left for the owner to confirm. One edge to know about: starting the Google tools helper from
+  Settings (Google tools › Update settings) without signing in also sets the pause, because the
+  helper leaves its folder behind and Harbor cannot tell that folder from an erased sign-in. The
+  Settings row says "linked or set up" for that reason.
 - [ ] **The Google tools helper** (FLOW-07). Why: connecting Google downloads and runs workspace-mcp
   from PyPI and gives it a temporary copy of the Google sign-in. The README and PRIVACY.md now say
   so. Next: decide whether to keep it, pin it by hash, bundle it, or replace it with Harbor's own

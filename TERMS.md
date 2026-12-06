@@ -93,7 +93,7 @@ How Harbor handles data is described in the [privacy policy](PRIVACY.md). **"Lea
 is on by default**, and setup says so: Harbor keeps a private log on your Mac of what you ask and
 what it read to answer, for 90 days. Once a Google account has been linked on your Mac, it keeps
 only a count line per exchange (time, ids, model, engine and tool names) and does not start keeping
-content again, within the limits the privacy policy lists. Turn it off in Settings › Advanced ›
+content again, within the limits the privacy policy lists (not yet released: 0.1.10 keeps Google results in this log). Turn it off in Settings › Advanced ›
 Privacy and data.
 
 ## Changes

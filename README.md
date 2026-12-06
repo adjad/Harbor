@@ -176,7 +176,7 @@ The full policy is [PRIVACY.md](PRIVACY.md). In short:
 - **On the Mac.** Mail, messages, calendar, reminders, notes and contacts are read on the Mac and
   stored in `~/.moe`, which only your user account can open. It is not encrypted by Harbor unless
   you turn on the encrypted vault (Settings › Advanced › Privacy and data); otherwise FileVault, if
-  it is on, protects it. `~/.moe` is included in Time Machine backups.
+  it is on, protects it. `~/.moe` is included in Time Machine backups, except the use log's folder.
 - **Learn from my use is on by default**, and setup says so (not yet released: 0.1.10's setup does
   not say it). Harbor keeps a private log on the Mac of your Ask requests answered by its own
   model and of what it read to answer them, which can include other people's mail and messages,
@@ -185,7 +185,9 @@ The full policy is [PRIVACY.md](PRIVACY.md). In short:
   That does not start again after you disconnect Google, because what Harbor learned from Google
   stays in its memory and can ride in later prompts. The first run of this version also empties
   the content of older lines, once, on a Mac with Google linked (or showing signs it was); on any
-  other Mac no older line is changed. None of this is in 0.1.10, which keeps Google
+  other Mac no older line is changed. While the pause is set, lines that another copy of Harbor
+  without this rule (an older version sharing the same data folder) adds are blanked to count lines
+  at the next start or when Settings is opened. None of this is in 0.1.10, which keeps Google
   results in the log. The limits are in [PRIVACY.md](PRIVACY.md#learn-from-my-use). Nothing is trained on the log,
   nothing in it is sent anywhere, and it is not used to train any model shared with anyone else.
   Turn it off in Settings › Advanced › Privacy and data.

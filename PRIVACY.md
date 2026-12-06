@@ -139,7 +139,8 @@ conversation it is. The line holds the time, a random id, the conversation's id,
 the engine's name (always `local`) and the names of the tools the answer called. It holds no
 question, answer, instruction, tool input or result. This is so that nothing Harbor read from
 Google is written to the log, as Google's Limited Use rules require. The pause applies whether the
-log is on or off, but while the log is off nothing at all is written.
+log is on or off, but while the log is off no log line is written (the two small pause files can
+still be written, and older lines can still be blanked, as described below).
 
 This does **not start again** when you disconnect Google, or when you delete the log's history, or
 switch the log off and on. What Harbor learned from Google, such as facts from your mail, stays in
@@ -149,9 +150,9 @@ started, and a mark that older lines were handled), and `.google-linked-once` in
 folder, outside the log's folder, which holds only the time. Either one is enough to keep the log
 paused, so deleting the log's folder, or restoring a backup, does not lift it by itself (the limits
 below say when it can be lost). Harbor leaves the log paused when it cannot read one of them. What
-starts the log again is erasing Harbor's whole data folder (`/resetharbor`), and Harbor then
-pauses it again at once if it finds any of the signs listed below. What you give up by linking Google is the log's content for every conversation,
-Google-related or not. The log is not used for anything today, and nothing is trained on it.
+starts the log again is a full reset (`/resetharbor`), and Harbor then
+pauses it again at once if it finds any of the signs listed below. What you give up by linking
+Google is the log's content for every conversation, Google-related or not. The log is not used for anything today, and nothing is trained on it.
 
 **What Harbor treats as Google.** The pause starts when:
 
@@ -160,14 +161,20 @@ Google-related or not. The log is not used for anything today, and nothing is tr
   or attachment, text kept from a Gmail attachment, Google Tasks, Google Calendar events, or Study
   pages imported from Google Drive, in a conversation or in the background;
 - Harbor starts, or is about to write a line, and finds a sign that Google is or was linked: the
-  Gmail sign-in file `~/.moe/gmail.json` (whatever it holds); the Google tools helper set up in
-  `~/.moe/mcp.json`, or any server there that runs `workspace-mcp`, even a disabled one; the
-  folder `~/.moe/google_workspace` or `~/.moe/google_tasks`; Gmail mail in its mail caches; or
-  Google Tasks or Google Calendar items stored;
+  Gmail sign-in file `~/.moe/gmail.json` (whatever it holds); a server in `~/.moe/mcp.json`,
+  even a disabled one, that runs `workspace-mcp` (the Google tools helper), other than Harbor's own
+  `google_workspace` entry as Harbor writes it (it keeps sign-ins in
+  `~/.moe/google_workspace/credentials` and sets no other `WORKSPACE_MCP_` or `GOOGLE_MCP_`
+  setting; an entry under that name that points elsewhere or sets another such setting does
+  count); the folder `~/.moe/google_workspace` or `~/.moe/google_tasks`; Gmail mail in its mail
+  caches; or Google Tasks or Google Calendar items stored;
 - the first run of this version finds a Google trace in an older line (see Older lines).
 
-A tool's result does not start it by itself. A tool or server you added yourself, and the text
-"gcal:" or "gtask:" in a web page or a file, do not start it either.
+A tool's result does not start it by itself. Harbor's own Google tools entry in Settings does not
+start it by itself either, but the helper creates the folder `~/.moe/google_workspace` when it
+starts, even before anyone signs in, and that folder does. A server you added yourself does not
+start it unless it runs the Google tools helper (`workspace-mcp`), which does. The text "gcal:" or
+"gtask:" in a web page or a file does not start it.
 
 **Older lines.** Lines written by earlier versions are handled once, the first time this version
 runs: when Harbor starts, when Settings reads or switches the log, or just before Harbor writes
@@ -181,15 +188,27 @@ file is touched. Then:
   line, and every other line is deleted, including lines Harbor cannot read as log lines. Your
   earlier requests and answers in the log are gone, not only those that touched Google. Each day's
   file is replaced whole.
-- **Without it, no older line is changed.**
+- **Without it, no older line is changed** at that time. If the pause is set later, the check
+  below blanks the earlier lines then.
+
+**After the first run, while the pause is set.** At each start of Harbor, and each time Settings
+reads or switches the log (never while a line is being written), Harbor looks again at the day
+files that have changed since it last found them clean. A line that another copy of Harbor
+without this rule (an older version sharing the same data folder, for example) added to a day
+file is blanked in the same way: an exchange becomes a count line and anything else is deleted. A
+file holding only count lines is left as it is. `google.json` records each clean file's time and
+size, no content. A file Harbor cannot read or rewrite is tried again at the next check. This is
+also what blanks the earlier lines when the pause is set after the first run, for example by
+linking Google later.
 
 **Delete** clears the day files. It keeps the two small pause files, which hold no content.
 
 **What Settings shows.** The Learn from my use row shows the switch as you left it. While the log
 is on and paused as above it reads "On · paused on this Mac" and says only: "Paused: Harbor keeps
-what it reads from Google out of this log, and a Google account has been linked on this Mac, so
-only a count of exchanges is kept here. Disconnecting does not start it again." The general
-explanation of the log is not shown while it is paused.
+what it reads from Google out of this log, and Google has been linked or set up on this Mac, so
+only a count of exchanges is kept here. Disconnecting does not start it again." "Set up" covers
+the Google tools helper having started without a sign-in, which leaves its folder behind (see
+What Harbor treats as Google). The general explanation of the log is not shown while it is paused.
 
 **Limits.**
 
@@ -210,9 +229,14 @@ explanation of the log is not shown while it is paused.
   them. Another program that creates one of those paths would pause the log for good.
 - When the check for the signs itself fails, that one line is kept as a count line and the pause is
   not started.
-- Lines this version writes while no Google account is linked stay as they are if one is linked
-  later. They hold no Google data, unless an earlier version linked and disconnected an account
-  and left no sign Harbor can see.
+- Lines kept at the first run, or written since, while no Google account is linked stay as they
+  are until one is linked; the check above then blanks them at the next start or Settings read.
+  They hold no Google data, unless an earlier version linked and disconnected an account and left
+  no sign Harbor can see.
+- Lines that another copy of Harbor without this rule adds while the pause is set stay in the day
+  files until the next start of Harbor or the next time Settings reads the log. Blanking
+  rewrites each file through a new file, so old text can stay in free disk space until it is
+  overwritten.
 - The one-time change writes new files in place of the old ones; the old text can stay in free
   space on the disk until it is overwritten.
 
@@ -379,16 +403,24 @@ that log), within the limits listed under [Learn from my use](#learn-from-my-use
     information about users or reaching WhatsApp through automated means in ways WhatsApp has not
     authorised. That is the project's reading, not legal advice. So every packaged build leaves
     WhatsApp out unless the person building it turns it on, and a release build refuses to. A
-    build without WhatsApp never reads WhatsApp's store or opens WhatsApp. In Ask with Harbor's
-    own model on your Mac, Harbor tries to stop a send when WhatsApp is named as the way to send it,
-    and says WhatsApp isn't part of this build. This is a best effort, not a guarantee. It looks at
-    your words, for example "WhatsApp Sam that I'm late", "send Sam a WhatsApp", "tell Sam on
-    WhatsApp", "use WhatsApp to tell Sam", "message the family WhatsApp group" or "tell Sam I'm
-    late via WhatsApp", and not at what the model puts in the message. It does not stop when you
-    also name another way to send (for example Messages, Mail or Slack), or when WhatsApp only
-    appears inside the message's own words ("tell Sam to call me on WhatsApp"). A follow-up such
-    as "send it" after such a request is stopped too. Phrasings it cannot read clearly are let
-    through. On other paths (for example a cloud model) there is no such stop: WhatsApp is simply
+    build without WhatsApp never reads WhatsApp's store or opens WhatsApp. In Ask on the model-led
+    path (Harbor's own model on your Mac, or a cloud model with parity routing), Harbor tries to
+    stop a send when WhatsApp is named as the way to send it, and says WhatsApp isn't part of this
+    build. This is a best effort, not a guarantee. It looks only at your own words, never at what
+    the model puts in the message. It counts WhatsApp as the way to send when you use it as the verb
+    ("WhatsApp Sam that I'm late"), name it right after a send word ("send Sam the address on
+    WhatsApp", "tell Sam on WhatsApp", "tell Sam I'm late via WhatsApp"), ask for "a WhatsApp" or
+    the family WhatsApp group as who gets it, or put it first ("on WhatsApp, tell Sam", "use
+    WhatsApp to tell Sam"). It sends as asked when you also name another way to send (for example
+    Messages, Mail or Slack), when you say not to use WhatsApp ("text him instead of WhatsApp",
+    "not on WhatsApp"), or when WhatsApp is only inside the message's own words ("tell Sam to call
+    me on WhatsApp", "tell Sam I'll send the photos via WhatsApp"). A bare go-ahead right after
+    such a request is read as a follow-up and stopped too: "send" (with "it", "that", "the
+    message" or similar, and optionally "to him", "to her" or "to them"), alone or after a short
+    lead of up to four words such as "ok," or "looks good,". A go-ahead that names someone else,
+    or that comes two messages later, is not. Phrasings it cannot read clearly are let through,
+    including some that do mean WhatsApp, such as "tell Sam I'm running late on WhatsApp". On
+    paths without the check (a cloud model without parity routing, for example) WhatsApp is simply
     not offered. Every send, stopped or not, still shows a card that names the real app and waits
     for your yes. When it starts, it
     erases what an earlier build with WhatsApp kept: the messages in `~/.moe/platforms/whatsapp`,
