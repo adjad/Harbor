@@ -353,3 +353,61 @@ async def test_start_that_goes_stale_while_the_card_is_open_ends_the_turn_cleanl
     assert calls == [] and client.steps == 1
     assert text == loop._CALENDAR_BATCH_STALE_MESSAGE
     assert events[-2:] == [{"type": "text", "text": text}, {"type": "done"}]
+
+
+class SendTwiceClient:
+    """send_email to a contact NAME twice (reworded), then a final answer."""
+
+    def __init__(self):
+        self.steps = 0
+
+    async def ensure_only(self, *args, **kwargs):
+        pass
+
+    async def stream_events(self, model, messages, *, tools=None, **kwargs):
+        self.steps += 1
+        assert self.steps <= 3
+        body = {1: "Hi Sam, lunch at noon?", 2: "Hello Sam, shall we do lunch at noon?"}.get(self.steps)
+        calls = None if body is None else [{"id": f"send-{self.steps}", "function": {
+            "name": "send_email", "arguments": json.dumps(
+                {"to": "Sam", "subject": "Lunch", "body": body})}}]
+        yield {"kind": "final", "message": {
+            "role": "assistant", "content": "" if calls else "Sent once.", "tool_calls": calls}}
+
+
+@pytest.mark.asyncio
+async def test_a_reworded_second_email_to_a_contact_name_is_refused(inert_calendar, monkeypatch):
+    sent = []
+
+    async def fake_send_email(to, subject, body, cc="", confirmed_self_send=False):
+        sent.append((to, body))
+        return f"Email sent to {to}"
+    monkeypatch.setattr(action_tools, "send_email", fake_send_email)
+    monkeypatch.setitem(REGISTRY, "send_email", replace(REGISTRY["send_email"], func=fake_send_email))
+    monkeypatch.setattr(action_tools, "_resolve_recipient",
+                        lambda name, want_email=False: ("sam@example.com", ""))
+    monkeypatch.setattr(action_tools, "_own_address_guard", lambda *args, **kwargs: None)
+    audits = []
+    monkeypatch.setattr(loop, "audit", lambda action, **fields: audits.append((action, fields)))
+    queue = asyncio.Queue()
+    approver = InteractiveApprover(queue.put, timeout=2)
+    events = []
+
+    async def emit(event):
+        events.append(deepcopy(event))
+    task = asyncio.create_task(loop.run_agent(
+        SendTwiceClient(), "fixture-model", [{"role": "user", "content": "Email Sam about lunch."}],
+        emit, approver, tools=["send_email"], max_steps=4, include_memory_context=False,
+        debug=False))
+    try:
+        card = await asyncio.wait_for(queue.get(), 1)
+        assert card["tool"] == "send_email" and card["args"]["to"] == "sam@example.com"
+        assert approver.resolve(card["id"], True)
+        # A second card would hold the turn open waiting for an answer.
+        await asyncio.wait({task}, timeout=1)
+        assert task.done(), "a second card was raised for the same recipient"
+    finally:
+        await _finish([task])
+    assert sent == [("sam@example.com", "Hi Sam, lunch at noon?")]
+    assert queue.empty()
+    assert [a for a, _ in audits if a == "reject_duplicate_effect"] == ["reject_duplicate_effect"]

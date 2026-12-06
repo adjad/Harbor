@@ -3613,6 +3613,11 @@ async def run_agent(
     # Effects that succeeded (or were planned, in a dry run) this turn, keyed by
     # _effect_duplicate_key. A distinct second write runs; a repeat does not.
     effect_keys_done: set[str] = set()
+    # The same effects keyed on the arguments as the model first wrote them: a
+    # send to the name "Sam" is recorded under Sam's bound address, and a repeat
+    # of the name is checked before that binding. Kept apart so the cap above
+    # still counts one change once.
+    effect_key_aliases: set[str] = set()
     executed_strict_reads: dict[str, int] = {}
     # Reads that already succeeded this turn, keyed by tool and exact
     # arguments. An identical repeat returns a pointer to the earlier result
@@ -5970,7 +5975,9 @@ async def run_agent(
                 msgs.append({"role": "tool", "tool_call_id": cid, "content": result})
                 continue
 
-            if name in _EFFECT_TOOLS and _effect_duplicate_key(name, args) in effect_keys_done:
+            _raw_effect_key = _effect_duplicate_key(name, args) if name in _EFFECT_TOOLS else None
+            if name in _EFFECT_TOOLS and (_raw_effect_key in effect_keys_done
+                                          or _raw_effect_key in effect_key_aliases):
                 # Only a true repeat: the same tool on the same target or with
                 # equivalent arguments. A different reminder, event or setting
                 # in the same turn is its own action and runs (with its own
@@ -6231,7 +6238,8 @@ async def run_agent(
                 await emit({"type": "tool_result", "id": cid, "result": result})
                 msgs.append({"role": "tool", "tool_call_id": cid, "content": result})
                 continue
-            if name in _EFFECT_TOOLS and _effect_duplicate_key(name, args) in effect_keys_done:
+            if name in _EFFECT_TOOLS and (_effect_duplicate_key(name, args) in effect_keys_done
+                                          or _raw_effect_key in effect_key_aliases):
                 # The same repeat check, on the arguments as bound: a send to
                 # "Sam" became Sam's verified address only just above.
                 result = (f"({name} already succeeded earlier this turn with these arguments; "
@@ -6561,6 +6569,10 @@ async def run_agent(
                 name, result, args=args,
                 denied=(dec.tier is Tier.DENY or
                         (dec.tier is Tier.CONFIRM and result == "The user denied this action.")))
+            if (_raw_effect_key is not None and outcome.status in {"succeeded", "planned"}):
+                # A send to a name was just recorded under its bound address: a
+                # repeat that names the contact again is the same send.
+                effect_key_aliases.add(_raw_effect_key)
             if (name in (strict_read_limits or {})
                     and (dec.tier is Tier.ALLOW
                          or (dec.tier is Tier.CONFIRM
