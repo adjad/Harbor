@@ -981,3 +981,20 @@ def test_day_calendar_sync_follows_its_long_lived_store():
     apply = _body(writer, "nonisolated static func apply(")
     held = apply[apply.index("guard DayCalendarSync.storeIsWhole("):apply.index("let from = ")]
     assert "waitedForLoad: true" in held and "waitedForLoad" not in apply.replace(held, "")
+
+
+def test_a_stalled_download_flag_does_not_outlive_its_wait():
+    """The 30 s 'can't find its files' flag belongs to one wait. A later wait for the
+    same model (after Download again) gets its own 30 s, and an old timer cannot
+    mark a newer wait stuck."""
+    setup = _sources()["FirstRunSetupView.swift"]
+    drive = _body(setup, "private func drive(_ state: FirstRunBrain)")
+    # Cleared whenever the brain is anywhere but waiting for the engine.
+    assert "stuckDownload = nil" in drive
+    assert drive.index("stuckDownload = nil") < drive.index("guard FirstRunSetup.drivesModel(setupDone: setupDone)")
+    waiting = drive[drive.index("case .waitingForEngine(let model, _):"):]
+    assert "waitingSince" in waiting and "stuckDownload = model" in waiting
+    assert waiting.index("timeIntervalSince(since)") < waiting.index("stuckDownload = model")
+    # A new download starts a new wait.
+    start = _body(setup, "private func startDownload(_ model: String)")
+    assert "stuckDownload = nil" in start

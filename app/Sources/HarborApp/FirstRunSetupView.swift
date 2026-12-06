@@ -1540,6 +1540,8 @@ struct FirstRunSetupView: View {
     @State private var progressWatch = DownloadProgressWatch()
     /// A finished download the engine still hadn't listed after 30 s.
     @State private var stuckDownload: String?
+    /// When the current wait for the engine to list a finished download began.
+    @State private var waitingSince: Date?
     /// When step 1 began looking for the person's own oMLX (FirstRunBrain.connectGrace).
     @State private var connectingSince: Date?
     @State private var connectGraceTick = 0
@@ -1769,6 +1771,8 @@ struct FirstRunSetupView: View {
                 }
             }
         }
+        // The 30 s flag belongs to one wait: a later wait for the same model starts fresh.
+        if case .waitingForEngine = state {} else { stuckDownload = nil; waitingSince = nil }
         guard FirstRunSetup.drivesModel(setupDone: setupDone) else { return }
         switch state {
         case .switching(let model, _) where appliedModel != model && setup.busy == nil:
@@ -1782,8 +1786,11 @@ struct FirstRunSetupView: View {
             testedOnce = true
             Task { await setup.test() }
         case .waitingForEngine(let model, _):
+            if waitingSince == nil { waitingSince = Date() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
-                if case .waitingForEngine(let current, _) = brain, current == model { stuckDownload = model }
+                // An older wait's timer must not mark a newer wait stuck early.
+                if case .waitingForEngine(let current, _) = brain, current == model,
+                   let since = waitingSince, Date().timeIntervalSince(since) >= 29.5 { stuckDownload = model }
             }
         default:
             break
@@ -2058,6 +2065,8 @@ struct FirstRunSetupView: View {
     /// timeline sees each start.
     private func startDownload(_ model: String) {
         OnboardingTimeline.record("download started")
+        stuckDownload = nil
+        waitingSince = nil
         Task { await setup.download(model) }
     }
 
