@@ -161,9 +161,12 @@ def manage_contacts(action: str, name: str, value: str = "") -> str:
             return not_done(f"(error: {a} needs `value`.)",
                             question=("What number should I add?" if a == "add_phone"
                                       else "What email address should I add?"))
+        # The exact name first: "Sam Lee" is inside "Sam Leeds", so the name
+        # picked from the "which one?" list would only ever match both again.
         script = (
             f'tell application "Contacts"\n'
-            f'  set hits to (every person whose name contains "{_esc(who)}")\n'
+            f'  set hits to (every person whose name is "{_esc(who)}")\n'
+            f'  if (count of hits) is 0 then set hits to (every person whose name contains "{_esc(who)}")\n'
             f'  if (count of hits) is 0 then return "NONE"\n'
             f'  if (count of hits) > 1 then\n'
             f'    set out to ""\n'
