@@ -624,6 +624,27 @@ enum MailMemoryReaderRegression {
         check(names(listing(["terms": [], "rfc_ids": ["<a@x>", "<b@x>"]])).count == 4, "several rfc_ids")
         check(names(listing(["terms": [], "rfc_ids": ["<nope@x>"]])).isEmpty, "unknown rfc_id: nothing")
         check(names(listing(["terms": [], "rfc_ids": ["<a@x>' OR '1'='1"]])).isEmpty, "rfc_ids are bound")
+        // The service sends RFC ids casefolded; Mail keeps a header as written ("<AbC-1@Example.test>").
+        let mixedCase = makeDB("attachmentcase", """
+        CREATE TABLE mailboxes (ROWID INTEGER PRIMARY KEY, url TEXT);
+        CREATE TABLE messages (ROWID INTEGER PRIMARY KEY, date_received REAL, mailbox INTEGER, global_message_id INTEGER);
+        CREATE TABLE message_global_data (ROWID INTEGER PRIMARY KEY, message_id_header TEXT);
+        CREATE TABLE attachments (ROWID INTEGER PRIMARY KEY, message INTEGER, attachment_id TEXT, name TEXT);
+        INSERT INTO mailboxes VALUES (1, 'imap://GM/INBOX');
+        INSERT INTO message_global_data VALUES (1, '<AbC-1@Example.test>'), (2, 'Bare-2@Example.test'), (3, '<low@x>');
+        INSERT INTO messages VALUES (1, \(now - 60), 1, 1), (2, \(now - 120), 1, 2), (3, \(now - 180), 1, 3);
+        INSERT INTO attachments VALUES (1, 1, '1', 'plan.pdf'), (2, 2, '1', 'bare.pdf'), (3, 3, '1', 'low.pdf');
+        """)
+        let foldedIDs = ["abc-1@example.test", "<abc-1@example.test>", "bare-2@example.test", "<bare-2@example.test>",
+                         "low@x", "<low@x>"]
+        let caseRows = (try? MailMemoryReader.attachmentRows(dbPath: mixedCase, terms: [], since: 0, until: 0, rfcIDs: foldedIDs,
+                                                             limit: 10, onDisk: { _, _, _ in nil }))?.0 ?? []
+        check(caseRows.map { $0["name"] as? String ?? "" } == ["plan.pdf", "bare.pdf", "low.pdf"],
+              "rfc_ids match a header whatever its case: \(caseRows)")
+        let otherRows = (try? MailMemoryReader.attachmentRows(dbPath: mixedCase, terms: [], since: 0, until: 0,
+                                                              rfcIDs: ["abc-2@example.test", "<abc-2@example.test>"],
+                                                              limit: 10, onDisk: { _, _, _ in nil }))?.0
+        check(otherRows?.isEmpty == true, "another id still matches nothing: \(otherRows ?? [])")
         let few = listing(["terms": [], "limit": 3])
         check(names(few).count == 3 && few["capped"] as? Bool == true, "limit caps and says so")
         let exact = listing(["terms": [], "limit": 8])

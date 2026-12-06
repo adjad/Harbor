@@ -607,9 +607,10 @@ final class MailMemoryReader {
         if since > 0 { clauses.append("m.date_received > ?"); binds.append(.double(since)) }
         if until > 0 { clauses.append("m.date_received < ?"); binds.append(.double(until)) }
         if !rfcIDs.isEmpty {
-            // Without the header table nothing can match an RFC Message-ID.
+            // Without the header table nothing can match an RFC Message-ID. The service sends
+            // ids casefolded (bridge.norm_rfc) and Mail keeps the header as written, so case is ignored.
             guard global else { return ([], false) }
-            clauses.append("g.message_id_header IN (" + rfcIDs.map { _ in "?" }.joined(separator: ",") + ")")
+            clauses.append("g.message_id_header COLLATE NOCASE IN (" + rfcIDs.map { _ in "?" }.joined(separator: ",") + ")")
             for id in rfcIDs { binds.append(.text(id)) }
         }
         if let only {
