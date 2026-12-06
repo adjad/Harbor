@@ -13,12 +13,15 @@ _ATTRIBUTION_RISK = re.compile(r'\b(?:hypothetical|example|pretend|fiction|story
 # Read in the fact itself too, which remember copies with its qualifications: words that
 # only ever frame a statement, quotation marks, and a phrase that frames it ("it's just a
 # test", "as an example", "for the story", "in the story", "this example:"). A bare noun
-# in the person's own words ("my chem test", "my favorite story") is not one.
+# in the person's own words ("my chem test", "my favorite story") is not one. "In this
+# story" or "in our story" opening the fact counts only before a name or a role for the
+# person ("in our story I am a pilot"), not a journalist's "in this story I quoted Dana".
 _ALWAYS_FRAMING = re.compile(
     r'\b(?:hypothetical|pretend|roleplay)\b|["“”`>]|'
     r'\b(?:just|only) (?:an? )?(?:test|example|story)\b|'
     r'\b(?:this|that|it)(?:\s+is|\s+was|[\'’]s)\s+(?:just\s+|only\s+)?(?:an?\s+)?(?:test|example|story)\b|'
     r'\b(?:for|as an?) example\b|\bas an? test\b|\bfor (?:the|a) story\b|\bin (?:the|a|my) (?:story|fiction)\b|'
+    r'^\W*(?:that\s+)?in (?:this|that|our|your) story,?\s+(?:i(?:\s+am|[\'’]m)\s+(?:an?|the)\b|my name is\s+(?-i:[A-Z]))|'
     r'\b(?:this|that|an?|the) (?:test|example|story)\s*:|^\W*(?:test|example|story)\s*:', re.I)
 
 
