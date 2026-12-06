@@ -2234,9 +2234,8 @@ def _assemble_full(body: str, messages_section: str) -> str:
     return "\n\n".join(["\n\n".join(parts), _CLOSING_LINE])
 
 
-async def _generate_brief(part_of_day: str) -> dict[str, str]:
-    """Render the user-facing brief from grounded, already-synced sections."""
-    now = time.time()
+def _render_sections(now: float) -> dict[str, str]:
+    """The synchronous render: store reads and text assembly, no awaiting."""
     # One chat-app read for the whole render: the card and the section below
     # both get this list from _chat_conversations while it is set.
     token = _RENDER_CHATS.set(_read_chat_conversations(now))
@@ -2246,6 +2245,16 @@ async def _generate_brief(part_of_day: str) -> dict[str, str]:
                 "FULL": _render_brief(now, _messages_section(now))}
     finally:
         _RENDER_CHATS.reset(token)
+
+
+async def _generate_brief(part_of_day: str) -> dict[str, str]:
+    """Render the user-facing brief from grounded, already-synced sections.
+
+    The render reads sqlite stores and chat caches, so it runs on a worker
+    thread: on the loop it stalled the Ask stream and hub for the whole build.
+    to_thread runs it in a copy of this context, so _RENDER_CHATS stays scoped
+    to this one render."""
+    return await asyncio.to_thread(_render_sections, time.time())
 
 
 # One wait for the app's Calendar/Reminders/Mail/Messages reads, in one place.
@@ -2309,7 +2318,8 @@ async def _sections(part_of_day: str, snapshot: dict | None = None) -> dict[str,
     except Exception:  # noqa: BLE001
         traceback.print_exc()
     try:
-        return {"FULL": _plain_brief(time.time()), "READY": "1"}
+        return {"FULL": await asyncio.to_thread(_plain_brief, time.time()),
+                "READY": "1"}
     except Exception:  # noqa: BLE001
         traceback.print_exc()
         return {"FULL": ("I couldn't pull your calendar, mail, and messages "
