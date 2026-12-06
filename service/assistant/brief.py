@@ -1984,7 +1984,9 @@ def _keeping_in_mind(now: float) -> str:
             first_hour = datetime.fromtimestamp(float(timed[0]["when_ts"])).hour
         overdue = [item for item in reminders if float(item["when_ts"]) < now - 300]
         mail = _mail_split(now)
-        mail_people = mail["people"] if mail["state"] == "ready" else []
+        # Older mail shown because nothing came in the last 24 hours is not today's.
+        fallback = str(mail.get("label") or "").startswith("recent fallback")
+        mail_people = mail["people"] if mail["state"] == "ready" and not fallback else []
         from service.tools.imessage_tools import messages_sync_state
         convos = _conversations(now) if messages_sync_state() == "ready" else []
         return P.keeping_in_mind(
