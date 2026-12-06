@@ -510,6 +510,21 @@ struct ProactiveChecks {
         check(pagesFound.map { $0.id } == ["m1", "m2"],
               "only emails and texts become pages, once each, and none a card already shows")
         check(BriefReady.messageTodos([pageMail], cardIDs: [], isOpen: { _ in false }).isEmpty, "a done or cleared one is no page")
+        // Two emails with one title (a timesheet asked for two weeks running) are two pages, so the
+        // later deadline is never hidden behind the first; one email is still one page.
+        var timesheetOne = ProactiveTodo(id: "m5", title: "Submit your timesheet", source: "mail", dueTs: 100, dueLabel: "Mon")
+        timesheetOne.ref = "mail-week-1"
+        var timesheetTwo = ProactiveTodo(id: "m6", title: "Submit your timesheet", source: "mail", dueTs: 200, dueLabel: "Fri")
+        timesheetTwo.ref = "mail-week-2"
+        var timesheetAgain = ProactiveTodo(id: "m7", title: "Submit your timesheet!", source: "mail")
+        timesheetAgain.ref = "mail-week-1"
+        check(BriefReady.messageTodos([timesheetOne, timesheetTwo, timesheetAgain], cardIDs: [], isOpen: { _ in true })
+                .map { $0.id } == ["m5", "m6"], "two emails with one title are two pages; the same email is one")
+        let timesheetNoRef = ProactiveTodo(id: "m8", title: "Submit your timesheet", source: "mail")
+        check(BriefReady.messageTodos([timesheetNoRef, timesheetOne, timesheetTwo], cardIDs: [], isOpen: { _ in true })
+                .map { $0.id } == ["m8"], "a to-do with no ref still stands for every one of its title")
+        check(BriefReady.messageTodos([timesheetOne, timesheetNoRef, timesheetTwo], cardIDs: [], isOpen: { _ in true })
+                .map { $0.id } == ["m5", "m6"], "one with no ref after one with a ref is still the same one")
         check(BriefReady.todoTag(pageMail, now: 200) == "OVERDUE" && BriefReady.todoTag(pageMail, now: 50) == "DUE"
                 && BriefReady.todoTag(pageText, now: 50) == "TO DO", "a page's tag says whether it is due")
         check(BriefReady.todoMeta(pageMail) == "MAIL · FRI" && BriefReady.todoFrom(pageMail) == "From Dana Okafor"

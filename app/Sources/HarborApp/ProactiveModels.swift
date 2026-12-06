@@ -1094,14 +1094,21 @@ extension BriefReady {
     static func todoPageID(_ id: String) -> String { "todo:" + id }
 
     /// The emails and texts Day's Still to fit used to list: the open to-dos
-    /// made from mail or texts, each once, none a card already shows.
+    /// made from mail or texts, each once, none a card already shows. One per
+    /// title, except that different emails or conversations (each its own ref)
+    /// with one title are all kept, so a later deadline is never hidden.
     static func messageTodos(_ todos: [ProactiveTodo], cardIDs: Set<String>,
                              isOpen: (ProactiveTodo) -> Bool) -> [ProactiveTodo] {
-        var seen = Set<String>()
+        var refsByTitle: [String: Set<String>] = [:]
         return todos.filter { todo in
             guard DayTimeline.isMessageSource(todo.source), isOpen(todo),
                   !(todo.cardID.map(cardIDs.contains) ?? false) else { return false }
-            return seen.insert(DayTimeline.todoKey(todo.title)).inserted
+            let key = DayTimeline.todoKey(todo.title)
+            if let refs = refsByTitle[key] {
+                guard !todo.ref.isEmpty, !refs.contains(""), !refs.contains(todo.ref) else { return false }
+            }
+            refsByTitle[key, default: []].insert(todo.ref)
+            return true
         }
     }
 
