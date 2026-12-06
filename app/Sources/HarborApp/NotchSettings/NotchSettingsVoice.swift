@@ -11,17 +11,21 @@ struct NotchSettingsVoice: View {
     @State private var choosingVoice: Bool
     /// The voice list includes the novelty voices (Zarvox, Bells…).
     @State private var showNovelty = false
-    @State private var voices: [ReadAloudVoice.Candidate] = []
+    /// Seeded in init from the list kept since the last read, so the Voice row's
+    /// first frame names the voice instead of "Automatic" and then changing.
+    @State private var voices: [ReadAloudVoice.Candidate]
     @StateObject private var voicePreview = ReadAloudPreview()
     @AppStorage(ReadAloudVoice.defaultsKey) private var voiceChoice = ""
     @AppStorage(ReadAloudVoice.rateKey) private var voiceRate = 1.0
     @AppStorage(VoiceReplyMode.defaultsKey) private var voiceRepliesRaw = VoiceReplyMode.afterVoice.rawValue
 
+    @MainActor
     init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
         self.model = model
         self.settings = settings
         self.refreshes = refreshes
         _choosingVoice = State(initialValue: preset.choosingVoice)
+        _voices = State(initialValue: ReadAloudVoice.keptForOpening)
     }
 
     var body: some View {

@@ -127,10 +127,23 @@ private struct EngineSettingsResponse {
 
 @MainActor
 private final class EngineSettingsLoader: ObservableObject {
-    @Published private(set) var engine: EngineSettingsResponse?
+    /// Every reply the service gave is kept for the next open.
+    @Published private(set) var engine: EngineSettingsResponse? {
+        didSet { if let engine { Self.kept = engine } }
+    }
     @Published private(set) var isLoading = false
     @Published private(set) var isSaving = false
     @Published private(set) var statusMessage: String?
+
+    /// The engine settings as the service last gave them, in memory for the app's
+    /// lifetime only (no personal content: modes, flags, a version, a loopback URL).
+    /// Models opens on them so the Engine card is its full size in the first frame
+    /// instead of a Loading row that grows when the read lands; every open still reads.
+    static var kept: EngineSettingsResponse?
+
+    init(seed: EngineSettingsResponse? = nil) {
+        engine = seed
+    }
 
     func refresh() async {
         isLoading = true
@@ -209,7 +222,7 @@ private final class EngineSettingsLoader: ObservableObject {
 /// rows. The engine is a choice of two chips in place of a menu; a change waits for
 /// the service and is never shown as done before it answers.
 struct EngineSettingsView: View {
-    @StateObject private var loader = EngineSettingsLoader()
+    @StateObject private var loader: EngineSettingsLoader
     /// Restart now is under way, and what went wrong with the last one.
     @State private var restarting = false
     @State private var restartProblem: String?
@@ -220,7 +233,10 @@ struct EngineSettingsView: View {
     /// Opens the setup guide beside these rows. Nil asks the app to open it.
     private let openSetup: (() -> Void)?
 
+    @MainActor
     init(refreshes: Bool = true, reload: Int = 0, openSetup: (() -> Void)? = nil) {
+        // The render fixtures (refreshes off) always start empty.
+        _loader = StateObject(wrappedValue: EngineSettingsLoader(seed: refreshes ? EngineSettingsLoader.kept : nil))
         self.refreshes = refreshes
         self.reload = reload
         self.openSetup = openSetup

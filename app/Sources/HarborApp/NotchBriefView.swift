@@ -53,25 +53,16 @@ struct NotchBriefView: View {
     /// The person's choice: the Brief in two columns (true) or one.
     static let wideKey = "HarborBriefWide"
 
-    /// Whether the Brief can show two columns: the Brief on screen with
-    /// nothing over it, the proactive Brief there to lay out (loading, the
-    /// tiles and other days stay one column), and a display with room.
-    static func canShowWide(tab: NotchTab, covered: Bool, engineBrief: Bool, canWiden: Bool) -> Bool {
-        tab == .brief && !covered && engineBrief && canWiden
-    }
-
-    /// The same for the live panel. The window (AppDelegate's layout provider)
-    /// and the content (OverlayView) both ask, so their widths never disagree.
-    @MainActor static func canShowWide(model: OverlayModel, today: TodayModel, canWiden: Bool) -> Bool {
-        canShowWide(tab: model.tab,
-                    covered: model.resetCard != nil || model.knowYou != nil || model.showingQuickSettings,
-                    engineBrief: today.isShowingCurrentDay && today.currentPlan?.workspace?.proactive != nil,
-                    canWiden: canWiden)
-    }
-
-    /// Two columns now: chosen (`wideKey`) and possible.
-    @MainActor static func showsWide(model: OverlayModel, today: TodayModel, canWiden: Bool) -> Bool {
-        UserDefaults.standard.bool(forKey: wideKey) && canShowWide(model: model, today: today, canWiden: canWiden)
+    /// Whether the page draws the proactive Brief: decided from the plan the
+    /// page draws (`shownPlan`: the held one while today's read is on its way),
+    /// not only the current plan. Opening the Brief while Day showed another
+    /// day draws the held two-column Brief at once; asked from `currentPlan`
+    /// alone, the panel stayed narrow until the read landed, then widened.
+    /// NotchWide.canShow (the one place the width is decided, for the window and
+    /// the content alike) asks this, so both agree on the first frame.
+    @MainActor static func drawsEngineBrief(_ today: TodayModel) -> Bool {
+        guard let plan = shownPlan(today) else { return false }
+        return (today.isShowingCurrentDay || today.currentPlan == nil) && plan.workspace?.proactive != nil
     }
 
     @MainActor
@@ -99,11 +90,20 @@ struct NotchBriefView: View {
     /// way (BriefHold): opening the Brief from another day in Day shows the
     /// Brief at once instead of "Loading your day…".
     private var plan: TodayPlan? {
-        let key = BriefHold.key(day: Self.dayKey(today.now, today.timezone), zone: today.timezone.identifier)
-        if let current = today.currentPlan, today.isShowingCurrentDay { Self.held = (key, current) }
-        return BriefHold.pick(current: today.currentPlan, held: Self.held, key: key, failed: !today.error.isEmpty)
+        if let current = today.currentPlan, today.isShowingCurrentDay { Self.held = (Self.holdKey(today), current) }
+        return Self.shownPlan(today)
     }
     @MainActor private static var held: (key: String, plan: TodayPlan)?
+
+    /// The plan the page draws, read without holding anything (the page's
+    /// `plan` holds), so the window's width can ask it too.
+    @MainActor private static func shownPlan(_ today: TodayModel) -> TodayPlan? {
+        BriefHold.pick(current: today.currentPlan, held: held, key: holdKey(today), failed: !today.error.isEmpty)
+    }
+
+    @MainActor private static func holdKey(_ today: TodayModel) -> String {
+        BriefHold.key(day: dayKey(today.now, today.timezone), zone: today.timezone.identifier)
+    }
 
     private static func dayKey(_ date: Date, _ zone: TimeZone) -> String {
         var calendar = Calendar(identifier: .gregorian)

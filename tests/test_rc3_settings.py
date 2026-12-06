@@ -171,7 +171,7 @@ def test_settings_can_switch_mail_facts_and_forget_what_harbor_learned_from_mail
     model = _read("MailMemory.swift")
     # The switch shows what the service said, never a guess.
     refresh = _body(model, "    func refresh() async")
-    assert 'factsEnabled = (reply["facts"] as? [String: Any])?["enabled"] as? Bool' in refresh
+    assert 'update(\\.factsEnabled, (reply["facts"] as? [String: Any])?["enabled"] as? Bool)' in refresh
     switch = _body(model, "    func setFacts(_ enabled: Bool) async")
     assert '"assistant/mail_memory/facts"' in switch and 'request.httpMethod = "PUT"' in switch
     assert 'withJSONObject: ["enabled": enabled]' in switch
@@ -234,7 +234,7 @@ def test_save_power_line_is_honest_when_nothing_can_be_capped():
     settings = _read("SettingsLoader.swift")
     assert "@Published private(set) var saveWhenAwayApplies: Bool?" in settings
     refresh = _body(settings, "    func refreshSaveWhenAway() async")
-    assert "let applies = await client.saveWhenAwayApplies()" in refresh and "saveWhenAwayApplies = applies" in refresh
+    assert "let applies = await client.saveWhenAwayApplies()" in refresh and "setIfChanged(\\.saveWhenAwayApplies, applies)" in refresh
     change = _body(settings, "    func setSaveWhenAway(_ on: Bool)")
     assert "self.saveWhenAwayApplies = await self.client.saveWhenAwayApplies()" in change
 

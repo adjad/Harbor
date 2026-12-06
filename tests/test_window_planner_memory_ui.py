@@ -95,8 +95,12 @@ def test_task_checkbox_is_labelled_and_remove_can_be_undone():
 def test_memory_review_notice_reads_only_the_count_while_ask_is_shown():
     notice = _between(_swift("MemoryView.swift"), "struct MemoryReviewNotice: View {", "\n}\n")
     assert ".notchPageTask {" in notice and ".task {" not in notice
-    assert "MemoryModel.unreviewedCount()" in notice
-    assert "MemoryModel()" not in notice and ".refresh()" not in notice
+    # The count lives in a shared store so an open draws the last one at once;
+    # the notice still only reads the count, never a whole MemoryModel.
+    assert "MemoryReviewCount.shared" in notice and "await store.refresh()" in notice
+    assert "MemoryModel()" not in notice
+    store = _between(_swift("MemoryView.swift"), "final class MemoryReviewCount: ObservableObject {", "\n}\n")
+    assert "MemoryModel.unreviewedCount()" in store and "MemoryModel()" not in store
 
 
 def test_first_run_ok_ink_and_step_bar_fit():
