@@ -238,3 +238,215 @@ def test_a_failed_raw_scan_clears_the_raw_lane():
     client.post("/assistant/sync/emails", json={"raw": "", "raw_coverage": {
         "accounts": [], "failed_accounts": ["Mail unavailable"], "complete": False}})
     assert unchanged("email_raw", lane_hash([("raw", raw)]), raw_coverage=COVERAGE).json()["applied"] is False
+
+
+# --- the lane hash runs off the event loop ---------------------------------------
+# The handlers adopt the content first, hash that very object in a worker thread,
+# and attach the digest only if the lane still holds it. A gated lane_hash lets a
+# test hold one post's hash open while other writers run on the loop.
+
+import asyncio
+import threading
+from types import SimpleNamespace
+
+from service.tools import sync_lanes
+
+
+@pytest.fixture
+def gated(monkeypatch):
+    """Content -> (entered, release) events; a gated value's hash waits for release."""
+    gates, calls, real = {}, [], sync_lanes.lane_hash
+
+    def slow(fields):
+        fields = tuple(fields)
+        calls.append(fields)
+        for _, value in fields:
+            if value in gates:
+                entered, release = gates[value]
+                entered.set()
+                assert release.wait(10)
+        return real(fields)
+
+    def gate(value):
+        gates[value] = (threading.Event(), threading.Event())
+        return gates[value]
+
+    monkeypatch.setattr(sync_lanes, "lane_hash", slow)
+    monkeypatch.setattr(sync_lanes, "INLINE_HASH_MAX_CHARS", 0)   # every non-empty lane uses a thread
+    yield SimpleNamespace(gate=gate, calls=calls)
+    for _, release in gates.values():
+        release.set()
+
+
+async def entered(event):
+    assert await asyncio.to_thread(event.wait, 10)
+
+
+def messages_body(lines):
+    return {"lines": lines, "diagnostics": OK_DIAG}
+
+
+NEWER = LINES + "\nV2 | 1764898000 | U | chat:3 | Cy Person | Cy Person: on my way"
+
+
+def test_a_newer_messages_post_wins_over_a_late_hash(gated):
+    a_in, a_go = gated.gate(LINES)
+
+    async def scenario():
+        first = asyncio.create_task(main.assistant_sync_messages(messages_body(LINES)))
+        await entered(a_in)
+        # The loop is free while A hashes: B is applied, hashed and attached meanwhile.
+        assert not M.replay_messages_receipt(lane_hash([("lines", LINES)]))
+        await main.assistant_sync_messages(messages_body(NEWER))
+        assert M._lane_receipt is not None and M._lane_receipt[0] is M._lines
+        a_go.set()
+        await first
+    asyncio.run(scenario())
+    assert M._lines == NEWER
+    assert not M.replay_messages_receipt(lane_hash([("lines", LINES)]))
+    assert M.replay_messages_receipt(lane_hash([("lines", NEWER)]))
+
+
+def test_a_late_messages_hash_does_not_overwrite_a_newer_pending_one(gated):
+    a_in, a_go = gated.gate(LINES)
+    b_in, b_go = gated.gate(NEWER)
+
+    async def scenario():
+        first = asyncio.create_task(main.assistant_sync_messages(messages_body(LINES)))
+        await entered(a_in)
+        second = asyncio.create_task(main.assistant_sync_messages(messages_body(NEWER)))
+        await entered(b_in)
+        a_go.set()
+        await first
+        assert M._lane_receipt is None          # A finished first, but B is current
+        b_go.set()
+        await second
+    asyncio.run(scenario())
+    assert M._lane_receipt is not None and M._lane_receipt[0] is M._lines
+    assert M.replay_messages_receipt(lane_hash([("lines", NEWER)]))
+
+
+@pytest.mark.parametrize("kind", ["transient", "full_disk_access"])
+def test_a_late_messages_hash_never_resurrects_a_failed_read(gated, kind):
+    a_in, a_go = gated.gate(LINES)
+
+    async def scenario():
+        first = asyncio.create_task(main.assistant_sync_messages(messages_body(LINES)))
+        await entered(a_in)
+        M.cache_messages("", available=False, reason="database is locked", kind=kind)
+        a_go.set()
+        await first
+    asyncio.run(scenario())
+    # A transient failure keeps the same `_lines` object (served stale): identity
+    # alone would accept the late digest; the generation and the stale mark refuse it.
+    assert M._lines == (LINES if kind == "transient" else "") and M._lane_receipt is None
+    assert not M.replay_messages_receipt(lane_hash([("lines", LINES)]))
+
+
+def test_an_unchanged_request_before_the_hash_lands_falls_back_to_a_full_post(gated):
+    a_in, a_go = gated.gate(LINES)
+    digest = lane_hash([("lines", LINES)])
+
+    async def scenario():
+        first = asyncio.create_task(main.assistant_sync_messages(messages_body(LINES)))
+        await entered(a_in)
+        early = await main.assistant_sync_unchanged({"lane": "messages", "hash": digest, "diagnostics": OK_DIAG})
+        a_go.set()
+        await first
+        late = await main.assistant_sync_unchanged({"lane": "messages", "hash": digest, "diagnostics": OK_DIAG})
+        return early, late
+    early, late = asyncio.run(scenario())
+    assert early == {"ok": True, "applied": False} and late == {"ok": True, "applied": True}
+
+
+def test_small_and_empty_lanes_are_hashed_on_the_loop_without_a_thread(monkeypatch):
+    def no_thread(*a, **k):
+        raise AssertionError("a small lane must not start a thread")
+    monkeypatch.setattr(sync_lanes, "asyncio", SimpleNamespace(to_thread=no_thread))
+    calls = []
+    real = sync_lanes.lane_hash
+    monkeypatch.setattr(sync_lanes, "lane_hash", lambda fields: calls.append(1) or real(fields))
+    post_messages()                              # well under INLINE_HASH_MAX_CHARS
+    assert M.replay_messages_receipt(lane_hash([("lines", LINES)]))
+    calls.clear()
+    post_messages("")                            # empty: nothing hashed, nothing to replay
+    assert calls == [] and M._lane_receipt is None
+
+
+def test_synchronous_callers_keep_the_inline_hash():
+    assert M.cache_messages(LINES, available=True) is None
+    assert M._lane_receipt == (M._lines, lane_hash([("lines", LINES)]))
+    raw = raw_record("Inline")
+    assert E.cache_raw_emails(raw, COVERAGE) is None
+    assert E.raw_lane_value(lane_hash([("raw", raw)])) is raw
+    E.cache_emails(HEADERS)
+    E.remember_header_lane({"headers": E._swift_headers})
+    assert E.header_lane_fields(lane_hash([("headers", HEADERS)])) == {"headers": HEADERS}
+
+
+def test_a_newer_raw_post_wins_and_a_failed_scan_is_not_resurrected(gated):
+    old, new = raw_record("Dinner Friday?"), raw_record("Lunch Monday?")
+    a_in, a_go = gated.gate(old)
+    b_in, b_go = gated.gate(new)
+
+    async def scenario():
+        first = asyncio.create_task(main.assistant_sync_emails({"raw": old, "raw_coverage": COVERAGE}))
+        await entered(a_in)
+        second = asyncio.create_task(main.assistant_sync_emails({"raw": new, "raw_coverage": COVERAGE}))
+        await entered(b_in)
+        b_go.set()
+        await second                              # B attaches while A still hashes
+        assert E.raw_lane_value(lane_hash([("raw", new)])) == new
+        a_go.set()
+        await first                               # A's late digest must not replace B's
+        assert E.raw_lane_value(lane_hash([("raw", new)])) == new
+        assert E.raw_lane_value(lane_hash([("raw", old)])) is None
+        # Now a hash in flight, then a failed scan clears the lane: never resurrected.
+        third = raw_record("Brunch Sunday?")
+        c_in, c_go = gated.gate(third)
+        pending = asyncio.create_task(main.assistant_sync_emails({"raw": third, "raw_coverage": COVERAGE}))
+        await entered(c_in)
+        await main.assistant_sync_emails({"raw": "", "raw_coverage": {
+            "accounts": [], "failed_accounts": ["Mail unavailable"], "complete": False}})
+        c_go.set()
+        await pending
+        assert E._raw_lane is None
+        # And the TTL purge, likewise.
+        fourth = raw_record("Tea Tuesday?")
+        d_in, d_go = gated.gate(fourth)
+        pending = asyncio.create_task(main.assistant_sync_emails({"raw": fourth, "raw_coverage": COVERAGE}))
+        await entered(d_in)
+        E._native_raw_at = time.time() - E._RAW_TTL_SECONDS - 60
+        E._purge_raw_if_expired(persist=False)
+        d_go.set()
+        await pending
+        assert E._raw_lane is None
+    asyncio.run(scenario())
+
+
+def test_a_newer_headers_post_wins_over_a_late_hash(gated):
+    other = inbox_line(time.time() - 60, "New one") + "\n"
+    a_in, a_go = gated.gate(HEADERS)
+
+    async def scenario():
+        first = asyncio.create_task(main.assistant_sync_emails({"headers": HEADERS, "diagnostics": MAIL_DIAG}))
+        await entered(a_in)
+        await main.assistant_sync_emails({"headers": other, "diagnostics": MAIL_DIAG})
+        assert E.header_lane_fields(lane_hash([("headers", other)])) == {"headers": other}
+        a_go.set()
+        await first
+    asyncio.run(scenario())
+    assert E.header_lane_fields(lane_hash([("headers", other)])) == {"headers": other}
+    assert E.header_lane_fields(lane_hash([("headers", HEADERS)])) is None
+
+
+def test_a_mail_replay_never_hashes_again(gated):
+    raw = raw_record("Dinner Friday?")
+    client.post("/assistant/sync/emails", json={"headers": HEADERS, "diagnostics": MAIL_DIAG})
+    client.post("/assistant/sync/emails", json={"raw": raw, "raw_coverage": COVERAGE})
+    assert len(gated.calls) == 2
+    assert unchanged("email_headers", lane_hash([("headers", HEADERS)]), diagnostics=MAIL_DIAG).json()["applied"]
+    assert unchanged("email_raw", lane_hash([("raw", raw)]), raw_coverage=COVERAGE).json()["applied"]
+    assert len(gated.calls) == 2
+    # And the records survive their own replays.
+    assert unchanged("email_raw", lane_hash([("raw", raw)]), raw_coverage=COVERAGE).json()["applied"]

@@ -35,6 +35,8 @@ enum MessagesReaderRegression {
         precondition(reader.lastFailure?.diagnostics["reason_kind"] as? String == "missing"
                      && reader.lastFailure?.diagnostics["available"] as? Bool == false)
         checkFailureClassification()
+        try checkStoreSignature(root: root)
+        checkSyncAck()
 
         var db: OpaquePointer?
         precondition(sqlite3_open(path, &db) == SQLITE_OK)
@@ -1049,4 +1051,153 @@ enum MessagesReaderRegression {
         precondition(MessagesReadFailure.classify(systemErrno: ENOENT, sqliteCode: SQLITE_CANTOPEN,
                                                   sqliteMessage: "unable to open database file").kind == .missing)
     }
+
+    /// MessagesStoreSignature on its own scratch stores (never ~/Library/Messages).
+    static func checkStoreSignature(root: URL) throws {
+        let dir = root.appendingPathComponent("signature")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let path = dir.appendingPathComponent("chat.db").path
+        func exec(_ db: OpaquePointer?, _ statement: String) {
+            precondition(sqlite3_exec(db, statement, nil, nil, nil) == SQLITE_OK, "Fixture SQL failed: \(statement)")
+        }
+        var db: OpaquePointer?
+        precondition(sqlite3_open(path, &db) == SQLITE_OK)
+        exec(db, "CREATE TABLE message (text TEXT)")
+        exec(db, "INSERT INTO message VALUES ('Invented: lunch at noon?')")
+        precondition(sqlite3_close(db) == SQLITE_OK)
+
+        // A rollback-journal store has no WAL: that absence is part of the signature.
+        let plain = MessagesStoreSignature.of(dbPath: path)
+        precondition(plain != nil && plain?.wal == nil, "A missing WAL is its own value, not a failure")
+
+        // The same bytes under a new inode (a copy renamed over chat.db) change it.
+        let copy = dir.appendingPathComponent("chat.db.copy").path
+        try FileManager.default.copyItem(atPath: path, toPath: copy)
+        precondition(rename(copy, path) == 0)
+        let renamed = MessagesStoreSignature.of(dbPath: path)
+        precondition(renamed != nil && renamed?.db.size == plain?.db.size
+                     && renamed?.db.inode != plain?.db.inode && renamed != plain,
+                     "Same content, new inode: a different signature")
+
+        // WAL mode, autocheckpoint off: a commit grows only the WAL.
+        precondition(sqlite3_open(path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        exec(db, "PRAGMA journal_mode=WAL")
+        exec(db, "PRAGMA wal_autocheckpoint=0")
+        exec(db, "INSERT INTO message VALUES ('Invented: running late')")
+        let walOne = MessagesStoreSignature.of(dbPath: path)
+        precondition(walOne?.wal != nil, "An open WAL store has a WAL in its signature")
+        precondition(walOne != renamed, "A present WAL differs from a missing one")
+        exec(db, "INSERT INTO message VALUES ('Invented: see you then')")
+        let walTwo = MessagesStoreSignature.of(dbPath: path)
+        precondition(walTwo != nil && walTwo?.db == walOne?.db, "No checkpoint: chat.db itself is untouched")
+        precondition((walTwo?.wal?.size ?? 0) > (walOne?.wal?.size ?? 0) && walTwo != walOne,
+                     "WAL growth alone changes the signature")
+
+        // The WAL failing for any reason but "not there" (a symlink loop: ELOOP) gives nil.
+        let looped = root.appendingPathComponent("looped")
+        try FileManager.default.createDirectory(at: looped, withIntermediateDirectories: true)
+        let loopedDB = looped.appendingPathComponent("chat.db").path
+        try FileManager.default.copyItem(atPath: path, toPath: loopedDB)
+        precondition(symlink("chat.db-wal", loopedDB + "-wal") == 0)
+        var info = stat()
+        precondition(stat(loopedDB + "-wal", &info) != 0 && errno == ELOOP)
+        precondition(MessagesStoreSignature.of(dbPath: loopedDB) == nil, "An unreadable WAL gives no signature")
+
+        // chat.db that can't be examined (its directory is mode 000: EACCES) gives nil.
+        let locked = root.appendingPathComponent("locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        let lockedDB = locked.appendingPathComponent("chat.db").path
+        try FileManager.default.copyItem(atPath: path, toPath: lockedDB)
+        precondition(MessagesStoreSignature.of(dbPath: lockedDB) != nil)
+        if chmod(locked.path, 0) == 0 {
+            defer { precondition(chmod(locked.path, 0o755) == 0, "Scratch permissions restored") }
+            if stat(lockedDB, &info) != 0 && errno == EACCES {
+                precondition(MessagesStoreSignature.of(dbPath: lockedDB) == nil, "An unreadable store gives no signature")
+            } else {
+                // Root, or a sandbox that ignores the mode: nothing to observe here.
+                FileHandle.standardError.write(Data("note: mode-000 directory still stat-able; EACCES case not observed\n".utf8))
+            }
+        } else {
+            FileHandle.standardError.write(Data("note: chmod 000 refused; EACCES case not observed\n".utf8))
+        }
+    }
+
+    /// MessagesSyncAck: the hourly full post, the clock, the hash and signature,
+    /// and the completion decisions for the full and unchanged posts.
+    static func checkSyncAck() {
+        func file(_ n: Int64) -> MessagesStoreSignature.File {
+            MessagesStoreSignature.File(size: n, modifiedNs: n * 10, changedNs: n * 11, inode: UInt64(n))
+        }
+        let sig = MessagesStoreSignature(db: file(1), wal: file(2))
+        let other = MessagesStoreSignature(db: file(1), wal: nil)
+        let hash = SyncLaneHash.hash([("lines", "V2 | 1 | U | chat:1 | Ann Example | Ann Example: invented")])
+        let otherHash = SyncLaneHash.hash([("lines", "V2 | 2 | U | chat:2 | Bo Sample | Bo Sample: invented")])
+        let diag: [String: Any] = ["available": true, "count": 1]
+        let t = Date(timeIntervalSince1970: 1_764_900_000)
+        let ack = MessagesSyncAck()
+        precondition(ack.readSkip(signature: sig, now: t) == nil && !ack.postSkip(hash: hash, now: t),
+                     "Nothing acknowledged, nothing skipped")
+        ack.fullPostAcked(hash: hash, diagnostics: diag, signature: sig, at: t)
+        precondition(ack.readSkip(signature: sig, now: t)?.hash == hash)
+        precondition(ack.readSkip(signature: sig, now: t + 3599)?.hash == hash && ack.postSkip(hash: hash, now: t + 3599),
+                     "Within the hour a skip is offered")
+        precondition(ack.readSkip(signature: sig, now: t + 3600) == nil && !ack.postSkip(hash: hash, now: t + 3600),
+                     "At the hour the full post is due")
+        precondition(ack.readSkip(signature: sig, now: t - 1) == nil && !ack.postSkip(hash: hash, now: t - 1),
+                     "A clock that went backwards refuses")
+        precondition(!ack.postSkip(hash: otherHash, now: t + 1), "Another hash refuses")
+        precondition(ack.readSkip(signature: other, now: t + 1) == nil && ack.readSkip(signature: nil, now: t + 1) == nil,
+                     "Another or no signature refuses")
+        // confirmed: another hash changes nothing; the same hash moves the
+        // signature but not the full-post time.
+        ack.confirmed(hash: otherHash, diagnostics: diag, signature: other)
+        precondition(ack.readSkip(signature: sig, now: t + 1)?.hash == hash && ack.readSkip(signature: other, now: t + 1) == nil)
+        ack.confirmed(hash: hash, diagnostics: ["available": true, "count": 2], signature: other)
+        precondition(ack.readSkip(signature: other, now: t + 1800)?.diagnostics["count"] as? Int == 2
+                     && ack.readSkip(signature: sig, now: t + 1800) == nil, "Confirmed moves the signature")
+        precondition(ack.readSkip(signature: other, now: t + 3600) == nil && !ack.postSkip(hash: hash, now: t + 3600),
+                     "The hour still runs from the full post")
+        ack.clear()
+        precondition(ack.readSkip(signature: other, now: t + 1) == nil && ack.readSkip(signature: sig, now: t + 1) == nil
+                     && !ack.postSkip(hash: hash, now: t + 1), "clear() refuses everything")
+
+        // The completion decisions (post / postUnchanged), driven with chosen replies.
+        let url = URL(string: "http://127.0.0.1:1/assistant/sync/messages")!
+        func reply(_ status: Int) -> HTTPURLResponse {
+            HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+        }
+        let failure = URLError(.cannotConnectToHost)
+        let now = Date()
+        ack.settleFullPost(ack: (hash, sig), diagnostics: diag, at: now, response: reply(200), error: nil)
+        precondition(ack.readSkip(signature: sig, now: now)?.hash == hash && ack.postSkip(hash: hash, now: now),
+                     "A 200 for the full post offers the skip")
+        for (response, error) in [(reply(500), nil), (reply(404), nil), (nil, failure),
+                                  (reply(200), failure), (nil, nil)] as [(HTTPURLResponse?, Error?)] {
+            ack.settleFullPost(ack: (hash, sig), diagnostics: diag, at: now, response: reply(200), error: nil)
+            ack.settleFullPost(ack: (hash, sig), diagnostics: diag, at: now, response: response, error: error)
+            precondition(ack.readSkip(signature: sig, now: now) == nil && !ack.postSkip(hash: hash, now: now),
+                         "A non-200 or failed full post clears the ack")
+        }
+        ack.settleFullPost(ack: (hash, sig), diagnostics: diag, at: now, response: reply(200), error: nil)
+        ack.settleFullPost(ack: nil, diagnostics: ["available": false], at: now, response: reply(200), error: nil)
+        precondition(!ack.postSkip(hash: hash, now: now), "A post with no ack (a failed read) clears it, even on 200")
+
+        let applied = Data(#"{"ok": true, "applied": true}"#.utf8)
+        let refused = Data(#"{"ok": true, "applied": false}"#.utf8)
+        precondition(MessagesSyncAck.unchangedApplied(data: applied, response: reply(200), error: nil))
+        precondition(!MessagesSyncAck.unchangedApplied(data: refused, response: reply(200), error: nil))
+        precondition(!MessagesSyncAck.unchangedApplied(data: applied, response: reply(500), error: nil))
+        precondition(!MessagesSyncAck.unchangedApplied(data: applied, response: reply(404), error: nil))
+        precondition(!MessagesSyncAck.unchangedApplied(data: applied, response: reply(200), error: failure))
+        precondition(!MessagesSyncAck.unchangedApplied(data: Data("not json".utf8), response: reply(200), error: nil))
+        precondition(!MessagesSyncAck.unchangedApplied(data: Data(#"{"applied": "true"}"#.utf8), response: reply(200), error: nil))
+        precondition(!MessagesSyncAck.unchangedApplied(data: nil, response: reply(200), error: nil))
+        ack.settleFullPost(ack: (hash, sig), diagnostics: diag, at: now, response: reply(200), error: nil)
+        precondition(ack.settleUnchanged(applied: true) && ack.postSkip(hash: hash, now: now), "Applied keeps the ack")
+        precondition(!ack.settleUnchanged(applied: MessagesSyncAck.unchangedApplied(data: refused, response: reply(200), error: nil))
+                     && !ack.postSkip(hash: hash, now: now) && ack.readSkip(signature: sig, now: now) == nil,
+                     "applied:false clears the ack")
+    }
+
 }

@@ -5149,6 +5149,7 @@ async def assistant_sync_emails(body: dict[str, Any]) -> dict[str, Any]:
         cache_emails, cache_history_headers, cache_raw_emails, persistence_off_loop,
         set_email_availability)
     # Memory updates apply at once; the multi-file disk write runs off the loop.
+    header_ticket = raw_ticket = None
     async with persistence_off_loop():
         if "account_addresses" in body:
             from service.tools.email_tools import cache_account_addresses
@@ -5165,7 +5166,8 @@ async def assistant_sync_emails(body: dict[str, Any]) -> dict[str, Any]:
             from service.tools.email_tools import cache_junk_headers
             cache_junk_headers(str(body.get("junk_headers") or ""))
         if "raw" in body:
-            cache_raw_emails(str(body.get("raw") or ""), coverage=body.get("raw_coverage"))
+            raw_ticket = cache_raw_emails(str(body.get("raw") or ""), coverage=body.get("raw_coverage"),
+                                          defer_lane_hash=True)
         # A separate, slower-cadence scan reaching back up to a year (headers only
         # — no body) — see MailReader.swift's historyScript. Independent field so
         # it can sync on its own timer without racing/clobbering "headers" (recent,
@@ -5173,9 +5175,9 @@ async def assistant_sync_emails(body: dict[str, Any]) -> dict[str, Any]:
         if "history" in body:
             cache_history_headers(str(body.get("history") or ""))
         # What POST /assistant/sync/unchanged may replay for the email_headers
-        # lane (the raw lane is recorded by cache_raw_emails itself).
-        from service.tools.email_tools import remember_header_lane
-        remember_header_lane(body)
+        # lane (the raw lane's ticket comes from cache_raw_emails). Hashed below.
+        from service.tools.email_tools import header_lane_ticket
+        header_ticket = header_lane_ticket(body)
         # The user's own account addresses — identity ground truth used by
         # identity.py (brief.py, the summarizer tools) to tell the user's own
         # outgoing mail apart from mail sent to them.
@@ -5193,6 +5195,20 @@ async def assistant_sync_emails(body: dict[str, Any]) -> dict[str, Any]:
                                    bool(diag.get("syncing", False)),
                                    str(diag.get("read_source") or ""),
                                    reason_kind=str(diag.get("reason_kind") or ""))
+    # The lane hashes (MBs of bodies) run off the event loop, AFTER the block:
+    # the caches and their disk write are complete exactly as before, a client
+    # that goes away mid-hash only loses the replay record (never the persist),
+    # and the record can never name content that is not yet on disk. Each
+    # attach re-checks that its lane still holds those very objects
+    # (email_tools.attach_header_lane / attach_raw_lane). A replay of a record
+    # takes no ticket, so it never re-hashes.
+    if header_ticket is not None or raw_ticket is not None:
+        from service.tools.email_tools import attach_header_lane, attach_raw_lane
+        from service.tools.sync_lanes import lane_hash_off_loop
+        if header_ticket is not None:
+            attach_header_lane(header_ticket, await lane_hash_off_loop(header_ticket[1].items()))
+        if raw_ticket is not None:
+            attach_raw_lane(raw_ticket, await lane_hash_off_loop((("raw", raw_ticket[1]),)))
     return {"ok": True}
 
 
@@ -5329,10 +5345,17 @@ async def assistant_sync_messages(body: dict[str, Any]) -> dict[str, Any]:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"ok": True, "applied": applied, **contacts_privacy_status()}
-    cache_messages(str(body.get("lines") or ""),
-                   available=bool(diag.get("available")),
-                   reason=str(diag.get("reason") or ""),
-                   kind=str(diag.get("reason_kind") or ""))
+    ticket = cache_messages(str(body.get("lines") or ""),
+                            available=bool(diag.get("available")),
+                            reason=str(diag.get("reason") or ""),
+                            kind=str(diag.get("reason_kind") or ""),
+                            defer_lane_hash=True)
+    # The lane hash (4-16 MB) runs off the event loop; the receipt is attached
+    # only if this very publication is still current (attach_messages_receipt).
+    if ticket is not None:
+        from service.tools.imessage_tools import attach_messages_receipt
+        from service.tools.sync_lanes import lane_hash_off_loop
+        attach_messages_receipt(ticket, await lane_hash_off_loop((("lines", ticket[0]),)))
     return {"ok": True}
 
 

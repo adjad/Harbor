@@ -851,13 +851,9 @@ final class MessagesReader {
         // A backend that isn't listening yet gets a fresh read soon, not the
         // next 5-minute tick.
         URLSession.shared.dataTask(with: req) { [weak self] _, response, error in
-            if let ack, error == nil, (response as? HTTPURLResponse)?.statusCode == 200 {
-                self?.syncAck.fullPostAcked(hash: ack.hash, diagnostics: diagnostics,
-                                            signature: ack.signature, at: posted)
-            } else {
-                // Includes an unreachable backend: its retry always reads and posts in full.
-                self?.syncAck.clear()
-            }
+            // Includes an unreachable backend: its retry always reads and posts in full.
+            self?.syncAck.settleFullPost(ack: ack, diagnostics: diagnostics, at: posted,
+                                         response: response, error: error)
             self?.backendRetry.handle(error: error) { self?.sync() }
         }.resume()
     }
@@ -878,17 +874,12 @@ final class MessagesReader {
         let done = DispatchSemaphore(value: 0)
         let box = MessagesSyncAck.Answer()
         URLSession.shared.dataTask(with: req) { data, response, error in
-            if error == nil, (response as? HTTPURLResponse)?.statusCode == 200,
-               let data, let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               reply["applied"] as? Bool == true {
-                box.set(true)
-            }
+            box.set(MessagesSyncAck.unchangedApplied(data: data, response: response, error: error))
             done.signal()
         }.resume()
         _ = done.wait(timeout: .now() + 12)
-        let applied = box.value
-        if !applied { syncAck.clear() }
-        return applied
+        // A timeout leaves the box false: cleared like any other refusal.
+        return syncAck.settleUnchanged(applied: box.value)
     }
 }
 
@@ -1016,6 +1007,37 @@ final class MessagesSyncAck {
         diagnostics = [:]
         signature = nil
         fullPostAt = nil
+    }
+
+    // The URLSession completion decisions, apart from the transport so
+    // tests/MessagesReaderRegression.swift can drive them with chosen replies.
+
+    /// A full post finished: only HTTP 200 without a transport error makes `ack`
+    /// the acknowledged content; any other status, an error, or a post that
+    /// carried no ack (a failed or empty read) clears it.
+    func settleFullPost(ack: (hash: String, signature: MessagesStoreSignature?)?,
+                        diagnostics: [String: Any], at posted: Date,
+                        response: URLResponse?, error: Error?) {
+        if let ack, error == nil, (response as? HTTPURLResponse)?.statusCode == 200 {
+            fullPostAcked(hash: ack.hash, diagnostics: diagnostics, signature: ack.signature, at: posted)
+        } else {
+            clear()
+        }
+    }
+
+    /// Whether an unchanged reply says the service applied it: no transport
+    /// error, HTTP 200, and a JSON object with "applied": true.
+    static func unchangedApplied(data: Data?, response: URLResponse?, error: Error?) -> Bool {
+        guard error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let data,
+              let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return reply["applied"] as? Bool == true
+    }
+
+    /// An unchanged request ended: anything but applied clears the ack, so the
+    /// caller's full post follows and the next cycle reads in full.
+    func settleUnchanged(applied: Bool) -> Bool {
+        if !applied { clear() }
+        return applied
     }
 }
 
