@@ -664,9 +664,9 @@ def render_checkpoint(sections: dict[str, list[str]]) -> str:
     return "\n".join(parts)
 
 
-def _same(a: str, b: str) -> bool:
+def _likeness(a: str, b: str) -> float:
     x, y = set(_norm_note(a).split()), set(_norm_note(b).split())
-    return bool(x and y) and (x == y or len(x & y) / len(x | y) >= 0.6)
+    return len(x & y) / len(x | y) if x and y else 0.0
 
 
 def merge_notes(prior: dict[str, list[str]], delta: str) -> dict[str, list[str]]:
@@ -676,7 +676,15 @@ def merge_notes(prior: dict[str, list[str]], delta: str) -> dict[str, list[str]]
     merged = {name: list(prior.get(name) or []) for name in _ALL_SECTIONS}
     new = parse_checkpoint(delta, default=_DEFAULT_SECTION)
     for closed in new[_CLOSED]:
-        merged["Open threads"] = [n for n in merged["Open threads"] if not _same(n, closed)]
+        # The thread it copies word for word, else the one it is most like:
+        # closing "Book the vet for next week" leaves "Book the dentist for
+        # next week" open.
+        threads = merged["Open threads"]
+        gone = [n for n in threads if _norm_note(n) == _norm_note(closed)]
+        if not gone and threads:
+            best = max(threads, key=lambda n: _likeness(n, closed))
+            gone = [best] if _likeness(best, closed) >= 0.6 else []
+        merged["Open threads"] = [n for n in threads if n not in gone]
     seen = {_norm_note(n) for notes in merged.values() for n in notes}
     for name in _ALL_SECTIONS:
         for note in new[name]:

@@ -1449,6 +1449,28 @@ def test_merge_is_append_only_closes_threads_and_skips_repeats():
             == context.render_checkpoint(prior))
 
 
+@pytest.mark.parametrize('open_threads, closed, left', [
+    # Closing one thread leaves a similarly worded one open.
+    (['Book the dentist for next week', 'Book the vet for next week'], 'Book the vet for next week',
+     ['Book the dentist for next week']),
+    (['Reply to Dana about the budget deck', 'Reply to Sam about the budget deck'],
+     'Reply to Sam about the budget deck', ['Reply to Dana about the budget deck']),
+    (['Call Dana back tomorrow', 'Call Sam back tomorrow'], 'Call Sam back tomorrow', ['Call Dana back tomorrow']),
+    # A reworded close still takes out the one thread it is closest to.
+    (['Book the dentist for next week', 'Book the vet for next week'], 'Book vet next week',
+     ['Book the dentist for next week']),
+    (['Find a plumber', 'Book the dentist for next week'], 'book the dentist next week', ['Find a plumber']),
+    # A close that matches nothing closes nothing.
+    (['Find a plumber', 'Book the dentist for next week'], 'Renew the car insurance',
+     ['Find a plumber', 'Book the dentist for next week']),
+])
+def test_closing_a_thread_leaves_its_look_alikes_open(open_threads, closed, left):
+    from service.memory import context
+    prior = context.parse_checkpoint('Open threads:\n' + '\n'.join('- ' + n for n in open_threads))
+    merged = context.merge_notes(prior, 'Closed threads:\n- ' + closed)
+    assert merged['Open threads'] == left
+
+
 def test_a_fold_that_drops_a_users_number_carries_the_line_forward(summary_world):
     context, sessions, sid, fill, fold = summary_world
     sessions.add_turn(sid, 'user', 'My library card number is 22190045 and my sister is Priya.')
