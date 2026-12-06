@@ -996,6 +996,22 @@ struct ChatStoreChecks {
             await settle()
             check(beta.loaded && beta.messages.count == 8 && beta.messages.last?.text == "Yes, in writing.",
                   "the window's own turn is kept, not reloaded away: \(beta.messages.map(\.text))")
+            // Turns the notch added since the window last listed, then a reply sent from the
+            // window: the count holds both, and the notch's turns are shown, not absorbed.
+            backend.history["b"] = beta.messages + [ChatMessage(role: .user, text: "Parking?"),
+                                                    ChatMessage(role: .assistant, text: "One space."),
+                                                    ChatMessage(role: .user, text: "Pets?"),
+                                                    ChatMessage(role: .assistant, text: "Cats are fine.")]
+            backend.chats?[1].turnCount = 10   // the notch's two turns, not yet listed here
+            backend.script = { _ in [ev("delta", ["text": "Cats are fine."]), ev("done")] }
+            store.send("Pets?")
+            backend.chats?[1].turnCount = 12   // plus the window's own exchange
+            await settle()
+            store.select(alpha)
+            store.select(beta)
+            await settle()
+            check(beta.loaded && beta.messages.map(\.text).contains("One space.") && beta.messages.count == 12,
+                  "a reply sent from the window does not hide the notch's turns: \(beta.messages.map(\.text))")
             backend.script = { _ in [] }
             backend.history["zz"] = [ChatMessage(role: .user, text: "From the notch"), ChatMessage(role: .assistant, text: "Hi")]
             await store.open(sessionId: "zz")

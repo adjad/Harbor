@@ -123,9 +123,13 @@ final class ChatConversation: ObservableObject, Identifiable {
     /// The service's turn count when this window last matched it, so a list can
     /// tell turns added elsewhere (the notch) from the window's own.
     fileprivate var syncedTurnCount: Int?
-    /// A reply from this window ended since the last list: the next count
-    /// includes it, so it becomes the new baseline rather than a sign of change.
-    fileprivate var ownTurnsSinceSync = false
+    /// The turns replies from this window added since the last list (two for each
+    /// finished reply): the next count includes them, so a count that is exactly
+    /// the baseline plus these becomes the new baseline rather than a sign of change.
+    fileprivate var ownTurnsSinceSync = 0
+    /// A reply ended without a known number of saved turns (stopped, failed or
+    /// dropped): the next count becomes the baseline as it is.
+    fileprivate var ownTurnsUnknown = false
     /// The service holds turns this window is not showing: the next load
     /// replaces the messages instead of keeping the old copy.
     fileprivate var stale = false
@@ -303,12 +307,17 @@ final class ChatStore: ObservableObject {
                     if existing.title != row.title { existing.title = row.title }
                     if existing.preview != row.preview { existing.preview = row.preview }
                     if existing.lastUsed != row.lastUsed { existing.lastUsed = row.lastUsed }
-                    if existing.ownTurnsSinceSync || existing.syncedTurnCount == nil {
+                    if existing.ownTurnsUnknown || existing.syncedTurnCount == nil
+                        || row.turnCount == (existing.syncedTurnCount ?? 0) + existing.ownTurnsSinceSync {
                         existing.syncedTurnCount = row.turnCount
-                        existing.ownTurnsSinceSync = false
-                    } else if existing.syncedTurnCount != row.turnCount {
+                        existing.ownTurnsSinceSync = 0
+                        existing.ownTurnsUnknown = false
+                    } else if existing.ownTurnsSinceSync > 0 && existing.syncedTurnCount == row.turnCount {
+                        // The service has not listed this window's own turns yet: wait for the next list.
+                    } else {
                         // Turns were added elsewhere (the notch): the copy shown here is behind.
                         existing.syncedTurnCount = row.turnCount
+                        existing.ownTurnsSinceSync = 0
                         if existing.loaded { existing.stale = true; existing.loaded = false }
                     }
                     if existing.stale, existing === selected {
@@ -757,7 +766,7 @@ final class ChatStore: ObservableObject {
         conversation.task = nil
         flush(conversation)
         conversation.runID = UUID()
-        conversation.ownTurnsSinceSync = true   // the service saves a stopped reply's turns too
+        conversation.ownTurnsUnknown = true   // the service saves a stopped reply's turns too
         if let i = conversation.messages.lastIndex(where: { $0.role == .assistant }) {
             if conversation.messages[i].corpusEvaluation != nil {
                 conversation.messages[i].corpusEvaluation?.observedTools = conversation.messages[i].tools.map(\.name)
@@ -849,7 +858,7 @@ final class ChatStore: ObservableObject {
             // The whole answer or error, once: never the words as they stream.
             if let line = ChatAnnouncement.reply(message, plain: spokenText) { announce(line) }
             if message.corpusEvaluation == nil {
-                conversation.ownTurnsSinceSync = true
+                if outcome == .finished { conversation.ownTurnsSinceSync += 2 } else { conversation.ownTurnsUnknown = true }
                 Task { await self.refresh() }
             }
         case .droppedEmpty:
@@ -882,7 +891,7 @@ final class ChatStore: ObservableObject {
                     : ChatSendNotice.text(message: event.str("message"), unsent: event.bool("unsent"))
                 conversation.notice = notice
                 announce(notice)
-                conversation.ownTurnsSinceSync = true   // the service may have kept the prompt
+                conversation.ownTurnsUnknown = true   // the service may have kept the prompt
                 // Re-read the service, so the sidebar stops saying Ready while it is
                 // down and says so again once it is back.
                 Task { await self.refreshWhenReady() }

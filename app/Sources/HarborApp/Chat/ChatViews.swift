@@ -69,12 +69,12 @@ struct ChatRootView: View {
         // VoiceOver hears a reply as words, not Markdown: the notch's own cleanup.
         .onAppear { store.spokenText = SpokenText.plain }
         .task { await store.refreshWhenReady() }
-        // Coming back from any window re-reads whether answers may go to the cloud,
-        // so the Local label is never older than the last switch. A model change in
+        // Coming back from any window re-reads the chat list (turns the notch added to an open
+        // chat) and whether answers may go to the cloud, so the Local label is never older than the last switch. A model change in
         // the notch's settings need not move the keyboard here, so the change itself
         // and the switch back to Chats re-read it too.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-            Task { await store.refreshCloudUse() }
+            Task { await store.refresh() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .harborInferenceConfigurationChanged)) { _ in
             Task { await store.refreshCloudUse() }
