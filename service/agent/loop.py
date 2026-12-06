@@ -30,6 +30,7 @@ from service.inference.omlx_client import (OMLXClient, replay_reasoning_details,
                                            replay_tool_calls, without_replay_reasoning)
 from service.memory import prompt_blocks
 from service.platforms.base import chat_app_names as _chat_app_names
+from service.platforms.base import left_out_apps_note as _left_out_apps_note
 from service.safety import Tier, audit, decide
 from service.tools import (classify_tool_outcome, get_tool, is_tool_error,
                            tool_schemas)
@@ -334,7 +335,8 @@ SYSTEM = (
     "  " + _chat_app_names("and") + " chats the user picked are read with `view_chats` "
     "(`app` when the user names one; leave it out to search them all). When the user names NO "
     "channel ('what did Jo say about the launch?'), check `view_chats` too, and say which app "
-    "and chat an answer came from. Send there with `send_chat` only when the user names the app.\n"
+    "and chat an answer came from. Send there with `send_chat` only when the user names the app."
+    + _left_out_apps_note() + "\n"
     "- For anything the user wrote down or saved in Notes — an idea, a list, a "
     "code, project notes — call `search_notes` with a keyword `query`. This is "
     "always RAW verbatim content (there is no separate summary tool for notes).\n"
@@ -6062,10 +6064,14 @@ async def run_agent(
             # Mail the model wrote gets "Drafted with Harbor, an AI assistant." under it
             # (service/mail_mark.py) once its recipient is bound and before the repeat check,
             # the content preflight, the reply envelope and the approval card, so the card
-            # shows the text that is sent. A body the person typed word for word is theirs.
-            if name in ("send_email", "draft_email", "reply_to_email", "schedule_send"):
+            # shows the text that is sent. A body the person typed word for word, in this
+            # message or an earlier one ("saying ..." before Harbor asked for the address),
+            # is theirs. A forward's note counts; the forwarded original is never touched.
+            if name in ("send_email", "draft_email", "reply_to_email", "schedule_send",
+                        "forward_email"):
                 from service.mail_mark import mark_drafted_mail
-                args = mark_drafted_mail(name, args, said=memory_query)
+                args = mark_drafted_mail(name, args, said=[_message_text(m) for m in messages
+                                                           if m.get("role") == "user"])
 
             fingerprint = _action_fingerprint(name, args)
             from service.tools.registry import _validate_args

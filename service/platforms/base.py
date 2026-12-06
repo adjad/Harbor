@@ -44,6 +44,41 @@ def chat_app_names(conjunction: str = "or") -> str:
     return f"{', '.join(labels[:-1])} {conjunction} {labels[-1]}"
 
 
+# The chat apps Harbor knows but this build leaves out (WhatsApp in a release
+# build), and how the person names them. Empty in a build that has them all.
+LEFT_OUT_APPS = tuple(pid for pid in _APP_LABELS if pid not in PLATFORM_IDS)
+_APP_WORDS = {"whatsapp": r"whats\s?app", "slack": "slack", "discord": "discord"}
+
+
+def _app_pattern(ids) -> str:
+    return r"\b(?:" + "|".join(_APP_WORDS[pid] for pid in ids) + r")\b"
+
+
+def left_out_app_named(text: str) -> str:
+    """The label of a chat app this build leaves out that `text` names
+    ("WhatsApp"), or ""."""
+    import re
+    for pid in LEFT_OUT_APPS:
+        if re.search(_app_pattern((pid,)), str(text or ""), re.I):
+            return _APP_LABELS[pid]
+    return ""
+
+
+def not_in_build(label: str) -> str:
+    """The plain sentence for a chat app this build leaves out."""
+    return f"{label} isn't part of this build of Harbor."
+
+
+def left_out_apps_note() -> str:
+    """For the model, in a build that leaves an app out (empty otherwise):
+    answer that plainly and never send through another app instead."""
+    if not LEFT_OUT_APPS:
+        return ""
+    label = " or ".join(_APP_LABELS[pid] for pid in LEFT_OUT_APPS)
+    return (f" {not_in_build(label)} When the user asks to read or send on {label}, "
+            f"say exactly that and send nothing through another app.")
+
+
 CHANNEL_KINDS = ("dm", "group", "channel")
 
 # What send() may report. "handed_over": the app took the text but gave no
@@ -163,14 +198,15 @@ _CHAT_APP_WORDS = None
 
 
 def names_chat_app(text: str) -> bool:
-    """Whether `text` names WhatsApp, Slack or Discord. send_chat is offered
+    """Whether `text` names one of this build's chat apps (WhatsApp, Slack or
+    Discord; a build without WhatsApp does not count it). send_chat is offered
     only then (or when the conversation is already about that app): a plain
     "text Sam ..." is Messages, never a chat app (model_only.ask_forbidden_tools,
     router.semantic.gated_tool_allowed)."""
     global _CHAT_APP_WORDS
     if _CHAT_APP_WORDS is None:
         import re
-        _CHAT_APP_WORDS = re.compile(r"\b(?:whats\s?app|slack|discord)\b", re.I)
+        _CHAT_APP_WORDS = re.compile(_app_pattern(PLATFORM_IDS), re.I)
     return bool(_CHAT_APP_WORDS.search(str(text or "")))
 
 

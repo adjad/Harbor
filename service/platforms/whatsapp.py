@@ -297,7 +297,8 @@ def erase_left_over() -> bool:
     own copy: the on flag, the stored messages, the chat list and picks, and the
     chat words auto-add kept. Disconnect & erase does the same, but it cannot
     name a platform this build does not list. Nothing in WhatsApp is touched.
-    Blocking; never raises. True when something was erased."""
+    Blocking; never raises. True (and one log line) only when something was
+    erased or the selection still listed WhatsApp."""
     try:
         import json
         import sys
@@ -325,15 +326,22 @@ def erase_left_over() -> bool:
         if not listed and not folder.exists():
             return False
         messages = store._path("whatsapp")
-        for leftover in (_flag_path(), messages, *private_temp_files(messages)):
+        flag = _flag_path()
+        removed = False
+        for leftover in (flag, *private_temp_files(flag), messages, *private_temp_files(messages)):
             try:
                 leftover.unlink()
+                removed = True
             except OSError:
                 pass
         try:
             folder.rmdir()
+            removed = True
         except OSError:
             pass
+        if not (removed or listed):
+            # Only files Harbor never wrote keep the folder: nothing of WhatsApp's to erase.
+            return False
         names.forget("whatsapp")
         try:
             from service.proactive import sources

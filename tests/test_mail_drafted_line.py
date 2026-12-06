@@ -106,7 +106,7 @@ def test_schedule_send_is_marked_only_for_email():
     ("send_message", {"to": "+15550100123", "text": "On my way"}),
     ("draft_message", {"to": "+15550100123", "text": "On my way"}),
     ("send_chat", {"app": "slack", "to": "general", "text": "On my way"}),
-    ("forward_email", {"message_id": "<a@fixture>", "to": ADDRESS, "body": "FYI"}),
+    ("forward_email", {"message_id": "<a@fixture>", "to": ADDRESS, "note": "  "}),  # no note
     ("create_note", {"title": "x", "body": BODY}),
 ])
 def test_messages_chats_and_other_tools_are_untouched(tool, args):
@@ -124,6 +124,35 @@ def test_dictated_text_gets_no_line():
     wrote = mark_drafted_mail("send_email", {"to": ADDRESS, "body": "Hi Sam,\n\nRunning late, start without me."},
                               said=said)
     assert wrote["body"].endswith(LINE)
+
+
+def test_a_forward_note_the_model_wrote_gets_the_line_and_the_original_is_not_touched():
+    args = {"message_id": "<a@fixture>", "to": ADDRESS, "note": "Sam, I'm in, see below."}
+    out = mark_drafted_mail("forward_email", args)
+    assert out["note"] == "Sam, I'm in, see below." + LINE and out is not args
+    assert {k: v for k, v in out.items() if k != "note"} == {"message_id": "<a@fixture>", "to": ADDRESS}
+    # The person's own words for the note stay theirs.
+    said = "forward Dana's email to Sam and say \"I'm in\""
+    assert mark_drafted_mail("forward_email", {**args, "note": "I'm in"}, said=said)["note"] == "I'm in"
+
+
+def test_crlf_is_evened_out_before_the_line_is_added():
+    out = mark_drafted_body("Hi Jo,\r\nSee you.\r\n")
+    assert out == "Hi Jo,\nSee you." + LINE and "\r" not in out
+
+
+@pytest.mark.parametrize("copy", ["Drafted\u00a0with Harbor, an AI assistant.",
+                                  "Drafted with\u202fHarbor,\u2009an AI  assistant",
+                                  "\ufeffDrafted with Harbor, an AI assistant."])
+def test_a_copy_with_odd_spaces_counts_as_the_line(copy):
+    out = mark_drafted_body("Hi\n\n" + copy)
+    assert out == "Hi" + LINE and out.count("Drafted") == 1
+
+
+def test_words_the_person_gave_in_an_earlier_message_get_no_line():
+    said = ['email phone only, subject My week, saying "Thursday at 10 works."', ADDRESS]
+    out = mark_drafted_mail("send_email", {"to": ADDRESS, "body": "Thursday at 10 works."}, said=said)
+    assert out["body"] == "Thursday at 10 works."
 
 
 def test_unmarked_mail_gives_the_models_own_words_back():
@@ -214,6 +243,22 @@ def test_the_ask_loop_leaves_dictated_text_alone(chat):
     assert len(chat.cards.shown) == 1
     assert MAIL_DRAFT_MARK not in chat.cards.shown[0]["preview"]
     assert chat.dispatched[0][1]["body"] == "The report is ready."
+
+
+def test_words_dictated_in_one_turn_and_sent_after_the_address_in_the_next_get_no_line(chat):
+    # Turn 1 words the body; Harbor asks for an address; turn 2 gives only the address.
+    words = "Thursday at 10 works."
+    family = family_for(registry_specs({"send_email": REAL_TOOLS["send_email"]})[0])
+    chat.script = [[tool_call("get_tool_schemas", families=[family], tools=["send_email"])],
+                   [_email_call("Phone Only", "My week", words)], "Unused."]
+    chat.request(f'email phone only, subject My week, saying "{words}"', chat.sid)
+    assert chat.dispatched == []
+    chat.script = [[_email_call(ADDRESS, "My week", words)], "Sent it."]
+    chat.request(ADDRESS, chat.sid)
+    assert len(chat.cards.shown) == 1
+    assert MAIL_DRAFT_MARK not in chat.cards.shown[0]["preview"]
+    assert chat.dispatched == [("send_email", {"to": [ADDRESS], "cc": [], "subject": "My week",
+                                               "body": words})]
 
 
 def test_the_ask_loop_with_the_switch_off_sends_no_line(chat):

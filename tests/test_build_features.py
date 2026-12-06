@@ -126,6 +126,7 @@ OFF_CHILD = textwrap.dedent('''
     (folder / "messages.json").write_text(json.dumps([{"platform": "whatsapp", "channel_id": "chat-1",
                                                        "message_id": "w1", "timestamp": 1, "text": "hi"}]))
     (folder / ".messages.json.abc.tmp").write_text("[]")
+    (folder / ".enabled.def.tmp").write_text("1\\n")        # a flag write cut off by a crash
     slack = {"channels": [{"id": "C100", "label": "#general", "kind": "channel"}], "selected": ["C100"],
              "missing": [], "revision": 2}
     (MOE_DIR / "platforms" / "selection.json").write_text(json.dumps({
@@ -150,7 +151,8 @@ OFF_CHILD = textwrap.dedent('''
     from service.tools import action_tools, chat_tools, short_descriptions
     from service.tools.registry import REGISTRY
     out = {"ids": list(base.PLATFORM_IDS), "or": base.chat_app_names(), "and": base.chat_app_names("and"),
-           "sync_ids": list(sync_status.PLATFORM_SOURCE_IDS), "reason": registry.NOT_CONNECTED_REASON,
+           "whatsapp_source": sync_status.source_status("whatsapp")["state"],
+           "shown": list(sync_status.shown_source_ids()), "reason": registry.NOT_CONNECTED_REASON,
            "adapters": sorted(registry.adapters())}
     text = [registry.NOT_CONNECTED_REASON, acting.ACTIONS["add_chats"],
             short_descriptions.SHORT["view_chats"], short_descriptions.SHORT["send_chat"]]
@@ -183,6 +185,38 @@ OFF_CHILD = textwrap.dedent('''
     out["scrubbed"] = scrubbed
     from service.platforms import whatsapp
     out["second_erase"] = whatsapp.erase_left_over()
+    # A file Harbor never wrote keeps the folder: no erase, no line, on every later start.
+    folder.mkdir()
+    (folder / "stray.dat").write_text("x")
+    out["stray_erase"] = [whatsapp.erase_left_over(), whatsapp.erase_left_over()]
+    out["stray_kept"] = (folder / "stray.dat").is_file()
+
+    # Asked for WhatsApp, with Slack connected: nothing goes out on Slack or Messages.
+    from service import model_only
+    from service.agent import loop
+    from service.safety import intent_guard
+    from service.tools import get_tool
+    chat, message, email = get_tool("send_chat"), get_tool("send_message"), get_tool("send_email")
+    to_slack = {"app": "slack", "to": "Sam", "text": "I'm running late"}
+    to_messages = {"to": "Sam", "text": "I'm running late"}
+    asked = "whatsapp Sam I'm running late"
+    guard = lambda tool, args, prompt, previous="": intent_guard.problem(tool, args, prompt, previous_user=previous)
+    out["guard"] = {
+        "slack": guard(chat, to_slack, asked),
+        "whatsapp_app": guard(chat, {**to_slack, "app": "whatsapp"}, asked),
+        "messages": guard(message, to_messages, asked),
+        "messages_noun": guard(message, to_messages, "send Sam a whatsapp message saying I'm running late"),
+        "email": guard(email, {"to": "sam@example.test", "subject": "Late", "body": "I'm running late"},
+                       "send Sam a whatsapp saying I'm running late"),
+        "yes_after": guard(chat, to_slack, "yes", asked),
+        "on_slack_after": guard(chat, to_slack, "send it on slack", asked),
+        "both_named": guard(chat, to_slack, "whatsapp Sam I'm running late, or slack him if that fails"),
+        "text_too": guard(message, to_messages, "whatsapp Sam I'm running late, or text him"),
+        "slack_only": guard(chat, to_slack, "slack Sam I'm running late"),
+        "text_only": guard(message, to_messages, "text Sam I'm running late"),
+    }
+    out["gate"] = [model_only.chat_send_allowed(asked), model_only.chat_send_allowed("slack Sam I'm running late")]
+    out["system_note"] = "WhatsApp isn't part of this build of Harbor." in loop.SYSTEM
     print("RESULT " + json.dumps(out))
 ''')
 
@@ -201,7 +235,10 @@ def off(tmp_path_factory):
 
 def test_off_lists_and_offers_only_slack_and_discord(off):
     out, _ = off
-    assert out["ids"] == ["slack", "discord"] == out["sync_ids"]
+    assert out["ids"] == ["slack", "discord"]
+    # The sync list keeps its fixed ids (it may not import service.platforms at import time: the
+    # behaviour engine's import fence); WhatsApp is simply never connected, so never shown.
+    assert out["whatsapp_source"] == "disabled" and "whatsapp" not in out["shown"]
     assert out["adapters"] == ["discord", "slack"]
     assert out["or"] == "Slack or Discord" and out["and"] == "Slack and Discord"
     assert out["view_chats_enum"] == ["slack", "discord"] == out["send_chat_enum"]
@@ -237,3 +274,55 @@ def test_off_service_start_erases_harbors_own_whatsapp_copy(off):
     assert app == "WhatsApp" and len(ids) == 1 and ids[0].startswith("chats:")
     assert stderr.count("WhatsApp isn't part of this build: erased Harbor's copy of its chats.") == 1
     assert out["second_erase"] is False                       # nothing left: no second line
+
+
+def test_off_service_start_erases_the_flags_temp_files_and_a_stray_file_logs_nothing(off):
+    out, stderr = off
+    # The cut-off flag write was erased with the rest (the folder is gone).
+    assert out["folder_after_start"] is False
+    assert out["stray_erase"] == [False, False] and out["stray_kept"] is True
+    assert stderr.count("erased Harbor's copy of its chats") == 1
+
+
+def test_off_a_whatsapp_request_is_never_sent_another_way(off):
+    out, _ = off
+    guard = out["guard"]
+    for key in ("slack", "whatsapp_app", "messages", "messages_noun", "email", "yes_after"):
+        assert guard[key] and "NOT run" in guard[key], key
+        assert "WhatsApp isn't part of this build of Harbor." in guard[key], key
+    # The person named the other app too, or never named WhatsApp: untouched.
+    for key in ("on_slack_after", "both_named", "text_too", "slack_only", "text_only"):
+        assert guard[key] is None, (key, guard[key])
+    # "whatsapp" alone no longer offers send_chat; "slack" still does.
+    assert out["gate"] == [False, True]
+    assert out["system_note"] is True
+
+
+def test_a_bundle_that_cannot_be_probed_counts_as_packaged_and_off(tmp_path, monkeypatch):
+    service = mac_bundle(tmp_path, {"whatsapp": True})
+    real = Path.is_file
+
+    def denied(self):
+        if self.name in ("Info.plist", "build-info.json"):
+            raise PermissionError(13, "synthetic")
+        return real(self)
+    monkeypatch.setattr(Path, "is_file", denied)
+    assert build_features.packaged(service) is True
+    assert build_features.decide_whatsapp(service, {}) is False
+    assert build_features.decide_whatsapp(service, {"HARBOR_WHATSAPP": "1"}) is False
+    # A folder too shallow to be a bundle is still a plain checkout.
+    monkeypatch.undo()
+    assert build_features.packaged(Path("/service")) is False
+
+
+def test_on_the_guard_and_the_gate_are_unchanged():
+    if os.environ.get("HARBOR_WHATSAPP", "").strip() == "0":
+        pytest.skip("run with HARBOR_WHATSAPP=0")
+    from service import model_only
+    from service.platforms import base
+    from service.safety import intent_guard
+    from service.tools import get_tool
+    assert base.LEFT_OUT_APPS == () and base.left_out_apps_note() == ""
+    assert model_only.chat_send_allowed("whatsapp Sam I'm running late") is True
+    args = {"app": "slack", "to": "Sam", "text": "I'm running late"}
+    assert intent_guard.problem(get_tool("send_chat"), args, "whatsapp Sam I'm running late") is None

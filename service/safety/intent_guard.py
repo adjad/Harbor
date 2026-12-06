@@ -188,6 +188,44 @@ def _asks_chat_send(text: str, args: dict) -> bool:
     return False
 
 
+# Only in a build that leaves a chat app out (WhatsApp in a release build):
+# the person's words name another way to send. Words like "whatsapp message"
+# name WhatsApp, not Messages, so they are taken out before looking.
+_LEFT_OUT_NOUN = r"\s+(?:te+x+ts?|messages?|msgs?|chats?|dms?)\b"
+_MESSAGES_APP = re.compile(r"\b(?:i\s?message|sms|messages|te+x+t(?:s|ing|ed)?|txt)\b", re.I)
+_MAIL_APP = re.compile(r"\b(?:e-?mail(?:s|ed|ing)?|mail|gmail|inbox)\b", re.I)
+
+
+def _names_send_app(tool, args: dict, text: str) -> bool:
+    """Whether `text` names the app this send goes out on."""
+    from service.platforms import base
+    if tool.category == "chats_send":
+        app = str(args.get("app") or "").strip().casefold()
+        return app in base.PLATFORM_IDS and bool(re.search(base._app_pattern((app,)), text, re.I))
+    for pid in base.LEFT_OUT_APPS:
+        text = re.sub(base._app_pattern((pid,)) + _LEFT_OUT_NOUN, " ", text, flags=re.I)
+    channel = str(args.get("channel") or "").strip().casefold() if tool.category == "scheduled_send" else ""
+    if tool.category == "email_send" or channel == "email":
+        return bool(_MAIL_APP.search(text))
+    return bool(_MESSAGES_APP.search(text))
+
+
+def _left_out_app_asked(tool, args: dict, prompt: str, previous_user: str) -> str:
+    """In a build without WhatsApp: "WhatsApp" when the person asked for it and
+    did not also name the app this send goes out on, else "". The request
+    decides; the previous message only when the request is a bare answer
+    ("yes", "Sam Lee") with no send words of its own."""
+    from service.platforms import base
+    if not base.LEFT_OUT_APPS:
+        return ""
+    texts = [prompt] if _SEND_VERBS.search(prompt or "") or base.names_chat_app(prompt) \
+        else [prompt, previous_user]
+    for text in texts:
+        if label := base.left_out_app_named(text):
+            return "" if _names_send_app(tool, args, text) else label
+    return ""
+
+
 def _answers_send_offer(prompt: str, last_assistant: str, *, chat: bool = False) -> bool:
     """A short reply to the assistant's own question about a send ("Who should
     I text it to?" -> "dad"; "Messages or email?" -> "messages"). `chat`:
@@ -263,6 +301,11 @@ def problem(tool, args: dict, prompt: str, *, previous_user: str = "", last_assi
         return stop("the user asked a question and did not ask for any action",
                     "Answer the question from reads only; offer the action if it would help.")
     kind = _kind(tool, args)
+    if kind == "send" and (left_out := _left_out_app_asked(tool, args, prompt, previous_user)):
+        from service.platforms.base import not_in_build
+        return stop(f"the user asked for {left_out}, and {not_in_build(left_out)[:-1]}",
+                    f'Tell the user in one sentence: "{not_in_build(left_out)}" Do not send it '
+                    f"through another app unless they name that app.")
     if name == "schedule_send":
         # "text Sam at 6pm tonight saying I'm leaving now": a "now" that comes
         # after the send time belongs to the message, not to when it goes.

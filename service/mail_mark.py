@@ -1,13 +1,15 @@
 """The line Harbor adds under mail its model wrote: "Drafted with Harbor, an AI assistant."
 
 IMPORTANT rules:
-- Only mail Harbor's model wrote gets the line: Ask sends, replies and drafts (the agent loop,
-  before the approval card), the Brief reply composer's draft, and proactive "Reply drafted"
-  cards the model wrote. It is added where the text is written, never in the send tools, the
-  outbox, a scheduled-send replay or `send_reviewed_reply`: those carry what the person
-  approved or edited, and the typed task engine sends the person's own words.
-- Never under words the person dictated, never under templates, never in iMessage, SMS or a
-  chat app, and never twice: any copy of the line is taken out before one is added.
+- Only mail Harbor's model wrote gets the line: Ask sends, replies, drafts and a forward's
+  note (the agent loop, before the approval card; the forwarded original is never touched),
+  the Brief reply composer's draft, and proactive "Reply drafted" cards the model wrote. It
+  is added where the text is written, never in the send tools, the outbox, a scheduled-send
+  replay or `send_reviewed_reply`: those carry what the person approved or edited, and the
+  typed task engine sends the person's own words.
+- Never under words the person dictated in any of their messages in the conversation, never
+  under templates, never in iMessage, SMS or a chat app, and never twice: any copy of the
+  line is taken out before one is added.
 - The switch (`mark_mail_drafts` in ~/.moe/mail/settings.json) is ON by default. Only a real
   JSON false turns it off; a missing, unreadable or odd file means on.
 - The line is never learned as the person's style: `strip_mark` is used where sent mail
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Iterable
 
@@ -27,6 +30,7 @@ _KEY = "mark_mail_drafts"
 # Mail tools whose `body` Harbor's model writes in an Ask turn.
 _BODY_TOOLS = frozenset({"send_email", "draft_email", "reply_to_email"})
 _MARK_FOLDED = MAIL_DRAFT_MARK.rstrip(".").casefold()
+_ODD_SPACE = re.compile(r"[\u00a0\u1680\u2000-\u200b\u202f\u205f\u3000\ufeff]")
 _QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"',
                          "«": '"', "»": '"'})
 
@@ -76,8 +80,9 @@ def status() -> dict:
 # --- the line -------------------------------------------------------------------------
 
 def is_mark_line(line: str) -> bool:
-    """A whole line that is the mark: any case, spaces around it, its full stop optional."""
-    return str(line or "").strip().rstrip(".").casefold() == _MARK_FOLDED
+    """A whole line that is the mark: any case, spaces around it or odd spaces inside it (a
+    no-break space), its full stop optional."""
+    return " ".join(_ODD_SPACE.sub(" ", str(line or "")).split()).rstrip(".").casefold() == _MARK_FOLDED
 
 
 def strip_mark(text: str) -> str:
@@ -101,7 +106,8 @@ def mark_drafted_body(body: str) -> str:
     taken out first, so the line can never appear twice."""
     if not isinstance(body, str) or not body.strip() or not enabled():
         return body
-    kept = strip_mark(body).rstrip()
+    # One kind of line ending, so the added line matches the text above it.
+    kept = strip_mark(body.replace("\r\n", "\n")).rstrip()
     if not kept.strip():
         return kept
     return f"{kept}\n\n{MAIL_DRAFT_MARK}"
@@ -126,6 +132,9 @@ def is_dictated(body: str, said: str | Iterable[str] | None) -> bool:
 def _body_field(tool: str, args: dict) -> str | None:
     if tool in _BODY_TOOLS:
         return "body"
+    if tool == "forward_email":
+        # The note goes above the forwarded original, which is never changed.
+        return "note"
     if tool == "schedule_send" and str(args.get("channel") or "").strip().lower() == "email":
         # schedule_send reads `body or text`.
         return "body" if str(args.get("body") or "").strip() else "text"
@@ -135,9 +144,9 @@ def _body_field(tool: str, args: dict) -> str | None:
 def mark_drafted_mail(tool: str, args: dict, *, said: str | Iterable[str] | None = None) -> dict:
     """A mail tool call's arguments with the mark under its body, as a new dict.
 
-    Only send_email, draft_email, reply_to_email and schedule_send with channel "email".
-    Every other tool, a blank body, or a body found word for word in `said` (the person's own
-    messages) comes back unchanged. With the switch off the body only loses any copy of the
+    Only send_email, draft_email, reply_to_email, forward_email's note and schedule_send with
+    channel "email". Every other tool, a blank body, or a body found word for word in `said`
+    (the person's own messages) comes back unchanged. With the switch off the body only loses any copy of the
     line the model wrote itself."""
     if not isinstance(args, dict):
         return args

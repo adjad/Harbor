@@ -10,7 +10,8 @@ Contents/Resources/build-info.json and HarborWhatsAppEnabled in Info.plist).
   beside it, found the way service/personal_style.py finds it, or the
   build-info.json a packaged Mac or Linux build writes beside backend/, where
   service/diagnostics.py reads it): on only when build-info.json says
-  "whatsapp": true. Anything unreadable is off. The environment is ignored, so
+  "whatsapp": true. Anything unreadable is off, and so is a layout that
+  cannot be probed. The environment is ignored, so
   launching a packaged Harbor with a variable cannot turn WhatsApp on.
 - A source checkout and the tests: on, unless HARBOR_WHATSAPP=0.
 
@@ -37,18 +38,32 @@ def packaged(service_dir: Path | None = None) -> bool:
     Contents/Resources/backend/service (Contents/Info.plist three levels up) or
     a build whose build-info.json is beside backend/ (Mac Resources/, Linux
     lib/harbor/)."""
-    root = service_dir or _service_dir()
+    return _packaged(service_dir or _service_dir()) is not False
+
+
+def _packaged(root: Path) -> bool | None:
+    """True or False when the layout could be read; None when probing it failed.
+    A folder too shallow to hold a bundle is plainly not one."""
     try:
-        return (root.parents[2] / "Info.plist").is_file() or (root.parents[1] / "build-info.json").is_file()
-    except (IndexError, OSError):
+        contents, resources = root.parents[2], root.parents[1]
+    except IndexError:
         return False
+    try:
+        return (contents / "Info.plist").is_file() or (resources / "build-info.json").is_file()
+    except OSError:
+        return None
 
 
 def decide_whatsapp(service_dir: Path | None = None, environ=None) -> bool:
     """The answer whatsapp_enabled() keeps, worked out afresh (tests call this
-    with a scratch tree)."""
+    with a scratch tree). Only a clean "neither marker is there" reaches the
+    environment: a layout that cannot be probed counts as a packaged build with
+    an unreadable build-info, so off."""
     root = service_dir or _service_dir()
-    if packaged(root):
+    found = _packaged(root)
+    if found is None:
+        return False
+    if found:
         try:
             info = json.loads((root.parents[1] / "build-info.json").read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001 - missing or unreadable: not in this build
