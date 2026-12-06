@@ -71,6 +71,17 @@ struct AskShortcutChecks {
               "⌃ alone with a character key edits text")
         check(refusal(kVK_Space, optionKey) == nil && refusal(kVK_F6, controlKey) == nil,
               "⌥ or ⌃ alone is fine with Space and function keys")
+        // The editing and navigation keys are every app's text editing too: ⌥⌫ deletes a word,
+        // ⌥← and ⌥→ move by word, ⌃⇥ changes tab.
+        for code in [kVK_Delete, kVK_ForwardDelete, kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow,
+                     kVK_Tab, kVK_Return, kVK_Home, kVK_End, kVK_PageUp, kVK_PageDown] {
+            check(refusal(code, optionKey) == .typesText && refusal(code, controlKey) == .typesText
+                  && refusal(code, optionKey | shiftKey) == .typesText && refusal(code, controlKey | shiftKey) == .typesText,
+                  "⌥ or ⌃ alone with an editing key is refused: \(code)")
+            check(refusal(code, cmdKey | optionKey) == nil && refusal(code, controlKey | optionKey) == nil
+                  && refusal(code, cmdKey | controlKey) == nil && refusal(code, cmdKey | shiftKey) == nil,
+                  "an editing key with ⌘ or two of ⌥ ⌃ is accepted: \(code)")
+        }
         for why in [AskShortcut.Refusal.needsModifier, .commandAlone, .unsupportedKey, .harborUses("Look"), .typesText] {
             check(!why.note.isEmpty && why.note.count < 80, "A short inline note: \(why)")
         }
