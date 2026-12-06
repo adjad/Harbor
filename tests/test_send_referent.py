@@ -991,7 +991,8 @@ def test_other_requests_with_a_second_clause_read_as_before(prompt, sends):
 # A word after "this" or "that" that only begins like "to", "on", "by", "with"
 # or "through" ("tool", "onboarding", "bypass", "withdrawal", "to-do") is no
 # destination. The words a send goes on with ("today", "too", "one", "only",
-# "onto", "without") read as before.
+# "onto", "without", "towards"), stretched or misspelt too ("pleaseee",
+# "tommorow"), read as before.
 WORD_AFTER_THE_POINTER = [
     ("send this tool to Sam", False), ("send that total to my wife", False),
     ("forward that onboarding email to Sam", False), ("email that tour schedule to mom", False),
@@ -1022,6 +1023,12 @@ WORD_AFTER_THE_POINTER = [
     ("send this too please", True), ("send the plan to mom", True), ("send what you said to Robin", True),
     ("forward what you told me tomorrow", True), ("send this within 5 minutes to Sam", True),
     ("send this one to Sam too", True), ("send this to-morrow", True),
+    ("send this towards Robin", True), ("send that toward Sam", True), ("send this tomorow", True),
+    ("send this tommorow", True), ("send this tommorrow", True), ("send this tomrrow", True),
+    ("send this tonigt", True), ("send this pleaseee", True), ("send this pleasee to Sam", True),
+    ("send this tooo", True), ("send that to dad toooo", True),
+    ("send this towel to Sam", False), ("send this tomb photo to mom", False),
+    ("send this tomatillo recipe to mom", False), ("send this tonic recipe to Robin", False),
 ]
 
 
