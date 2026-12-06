@@ -204,7 +204,11 @@ def _tidy(value: float) -> str:
 # request, and not valid Python until it is rewritten.
 _PCT_OF_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent)\s+of\s+"
     r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)", re.I)
-_PCT_BARE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+# A % between two numbers, spaced on both sides or on neither ("17 % 5",
+# "10%3", "17 % -5"), is modulo. One written onto its number ("20%", "50% - 5")
+# is a percentage.
+_PCT_SIGN = r"(?:%(?!\d)|\s+%(?!\s*-?\d))"
+_PCT_BARE_RE = re.compile(r"(\d+(?:\.\d+)?)" + _PCT_SIGN)
 # "64.50 + 20%" is a total with a tip: 64.50 * 1.2, as on any calculator,
 # not 64.50 + 0.2. Only a lone number or bracketed group counts as the base;
 # a percentage added to anything longer is refused rather than guessed.
@@ -214,7 +218,7 @@ _PCT_ADD_RE = re.compile(
     r"|\([^()]*\))" + _PCT_OP + r"(\d+(?:\.\d+)?)\s*(?:%|percent\b)"
     r"(?=\s*(?:$|[,)]))", re.I)
 _PCT_ADD_UNCLEAR_RE = re.compile(
-    r"(?<=[\d)])" + _PCT_OP + r"(?:\d+(?:\.\d+)?|\.\d+)\s*(?:%|percent\b)", re.I)
+    r"(?<=[\d)])" + _PCT_OP + r"(?:\d+(?:\.\d+)?|\.\d+)(?:" + _PCT_SIGN + r"|\s*percent\b)", re.I)
 
 # People say "15 times 32" as often as "15*32", and the model relays it
 # verbatim. Rewritten BEFORE parsing rather than taught to the parser, so the
@@ -224,10 +228,10 @@ _PCT_ADD_UNCLEAR_RE = re.compile(
 # longest-first so "divided" can't match on its own and strand the "by".
 _WORD_OPS = {
     "divided by": "/", "multiplied by": "*", "times": "*", "plus": "+",
-    "minus": "-", "over": "/", "x": "*",
+    "minus": "-", "over": "/", "modulo": "%", "mod": "%", "x": "*",
 }
 _WORD_OPS_RE = re.compile(
-    r"\b(?:divided\s+by|multiplied\s+by|times|plus|minus|over|x)\b", re.I)
+    r"\b(?:divided\s+by|multiplied\s+by|times|plus|minus|over|(?:modulo|mod)(?!\s*\()|x)\b", re.I)
 
 
 @register(

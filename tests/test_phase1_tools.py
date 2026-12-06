@@ -148,6 +148,32 @@ def test_calculate() -> None:
         check(f"{expr!r} has no real result",
               got.startswith("(error") and "no real result" in got and "j" not in got, f"got {got!r}")
 
+    print("\n  a % between two numbers is modulo; one written onto its number is a percentage")
+    # Every "N % M" was rewritten to "(N/100) M" and refused as unreadable, and
+    # "17 % -5" came back as 0.17 - 5.
+    for expr, want in [("17 % 5", "2"), ("10%3", "1"), ("2026 % 4", "2"), ("10 %3", "1"),
+                       ("17  %  5", "2"), ("17 mod 5", "2"), ("17 modulo 5", "2"),
+                       ("100 - 17 % 5", "98"), ("10 + 3 % 2", "11"), ("17 % -5", "-3"),
+                       ("2.5 % 1", "0.5"), ("(17 % 5) * 2", "4"), ("17 % 5, 10 % 3", "2, 1"),
+                       ("1,200 % 7", "3"),
+                       # unchanged
+                       ("20% of 250", "50"), ("50%", "0.5"), ("64.50 + 20%", "77.4"),
+                       ("50% - 5", "-4.5"), ("50% -5", "-4.5"), ("50%-5", "-4.5"),
+                       ("50 % - 5", "-4.5"), ("50 %", "0.5"), ("20%*3", "0.6"), ("50 % * 2", "1"),
+                       ("15 percent of 80", "12"), ("(17+3) % 5", "0"), ("(120+35) + 20%", "186"),
+                       ("100 - 15%", "85"), ("20% of 100, 30% of 200", "20, 60"), ("100 + 20 %", "120"),
+                       ("50% * 3", "1.5"), ("3 * 20%", "0.6"), ("20% + 5", "5.2"), ("12.5%", "0.125"),
+                       ("(50%)", "0.5"), ("sqrt(16) % 3", "1"), ("pi % 1", "0.1415926536"),
+                       ("20 % of 250", "50"), ("17 % +5", "5.17")]:
+        got = calculate(expr)
+        check(f"{expr!r} = {want}", got == want, f"got {got!r}")
+    for expr, why in [("10 % 0", "division by zero"), ("20% 250", "couldn't read"),
+                      ("20%(250)", "isn't available"), ("7 % (2)", "isn't available"),
+                      ("100 + 20% * 3", "percentage of"), ("50%.5", "couldn't read"),
+                      ("mod(17, 5)", "mod isn't available")]:
+        got = calculate(expr)
+        check(f"{expr!r} is refused ({why})", got.startswith("(error") and why in got, f"got {got!r}")
+
 
 def test_conversions() -> None:
     print("\nunit conversion")
