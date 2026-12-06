@@ -395,6 +395,7 @@ struct OverlayView: View {
                     .padding(.top, 8)
             }
             if model.serviceDown { serviceDownCard }
+            AskKeyTakenNotice { model.openSettings(section: .general) }
             MemoryReviewNotice()
             NudgeStack(model: model)
             promptArea(tab)

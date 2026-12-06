@@ -1438,9 +1438,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         reportAskKeys()
     }
 
+    private var hotKeysPaused = false
+
     private func reportAskKeys() {
         AskShortcutCenter.shared.report(current: askShortcut, askRegistered: hotKey?.registered ?? false,
-                                        voiceRegistered: voiceHotKey?.registered ?? false)
+                                        voiceRegistered: voiceHotKey?.registered ?? false, paused: hotKeysPaused)
     }
 
     /// Settings › General recorded a new Ask key: the old pair goes and the new
@@ -1476,6 +1478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// While Settings records a key, every Harbor hot key lets go, so the press
     /// reaches the recorder instead of opening Ask (or Look, or Search).
     private func pauseHotKeys(_ paused: Bool) {
+        hotKeysPaused = paused
         for key in [hotKey, voiceHotKey, lookHotKey, searchHotKey].compactMap({ $0 }) {
             if paused { key.unregister() } else { key.register() }
         }
