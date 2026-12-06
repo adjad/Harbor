@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import CryptoKit
 import Foundation
 import Network
 import CoreFoundation
@@ -1851,6 +1852,7 @@ final class MailReader {
 
     private func postEmptyAccounts(readSource: String) {
         markHeadersCompleted()
+        laneAcks.clear("email_headers")
         let endpoint = HarborClient.baseURL.appendingPathComponent("assistant/sync/emails")
         historyState.publishEmptyInventory {
             // Zero accounts is a complete, empty read, not a failure. It is
@@ -1897,6 +1899,9 @@ final class MailReader {
         if let junk { payload["junk_headers"] = junk }
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         if history != nil {
+            // The history path keeps its own generation logic, untouched; it is
+            // never skipped and never acknowledged, so the next post is a full one.
+            laneAcks.clear("email_headers")
             if !historyState.replace(generation: historyGeneration, enqueue: {
                 URLSession.shared.dataTask(with: req).resume()
             }) {
@@ -1906,7 +1911,21 @@ final class MailReader {
                 req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
                 URLSession.shared.dataTask(with: req).resume()
             }
+        } else if available {
+            // The same headers, folders and Junk as the last acknowledged full post,
+            // read the same way: send their hash with this read's diagnostics and
+            // addresses, and the full post only if the service doesn't apply it.
+            let hash = LaneAcks.hash([("headers", headers), ("folder_headers", folders), ("junk_headers", junk)])
+            let kind = "read_source:" + readSource
+            if laneAcks.fresh("email_headers", hash: hash, kind: kind, now: Date()) {
+                var unchanged: [String: Any] = ["lane": "email_headers", "hash": hash,
+                                                "diagnostics": payload["diagnostics"] ?? [String: Any]()]
+                if let addresses = payload["account_addresses"] { unchanged["account_addresses"] = addresses }
+                if postUnchanged(unchanged, lane: "email_headers") { return }
+            }
+            postAcked(req, lane: "email_headers", hash: hash, kind: kind)
         } else {
+            laneAcks.clear("email_headers")
             URLSession.shared.dataTask(with: req).resume()
         }
     }
@@ -1917,7 +1936,120 @@ final class MailReader {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["raw": raw, "raw_coverage": coverage])
-        URLSession.shared.dataTask(with: req).resume()
+        // An empty body (no accounts, a failed scan) is small: always sent in full.
+        guard !raw.isEmpty else {
+            laneAcks.clear("email_raw")
+            URLSession.shared.dataTask(with: req).resume()
+            return
+        }
+        // Same bodies as the last acknowledged full post: send their hash and this
+        // scan's coverage (the service applies the coverage as sent).
+        let hash = LaneAcks.hash([("raw", raw)])
+        if laneAcks.fresh("email_raw", hash: hash, kind: "raw", now: Date()),
+           postUnchanged(["lane": "email_raw", "hash": hash, "raw_coverage": coverage], lane: "email_raw") {
+            return
+        }
+        postAcked(req, lane: "email_raw", hash: hash, kind: "raw")
+    }
+
+    // MARK: - Unchanged-content skip (POST /assistant/sync/unchanged)
+
+    private let laneAcks = LaneAcks()
+
+    /// A full post whose HTTP 200 makes `hash` the lane's acknowledged content;
+    /// any other outcome clears it. The request itself is sent exactly as before.
+    private func postAcked(_ req: URLRequest, lane: String, hash: String, kind: String) {
+        let posted = Date()
+        URLSession.shared.dataTask(with: req) { [weak self] _, response, error in
+            if error == nil, (response as? HTTPURLResponse)?.statusCode == 200 {
+                self?.laneAcks.record(lane, hash: hash, kind: kind, at: posted)
+            } else {
+                self?.laneAcks.clear(lane)
+            }
+        }.resume()
+    }
+
+    /// POST /assistant/sync/unchanged and wait for the answer (the scans post from
+    /// a utility queue inside their claimScan window, so a fallback full post is
+    /// still sent before the next scan can post). True only for HTTP 200 with
+    /// "applied": true; an older service (404), another hash, an error or a
+    /// timeout is false, and the caller sends the full post. Never waits on main.
+    private func postUnchanged(_ body: [String: Any], lane: String) -> Bool {
+        guard !Thread.isMainThread else { return false }
+        let url = HarborClient.baseURL.appendingPathComponent("assistant/sync/unchanged")
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // The service is local: a slow answer is treated as no answer, and the full post follows.
+        req.timeoutInterval = 10
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        let done = DispatchSemaphore(value: 0)
+        let answer = LaneAcks.Answer()
+        URLSession.shared.dataTask(with: req) { data, response, error in
+            if error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let data,
+               let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               reply["applied"] as? Bool == true {
+                answer.set(true)
+            }
+            done.signal()
+        }.resume()
+        _ = done.wait(timeout: .now() + 12)
+        let applied = answer.value
+        if !applied { laneAcks.clear(lane) }
+        return applied
+    }
+
+    /// Per lane ("email_headers", "email_raw"): the hash of the last full post the
+    /// service answered with HTTP 200, the kind of read it came from, and when.
+    /// A skip is offered only for the same hash and kind within `fullPostInterval`
+    /// of that post, so a full post still goes out at least hourly. Kept inside
+    /// this file (not shared with MessagesReader's SyncLaneHash) so the spliced
+    /// native Mail flow checks compile on their own.
+    final class LaneAcks {
+        static let fullPostInterval: TimeInterval = 3600
+
+        private struct Ack { let hash: String; let kind: String; let at: Date }
+        private let lock = NSLock()
+        private var acks: [String: Ack] = [:]
+
+        final class Answer {
+            private let lock = NSLock()
+            private var applied = false
+            func set(_ value: Bool) { lock.lock(); applied = value; lock.unlock() }
+            var value: Bool { lock.lock(); defer { lock.unlock() }; return applied }
+        }
+
+        func fresh(_ lane: String, hash: String, kind: String, now: Date) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard let ack = acks[lane], ack.hash == hash, ack.kind == kind else { return false }
+            let age = now.timeIntervalSince(ack.at)
+            return age >= 0 && age < Self.fullPostInterval
+        }
+
+        func record(_ lane: String, hash: String, kind: String, at: Date) {
+            lock.lock(); acks[lane] = Ack(hash: hash, kind: kind, at: at); lock.unlock()
+        }
+
+        func clear(_ lane: String) {
+            lock.lock(); acks[lane] = nil; lock.unlock()
+        }
+
+        /// Same definition as service/tools/sync_lanes.py and SyncLaneHash
+        /// (MessagesReader.swift): sha256 over the UTF-8 bytes of, for each field
+        /// sent (nil = not sent), name + U+001F + value + U+001E; lowercase hex.
+        /// [("lines", "V2 | 1 | U | chat:1 | Ann | Ann: hi \u{2615}")]
+        /// -> d18070c797ed18b736d07292e417bf0eadfaa06e0b2e0c97dbabfdba51b35cf5
+        static func hash(_ fields: [(String, String?)]) -> String {
+            var hasher = SHA256()
+            for (name, value) in fields {
+                guard var text = value else { continue }
+                hasher.update(data: Data(name.utf8))
+                hasher.update(data: Data([0x1F]))
+                text.withUTF8 { hasher.update(bufferPointer: UnsafeRawBufferPointer($0)) }
+                hasher.update(data: Data([0x1E]))
+            }
+            return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        }
     }
 
     private func post(history: String) {
@@ -1935,6 +2067,7 @@ final class MailReader {
         // Unavailable is terminal too — the history walk must not wait on a read
         // that already reported it can't happen.
         markHeadersCompleted()
+        laneAcks.clear("email_headers")
         let url = HarborClient.baseURL.appendingPathComponent("assistant/sync/emails")
         var req = URLRequest(url: url)
         req.httpMethod = "POST"

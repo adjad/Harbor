@@ -1,5 +1,6 @@
 import Foundation
 import CoreFoundation
+import CryptoKit
 import Dispatch
 
 // Production reads Internet Accounts (MailDBReader.swift); these flows never do.
@@ -138,6 +139,12 @@ final class Reader {
 
 @main struct NativeMailIdentityFlowChecks {
     static func main() throws {
+        // POST /assistant/sync/unchanged: the production Mail lane hash agrees with
+        // service/tools/sync_lanes.py (VECTOR_HEX) and MessagesReader's SyncLaneHash.
+        precondition(Reader.LaneAcks.hash([("lines", "V2 | 1 | U | chat:1 | Ann | Ann: hi \u{2615}")])
+                     == "d18070c797ed18b736d07292e417bf0eadfaa06e0b2e0c97dbabfdba51b35cf5")
+        precondition(Reader.LaneAcks.hash([("headers", "a"), ("folder_headers", nil), ("junk_headers", "")])
+                     == "3ffbf6093f02b02bb6edd6307d9705d09424cf0413cfb6b4c5a399f543999838")
         var results: [[String: Any]] = []
         for which in ["success", "empty", "duplicate", "unavailable", "failed", "partial",
                       "closed_index", "closed_failed_index", "closed_empty", "closed_during_header",

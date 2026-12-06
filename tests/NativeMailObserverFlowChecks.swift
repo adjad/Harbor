@@ -1,5 +1,6 @@
 import Foundation
 import CoreFoundation
+import CryptoKit
 import Dispatch
 
 // Production reads Internet Accounts (MailDBReader.swift); these flows never do.

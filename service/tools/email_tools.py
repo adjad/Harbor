@@ -1539,6 +1539,7 @@ def cache_raw_emails(raw: str, coverage: dict | None = None) -> None:
         if (candidate.failed_accounts or candidate.failed_account_ids) and not candidate.accounts:
             _raw_reference_scan = {**scan, "synced_at": stamp, "complete": False}
             _raw_mail_snapshot = snapshot
+            _remember_raw_lane(None)
             return  # Preserve old display bytes, never their complete provenance.
         # Display bytes merge in Gmail rows; the evidence snapshot above stays
         # Mail-only (task evidence/references address Mail messages).
@@ -1549,6 +1550,7 @@ def cache_raw_emails(raw: str, coverage: dict | None = None) -> None:
         _raw_reference_scan = {**scan, "synced_at": stamp,
                                "decode_complete": candidate.decode_complete}
         _raw_mail_snapshot = snapshot  # Atomic body + identity + coverage publication.
+        _remember_raw_lane(raw)
         _persist_composed_sources()
         if snapshot.complete:
             _raw_publication.publish()
@@ -1627,6 +1629,7 @@ def _purge_raw_if_expired(*, persist: bool = True) -> None:
         if _swift_raw and not receipt(_native_raw_at):
             _raw_publication.withdraw()
             _swift_raw = ""
+            _remember_raw_lane(None)  # Expired bodies are never replayed, nor kept for it.
             _native_raw_at = 0.0
             _raw_mail_snapshot = None
             changed = True
@@ -2252,6 +2255,85 @@ def cache_junk_headers(text: str) -> None:
     global _swift_junk, _swift_junk_at
     _swift_junk = str(text or "")
     _swift_junk_at = time.time()
+
+
+# POST /assistant/sync/unchanged (service/tools/sync_lanes.py). What the last
+# full /assistant/sync/emails post of THIS process carried for each native lane,
+# kept as the very str objects the caches hold (no copy), with the hash the
+# service computed itself. Memory only: a restart forgets them, so the app's
+# next post after a restart is always a full one. A record is replayable only
+# while every cache still holds those same objects, so any other writer (the
+# raw TTL purge, a later full post) retires it; the purge also drops it.
+_header_lane: tuple[str, dict[str, str]] | None = None
+_raw_lane: tuple[str, str] | None = None
+
+
+def _native_lane_value(field: str) -> str:
+    return {"headers": _swift_headers, "folder_headers": _swift_folders,
+            "junk_headers": _swift_junk}[field]
+
+
+def remember_header_lane(body: dict) -> None:
+    """After a full /assistant/sync/emails post was applied: when it carried any
+    email_headers field (with or without history), the lane's record becomes
+    exactly that body's lane fields. Called with the same body the handler just
+    applied; a value the caches did not adopt as that very object clears it."""
+    global _header_lane
+    from service.tools.sync_lanes import LANE_FIELDS, lane_hash
+    names = [name for name in LANE_FIELDS["email_headers"] if name in body]
+    if not names:
+        return
+    fields = {name: str(body.get(name) or "") for name in names}
+    if any(_native_lane_value(name) is not value for name, value in fields.items()):
+        _header_lane = None
+        return
+    previous = _header_lane
+    if (previous is not None and list(previous[1]) == names
+            and all(previous[1][name] is fields[name] for name in names)):
+        return  # A replay of the record itself: same objects, same hash.
+    digest = lane_hash((name, fields[name]) for name in names)
+    _header_lane = (digest, fields) if digest else None
+
+
+def header_lane_fields(content_hash: str) -> dict[str, str] | None:
+    """The fields to replay for an email_headers unchanged body, or None."""
+    import hmac
+    record = _header_lane
+    if record is None or not hmac.compare_digest(record[0], content_hash):
+        return None
+    if any(_native_lane_value(name) is not value for name, value in record[1].items()):
+        return None
+    return dict(record[1])
+
+
+def _remember_raw_lane(raw: str | None) -> None:
+    """cache_raw_emails adopted `raw` as the native bodies (None: it did not)."""
+    global _raw_lane
+    if raw is None:
+        _raw_lane = None
+        return
+    if _raw_lane is not None and _raw_lane[1] is raw:
+        return
+    from service.tools.sync_lanes import lane_hash
+    digest = lane_hash((("raw", raw),))
+    _raw_lane = (digest, raw) if digest else None
+
+
+def raw_lane_value(content_hash: str) -> str | None:
+    """The bodies to replay for an email_raw unchanged body, or None."""
+    import hmac
+    record = _raw_lane
+    if (record is None or not hmac.compare_digest(record[0], content_hash)
+            or _swift_raw is not record[1]):
+        return None
+    return record[1]
+
+
+def forget_sync_lanes() -> None:
+    """Drop both mail lane records (the next post from the app is a full one)."""
+    global _header_lane, _raw_lane
+    _header_lane = None
+    _raw_lane = None
 
 
 def junk_rows(*, since_ts: float | None = None) -> list[dict]:

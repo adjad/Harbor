@@ -5172,6 +5172,10 @@ async def assistant_sync_emails(body: dict[str, Any]) -> dict[str, Any]:
         # 5-min) or "raw" (recent, 15-min).
         if "history" in body:
             cache_history_headers(str(body.get("history") or ""))
+        # What POST /assistant/sync/unchanged may replay for the email_headers
+        # lane (the raw lane is recorded by cache_raw_emails itself).
+        from service.tools.email_tools import remember_header_lane
+        remember_header_lane(body)
         # The user's own account addresses — identity ground truth used by
         # identity.py (brief.py, the summarizer tools) to tell the user's own
         # outgoing mail apart from mail sent to them.
@@ -5330,6 +5334,59 @@ async def assistant_sync_messages(body: dict[str, Any]) -> dict[str, Any]:
                    reason=str(diag.get("reason") or ""),
                    kind=str(diag.get("reason_kind") or ""))
     return {"ok": True}
+
+
+@app.post("/assistant/sync/unchanged")
+async def assistant_sync_unchanged(body: dict[str, Any]) -> dict[str, Any]:
+    """The Mac app read Messages or Mail again and got exactly what it last
+    posted: {"lane": "messages" | "email_headers" | "email_raw", "hash": sha256
+    hex (service/tools/sync_lanes.py), ...}. When this process received that
+    content through the full-post handler and computed that very hash itself,
+    the receipt is replayed exactly as if the app had posted the same content
+    again, and the answer is {"applied": true}; otherwise nothing changes and
+    the app sends the full post. A new path on purpose: an older service
+    answers 404 and the app falls back, and no old handler can misread it.
+
+    Per lane, the rest of the body is what the full post would have carried
+    beside the content:
+    - messages: "diagnostics" (a successful read: available true).
+    - email_headers: "diagnostics", and "account_addresses" when the app sends it.
+    - email_raw: "raw_coverage" (the scan's coverage object, applied as sent)."""
+    from service.tools.sync_lanes import HEX_RE, LANE_FIELDS
+    lane, content_hash = body.get("lane"), body.get("hash")
+    allowed = {"messages": {"diagnostics"}, "email_headers": {"diagnostics", "account_addresses"},
+               "email_raw": {"raw_coverage"}}
+    if (lane not in LANE_FIELDS or not isinstance(content_hash, str) or not HEX_RE.fullmatch(content_hash)
+            or not set(body) - {"lane", "hash"} <= allowed[lane]):
+        raise HTTPException(status_code=422, detail="lane, hash or fields are not valid")
+    if lane == "email_raw":
+        if not isinstance(body.get("raw_coverage"), dict):
+            raise HTTPException(status_code=422, detail="raw_coverage must be an object")
+    elif not isinstance(body.get("diagnostics"), dict):
+        raise HTTPException(status_code=422, detail="diagnostics must be an object")
+    if lane == "messages":
+        from service.tools.imessage_tools import replay_messages_receipt
+        if body["diagnostics"].get("available") is not True:
+            return {"ok": True, "applied": False}
+        return {"ok": True, "applied": replay_messages_receipt(content_hash)}
+    from service.tools import email_tools
+    if lane == "email_headers":
+        fields = email_tools.header_lane_fields(content_hash)
+        if fields is None:
+            return {"ok": True, "applied": False}
+        replay: dict[str, Any] = {**fields, "diagnostics": body["diagnostics"]}
+        if "account_addresses" in body:
+            replay["account_addresses"] = body["account_addresses"]
+    else:
+        raw = email_tools.raw_lane_value(content_hash)
+        if raw is None:
+            return {"ok": True, "applied": False}
+        replay = {"raw": raw, "raw_coverage": body["raw_coverage"]}
+    # The same handler, the same strings: every freshness stamp, generation,
+    # availability, publication and the off-loop persistence behave as after
+    # the full post.
+    await assistant_sync_emails(replay)
+    return {"ok": True, "applied": True}
 
 
 @app.delete("/assistant/commitments/{cid}")

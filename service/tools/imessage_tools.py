@@ -427,6 +427,12 @@ _snapshot_captured_at = 0.0
 _publication_authority = Authority("native-messages")
 _publication_expires_monotonic = 0.0
 _issued_snapshot = None
+# The receipt POST /assistant/sync/unchanged may replay: (the exact `_lines`
+# object a successful current-launch cache_messages stored, its lane hash —
+# service/tools/sync_lanes.py). None when nothing is replayable: before the
+# first successful post of this process (a restored cache never counts), after
+# any failed, empty or stale read. Holds the same str as `_lines`: no copy.
+_lane_receipt: tuple[str, str] | None = None
 
 
 @mutating
@@ -434,11 +440,15 @@ def cache_messages(lines: str, available: bool, reason: str = "", kind: str = ""
     kind = kind if not available and kind in _READ_FAILURE_KINDS else ""
     if kind == "full_disk_access":
         reason = FULL_DISK_ACCESS_REASON
+    # Hashed before the lock: the lock guards state, not this pure computation.
+    from service.tools.sync_lanes import lane_hash
+    digest = lane_hash((("lines", lines),)) if available and lines else None
     with _snapshot_lock:
         global _lines, _available, _unavailable_reason, _unavailable_kind, _sync_completed
         global _snapshot_generation, _snapshot_captured_at, _publication_expires_monotonic, _issued_snapshot
-        global _records_memo, _digits_blob, _stale_since, _stale_reason
+        global _records_memo, _digits_blob, _stale_since, _stale_reason, _lane_receipt
         _publication_authority.withdraw()
+        _lane_receipt = None
         now = time.time()
         if (not available and kind in _TRANSIENT_READ_FAILURE_KINDS and _available and _sync_completed
                 and 0 <= now - _snapshot_captured_at <= _STALE_GRACE_SECONDS):
@@ -463,6 +473,7 @@ def cache_messages(lines: str, available: bool, reason: str = "", kind: str = ""
         _sync_completed = True
         _publication_expires_monotonic = time.monotonic()+600
         body = _lines
+        generation = _snapshot_generation
     # Only a successful read is persisted; failed reads preserve the disk cache.
     # Unready while persistence runs; no source lock is held across file I/O.
     if available and body:
@@ -470,6 +481,47 @@ def cache_messages(lines: str, available: bool, reason: str = "", kind: str = ""
     with _snapshot_lock:
         if available:
             _publication_authority.publish()
+            # Replayable only while this very publication is still the current one.
+            if digest and _lines is body and _snapshot_generation == generation:
+                _lane_receipt = (body, digest)
+
+
+@mutating
+def replay_messages_receipt(content_hash: str) -> bool:
+    """POST /assistant/sync/unchanged for the messages lane: the app read the
+    same lines again. When this process's last successful post had exactly that
+    content (the hash the service computed itself), apply it again as
+    cache_messages(lines, available=True) would, except that the parse memo is
+    kept (it is keyed on the identity of `_lines`, which does not change; the
+    memo compares contacts itself), the digits blob follows the new generation,
+    and nothing is written to disk (those bytes are already there). Returns
+    False, changing nothing, for any other state: no current-launch receipt, a
+    failed, empty or stale read, or a different hash."""
+    global _snapshot_generation, _snapshot_captured_at, _publication_expires_monotonic, _issued_snapshot
+    global _digits_blob, _stale_since, _stale_reason, _unavailable_reason, _unavailable_kind
+    import hmac
+    with _snapshot_lock:
+        receipt = _lane_receipt
+        if (receipt is None or not isinstance(content_hash, str)
+                or not hmac.compare_digest(receipt[1], content_hash)
+                or receipt[0] is not _lines or not _lines
+                or _available is not True or _sync_completed is not True or _stale_since):
+            return False
+        _publication_authority.withdraw()
+        previous = _snapshot_generation
+        _stale_since, _stale_reason = 0.0, ""
+        _issued_snapshot = None
+        _snapshot_generation += 1
+        _snapshot_captured_at = time.time()
+        _unavailable_reason, _unavailable_kind = "", ""
+        _publication_expires_monotonic = time.monotonic()+600
+        key, blob = _digits_blob
+        if key is not None and key[0] == previous:
+            _digits_blob = ((_snapshot_generation,) + tuple(key[1:]), blob)
+        else:
+            _digits_blob = (None, "")
+        _publication_authority.publish()
+    return True
 
 
 # Messages one conversation read returns under cloud-everything (at most).
