@@ -4347,25 +4347,30 @@ async def view_emails_impl(query: str | None = None, day: str | None = None,
         header_hits = header_hits + archive_hits
         if beyond_notes:
             note_beyond = "; ".join(beyond_notes) + ". "
+        text_scope = (f"the text of {searched} saved {'email' if searched == 1 else 'emails'} {scope}"
+                      if searched else "the saved email text, which has nothing in this range")
+        reach = "" if searched else reach
+
+        def headers_only(missed: str) -> str:
+            """Only saved headers match: list them, and say their text is not saved."""
+            lines = "\n".join(_mail_line(r) for r in header_hits[:MAX_HEADER_LINES])
+            more = len(header_hits) - min(len(header_hits), MAX_HEADER_LINES)
+            return (f"Result coverage: {missed} in {text_scope}{reach}, but "
+                    f"{len(header_hits)} older {'unread ' if unread else ''}"
+                    f"{'email matches' if len(header_hits) == 1 else 'emails match'} "
+                    "by sender or subject. Only these headers are saved, not the text, so say that "
+                    f"plainly and point the user to Mail for the rest.\n\n{lines}"
+                    + (f"\n(+{more} more)" if more > 0 else "")
+                    + (f"\n\n{note_beyond.strip()}" if note_beyond else ""))
         if not rows:
-            text_scope = (f"the text of {searched} saved {'email' if searched == 1 else 'emails'} {scope}"
-                          if searched else "the saved email text, which has nothing in this range")
             header_scope = (f", and the sender and subject of saved headers from "
                             f"{_short_date(headers_back_to)} on" if headers_back_to is not None else "")
-            reach = "" if searched else reach
             if not header_hits:
                 return (f"No emails matching “{query}” were found in the mail Harbor searched: "
                         f"{text_scope}{reach}{header_scope}. "
                         + ("Unread mail only was searched; " if unread else "Read and unread mail were both searched; ")
                         + "anything older was not." + (f" {note_beyond.strip()}" if note_beyond else ""))
-            lines = "\n".join(_mail_line(r) for r in header_hits[:MAX_HEADER_LINES])
-            more = len(header_hits) - min(len(header_hits), MAX_HEADER_LINES)
-            return (f"Result coverage: nothing matching “{_clip(query, 60)}” in {text_scope}{reach}, but "
-                    f"{len(header_hits)} older {'email matches' if len(header_hits) == 1 else 'emails match'} "
-                    "by sender or subject. Only these headers are saved, not the text, so say that "
-                    f"plainly and point the user to Mail for the rest.\n\n{lines}"
-                    + (f"\n(+{more} more)" if more > 0 else "")
-                    + (f"\n\n{note_beyond.strip()}" if note_beyond else ""))
+            return headers_only(f"nothing matching “{_clip(query, 60)}”")
     note = ""
     if unread:
         # Same rule as summarize_emails: read status only exists for what's
@@ -4387,6 +4392,10 @@ async def view_emails_impl(query: str | None = None, day: str | None = None,
         had_scoped_rows = bool(rows)
         rows = [r for r in known if r["unread"]]
         label = f"UNREAD in {label}" if label != "your recent inbox" else "your UNREAD email"
+        if not rows and header_hits:
+            # The saved text matched only read mail (or mail of unknown status), but an
+            # unread email matches by its sender or subject (header_hits is unread only).
+            return note + headers_only(f"no unread email matching “{_clip(query, 60)}”")
         if not rows and unknown:
             return note + "No known unread emails were found in this raw-cache scope."
         if not rows and had_scoped_rows:
