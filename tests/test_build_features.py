@@ -217,32 +217,139 @@ OFF_CHILD = textwrap.dedent('''
     }
     # WhatsApp asked for as the way to send, in each place a request can put it.
     out["channel"] = {prompt: guard(tool, args, prompt) for tool, args, prompt in (
+        # as the verb
         (message, to_messages, "ok, whatsapp Sam I'm running late"),
         (message, to_messages, "email Jo the address and whatsapp Sam I'm running late"),
+        (message, to_messages, "WhatsApp Sam: running late"),
+        # right after the send verb
         (message, to_messages, "message Sam on WhatsApp that I'm running late"),
         (message, to_messages, "tell Sam on WhatsApp I'm running late"),
+        (message, to_messages, "tell Sam on whats app I'm running late"),
         (message, to_messages, "send it to Sam via whatsapp"),
         (message, to_messages, "send Sam a note over WhatsApp saying I'm running late"),
         (message, to_messages, "send it through WhatsApp"),
         (message, to_messages, "let Sam know by WhatsApp that I'm running late"),
+        (message, to_messages, "ask Sam on WhatsApp if he's free"),
+        (message, to_messages, "reply to Sam on WhatsApp saying I'm on my way"),
         (chat, to_slack, "post it in the team WhatsApp group"),
+        # the message mentions WhatsApp too: the request's shape decides, not the call's text
+        (message, {"to": "Sam", "text": "Did you see my WhatsApp status?"},
+         "message Sam on WhatsApp: did you see my WhatsApp status?"),
+        (message, {"to": "Sam", "text": "The WhatsApp group moved"},
+         "send Sam a WhatsApp saying the WhatsApp group moved"),
+        (message, {"to": "Sam", "text": "Can you send the photos on WhatsApp?"},
+         "message Sam on WhatsApp to send the photos"),
+        (message, {"to": "Sam", "text": "Running late (sent from WhatsApp)"}, "send Sam a WhatsApp: running late"),
+        # as the noun
         (message, to_messages, "send a WhatsApp to Sam saying I'm running late"),
         (message, to_messages, "send Sam a WhatsApp message: running late"),
+        (message, to_messages, "send Sam a whatsapp"),
+        # whose WhatsApp it answers
+        (message, to_messages, "reply to Sam's WhatsApp saying I'm on my way"),
+        (message, to_messages, "respond to Sam's WhatsApp message saying I'm on my way"),
+        (message, to_messages, "reply to Sam’s whatsapp: on my way"),
+        (message, to_messages, "send it to Sam's WhatsApp"),
+        # the WhatsApp group is who gets it
+        (message, to_messages, "tell the family WhatsApp group I'm running late"),
+        (message, to_messages, "message the family whatsapp group: running late"),
+        # in front of the request
+        (message, to_messages, "on WhatsApp, tell Sam I'm running late"),
+        (message, to_messages, "On whatsapp tell Sam I'm running late"),
+        (message, to_messages, "via WhatsApp, let Sam know I'm running late"),
+        (message, to_messages, "use WhatsApp to tell Sam I'm running late"),
+        (message, to_messages, "using whatsapp, text Sam I'm running late"),
+        # "text" and "message" as the verb of a WhatsApp send do not name Messages
+        (message, to_messages, "text Sam on WhatsApp that I'm running late"),
+        (message, to_messages, "text Sam via WhatsApp: running late"),
+        # at the end of the request
+        (message, to_messages, "tell Sam I'm running late on WhatsApp"),
+        (message, to_messages, "tell Sam I'm running late via WhatsApp"),
+        (message, to_messages, "tell Sam I'm running late over whatsapp please"),
+        (message, to_messages, "text Sam I'm running late, on whatsapp"),
+        (message, to_messages, "text Sam I'm running late on WhatsApp"),
+        (message, to_messages, "let Sam know I'm running late through WhatsApp"),
+        (message, to_messages, "tell Sam I'm running late using WhatsApp"),
+        (message, to_messages, "Tell Sam I'm running late via WhatsApp. Thanks!"),
+        (email, {"to": "sam@example.test", "subject": "Late", "body": "I'm running late"},
+         "tell Sam I'm running late on WhatsApp"),
     )}
-    # WhatsApp only mentioned in what the message says: sent on the app the call names.
+    # WhatsApp only mentioned in what the message says, or another app named too:
+    # sent on the app the call names.
     out["content"] = {prompt: guard(tool, args, prompt) for tool, args, prompt in (
         (message, {"to": "Mom", "text": "I'll call you tonight"}, "let mom know I'll call her on WhatsApp tonight"),
         (message, {"to": "Mom", "text": "I'll call you tonight"}, "tell mom I'll call her on WhatsApp tonight"),
+        (message, {"to": "Mom", "text": "I'll call you"}, "tell mom I'll call her on WhatsApp"),
         (message, {"to": "Sam", "text": "Are you around?"}, "send Sam a message asking if he's on WhatsApp"),
+        (message, {"to": "Sam", "text": "Are you around?"}, "ask Sam if he's on WhatsApp"),
         (message, {"to": "Sam", "text": "Use my other number"}, "tell Sam my WhatsApp is broken so use this number"),
         (email, {"to": "dana@example.test", "subject": "Group", "body": "I made a group for us."},
          "send Dana a note that I made a WhatsApp group"),
         (chat, {"app": "slack", "to": "#ops", "text": "It is down right now"}, "post in #ops that whatsapp is down"),
         (message, to_messages, 'tell Sam "see you on WhatsApp"'),
-        # The message itself names the app, whatever the request's shape.
-        (message, {"to": "Sam", "text": "Can you send the photos on WhatsApp?"},
-         "message Sam on WhatsApp to send the photos"),
+        # "to <verb>" after the person is what they are asked to do
+        (message, {"to": "Sam", "text": "Call me"}, "tell Sam to call me on WhatsApp"),
+        (message, {"to": "Sam", "text": "Add me please"}, "message Sam to add me to the WhatsApp group"),
+        (message, {"to": "Sam", "text": "Send me the pics"}, "ask Sam to send me the pics on WhatsApp"),
+        (message, {"to": "Sam", "text": "Call me later"}, "ask Sam to video call me on WhatsApp later"),
+        (message, {"to": "Sam", "text": "Add me"}, "tell Sam to add me on WhatsApp"),
+        (message, {"to": "Sam", "text": "Find me"}, "tell Sam to find me on WhatsApp"),
+        (message, {"to": "Sam", "text": "Message me"}, "tell Sam to message me on WhatsApp"),
+        # a send inside the message is not the request's
+        (message, {"to": "Sam", "text": "I sent the photos"}, "tell Sam I sent the photos on WhatsApp"),
+        (message, {"to": "Sam", "text": "Here it is"}, "send Sam the address from the WhatsApp chat"),
+        # a call or a chat that happens on WhatsApp
+        (message, {"to": "Sam", "text": "I'm on now"}, "text Sam that I'm on WhatsApp now"),
+        (message, {"to": "Sam", "text": "I'll be there"}, "tell Sam I'll be on WhatsApp"),
+        (message, {"to": "Sam", "text": "Talk soon"}, "tell Sam I'll message him on WhatsApp"),
+        (message, {"to": "Sam", "text": "See you"}, "text Sam I'll see you on WhatsApp"),
+        (message, {"to": "Sam", "text": "Reach me there"}, "tell Sam he can reach me on WhatsApp"),
+        (message, {"to": "Sam", "text": "Let's talk"}, "tell Sam we can talk on WhatsApp"),
+        # about the app, not on it
+        (message, {"to": "Sam", "text": "Here is the link"}, "text Sam the WhatsApp group link"),
+        (message, {"to": "Sam", "text": "Here is the invite"}, "send Sam the WhatsApp group invite"),
+        (message, {"to": "Sam", "text": "It's quiet"}, "tell Sam the whatsapp group is quiet"),
+        (message, {"to": "Sam", "text": "Yours is down"}, "tell Sam his whatsapp is down"),
+        (message, {"to": "Sam", "text": "Saw it"}, "tell Sam I saw Dana's WhatsApp status"),
+        (message, {"to": "Sam", "text": "I left"}, "text Sam that I left the WhatsApp group"),
+        (message, {"to": "Sam", "text": "Deleted it"}, "let Sam know I deleted WhatsApp"),
+        (message, {"to": "Sam", "text": "On my way"}, "On WhatsApp, Sam said he's late. Tell him I'm on my way"),
+        # another app named as well
+        (message, to_messages, "text Sam by SMS, not WhatsApp"),
+        (message, to_messages, "text Sam on WhatsApp, or by SMS if not"),
+        (message, to_messages, "send Sam an iMessage, he has no WhatsApp"),
+        (email, {"to": "sam@example.test", "subject": "Late", "body": "I'm running late"}, "email Sam on WhatsApp"),
+        (email, {"to": "sam@example.test", "subject": "Link", "body": "Here is the link"},
+         "email Sam the WhatsApp group link"),
     )}
+    # A bare go-ahead reads the request before it; one that names an app or a person does not.
+    followups = {"whatsapp": "whatsapp Sam I'm running late",
+                 "draft": "draft a WhatsApp to Sam saying I'm running late",
+                 "content": "tell mom I'll call her on WhatsApp tonight", "text": "text Sam I'm running late"}
+    out["followups"] = {f"{prompt} <- {previous}": guard(tool, args, prompt, followups[previous])
+                        for tool, args, prompt, previous in (
+        (message, to_messages, "send it", "whatsapp"),
+        (message, to_messages, "ok send it", "whatsapp"),
+        (message, to_messages, "Send it.", "draft"),
+        (message, to_messages, "yes send that now", "draft"),
+        (message, to_messages, "go ahead", "draft"),
+        (message, to_messages, "yes", "whatsapp"),
+        (chat, to_slack, "please send it", "whatsapp"),
+        (message, to_messages, "send it by text", "whatsapp"),
+        (message, to_messages, "send it on iMessage", "whatsapp"),
+        (email, {"to": "sam@example.test", "subject": "Late", "body": "I'm running late"}, "send it by email",
+         "whatsapp"),
+        (message, to_messages, "send it to Sam", "whatsapp"),
+        (message, {"to": "Mom", "text": "I'll call you tonight"}, "send it", "content"),
+        (message, to_messages, "send it", "text"),
+    )}
+    # Every pattern stays linear on long hostile input.
+    import time
+    started = time.perf_counter()
+    for hostile in ("tell Sam on " * 5000, "send " * 8000 + "whatsapp", "whatsapp, " * 5000,
+                    "tell Sam I " * 4000 + "on whatsapp", "send to the " * 4000 + "whatsapp",
+                    "use whatsapp to " * 3000, "a " * 20000 + "on whatsapp", "ask Sam " * 5000 + "whatsapp"):
+        guard(message, to_messages, hostile)
+    out["hostile_seconds"] = time.perf_counter() - started
     out["gate"] = [model_only.chat_send_allowed(asked), model_only.chat_send_allowed("slack Sam I'm running late")]
     out["system_note"] = "WhatsApp isn't part of this build of Harbor." in loop.SYSTEM
     print("RESULT " + json.dumps(out))
@@ -325,6 +432,16 @@ def test_off_a_whatsapp_request_is_never_sent_another_way(off):
         assert why and "WhatsApp isn't part of this build of Harbor." in why, prompt
     for prompt, why in out["content"].items():
         assert why is None, (prompt, why)
+    stopped = {"send it <- whatsapp", "ok send it <- whatsapp", "Send it. <- draft", "yes send that now <- draft",
+               "go ahead <- draft", "yes <- whatsapp", "please send it <- whatsapp"}
+    for turn, why in out["followups"].items():
+        if turn in stopped:
+            assert why and "WhatsApp isn't part of this build of Harbor." in why, turn
+        else:
+            assert why is None, (turn, why)
+    assert len(out["channel"]) + len(out["content"]) + len(out["followups"]) >= 70
+    # A few milliseconds when linear; a quadratic pattern would take minutes.
+    assert out["hostile_seconds"] < 20
     # "whatsapp" alone no longer offers send_chat; "slack" still does.
     assert out["gate"] == [False, True]
     assert out["system_note"] is True

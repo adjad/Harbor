@@ -65,7 +65,7 @@ _PHONE_LINE = re.compile(r"^[\s\d()+.\-x]{7,}$")
 # mail_mark.is_mark_line accepts.
 _MARK_SPACE = r"[\s​﻿]"
 _HARBOR_MARK = re.compile(r"^" + _MARK_SPACE + r"*" + (_MARK_SPACE + "+").join(
-    ["drafted", "with", "harbor,", "an", "ai", r"assistant\.?"]) + _MARK_SPACE + r"*$", re.I)
+    ["drafted", "with", "harbor,", "an", "ai", r"assistant\.*"]) + _MARK_SPACE + r"*$", re.I)
 
 
 def strip_quoted(text: str) -> str:

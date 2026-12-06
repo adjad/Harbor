@@ -30,6 +30,7 @@ Calls to tools that were not offered are handled before this by the loop
 """
 from __future__ import annotations
 
+import functools
 import re
 
 _SEND_VERBS = re.compile(
@@ -217,78 +218,183 @@ _QUOTED = re.compile(r"\"[^\"]*\"|“[^”]*”|‘[^’]*’|(?<!\w)'[^'\n]*'(?
 # "to say". "send that on WhatsApp" is the object, not the message.
 _THAT = r"that(?!\s+(?:to|on|via|over|through|thru|by|in|with|using)\b)"
 _MESSAGE_MARK = re.compile(r"\b(?:saying|says|said|asking|telling|whether|to\s+say|" + _THAT + r")\b", re.I)
+# "tell Sam to call me on WhatsApp": a "to" and a verb after the person is what
+# they are asked to do, so the message. "send it to Sam" is not ("Sam" is not
+# on this list).
+_TO_VERB = (r"to\s+(?:add|ask|be|bring|buy|call|check|come|confirm|do|drop|email|facetime|find|follow|"
+            r"forward|get|give|go|grab|help|join|keep|leave|let|look|make|meet|message|move|pay|phone|"
+            r"pick|ping|post|put|reach|read|remind|reply|ring|save|say|see|send|set|share|sign|speak|"
+            r"start|stop|take|talk|tell|text|try|update|use|video|wait|write)")
 # The few words after a send verb that can still say who or how ("tell mom on
 # WhatsApp …", "send it to Sam via WhatsApp") end where the message starts: a
-# comma, a message mark, or a subject ("tell mom I'll call her on WhatsApp").
+# comma, a message mark, "to <verb>", or a subject ("tell mom I'll call her…").
 _MESSAGE_START = re.compile(
     r"[,.!?;\n]|\b(?:saying|say|says|said|asking|ask|telling|whether|if|about|because|so|" + _THAT + r"|"
-    r"i|im|we|he|she|they|you|there|it['’]s|is|are|was|were|will|can|"
+    + _TO_VERB + r"|i|im|we|he|she|they|you|there|it['’]s|is|are|was|were|will|can|"
     r"(?:i|we|he|she|they|you|there)['’]\w+|(?:is|are|was|were|won|don|doesn|can)n?['’]t)\b", re.I)
-_SEND_HEAD = re.compile(_SEND_VERBS.pattern + r"|\bpost\b", re.I)
+# "draft a WhatsApp to Sam" asks for a WhatsApp too, sent later by "send it".
+_SEND_HEAD = re.compile(_SEND_VERBS.pattern + r"|\b(?:post|draft|compose|write)\b", re.I)
+# Where a new request can start inside a sentence: its start, after a comma,
+# "and", "then", "or", "also", and any "please" or "can you".
+_REQUEST_START = re.compile(
+    r"(?:^|,|\b(?:and|then|or|also)\b)\s*(?:(?:please|pls|just|also|now|(?:can|could|would|will)\s+you|"
+    r"go\s+ahead\s+and)\s+)*", re.I)
+# Verbs whose first word is who gets it ("tell the family WhatsApp group …").
+_TO_WHOM_VERB = re.compile(r"(?:te+x+t|txt|message|msg|dm|tell|notify|ping|imessage)$", re.I)
+# The bare verbs that name Messages unless WhatsApp is their channel ("text Sam
+# on WhatsApp that…" is a WhatsApp send).
+_BARE_MESSAGES_VERB = re.compile(r"(?:te+x+t|txt|message|msg)$", re.I)
 # Things about the app, not a send on it: "a WhatsApp group", "WhatsApp is down".
 _APP_THING = (r"(?:group|groups|account|number|call|calls|video|status|link|invite|web|desktop|business|"
               r"backup|screenshot|update|history)\b")
 _APP_STATE = (r"(?:is|isn['’]t|was|wasn['’]t|has|had|does|doesn['’]t|did|didn['’]t|keeps|kept|won['’]t|"
               r"will|works|worked|can|can['’]t|says|said)\b")
+_DET = r"(?:the|my|our|their|his|her|your|a|an|[\w]+['’]s)"
+# Words that may close a request after its channel: "… via WhatsApp please".
+_FILLER = r"(?:\s+(?:please|pls|now|right\s+now|asap|thanks|thank\s+you|for\s+me|too|instead))*\W*$"
+# What a trailing "on WhatsApp" belongs to when it is the message: a call, a
+# chat or a send that happens there ("I'll call her on WhatsApp", "he's on
+# WhatsApp", "I sent the photos on WhatsApp", "to send me the pics on WhatsApp").
+_ON_APP_CONTENT = re.compile(
+    r"(?:\b(?:call(?:s|ed|ing)?|ring(?:s|ing)?|rang|phon(?:e|es|ed|ing)|video\s+call(?:s|ed|ing)?|"
+    r"facetim(?:e|es|ed|ing)|te+x+t(?:s|ed|ing)?|messag(?:e|es|ed|ing)|ping(?:s|ed|ing)?|"
+    r"reach(?:es|ed|ing)?|talk(?:s|ed|ing)?|chat(?:s|ted|ting)?|speak(?:s|ing)?|spoken?|add(?:s|ed|ing)?|"
+    r"find(?:s|ing)?|found|follow(?:s|ed|ing)?|see(?:s|n|ing)?|saw|meet(?:s|ing)?|met|"
+    r"send(?:s|ing)?|sent|shar(?:e|es|ed|ing)|post(?:s|ed|ing)?|forward(?:s|ed|ing)?|"
+    r"repl(?:y|ies|ied|ying)|answer(?:s|ed|ing)?)\b"
+    r"(?:\s+[\w'’]+){0,4}"
+    r"|(?:\b(?:be|been|being|is|are|am|was|were|isn['’]t|aren['’]t|wasn['’]t|weren['’]t)|['’](?:s|m|re))"
+    r"(?:\s+(?:also|still|now|not|already|always|only|never|definitely|usually))?)\s*$", re.I)
 
 
-def _app_as_channel(app: str, span: str) -> bool:
-    """`span`, the words right after a send verb, sends on `app`: "on
-    WhatsApp", "via the family WhatsApp group", "a WhatsApp", "the WhatsApp
-    message"."""
-    return bool(re.search(
-        r"\b(?:on|via|through|thru|over|by|in|into|to|using|with)\s+"
-        r"(?:(?:the|my|our|their|his|her|your|a|an)\s+(?:[\w'’-]+\s+)?)?" + app
-        + r"|\b(?:a|an)\s+" + app + r"(?!\s+" + _APP_THING + r")"
-        + r"|\b(?:a|an|the)\s+" + app + _LEFT_OUT_NOUN, span, re.I))
+@functools.lru_cache(maxsize=None)
+def _channel_patterns(app: str) -> dict[str, re.Pattern]:
+    """For `app`, each place a request can name it as the way to send.
+
+    verb: the app as the verb at the start of a clause ("whatsapp Sam…").
+    to_whom: who gets it, as a send verb's first words ("tell the family
+    WhatsApp group…"). way: the words right after a send verb ("on WhatsApp",
+    "via the family WhatsApp group", "to Sam's WhatsApp", "a WhatsApp", "the
+    WhatsApp message"; "from", "of" and "about" the app are the message's:
+    "send Sam the address from the WhatsApp chat"). up_front: "on WhatsApp,
+    tell Sam…". use: "use WhatsApp to tell Sam…". via_end and on_end: the
+    request's last words ("… via WhatsApp", "… on WhatsApp please")."""
+    not_about = r"(?<!\bfrom\s)(?<!\bof\s)(?<!\babout\s)"
+    return {
+        "verb": re.compile(_CHAT_LEAD + app + r"(?=\s+[#@]?[\w'’])(?!\s+" + _APP_STATE + r")(?!\s+"
+                           + _APP_THING + r")", re.I),
+        "to_whom": re.compile(_DET + r"\s+(?:[\w'’-]+\s+)?" + app + r"\s+(?:group|chat)s?\b"
+                              r"(?!\s+(?:link|invite|name|photo|picture|pic|icon|description|settings|admin|"
+                              r"members?|history|export|backup)\b)", re.I),
+        "way": re.compile(
+            r"\b(?:on|via|through|thru|over|by|in|into|to|using|with)\s+(?:" + _DET + r"\s+(?:[\w'’-]+\s+)?)?"
+            + app + r"|" + not_about + r"\b(?:a|an)\s+" + app + r"(?!\s+" + _APP_THING + r")"
+            + r"|" + not_about + r"\b(?:a|an|the)\s+" + app + _LEFT_OUT_NOUN, re.I),
+        "up_front": re.compile(r"(?:on|via|over|through|thru|using|by)\s+(?:the\s+|my\s+)?" + app
+                               + r"(?:\s*,|\s+(?=" + _SEND_HEAD.pattern + r"))", re.I),
+        "use": re.compile(r"\b(?:use|using|open)\s+(?:the\s+|my\s+)?" + app + r"(?:\s+app)?\s+(?:to|and)\s+"
+                          r"(?=" + _SEND_HEAD.pattern + r")", re.I),
+        "via_end": re.compile(r"\b(?:via|over|through|thru|using)\s+(?:the\s+|my\s+)?" + app
+                              + r"(?:\s+app)?" + _FILLER, re.I),
+        "on_end": re.compile(r"\bon\s+(?:the\s+|my\s+)?" + app + r"(?:\s+app)?" + _FILLER, re.I),
+    }
 
 
-def _asks_left_out_app(pid: str, text: str) -> bool:
-    """Whether `text` asks to send on left-out app `pid`, as the verb at the
-    start of a clause ("whatsapp Sam I'm late", "…, or whatsapp him"), after
-    a preposition that belongs to the send ("message Sam on WhatsApp", "send
-    it via whatsapp") or as the send's noun ("send Sam a WhatsApp"). A mention
-    inside the message is not a request for the app: "tell mom I'll call her
-    on WhatsApp tonight", "ask Sam if he's on WhatsApp", "post in #ops that
-    whatsapp is down"."""
+def _left_out_channel(pid: str, text: str) -> str | None:
+    """Whether `text` asks to send on left-out app `pid`: None when it does
+    not, else `text` without its quoted words and without a bare "text" or
+    "message" whose channel the app is, for the check that the person also
+    named another app.
+
+    The app is the channel as the verb at the start of a clause ("whatsapp
+    Sam I'm late", "…, or whatsapp him"); after a preposition that belongs to
+    the send ("message Sam on WhatsApp", "send it via whatsapp", "reply to
+    Sam's WhatsApp"); as the send's noun ("send Sam a WhatsApp"); as who gets
+    it ("tell the family WhatsApp group …"); in front ("on WhatsApp, tell
+    Sam …", "use WhatsApp to tell Sam …"); or at the end ("tell Sam I'm late
+    via WhatsApp", "… on WhatsApp" unless the message calls, chats or sends
+    there). A mention inside the message is not a request for the app: "tell
+    mom I'll call her on WhatsApp tonight", "ask Sam if he's on WhatsApp",
+    "tell Sam to add me to the WhatsApp group", "post in #ops that whatsapp is
+    down". A send verb inside the message ("tell Sam I sent it on WhatsApp")
+    is not the request's."""
     from service.platforms import base
-    app = base.app_pattern((pid,))
+    find = _channel_patterns(base.app_pattern((pid,)))
     text = _QUOTED.sub(" ", text or "")
-    verb = re.compile(_CHAT_LEAD + app + r"(?=\s+[#@]?[\w'’])(?!\s+" + _APP_STATE + r")(?!\s+" + _APP_THING
-                      + r")", re.I)
-    for sentence in re.split(r"[.!?;\n]+", text):
+    out, asked = [], False
+    for sentence in re.split(r"([.!?;\n]+)", text):
         mark = _MESSAGE_MARK.search(sentence)
         head = sentence[:mark.start()] if mark else sentence
         starts = [0, *(m.end() for m in re.finditer(r",|\b(?:and|then|or|also)\b", head, re.I))]
-        if any(verb.match(head, start) for start in starts):
-            return True
+        found = any(find["verb"].match(head, start) for start in starts)
+        request_starts = [m.end() for m in _REQUEST_START.finditer(sentence)]
+        # Where the app comes before the send verb: that verb is the one it names.
+        before = find["use"].search(head) or next(
+            (hit for start in request_starts if (hit := find["up_front"].match(head, start))), None)
+        verbs, channel_verbs, message_from = [], [], len(sentence)
+        starts_set = set(request_starts)
         for send in _SEND_HEAD.finditer(sentence):
-            rest = sentence[send.end():]
-            stop = _MESSAGE_START.search(rest)
-            if _app_as_channel(app, " ".join(rest[:stop.start() if stop else len(rest)].split()[:7])):
-                return True
-    return False
+            if send.start() >= message_from and send.start() not in starts_set:
+                continue        # a send inside the message: "tell Sam I sent it on WhatsApp"
+            verbs.append(send)
+            said = send.group()
+            if before and send.start() >= before.end() and not channel_verbs:
+                channel_verbs.append(send)
+            if said[:3].casefold() in ("ask", "let"):
+                # "ask Sam on WhatsApp if…": who and how sit inside the match.
+                if find["way"].search(said.split(None, 1)[1]):
+                    channel_verbs.append(send)
+                if said[:3].casefold() == "ask":
+                    message_from = send.end()
+                    continue
+            window = sentence[send.end():send.end() + 160]
+            stop = _MESSAGE_START.search(window)
+            message_from = send.end() + (stop.start() if stop else len(window))
+            span = " ".join(window[:stop.start() if stop else len(window)].split()[:7])
+            if find["way"].search(span) or (_TO_WHOM_VERB.match(said) and find["to_whom"].match(span)):
+                channel_verbs.append(send)
+        found = found or bool(channel_verbs)
+        if verbs and not found:
+            tail_from = max(len(sentence) - 300, 0)
+            on = find["on_end"].search(sentence, tail_from)
+            if find["via_end"].search(sentence, tail_from) or (
+                    on and message_from < on.start()
+                    and not _ON_APP_CONTENT.search(sentence[max(message_from, on.start() - 200):on.start()])):
+                found = True
+                channel_verbs.append(verbs[-1])
+        if found:
+            asked = True
+            for send in sorted(set(channel_verbs), key=lambda m: -m.start()):
+                if _BARE_MESSAGES_VERB.match(send.group()):
+                    sentence = sentence[:send.start()] + " " + sentence[send.end():]
+        out.append(sentence)
+    return "".join(out) if asked else None
+
+
+_BARE_SEND = re.compile(
+    r"^\W*(?:(?:ok(?:ay)?|yes|yeah|yep|sure|please|pls|just|go\s+ahead(?:\s+and)?|and|then|now|great|perfect)"
+    r"[,!.\s]+)*send\s*(?:it|that|this|them|those|the\s+(?:message|text|note|draft))?"
+    r"(?:\s+(?:now|please|pls|then|anyway|off|over|right\s+now|for\s+me|already))*[\s.!]*$", re.I)
 
 
 def _left_out_app_asked(tool, args: dict, prompt: str, previous_user: str) -> str:
     """In a build without WhatsApp: "WhatsApp" when the person asked to send
     on it and did not also name the app this send goes out on, else "". The
     request decides; the previous message only when the request is a bare
-    answer ("yes", "Sam Lee") with no send words of its own. A message that
-    itself mentions WhatsApp is the person talking about it, not asking for
-    it."""
+    answer or go-ahead ("yes", "Sam Lee", "ok send it") with no recipient or
+    app of its own. What the call's own text says never decides: the request's
+    shape does."""
     from service.platforms import base
     if not base.LEFT_OUT_APPS:
         return ""
-    texts = [prompt] if _SEND_VERBS.search(prompt or "") or base.names_chat_app(prompt) \
-        else [prompt, previous_user]
-    message = " ".join(str(args.get(key) or "") for key in ("text", "body", "note", "subject"))
-    for text in texts:
+    own = (_SEND_VERBS.search(prompt or "") and not _BARE_SEND.match(prompt or "")) \
+        or base.names_chat_app(prompt)
+    for text in [prompt] if own else [prompt, previous_user]:
         for pid in base.LEFT_OUT_APPS:
             if not re.search(base.app_pattern((pid,)), text or "", re.I):
                 continue
-            if (not _asks_left_out_app(pid, text) or re.search(base.app_pattern((pid,)), message, re.I)
-                    or _names_send_app(tool, args, text)):
+            cleaned = _left_out_channel(pid, text)
+            if cleaned is None or _names_send_app(tool, args, cleaned):
                 return ""
             return base.APP_LABELS[pid]
     return ""

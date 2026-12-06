@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from bisect import bisect_left
 from pathlib import Path
 from typing import Iterable
 
@@ -114,28 +115,91 @@ def mark_drafted_body(body: str) -> str:
 
 
 # A body this short ("OK", "Thanks!", "See you then") is too likely to sit inside the
-# person's wording by chance, so it always gets the line.
+# person's wording by chance, so it counts as theirs only in dictation position.
 _MIN_DICTATED_WORDS = 4
+_WORD = re.compile(r"\w+(?:'\w+)*")
+# What the app puts in front when the person presses "Ask about this":
+# About “<someone else's text>” (<where it came from>): — not the person's words.
+_ASK_ABOUT = re.compile(r"\s*About \u201c")
+_ASK_ABOUT_END = re.compile(r"\u201d(?: \([^()\n]*\))?:")
+# The words that open dictated text in a request, as the fast path reads them
+# ("saying", "that says", "and say", "to say", "that", "and tell her"), plus "said".
+_MARK_WORDS = frozenset({"saying", "say", "says", "said", "that"})
+_TELL_WHO = frozenset({"them", "him", "her"})
+_SENTENCE_END = re.compile(r"[.!?;\n]")
+
+
+def _own_words(text: str) -> str:
+    """`text` without the app's "Ask about this" quote in front."""
+    if not (start := _ASK_ABOUT.match(text)):
+        return text
+    end = _ASK_ABOUT_END.search(text, start.end())
+    # No end found: the whole message may be the quote, so none of it counts.
+    return text[end.end():] if end else ""
 
 
 def _tokens(text: str) -> str:
     """The whole words of `text`, lower case, one space apart and padded, so a run of
     words can be looked for without matching inside a longer word."""
-    words = re.findall(r"\w+(?:'\w+)*", str(text or "").translate(_QUOTES).casefold())
+    words = _WORD.findall(str(text or "").translate(_QUOTES).casefold())
     return f" {' '.join(words)} "
 
 
+def _in_dictation_position(want: list[str], said: str) -> bool:
+    """`want` is the whole of what follows a dictation mark in `said`: after "saying",
+    "say", "says", "said", "that" or "and tell them/him/her", after a colon, or inside
+    quote marks; and it runs to the closing quote mark, the end of the sentence or the
+    end of the message. Linear in `said`: only places where the run starts are checked."""
+    text = said.translate(_QUOTES)
+    found = list(_WORD.finditer(text))
+    words = [m.group().casefold() for m in found]
+    quotes = [i for i, ch in enumerate(text) if ch == '"']
+    count = len(want)
+    for i in range(len(words) - count + 1):
+        if words[i:i + count] != want:
+            continue
+        before = text[found[i - 1].end() if i else 0:found[i].start()]
+        last = i + count
+        after = text[found[last - 1].end():found[last].start() if last < len(words) else len(text)]
+        opened = before.rstrip()[-1:]
+        if opened == '"':
+            # An opening quote mark: an even number of quote marks comes before it.
+            at = (found[i - 1].end() if i else 0) + before.rindex('"')
+            if bisect_left(quotes, at) % 2 == 0 and '"' in after:
+                return True
+            continue
+        if opened == "'":
+            if "'" in after:
+                return True
+            continue
+        ends = last == len(words) or _SENTENCE_END.search(after)
+        if not ends or _SENTENCE_END.search(before):
+            continue
+        if opened == ":" or (i and not before.strip(" ,\t") and (
+                words[i - 1] in _MARK_WORDS
+                or (i >= 3 and words[i - 1] in _TELL_WHO and words[i - 2] == "tell"
+                    and words[i - 3] == "and"))):
+            return True
+    return False
+
+
 def is_dictated(body: str, said: str | Iterable[str] | None) -> bool:
-    """The body's words, in order, appear as one unbroken run of whole words in one thing
-    the person typed: their wording, not the model's. Case, punctuation, quote marks and
-    line breaks are ignored; a body under four words never counts."""
+    """The body is the person's wording, not the model's: its words, in order, appear as
+    one unbroken run of whole words in one thing the person typed, and the run is either
+    four words or longer or the whole of what follows a dictation mark there ('saying
+    "hello"', 'email Sam: running late'). Case, punctuation, quote marks and line breaks
+    are ignored. The app's "Ask about this" quote is someone else's text and never counts."""
     if not said:
         return False
-    words = [said] if isinstance(said, str) else [s for s in said if isinstance(s, str)]
+    texts = [said] if isinstance(said, str) else [s for s in said if isinstance(s, str)]
+    texts = [_own_words(t) for t in texts]
     want = _tokens(strip_mark(body))
-    if len(want.split()) < _MIN_DICTATED_WORDS:
+    count = len(want.split())
+    if not count:
         return False
-    return any(want in _tokens(w) for w in words)
+    if count >= _MIN_DICTATED_WORDS:
+        return any(want in _tokens(t) for t in texts)
+    return any(want in _tokens(t) and _in_dictation_position(want.split(), t) for t in texts)
 
 
 def _body_field(tool: str, args: dict) -> str | None:

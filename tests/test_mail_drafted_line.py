@@ -135,8 +135,11 @@ def test_a_forward_note_the_model_wrote_gets_the_line_and_the_original_is_not_to
     said = "forward Dana's email to Sam and say \"I'm in, see you there\""
     note = "I'm in, see you there"
     assert mark_drafted_mail("forward_email", {**args, "note": note}, said=said)["note"] == note
-    # Too short to tell their words from the model's: it gets the line.
+    # Short, but the whole of what they quoted after "say": still their words.
     said = "forward Dana's email to Sam and say \"I'm in\""
+    assert mark_drafted_mail("forward_email", {**args, "note": "I'm in"}, said=said)["note"] == "I'm in"
+    # The same two words met elsewhere in their message are not dictation.
+    said = "forward Dana's email to Sam, I'm in a rush"
     assert mark_drafted_mail("forward_email", {**args, "note": "I'm in"}, said=said)["note"] == "I'm in" + LINE
 
 
@@ -169,6 +172,66 @@ def test_words_the_person_gave_in_an_earlier_message_get_no_line():
 def test_a_short_or_partial_match_in_the_persons_words_still_gets_the_line(body, said):
     out = mark_drafted_mail("send_email", {"to": ADDRESS, "body": body}, said=[said])
     assert out["body"] == body + LINE
+
+
+@pytest.mark.parametrize("body, said", [
+    ("hello", 'Email Mom about Update saying "hello"'),       # the fast path's own send
+    ("hello", 'Email Mom about Update tomorrow morning saying "hello"; remind me to buy milk'),
+    ("Thanks!", "email Sam to say thanks"),                    # after "say", to the end
+    ("Running late", "email Sam saying running late. Then remind me at 5"),  # to the sentence end
+    ("On my way", "email Sam that says on my way"),
+    ("Yes", "email Sam that yes"),
+    ("Sounds good", "email Sam and tell her sounds good"),
+    ("Noted", "email Sam: noted"),
+    ("See you then", "reply to Dana with “see you then”"),     # a quote is a dictation mark
+    ("Will do", "email Sam, I said 'will do'"),
+])
+def test_a_short_body_in_dictation_position_gets_no_line(body, said):
+    out = mark_drafted_mail("send_email", {"to": ADDRESS, "body": body}, said=[said])
+    assert out["body"] == body
+
+
+@pytest.mark.parametrize("body, said", [
+    ("hello", 'say "hi" hello and email Sam'),                 # after a closed quote, not in one
+    ("Running late", "email Sam saying running late and buy milk"),  # the run after "saying" goes on
+    ("See you", "email Sam saying. see you"),                 # the mark ends its own sentence
+    ("Thanks", "email Sam thanks"),                            # no dictation mark at all
+])
+def test_a_short_body_outside_dictation_position_gets_the_line(body, said):
+    out = mark_drafted_mail("send_email", {"to": ADDRESS, "body": body}, said=[said])
+    assert out["body"] == body + LINE
+
+
+@pytest.mark.parametrize("said", [
+    "About “Dana: Can you confirm the meeting at 3pm on Friday?” (Email from Dana): forward this to Jo",
+    "About “Dana: Can you confirm the meeting at 3pm on Friday?”: forward this to Jo",
+    "About “Dana: Can you confirm the meeting at 3pm on Friday?",  # never closed: all of it is the quote
+])
+def test_the_quote_ask_about_this_puts_in_front_is_not_the_persons_words(said):
+    body = "Can you confirm the meeting at 3pm on Friday?"
+    out = mark_drafted_mail("forward_email", {"message_id": "<a@fixture>", "to": ADDRESS, "note": body},
+                            said=[said])
+    assert out["note"] == body + LINE
+
+
+def test_words_typed_after_the_ask_about_this_quote_still_count():
+    said = "About “Dana: are you in?” (Email from Dana): reply saying “yes, count me in”"
+    out = mark_drafted_mail("reply_to_email", {"message_id": "<a@fixture>", "body": "Yes, count me in"},
+                            said=[said])
+    assert out["body"] == "Yes, count me in"
+    said = "About “Dana: ok”: reply"
+    out = mark_drafted_mail("reply_to_email", {"message_id": "<a@fixture>", "body": "OK"}, said=[said])
+    assert out["body"] == "OK" + LINE
+
+
+def test_dictation_checks_stay_fast_on_long_input():
+    import time
+    hostile = ['saying "hello" ' * 50_000, "say " * 200_000 + "hello", "“" + "a" * 500_000]
+    started = time.perf_counter()
+    for body in ("hello", "hello there friend now", "a"):
+        mark_drafted_mail("send_email", {"to": ADDRESS, "body": body}, said=hostile)
+    # Linear work is well under a second here; a quadratic scan would take minutes.
+    assert time.perf_counter() - started < 10
 
 
 def test_four_dictated_words_get_no_line():
@@ -385,7 +448,9 @@ def test_writing_samples_drop_the_line():
 
 @pytest.mark.parametrize("copy", ["Drafted\u00a0with Harbor, an AI assistant.",
                                   " Drafted with\u202fHarbor,\u2009an AI  assistant",
-                                  "\ufeffDrafted with Harbor,\u200ban AI assistant.\u00a0"])
+                                  "\ufeffDrafted with Harbor,\u200ban AI assistant.\u00a0",
+                                  # Any run of full stops, as the other two matchers accept.
+                                  "Drafted with Harbor, an AI assistant.."])
 def test_writing_samples_drop_a_copy_of_the_line_with_odd_spaces(copy):
     from service.behavior import writing
     assert mail_mark.is_mark_line(copy)
