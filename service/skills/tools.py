@@ -282,7 +282,8 @@ def _make_runner(skill_dir: Path, spec: dict, name: str = "", *, bundled: bool =
         # sandbox's "Operation not permitted" can sit past the first 8000
         # characters of a chatty tool and must still be named.
         denied = (proc.returncode != 0
-                  and ("Operation not permitted" in text or "Errno 1" in text))
+                  and ("Operation not permitted" in text
+                       or re.search(r"Errno 1(?!\d)", text) is not None))
         if denied:
             allowed = scopes.describe(read_scopes, write_scopes)
             return (f"(blocked by the sandbox — this tool tried to reach a "

@@ -173,6 +173,49 @@ def test_a_sandbox_denial_is_named_even_when_it_is_past_the_output_cap(tmp_path,
     assert str(out).startswith("(blocked by the sandbox")
 
 
+@pytest.mark.parametrize("message,blocked", [
+    ("PermissionError: [Errno 1] Operation not permitted: 'a.txt'", True),
+    ("PermissionError: [Errno 1] Operation not permitted", True),
+    ("OSError: [Errno 1] something odd", True),
+    ("OSError: Errno 1 something odd", True),
+    ("rm: a.txt: Operation not permitted", True),
+    ("mv: rename a to b: Operation not permitted", True),
+    ("error: [Errno 1]", True),
+    ("OSError: [Errno 1]: denied", True),
+    ("FileExistsError: [Errno 17] File exists: 'report.pdf'", False),
+    ("PermissionError: [Errno 13] Permission denied: 'out.txt'", False),
+    ("ConnectionResetError: [Errno 104] Connection reset by peer", False),
+    ("FileNotFoundError: [Errno 2] No such file or directory: 'a'", False),
+    ("OSError: [Errno 10] No child processes", False),
+    ("OSError: [Errno 19] No such device", False),
+    ("OSError: [Errno 100] Network is down", False),
+    ("OSError: [Errno 111] Connection refused", False),
+    ("OSError: [Errno 199] unknown", False),
+    ("IsADirectoryError: [Errno 21] Is a directory: 'x'", False),
+    ("OSError: [Errno 28] No space left on device", False),
+    ("BrokenPipeError: [Errno 32] Broken pipe", False),
+    ("Traceback ... KeyError: 'Errno'", False),
+    ("usage: tool [-h] path", False),
+    ("Errno 12 appears in the log", False),
+    ("1 file failed", False),
+])
+def test_only_errno_1_and_operation_not_permitted_are_named_as_sandbox_blocks(
+        tmp_path, monkeypatch, message, blocked):
+    folder = tmp_path / "skill"
+    folder.mkdir()
+    (folder / "t.py").write_text(
+        "import sys\nprint(%r, file=sys.stderr)\nsys.exit(1)\n" % message)
+    monkeypatch.setattr(_skill_tools.sandbox, "available", lambda: False)
+    monkeypatch.setattr(_skill_tools.sandbox, "refusal", lambda: "")
+    monkeypatch.setattr(_skill_tools, "skill_environment", lambda: dict(__import__("os").environ))
+    out = str(_asyncio.run(_skill_tools._make_runner(folder, {"script": "t.py"}, "fx_tool")()))
+    if blocked:
+        assert out.startswith("(blocked by the sandbox")
+    else:
+        assert out.startswith("(exit code 1)") and "blocked by the sandbox" not in out
+        assert message in out
+
+
 def test_a_broken_sandbox_refuses_to_run_the_tool_unsandboxed(tmp_path, monkeypatch):
     folder = tmp_path / "skill"
     folder.mkdir()
