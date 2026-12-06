@@ -980,6 +980,31 @@ def test_a_once_askers_request_stays_approvable_after_their_day(world):
     assert made["start_ts"] == at(10, 14)
 
 
+@pytest.mark.parametrize("decision, text", [
+    ("approve", "Sam accepted: 30 minutes today at 2:00 PM (EST)."),
+    ("decline", "Sam can't make today at 2:00 PM. Try another time."),
+])
+def test_a_once_askers_meeting_answer_reaches_them_after_their_day(world, decision, text):
+    from service.delegate.api import router
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    approve(status="once", once_until=at(10, 0), used=False)
+    blocked = approve(asker="U200", status="once", once_until=at(10, 0), used=False)
+    meet = ask("book 30 minutes with Sam tomorrow at 2pm").follow_up.split(":", 1)[1]
+    other = ask("book 30 minutes with Sam tomorrow at 3pm", asker="U200").follow_up.split(":", 1)[1]
+    world.now = at(10, 8)                     # the next morning: the "once" grants have ended
+    assert asyncio.run(engine.decide_request(meet, decision)) == {"ok": True}
+    assert asyncio.run(engine.decide_request(other, decision)) == {"ok": True}
+    with store.edit() as state:               # blocked directly, without the API's purge
+        state["people"][blocked]["status"] = "blocked"
+    client.post("/delegate/settings", json={"kinds": {K.NOTIFY_FREE: False}})
+    (delivery,) = asyncio.run(delegate.drain("slack"))
+    assert delivery.asker_id == "U100" and delivery.follow_up == "meet:" + meet and delivery.text == text
+    assert asyncio.run(delegate.drain("slack")) == []
+
+
 AVAILABILITY_NOT_BOOKING = [
     "is Sam free to meet tomorrow at 2pm?", "would Sam have time for a call friday?",
     "is it possible to grab a call?", "when can I get some time with Sam?",
