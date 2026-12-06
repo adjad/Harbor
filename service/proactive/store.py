@@ -499,14 +499,14 @@ class ProactiveStore:
             scrubbed = 0
             for key, record in list(records.items()):
                 if isinstance(record, dict) and from_chat(record.get("item_id"), record.get("app")) \
-                        and any(k in record for k in _CHAT_WORDS):
-                    records[key] = {k: v for k, v in record.items() if k not in _CHAT_WORDS}
+                        and any(k in record for k in CHAT_WORDS):
+                    records[key] = {k: v for k, v in record.items() if k not in CHAT_WORDS}
                     ids.add(str(record.get("item_id")))
                     scrubbed += 1
             if scrubbed:
                 self._write("decisions.json")
             def chat_card(card) -> bool:
-                return isinstance(card, dict) and any(r.removeprefix("autoadd:") in ids for r in _card_refs(card))
+                return isinstance(card, dict) and any(_bare_ref(r) in ids for r in _card_refs(card))
             state = self.state()
             cards = state.get("cards") or []
             kept = [c for c in cards if not chat_card(c)]
@@ -514,6 +514,17 @@ class ProactiveStore:
                 state["cards"] = kept
                 self._write("state.json")
             return scrubbed
+
+    def forget_unpicked_chat_quotes(self, picked) -> int:
+        """The backstop, at each cycle: scrub every chat record and card whose chat is not in
+        `picked` (sources.picked_chat_ids) now, whatever wrote it after the unpick."""
+        picked = {str(i) for i in picked or ()}
+        with self._lock:
+            ids = {str(r.get("item_id")) for r in self.auto_added().values()
+                   if isinstance(r, dict) and str(r.get("item_id") or "").startswith("chats:")}
+            ids |= {ref for c in self.state().get("cards") or [] if isinstance(c, dict)
+                    for ref in map(_bare_ref, _card_refs(c)) if ref.startswith("chats:")}
+            return self.forget_chat_quotes(ids - picked)
 
     def erased_accounts(self) -> set[str]:
         with self._lock:
@@ -527,7 +538,15 @@ class ProactiveStore:
 THREAD_LOCK_S = 3600
 OWNER = "me"                             # sources.OWN: the owner's bucket
 _OWNER_ONLY = ("messages", "notes", "reminders")  # cycle._OWNER_ONLY
-_CHAT_WORDS = ("quote", "who", "app")    # what an auto-add record keeps of a picked chat's message
+CHAT_WORDS = ("quote", "who", "app")    # what an auto-add record keeps of a picked chat's message
+
+
+def _bare_ref(ref: str) -> str:
+    """A card's source ref without the prefix its kind of card adds ("autoadd:", "acted:")."""
+    for prefix in ("autoadd:", "acted:"):
+        if ref.startswith(prefix):
+            return ref[len(prefix):]
+    return ref
 
 
 def _card_refs(card: dict) -> list[str]:

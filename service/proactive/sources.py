@@ -1784,6 +1784,16 @@ def chat_item_id(platform: str, channel_id: str) -> str:
     return "chats:" + _digest(platform, channel_id)
 
 
+def picked_chat_ids() -> set[str] | None:
+    """The item ids of every chat picked now, in every app; None if the selection can't be read."""
+    try:
+        from service.platforms import selection
+        from service.platforms.base import PLATFORM_IDS
+        return {chat_item_id(pid, c) for pid in PLATFORM_IDS for c in selection.selected(pid)}
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def chat_items(now: float | None = None, *, own: str | None = None,
                window: float = TEXT_WINDOW_S) -> list[dict]:
     """One item per picked chat with a line written to the owner in the window, for

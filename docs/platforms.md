@@ -1185,6 +1185,14 @@ picked chat on Calendar or Reminders, the same way it does from a text.
   Calendar or Reminders identifier and the fingerprints. The chat's cards leave the
   Brief; a "Harbor did this" card comes back at the next cycle as "From a chat
   message", with its Undo. A scrub that fails is logged and never blocks unpicking.
+- **A cycle that races the unpick.** A cycle reads the chats minutes before it
+  writes, so auto-add reads the selection again right before each Calendar or
+  Reminders write (a chat unpicked by then is never added) and again before it
+  records the outcome (a chat unpicked during the write keeps its outcome, not its
+  words). Undo re-reads the record after its await, so it never puts the words
+  back. As a backstop, every cycle scrubs any record or card whose chat is not
+  picked now (`cycle.sweep_unpicked_chats`), at its start and after it saves its
+  cards; a selection that can't be read scrubs nothing.
 
 ## Tests
 

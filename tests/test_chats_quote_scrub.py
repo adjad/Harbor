@@ -131,3 +131,82 @@ def test_a_failing_scrub_never_blocks_unpicking(proactive, monkeypatch):
     connect([], None)
     assert selection.set_selected("slack", ["C100"])["applied"]
     assert selection.selected("slack") == frozenset({"C100"})
+
+
+# -- a cycle or an undo that races the unpick ------------------------------------------------------
+
+def test_a_chat_unpicked_after_it_was_read_is_never_added(proactive):
+    connect([slack(f"{SAID} {WHEN}?")], None)
+    items = sources.chat_items(NOW)
+    selection.set_selected("slack", ["C100"])                  # while the cycle is still running
+    out, writers = add(proactive, items)
+    assert writers.calls == [] and records(proactive) == [] and out["added"] == []
+
+
+class Unpicking(Writers):
+    async def calendar(self, plan):
+        selection.set_selected("slack", ["C100"])              # the owner unpicks while Calendar answers
+        return await super().calendar(plan)
+
+
+def test_a_chat_unpicked_while_calendar_answers_keeps_the_outcome_but_not_its_words(proactive):
+    connect([slack(f"{SAID} {WHEN}?")], None)
+    writers = Unpicking()
+    asyncio.run(autoadd.step(cycle._chat_candidates(sources.chat_items(NOW)), {"calendar": [], "reminders": []},
+                             now=NOW, tz=TZ, store=proactive, abort=lambda: False, writers=writers.table(),
+                             existing=lambda n: [], is_enabled=lambda: True, allows=lambda arrived, action="add": True))
+    [record] = records(proactive)
+    assert record["status"] == "added" and record["source_id"] and not {"quote", "who", "app"} & set(record)
+    connect([slack(f"{SAID} {WHEN}?")], None)                 # picked again: still never added twice
+    _, again = add(proactive, sources.chat_items(NOW))
+    assert again.calls == []
+
+
+def test_a_chat_unpicked_during_undo_is_not_given_its_words_back(proactive):
+    connect([slack(f"{SAID} {WHEN}?")], None)
+    add(proactive, sources.chat_items(NOW))
+    [card] = autoadd.done_cards(proactive, NOW)
+
+    async def undoer(record):
+        selection.set_selected("slack", ["C100"])
+        return {"ok": True, "status": "succeeded"}
+    result = asyncio.run(autoadd.undo(card, proactive, undoers={"calendar": undoer}, now=NOW))
+    [record] = records(proactive)
+    assert result["ok"] and record["status"] == "undone" and not {"quote", "who", "app"} & set(record)
+
+
+def test_each_cycle_sweeps_records_and_cards_from_chats_not_picked(proactive):
+    both_apps(proactive)
+    gone = sources.chat_item_id("slack", "C200")                 # never picked: a record that raced in
+    proactive.auto_add_put("late", {"item_id": gone, "source": "chats", "app": "Slack", "who": "Lee Fox",
+                                    "quote": "Retro on Friday", "status": "added", "at": NOW})
+    proactive.save_state(cards=[{"id": "card:x", "sources": [{"ref": "acted:" + gone}]},
+                                {"id": "card:y", "sources": [{"ref": "autoadd:" + sources.chat_item_id("slack", "D300")}]}])
+    cycle.sweep_unpicked_chats(proactive)
+    assert "Lee Fox" not in words(proactive) and "Jo Park" in words(proactive) and "Sam Lake" in words(proactive)
+    assert [c["id"] for c in proactive.state()["cards"]] == ["card:y"]
+
+
+def test_a_sweep_that_cant_read_the_selection_scrubs_nothing(proactive, monkeypatch):
+    both_apps(proactive)
+    monkeypatch.setattr(sources, "picked_chat_ids", lambda: None)
+    cycle.sweep_unpicked_chats(proactive)
+    assert "Jo Park" in words(proactive)
+
+
+def test_an_acted_card_from_an_unpicked_chat_leaves_the_brief(proactive):
+    item = sources.chat_item_id("slack", "D300")
+    proactive.save_state(cards=[{"id": "card:a", "sources": [{"ref": "acted:" + item}]}])
+    connect([], None)
+    selection.set_selected("slack", ["C100"])
+    assert proactive.state()["cards"] == []
+
+
+def test_the_same_channel_id_on_two_apps_is_scrubbed_only_on_the_app_unpicked(proactive):
+    for pid, who in (("slack", "Jo Park"), ("discord", "Kit Moss")):
+        proactive.auto_add_put(pid, {"item_id": sources.chat_item_id(pid, "C100"), "source": "chats",
+                                     "app": pid.title(), "who": who, "quote": "Demo day", "status": "added", "at": NOW})
+    connect([], None)                                            # Slack's C100 and D300 picked
+    selection.set_selected("slack", ["D300"])
+    assert "who" not in proactive.auto_added()["slack"]
+    assert proactive.auto_added()["discord"]["who"] == "Kit Moss"
