@@ -16,7 +16,7 @@ from service.research.orchestrator import (ResearchManager, _annotate_empty_sect
                                            _compact_query, _fallback_plan, _normalize_plan,
                                            _PLAN_SYSTEM, _REPORT_SYSTEM, _select_research_model,
                                            _evidence_matches_question, _source_relevance,
-                                           _with_subject_anchor)
+                                           _subject_anchor, _with_subject_anchor)
 from service.research.store import ResearchStore
 from service.research.web import (_BingParser, _DDGParser, _ReadableHTML, _bing_target,
                                   _ddg_target, _wikipedia_title_from_url, Page, SearchHit,
@@ -877,6 +877,71 @@ class SourceQualityTests(unittest.TestCase):
             objective="To characterize the current wild status of Giant Squid.",
             query="Giant Squid abundance in the wild")
         self.assertGreater(score, 0)
+
+    def test_a_leading_question_word_or_article_is_not_part_of_the_named_subject(self):
+        # "Does Ozempic" and "Is Rust" were taken as the named subject, so no
+        # title matched and every source was dropped as off-topic.
+        cases = {
+            "Does Ozempic cause long-term thyroid problems in adults?": "",
+            "Is Rust faster than Go for web servers?": "",
+            "How Does Ozempic affect appetite?": "",
+            "The Great Barrier Reef bleaching events since 2016": "Great Barrier Reef",
+            "Is The Great Barrier Reef recovering?": "Great Barrier Reef",
+            "What Apple Watch features detect falls?": "Apple Watch",
+            "Why Did Silicon Valley Bank fail?": "Silicon Valley Bank",
+            "Which Toyota Corolla model year is most reliable?": "Toyota Corolla",
+            "Has Lake Mead recovered from the drought?": "Lake Mead",
+            "Should Small Businesses use Stripe?": "Small Businesses",
+            "Was Mount Everest measured again in 2020?": "Mount Everest",
+            "Would Daylight Saving Time abolition save energy?": "Daylight Saving Time",
+            "The New York Times paywall history": "New York Times",
+            "When Harry Met Sally reception by critics": "Harry Met Sally",
+            # Unchanged: a name that starts with such a word keeps it.
+            "The Beatles influence on modern pop production": "The Beatles",
+            "The Who and their live sound": "The Who",
+            "An Post parcel delivery times": "An Post",
+            "Will Smith career after 2022": "Will Smith",
+            "Can Tho flooding and land subsidence": "Can Tho",
+            "Do Kwon extradition case timeline": "Do Kwon",
+            # Unchanged: other objectives.
+            "To characterize the current wild status of Giant Squid.": "Giant Squid",
+            "Determine whether Ozempic causes thyroid problems": "",
+            "Assess the status of the giant squid (Architeuthis dux) in the wild.": "Architeuthis dux",
+            "Is Rust better supported than Go in Visual Studio Code?": "",
+            "The Great Barrier Reef versus Great Barrier Reef Marine Park rules": "",
+            "Compare Visual Studio Code and Sublime Text for Python": "Sublime Text",
+            "History of New York City subway funding": "New York City",
+            "Giant Squid sightings in New Zealand": "",
+            "Did Hurricane Katrina change New Orleans levee design?": "",
+            "Review Harbor Freight tool quality": "",
+            "In New Zealand, how are kiwi populations tracked?": "In New Zealand",
+        }
+        for objective, anchor in cases.items():
+            with self.subTest(objective=objective):
+                self.assertEqual(_subject_anchor(objective), anchor)
+
+        on_topic = (
+            ("Does Ozempic cause long-term thyroid problems in adults?",
+             "Ozempic and thyroid cancer risk: what the long-term data show",
+             "Ozempic thyroid problems long-term adults"),
+            ("Is Rust faster than Go for web servers?",
+             "Rust vs Go web server benchmarks: which is faster",
+             "Rust Go web server speed benchmarks"),
+            ("The Great Barrier Reef bleaching events since 2016",
+             "Great Barrier Reef bleaching events: a timeline since 2016",
+             "Great Barrier Reef bleaching events timeline"),
+        )
+        for objective, title, query in on_topic:
+            with self.subTest(title=title):
+                score, _ = _source_relevance(title=title, snippet="", objective=objective, query=query)
+                self.assertGreater(score, 0)
+                self.assertTrue(_with_subject_anchor(query, objective).startswith(query.split()[0]))
+        # The guard still holds for a title that never names the subject.
+        score, _ = _source_relevance(
+            title="List of coral species", snippet="Great Barrier Reef bleaching events since 2016.",
+            objective="The Great Barrier Reef bleaching events since 2016",
+            query="Great Barrier Reef bleaching events timeline")
+        self.assertEqual(score, 0)
 
     def test_query_generation_cannot_replace_a_named_subject(self):
         self.assertEqual(

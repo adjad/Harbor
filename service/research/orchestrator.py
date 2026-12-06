@@ -77,6 +77,14 @@ _NAMED_SUBJECT = re.compile(r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b")
 _NAMED_SUBJECT_VERBS = {"analyze", "assess", "characterize", "compare", "determine",
                         "evaluate", "explain", "find", "investigate", "research", "review",
                         "summarize", "understand"}
+# Question words that open an objective ("Does Ozempic ...", "Is Rust ...")
+# are never part of the name after them. "Will", "Can" and "Do" are left out:
+# Will Smith, Can Tho, Do Kwon. An article is dropped only from a longer name,
+# so "The Great Barrier Reef" keeps "Great Barrier Reef" and "The Who" stays.
+_NAMED_SUBJECT_LEADERS = {"is", "are", "was", "were", "does", "did", "should", "could",
+                          "would", "has", "have", "what", "how", "why", "which", "where",
+                          "when"}
+_NAMED_SUBJECT_ARTICLES = {"the", "an"}
 
 # Report writing is deliberately generic. A former vaccine-evaluation clause
 # leaked into every report and produced headings such as "Vaccine Candidate"
@@ -255,15 +263,26 @@ def _compact_query(objective: str, question: str, *, limit: int = 10) -> str:
     return " ".join(selected) or " ".join(question.split())[:500]
 
 
+def _named_subject(objective: str) -> str:
+    """The objective's one multi-word named subject, or "" when it has none or several."""
+    named_subjects = list(dict.fromkeys(
+        phrase for phrase in _NAMED_SUBJECT.findall(objective or "")
+        if phrase.split()[0].lower() not in _NAMED_SUBJECT_VERBS))
+    if len(named_subjects) != 1:
+        return ""
+    words = named_subjects[0].split()
+    while words and (words[0].lower() in _NAMED_SUBJECT_LEADERS or (
+            words[0].lower() in _NAMED_SUBJECT_ARTICLES and len(words) > 2)):
+        words = words[1:]
+    return " ".join(words) if len(words) >= 2 else ""
+
+
 def _subject_anchor(objective: str) -> str:
     """Return an exact subject phrase that every generated search must retain."""
     scientific = _SCIENTIFIC_NAME.search(objective or "")
     if scientific:
         return scientific.group(0)[1:-1]
-    named_subjects = list(dict.fromkeys(
-        phrase for phrase in _NAMED_SUBJECT.findall(objective or "")
-        if phrase.split()[0].lower() not in _NAMED_SUBJECT_VERBS))
-    return named_subjects[0] if len(named_subjects) == 1 else ""
+    return _named_subject(objective)
 
 
 def _with_subject_anchor(query: str, objective: str) -> str:
@@ -363,10 +382,8 @@ def _source_relevance(*, title: str, snippet: str = "", body: str = "",
         # multi-species paper from qualifying simply because a search snippet
         # happens to contain the phrase. Do not apply this conservative guard
         # to comparisons with multiple named subjects.
-        named_subjects = list(dict.fromkeys(
-            phrase for phrase in _NAMED_SUBJECT.findall(objective or "")
-            if phrase.split()[0].lower() not in _NAMED_SUBJECT_VERBS))
-        if len(named_subjects) == 1 and named_subjects[0].lower() not in (title or "").lower():
+        named_subject = _named_subject(objective)
+        if named_subject and named_subject.lower() not in (title or "").lower():
             return 0.0, {"objective_hits": 0, "query_hits": 0, "distinct_hits": 0}
 
     samples = [f"{title}\n{snippet}".strip()]
