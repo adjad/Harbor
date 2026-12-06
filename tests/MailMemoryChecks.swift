@@ -206,6 +206,29 @@ enum MailMemoryChecks {
         let failedForget = await model.forgetFromMail()
         check(!failedForget && model.factsStatus == MailFactsText.forgetFailed, "a failed forget says so")
         check(model.factsEnabled == true, "after a failed forget the switch shows what the service now says")
+        // The service's ok is about the facts alone: an erase that left the attachment
+        // text (or the writing style) is never called Forgotten.
+        replies = [(200, ["ok": true, "forgotten": 2, "enabled": false, "complete": false,
+                          "attachment_text": "failed", "attachment_reading": "off", "writing_style": "erased"]),
+                   (200, ["mode": "live", "suggestions": [], "facts": ["enabled": false]])]
+        let partly = await model.forgetFromMail()
+        check(!partly && model.factsEnabled == false && !model.factsChanging, "a partial forget still turns learning off")
+        check(model.factsStatus == "Forgot the facts, and learning facts from mail is now off, but Harbor couldn't erase "
+              + "the text it kept from attachments. Try again.",
+              "a partial forget names what is left: \(model.factsStatus ?? "nil")")
+        check(MailFactsText.forgotPartly(attachmentText: false, writingStyle: true, readerOn: false)
+              == "Forgot the facts, and learning facts from mail is now off, but Harbor couldn't erase "
+              + "the writing style it learned from your sent mail. Try again.", "the writing style left")
+        check(MailFactsText.forgotPartly(attachmentText: false, writingStyle: false, readerOn: true)
+              == "Forgot the facts, and learning facts from mail is now off, but attachment reading is still on. Try again.",
+              "the attachment reader left on")
+        check(MailFactsText.forgotPartly(attachmentText: false, writingStyle: false, readerOn: false)
+              == "Forgot the facts, and learning facts from mail is now off, but Harbor couldn't erase "
+              + "everything else it learned from mail. Try again.", "an unnamed part left")
+        replies = [(200, ["ok": true, "forgotten": 0, "enabled": false, "complete": true]),
+                   (200, ["mode": "live", "suggestions": [], "facts": ["enabled": false]])]
+        let whole = await model.forgetFromMail()
+        check(whole && model.factsStatus == MailFactsText.forgot, "a complete forget says Forgotten")
 
         check(MailFactsText.caption(known: false, enabled: nil, mode: "live") == "Checking…", "facts caption before the service answers")
         check(MailFactsText.caption(known: true, enabled: nil, mode: "live").contains("didn't say"), "facts caption when the service didn't say")

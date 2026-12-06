@@ -180,7 +180,16 @@ def test_settings_can_switch_mail_facts_and_forget_what_harbor_learned_from_mail
     # The route refuses anything but the app's own JSON (service/mail_memory/api.py _native_only).
     assert 'request.setValue("application/json", forHTTPHeaderField: "Content-Type")' in forget
     assert 'request.httpBody = Data("{}".utf8)' in forget
+    # The service's ok covers the facts alone: a reply with complete false is never "Forgotten".
+    assert 'if done, body["complete"] as? Bool == false {' in forget
+    assert forget.index("MailFactsText.forgotPartly(") < forget.index("factsStatus = partly ??")
+    assert "return done && partly == nil" in forget
     api = (ROOT / "service/mail_memory/api.py").read_text()
+    assert '"complete": bool(attachment_erased and reading_off and style_erased)' in api
+    for field in ('"attachment_text": "erased" if attachment_erased else "failed"',
+                  '"attachment_reading": "off" if reading_off else "still on"',
+                  '"writing_style": "erased" if style_erased else "failed"'):
+        assert field in api, field
     assert '@router.put("/assistant/mail_memory/facts", dependencies=[Depends(_native_only)])' in api
     assert '@router.post("/assistant/mail_memory/forget_facts", dependencies=[Depends(_native_only)])' in api
     assert "attachment_store.forget_all" in api

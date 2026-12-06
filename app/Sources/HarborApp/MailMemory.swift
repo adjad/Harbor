@@ -309,7 +309,7 @@ final class MailMemoryModel: ObservableObject {
     /// Settings' "Forget what Harbor learned from mail…", after the person confirmed it.
     /// The service forgets every fact learned from mail, erases the text kept from
     /// attachments Harbor read, and turns fact-learning off. Reminder suggestions stay.
-    /// True when the service said it did.
+    /// True when the service said it did all of it.
     @discardableResult
     func forgetFromMail() async -> Bool {
         guard known, !factsChanging else { return false }
@@ -322,16 +322,24 @@ final class MailMemoryModel: ObservableObject {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data("{}".utf8)
         var done = false
+        var partly: String?
         if let (data, response) = try? await transport(request),
            (response as? HTTPURLResponse)?.statusCode == 200,
            let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
             done = body["ok"] as? Bool == true
+            // ok is about the facts alone; complete is false when the attachment text, the
+            // writing style or the attachment reader didn't go (service/mail_memory/api.py).
+            if done, body["complete"] as? Bool == false {
+                partly = MailFactsText.forgotPartly(attachmentText: body["attachment_text"] as? String == "failed",
+                                                    writingStyle: body["writing_style"] as? String == "failed",
+                                                    readerOn: body["attachment_reading"] as? String == "still on")
+            }
         }
         if done { factsEnabled = false }
         // Either way, show what the service now says: it turns learning off before it erases.
         await refresh()
-        factsStatus = done ? MailFactsText.forgot : MailFactsText.forgetFailed
-        return done
+        factsStatus = partly ?? (done ? MailFactsText.forgot : MailFactsText.forgetFailed)
+        return done && partly == nil
     }
 
     func accept(_ item: MailSuggestion) async { await answer(item, action: "accept") }
@@ -414,6 +422,19 @@ enum MailFactsText {
     static let forgot = "Forgotten. Learning facts from mail is now off."
     static let forgetFailed = "Couldn't forget what Harbor learned from mail. Try again."
     static let changeFailed = "Couldn't change it. Try again."
+
+    /// The facts are forgotten and learning is off, but not all the rest went: say what
+    /// is left, so an erase that failed is never called Forgotten.
+    static func forgotPartly(attachmentText: Bool, writingStyle: Bool, readerOn: Bool) -> String {
+        var left: [String] = []
+        if attachmentText { left.append("the text it kept from attachments") }
+        if writingStyle { left.append("the writing style it learned from your sent mail") }
+        if left.isEmpty && !readerOn { left.append("everything else it learned from mail") }
+        var line = "Forgot the facts, and learning facts from mail is now off"
+        if !left.isEmpty { line += ", but Harbor couldn't erase " + left.joined(separator: " or ") }
+        if readerOn { line += (left.isEmpty ? ", but" : ", and") + " attachment reading is still on" }
+        return line + ". Try again."
+    }
 
     /// The line under the switch. `enabled` is nil when the service hasn't said;
     /// `mode` is the mail suggestions mode, which decides whether mail is read at all.
