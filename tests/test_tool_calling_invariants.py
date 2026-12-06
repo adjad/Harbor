@@ -257,34 +257,69 @@ def test_a_send_claim_after_a_read_is_still_replaced(text):
     assert 'haven\'t sent' in verify_delivery_claims(text, [_outcome('view_emails', 'read')])
 
 
-# What a read showed about a send someone made, dated or by a named sender: kept.
-@pytest.mark.parametrize('text', [
+# What a read showed about a send someone made, dated, sourced or by a named sender:
+# kept after a read-only turn (a false replace costs the whole answer).
+_KEPT_AFTER_A_READ = [
     'The invoice was sent by Dana on March 3.', 'The email was sent to Sam by Dana on March 3.',
     'Your email was sent to Dana on March 3.', 'Your message was sent to Sam 3 hours ago.',
     'Your email was sent to the landlord an hour ago.', 'Your email was sent to Dana a few days ago.',
     'Your email was sent to Dana earlier today.', 'The email was sent to Sam by Dana.',
     'The report was forwarded to Sam by your manager.', 'It was sent to Robin, who replied.',
-])
+    'Your email was sent to Sam 5 minutes ago.', 'Your email was sent to Sam 20 minutes ago.',
+    'Your email was sent to Sam a few minutes ago.', 'Your email was sent to Sam this morning.',
+    'Your email was sent to Sam earlier in the thread.',
+    'Your email was sent to Sam by your assistant Jordan.', 'Mail shows it was sent by your assistant Jordan.',
+    'The email was sent to Sam by Messages team.', 'The email was sent to you by Messages team.',
+    'It was just forwarded to you by Sam.', 'It was just sent by Dana.',
+    'It was sent successfully according to the tracking page.',
+    'The package was sent 2 minutes ago per the carrier email.',
+    'I checked your Sent folder. It was sent successfully.',
+    'It was sent successfully.', 'It was successfully sent to Sam.',
+]
+
+
+@pytest.mark.parametrize('text', _KEPT_AFTER_A_READ)
 def test_a_passive_reporting_what_a_read_showed_is_kept(text):
     assert verify_delivery_claims(text, [_outcome('view_emails', 'read')]) == text
+    assert verify_delivery_claims(text, [_outcome('view_messages', 'read')]) == text
 
 
 # A passive claiming this chat's own send, near misses of the reports above included:
 # replaced after a read-only turn, and with nothing read.
-@pytest.mark.parametrize('text', [
+_REPLACED_AFTER_A_READ = [
     'Your message was sent.', 'The email was sent to Sam.', 'It was sent just now.',
-    'It was just sent to Sam.', 'It was sent successfully.', 'It was successfully sent to Sam.',
-    'It has been sent to Sam just now.', 'It was forwarded to Sam a moment ago.',
+    'It was just sent to Sam.', 'It has been sent to Sam just now.', 'It was forwarded to Sam a moment ago.',
     'Your email was sent to Sam a moment ago.', 'Your email was sent to Sam a few seconds ago.',
     'Your message was sent to Sam a minute ago.', 'Your email was sent to Sam earlier in this chat.',
+    'Your email was sent to Sam earlier, in this chat.', 'Your email was sent to Sam earlier in our chat today.',
     'Your email was sent to Sam by Mail.', 'The text was sent to Sam by Messages.',
     'Your email was sent to Sam by your assistant.', 'The email was sent to Sam by your request.',
-])
+    'Your email was sent to Sam by Apple Mail.', 'Your email was sent to Sam by your Gmail account.',
+    'Your email was sent to Sam by your Mac.', 'Your email was sent to Sam by Siri.',
+    'Your email was sent to Sam by Telegram.', "Your email was sent to Sam by Harbor's Mail.",
+    "It's been sent just now.", 'It\u2019s just been sent.', 'It has just been sent to Sam.',
+    'Yes, it was sent just now.', 'Great \u2014 it was sent a moment ago.', '**It was sent just now.**',
+    'Sent just now.',
+]
+
+
+@pytest.mark.parametrize('text', _REPLACED_AFTER_A_READ)
 def test_a_passive_claiming_this_chats_send_is_replaced_after_a_read(text):
     assert 'haven\'t sent' in verify_delivery_claims(text, [_outcome('view_emails', 'read')])
     assert 'haven\'t sent' in verify_delivery_claims(text, [])
-    # With this turn's send on record, the same words are the truth and stay.
+
+
+# "It was sent successfully" with nothing read can only be this turn's own claim.
+@pytest.mark.parametrize('text', ['It was sent successfully.', 'It was successfully sent to Sam.'])
+def test_it_was_sent_successfully_with_nothing_read_is_replaced(text):
+    assert 'haven\'t sent' in verify_delivery_claims(text, [])
+
+
+# With this turn's send on record, every one of these is kept, read or not.
+@pytest.mark.parametrize('text', _KEPT_AFTER_A_READ + _REPLACED_AFTER_A_READ)
+def test_every_passive_is_kept_beside_a_real_send(text):
     assert verify_delivery_claims(text, [_outcome('send_email', 'sent')]) == text
+    assert verify_delivery_claims(text, [_outcome('view_emails', 'read'), _outcome('send_email', 'sent')]) == text
 
 
 @pytest.mark.parametrize("tool_name,result", [
