@@ -30,9 +30,9 @@ import Foundation
 
     static func input(_ id: String, _ title: String = "Reading: STAT 101", start: Double = now + 2 * hour,
                       end: Double? = now + 3 * hour, kind: String = "study", task: String? = nil,
-                      pinned: Bool = true, added: Bool = false, allDay: Bool = false) -> S.Input {
+                      pinned: Bool = true, added: Bool = false, allDay: Bool = false, hold: Bool = false) -> S.Input {
         S.Input(id: id, title: title, start: start, end: end, kind: kind, taskID: task, allDay: allDay,
-                pinned: pinned, addedElsewhere: added)
+                pinned: pinned, addedElsewhere: added, harborHold: hold)
     }
 
     static func block(_ id: String, _ title: String = "Reading: STAT 101", start: Double = now + 2 * hour,
@@ -71,6 +71,11 @@ import Foundation
               "a title is one line")
         check(S.wanted(from: [input("task:f", kind: "task", task: "f", pinned: false)]).first?.floating == true,
               "an unpinned task floats")
+        check(S.wanted(from: [input("task:h1", "Worksheet 2", kind: "task", task: "h1", hold: true),
+                              input("task:h2", "Reading", kind: "study", task: "h2", hold: true)]).isEmpty,
+              "a time Harbor held on its own stays in Harbor, never on the calendar")
+        check(S.wanted(from: [input("task:h3", "Worksheet 3", kind: "task", task: "h3")]).map(\.id) == ["task:h3"],
+              "a task the person kept is still written")
         check(S.wanted(from: [input("study-block:f")]).first?.floating == true, "a study block floats")
         check(S.wanted(from: [input("task:p", kind: "task", task: "p", pinned: true)]).first?.floating == false,
               "a pinned task is exact")

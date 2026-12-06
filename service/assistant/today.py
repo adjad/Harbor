@@ -95,7 +95,7 @@ def validate_preferences(day, timezone, start_minute=540, end_minute=1080, not_b
 
 def validate_task(value):
     expected = {"id", "title", "day", "timezone", "kind", "duration_minutes", "priority", "due_ts", "pinned_start",
-                "status", "revision", "carried_from", "origin_ts", "covers"}
+                "status", "revision", "carried_from", "origin_ts", "covers", "harbor_hold"}
     if set(value) - expected:
         raise ValueError("Unknown task field")
     # When this task first entered a plan, kept through every carry so a task
@@ -112,6 +112,10 @@ def validate_task(value):
         raise ValueError("covers must be a list of attention item ids")
     if covers is None and "covers" in value:
         value = {k: v for k, v in value.items() if k != "covers"}
+    # A hold Harbor pinned on its own (service/proactive/autohold.py): it stays on the Day plan
+    # in Harbor and is never written to the calendar by Day's calendar sync. Stored only when given.
+    if "harbor_hold" in value and type(value["harbor_hold"]) is not bool:
+        raise ValueError("harbor_hold must be true or false")
     # The day this task was first planned for, when the evening check-in or the
     # morning carry-forward moved it (service/assistant/checkin.py). Absent or
     # None for a task still on its original day.
@@ -366,7 +370,8 @@ def build_plan(day, timezone, tasks, commitments, preferences, status, *, now):
         if t.get("due_ts") is not None and s + duration > t["due_ts"]:
             notes.append("Pinned block ends after its deadline")
         blocks.append(dict(id="task:" + t["id"], title=t["title"], start=s, end=s + duration,
-                           kind=t["kind"], task_id=t["id"], warnings=notes))
+                           kind=t["kind"], task_id=t["id"], warnings=notes,
+                           **({"harbor_hold": True} if t.get("harbor_hold") is True else {})))
     # Preserve conflicting pins and describe conflicts on both sides.
     for i, a in enumerate(blocks):
         for b in blocks[i + 1:]:

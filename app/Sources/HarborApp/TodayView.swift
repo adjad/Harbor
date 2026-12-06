@@ -72,6 +72,9 @@ struct TodayBlock: Decodable, Identifiable {
     /// which then offers no "Add to calendar".
     var added: Bool? = nil
     var event_source_id: String? = nil
+    /// A time Harbor held for the person on its own ("Let Harbor act for me"):
+    /// it stays on the Day plan in Harbor and is never written to the calendar.
+    var harbor_hold: Bool? = nil
     // TodayBlock.calendarEvent (CheckInView.swift) turns these into a CheckInEvent;
     // it lives there because scripts/test_today_contract.sh compiles this file alone.
 
@@ -129,7 +132,7 @@ extension TodayBlock {
     private enum CodingKeys: String, CodingKey {
         case id, title, start, end, kind, task_id, warnings, pattern_id, evidence_id, members, source_id, all_day,
              invitee_count, organizer_is_user, calendar_writable, cancel_blocked, move_blocked, slides, covers_text,
-             added, event_source_id
+             added, event_source_id, harbor_hold
     }
 
     /// The fields it always had decode as before; a study block's slides and
@@ -157,6 +160,7 @@ extension TodayBlock {
         covers_text = (try? c.decodeIfPresent(String.self, forKey: .covers_text)) ?? nil
         added = (try? c.decodeIfPresent(Bool.self, forKey: .added)) ?? nil
         event_source_id = (try? c.decodeIfPresent(String.self, forKey: .event_source_id)) ?? nil
+        harbor_hold = (try? c.decodeIfPresent(Bool.self, forKey: .harbor_hold)) ?? nil
     }
 
     /// The facts "Add to calendar" decides by.

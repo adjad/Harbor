@@ -241,11 +241,23 @@ def _is_unconfirmed_add(card: dict, unconfirmed: list[tuple[str, float | None]])
                for title, t in unconfirmed)
 
 
+def _flag_hold(task_id: str, day=None) -> None:
+    """Mark the Day task Harbor pinned as Harbor's own hold, so Day's calendar sync keeps it in
+    Harbor (the words of the "hold" action say never on your calendar). Never raises past the
+    caller's guard: a task that can't be read or saved is left as it is."""
+    if day is None:
+        from service.assistant.store import assistant_store as day
+    task = day.today_task(task_id)
+    if isinstance(task, dict) and task.get("status") == "active" and task.get("harbor_hold") is not True:
+        day.today_save_task({"harbor_hold": True}, task_id=task_id, revision=task.get("revision"))
+
+
 def step(cards: list[dict], *, now: float, tz: str, store, abort, hold=None, hours=None,
-         clock=time.time) -> set[str]:
+         clock=time.time, mark_hold=None) -> set[str]:
     """Hold the slot of each eligible block_time card. Returns the ids of the cards
     that were held, so the cycle drops them (their "Harbor did this" card takes over).
-    `hold` and `hours` let tests replace deadlines.hold and the working/quiet hours check.
+    `hold` and `hours` let tests replace deadlines.hold and the working/quiet hours check;
+    `mark_hold` flags the saved Day task (`_flag_hold`, only with the real hold).
     The write is checked against the wall clock at that moment (`clock`), not the cycle's
     start, so a slow cycle never pins a block that has already begun."""
     held: set[str] = set()
@@ -253,6 +265,7 @@ def step(cards: list[dict], *, now: float, tz: str, store, abort, hold=None, hou
         return held
     if hold is None:
         from service.proactive.deadlines import hold as real_hold
+        mark_hold = mark_hold or _flag_hold
         hold = lambda card: real_hold(card, now=clock())                  # noqa: E731
     records = store.auto_added()
     # One message, at most one action of Harbor's own: a reminder or event that auto-add itself
@@ -353,6 +366,11 @@ def step(cards: list[dict], *, now: float, tz: str, store, abort, hold=None, hou
             undo={"task_id": task_id, "start": env.get("start"), "title": env.get("title")} if ok else None)
         if ok:
             held.add(card["id"])
+            if mark_hold is not None:
+                try:
+                    mark_hold(task_id)
+                except Exception:  # noqa: BLE001 — the hold stands; only its calendar flag is missing
+                    pass
     return held
 
 

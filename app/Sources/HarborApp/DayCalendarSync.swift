@@ -10,8 +10,10 @@ import Foundation
 //
 // Rules:
 // - IMPORTANT: only Harbor's own blocks are written: a study block, and a block that
-//   comes from a task the person kept or Harbor holds. Never an event already on the
-//   calendar, never an unaccepted suggestion, never time Harbor only guesses is busy.
+//   comes from a task the person kept or one they tapped Harbor to hold. Never an event
+//   already on the calendar, never an unaccepted suggestion, never time Harbor only guesses
+//   is busy, and never a hold Harbor made on its own under "Let Harbor act for me" (its
+//   words say it stays in Harbor only).
 // - IMPORTANT: the plan only ever names events carrying THIS Mac's marker (its install id).
 //   A person's own event, an event another Mac running Harbor wrote, and one with the older
 //   marker that has no install id are all left alone: never updated, never removed.
@@ -40,6 +42,9 @@ enum DayCalendarSync {
         /// The service already booked this study block on the calendar (the older
         /// "Add to calendar" button); that event stands, so this sync adds none.
         var addedElsewhere = false
+        /// A time Harbor held on its own under "Let Harbor act for me": it stays in Harbor,
+        /// which that action's words promise ("never on your calendar").
+        var harborHold = false
     }
 
     /// One block to keep on the calendar.
@@ -108,7 +113,7 @@ enum DayCalendarSync {
 
     static func block(from input: Input) -> Block? {
         guard !input.allDay, !input.id.isEmpty, input.start.isFinite,
-              let end = input.end, end.isFinite, end > input.start, !input.addedElsewhere else { return nil }
+              let end = input.end, end.isFinite, end > input.start, !input.addedElsewhere, !input.harborHold else { return nil }
         let study = input.kind == "study" && input.id.hasPrefix(studyPrefix)
         let kept = input.taskID != nil && ["study", "project", "task"].contains(input.kind)
         guard study || kept else { return nil }

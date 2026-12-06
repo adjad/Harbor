@@ -36,7 +36,8 @@ extension TodayPlan {
             DayCalendarSync.Input(id: block.id, title: block.title, start: block.start, end: block.end,
                                   kind: block.kind, taskID: block.task_id, allDay: block.all_day == true,
                                   pinned: block.task_id.flatMap { pinned[$0] } ?? false,
-                                  addedElsewhere: block.added == true)
+                                  addedElsewhere: block.added == true,
+                                  harborHold: block.harbor_hold == true)
         }
     }
 

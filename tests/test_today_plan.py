@@ -197,6 +197,16 @@ def test_running_late_accepts_the_day_end_and_refuses_past_it():
         validate_preferences(DAY, ZONE, 540, 1080, end + 900)
 
 
+def test_a_hold_harbor_made_is_marked_on_its_block_and_nothing_else_is():
+    held = plan(tasks=[task(pinned_start=at(14), harbor_hold=True), task(id="t2", pinned_start=at(16))])
+    marks = {b["task_id"]: b.get("harbor_hold") for b in held["blocks"]}
+    assert marks == {"t1": True, "t2": None}
+    assert validate_task(task(timezone=ZONE, harbor_hold=True))["harbor_hold"] is True
+    for bad in ("yes", 1, [True]):
+        with pytest.raises(ValueError):
+            validate_task(task(timezone=ZONE, harbor_hold=bad))
+
+
 def test_task_revision_conflict_across_connections(store):
     saved = store.today_save_task(dict(title="Study", day=DAY, duration_minutes=45))
     second = AssistantStore(store.path)

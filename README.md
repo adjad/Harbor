@@ -54,7 +54,9 @@ licences (see [License](#license)).
   be moved), then the rest of the day as a time-ordered agenda of meetings, reminders and open
   time, school deadlines and suggested study blocks. A study block stays in Harbor until you tap
   "Add to calendar" on it; that tap books exactly that block in your calendar, and Undo removes it
-  again.
+  again. If you turn on "Add Harbor's plan to your calendar", Harbor's study blocks and the work you
+  kept are written to the calendar you chose, except a time Harbor holds on its own when you let it
+  act for you, which stays in Harbor.
 - **Study.** Reads coursework from Canvas pages you have open in your browser (through the
   Accessibility API; Harbor never submits, posts or types on a school site) and from Google Docs
   and Slides you pick in Google Drive. It makes study guides, practice quizzes, short lessons and
