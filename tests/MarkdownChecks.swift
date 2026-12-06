@@ -198,6 +198,54 @@ struct MarkdownChecks {
         same("Pay $100 for the US$", "prose between dollars")
         same("Use $HOME/$PATH and echo $a$b", "shell variables")
         same("That costs $$ and $$ more", "dollar slang")
+        // A price level ($$, $$$) is never a delimiter: both of its dollars stay as written,
+        // in lists, table cells and sentences, finished or still streaming.
+        let priced = ["- **Bella Napoli** ($$) - Italian, great for groups\n- **Sushi Zen** ($$$) - omakase",
+                      "Try **Luigi's** ($$) - a family-run trattoria.",
+                      "Luigi's ($$, family-run) or Sushi Zen ($$$, omakase)",
+                      "- Bella — $$ — Italian, family-run\n- Sushi — $$$ — Japanese",
+                      "Price range: $$-$$$ - book ahead", "$$/$$$ - mid-range",
+                      "- A: $$ - Italian\n- B: $$ - pizza",
+                      "- Bella · $$ · Italian, family-run\n- Sushi · $$ · Japanese",
+                      "Bella · $$ · family-run · Sushi · $$ · Japanese",
+                      "| Bella | $$ | Italian, family-run |\n| Sushi | $$ | Japanese |",
+                      "Bella is $$ and family-run; Sushi is $$ too.",
+                      "Try Luigi's — $$ - a family-run trattoria.",
+                      "Key: $$ = mid-range, $$$ = pricey", "Price: $$ to $$$",
+                      "- **Bella** – Italian – $$\n- **Sushi** – Japanese – $$$",
+                      "Sushi ($$$) - omakase\n- Bella ($$) - Italian",
+                      "1. Bella — $$ (Italian, family-run)\n2. Sushi — $$ (Japanese)"]
+        for text in priced {
+            check(prettifyMath(text) == text && prettifyMath(text, forSpeech: true) == text,
+                  "a price level stays as written: \(prettifyMath(text))")
+        }
+        // (An equals sign before a "$$$" whose third dollar has not arrived reads as a formula.)
+        for text in priced where !text.hasPrefix("Key:") {
+            for count in 0...text.count {
+                let partial = String(text.prefix(count))
+                check(prettifyMath(partial) == partial, "a price level while streaming: \(prettifyMath(partial))")
+            }
+        }
+        let restaurants = parse("- **Bella Napoli** ($$) - Italian, great for groups\n- **Sushi Zen** ($$$) - omakase")
+        check(kindNames(restaurants) == ["list"] && restaurants[0].listItems.map(\.text)
+              == ["**Bella Napoli** ($$) - Italian, great for groups", "**Sushi Zen** ($$$) - omakase"],
+              "a priced restaurant list keeps both items: \(visibleText(restaurants))")
+        let pricedTable = parse("| Place | Price |\n|---|---|\n| Bella | $$ |\n| Sushi-Zen | $$ |")
+        check(kindNames(pricedTable) == ["table"]
+              && pricedTable[0].tableRows == [["Place", "Price"], ["Bella", "$$"], ["Sushi-Zen", "$$"]],
+              "priced table cells: \(visibleText(pricedTable))")
+        // Display math beside a price, back to back, in plain words, or with its dollars
+        // on lines of their own still converts, and as one formula, not "$" + inline math + "$".
+        check(body("Cheap ($$) or see $$a = b$$") == "Cheap ($$) or see\na = b", "a price level before display math")
+        check(body("$$x^2$$$$y^2$$") == "x²\ny²", "two display formulas back to back: \(body("$$x^2$$$$y^2$$"))")
+        check(body("$$a+b$$$5") == "a+b\n$5", "display math before a price: \(body("$$a+b$$$5"))")
+        check(body("$$revenue - cost$$") == "revenue - cost", "display math in words: \(body("$$revenue - cost$$"))")
+        check(body("$$x + abc$$") == "x + abc", "a three-letter name in display math: \(body("$$x + abc$$"))")
+        check(body("$$ revenue - cost $$") == "revenue - cost", "spaced display math on its own line")
+        check(body("The formula is $$\nE = mc^2\n$$") == "The formula is\nE = mc²",
+              "display dollars on lines of their own after prose: \(body("The formula is $$\nE = mc^2\n$$"))")
+        check(body("$$\na^2 + b^2 = c^2\n$$ where c is the long side") == "a² + b² = c²\nwhere c is the long side",
+              "display dollars on their own lines, prose after the closer")
         check(body("Paid \\$5 for $x$") == "Paid \\$5 for x", "an escaped dollar is not a delimiter")
         check(body("It is $5 and $x^2$ later") == "It is $5 and x² later", "a price before real math")
         check(body("See \\[1\\] and \\[link\\](u)") == "See \\[1\\] and \\[link\\](u)", "escaped brackets stay prose")

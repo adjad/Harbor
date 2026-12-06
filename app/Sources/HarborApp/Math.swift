@@ -101,6 +101,11 @@ private enum MathSpans {
                     continue
                 }
             } else if ch == "$" {
+                if let end = priceLevelEnd(c, at: i) {
+                    literal += String(c[i..<end])
+                    i = end
+                    continue
+                }
                 span = dollarSpan(c, at: i)
             }
             guard let span else {
@@ -168,6 +173,43 @@ private enum MathSpans {
         return Span(content: String(c[(i + 1)..<end]), display: false, end: end, closed: false)
     }
 
+    /// Where the dollars at `i` end when they rate a price rather than open display math,
+    /// or nil. Three or more in a row ("$$$"), two before a closing bracket or a comma
+    /// ("($$)", "$$, family-run"), two paired with only a dash between ("$$-$$$"), with
+    /// prose before a longer run ("$$ = mid-range, $$$"), or with prose set apart by
+    /// spaces ("Bella · $$ · family-run · Sushi · $$"), and two mid-line with no closer
+    /// and no formula mark after them. Only a pair that would otherwise convert is
+    /// judged, and the whole run stays as written, so neither dollar opens inline math.
+    private static func priceLevelEnd(_ c: [Character], at i: Int) -> Int? {
+        guard i + 1 < c.count, c[i + 1] == "$", i == 0 || c[i - 1] != "$" else { return nil }
+        var end = i
+        while end < c.count, c[end] == "$" { end += 1 }
+        if end - i >= 3 { return end }
+        if end < c.count, ")],;/".contains(c[end]) { return end }
+        var j = end
+        while j + 1 < c.count, !isBlankLine(c, at: j) {
+            if c[j] == "\\" { j += 2; continue }
+            if c[j] == "$", c[j + 1] == "$" {
+                let between = String(c[end..<j])
+                guard looksLikeMath(between) else { return nil }
+                if !between.contains(where: { $0.isLetter || $0.isNumber }) { return end }
+                if j + 2 < c.count, c[j + 2] == "$" {
+                    return !between.contains(where: { "\\^_".contains($0) }) && hasWord(between, minimum: 3) ? end : nil
+                }
+                let loose = (c[end].isWhitespace || ".:!?".contains(c[end]))
+                    && (c[j - 1].isWhitespace || "([".contains(c[j - 1]))
+                // A formula on lines of its own keeps its words ("$$\nprofit - cost\n$$").
+                let ownLines = (startsLine(c, at: i) && endsLine(c, at: j + 2))
+                    || (endsLine(c, at: end) && startsLine(c, at: j))
+                return loose && readsAsProse(between) && !ownLines ? end : nil
+            }
+            j += 1
+        }
+        let tail = String(c[end..<blockEnd(c, from: end)]).replacingOccurrences(of: "$", with: "")
+        guard hasMathSign(tail), !hasFormulaMark(tail) else { return nil }
+        return !startsLine(c, at: i) || hasWord(tail, minimum: 3) ? end : nil
+    }
+
     /// `\(…\)` or `\[…\]` at `i`. `\[` is also how Markdown writes a literal bracket,
     /// so "\[1\]" and "\[link\](url)" stay prose.
     private static func bracketSpan(_ c: [Character], at i: Int) -> Span? {
@@ -208,11 +250,21 @@ private enum MathSpans {
         return trimmed == content && !trimmed.contains { $0.isWhitespace }
     }
 
-    private static func hasWord(_ s: String) -> Bool {
+    /// LaTeX's own marks, which prose never needs.
+    private static func hasFormulaMark(_ s: String) -> Bool {
+        s.contains { "\\^_=".contains($0) }
+    }
+
+    /// Prose rather than a formula: a word of three letters or more and no LaTeX mark.
+    private static func readsAsProse(_ s: String) -> Bool {
+        !hasFormulaMark(s) && hasWord(s, minimum: 3)
+    }
+
+    private static func hasWord(_ s: String, minimum: Int = 2) -> Bool {
         var run = 0
         for ch in s {
             run = ch.isLetter ? run + 1 : 0
-            if run >= 2 { return true }
+            if run >= minimum { return true }
         }
         return false
     }
@@ -240,6 +292,21 @@ private enum MathSpans {
         var k = j + 1
         while k < c.count, c[k] == " " || c[k] == "\t" { k += 1 }
         return k < c.count && c[k].isNewline
+    }
+
+    /// Only spaces or tabs before `i` on its line.
+    private static func startsLine(_ c: [Character], at i: Int) -> Bool {
+        var k = i - 1
+        while k >= 0, c[k] == " " || c[k] == "\t" { k -= 1 }
+        return k < 0 || c[k].isNewline
+    }
+
+    /// Nothing after `i` on its line but a closing mark such as a full stop, and spaces.
+    private static func endsLine(_ c: [Character], at i: Int) -> Bool {
+        var k = i
+        if k < c.count, ".,;:".contains(c[k]) { k += 1 }
+        while k < c.count, c[k] == " " || c[k] == "\t" { k += 1 }
+        return k == c.count || c[k].isNewline
     }
 
     private static func blockEnd(_ c: [Character], from start: Int) -> Int {
