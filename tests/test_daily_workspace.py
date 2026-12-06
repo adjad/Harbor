@@ -338,6 +338,38 @@ def test_body_request_can_surface_old_received_mail_without_fabricating_a_due_da
     assert assessed["attention"][0]["due_ts"] is None
 
 
+def test_an_email_keeps_its_id_once_only_its_header_is_left(cached_sources, monkeypatch):
+    """Mail's body read keeps only each account's newest messages, so an older email
+    comes back as a header row. It is the same email: a Clear or a Remove still holds."""
+    from types import SimpleNamespace
+    from service.assistant.daily_workspace import collect_evidence, needs_you
+    store, _, email, _, _ = cached_sources
+    body = dict(ts=NOW - 3600, account="Work", account_id="acct-work", message_id="<dinner1@friends.example>",
+                subject="Dinner Friday?", sender="Ana Ruiz", sender_address="ana@friends.example",
+                body="Can you let me know if you can make dinner Friday?", unread=True)
+    header = {k: v for k, v in body.items() if k != "body"} | {"_origin": "header"}
+
+    def read(row, **kw):
+        monkeypatch.setattr(email, "raw_email_snapshot", lambda: SimpleNamespace(rows=[row]))
+        found = collect_evidence(store, state(), DAY, ZONE, now=NOW)["email"]
+        return found["records"], run(e={"email": found}, **kw)
+
+    (morning,), earlier = read(body)
+    (evening,), later = read(header)
+    assert evening["reference"].startswith("email-header-cache:"), "still read as a header"
+    assert evening["id"] == morning["id"]
+    [cleared] = [i for i in needs_you(earlier["attention"], now=NOW, day_end=at(23, 59))["items"]
+                 if "Dinner Friday?" in i["text"]]
+    dismissed = {cleared["id"]: cleared["fingerprint"]}
+    assert not [i for i in needs_you(later["attention"], now=NOW, day_end=at(23, 59), dismissed=dismissed)["items"]
+                if "Dinner Friday?" in i["text"]]
+    _, removed = read(header, removed={cleared["id"]})
+    assert removed["removed_suggestions"] == [cleared["id"]]
+    # Without a Message-ID a header keeps its own id.
+    (bare,), _ = read(header | {"message_id": ""})
+    assert bare["id"] != morning["id"]
+
+
 def test_communication_items_carry_who_and_when_never_more(cached_sources, monkeypatch):
     """The notch Brief names who an email or text is from; a text's words stay in title/quote only."""
     from types import SimpleNamespace

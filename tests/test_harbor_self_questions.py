@@ -9,6 +9,7 @@ the answer is right even while the model is still loading on a first launch.
 """
 from __future__ import annotations
 
+import re
 import asyncio
 import os
 import sys
@@ -267,6 +268,22 @@ def test_specific_howto_answers_only_that_step(monkeypatch):
     assert full.startswith("**Getting started with Harbor**") and "⌥Space" in full
 
 
+def test_the_ask_shortcut_is_named_as_the_default_the_person_can_change(monkeypatch):
+    # The Ask key is picked in Settings › General and the service never learns
+    # it: every answer that names ⌥Space says it is the one unless changed there.
+    from service import model_only as mo
+    monkeypatch.setattr(harbor_about, "_user_name", lambda: "")
+    for question in ("how do I change the shortcut?", "what's the shortcut to open Harbor?",
+                     "how do I ask by voice?"):
+        text = harbor_about.howto(question)
+        assert "⌥" in text and "Settings › General" in text, question
+    assert "a shortcut that already uses ⇧ has none" in harbor_about.howto("how do I ask by voice?")
+    for text in (harbor_about.overview(), harbor_about.identity(), mo.ASK_CAPABILITY_HINT):
+        assert "Settings › General" in text.replace("**", "")
+        # A shortcut that already holds ⇧ has no voice key (GlobalHotKey.swift).
+        assert re.search(r"already (uses|has) ⇧ has (no voice key|none)", text), text[:80]
+
+
 def test_howto_points_at_settings_google_only_when_it_can_be_used(monkeypatch):
     # A build with no Google sign-in and no account: the guide never sends
     # anyone to connect Google in Settings, and a direct question gets a plain answer.
@@ -329,6 +346,43 @@ def test_howto_mail_suggestions_says_which_promotions_are_still_read():
     assert "I never read spam, trash or archive" in text
     assert "Promotions" in text and "unless the subject or sender names a bill" in text
     assert "Forums" in text
+
+
+def test_howto_mail_suggestions_says_where_the_mail_is_read(monkeypatch):
+    # mail_memory/runner.py: under cloud "Everything" (a remote-only profile plus remote_parity)
+    # the walk reads CLOUD_WINDOW_DAYS of mail on the cloud model; a remote-only profile without
+    # parity stands it down; otherwise it reads 90 days on this Mac.
+    from types import SimpleNamespace
+    import service.inference.remote_policy as remote_policy
+    from service.mail_memory import runner
+    query = "what do mail suggestions read?"
+    monkeypatch.setattr(remote_policy, "remote_only_profile",
+                        lambda: SimpleNamespace(base_url="https://api.example.com/v1"))
+    monkeypatch.setattr(remote_policy, "remote_parity", lambda: True)
+    assert remote_policy.cloud_everything_active() and runner.window_days() == runner.CLOUD_WINDOW_DAYS
+    for text in (harbor_about.howto(query), harbor_about.howto("How do I use Harbor?")):
+        assert "on this Mac, and find dates" not in text and "last 90 days" not in text
+        assert (f"from the last {runner.CLOUD_WINDOW_DAYS} days, sending each email's text to the cloud model "
+                "at api.example.com, and find dates you might forget") in text
+    # A remote-only profile without parity (or Everything turned off, until the restart).
+    monkeypatch.setattr(remote_policy, "remote_parity", lambda: False)
+    assert not remote_policy.cloud_everything_active()
+    text = harbor_about.howto(query)
+    assert text.startswith("- **Mail suggestions**: paused while a cloud model answers for me")
+    assert "sending each email's text" not in text
+    # Can't tell: never said to be on this Mac.
+    def broken():
+        raise RuntimeError("profile unreadable")
+    monkeypatch.setattr(remote_policy, "remote_only_profile", broken)
+    text = harbor_about.howto(query)
+    assert "on this Mac, and find dates" not in text and "I couldn't check" in text
+    # On this Mac, also while Everything waits for a restart (no profile until then).
+    monkeypatch.setattr(remote_policy, "remote_only_profile", lambda: None)
+    monkeypatch.setattr(remote_policy, "remote_parity", lambda: True)
+    for text in (harbor_about.howto(query), harbor_about.howto("How do I use Harbor?")):
+        assert ("I read your Sent mail and Mail's Primary, Transactions and Updates from the last 90 days, "
+                "on this Mac, and find dates you might forget") in text
+        assert "paused" not in text and "cloud model at" not in text
 
 
 def test_answers_name_only_settings_sections_that_exist(monkeypatch):
@@ -453,11 +507,72 @@ def test_auto_add_combines_with_routine_actions(monkeypatch):
     _access(monkeypatch, full=True, held=False)
     _gate(monkeypatch, "add")   # an older yes, before "add_more" was named
     text = harbor_about.privacy()
+    assert ("On my own I may add a time-sensitive event or deadline from an iMessage to your Calendar or Reminders "
+            "(you let me act for you); and reminders or Tentative holds in Harbor's own schedule, from your routine, "
+            "and tell you "
+            "each time.") in text
+    # Replies and held hours are kinds of their own (acting.KIND_KEYS): this yes named neither.
+    assert "reminder to reply" not in text and "held hour" not in text
+    assert CALENDAR_PROMISE not in text
+    # A yes naming them too says all three.
+    _gate(monkeypatch, "add", "hold", "follow_up")
+    text = harbor_about.privacy()
     assert ("On my own I may add a time-sensitive event or deadline from an iMessage to your Calendar or Reminders, a reminder to reply to an email in a Google account you linked, and a held hour on my own Day plan "
             "(you let me act for you); and reminders or Tentative holds in Harbor's own schedule, from your routine, "
             "and tell you "
             "each time.") in text
-    assert CALENDAR_PROMISE not in text
+
+
+_REPLY_CLAUSE = ("add a reminder to reply when someone you email asked you something by email over a day ago, "
+                 "in a Google account you linked")
+_HOLD_CLAUSE = "hold a free hour on my own Day plan (never on your calendar) for work due soon"
+
+
+@pytest.mark.parametrize("kinds,said,unsaid", [
+    # The inline "add these on its own?" yes (acting.set_kind("add")) names add and add_more only.
+    (("add",), ["Because you let me act for you, I may add a time-sensitive event or deadline from an iMessage, "
+                "a text (SMS or RCS) or a group chat message", "on my own, then tell you, with Undo.",
+                "For any other date in an email I show a card"],
+     ["reminder to reply", "Day plan", "held hour"]),
+    (("follow_up",), ["Because you let me act for you, I may " + _REPLY_CLAUSE + ", then tell you, with Undo."],
+     ["time-sensitive", "Day plan", "show a card"]),
+    (("hold",), ["Because you let me act for you, I may " + _HOLD_CLAUSE + ", then tell you, with Undo."],
+     ["time-sensitive", "reminder to reply", "show a card"]),
+    (("hold", "follow_up"), ["Because you let me act for you, I may " + _REPLY_CLAUSE + ", and " + _HOLD_CLAUSE
+                             + ", then tell you, with Undo."], ["time-sensitive", "show a card"]),
+    (("add", "hold", "follow_up"), ["to your Calendar or Reminders on my own, " + _REPLY_CLAUSE + ", and "
+                                    + _HOLD_CLAUSE + ", then tell you, with Undo. For any other date"], []),
+])
+def test_the_act_for_me_line_names_only_the_kinds_the_yes_covers(monkeypatch, tmp_path, kinds, said, unsaid):
+    # The real gate, given per-kind yeses in a Harbor home of its own. followups.py and autohold.py
+    # check their own keys, so a reply reminder or a held hour is claimed only under its own yes.
+    from service.proactive import acting
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path))
+    _access(monkeypatch, full=True, learning=False)
+    for kind in kinds:
+        acting.set_kind(kind)
+    for text in (harbor_about.privacy(), harbor_about.overview(), harbor_about.leaves()):
+        for needle in said:
+            assert needle in text, (kinds, needle)
+        for needle in unsaid:
+            assert needle not in text, (kinds, needle)
+        assert CALENDAR_PROMISE not in text
+    # What acting() lists as not agreed yet is never claimed here.
+    if "follow_up" not in kinds:
+        assert "replies you owe" in harbor_about.acting().split("**Not agreed yet**", 1)[1].split("\n", 1)[0]
+    if "hold" not in kinds:
+        assert "deadlines" in harbor_about.acting().split("**Not agreed yet**", 1)[1].split("\n", 1)[0]
+
+
+def test_an_unreadable_gate_names_every_kind_it_may_do(monkeypatch):
+    from service.proactive import acting
+    _access(monkeypatch, full=True, learning=False)
+
+    def broken(action=None):
+        raise RuntimeError("gate unreadable")
+    monkeypatch.setattr(acting, "enabled", broken)
+    text = harbor_about.privacy()
+    assert "time-sensitive event" in text and _REPLY_CLAUSE in text and _HOLD_CLAUSE in text
 
 
 def _gate(monkeypatch, *covers):
@@ -599,7 +714,7 @@ def test_with_learning_off_and_no_auto_add_calendar_changes_wait(monkeypatch):
     _access(monkeypatch, full=True, learning=False)
     monkeypatch.setattr(harbor_about, "_auto_add_on", lambda: False)
     assert CALENDAR_PROMISE in harbor_about.overview()
-    monkeypatch.setattr(harbor_about, "_auto_add_on", lambda: True)
+    _gate(monkeypatch, "add", "add_more", "hold", "follow_up")
     for text in (harbor_about.privacy(), harbor_about.overview()):
         assert "change your calendar" not in text and "calendar changes" not in text
         assert "you let me act for you" in text and "Undo" in text

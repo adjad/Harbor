@@ -50,6 +50,71 @@ def test_find_place_keeps_zero_coordinates_and_sorts_by_distance(monkeypatch):
     assert "out center 25;" not in cap[0]
 
 
+def _overpass(monkeypatch, places, queries, fail_from=None):
+    """Overpass as it answers: every element within the query's `around`
+    radius, in ascending id order, cut at its `out center N` count. `places`
+    are (id, metres east of the searched point, name)."""
+    async def geocode(near):
+        return (0.0, 0.0, "Null Island, Ocean")
+
+    async def get(url, params=None):
+        query = params["data"]
+        queries.append(query)
+        if fail_from is not None and len(queries) >= fail_from:
+            return "(mapping service returned HTTP 429)"
+        radius = int(re.search(r"around:(\d+),", query).group(1))
+        count = re.search(r"out center(?: (\d+))?;", query).group(1)
+        hits = [{"type": "node", "id": pid, "lat": 0.0, "lon": east / 111_195.0, "tags": {"name": name}}
+                for pid, east, name in sorted(places) if east <= radius]
+        return {"elements": hits[:int(count)] if count else hits}
+    monkeypatch.setattr(maps_travel, "_geocode", geocode)
+    monkeypatch.setattr(maps_travel, "_get", get)
+
+
+def _listed(out):
+    return [ln.split(" — ")[0].strip() for ln in out.splitlines()[1:-1]]
+
+
+def test_find_place_lists_the_nearest_even_where_hundreds_match(monkeypatch):
+    # 300 cafes in 3 km, the nearest with the highest ids: Overpass's id order
+    # used to keep the 100 oldest, all of them 2 km or more away.
+    queries = []
+    _overpass(monkeypatch, [(i, 3000 - 10 * i, f"Cafe{i}") for i in range(300)], queries)
+    out = run(maps_travel.find_place("coffee", "anywhere"))
+    assert _listed(out) == [f"Cafe{i}" for i in range(299, 289, -1)]
+    assert out.splitlines()[1].strip() == "Cafe299 — 0.0km"
+    # Ten were found close by, so the full 3 km was never asked for.
+    assert len(queries) == 1 and "around:750," in queries[0]
+    assert re.search(r"out center (\d+);", queries[0]).group(1) == "1000"
+
+
+def test_find_place_widens_until_ten_are_found(monkeypatch):
+    queries = []
+    places = [(1, 2900, "Far"), (2, 1500, "Middle"), (3, 500, "Near")] + [
+        (10 + i, 2500 + i, f"Ring{i}") for i in range(4)]
+    _overpass(monkeypatch, places, queries)
+    out = run(maps_travel.find_place("coffee", "anywhere"))
+    assert _listed(out) == ["Near", "Middle", "Ring0", "Ring1", "Ring2", "Ring3", "Far"]
+    assert [re.search(r"around:(\d+),", q).group(1) for q in queries] == ["750", "2000", "3000"]
+    # A small radius is one query.
+    queries.clear()
+    run(maps_travel.find_place("coffee", "anywhere", radius_km=0.5))
+    assert [re.search(r"around:(\d+),", q).group(1) for q in queries] == ["500"]
+
+
+def test_find_place_keeps_the_nearest_found_when_a_wider_search_fails(monkeypatch):
+    queries = []
+    _overpass(monkeypatch, [(1, 500, "Near"), (2, 1500, "Middle")], queries, fail_from=2)
+    out = run(maps_travel.find_place("coffee", "anywhere"))
+    assert _listed(out) == ["Near"] and len(queries) == 2
+    queries.clear()
+    _overpass(monkeypatch, [(1, 500, "Near")], queries, fail_from=1)
+    assert run(maps_travel.find_place("coffee", "anywhere")) == "(mapping service returned HTTP 429)"
+    queries.clear()
+    _overpass(monkeypatch, [(1, 5000, "Too far")], queries)
+    assert run(maps_travel.find_place("coffee", "anywhere")).startswith("Nothing matching 'coffee' within 3km")
+
+
 @pytest.mark.parametrize("what,literal", [("C++", r"c\\+\\+"), ("AT&T", "at&t"),
                                           ("a\\b", r"a\\\\b")])
 def test_find_place_escapes_name_regex(monkeypatch, what, literal):

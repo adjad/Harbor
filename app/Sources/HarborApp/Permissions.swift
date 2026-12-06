@@ -129,7 +129,7 @@ enum Permissions {
                                   failure: (kind: String, reason: String)) -> (kind: String, reason: String) {
         guard appRunning, !automationDecided else { return failure }
         return ("mail_automation", "\(app) is open, but Harbor hasn't been allowed to read it yet. Open Harbor's "
-                + "Settings, choose Permissions… under Privacy, and click Allow next to Mail & Notes.")
+                + "Settings, choose Review next to Mac permissions under Privacy, and click Allow next to Mail & Notes.")
     }
 
     // MARK: Grant More Access

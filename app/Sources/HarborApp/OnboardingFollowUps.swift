@@ -99,6 +99,14 @@ enum SleepPause {
         return Dictionary(running.map { ($0.model, $0.bytes) }, uniquingKeysWith: max)
     }
 
+    /// How a failed download reads after a wake: `.stopped` only for a download
+    /// that was running when the Mac slept and failed on its own. A Stop by the
+    /// person, or a download that began after the wake, is not the sleep's doing.
+    static func failedTransfer(model: String, paused: Bool, wake: Wake?) -> Transfer {
+        guard !paused, let wake, wake.bytesAtSleep[model] != nil else { return .other }
+        return .stopped
+    }
+
     /// The card's line after a wake, or nil once there is nothing to add.
     static func line(_ wake: Wake?, now: Transfer, at date: Date) -> String? {
         guard let wake, date.timeIntervalSince(wake.at) < shownFor else { return nil }

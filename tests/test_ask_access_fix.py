@@ -46,7 +46,9 @@ def test_every_fix_names_an_exact_place():
         assert fix.endswith(".") and ("System Settings >" in fix), kind
     # Calendar, Reminders, Contacts and Mail can also be allowed from Harbor's own step.
     for kind in ("calendar_access", "reminders_access", "contacts_access", "mail_automation"):
-        assert "Harbor's Settings > Privacy > Permissions…" in access_needed.need("x", kind)
+        fix = access_needed.need("x", kind)
+        assert "Harbor's Settings > Privacy > Mac permissions > Review" in fix
+        assert "Permissions…" not in fix
 
 
 def _readiness(*rows):

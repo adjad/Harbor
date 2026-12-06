@@ -287,6 +287,19 @@ def _find_todo(todo_id: str) -> dict | None:
     return None
 
 
+def _added_task(todo_id: str, todo: dict) -> str:
+    """The Day task an earlier Add to Day made for this to-do's ask, while it is
+    still on the Day plan; "" for none, a new ask, or a task deleted since."""
+    from service.proactive import stable
+    from service.proactive.store import store
+    entry = store().added_to_day().get(todo_id)
+    task_id = entry.get("task_id") if isinstance(entry, dict) else None
+    if not isinstance(task_id, str) or not task_id or not stable.done_covers(entry, todo.get("asks")):
+        return ""
+    from service.assistant.store import assistant_store
+    return task_id if assistant_store.today_task(task_id) is not None else ""
+
+
 @router.post("/todos/{todo_id}/clear")
 async def clear_todo(todo_id: str, request: Request):
     """Hide a to-do from the Brief. Never checks it off and never writes to
@@ -350,7 +363,11 @@ async def update_todo(todo_id: str, request: Request):
     if todo is None:
         raise HTTPException(status_code=404, detail="That to-do is gone. Refresh the Brief.")
     result: dict = {"ok": True, "todo_id": todo_id}
-    if body.add_to_day:
+    existing = _added_task(todo_id, todo) if body.add_to_day else ""
+    if existing:
+        # Already on the Day plan for this ask (a stale Brief, a second tap): that task, not a copy.
+        result["task_id"] = existing
+    elif body.add_to_day:
         from service.proactive.executor import add_to_day
         added = add_to_day(todo["title"], todo.get("due_ts"), day=body.day, timezone=body.timezone)
         if added.get("ok") is not True:

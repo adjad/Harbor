@@ -385,6 +385,25 @@ class TestReadability:
         monkeypatch.setattr(E, "_headers", fresh)
         assert "Mail: 1 from people, 0 automated." in B._today_card(now)
 
+    def test_keeping_in_mind_does_not_call_old_mail_todays(self, sources, monkeypatch):
+        # The same fallback rows must not become "Today has mail from Nina." or
+        # "1 email from people are waiting." in the personal section either.
+        from service.memory import profile as P
+        now = sources
+        monkeypatch.setattr(P, "load", lambda *a, **kw: P.empty() | {
+            "struggles": ["I forget to answer email"], "people": [{"name": "Nina"}]})
+        old = "\x01".join(["H2", str(now - 3 * 86400), "U", "School", "b", "Nina",
+                           "nina@example.test", "school", "School update"])
+        monkeypatch.setattr(E, "_headers", old)
+        assert B._mail_split(now)["label"].startswith("recent fallback")
+        section = B._keeping_in_mind(now)
+        assert "mail from" not in section and "from people are waiting" not in section
+        fresh = "\x01".join(["H2", str(now - 10), "U", "School", "b", "Nina",
+                             "nina@example.test", "school", "School update"])
+        monkeypatch.setattr(E, "_headers", fresh)
+        section = B._keeping_in_mind(now)
+        assert "mail from Nina" in section and "1 email from people are waiting" in section
+
     def test_daily_empty_window_keeps_cap_detail_in_model_block_only(self, sources, monkeypatch):
         now = sources
         rows = ["\x01".join(["H2", str(now + 3600 + i), "U", "Gmail", "a1",

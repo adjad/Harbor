@@ -20,8 +20,10 @@ final class MailReader {
     // install, and without these the very first run would walk an entire
     // 18,000-message mailbox over Apple Events — many minutes of blocking
     // AppleScript. Three hours of mail is a handful of messages; these bounds
-    // only ever bite on first run or after a long outage, and the next pass
-    // picks up anything they cut off.
+    // only ever bite on first run or after a long outage. Anything the message
+    // cap cuts off is read on the next passes: the push says where the cap
+    // stopped (cut_at), and the service sends the walk back below that point
+    // (scan_to) until it gets to the bottom.
     private let maxMessagesToScan = 400
     private let maxLookbackDays = 7.0
 
@@ -56,15 +58,21 @@ final class MailReader {
     // account is never read. Each account's own INBOX gets its own cap and its
     // own early exit. The unified inbox is only the fallback for when no
     // account's inbox could be read at all.
-    private func script(cutoff: Double) -> String {
-        """
+    private func script(cutoff: Double, scanTo: Double?) -> String {
+        // The script compares on its own clock, local wall-clock seconds
+        // (wallClockSeconds), so the bounds are written on that clock.
+        let cutoffWall = Int(MailReader.wallClockSeconds(unix: cutoff))
+        let scanToWall = scanTo.map { Int(MailReader.wallClockSeconds(unix: $0).rounded(.up)) } ?? 0
+        return """
         tell application "Mail"
             set refDate to current date
             set year of refDate to 2001
             set month of refDate to 1
             set day of refDate to 1
             set time of refDate to 0
-            set cutoffSecs to \(Int(cutoff))
+            set cutoffSecs to \(cutoffWall)
+            set scanToSecs to \(scanToWall)
+            set cutAt to 0
             set output to ""
             set scanned to false
             set accts to {}
@@ -91,9 +99,57 @@ final class MailReader {
                 set theMessages to messages of inbox
         \(walk(accountName: Self.lookedUpAccountName))
             end if
+            if cutAt > 0 then set output to output & "\(Self.cutMarker)" & cutAt & linefeed
             return output
         end tell
         """
+    }
+
+    // AppleScript dates carry no time zone and subtract as wall-clock times, so
+    // the script's `(date - refDate) + 978307200`, with refDate at local
+    // midnight on 1 January 2001, is the local wall-clock time read as if it
+    // were UTC: Unix time plus the zone's offset on that date. Every time the
+    // script prints is moved back to Unix time before it is posted; otherwise
+    // each time is off by the offset, and after a trip to another time zone
+    // (this is a laptop) every re-read message gets a new dedupe key and is
+    // summarized again. Copies of the Pro's HistoryMerge.wallClockSeconds and
+    // unixSeconds (app/Sources/HarborApp/MailHistoryMerge.swift): this package
+    // builds on its own, so it cannot share that file.
+    static func wallClockSeconds(unix: Double, timeZone: TimeZone = .current) -> Double {
+        unix + Double(timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: unix)))
+    }
+
+    /// By the zone's offset on that date rather than today's; the second pass
+    /// settles the offset next to a daylight-saving change.
+    static func unixSeconds(wallClock: Double, timeZone: TimeZone = .current) -> Double {
+        let guess = wallClock - Double(timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: wallClock)))
+        return wallClock - Double(timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: guess)))
+    }
+
+    /// A header row ("<epoch> | account | sender | subject") with its epoch in
+    /// whole Unix seconds. A line that doesn't start with a usable time is
+    /// left as it was.
+    static func unixRow(_ line: String, timeZone: TimeZone = .current) -> String {
+        guard let bar = line.range(of: " | ") else { return line }
+        let field = line[line.startIndex..<bar.lowerBound].trimmingCharacters(in: .whitespaces)
+        guard let wall = Double(field), wall.isFinite, wall > 0, wall < 1e12 else { return line }
+        let unix = Int64(unixSeconds(wallClock: wall, timeZone: timeZone).rounded())
+        return String(unix) + String(line[bar.lowerBound...])
+    }
+
+    // The script's last line when a walk stopped at the cap with messages
+    // still to go: the time of the oldest message it read.
+    static let cutMarker = "HARBOR-CUT "
+
+    /// The script's header rows without the cut line, and the cut it carried.
+    static func splitCut(_ output: String) -> (rows: String, cutAt: Double?) {
+        var cutAt: Double?
+        let rows = output.components(separatedBy: "\n").filter { line in
+            guard line.hasPrefix(cutMarker) else { return true }
+            cutAt = Double(line.dropFirst(cutMarker.count).trimmingCharacters(in: .whitespaces))
+            return false
+        }
+        return (rows.joined(separator: "\n"), cutAt)
     }
 
     // Sets `acctName` for message `m`: the scanned account's own name, or, in
@@ -108,20 +164,36 @@ final class MailReader {
     """
 
     // The newest-first walk of `theMessages`, appending a header row per
-    // message and stopping at the first one older than the cutoff.
+    // message and stopping at the first one older than the cutoff. Messages
+    // newer than `scanToSecs`, when it is set, are passed over (an earlier
+    // pass read them) and do not count toward the cap. When the cap stops the
+    // walk with a message still to go, `cutAt` keeps the oldest one read.
     private func walk(accountName: String) -> String {
         """
                 set n to count of theMessages
-                set lim to \(maxMessagesToScan)
-                if n < lim then set lim to n
-                repeat with i from 1 to lim
+                set taken to 0
+                set lastSecs to 0
+                repeat with i from 1 to n
                     set m to item i of theMessages
+                    set epochSecs to 0
                     try
                         set epochSecs to ((date received of m) - refDate) + 978307200
-                        if epochSecs < cutoffSecs then exit repeat
-        \(accountName)
-                        set output to output & epochSecs & " | " & acctName & " | " & (extract name from sender of m) & " | " & (subject of m) & linefeed
                     end try
+                    if epochSecs > 0 and epochSecs < cutoffSecs then exit repeat
+                    if not (scanToSecs > 0 and epochSecs > scanToSecs) then
+                        if taken = \(maxMessagesToScan) then
+                            if lastSecs > cutAt then set cutAt to lastSecs
+                            exit repeat
+                        end if
+                        set taken to taken + 1
+                        if epochSecs > 0 then
+                            set lastSecs to epochSecs
+                            try
+        \(accountName)
+                                set output to output & epochSecs & " | " & acctName & " | " & (extract name from sender of m) & " | " & (subject of m) & linefeed
+                            end try
+                        end if
+                    end if
                 end repeat
         """
     }
@@ -131,12 +203,14 @@ final class MailReader {
         inFlight = true
         Config.get("cursors") { [weak self] json in
             guard let self else { return }
-            let scanFrom = ((json?["email"] as? [String: Any])?["scan_from"] as? Double) ?? 0
-            self.run(scanFrom: scanFrom)
+            let cursor = json?["email"] as? [String: Any]
+            let scanFrom = (cursor?["scan_from"] as? Double) ?? 0
+            let scanTo = cursor?["scan_to"] as? Double
+            self.run(scanFrom: scanFrom, scanTo: scanTo)
         }
     }
 
-    private func run(scanFrom: Double) {
+    private func run(scanFrom: Double, scanTo: Double?) {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
             defer { self.inFlight = false }
@@ -144,7 +218,7 @@ final class MailReader {
             let floor = Date().timeIntervalSince1970 - self.maxLookbackDays * 86400
             let cutoff = max(scanFrom, floor)
 
-            guard let s = NSAppleScript(source: self.script(cutoff: cutoff)) else { return }
+            guard let s = NSAppleScript(source: self.script(cutoff: cutoff, scanTo: scanTo)) else { return }
             var err: NSDictionary?
             let result = s.executeAndReturnError(&err)
 
@@ -164,12 +238,22 @@ final class MailReader {
                 return
             }
 
-            let headers = result.stringValue ?? ""
+            let (wallRows, wallCut) = MailReader.splitCut(result.stringValue ?? "")
+            let headers = wallRows.components(separatedBy: "\n")
+                .map { MailReader.unixRow($0) }
+                .joined(separator: "\n")
+            let cutAt = wallCut.map { MailReader.unixSeconds(wallClock: $0) }
             let count = headers.split(separator: "\n").count
+            var diagnostics: [String: Any] = ["available": true, "count": count,
+                                              "scanned_from": cutoff]
+            if let scanTo { diagnostics["scanned_to"] = scanTo }
+            if let cutAt {
+                diagnostics["truncated"] = true
+                diagnostics["cut_at"] = cutAt
+            }
             Config.post("sync/emails", body: [
                 "headers": headers,
-                "diagnostics": ["available": true, "count": count,
-                                "scanned_from": cutoff],
+                "diagnostics": diagnostics,
             ])
             NSLog("[HarborAirReader] mail: pushed \(count) headers (cutoff \(Int(cutoff)))")
         }

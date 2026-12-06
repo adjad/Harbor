@@ -5,6 +5,7 @@ posts is one of the templates below, filled by `fill()` with only these values:
 
   name      the owner's first name as configured for the bot (settings.owner_name)
   day       a day name and date ("Thursday, Dec 10"), "today" or "tomorrow"
+  ask_day   the same day as the booking form takes it back ("on Dec 10", "today", "tomorrow")
   time      a clock time ("2:30 PM")
   times     a list of clock ranges ("9:00 AM to 10:30 AM and 2:00 PM to 5:00 PM")
   minutes   a duration ("30 minutes", "1 hour")
@@ -146,7 +147,7 @@ T = {
     "meeting_not_free": "{name} isn't free {day} at {time}. Try another time.",
     "meeting_pending": "You already have a request waiting for {name}.",
     "meeting_need_time": "Say a day and a time, for example “book 30 minutes on Friday at 2 PM”.",
-    "meeting_propose": "{name} is free {day} at {time} ({zone}). To ask for it, say “book {minutes} {day} at {time}”.",
+    "meeting_propose": "{name} is free {day} at {time} ({zone}). To ask for it, say “book {minutes} {ask_day} at {time}”.",
     "meeting_limit": "You can't ask {name} for more meetings right now.",
     "meeting_failed": "I couldn't add that to {name}'s calendar. {name} has been told.",
     "cancel_done": "I've cancelled your meeting with {name} {day} at {time}.",
@@ -157,6 +158,7 @@ T = {
                   "the one you want to change (for example “cancel my meeting Friday at 2 PM”), then "
                   "book a new time.",
     "cancel_failed": "I couldn't cancel it. {name} has been told.",
+    "move_failed": "I couldn't move it. {name} has been told.",
     "move_asked": "I've asked {name} to move your meeting to {day} at {time} ({zone}). I'll let you know.",
     "move_done": "Moved: your meeting with {name} is now {day} at {time} ({zone}).",
     "meeting_how": "To book, say: book 30 minutes Thursday at 2pm. To cancel or move a meeting you "
@@ -187,7 +189,7 @@ T = {
     "other": "I'm Harbor, {name}'s automated assistant. I can only help with {kinds}.",
 }
 
-_FIELDS = frozenset({"name", "day", "time", "times", "minutes", "zone", "level", "days",
+_FIELDS = frozenset({"name", "day", "ask_day", "time", "times", "minutes", "zone", "level", "days",
                      "horizon", "kinds"})
 # What a filled value may contain: letters, digits, spaces and the few marks the
 # builders use. A value with anything else (a URL, a quote, a newline) is refused.

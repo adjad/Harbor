@@ -1036,6 +1036,18 @@ def test_later_parts_are_planned_from_the_measured_part():
     assert L.PassBudget(left=1).fits(1.0) == 1 and L.PassBudget(left=0).fits(1.0) == 0
 
 
+def test_time_spent_waiting_for_the_engine_is_not_counted_as_pass_speed():
+    chat = FakeChat()
+    budget = L.PassBudget()
+
+    async def waited_chat(messages, max_tokens):
+        await asyncio.sleep(0.2)
+        budget.waited_s = 0.19                  # local_chat reports its wait behind another call
+        return await chat(messages, max_tokens)
+    run(L.read_in_parts(filler(30_000), "a.txt", None, 8000, waited_chat, budget))
+    assert budget.pass_s is not None and budget.pass_s < 0.1
+
+
 def test_the_measured_time_of_each_part_is_kept(monkeypatch):
     chat = FakeChat()
     budget = L.PassBudget()

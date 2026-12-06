@@ -518,6 +518,17 @@ func dayChecks(_ check: (Bool, String) -> Void) {
     check(DayTimeline.removedNotice(removeOne) == "Removed “PA 2” from your day", "Undo bar names what Remove took")
     check(DayTimeline.removedNotice(removeGroup) == "Removed 2 emails from your day",
           "Undo bar on a grouped review counts every email it brings back")
+    func groupNotice(_ title: String) -> String {
+        DayTimeline.removedNotice(DayItem(id: "block:n", title: title, detail: "", start: at(14), end: at(15), style: .suggested,
+                                          evidenceID: "x:a", members: [DayMember(title: "A", evidenceID: "x:a"),
+                                                                       DayMember(title: "B", evidenceID: "x:b"),
+                                                                       DayMember(title: "C", evidenceID: "x:c")]))
+    }
+    check(groupNotice("Review 3 messages · Alice, Bob") == "Removed 3 messages from your day"
+          && groupNotice("Review 3 notes") == "Removed 3 notes from your day"
+          && groupNotice("Review 3 items · Alice") == "Removed 3 items from your day"
+          && groupNotice("Review 3 emails · Alice") == "Removed 3 emails from your day",
+          "Undo bar on a grouped review names the kind of item its title names")
     check(DayTimeline.bringBackLabel(blocks: 0) == nil, "no Bring back entry when nothing today was removed")
     check(DayTimeline.bringBackLabel(blocks: 1) == "Bring back today's removed suggestion"
           && DayTimeline.bringBackLabel(blocks: 3) == "Bring back today's 3 removed suggestions",

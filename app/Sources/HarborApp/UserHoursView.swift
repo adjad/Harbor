@@ -180,6 +180,9 @@ final class HoursOfferModel: ObservableObject {
     @Published private(set) var offer: HoursMoveOffer?
     private var checkedAt: Date?
     private var checking = false
+    /// Offers the person has taken or kept: a read that was already in flight
+    /// when they tapped can't bring one back.
+    private var answered: Set<String> = []
     private let client = HarborClient()
     private static let checkEvery: TimeInterval = 15 * 60
 
@@ -192,13 +195,14 @@ final class HoursOfferModel: ObservableObject {
         // A service still starting says nothing about the offer: ask again next refresh.
         guard reply.answered else { return }
         checkedAt = now
-        offer = reply.offer
+        offer = reply.offer.flatMap { answered.contains($0.id) ? nil : $0 }
     }
 
     /// Keep it where it is: the service won't ask about this event again.
     func keep() async {
         guard let offer else { return }
         self.offer = nil
+        answered.insert(offer.id)
         await client.finishHoursOffer(offer.id, accepted: false)
     }
 
@@ -206,6 +210,7 @@ final class HoursOfferModel: ObservableObject {
     func taken() async {
         guard let offer else { return }
         self.offer = nil
+        answered.insert(offer.id)
         await client.finishHoursOffer(offer.id, accepted: true)
     }
 }

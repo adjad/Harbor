@@ -639,6 +639,27 @@ def test_meeting_request_waits_for_the_owner(world):
     assert booking["source_id"] == "native-1"
 
 
+@pytest.mark.parametrize("text, shown, phrase, day, minute, minutes", [
+    ("book 30 minutes monday", "on Monday, Dec 14 at 9:00 AM", "book 30 minutes on Dec 14 at 9:00 AM",
+     date(2026, 12, 14), 540, 30),
+    ("book 30 minutes on dec 21", "on Monday, Dec 21 at 9:00 AM", "book 30 minutes on Dec 21 at 9:00 AM",
+     date(2026, 12, 21), 540, 30),
+    ("book 1 hour friday", "on Friday, Dec 11 at 4:00 PM", "book 1 hour on Dec 11 at 4:00 PM",
+     date(2026, 12, 11), 960, 60),
+    ("book 30 minutes thursday", "tomorrow at 12:00 PM", "book 30 minutes tomorrow at 12:00 PM",
+     date(2026, 12, 10), 720, 30),
+])
+def test_a_proposed_phrase_said_back_asks_for_that_meeting(world, text, shown, phrase, day, minute, minutes):
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    approve()
+    assert say(text) == f"Sam is free {shown} (EST). To ask for it, say “{phrase}”."
+    assert parse.classify(phrase, date(2026, 12, 9)) == parse.Parsed(
+        K.REQUEST_MEETING, day=day, minute=minute, minutes=minutes)
+    assert say(phrase) == f"I've asked Sam about {engine.minutes_phrase(minutes)} {shown} (EST). I'll let you know."
+    (request,) = store.load_state()["requests"].values()
+    assert request["start_ts"] == at(day.day, minute // 60) and request["minutes"] == minutes
+
+
 def test_meeting_request_declined_and_bounds(world):
     turn_on(kinds={K.REQUEST_MEETING: True})
     approve()
@@ -837,6 +858,39 @@ def test_api_is_native_only_and_checks_its_input(world):
     assert client.post("/delegate/log/clear", json={}).json()["log"] == []
 
 
+@pytest.mark.parametrize("decision", ["always", "never"])
+def test_a_removed_person_who_asked_before_shows_up_again(world, decision):
+    from service.delegate.api import router
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    turn_on()
+    assert say("when is Sam free thursday?") == STRANGER
+    asyncio.run(engine.decide_ask(waiting_ask(), decision))
+    asyncio.run(delegate.drain("slack"))
+    key = store.person_key("slack", "T1", "U100")
+    world.now += 3600
+    assert client.post("/delegate/people", json={"action": "remove", "key": key}).status_code == 200
+    # As the card says: if they ask again (the same day, too), they show up here.
+    assert say("is Sam free now?") == STRANGER
+    (row,) = store.load_state()["asks"].values()
+    assert row["key"] == key and row["kind"] == K.FREE_NOW
+    assert ask("is Sam free now?") is None                    # told again: then silence, as before
+
+
+def test_an_ended_once_no_longer_shows_as_allowed_today(world):
+    from service.delegate import api
+    turn_on()
+    key = approve(status="once", once_until=at(10, 0), used=False)
+    assert [p["status"] for p in api.state()["people"]] == ["once"]
+    world.now = at(12, 9)                     # days later: the bot treats them as not allowed
+    assert engine._status(store.load_state(), key, world.now) is None
+    assert [p["status"] for p in api.state()["people"]] == ["once_expired"]
+    card = (Path(__file__).resolve().parents[1] / "app" / "Sources" / "HarborApp" / "NotchSettings"
+            / "NotchAppsDelegateSlot.swift").read_text()
+    assert 'person.status == "once_expired" ? "Was allowed once"' in card
+
+
 def test_settings_card_uses_the_notch_kit_and_native_requests():
     app = Path(__file__).resolve().parents[1] / "app" / "Sources" / "HarborApp"
     card = (app / "NotchSettings" / "NotchAppsDelegateSlot.swift").read_text()
@@ -957,6 +1011,31 @@ def test_a_once_askers_request_stays_approvable_after_their_day(world):
     assert asyncio.run(engine.decide_request(meet, "approve")) == {"ok": True}
     (made,) = world.created
     assert made["start_ts"] == at(10, 14)
+
+
+@pytest.mark.parametrize("decision, text", [
+    ("approve", "Sam accepted: 30 minutes today at 2:00 PM (EST)."),
+    ("decline", "Sam can't make today at 2:00 PM. Try another time."),
+])
+def test_a_once_askers_meeting_answer_reaches_them_after_their_day(world, decision, text):
+    from service.delegate.api import router
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    approve(status="once", once_until=at(10, 0), used=False)
+    blocked = approve(asker="U200", status="once", once_until=at(10, 0), used=False)
+    meet = ask("book 30 minutes with Sam tomorrow at 2pm").follow_up.split(":", 1)[1]
+    other = ask("book 30 minutes with Sam tomorrow at 3pm", asker="U200").follow_up.split(":", 1)[1]
+    world.now = at(10, 8)                     # the next morning: the "once" grants have ended
+    assert asyncio.run(engine.decide_request(meet, decision)) == {"ok": True}
+    assert asyncio.run(engine.decide_request(other, decision)) == {"ok": True}
+    with store.edit() as state:               # blocked directly, without the API's purge
+        state["people"][blocked]["status"] = "blocked"
+    client.post("/delegate/settings", json={"kinds": {K.NOTIFY_FREE: False}})
+    (delivery,) = asyncio.run(delegate.drain("slack"))
+    assert delivery.asker_id == "U100" and delivery.follow_up == "meet:" + meet and delivery.text == text
+    assert asyncio.run(delegate.drain("slack")) == []
 
 
 AVAILABILITY_NOT_BOOKING = [
@@ -1386,6 +1465,75 @@ def test_free_and_book_at_a_bare_twelve(world):
     assert made["start_ts"] == at(10, 12)
 
 
+# A time said right next to lunch is the time asked about; anything else that names lunch is
+# still noon, as before.
+LUNCH_CLOCKS = {
+    # Next to lunch: that time.
+    "is Sam free for a lunch meeting at 1pm tomorrow?": 780, "is 1:30pm after lunch ok tomorrow?": 810,
+    "lunch at 1": 780, "lunch at 1pm": 780, "can we grab lunch at 1 tomorrow?": 780, "lunch at 12:30": 750,
+    "lunch at 11:30am": 690, "is Sam free for lunch tomorrow at 1pm?": 780, "lunch on friday at 1:15pm": 795,
+    "is 2pm after lunch ok?": 840, "is Sam free for a 1pm lunch?": 780, "lunch around 1pm friday": 780,
+    "lunch call at 1:30 tomorrow": 810, "is 11am before lunch ok?": 660, "lunchtime at 1pm?": 780,
+    "LUNCH AT 1PM": 780, "is Sam free after lunch at 3pm?": 900, "can we grab lunch with Sam at 1pm?": 780,
+    "lunch with Sam tomorrow at 12:30?": 750, "lunch at 13:00": 780, "is 12:30 lunch ok for Sam?": 750,
+    "Lunch at 12:45pm on dec 11?": 765, "lunch at 1.": 780,
+    # Everything else: as before.
+    "Sam free for lunch?": 720, "lunch at 12": 720, "lunch at noon": 720, "at 12 noon": 720,
+    "at 12 noon tonight": 720, "at 12 noon tomorrow": 720, "is Sam free at noon tomorrow?": 720,
+    "midday friday": 720, "noon": 720, "I have a meeting at 10am, is Sam free for lunch?": 720,
+    "Is Sam free for lunch? I'm busy at 3pm": 720, "can we do lunch instead of 3pm?": 720,
+    "is Sam free for lunch or at 3pm?": 720, "Sam has lunch at 1pm, is he free at noon?": 720,
+    "lunch at 1pm, not noon": 720, "lunch around 1": 720, "lunch at 1/5": 720, "lunch at 12/10": 720,
+    "lunchtime tomorrow?": 720, "is Sam around at lunchtime?": 720, "is Sam free before lunch?": 720,
+    "lunch for 30 minutes at 1pm": 720, "after lunch, say 2pm": 720, "at 1pm after noon": 720,
+    "is Sam free at 3pm? not lunch": 720, "lunch at 13": 720, "lunch at 1 hour": 720, "lunch at 2 min": 720,
+    "lunch with the team at 1pm": 720, "lunch at 12 tonight": 720, "is 1 lunch ok": 720, "lunch at 1.30": 720,
+    "lunch 1pm": 720, "lunch @ 1pm": 720, "is Sam free at 1pm": 780, "is Sam free at 12:30?": 750,
+    "at 12 tonight": 0, "free at 2 tomorrow?": 840, "brunch at 11am": 660, "lunches at 1pm": 780,
+}
+
+
+@pytest.mark.parametrize("text", LUNCH_CLOCKS)
+def test_a_time_said_with_lunch_is_that_time(text):
+    assert parse.find_clock(text) == LUNCH_CLOCKS[text]
+
+
+# A time written with the zero ("07:30") is a 24-hour time; a bare "7:30" is still the afternoon.
+PADDED_CLOCKS = {
+    "book a 30 min call tomorrow at 07:30": 450, "is 07:00 tomorrow ok?": 420, "at 06:45": 405,
+    "at 01:15": 75, "05:00 friday": 300, "can we meet at 06:00 tomorrow": 360, "move my meeting to 07:45": 465,
+    "between 07:00 and 08:00": 420, "at 02:30 tomorrow": 150, "is Sam free at 03:00?": 180,
+    # As before.
+    "at 7:30": 1170, "at 3:30": 930, "at 1:15": 795, "07:30pm": 1170, "07:30 am": 450, "at 07:30 pm": 1170,
+    "19:30": 1170, "08:00": 480, "8:00": 480, "00:30": 30, "0:30": 30, "12:30": 750, "13:00": 780,
+    "at 07": 1140, "is Sam free at 09:15?": 555, "10:30": 630, "at 7:05": 1145, "is 7:00 ok": 1140,
+    "07.30": None, "at 2:30 tomorrow": 870, "book a call at 6:45": 1125, "17:45": 1065, "23:59": 1439,
+    "at 7": 1140, "7pm": 1140, "07pm": 1140, "at 0700": None, "7:30 tomorrow": 1170, "move my meeting to 7:45": 1185,
+}
+
+
+@pytest.mark.parametrize("text", PADDED_CLOCKS)
+def test_a_zero_padded_time_is_a_24_hour_time(text):
+    assert parse.find_clock(text) == PADDED_CLOCKS[text]
+
+
+def test_book_at_a_zero_padded_morning_time(world):
+    world.hours = Hours(7 * 60, 20 * 60, WEEKDAYS)
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    approve(auto_accept=True)
+    assert say("book 30 minutes thursday at 07:30") == "Done: 30 minutes with Sam tomorrow at 7:30 AM (EST)."
+    (made,) = world.created
+    assert made["start_ts"] == at(10, 7, 30)
+
+
+def test_free_at_a_time_said_with_lunch(world):
+    turn_on()
+    approve()
+    assert say("is Sam free for a lunch meeting at 1pm tomorrow?") == "Sam is free tomorrow at 1:00 PM (EST)."
+    assert say("is 11:30am before lunch ok tomorrow?") == "Sam is busy tomorrow at 11:30 AM (EST)."
+    assert say("Sam free for lunch tomorrow?") == "Sam is free tomorrow at 12:00 PM (EST)."
+
+
 def test_na_the_request_form_by_construction():
     today = date(2026, 12, 9)
     for text, kind in [("book 30 minutes with Sam tomorrow at 3pm", K.REQUEST_MEETING),
@@ -1428,6 +1576,27 @@ def test_na_cancel_and_move_wait_for_the_exact_confirm_word(world):
         "To move your meeting with Sam to Friday, Dec 11 at 4:00 PM (EST), reply “yes move” within 5 minutes.")
     assert world.moved == []
     assert say("yes move").startswith("Moved:") and world.moved[0][1] == at(11, 16)
+
+
+def test_a_failed_move_says_so_and_tells_the_owner(world, monkeypatch):
+    turn_on(kinds={K.REQUEST_MEETING: True, K.CANCEL_MEETING: True})
+    approve(auto_accept=True)
+    assert say("book 30 minutes with Sam tomorrow at 12pm").startswith("Done:")
+
+    async def move_event(booking, start):
+        world.moved.append((booking, start))
+        return {"ok": False, "status": "failed"}
+    monkeypatch.setattr(actions, "move_event", move_event)
+    assert say("move my meeting to friday at 4pm").startswith("To move your meeting")
+    before = len(world.notices)
+    assert say("yes move") == "I couldn't move it. Sam has been told."
+    assert len(world.moved) == 1
+    (notice,) = world.notices[before:]
+    assert notice[0].startswith("movefail:") and notice[1].startswith(
+        "Harbor couldn't move the meeting tomorrow at 12:00 PM for Slack user U100")
+    data = store.load_state()
+    (booking,) = data["bookings"].values()
+    assert booking["start_ts"] == at(10, 12) and data["holds"] == {}
 
 
 def test_two_bookings_cancel_by_day_and_time(world):
@@ -1484,6 +1653,68 @@ def test_booking_a_slot_again_is_a_new_calendar_write(world, monkeypatch):
     assert first["source_id"] != second["source_id"]
     (booking,) = store.load_state()["bookings"].values()
     assert booking["source_id"] == "native-2"
+
+
+def _lost_first_outcome(monkeypatch) -> dict:
+    """The real create_event, up to the calendar module, which keeps the outbox's rule: a
+    capture key it has seen hands back that write's recorded result. The first write makes
+    its event but its outcome is lost (the app's receipt comes after the wait ends); a new
+    capture key is a new event."""
+    from service.assistant import attention_calendar
+    events: dict[str, str] = {}             # capture key -> the event that write made
+
+    async def create_calendar(plan, *, approval, source_current):
+        assert source_current() is True and approval is not None
+        made = plan["capture_key"] in events
+        events.setdefault(plan["capture_key"], f"native-{len(events) + 1}")
+        if len(events) == 1 and not made:
+            return {"ok": False, "status": "unknown", "error": "Native result was not confirmed"}
+        return {"ok": True, "status": "succeeded", "source_id": events[plan["capture_key"]]}
+    monkeypatch.setattr(attention_calendar, "create_calendar", create_calendar)
+    monkeypatch.setattr(actions, "create_event", _REAL_CREATE_EVENT)
+    return events
+
+
+def test_booking_again_after_a_lost_outcome_adds_no_second_event(world, monkeypatch):
+    events = _lost_first_outcome(monkeypatch)
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    key = approve(auto_accept=True)
+    assert say("book 30 minutes with Sam tomorrow at 12pm") == (
+        "I couldn't add that to Sam's calendar. Sam has been told.")
+    assert say("book 30 minutes with Sam tomorrow at 12pm").startswith("Done:")
+    assert list(events.values()) == ["native-1"]
+    (booking,) = store.load_state()["bookings"].values()
+    assert booking["source_id"] == "native-1" and booking["start_ts"] == at(10, 12)
+    # The recorded booking settles the try: the slot booked again after a cancel is a new write.
+    assert store.load_state()["people"][key]["tries"] == []
+
+
+def test_approving_again_after_a_lost_outcome_adds_no_second_event(world, monkeypatch):
+    events = _lost_first_outcome(monkeypatch)
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    approve()
+    request_id = ask("book 30 minutes with Sam tomorrow at 12pm").follow_up.split(":", 1)[1]
+    assert asyncio.run(engine.decide_request(request_id, "approve")) == {
+        "ok": False, "error": "Harbor couldn't add it to your calendar. Try again in a moment."}
+    assert asyncio.run(engine.decide_request(request_id, "approve")) == {"ok": True}
+    assert list(events.values()) == ["native-1"]
+    (booking,) = store.load_state()["bookings"].values()
+    assert booking["source_id"] == "native-1"
+
+
+def test_a_lost_try_declined_and_asked_for_again_is_still_one_event(world, monkeypatch):
+    events = _lost_first_outcome(monkeypatch)
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    approve()
+    first = ask("book 30 minutes with Sam tomorrow at 12pm").follow_up.split(":", 1)[1]
+    assert asyncio.run(engine.decide_request(first, "approve"))["ok"] is False
+    assert asyncio.run(engine.decide_request(first, "decline")) == {"ok": True}
+    again = ask("book 30 minutes with Sam tomorrow at 12pm").follow_up.split(":", 1)[1]
+    assert again != first
+    assert asyncio.run(engine.decide_request(again, "approve")) == {"ok": True}
+    assert list(events.values()) == ["native-1"]
+    (booking,) = store.load_state()["bookings"].values()
+    assert booking["source_id"] == "native-1"
 
 
 HONEST = {

@@ -114,6 +114,47 @@ def test_an_account_whose_body_read_skipped_messages_counts_all_its_headers(cach
     assert "Urgent: sign by 5pm" in [r["subject"] for r in E.attention_mail_rows(snapshot(rows), now=NOW)]
 
 
+def test_a_mail_index_header_does_not_repeat_a_message_the_snapshot_has(caches, monkeypatch):
+    # With Mail closed, headers come from Mail's own index and carry its numeric
+    # message id, never the RFC Message-ID the snapshot row has. For an account
+    # whose body read skipped messages, every header counted, so the same email
+    # was listed twice: once from the snapshot, once from its header.
+    rows = [snap_row(NOW - 600, "Budget review", "<w1@work.example>", "Can you review the budget today?"),
+            snap_row(NOW - 7200, "Notes", "<w3@work.example>", "Notes attached.")]
+    headers = "\n".join([
+        # The snapshot's own two messages, under Mail's numeric ids.
+        header_line(NOW - 600, "Work", "acct-work", "Rosa Vintner", "rosa@work.example",
+                    "-4412345678901234567", "Budget review"),
+        header_line(NOW - 7200, "Work", "acct-work", "Rosa Vintner", "rosa@work.example",
+                    "2209876543210987654", "Re: Notes"),
+        # A message the body read skipped, and one under the same subject a minute
+        # later: both their own emails.
+        header_line(NOW - 3600, "Work", "acct-work", "Rosa Vintner", "rosa@work.example",
+                    "-1234567890123456789", "Urgent: sign by 5pm"),
+        header_line(NOW - 540, "Work", "acct-work", "Rosa Vintner", "rosa@work.example",
+                    "3456789012345678901", "Budget review"),
+    ])
+    caches(headers=headers)
+    monkeypatch.setattr(E, "_raw_reference_scan", {"account_status": [
+        {"id": "acct-work", "state": "skipped_messages", "complete": False, "read": 2, "skipped": 1}]})
+    got = [(r["subject"], r["_origin"]) for r in E.attention_mail_rows(snapshot(rows), now=NOW)]
+    assert got == [("Budget review", "header"), ("Budget review", "snapshot"),
+                   ("Urgent: sign by 5pm", "header"), ("Notes", "snapshot")]
+    # The Brief's selection sees the email once.
+    caches(headers="\n".join(headers.split("\n")[:3]))
+    picked = [row["subject"] for row, _ in dw.important_email_rows(snapshot(rows), now=NOW)]
+    assert picked.count("Budget review") == 1, picked
+
+
+def test_two_index_headers_of_one_message_are_one_row(caches, monkeypatch):
+    line = header_line(NOW - 900, "Work", "acct-work", "Rosa Vintner", "rosa@work.example",
+                       "-4412345678901234567", "Budget review")
+    caches(headers=line + "\n" + line)
+    monkeypatch.setattr(E, "_raw_reference_scan", {})
+    rows = E.attention_mail_rows(None, now=NOW)
+    assert [(r["subject"], r["_origin"]) for r in rows] == [("Budget review", "header")]
+
+
 def test_rows_given_directly_are_read_as_given(caches):
     caches(headers=header_line(NOW - 60, "Home", "acct-home", "Theo Marsh", "theo@friends.example",
                                "<x@friends.example>", "Urgent: call me"))
@@ -275,6 +316,92 @@ def test_critical_life_mail_is_kept(subject, kind):
 def test_look_alike_promotions_are_not_critical(subject):
     row = {"sender": "Store <deals@store.example>", "sender_address": "deals@store.example", "subject": subject}
     assert E.critical_account_mail(row) is None
+
+
+# List mail whose subject borrows a notice's words ("Final notice", "past due", "jury duty",
+# "reservation changed") is a promotion, a podcast or a subscription, not a notice.
+BULK_PROMO_SUBJECTS = [
+    "FINAL NOTICE: your reward points expire Sunday", "Your Acme Music Premium payment is past due",
+    "Final notice: free shipping ends at midnight", "Final notice: deals end tonight",
+    "Your reservation has been changed: new hours", "Episode 12: jury duty stories",
+    "Episode 12: the summons that changed everything", "Jury duty: what our readers said",
+    "Your trip ideas changed? Plan again", "Your subscription is past due",
+    # A subscription's Premium tier: a name before it or a plan word after it.
+    "YOUR ACME MUSIC PREMIUM PAYMENT IS PAST DUE", "Your Premium membership is past due",
+    "Acme+ Premium: payment past due",
+]
+BULK_SENDERS = [
+    {"sender": "Acme Outdoors <hello@acme-outdoors.example>", "sender_address": "hello@acme-outdoors.example",
+     "list_unsubscribe": "<mailto:u@acme-outdoors.example>", "body": "Great gear this week.\n\nUnsubscribe"},
+    {"sender": "Example Shop <store@email.exampleshop.example>", "sender_address": "store@email.exampleshop.example"},
+    # Only the List-Unsubscribe header says it is list mail: the footer is not the last words.
+    {"sender": "Acme Outdoors <hello@acme-outdoors.example>", "sender_address": "hello@acme-outdoors.example",
+     "list_unsubscribe": "<mailto:u@acme-outdoors.example>", "body": "Great gear. To stop these emails click Unsubscribe."},
+]
+
+
+@pytest.mark.parametrize("sender", BULK_SENDERS, ids=["list-footer", "sending-host", "list-header"])
+@pytest.mark.parametrize("subject", BULK_PROMO_SUBJECTS)
+def test_bulk_mail_with_a_notice_word_and_a_promo_word_is_not_critical(subject, sender):
+    assert E.critical_account_mail({**sender, "subject": subject}) is None
+
+
+def test_the_promo_words_are_read_only_on_list_mail():
+    # A notice from a mailbox that is not list mail keeps its words as they are.
+    row = {"sender": "Oak Apartments <office@oakapts.example>", "sender_address": "office@oakapts.example",
+           "subject": "Final notice: leasing office new hours"}
+    assert not E.is_broadcast(row)
+    assert E.critical_account_mail(row) == "housing_notice"
+    assert E.critical_account_mail({**row, "list_unsubscribe": "<mailto:u@oakapts.example>"}) is None
+
+
+# Real notices come from bulk-mail hosts too (an airline, a bank, a utility, a court's mailer),
+# and some of them carry a loyalty or product word.
+@pytest.mark.parametrize("subject,kind", [
+    ("Past due notice", "housing_notice"), ("FINAL NOTICE", "housing_notice"),
+    ("Final notice: disconnection scheduled", "housing_notice"), ("Final notice: account past due", "housing_notice"),
+    ("Water service shut-off scheduled", "housing_notice"), ("Lease renewal for unit 4B", "housing_notice"),
+    ("Your insurance premium is past due", "housing_notice"), ("Your rent is past due", "housing_notice"),
+    ("Your flight to Denver has been cancelled", "travel_change"),
+    ("Your flight EX 100 is delayed 3 hours", "travel_change"), ("Gate change for EX 100", "travel_change"),
+    ("Your trip has been changed", "travel_change"), ("Your reservation has been rescheduled", "travel_change"),
+    ("Your hotel reservation has been changed", "travel_change"),
+    ("Jury summons: respond by Friday", "legal_notice"), ("Your court date", "legal_notice"),
+    ("Jury duty summons for December", "legal_notice"),
+    # A promo-looking word in the reader's own flight, train, bill, court date or rent notice.
+    ("Your Premium Economy flight to Denver has been changed", "travel_change"),
+    ("Your flight was cancelled and your points were refunded", "travel_change"),
+    ("Rewards booking: your itinerary has changed", "travel_change"),
+    ("Your train EX 12 is delayed 2 hours", "travel_change"),
+    ("Your reservation was cancelled: points refunded", "travel_change"),
+    ("Premium past due on your home policy", "housing_notice"),
+    ("Your Rewards Visa payment is past due", "housing_notice"),
+    ("Your Rewards card payment is past due", "housing_notice"),
+    ("Your Rewards Mastercard payment is past due", "housing_notice"),
+    ("Your points card balance is past due", "housing_notice"),
+    ("Rewards account past due notice", "housing_notice"),
+    ("Your Premium membership payment is past due on your account", "housing_notice"),
+    ("Rent is past due: rewards members get a grace period", "housing_notice"),
+    ("Court date moved: new hours for the clerk's office", "legal_notice"),
+    # Premium is a subscription's tier only in a home or bill notice: a trip's Premium room or
+    # booking is the reader's own.
+    ("Your Premium room reservation has been changed", "travel_change"),
+    ("Your Premium hotel booking was cancelled", "travel_change"),
+    # An insurer's premium with no insurance or policy word: a bill, so it keeps its notice.
+    ("Your premium payment is past due", "housing_notice"), ("Your Premium Payment Is Past Due", "housing_notice"),
+    ("YOUR PREMIUM IS PAST DUE", "housing_notice"), ("Monthly Premium Past Due", "housing_notice"),
+    ("Final Notice: Your Premium Is Past Due", "housing_notice"),
+    ("Your Acme Insurance Premium is past due", "housing_notice"),
+    # A notice to appear is a court's own document, whatever else the subject names.
+    ("Notice to appear: podcast episode 4", "legal_notice"),
+])
+def test_bulk_mail_real_notices_stay_critical(subject, kind):
+    for sender in ({"sender": "Example Notices <alerts@email.examplenotices.example>",
+                    "sender_address": "alerts@email.examplenotices.example"},
+                   {"sender": "Example Notices <alerts@examplenotices.example>",
+                    "sender_address": "alerts@examplenotices.example",
+                    "list_unsubscribe": "<mailto:u@examplenotices.example>"}):
+        assert E.critical_account_mail({**sender, "subject": subject}) == kind, sender
 
 
 # --- (c): "anything important?" picks after ranking ---------------------------------------

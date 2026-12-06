@@ -1110,6 +1110,15 @@ struct OverlayView: View {
                         if !scrollToReplyStart(proxy, animated: false) { proxy.scrollTo("bottom", anchor: .bottom) }
                     }
                 }
+                // Another chat swapped in within one update (Ask about this, a chat
+                // reopened from this launch's archive) keeps this ScrollView and its
+                // offset: it reads from its latest reply's start like a fresh one.
+                .onChange(of: model.chatGeneration) {
+                    PanelScrollMemory.forget(Self.askScrollKey)
+                    DispatchQueue.main.async {
+                        if !scrollToReplyStart(proxy, animated: false) { proxy.scrollTo("bottom", anchor: .bottom) }
+                    }
+                }
                 // A question just sent goes to the end, under the thinking row.
                 // A reply goes to its start: the question at the top and the
                 // answer reading down from there, never parked at its last line.
@@ -1159,7 +1168,8 @@ struct OverlayView: View {
             // A paired Mac's result answers no question here: it leads itself.
             target = node.id
         } else if let question = model.turns.last(where: { $0.role == "user" }),
-           question.text.count <= Self.questionLeadLimit {
+           question.text.count <= Self.questionLeadLimit,
+           !Self.nodeResultFollows(question, in: model.turns) {
             target = question.id
         } else if hasLive {
             target = "liveAnswer"
@@ -1176,14 +1186,25 @@ struct OverlayView: View {
         return true
     }
 
+    /// A paired Mac's result landed after this question: it would sit between the
+    /// question and its answer and push the answer below the fold, so the answer
+    /// leads instead of the question.
+    private static func nodeResultFollows(_ question: OverlayModel.Turn, in turns: [OverlayModel.Turn]) -> Bool {
+        guard let at = turns.lastIndex(where: { $0.id == question.id }) else { return false }
+        return turns[(at + 1)...].contains { $0.nodeResultID != nil }
+    }
+
     /// A question longer than this would push its answer below the fold, so the
     /// answer leads instead.
     private static let questionLeadLimit = 280
 
     private static let askScrollKey = PanelScrollMemory.key(.ask)
     /// Changes whenever the conversation does, so a kept position is only
-    /// used for the conversation it was kept for.
-    private var askScrollVersion: Int { model.turns.count &* 1_000_003 &+ model.answer.count }
+    /// used for the conversation it was kept for (another chat of the same
+    /// length included: chatGeneration moves on every New chat).
+    private var askScrollVersion: Int {
+        model.chatGeneration &* 1_000_000_007 &+ model.turns.count &* 1_000_003 &+ model.answer.count
+    }
 
     // A completed exchange: user prompt as a chip, assistant reply as markdown.
     @ViewBuilder private func turnView(_ turn: OverlayModel.Turn) -> some View {

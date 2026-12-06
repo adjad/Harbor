@@ -164,6 +164,43 @@ def test_a_forwarded_service_in_sent_mail_is_not_the_users():
     assert kept == [] and dropped == {"not_own_words": 1}
 
 
+def _with_attached_message(subject: str, outer: str, *, disposition: str, outer_kind: str) -> bytes:
+    """A Sent email with another person's whole message attached (Mail's Forward as Attachment)."""
+    attached = ("From: Dana <dana@x.example>\r\nTo: Sam <sam@example.com>\r\nSubject: big news\r\n"
+                "Date: Sun, 18 Oct 2026 08:00:00 -0700\r\nMessage-ID: <d@x>\r\n"
+                "Content-Type: text/plain; charset=utf-8\r\n\r\n"
+                "Big news: I just started at Stripe last week. My brother Raj says hi.\r\n")
+    disp = f'Content-Disposition: {disposition}; filename="big news.eml"\r\n' if disposition else ""
+    return ("From: Sam <sam@example.com>\r\nTo: Lee <lee@x.example>\r\n" f"Subject: {subject}\r\n"
+            "Date: Mon, 19 Oct 2026 09:00:00 -0700\r\nMessage-ID: <a@x>\r\nMIME-Version: 1.0\r\n"
+            'Content-Type: multipart/mixed; boundary="o"\r\n\r\n'
+            f"--o\r\nContent-Type: {outer_kind}; charset=utf-8\r\n\r\n{outer}\r\n"
+            f"--o\r\nContent-Type: message/rfc822\r\n{disp}\r\n" + attached + "--o--\r\n").encode()
+
+
+@pytest.mark.parametrize("reminders", [False, True])
+@pytest.mark.parametrize("subject, disposition, outer_kind, outer", [
+    ("Fwd: big news", "attachment", "text/plain", "See the attached note. I live in San Jose, by the way."),
+    ("big news", "attachment", "text/plain", "See the attached note. I live in San Jose, by the way."),
+    ("Fwd: big news", "inline", "text/plain", "See the attached note. I live in San Jose, by the way."),
+    ("Fwd: big news", "", "text/plain", "See the attached note. I live in San Jose, by the way."),
+    ("Fwd: big news", "attachment", "text/html", "<p>See the attached note. I live in San Jose, by the way.</p>"),
+])
+def test_a_message_forwarded_as_an_attachment_in_sent_mail_is_not_the_users(subject, disposition, outer_kind,
+                                                                             outer, reminders):
+    """The attached message has no divider of its own in the text: its words are still Dana's."""
+    raw = _with_attached_message(subject, outer, disposition=disposition, outer_kind=outer_kind)
+    email = extract.parse_raw(raw, 0, reminders=reminders, sent_by_user=True)
+    assert "Stripe" not in profile_facts.own_words(email)
+    kept, dropped = _kept([
+        _fact("employer", "Stripe", "I just started at Stripe last week."),
+        _fact("person", "Raj", "My brother Raj says hi.", role="brother"),
+        _fact("home_city", "San Jose", "I live in San Jose, by the way."),
+    ], email, sent_by_user=True)
+    assert kept == [("home_city", "San Jose", "")]                     # only the user's own words
+    assert dropped.get("not_own_words", 0) + dropped.get("quote_not_in_email", 0) == 2
+
+
 COMCAST = "Comcast Billing <billing@alerts.comcast.net>"
 
 

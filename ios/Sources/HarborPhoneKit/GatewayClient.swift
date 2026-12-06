@@ -378,10 +378,18 @@ public enum VerifiedFileDownloader {
             case .redirectRefused(let host): "The download was sent to \(host), not Hugging Face, so it was stopped."
             }
         }
+
+        /// A web server's timeout, too-many-requests or server error: worth another try, which
+        /// resumes the partial file rather than throwing it away.
+        var isTransient: Bool {
+            guard case .refused(let status) = self else { return false }
+            return status == 408 || status == 429 || (500...599).contains(status)
+        }
     }
 
-    /// For model downloads from the web: Wi-Fi only. Cellular, personal hotspots and Low Data
-    /// Mode are refused at once (`Failure.needsWiFi`), so a multi-GB model never uses a data plan.
+    /// For model downloads, from the web or copied from the Mac: Wi-Fi only. Cellular, personal
+    /// hotspots and Low Data Mode are refused at once (`Failure.needsWiFi`), so a multi-GB model
+    /// never uses a data plan.
     public static func webConfiguration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.default
         configuration.allowsExpensiveNetworkAccess = false
@@ -423,7 +431,8 @@ public enum VerifiedFileDownloader {
 
     /// The same download from any HTTPS source, such as a Hugging Face file at a pinned commit.
     /// `makeRequest` is called before every attempt; a retry resumes with `Range` when the
-    /// request's origin is unchanged and starts over otherwise. The caller still checks the
+    /// request's origin is unchanged and starts over otherwise. A dropped connection and a
+    /// web server's 408, 429 or 5xx are retried; any other refusal is final. The caller still checks the
     /// file's SHA-256: nothing here trusts the server. With `allowedHosts`, a redirect is
     /// followed only to HTTPS on one of those hosts or their subdomains.
     public static func download(
@@ -464,6 +473,9 @@ public enum VerifiedFileDownloader {
                     throw Failure.needsWiFi
                 } catch let error as URLError where error.code != .cancelled && error.code != .userAuthenticationRequired {
                     lastError = error
+                } catch let failure as Failure where failure.isTransient {
+                    // A busy CDN (503, 429) mid-resume: the next attempt asks for the same range again.
+                    lastError = failure
                 }
             }
             throw lastError

@@ -22,6 +22,15 @@ is sequential). Legacy script modules are the ones listed in
 module through pytest. Swift compiles are heavy: run one build, Swift contract or
 test gate at a time on your machine.
 
+No gate or CI job runs `bash scripts/test_brief_time_view.sh`: it applies its own
+`sandbox-exec`, which cannot run inside Simulation QA's sandbox. It is the only
+check of the real Brief renders (`NotchBriefView`, `BriefContent`): no light,
+clear or quiet day while the calendar is unread, no quiet start before a 1 AM
+event, neutral suggestions on another selected day, and the minute tick
+re-rendering without a fetch. Run it by hand after changing the Brief or the
+lede in `NotchDay.swift`. `scripts/test_brief_time.sh` (gated) checks the lede
+and time-of-day logic on its own, without the views.
+
 ## Adversarial router prompts (static, no models)
 
 The data-only corpus in `tests/router_adversarial_cases.py` covers compound

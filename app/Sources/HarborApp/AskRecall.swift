@@ -49,9 +49,7 @@ struct AskRecall: Equatable {
         if turns.first?.trimmingCharacters(in: .whitespacesAndNewlines) == dailySummaryQuestion { turns.removeFirst() }
         for raw in turns.reversed() {
             var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let marker = QueuedPrompt.historyMarkers.first(where: { text.hasSuffix(" " + $0) }) {
-                text = String(text.dropLast(marker.count + 1)).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
+            text = QueuedPrompt.withoutHistoryMarker(text).trimmingCharacters(in: .whitespacesAndNewlines)
             if serviceMarkers.contains(text) { continue }
             if let marker = serviceMarkers.first(where: { text.hasSuffix("\n" + $0) }) {
                 text = String(text.dropLast(marker.count + 1)).trimmingCharacters(in: .whitespacesAndNewlines)

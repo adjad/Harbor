@@ -443,3 +443,71 @@ def test_fitting_never_leaves_a_malformed_tool_transcript():
         assert msgs == original
         assert_well_formed(out)
         assert "NUDGE" not in text([m for m in out if context.is_digest(m)])
+
+
+def _one_step_three_reads(nudge):
+    """An Ask step that asked three sources at once ("Did Dana say anything about
+    Friday?"): none of the three results has been read by the model yet."""
+    names = ("view_emails", "view_messages", "view_chats")
+    call = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": f"c{k}", "type": "function", "function": {"name": name, "arguments": "{}"}}
+        for k, name in enumerate(names)]}
+    msgs = PREFIX + [SAFETY_NOTE] + history_messages() + [
+        {"role": "user", "content": "Did Dana say anything about Friday?"}, call]
+    msgs += [{"role": "tool", "tool_call_id": f"c{k}", "content": tag * 6000}
+             for k, tag in enumerate("EMC")]
+    if nudge:
+        msgs.append({"role": "user", "content": "Host note: answer from the results now."})
+    return msgs, len(PREFIX) + 1 + len(history_messages()) + 1
+
+
+@pytest.mark.parametrize("nudge", [False, True])
+def test_results_of_one_step_outlive_earlier_turns(nudge):
+    msgs, end = _one_step_three_reads(nudge)
+    window = prompt_tokens(msgs) + 500 - 200          # 200 tokens over
+    out, _, out_tokens = loop._fit_window(msgs, [], 500, "m", None, protected_prefix_count=2,
+                                          context_window=window, history_end=end,
+                                          min_output_tokens=1)
+    assert prompt_tokens(out) + out_tokens <= window
+    assert_well_formed(out)
+    assert [m["content"] for m in out if m.get("role") == "tool"] == [tag * 6000 for tag in "EMC"]
+    assert any(context.is_digest(m) for m in out)      # an earlier turn condensed instead
+    assert SAFETY_NOTE in out
+
+
+@pytest.mark.parametrize("nudge", [False, True])
+def test_unread_results_are_cut_only_after_the_earlier_turns(nudge):
+    msgs, end = _one_step_three_reads(nudge)
+    reads = sum(loop._est_tokens(tag * 6000) for tag in "EMC")
+    window = prompt_tokens(PREFIX) + reads + 500       # no room for the conversation
+    out, _, out_tokens = loop._fit_window(msgs, [], 500, "m", None, protected_prefix_count=2,
+                                          context_window=window, history_end=end,
+                                          min_output_tokens=1)
+    assert prompt_tokens(out) + out_tokens <= window
+    assert_well_formed(out)
+    results = [m["content"] for m in out if m.get("role") == "tool"]
+    assert results[-1] == "C" * 6000                   # the newest result whole
+    assert any(m.get("content") == "Did Dana say anything about Friday?" for m in out)
+    earlier = {m["content"] for m in history_messages()}
+    # Every earlier turn went (into the digest) before a result was touched.
+    assert not any(m.get("content") in earlier for m in out)
+    assert results[0].startswith("E" * loop._OLDER_RESULT_CHARS) or results[0].startswith(
+        loop._CLEARED_RESULT_HEAD)
+
+
+@pytest.mark.parametrize("nudge", [False, True])
+@pytest.mark.parametrize("room", [60, 120])
+def test_unread_results_are_cut_before_the_notes_on_what_not_to_resend(nudge, room):
+    msgs, end = _one_step_three_reads(nudge)
+    reads = sum(loop._est_tokens(tag * 6000) for tag in "EMC")
+    window = prompt_tokens(PREFIX) + reads + 500 + room   # room for the floor, not the reads
+    out, _, out_tokens = loop._fit_window(msgs, [], 500, "m", None, protected_prefix_count=2,
+                                          context_window=window, history_end=end,
+                                          min_output_tokens=1)
+    assert prompt_tokens(out) + out_tokens <= window
+    assert_well_formed(out)
+    assert SAFETY_NOTE in out                          # never resend what may have gone out
+    assert any(context.is_digest(m) for m in out)
+    results = [m["content"] for m in out if m.get("role") == "tool"]
+    assert results[-1] == "C" * 6000
+    assert results[0].startswith("E" * loop._OLDER_RESULT_CHARS + loop._TRIMMED_RESULT_MARK)

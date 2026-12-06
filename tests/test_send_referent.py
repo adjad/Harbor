@@ -5,6 +5,7 @@ recipient question, then "just Trishy" -> the card's text was "Thanks for the
 clarification! I'm sending this now." Values below are invented."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import tempfile
 
@@ -63,12 +64,25 @@ def test_harbors_own_draft_offer_is_left_to_the_model():
     assert sr.referent([("draft a text to robin", draft)], "send that to Robin") is None
 
 
+@pytest.mark.parametrize("prompt", ["ok send that", "send that", "send this", "send that to dad too",
+                                    "send this to dad", "forward that to Sam"])
+def test_the_hosts_draft_card_note_is_never_sent_on(prompt):
+    # A reply that ended on a draft card is stored as the host's note about it.
+    from service.main import _draft_turn_note
+    for to in ("Mom", "Robin Park", "+1 555 010 0123", ""):
+        note = _draft_turn_note(to, "Running about 20 minutes late tonight, start dinner without me")
+        assert sr.referent([("text mom that I'm running late tonight", note)], prompt) is None
+    long_note = _draft_turn_note("Mom", "Running late, sorry. " * 60)
+    assert sr.referent([("text mom that I'm running late", long_note)], prompt) is None
+
+
 # ---- A message Harbor handed over with no closing offer ----------------------
 # Asked for a message ("what should I text Robin ...?") and answered by handing
 # one over ('You could say: "..."', "Here's a message you could send Robin:"),
 # or a draft too long for its "Here's a draft text" lead to be near the end:
 # the model picks the message out, so nothing is bound.
 TEXT_ROBIN = "what should I text Robin?"
+WRITE_ROBIN = "write me a text to Robin saying I'm running late"
 LONG_BODY = " ".join(["Running about ten minutes late, the bus broke down near the library."] * 8)
 
 HANDED_OVER = [
@@ -115,6 +129,38 @@ HANDED_OVER = [
      "Here's a short email you could send:\n\nHi Professor Lee, I would like two more days for the essay. "
      "Thank you!", "send that to Professor Lee"),
     (TEXT_ROBIN, "Sure! You could text her:\n\nHey Robin, running about 10 minutes late!",
+     "send that to Robin"),
+    # Other leads that hand the message over: "Here's a text for Robin:",
+    # "Here's what you could say to Robin:", "How about this:", "Here you go:",
+    # "Try something like:", "Here's a quick one:".
+    (WRITE_ROBIN, "Here's a text for Robin:\n\nHey Robin, I'm running about 10 minutes late, sorry!",
+     "send that to Robin"),
+    (WRITE_ROBIN, 'Sure! Here\'s a message for Robin:\n\n"Hey Robin, running about 10 minutes late, sorry!"',
+     "send that to Robin"),
+    ("what should I text Robin to say I'm late?",
+     'How about this:\n\n"Hey Robin, running about 10 minutes late, sorry!"', "send that to Robin"),
+    ("help me write a message to Robin about being late",
+     "Here you go:\n\nHey Robin, running about 10 minutes late, sorry!", "send that to Robin"),
+    (TEXT_ROBIN, "Here's what you could say to Robin:\n\nHey Robin, running about 10 minutes late!",
+     "send that to Robin"),
+    (TEXT_ROBIN, "Try something like:\n\nHey Robin, running about 10 minutes late, sorry!", "send that to Robin"),
+    (TEXT_ROBIN, "Here's a quick one:\n\nHey Robin, running about 10 minutes late, sorry!", "send that to Robin"),
+    (TEXT_ROBIN, "Here's a short text for her:\n\nRunning about 10 minutes late, sorry!", "send that to Robin"),
+    (TEXT_ROBIN, 'Here\'s a text for Robin: "Hey, running about 10 minutes late, sorry!"', "send that to Robin"),
+    (TEXT_ROBIN, "How about something like this:\n\nHey Robin, running late, save me a seat!",
+     "send that to Robin"),
+    (TEXT_ROBIN, "**Here's a text for Robin:**\n\nHey Robin, running about 10 minutes late!",
+     "send that to Robin"),
+    ("what should I reply to Sam?", "Here's a reply for Sam:\n\nThanks Sam, Friday works great for me!",
+     "send that to Sam"),
+    (TEXT_ROBIN, "Here is a message for Robin Park:\n\nRunning about 10 minutes late, sorry!",
+     "send that to Robin"),
+    (TEXT_ROBIN, "Here's your text for Robin:\n\nRunning about 10 minutes late, sorry!", "send that to Robin"),
+    ("draft a text to Robin", "Try saying:\n\nHey Robin, running about 10 minutes late!", "send that to Robin"),
+    (TEXT_ROBIN, "Here's what you can text her:\n\nRunning about 10 minutes late!", "send that to Robin"),
+    (TEXT_ROBIN, "Sure thing! How about this:\n\nHey Robin, running about 10 minutes late!",
+     "send that to Robin"),
+    (TEXT_ROBIN, "Here's one short text for Robin:\n\nRunning about 10 minutes late, sorry!",
      "send that to Robin"),
 ]
 
@@ -189,8 +235,6 @@ NOT_HANDED_OVER = [
      "send this to Robin"),
     (TEXT_ROBIN, "You could say it's a busy day: three meetings, a dentist visit and dinner with Sam.",
      "send this to Robin"),
-    (TEXT_ROBIN, "Here's what you could say to Robin:\n\nHey Robin, running about 10 minutes late!",
-     "send that to Robin"),
     (TEXT_ROBIN,
      "Here's a message you can send to verify your account:\n\nYour code is 482913, it expires soon.",
      "send this to Robin"),
@@ -264,6 +308,40 @@ NOT_HANDED_OVER = [
      "send that to Robin"),
     (TEXT_ROBIN, 'You could say "running late" and leave it at that, she knows the plan.',
      "send that to Robin"),
+    # Near the other handover leads, but no message handed over.
+    (TEXT_ROBIN, "Here's a message for you from Robin:\n\nRunning late, save me a seat!", "forward this to mom"),
+    (TEXT_ROBIN, "Here's a note for Monday:\n- standup at 9\n- dentist at 2", "send this to mom"),
+    (TEXT_ROBIN, "How about this: you text her after 5, when she's out of class.", "send this to mom"),
+    (TEXT_ROBIN, "How about this?\n\nYou could meet Robin at the cafe at noon instead of texting.",
+     "send this to mom"),
+    (TEXT_ROBIN, "Here you go: standup at 9, the dentist at 2 and dinner with Sam at 7.", "send this to mom"),
+    ("what's tomorrow look like?", "Here you go:\n\n- standup at 9\n- dentist at 2\n- dinner with Sam at 7",
+     "send this to Robin"),
+    (TEXT_ROBIN, "Try this:\n\n1. Open Messages.\n2. Pick Robin.\n3. Type your note.", "send this to mom"),
+    (TEXT_ROBIN, "Here's a text for Robin's birthday card: a photo of the two of you at the lake.",
+     "send this to mom"),
+    (TEXT_ROBIN, "Here's a message for Robin from Sam:\n\nRunning late, save me a seat!", "forward this to mom"),
+    (TEXT_ROBIN, "Here's a quick overview:\n\n- standup at 9\n- dentist at 2", "send this to mom"),
+    (TEXT_ROBIN, "Here's what you could send Robin for her birthday:\n- flowers\n- a new book", "send this to Sam"),
+    (TEXT_ROBIN, "Try the cafe on Main Street:\n\n- opens at 7\n- has plenty of seats", "send this to mom"),
+    (TEXT_ROBIN, "Here's an email for Professor Lee's office hours:\n\nTuesdays 2 to 4 PM in room 301.",
+     "send this to mom"),
+    ("what should I reply to Sam?", "Here you go, Sam's last message:\n\n\"Are we still on for Friday night?\"",
+     "forward this to mom"),
+    (TEXT_ROBIN, "How about this weekend instead? Robin is free Saturday afternoon.", "send this to mom"),
+    (TEXT_ROBIN, "Here's a message from Robin for you:\n\nRunning late, save me a seat!", "forward this to mom"),
+    ("what's on tomorrow?", "How about this:\n\n- standup at 9\n- dinner with Sam at 7", "send this to Robin"),
+    ("what's on tomorrow?", "Here's a text for Robin:\n\nHey Robin, running about 10 minutes late!",
+     "send that to Robin"),
+    (TEXT_ROBIN, "Here's a reminder for Robin:\n\nPick up the dry cleaning before 6 PM.", "send this to mom"),
+    (TEXT_ROBIN, "Here's a summary for Robin:\n\n- standup at 9\n- dentist at 2", "send this to Robin"),
+    (TEXT_ROBIN, "Here you go!\n\nStandup at 9, the dentist at 2 and dinner with Sam at 7.", "send this to mom"),
+    (TEXT_ROBIN, "Here's what you could say to Robin if she asks:\n\nThe dinner is at 7 at Rosa's.",
+     "send this to mom"),
+    (TEXT_ROBIN, "Try saying no politely, then offer Friday instead since Robin is free then.",
+     "send this to mom"),
+    (TEXT_ROBIN, "How about this, text her after 5 when she's out of class and the dinner is set.",
+     "send this to mom"),
 ]
 
 
@@ -385,7 +463,6 @@ PASS_OR_DROP_AS_BEFORE = [
     ("drop that one in the chat", True),
     ("drop that one off", True),
     ("can you drop that?", True),
-    ("should I drop that?", True),
     ("please drop this", True),
     ("drop this now", False),
     ("pass on the plan", True),
@@ -609,7 +686,16 @@ def test_the_chain_is_short_lived():
 def test_bindings_cover_every_send_and_draft_tool():
     b = sr.bindings("hello there")
     assert b["send_message"] == {"text": "hello there"} and b["send_email"] == {"body": "hello there"}
-    assert set(b) == {"send_message", "draft_message", "send_email", "draft_email", "schedule_send"}
+    assert b["send_chat"] == {"text": "hello there"}
+    assert set(b) == {"send_message", "draft_message", "send_email", "draft_email", "schedule_send", "send_chat"}
+
+
+@pytest.mark.parametrize("prompt", ["send this to the family WhatsApp group", "share this with #team on Slack",
+                                    "send this to Sam on Slack"])
+def test_send_this_to_a_chat_app_binds_the_chat_send(prompt):
+    got = sr.referent([("what's tomorrow", PLAN)], prompt)
+    assert got == sr.for_text(PLAN)
+    assert sr.bindings(got)["send_chat"] == {"text": sr.for_text(PLAN)}
 
 
 def test_store_pairs_turns_oldest_first(tmp_path, monkeypatch):
@@ -668,6 +754,74 @@ def test_an_either_or_about_the_content_is_not_a_recipient_question(question, an
     assert sr.referent([("what's tomorrow", PLAN), ("send this to Robin", question)], answer) is None
 
 
+# A sentence about the message before Harbor's closing question ("I'll keep the
+# bullet points as they are.") leaves a name that question offers a recipient.
+# A name only the content part holds, or a closing question about the content,
+# reads as before.
+CONTENT_BEFORE_THE_QUESTION = [
+    ("I'll keep the bullet points as they are. Should it go to Trishy or the family group?", "just Trishy", True),
+    ("Happy to! I can put it in a text. Trishy or the family group?", "just Trishy", True),
+    ("Sure, I'll leave the formatting simple. Trishy or the family group?", "Trishy", True),
+    ("I can include the dinner too if you want. Trishy or the family group?", "the family group", True),
+    ("Got it. I'll add it as one text. Should it go to Robin or the family group?", "Robin", True),
+    ("I'll keep the times as they are. Robin or Sam?", "Sam", True),
+    ("I will put it in one message. Robin Park or Robin Lee?", "Robin Lee", True),
+    ("Okay, I'll skip the markdown. Trishy or the family group?", "just Trishy please", True),
+    ("Should I add the Standup too? Robin or the family group?", "Robin", True),
+    ("Trishy or the family group? I'll keep the bullet points as they are.", "Trishy", True),
+    ("I'll keep the bullets.\nTrishy or the family group?", "Trishy", True),
+    ("**I'll keep the bullet points as they are.** Should it go to **Trishy** or the **family group**?",
+     "just Trishy", True),
+    ("I'll keep the bullets. Should it go to Dr. Lee or the family group?", "Dr. Lee", True),
+    ("I'll keep it short. Who should get it, Trishy or the group?", "Trishy", True),
+    ("Should I add Robin to the list too? Robin or Sam?", "Robin", True),
+    ("I'll keep the bullets. Sam or the family group?", "the family group", True),
+    ("Should I add the Standup too?", "standup", False),
+    ("I can add the Standup too. Should I?", "Standup", False),
+    ("Should I mention Dr. Patel?", "Patel", False),
+    ("Should I mention Dr. Patel?", "Dr. Patel", False),
+    ("Should I mention Dr. Patel or keep it vague?", "Dr. Patel", False),
+    ("Should I include the Zoom link?", "Zoom", False),
+    ("I'll put Robin's notes at the top. Want it to go to Sam?", "Robin", False),
+    ("Should I add the Standup too? Robin or the family group?", "Standup", False),
+    ("Trishy or the family group? Or should I keep it for later?", "Trishy", False),
+    ("Want me to add the 6pm dinner too, or keep it short?", "keep it short", False),
+    ("Should I include the dinner or leave it out?", "leave out dinner", False),
+    ("Should I keep the **Dinner** item or drop it?", "drop it", False),
+    ("I'll keep the Standup in. Should I drop the Dinner?", "Dinner", False),
+    ("I'll leave out the Dinner. Should I keep the Standup?", "Standup", False),
+    ("Should I mention Mr. Lee too? Or keep it short?", "Mr. Lee", False),
+    ("I'll keep it short. Should it go to Trishy, or should I add the Dinner?", "Trishy", False),
+    ("I'll keep the bullets as they are. Anything else?", "Trishy", False),
+    ("Trishy or the family group?", "just Trishy", True),
+    ("I'll add the Dinner too. Who should get it?", "Dinner", False),
+    ("I'll keep the bullets. Sam or the family group?", "Monday", False),
+    ("I'll leave out the Monday part. Sam or the family group?", "Monday", False),
+    ("I'll put it in a text. Should I send it now or later?", "now", False),
+    ("I can keep it as is. Text or email?", "text", True),
+    ("I'll keep it short. What's her number?", "+1 555 010 0123", True),
+    ("I'll put Robin's notes at the top. Want it to go to Sam?", "Sam", True),
+    ("I'll keep the bullets. Should it go to the family group?", "the family group", True),
+    ("I'll keep the bullets. Trishy, Sam, or the family group?", "Trishy", True),
+    ("I'll keep the bullets. Robin Park, Sam Lee or the family group?", "Sam Lee", True),
+    ("I'll keep the bullets. Should I text it to Robin?", "Robin", True),
+    ("I'll keep the bullets. Is the plan for Robin or for Sam?", "Sam", True),
+    # The closing question names something in the message, offering no one.
+    ("I'll leave out the dentist. Standup too?", "Standup", False),
+    ("Should I mention the Standup? And the Retro?", "Retro", False),
+    ("I'll keep the bullets. Should the Retro go in too?", "Retro", False),
+    ("I'll keep the bullets. Should the Retro go in, or not?", "Retro", False),
+    ("I'll keep the bullets. Should I change it to Spanish?", "Spanish", False),
+    ("I'll skip the dentist. The Standup and the Retro?", "Retro", False),
+]
+
+
+@pytest.mark.parametrize("question, answer, sends", CONTENT_BEFORE_THE_QUESTION)
+def test_a_sentence_about_the_message_before_the_question_keeps_its_names(question, answer, sends):
+    got = sr.referent([("what's tomorrow", PLAN), ("send this to trishe", question)], answer)
+    assert got == (sr.for_text(PLAN) if sends else None)
+
+
 @pytest.mark.parametrize("question, answer", [
     ("Should I send the Friday plan or just Monday?", "just Monday"),
     ("Monday or Tuesday?", "Monday"),
@@ -698,10 +852,213 @@ def test_a_scheduled_send_is_bound_too():
     assert sr.bindings("x")["schedule_send"] == {"body": "x", "text": "x"}
 
 
+# ---- "don't send this to mom", "did you send that to Sam?": no send asked ----
+# A send turned down, asked about after the fact, or asked advice on binds
+# nothing and tells the model nothing about a send.
+NOT_ASKED_TO_SEND = [
+    "don't send this to mom", "do not forward this to Robin", "never send this to Sam",
+    "did you send that to Sam?", "should I send this to my boss?", "don't send this to mom yet",
+    "dont text Robin this", "Don't forward that to dad", "please don't send this to Sam",
+    "did you already send this to Robin?", "Did you forward that to mom yet?", "should I forward this to Robin?",
+    "why did you send this to Sam?", "let's not send this to mom", "I'd rather not share this with Robin",
+    "do NOT email this to Sam", "never ever send that to Robin", "don’t send this to the group",
+    "Should I text mom this?", "did u send that to Sam", "maybe not send this to dad", "don't drop that",
+    "should I drop that?", "don't you dare send this to mom", "dont you dare send this to mom",
+    "Don't you even dare forward that to dad", "do you think I should send this to Sam?",
+    "I think I should send this to mom", "I don't think I should send this to mom",
+    "you think I should forward this to Robin?", "I don't want to send this to Sam",
+    "I do not want to send this to Sam", "I don't need to send this to Sam", "I don't wanna send this to Sam",
+    "I don't want you to send this to Sam", "you don't have to send this to Robin",
+    "didn't you send this to Sam?", "didnt you send that to Robin", "did you not send this to Sam?",
+    "didn't I already send this to Robin?", "I didn't mean to send this to Sam", "no need to send this to Sam",
+    "I'd prefer not to send this to mom", "I told you not to send this to mom",
+    "I'm not sure if I should send this to Sam", "wondering whether I should forward this to Robin",
+    "should I not send this to Sam?", "you shouldn't send this to mom", "shouldn't I send this to Sam?",
+]
+
+
+@pytest.mark.parametrize("prompt", NOT_ASKED_TO_SEND)
+def test_a_send_turned_down_or_asked_about_is_not_a_send(prompt):
+    assert not sr.points_at_answer(prompt)
+    assert sr.referent([("what's tomorrow", PLAN)], prompt) is None
+
+
+def test_asking_whether_harbor_sent_it_starts_no_second_send():
+    history = [("what's tomorrow", PLAN), ("send this to Sam", "Done, I sent your text to Sam.")]
+    assert sr.referent(history, "did you send that to Sam?") is None
+    assert sr.referent(history, "didn't you send that to Sam?") is None
+    # ...and that question does not carry the send chain on to a later name.
+    history += [("did you send that to Sam?", "Which Sam do you mean, Sam Lee or Sam Park?")]
+    assert sr.referent(history, "Sam Park") is None
+
+
+# "who'd you send that to?" asks about a past send as "who did you ..." does;
+# every other "'d" before a send reads as before.
+CONTRACTED_QUESTIONS = [
+    ("who'd you send that to?", False), ("where'd you send that?", False),
+    ("why'd you forward that to mom?", False), ("who'd you text that to", False),
+    ("why'd you text mom that", False), ("how'd you send that to Sam?", False),
+    ("when'd you send this to Robin?", False), ("who'd u send this to", False),
+    ("So who'd you send that to?", False), ("why’d you send this to Sam?", False),
+    ("why'd you not send that to Sam?", False), ("who'd we send that to?", False),
+    ("what'd you send that to Sam for?", False), ("Who'd you email that to?", False),
+    ("where'd you forward this?", False),
+    ("can you send this to Sam?", True), ("could you forward that to mom?", True),
+    ("would you send this to my boss?", True), ("will you text Robin this?", True),
+    ("why don't you send this to mom?", True), ("I'd send this to Sam", True),
+    ("you'd better send this to Sam", True), ("how'd you like me to send this to Sam?", True),
+    ("where'd you want me to send this?", True), ("who did you send that to?", False),
+    ("did you send that to Sam?", False), ("I'd love it if you'd send this to mom", True),
+    ("why'd you ask? send this to Sam", True), ("how'd you do that? forward that to mom", True),
+    ("we'd forward that to mom", True), ("I'd forward this to Robin please", True),
+    ("Who'd like this? send this to Sam", True), ("send this to Sam. who'd you send the other one to?", True),
+    ("what'd you say? send this to Robin", True), ("why not send this to Sam?", True),
+    ("who should I send this to", False),
+]
+
+
+@pytest.mark.parametrize("prompt, sends", CONTRACTED_QUESTIONS)
+def test_a_contracted_question_about_a_past_send_is_not_a_send(prompt, sends):
+    assert sr.points_at_answer(prompt) is sends
+    history = [("what's tomorrow", PLAN), ("send this to Sam", "Done, I sent your text to Sam.")]
+    assert sr.referent(history, prompt) == (sr.for_text(PLAN) if sends else None)
+
+
+# A request, an "if you don't mind", a negation of something else, or a second
+# request after a turned-down one sends the answer as before.
+ASKED_TO_SEND_AS_BEFORE = [
+    ("why don't you send this to mom?", True), ("why not send this to Sam?", True),
+    ("don't forget to send this to mom", True), ("never mind send this to Sam", True),
+    ("nevermind send this to Robin", True), ("can you send this to Sam?", True),
+    ("could you forward that to mom?", True), ("would you send this to my boss?", True),
+    ("will you text Robin this?", True), ("please send this to Sam", True),
+    ("send this to Sam, don't wait", False), ("don't send this to mom. send this to dad", True),
+    ("send this to Sam. don't text Robin this", True), ("did you get that? send this to Sam", True),
+    ("I don't know send this to mom", True), ("do you think you could send this to Sam?", True),
+    ("send this to mom if you don't mind", True), ("Do not hesitate, send this to Sam", False),
+    ("don't hesitate to send this to Sam", True), ("can you drop that?", True),
+    ("why don't we forward this to Robin", True), ("I didn't get it, send that to Sam again", False),
+    ("Send this to Sam now, don't ask", False), ("you should send this to Sam", True),
+    ("should we send this to the group?", True), ("shall I send this to Robin?", True),
+    ("not sure. send this to mom", True), ("if not send this to mom", True),
+    ("I want to send this to Sam", True), ("I want you to send this to Sam", True),
+    ("can't you just send this to Sam?", True), ("I think you should send this to Sam", True),
+]
+
+
+@pytest.mark.parametrize("prompt, sends", ASKED_TO_SEND_AS_BEFORE)
+def test_other_requests_with_a_negation_or_question_read_as_before(prompt, sends):
+    assert sr.points_at_answer(prompt) is sends
+    got = sr.referent([("what's tomorrow", PLAN)], prompt)
+    assert got == (sr.for_text(PLAN) if sends else None)
+
+
+# ---- "send this to Sam and text Robin I'm late": a second, dictated message --
+# Every send of the turn would carry the answer, Robin's included, so the
+# model writes the turn's messages.
+WITH_A_DICTATED_MESSAGE = [
+    "send this to Sam and text Robin I'm late", "Send this to Sam. Text Robin I'm running late.",
+    "forward this to Sam and email Priya I'm out sick", "text mom that I'm late and send this to dad",
+    "send this to Sam then text Robin I'll be late", "send this to mom and message dad we're on our way",
+    "share this with Sam and email Robin Park I'm out today",
+    "send this to the group. Text my sister I'm running late",
+    "text Robin I'm on my way and forward this to Sam", "send this to Sam and remind Robin I'll be late",
+    "send this to Sam; text Robin that I'm late", "send this to Sam and then text Robin I'm late",
+    "send this to Robin and text her I'm sorry",
+]
+
+
+@pytest.mark.parametrize("prompt", WITH_A_DICTATED_MESSAGE)
+def test_a_second_dictated_message_leaves_the_turn_to_the_model(prompt):
+    assert not sr.points_at_answer(prompt)
+    assert sr.referent([("what's tomorrow", PLAN)], prompt) is None
+
+
+# More recipients for the same answer, a time, or a message the user will send
+# themselves read as before.
+SAME_ANSWER_AS_BEFORE = [
+    ("send this to Sam and Robin", True), ("send this to Sam and text Robin too", True),
+    ("send this to Sam and text it to Robin", True), ("send this to Sam and text Robin this", True),
+    ("send this to mom and share that with dad", True), ("send this to mom and text me when I'm home", True),
+    ("send this to dad and text mom when we land", True), ("send this to Sam and email Robin as well", True),
+    ("send this to Sam and Robin I'm late", True), ("send this to Sam. I'm late", True),
+    ("send this to Sam please", True), ("forward that to mom.", True), ("send this to Sam and email Robin", True),
+    ("text this to mom and dad", True), ("send this to Sam then text Robin", True),
+    ("send this to Sam and text Robin at 9", True), ("email this to Robin and I'll call her", True),
+    ("send this to my mom I'm at work", True), ("send this to Sam and tell Robin I'm late", False),
+    ("remind me to send this to Sam", True), ("send this to Sam and text Robin that", True),
+    ("text Robin this. I'm running late", False), ("send this to Sam. I'll text Robin I'm late", True),
+    ("send this to Sam and text Robin later", True), ("send this to mom and send dad that too", True),
+    ("send this to Sam and send it to Robin when I'm back", True), ("text Robin that I'm late", False),
+]
+
+
+@pytest.mark.parametrize("prompt, sends", SAME_ANSWER_AS_BEFORE)
+def test_other_requests_with_a_second_clause_read_as_before(prompt, sends):
+    assert sr.points_at_answer(prompt) is sends
+    got = sr.referent([("what's tomorrow", PLAN)], prompt)
+    assert got == (sr.for_text(PLAN) if sends else None)
+
+
+# ---- "send this tool to Sam": the pointer names something else ---------------
+# A word after "this" or "that" that only begins like "to", "on", "by", "with"
+# or "through" ("tool", "onboarding", "bypass", "withdrawal", "to-do") is no
+# destination. The words a send goes on with ("today", "too", "one", "only",
+# "onto", "without", "towards"), stretched or misspelt too ("pleaseee",
+# "tommorow"), read as before.
+WORD_AFTER_THE_POINTER = [
+    ("send this tool to Sam", False), ("send that total to my wife", False),
+    ("forward that onboarding email to Sam", False), ("email that tour schedule to mom", False),
+    ("send this withdrawal form to dad", False), ("message that bypass number to Sam", False),
+    ("send this todo list to Robin", False), ("send that to-do list to Robin", False),
+    ("send this topic to Sam", False), ("send this token to Robin", False),
+    ("send that tomato recipe to mom", False), ("forward this onsite schedule to mom", False),
+    ("send this on-call schedule to Sam", False), ("send that throughput report to Sam", False),
+    ("send this toast to Robin", False), ("pass this tool along to Sam", False),
+    ("send this tour info to Robin", False), ("forward that bylaw to dad", False),
+    ("share this topic with Robin", False), ("send this tool", False),
+    ("send this to Sam", True), ("send this today", True), ("send this tonight", True),
+    ("send this tonite", True), ("send this tomorrow", True), ("drop that tomorrow", True),
+    ("send this too", True), ("send that to dad too", True), ("send this together with the slides", True),
+    ("send this only to mom", True), ("send this once she's up", True), ("send this within the hour", True),
+    ("send this without changes to mom", True), ("send this onto Robin", True), ("pass this onto mom", True),
+    ("drop this onto my calendar", True), ("send that one to Sam", True), ("send that one", True),
+    ("drop that one in the chat", True), ("pass that one to Robin", True), ("drop that one off", True),
+    ("send these ones to Sam", True), ("pass this onward to Robin", True), ("send this onwards to Sam", True),
+    ("send this by text", True), ("send this by email to Sam", True), ("send this via text", True),
+    ("send this through iMessage", True), ("send this throughout the team", True), ("send this please", True),
+    ("send this on WhatsApp", True), ("send this on to Robin", True), ("send this over to Sam", True),
+    ("forward this along to Sam", True), ("send this with a smiley", True),
+    ("send this to the family WhatsApp group", True), ("share this with dad", True),
+    ("send this to my wife", True), ("send this now", False), ("send this later", False),
+    ("send this asap", False), ("send this pls", False), ("drop that on my calendar", True),
+    ("send that tomorrow morning", True), ("send this today to Sam", True), ("send this tonight please", True),
+    ("send this too please", True), ("send the plan to mom", True), ("send what you said to Robin", True),
+    ("forward what you told me tomorrow", True), ("send this within 5 minutes to Sam", True),
+    ("send this one to Sam too", True), ("send this to-morrow", True),
+    ("send this towards Robin", True), ("send that toward Sam", True), ("send this tomorow", True),
+    ("send this tommorow", True), ("send this tommorrow", True), ("send this tomrrow", True),
+    ("send this tonigt", True), ("send this pleaseee", True), ("send this pleasee to Sam", True),
+    ("send this tooo", True), ("send that to dad toooo", True),
+    ("send this towel to Sam", False), ("send this tomb photo to mom", False),
+    ("send this tomatillo recipe to mom", False), ("send this tonic recipe to Robin", False),
+]
+
+
+@pytest.mark.parametrize("prompt, sends", WORD_AFTER_THE_POINTER)
+def test_a_word_after_the_pointer_must_lead_into_the_send(prompt, sends):
+    assert sr.points_at_answer(prompt) is sends
+    got = sr.referent([("what's tomorrow", PLAN)], prompt)
+    assert got == (sr.for_text(PLAN) if sends else None)
+
+
 # ---- End to end: real /agent turns, real send tool, scripted model ----------
 from tests.test_send_recipient_preflight import REAL_TOOLS, chat  # noqa: E402,F401
 from tests.test_model_led_entrypoint import endpoint, tool_call  # noqa: E402,F401
 from service.router.model_led import family_for, registry_specs  # noqa: E402
+from service.tools import registry as _tool_registry  # noqa: E402
+
+SEND_CHAT = _tool_registry.REGISTRY["send_chat"]  # before the fixture swaps the registry out
 
 FILLER = "Thanks for the clarification! I'm sending this now."
 
@@ -725,6 +1082,48 @@ def test_the_export_conversation_sends_the_plan(chat):  # noqa: F811
     request = chat.owned[-1].requests[0]
     assert any(m["role"] == "system" and "Harbor fills in that answer" in str(m["content"])
                for m in request["messages"])
+
+
+def test_send_this_to_a_chat_app_sends_the_plan(chat, monkeypatch):  # noqa: F811
+    sent = []
+
+    async def fake_send_chat(app, to, text, resolved_to=""):
+        sent.append({"app": app, "to": to, "text": text})
+        return f"Sent to {to} on WhatsApp."
+    # A chat app is connected: send_chat is offered, its send recorded here.
+    tool = dataclasses.replace(SEND_CHAT, func=fake_send_chat, unavailable_reason="")
+    monkeypatch.setitem(_tool_registry.REGISTRY, "send_chat", tool)
+    for role, text in (("user", "what is up for tomorrow"), ("assistant", PLAN)):
+        chat.store.add_turn(chat.sid, role, text)
+    family = family_for(registry_specs({"send_chat": tool})[0])
+    chat.script = [[tool_call("get_tool_schemas", families=[family], tools=["send_chat"])],
+                   [tool_call("send_chat", app="whatsapp", to="Family", text=FILLER)], "Sent."]
+    chat.request("send this to the family WhatsApp group", chat.sid)
+    assert sent == [{"app": "whatsapp", "to": "Family", "text": sr.for_text(PLAN)}]
+    assert len(chat.cards.shown) == 1 and FILLER not in str(chat.cards.shown[0])
+
+
+WHICH_GROUP = "Which WhatsApp group should get it, Cousins or Book Club?"
+
+
+@pytest.mark.parametrize("earlier, prompt, offered", [
+    ([], "send this to the family WhatsApp group", True),
+    # The app was named a turn back: the reply names only the group.
+    ([("send this to my WhatsApp group", WHICH_GROUP)], "Cousins", True),
+    ([], "send this to Sam", False),
+])
+def test_send_this_to_a_chat_app_binds_the_chat_send_too(endpoint, monkeypatch, earlier, prompt, offered):  # noqa: F811
+    monkeypatch.delenv("HARBOR_MODEL_ONLY", raising=False)
+    monkeypatch.setitem(_tool_registry.REGISTRY, "send_chat", dataclasses.replace(SEND_CHAT, unavailable_reason=""))
+    sid = endpoint.store.create_session()
+    for user, answer in [("what is up for tomorrow", PLAN), *earlier]:
+        endpoint.store.add_turn(sid, "user", user)
+        endpoint.store.add_turn(sid, "assistant", answer)
+    endpoint.request(prompt, sid)
+    call = endpoint.agent_calls[-1]
+    assert call["tool_argument_bindings"]["send_chat"] == {"text": sr.for_text(PLAN)}
+    assert ("send_chat" in call["model_led_stub_rank"]) is offered
+    assert {"send_message", "send_email"} <= set(call["model_led_stub_rank"])
 
 
 def test_a_text_the_user_dictates_is_sent_as_written(chat):  # noqa: F811

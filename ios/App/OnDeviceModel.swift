@@ -12,6 +12,10 @@ import HarborLing
 final class OnDeviceModel {
     enum State: Equatable {
         case notInstalled
+        /// A download was asked for and its first file hasn't started yet: Copy from my Mac waits
+        /// here while the Mac lists (and the first time hashes) its models. Busy, so nothing else
+        /// can start a second download meanwhile.
+        case preparing
         case downloading(file: String, received: Int64, total: Int64)
         case verifying(file: String)
         case installed(id: String, bytes: Int64)
@@ -19,7 +23,7 @@ final class OnDeviceModel {
 
         var isTransferring: Bool {
             switch self {
-            case .downloading, .verifying: true
+            case .preparing, .downloading, .verifying: true
             default: false
             }
         }
@@ -175,7 +179,7 @@ final class OnDeviceModel {
 
     var isBusy: Bool {
         switch state {
-        case .downloading, .verifying: true
+        case .preparing, .downloading, .verifying: true
         default: false
         }
     }
@@ -192,6 +196,8 @@ final class OnDeviceModel {
     /// verifying every file's SHA-256 against the Mac's listing before it counts.
     func download(from gateway: GatewayClient) {
         guard !isBusy else { return }
+        // Busy at once: the Mac's listing can take minutes, and a second tap must not start another.
+        state = .preparing
         downloadTask = Task { [weak self] in
             await self?.runMacDownload(gateway: gateway)
         }
@@ -201,6 +207,7 @@ final class OnDeviceModel {
     /// against the size and SHA-256 pinned in the app.
     func download(_ pinned: PinnedModel) {
         guard !isBusy else { return }
+        state = .preparing
         downloadTask = Task { [weak self] in
             await self?.runPinnedDownload(pinned)
         }
@@ -209,7 +216,13 @@ final class OnDeviceModel {
     private func runMacDownload(gateway: GatewayClient) async {
         do {
             let bundle: ModelBundle, kind: OnDeviceModelKind
-            switch MacCopyChoice.choose(from: try await gateway.models(), physicalMemory: Self.physicalMemory) {
+            let offered: [ModelBundle]
+            do { offered = try await gateway.models() } catch {
+                // Cancel stops the listing with a network error; end it as the cancel it was.
+                try Task.checkCancellation()
+                throw error
+            }
+            switch MacCopyChoice.choose(from: offered, physicalMemory: Self.physicalMemory) {
             case .copy(let chosen, let chosenKind):
                 (bundle, kind) = (chosen, chosenKind)
             case .nothingOffered:
@@ -231,8 +244,10 @@ final class OnDeviceModel {
             let files = kind.filesToDownload(from: bundle)
             try await install(id: bundle.id, kind: kind, files: files, source: "your Mac's copy") { file in
                 // Proves the Mac again before every attempt, so a retry never sends the token unproved.
+                // Wi-Fi only, as from Hugging Face: Tailscale also runs over cellular.
                 try await VerifiedFileDownloader.download(
-                    gateway: gateway, model: bundle.id, file: file.name, maxBytes: file.size
+                    gateway: gateway, model: bundle.id, file: file.name, maxBytes: file.size,
+                    configuration: VerifiedFileDownloader.webConfiguration()
                 ) { [weak self] received, _ in
                     Task { @MainActor in
                         // A late update after a cancel or a failure must not make Settings busy again.

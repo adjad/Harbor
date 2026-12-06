@@ -259,6 +259,71 @@ def test_a_light_cycle_keeps_tap_to_add_cards_and_other_cards_where_they_were(se
     assert fresh == {"other": [other, tap]}
 
 
+def _tap_card():
+    return {"id": "card:tap-dinner", "meta": "TEXTS", "title": "Dinner with Maya", "body": "", "account": ME,
+            "sources": [{"kind": "messages", "ref": "messages:7", "who": "Maya", "quote": ""}],
+            "action": {"method": "calendar_event", "button": "Add to calendar?", "draft": "", "recipient": "",
+                       "event": None}}
+
+
+def _full_cycle(store, *, now, force, abort, taps, turn_at_deadlines=None):
+    async def autoadd_fn(survivors, sched, *, now, tz, store, abort):
+        return {"tap": [dict(c) for c in taps], "items": set()}
+
+    def deadline_fn(n, z, skip, own, linked):
+        if turn_at_deadlines is not None:
+            turn_at_deadlines["on"] = True          # a turn starts as the cycle reaches its last steps
+        return []
+    return asyncio.run(cycle.run_cycle(
+        now=now, tz=TZ, force=force, reply_fn=_quiet_model, abort=abort, collect=lambda n, z: [],
+        schedule_fn=lambda n, z: {"calendar": [], "reminders": []}, store=store, resolve=lambda i: None,
+        linked=set(), own=ME, allowed=set(), freeze=lambda ref: None, deadline_fn=deadline_fn,
+        autoadd_fn=autoadd_fn))
+
+
+def tap_ids(store):
+    return [c["id"] for c in store.state()["cards"] if c.get("auto_add_tap")]
+
+
+def test_a_build_that_skips_auto_add_for_a_turn_keeps_the_last_tap_to_add_cards(setting, store, holds):
+    assert _full_cycle(store, now=NOW, force=True, abort=lambda: False, taps=[_tap_card()])["status"] == "done"
+    assert tap_ids(store) == ["card:tap-dinner"]
+    # The judge's reading is cached and a turn is already running: no auto-add, yet a finished build.
+    result = _full_cycle(store, now=NOW + 60, force=False, abort=lambda: True, taps=[])
+    assert result["status"] == "done"
+    assert tap_ids(store) == ["card:tap-dinner"], "the Add to Calendar? card must not vanish until a build re-reads it"
+
+
+def test_a_build_that_judged_and_then_met_a_turn_keeps_the_last_tap_to_add_cards(setting, store, holds):
+    assert _full_cycle(store, now=NOW, force=True, abort=lambda: False, taps=[_tap_card()])["status"] == "done"
+    turn = {"on": False}
+    result = _full_cycle(store, now=NOW + 60, force=True, abort=lambda: turn["on"], taps=[], turn_at_deadlines=turn)
+    assert result["status"] == "done" and turn["on"]
+    assert tap_ids(store) == ["card:tap-dinner"]
+
+
+def test_a_build_that_runs_auto_add_still_rebuilds_the_tap_to_add_cards(setting, store, holds):
+    # The control: when auto-add runs and offers nothing this time, last build's tap card goes.
+    assert _full_cycle(store, now=NOW, force=True, abort=lambda: False, taps=[_tap_card()])["status"] == "done"
+    assert _full_cycle(store, now=NOW + 60, force=True, abort=lambda: False, taps=[])["status"] == "done"
+    assert tap_ids(store) == []
+
+
+def test_a_kept_tap_card_goes_once_harbor_added_its_item(setting, store, holds):
+    assert _full_cycle(store, now=NOW, force=True, abort=lambda: False, taps=[_tap_card()])["status"] == "done"
+    acting.record(store, "fp-dinner", kind="calendar", status="added", now=NOW + 30, title="Dinner with Maya",
+                  item_id="messages:7")
+    _full_cycle(store, now=NOW + 60, force=False, abort=lambda: True, taps=[])
+    assert tap_ids(store) == []
+
+
+def test_a_kept_tap_card_still_goes_once_dismissed(setting, store, holds):
+    assert _full_cycle(store, now=NOW, force=True, abort=lambda: False, taps=[_tap_card()])["status"] == "done"
+    store.dismiss_card(store.card("card:tap-dinner"), NOW + 30)
+    _full_cycle(store, now=NOW + 60, force=False, abort=lambda: True, taps=[])
+    assert tap_ids(store) == []
+
+
 # --- Analyze now is never dropped -------------------------------------------------------------------
 
 @pytest.fixture

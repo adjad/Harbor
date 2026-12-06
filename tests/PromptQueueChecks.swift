@@ -130,6 +130,18 @@ enum PromptQueueChecks {
                      "a marker inside a typed question is not an attachment")
         precondition(!QueuedPrompt.endsWithHistoryMarker("[clip]") && !QueuedPrompt.endsWithHistoryMarker("Explain this[screen]"),
                      "the marker follows the question after a space, as the transcript writes it")
+        // The question a marked line stands for: only the marker comes off, so a
+        // question spoken with a picture or a Look capture is still known as spoken.
+        for marker in attached {
+            precondition(QueuedPrompt.withoutHistoryMarker("what's this page about? " + marker) == "what's this page about?",
+                         "the \(marker) marker comes off")
+        }
+        precondition(QueuedPrompt.withoutHistoryMarker("what's this page about?") == "what's this page about?",
+                     "a line with no marker is the question")
+        precondition(QueuedPrompt.withoutHistoryMarker("What does [image] mean in markdown?") == "What does [image] mean in markdown?"
+                     && QueuedPrompt.withoutHistoryMarker("Explain this[screen]") == "Explain this[screen]"
+                     && QueuedPrompt.withoutHistoryMarker("[clip]") == "[clip]",
+                     "only a marker after a space at the end comes off")
 
         // What queued prompts wait on.
         var waits = PromptSubmissionState()

@@ -623,6 +623,15 @@ struct DisplayGeometryChecks {
               && study.contains("CappedScroll(cap: cap.map(scrollCap), showsMore: true)"),
               "Study's home and an opened material scroll inside the cap with the fade")
         check(study.contains("PanelScrollMemory.forget(Self.homeScroll)"), "opening or closing a material starts at the top")
+        // Another chat of the same length (Ask about this, a reopened chat) never opens at the
+        // last chat's offset: every reset moves the version on, and a chat swapped in within
+        // one update, which keeps the ScrollView, goes to its latest reply's start.
+        let overlayModel = (try? String(contentsOf: app.appendingPathComponent("OverlayModel.swift"), encoding: .utf8)) ?? ""
+        check(overlayModel.contains("collapsed = false; turns = []\n        chatGeneration &+= 1"), "every reset is a new chat generation")
+        check(overlay.contains("model.chatGeneration &* 1_000_000_007 &+ model.turns.count &* 1_000_003 &+ model.answer.count"),
+              "Ask's kept position is only used for the chat it was kept for")
+        check(overlay.contains(".onChange(of: model.chatGeneration) {\n                    PanelScrollMemory.forget(Self.askScrollKey)"),
+              "a chat swapped in under the same ScrollView reads from its latest reply")
         check(cards.contains(".scrollBounceBehavior(.basedOnSize)"), "no bounce while it fits")
         check(cards.contains("replyArea(thread).revealInPanel("), "the reply composer scrolls into sight")
         check(cards.contains("draftEditor(card, action, fire: fire, withSend: sendInDraft).revealInPanel("),

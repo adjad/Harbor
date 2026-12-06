@@ -198,9 +198,13 @@ async def add_block(block_id: str, request: Request):
         start, end = float(block["start"]), float(block["end"])
         # The same study block under another id (its twin folded away, or Calendar moved and re-issued
         # its event) is already booked: its title that day is its identity, so it is never booked twice.
+        # A booking whose id Day still shows is a block of its own: two items in different courses can
+        # share a title ("Study: Quiz 3"), and each is booked.
         title = str(block.get("title") or "Study").strip()[:200]
+        shown = {b.get("id") for b in snap.get("blocks") or [] if isinstance(b, dict) and b.get("kind") == "study"}
         for other_id, other in records().items():
             if (isinstance(other, dict) and other.get("day") == body.day and other_id != block_id
+                    and other_id not in shown
                     and str(other.get("title") or "").strip() == title and other.get("source_id")):
                 return {"ok": True, "status": "succeeded", "block_id": other_id, "source_id": other["source_id"]}
         plan = {"capture_key": _key(block_id, body.day), "source_id": f"study:{block_id}",
@@ -253,7 +257,8 @@ async def undo_block(block_id: str):
         if result.get("ok") is not True:
             return _fail(str(result.get("status") or "failed"),
                          str(result.get("error") or "Calendar didn't confirm the event was removed."))
-        _save(block_id, None)
+        # Its event is gone now, so the booking key moves on: the old key's stored result names that event.
+        _forget(block_id, record.get("day") or "")
         return {"ok": True, "status": "succeeded", "block_id": block_id}
     except Exception as exc:  # noqa: BLE001
         log.info("Study block undo failed (%s)", type(exc).__name__)

@@ -131,6 +131,35 @@ struct OverlayTransitionChecks {
         print("PASS: Always allow says what it covers, with or without a limit")
     }
 
+    /// A scheduled text is announced as gone only when Messages showed it sent or
+    /// delivered (service/assistant/scheduler.py forwards what it showed).
+    static func scheduledSendNoticeChecks() {
+        func notice(_ channel: String, ok: Bool = true, delivery: String = "",
+                    error: String = "") -> (title: String, body: String) {
+            OverlayModel.scheduledSendNotice(channel: channel, display: "Robin Vale", ok: ok,
+                                             delivery: delivery, error: error)
+        }
+        for delivery in ["delivered", "sent"] {
+            let shown = notice("message", delivery: delivery)
+            check(shown.title == "✅ Text sent" && shown.body == "Your scheduled text to Robin Vale went out.",
+                  "A text Messages showed as \(delivery) went out")
+        }
+        for delivery in ["unknown", "pending", ""] {
+            let shown = notice("message", delivery: delivery)
+            check(shown.title == "📨 Scheduled text handed to Messages"
+                  && shown.body.contains("delivery isn't confirmed") && !shown.body.contains("went out"),
+                  "A text Messages hasn't shown as sent is only handed over: \(delivery)")
+        }
+        let email = notice("email")
+        check(email.title == "✅ Email sent" && email.body == "Your scheduled email to Robin Vale went out.",
+              "A scheduled email that went out")
+        let failed = notice("message", ok: false, error: "View-only mode was on; nothing was sent")
+        check(failed.title == "⚠️ Scheduled text failed"
+              && failed.body == "Couldn't send to Robin Vale: View-only mode was on; nothing was sent",
+              "A failed one says what went wrong")
+        print("PASS: a scheduled text is announced as gone only when Messages showed it")
+    }
+
     /// A heartbeat is about 1.5 s from the agent loop and 8 s of silence from
     /// plain chat; the stall line and the working label count with the same two.
     @MainActor
@@ -943,6 +972,26 @@ struct OverlayTransitionChecks {
         check(model.transientNotice == "Send or clear what's in the box first, then try again.", "And says why nothing was sent")
         model.input = ""
         model.transientNotice = nil
+
+        // A file still being read has no attachment yet; Try again and a spoken
+        // question both leave it reading, and neither sends without it.
+        error = failed()
+        model.turns = [OverlayModel.Turn(role: "user", text: "What's the weather?"), error]
+        let reading = model.loadAttachment(name: "minutes.pdf") {
+            try? await Task.sleep(nanoseconds: 3_600_000_000_000)
+            return nil
+        }
+        check(!model.hasAttachment, "A file being read is not attached yet")
+        model.tryAgain(error)
+        check(model.turns.count == 2 && model.turns[1].id == error.id && model.input.isEmpty && !reading.isCancelled,
+              "Try again leaves a file still being read, and the failed exchange, alone")
+        check(model.transientNotice == "Send or clear what's in the box first, then try again.", "And says why nothing was sent")
+        model.transientNotice = nil
+        model.askByVoice("what does it say about the budget")
+        check(model.input == "what does it say about the budget" && model.turns.count == 2 && !reading.isCancelled,
+              "A spoken question waits in the box while the file is read")
+        model.cancelAttachmentRead()
+        model.input = ""
         print("PASS: Try again never resends an attachment's marker as text or replaces a typed draft")
     }
 
@@ -972,6 +1021,14 @@ struct OverlayTransitionChecks {
               "A second read that fails leaves the first attachment as it was")
         model.removeAttachment()
         check(!model.hasAttachment && model.attachedLabel.isEmpty, "Removing it clears the chip")
+
+        // A read cancelled by Look, a command or a failed paste attaches nothing,
+        // so it must not leave "Reading document…" on an empty chip.
+        model.loadAttachment(url: missing)
+        check(model.attachedLabel == "Reading document…", "A read in flight says so on an empty chip")
+        model.cancelAttachmentRead()
+        check(!model.hasAttachment && model.attachedLabel.isEmpty && model.attachedImageName == nil,
+              "A cancelled read that attaches nothing clears its chip")
         print("PASS: a failed second attachment leaves the first one's chip unchanged")
     }
 
@@ -993,6 +1050,38 @@ struct OverlayTransitionChecks {
               "An unload the service confirmed says so")
         model.transientNotice = nil
         print("PASS: Unload reports success only when the service confirmed it")
+    }
+
+    /// Ask Harbor about this, tapped on one item and then another: the second
+    /// replaces the first's text and keeps what the person had typed before either.
+    @MainActor
+    static func askAboutPrefillChecks() {
+        let model = OverlayModel(loadDebugMode: { false }, saveDebugMode: { _ in })
+        model.askAbout("About the lease: ")
+        check(model.input == "About the lease: ", "An empty box takes the prefill as it is")
+        model.askAbout("About the invoice: ")
+        check(model.input == "About the invoice: ", "A second item replaces an untouched first one")
+
+        model.input = "What changed?"
+        model.askAbout("About the lease: ")
+        check(model.input == "What changed?\n\nAbout the lease: ", "A typed question stays ahead of the prefill")
+        model.askAbout("About the invoice: ")
+        check(model.input == "What changed?\n\nAbout the invoice: ",
+              "A second item keeps the typed question and drops only the first item's text")
+        model.askAbout("About the invoice: ")
+        check(model.input == "What changed?\n\nAbout the invoice: ", "The same item twice adds nothing")
+        model.askAbout("Lease renewal", reference: "from Dana")
+        check(model.input == "What changed?\n\nAbout “Lease renewal” (from Dana): ",
+              "The quoted form shares the same rule")
+
+        model.input = model.input + "is it due?"
+        model.askAbout("About the invoice: ")
+        check(model.input == "What changed?\n\nAbout “Lease renewal” (from Dana): is it due?\n\nAbout the invoice: ",
+              "A prefill the person typed after is theirs, so the next one goes after it")
+        model.input = ""
+        model.askAbout("About the lease: ")
+        check(model.input == "About the lease: ", "A cleared box starts over")
+        print("PASS: Ask about a second item keeps what was typed and replaces only the first item's text")
     }
 
     /// Export Chat Debug Log… covers every chat since Harbor opened: New chat and opening
@@ -1118,6 +1207,41 @@ struct OverlayTransitionChecks {
         let merged = OverlayModel.merging(history: history, into: local)
         check(merged.map(\.text) == ["window", "w", "mail?", "Two emails.", "oops"] && merged[3].toolCalls.count == 1,
               "Saved history merges around archived turns, keeping their detail and the local-only error")
+        // A question sent with an attachment reads "What's this? [image]" here and
+        // "What's this?\n[image attached]" saved: one question, kept in its local detail.
+        func user(_ text: String) -> OverlayModel.Turn { OverlayModel.Turn(role: "user", text: text) }
+        func said(_ text: String) -> OverlayModel.Turn { OverlayModel.Turn(role: "assistant", text: text) }
+        let attached: [(String, [OverlayModel.Turn], [OverlayModel.Turn], [String])] = [
+            ("an image", [user("What's this?\n[image attached]"), said("A cat.")], [user("What's this? [image]"), said("A cat.")],
+             ["What's this? [image]", "A cat."]),
+            ("a Look capture", [user("What's on this page?\n[screen capture attached]"), said("A pricing table.")],
+             [user("What's on this page? [screen]"), said("A pricing table.")], ["What's on this page? [screen]", "A pricing table."]),
+            ("a clip", [user("What happens?\n[video clip attached]"), said("A dog runs.")], [user("What happens? [clip]"), said("A dog runs.")],
+             ["What happens? [clip]", "A dog runs."]),
+            ("a document", [user("Summarize\n[document attached]"), said("It says hi.")], [user("Summarize [document]"), said("It says hi.")],
+             ["Summarize [document]", "It says hi."]),
+            ("an attachment alone", [user("[image attached]"), said("A cat.")], [user(" [image]"), said("A cat.")], [" [image]", "A cat."]),
+            ("two of them, then a plain one", [user("A?\n[image attached]"), said("a"), user("B?\n[image attached]"), said("b"),
+                                               user("Is it cute?"), said("Yes.")],
+             [user("A? [image]"), said("a"), user("B? [image]"), said("b"), user("Is it cute?"), said("Yes.")],
+             ["A? [image]", "a", "B? [image]", "b", "Is it cute?", "Yes."]),
+            // The same words asked plainly in the Chat window first stay their own question.
+            ("a plain one asked first", [user("Q?"), said("A0"), user("Q?\n[image attached]"), said("A1")],
+             [user("Q? [image]"), said("A1")], ["Q?", "A0", "Q? [image]", "A1"]),
+            // Another attachment, or none, is another question.
+            ("another attachment", [user("Q?\n[screen capture attached]"), said("A")], [user("Q? [image]"), said("A")],
+             ["Q?\n[screen capture attached]", "Q? [image]", "A"]),
+            ("none saved", [user("Q?"), said("A")], [user("Q? [image]"), said("A")], ["Q?", "Q? [image]", "A"]),
+            ("a marker typed as words", [user("look [image]"), said("ok")], [user("look [image]"), said("ok")], ["look [image]", "ok"]),
+            ("a reply that mentions one", [user("hi"), said("Here [image]")], [user("hi"), said("Here [image]")], ["hi", "Here [image]"]),
+        ]
+        for (name, savedTurns, keptTurns, shown) in attached {
+            let mergedTurns = OverlayModel.merging(history: savedTurns, into: keptTurns).map(\.text)
+            check(mergedTurns == shown, "Merging \(name): \(mergedTurns)")
+        }
+        let loading = OverlayModel.joining(history: [user("What's this?\n[image attached]"), said("A cat.")],
+                                           before: [user("What's this? [image]"), said("A cat.")])
+        check(loading.map(\.text) == ["What's this? [image]", "A cat."], "A question asked while the chat loaded is kept once")
         print("PASS: the debug export covers every chat since launch; reopened chats continue with full detail")
     }
     #endif
@@ -1129,6 +1253,7 @@ struct OverlayTransitionChecks {
         notchShapeProfileChecks()
         approvalAnnouncementChecks()
         alwaysAllowLineChecks()
+        scheduledSendNoticeChecks()
         forgetResultChecks()
         await MainActor.run {
             heartbeatSecondsChecks()
@@ -1156,6 +1281,7 @@ struct OverlayTransitionChecks {
         await AppDelegate.checkReportSaveHoldsUntilAnswered()
         await attachmentLabelChecks()
         await unloadNoticeChecks()
+        askAboutPrefillChecks()
         await chatArchiveChecks()
         await contentVeilChecks()
         await AppDelegate.checkMenuExportsDebugLog()

@@ -1,7 +1,7 @@
 """Save memory: give back the resident chat model's memory while Harbor isn't being used.
 
-The chat model (Gemma E4B, every text role) takes 5.5 GB of wired memory that
-macOS can't compress or swap, so other apps get squeezed instead. Measured on
+The chat model (Gemma, every text role; E4B takes 5.5 GB of wired memory, the E2B on 8 GB
+Macs less) is memory that macOS can't compress or swap, so other apps get squeezed instead. Measured on
 the M5 Pro, 2026-10-30, with Gemma the only model on the engine:
 
     situation                                   first token
@@ -750,7 +750,9 @@ async def load_for_brief(client, *, asked: bool) -> str:
         if asked:
             note_intent()
         with hold():
-            await asyncio.wait_for(_load_shared(client, model), BRIEF_LOAD_TIMEOUT_S)
+            # Shielded: the load is shared with a window or the switch-off reload, so a
+            # Brief that gives up waiting must not cancel it under them.
+            await asyncio.wait_for(asyncio.shield(_load_shared(client, model)), BRIEF_LOAD_TIMEOUT_S)
             return "loaded" if model in set(await client.loaded_models()) else "failed"
     except Exception as exc:  # noqa: BLE001 — best effort: the Brief falls back to rules
         log.info("memory saver: Brief load failed: %s", type(exc).__name__)

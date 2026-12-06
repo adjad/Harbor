@@ -14,7 +14,9 @@ import SQLite3
 //
 // Incremental by cursor, which costs nothing to do properly here: the SQL
 // already had a date predicate, so this is a changed constant rather than the
-// early-termination scan Mail needs.
+// early-termination scan Mail needs. A read is capped at rowLimit, newest
+// first; when the cap cuts one short, the push says where (cut_at) and the
+// service sends the next pass below that point (scan_to) until it is read.
 final class MessagesReader {
     private var timer: Timer?
     private let dbPath = (NSHomeDirectory() as NSString)
@@ -42,18 +44,20 @@ final class MessagesReader {
     func sync() {
         Config.get("cursors") { [weak self] json in
             guard let self else { return }
-            let scanFrom = ((json?["messages"] as? [String: Any])?["scan_from"] as? Double) ?? 0
-            self.run(scanFrom: scanFrom)
+            let cursor = json?["messages"] as? [String: Any]
+            let scanFrom = (cursor?["scan_from"] as? Double) ?? 0
+            let scanTo = cursor?["scan_to"] as? Double
+            self.run(scanFrom: scanFrom, scanTo: scanTo)
         }
     }
 
-    private func run(scanFrom: Double) {
+    private func run(scanFrom: Double, scanTo: Double?) {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
             let floor = Date().timeIntervalSince1970 - self.maxLookbackDays * 86400
             let cutoff = max(scanFrom, floor)
 
-            guard let rows = self.readMessages(sinceEpoch: cutoff) else {
+            guard let read = self.readMessages(sinceEpoch: cutoff, untilEpoch: scanTo) else {
                 Config.post("sync/messages", body: [
                     "lines": "",
                     "diagnostics": ["available": false,
@@ -61,18 +65,27 @@ final class MessagesReader {
                 ])
                 return
             }
+            var diagnostics: [String: Any] = ["available": true, "count": read.rows.count,
+                                              "scanned_from": cutoff]
+            if let scanTo { diagnostics["scanned_to"] = scanTo }
+            if let cutAt = read.cutAt {
+                diagnostics["truncated"] = true
+                diagnostics["cut_at"] = cutAt
+            }
             Config.post("sync/messages", body: [
-                "lines": rows.joined(separator: "\n"),
-                "diagnostics": ["available": true, "count": rows.count,
-                                "scanned_from": cutoff],
+                "lines": read.rows.joined(separator: "\n"),
+                "diagnostics": diagnostics,
             ])
-            NSLog("[HarborAirReader] messages: pushed \(rows.count) lines (cutoff \(Int(cutoff)))")
+            NSLog("[HarborAirReader] messages: pushed \(read.rows.count) lines (cutoff \(Int(cutoff)))")
         }
     }
 
-    /// Lines of "epochSecs | context | who: text", or nil if the database
-    /// couldn't be opened at all (no Full Disk Access / file missing).
-    private func readMessages(sinceEpoch: Double) -> [String]? {
+    /// Lines of "epochSecs | context | who: text", newest first, no newer than
+    /// `untilEpoch` when one is given, with the time of the oldest row read
+    /// when rowLimit cut the read short (`cutAt`, nil when nothing was left);
+    /// or nil if the database couldn't be opened at all (no Full Disk Access /
+    /// file missing).
+    private func readMessages(sinceEpoch: Double, untilEpoch: Double?) -> (rows: [String], cutAt: Double?)? {
         var db: OpaquePointer?
         guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
             sqlite3_close(db)
@@ -87,6 +100,14 @@ final class MessagesReader {
         // associated_message_type = 0 filters out tapback reactions ("Liked a
         // message") and similar noise, keeping only real message content.
         let cutoffNs = Int64((sinceEpoch - Self.appleEpochOffset) * 1_000_000_000)
+        // The top is a row an earlier pass already pushed. A second of slack
+        // over it re-reads a few rows rather than losing one to the round trip
+        // through seconds, which can move a nanosecond date either way.
+        var upperBound = ""
+        if let untilEpoch {
+            let topNs = Int64((untilEpoch - Self.appleEpochOffset) * 1_000_000_000) + 1_000_000_000
+            upperBound = "AND m.date <= \(topNs)"
+        }
         let sql = """
         SELECT m.date, m.text, m.attributedBody, m.is_from_me,
                h.id AS handle_id, c.display_name AS chat_name, c.chat_identifier,
@@ -95,21 +116,25 @@ final class MessagesReader {
         LEFT JOIN handle h ON m.handle_id = h.ROWID
         LEFT JOIN chat_message_join cmj ON m.ROWID = cmj.message_id
         LEFT JOIN chat c ON cmj.chat_id = c.ROWID
-        WHERE m.associated_message_type = 0 AND m.date > \(cutoffNs)
+        WHERE m.associated_message_type = 0 AND m.date > \(cutoffNs) \(upperBound)
         ORDER BY m.date DESC
         LIMIT \(rowLimit)
         """
         let participants = readParticipants(db)
 
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return ([], nil) }
         defer { sqlite3_finalize(stmt) }
 
         var out: [String] = []
+        var stepped = 0
+        var oldest: Double?
         while sqlite3_step(stmt) == SQLITE_ROW {
+            stepped += 1
             let dateNs = sqlite3_column_int64(stmt, 0)
             guard dateNs > 0 else { continue }
             let epochSecs = Double(dateNs) / 1_000_000_000 + Self.appleEpochOffset
+            oldest = epochSecs   // newest first: the last one set is the oldest
 
             let text = columnText(stmt, 1) ?? decodeAttributedBody(stmt, 2)
             guard let text, !text.isEmpty else { continue }   // attachment-only, undecodable
@@ -128,7 +153,8 @@ final class MessagesReader {
             let oneLine = text.replacingOccurrences(of: "\n", with: " ")
             out.append("\(epochSecs) | \(context) | \(who): \(oneLine)")
         }
-        return out
+        // A full LIMIT means rows older than `oldest` may be left unread.
+        return (out, stepped >= rowLimit ? oldest : nil)
     }
 
     /// chat.ROWID -> participant handles. One extra cheap query; the join table

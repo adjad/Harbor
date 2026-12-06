@@ -770,13 +770,23 @@ def test_rollback_uses_clean_exact_git_source(plan, monkeypatch, failure):
         if "status" in argv:
             return {"tracked": b" M source", "untracked": b"?? rogue"}.get(failure, b"")
         assert argv[-2] == "show" and argv[-1].startswith(sha + ":infra/mac-mini/")
-        return ("# authenticated " + argv[-1]).encode()
+        # Serve this checkout's files so the assembled receiver can be loaded.
+        name = argv[-1].removeprefix(sha + ":infra/mac-mini/")
+        return ("# authenticated " + argv[-1] + "\n").encode() + (INFRA / name).read_bytes()
     monkeypatch.setattr(prep, "run", run)
     monkeypatch.setattr(prep, "receiver_source", lambda: pytest.fail("mutable source"))
     monkeypatch.setattr(prep, "current_peer", lambda *a: None)
     def ssh(plan, source, *args):
         assert failure is None
-        assert source.count("# authenticated") == 4 and args == ("rollback",)
+        assert source.count("# authenticated") == 5 and args == ("rollback",)
+        # The mini runs this with python3 -I and has none of these files on
+        # its path, so every module receiver.py imports at load time must be
+        # in the source itself.
+        for module in INFRA.glob("*.py"):
+            monkeypatch.setitem(sys.modules, module.stem, None)
+        namespace = {"__name__": "synthetic_fixture"}
+        exec(compile(source, "rollback-receiver", "exec"), namespace)
+        assert callable(namespace["rollback"]) and callable(namespace["manage_omlx_update"])
         return json.dumps({"schema_version": 1, "status": "complete", "jobs_enabled": False, "gateway_qualification_required": True})
     monkeypatch.setattr(prep, "ssh", ssh)
     if failure:

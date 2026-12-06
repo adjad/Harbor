@@ -479,6 +479,55 @@ def test_an_unread_search_still_reads_unread_headers():
     assert "Parking permit renewal" in out and "Parking permit receipt" not in out
 
 
+# "Any unread email from Dana?" A read email from her today matched the saved text, and
+# her unread one from three days ago only its header: the unread filter emptied the
+# body matches and answered "No known unread emails matching", dropping the header.
+DANA = "Dana Lee <dana@friends.example>"
+
+
+def _dana_headers():
+    return "\n".join([_header("Signed lease attached", sender="dana@friends.example", ts=NOW - 3 * DAY,
+                              message_id="<lease@x>", flag="U"),
+                      _header("Lunch photos", sender="dana@friends.example", ts=NOW - 4 * DAY,
+                              message_id="<photos@x>", flag="R")])
+
+
+def test_an_unread_search_lists_an_unread_header_when_the_matching_bodies_are_read():
+    rows = [_row("Coffee tomorrow?", body="See you at nine.", sender=DANA, ts=NOW - 3600, unread=False),
+            _row("Other", unread=True)]
+    out = _view(rows, query="Dana", unread=True, headers=_dana_headers())
+    assert "No known unread" not in out and not out.startswith("No ")
+    assert "Signed lease attached" in out and "Message-ID: <lease@x>" in out
+    assert "1 older unread email matches by sender or subject" in out and "not the text" in out
+    assert "Lunch photos" not in out and "Coffee tomorrow?" not in out
+
+
+def test_an_unread_search_lists_an_unread_header_when_the_bodies_read_state_is_unknown():
+    rows = [_row("Coffee tomorrow?", body="See you at nine.", sender=DANA, ts=NOW - 3600, unread=None)]
+    out = _view(rows, query="Dana", unread=True, headers=_dana_headers())
+    assert out.startswith("Read-status coverage: 1 email was excluded")
+    assert "No known unread" not in out and "Signed lease attached" in out and "Lunch photos" not in out
+
+
+def test_an_unread_search_with_no_unread_header_still_says_none():
+    rows = [_row("Coffee tomorrow?", body="See you at nine.", sender=DANA, ts=NOW - 3600, unread=False)]
+    headers = _header("Lunch photos", sender="dana@friends.example", ts=NOW - 4 * DAY,
+                      message_id="<photos@x>", flag="R")
+    out = _view(rows, query="Dana", unread=True, headers=headers)
+    assert out == "No known unread emails matching “Dana” were found in this raw-cache scope."
+    out = _view([{**rows[0], "unread": None}], query="Dana", unread=True, headers=headers)
+    assert out.endswith("No known unread emails were found in this raw-cache scope.")
+    # Read and unread together: the read body, and the header under it.
+    out = _view(rows, query="Dana", headers=_dana_headers())
+    assert _order(out) == ["Coffee tomorrow?"] and "Signed lease attached" in out and "Lunch photos" in out
+
+
+def test_an_unread_body_match_keeps_the_unread_header_under_it():
+    rows = [_row("Coffee tomorrow?", body="See you at nine.", sender=DANA, ts=NOW - 3600, unread=True)]
+    out = _view(rows, query="Dana", unread=True, headers=_dana_headers())
+    assert _order(out) == ["Coffee tomorrow?"] and "Signed lease attached" in out and "Lunch photos" not in out
+
+
 def test_a_search_reaches_gmail_all_mail_and_apple_mail_archive():
     archived_record = "\x01".join([str(int(NOW - 90 * DAY)), "R", "me@example.com", "me@example.com",
                                    "Lee Park <lee@example.net>", "me@example.com", "Kayak rental receipt",

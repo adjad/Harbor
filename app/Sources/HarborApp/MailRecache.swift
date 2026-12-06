@@ -189,9 +189,10 @@ enum MailRecache {
 
     /// Mail being open is not a fetch: signed out or offline it never writes its index. A read of
     /// the on-disk index counts as live only if the index (or its -wal) was written after Mail
-    /// launched. `launchDate` unknown: not vouched for.
-    static func indexReadIsLive(launchDate: Date?, lastIndexChange: Date?) -> Bool {
-        guard let launchDate, let lastIndexChange else { return false }
+    /// launched, and only while the Mac is online: Mail also writes the index for local actions
+    /// (marking read, moving), which fetch nothing. `launchDate` unknown: not vouched for.
+    static func indexReadIsLive(launchDate: Date?, lastIndexChange: Date?, online: Bool) -> Bool {
+        guard online, let launchDate, let lastIndexChange else { return false }
         return lastIndexChange >= launchDate
     }
 

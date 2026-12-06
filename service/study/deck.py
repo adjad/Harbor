@@ -271,6 +271,7 @@ async def read_pages(pdf_bytes: bytes, *, title: str, key_reader: Callable[[str]
 # --- background reading (Find materials) ------------------------------------------------
 
 READ_KINDS = ("slides", "pdf", "doc")   # the Drive kinds pdf_bytes can hand over as one PDF
+TOO_BIG = "The file is over 14 MB, too large to read as slides."   # drive.pdf_bytes gave None: over its cap
 
 
 def pages_text(pages: list[dict]) -> str:
@@ -287,38 +288,43 @@ def pages_text(pages: list[dict]) -> str:
 async def read_source(store, source_id: str, file_id: str, kind: str) -> str:
     """Read one saved Drive source as pages and save them. Returns its deck_status
     ("ready", "none" or "failed"); never raises. A PDF whose text was empty gets its text from
-    the pages. Only the status code of a failure is logged."""
+    the pages. A failure saves its key-free reason as the deck error (none known: the plain one).
+    Only the status code of a failure is logged."""
     from service.study import drive    # drive never imports deck
     if kind not in READ_KINDS:
         store.set_deck_status(source_id, "none")
         return "none"
+    reason = TOO_BIG
     try:
         data = await drive.pdf_bytes(file_id, kind)
     except drive.DriveError as exc:
         log.info("Study deck: PDF fetch refused (%s)", exc.code)
-        data = None
+        data, reason = None, exc.message
     except Exception:  # noqa: BLE001 — a background read must never take the worker down
         log.info("Study deck: PDF fetch failed")
-        data = None
+        data, reason = None, None
     if data is None:
         store.set_deck_status(source_id, "failed")
+        store.set_deck_error(source_id, reason)
         return "failed"
     try:
         source = store.source(source_id)
         pages = await read_pages(data, title=(source or {}).get("title") or "Untitled")
     except DeckError as exc:
         log.info("Study deck: read failed (%s)", exc.code)
-        pages = False
+        pages, reason = False, str(exc)
     except Exception:  # noqa: BLE001
         log.info("Study deck: read failed")
-        pages = False
+        pages, reason = False, None
     if pages is False:
         store.set_deck_status(source_id, "failed")
+        store.set_deck_error(source_id, reason)
         return "failed"
     if not pages:
         store.set_deck_status(source_id, "none")
         return "none"
     store.save_pages(source_id, pages)
+    store.set_deck_error(source_id, None)
     source = store.source(source_id)
     if source is not None and not (source.get("text") or "").strip():
         store.set_source_text(source_id, pages_text(pages))

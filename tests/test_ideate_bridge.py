@@ -467,3 +467,176 @@ def test_the_first_token_wait_scales_with_the_chip_and_never_shrinks(monkeypatch
         raise RuntimeError("no estimate")
     monkeypatch.setattr(throughput, "local_timeout", broken)
     assert runner.first_token_limit(long_chat) == 10.0
+
+
+# ------------------------------------------------------------- the prompt limit ----
+
+def _swift(name: str) -> str:
+    from pathlib import Path
+    return (Path(__file__).resolve().parents[1] / "app" / "Sources" / "HarborApp" / name).read_text()
+
+
+def _swift_body(text: str, signature: str) -> str:
+    start = text.index(signature)
+    open_at = text.index("{", start)
+    depth = 0
+    for i in range(open_at, len(text)):
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        if depth == 0:
+            return text[open_at:i + 1]
+    raise AssertionError(f"unbalanced body after {signature!r}")
+
+
+def test_a_prompt_over_the_limit_is_kept_and_answered_in_ask(routes):
+    """The service refuses a prompt or follow-up over PROMPT_CHARS with a 422 the app read as
+    "Try again", which could never work: Ask handed the same text back to Ideate on every
+    Return, and the tab cleared what was pasted. The app now checks the limit first."""
+    client, _, model = routes
+    assert config.PROMPT_CHARS == 8000
+    over = "x" * (config.PROMPT_CHARS + 1)
+    assert client.post("/ideate/ideas", json={"prompt": over}).status_code == 422
+    started = client.post("/ideate/ideas", json={"prompt": "y" * config.PROMPT_CHARS})
+    assert started.status_code == 200, started.text
+    wait_done(client, started.json()["id"])
+    assert client.post(f"/ideate/ideas/{started.json()['id']}/message", json={"text": over}).status_code == 422
+    assert len(model.calls) == 1
+
+    routing = _swift("IdeateRouting.swift")
+    assert f"static let promptLimit = {config.PROMPT_CHARS}" in routing
+    assert "text.unicodeScalars.count <= promptLimit" in _swift_body(routing, "static func fits(_ text: String) -> Bool")
+    # The model refuses over-long text before sending, and says whether it sent.
+    ideate = _swift("IdeateModel.swift")
+    start = _swift_body(ideate, "func start(prompt: String, kind: IdeateKind, onRefused: ((String) -> Void)? = nil) -> Bool")
+    assert start.index("IdeateRoute.fits(text)") < start.index('call("POST", "ideas"')
+    send = _swift_body(ideate, "func send(_ text: String, kind sendKind: IdeateKind? = nil) -> Bool")
+    assert send.index("IdeateRoute.fits(text)") < send.index('call("POST", "ideas/\\(id)/message"')
+    # The tab keeps what was typed unless it went.
+    view = _swift("NotchIdeateView.swift")
+    assert "if ideate.start(prompt: text, kind: kind) { prompt = \"\" }" in _swift_body(view, "private func begin()")
+    assert "if ideate.send(text) { followUp = \"\" }" in view
+    # Ask answers an over-long creative prompt itself instead of handing it over.
+    overlay = _swift("OverlayModel.swift")
+    submit = _swift_body(overlay, "    func submit() {")
+    handoff = submit[submit.index("let routing = IdeateRoute.classify(prompt, ideateEnabled: ideateOn"):]
+    assert handoff.index("IdeateRoute.fits(IdeateRoute.promptBody(prompt))") \
+        < handoff.index("IdeateModel.shared.start(prompt: IdeateRoute.promptBody(prompt), kind: kind,")
+
+
+def test_ask_routes_with_its_conversation_in_mind():
+    """A follow-up such as "brainstorm replies to that" pointed at Ask's last answer, but the
+    router saw only the prompt and sent it to Ideate, which can't see Ask's conversation.
+    Ask now tells the router whether a conversation is under way."""
+    routing = _swift("IdeateRouting.swift")
+    assert "static func classify(_ text: String, ideateEnabled: Bool = true, askHasContext: Bool = false) -> Decision {" in routing
+    classify = _swift_body(routing, "static func classify(_ text: String, ideateEnabled: Bool = true, askHasContext: Bool = false) -> Decision {")
+    # After the overrides ("/ideate x" still forces it) and before routing.
+    assert classify.index("switch override(trimmed)") < classify.index("if askHasContext && pointsBack(core) { return .ask }") \
+        < classify.index('return .ideate(reason: "A \\(kind.title.lowercased()) request"')
+    overlay = _swift("OverlayModel.swift")
+    assert "IdeateRoute.classify(prompt, ideateEnabled: ideateOn, askHasContext: !turns.isEmpty)" in overlay
+    from pathlib import Path
+    checks = (Path(__file__).resolve().parent / "IdeateRoutingChecks.swift").read_text()
+    assert 'IdeateRoute.classify(text, askHasContext: true) == .ask, "in a conversation, stays in Ask' in checks
+
+
+# ------------------------------------------------- the starting mode and Recent ----
+
+def test_only_settings_write_the_ideate_starting_mode():
+    """"Ideate starts in" is the saved mode. The tab's working mode is in memory only, so
+    opening a Recent idea, a follow-up chip or an Ask hand-off never rewrites that setting;
+    a new idea starts from the saved mode again."""
+    ideate = _swift("IdeateModel.swift")
+    assert "UserDefaults.standard.set(" not in ideate
+    assert "persistsKind" not in ideate
+    new_idea = _swift_body(ideate, "func newIdea()")
+    assert "kind = QuaysidePersonaStore.ideateKind()" in new_idea
+    # Starting from the saved mode when the model is built.
+    init = _swift_body(ideate, "    init() {\n        networking = true")
+    assert "kind = QuaysidePersonaStore.ideateKind()" in init
+
+
+def test_a_new_idea_reloads_the_recent_list():
+    """Recent is loaded by refresh(); going back to the empty tab reloads it so the idea
+    just finished is listed, and a first idea leaves a Recent section."""
+    new_idea = _swift_body(_swift("IdeateModel.swift"), "func newIdea()")
+    assert new_idea.index("reset(to: nil)") < new_idea.index("await refresh()")
+
+
+# ------------------------------------------------- Ideate routing: the action rule ----
+
+# (core text, did the OLD rule see an action, should the rule now). The old column is what the
+# rule said before it was narrowed, so every row where the two differ is a creative prompt that
+# was sent to Ask by mistake; every other row keeps the result it had.
+ACTION_RULE_CASES = [
+    ('brainstorm ways to cut costs and save money', True, False),
+    ('brainstorm ideas for a play, set in victorian london', True, False),
+    ('brainstorm ideas for a cafe and book shop', True, False),
+    ('brainstorm ideas for a picnic and order of games', True, False),
+    ('brainstorm ways to save time', False, False),
+    ('brainstorm ideas, and save time on mornings', True, True),
+    ('brainstorm ways to save energy and save money.', True, False),
+    ('brainstorm a novel set in a lighthouse', False, False),
+    ('brainstorm a story; set in 1920s paris', True, False),
+    ('brainstorm a film, set during a storm', True, False),
+    ('brainstorm names for a book club', False, False),
+    ('brainstorm names for a shop that sells coffee and book covers', True, False),
+    ('brainstorm names for a book fair and book stall', True, False),
+    ('brainstorm gift ideas and save it', True, True),
+    ('brainstorm gift ideas and save them for later', True, True),
+    ('brainstorm gift ideas and save the best one', True, True),
+    ('brainstorm gift ideas and save money for a trip to the shop', True, True),
+    ('brainstorm gift ideas and save to my list', True, True),
+    ('brainstorm gift ideas and book a table', True, True),
+    ('brainstorm gift ideas and book dinner for friday', True, True),
+    ('brainstorm gift ideas and book the venue', True, True),
+    ('brainstorm party themes, then book club tickets', True, True),
+    ('brainstorm a picnic menu and order the food', True, True),
+    ('brainstorm a picnic menu and order of the day', True, False),
+    ('brainstorm a picnic menu and order it', True, True),
+    ('brainstorm a picnic menu and order pizza', True, True),
+    ('brainstorm a toast and set a timer', True, True),
+    ('brainstorm a toast, set the table', True, True),
+    ('brainstorm a toast, set it up', True, True),
+    ('brainstorm a toast and set up a reminder', True, True),
+    ('brainstorm a toast and set in motion a plan', True, False),
+    ('brainstorm a toast, set on silent', True, True),
+    ('brainstorm a toast and set at five', True, True),
+    ('brainstorm captions then post them', True, True),
+    ('brainstorm captions and post in the group', True, True),
+    ('brainstorm captions, put on the kettle', True, True),
+    ('brainstorm captions and add in the dates', True, True),
+    ('brainstorm captions and share the best', True, True),
+    ('brainstorm captions and buy bread', True, True),
+    ('brainstorm captions and send it', True, True),
+    ('brainstorm captions and remind me friday', True, True),
+    ('brainstorm captions. send them to sam', True, True),
+    ('brainstorm captions and schedule them', True, True),
+    ('brainstorm captions and email sam', True, True),
+    ('brainstorm captions and text mom', True, True),
+    ('brainstorm captions and message sam', True, True),
+    ('brainstorm captions and create a list', True, True),
+    ('brainstorm captions and forward it', True, True),
+    ('brainstorm ideas for a bookshop and book club', True, False),
+    ('brainstorm ways to save money?', False, False),
+    ('brainstorm ways to save money on groceries', False, False),
+    ('brainstorm ways to remind me to drink water', False, False),
+    ('brainstorm things that save time', False, False),
+    ('brainstorm names for the savemoney app', False, False),
+    ('brainstorm names for the dog and book shop sign', True, True),
+    ('brainstorm a story, set in-between worlds', True, False),
+    ('brainstorm a story; set around a lake', True, False),
+]
+
+
+def _action_after():
+    import re
+    source = _swift("IdeateRouting.swift")
+    pattern = re.search(r'actionAfter = try! NSRegularExpression\(\s*pattern: #"(.*?)"#\)', source, re.S).group(1)
+    return re.compile(pattern)
+
+
+@pytest.mark.parametrize("text,old,new", ACTION_RULE_CASES)
+def test_the_action_rule_only_drops_creative_noun_and_participle_uses(text, old, new):
+    """"…and save money", "…, set in london", "…and book shop" and "…and order of games" are
+    creative prompts, not requests: the rule needs the verb to be one. A request keeps being one."""
+    assert bool(_action_after().search(text)) is new

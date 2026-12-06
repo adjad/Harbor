@@ -120,3 +120,12 @@ def test_day_timeline_never_formats_a_date_only_due_as_a_clock_time():
     # The Swift contract that runs the logic covers it.
     checks = (APP.parents[2] / "tests" / "NotchDayChecks.swift").read_text()
     assert "allDay: true" in checks and '"All day", "Due"' in checks and "Overdue since earlier" in checks
+
+
+# --- Research counts a source as read once it is extracted (r2-sw-research) ---
+
+def test_research_read_chip_counts_extracted_sources():
+    # The service moves every read source on to "extracted", and a finished or
+    # reopened job carries only those rows.
+    chip = _between(_swift("ResearchView.swift"), "let readCount = ", "\n")
+    assert '$0.status == "read"' in chip and '$0.status == "extracted"' in chip

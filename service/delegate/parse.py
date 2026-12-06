@@ -102,6 +102,18 @@ _CLOCK = re.compile(r"\b(?:at |around |by |from )?(\d{1,2})(?::(\d{2}))? ?(am|pm
 _CLOCK_24 = re.compile(r"\b(?:at |around |from )?([01]?\d|2[0-3]):([0-5]\d)\b")
 _CLOCK_AT = re.compile(r"\bat (\d{1,2})\b(?!\s*(?:min|minutes|mins|m\b|h\b|hr|hour|/|:))", re.I)
 _NOON = re.compile(r"\b(noon|midday|lunchtime|lunch)\b", re.I)
+# A time said with lunch is the time asked about ("a lunch meeting at 1pm", "lunch with Sam
+# tomorrow at 1", "1:30pm after lunch", "a 1pm lunch"). Only right next to the word: a time
+# elsewhere in the message ("I'm busy at 3pm, is Sam free for lunch?") still leaves noon,
+# and so does "noon" or "midday" anywhere, which name the time themselves.
+_LUNCH_AT = re.compile(
+    r"\blunch(?:time)?(?: (?:meeting|call|chat|sync|break))?(?: with \w+)?(?: (?:on |this |next )?(?:today|"
+    r"tomorrow|tmrw|tmr|" + "|".join(sorted(_WEEKDAYS, key=len, reverse=True)) + r"))?"
+    r" (?P<at>(?:at|around) \d{1,2}(?::[0-5]\d)?(?: ?(?:am|pm|a\.m\.|p\.m\.))?)"
+    r"(?![\w/:]|\.\d)(?!\s*(?:min|mins|minutes|m\b|h\b|hr|hour))"
+    r"|\b(?P<time>\d{1,2}(?::[0-5]\d)? ?(?:am|pm|a\.m\.|p\.m\.)|\d{1,2}:[0-5]\d)(?: (?:after|before))? "
+    r"lunch(?:time)?\b", re.I)
+_NOON_WORD = re.compile(r"\b(?:noon|midday)\b", re.I)
 # A bare "at 12" is noon only when nothing in the message speaks of the night, the evening
 # or the morning, however it is spelled ("friday night at 12", "at 12 tonight", "at 12
 # midnite", "at 12 2nite", "tomorrow mornin at 12", "at 12 in the morning" stay midnight).
@@ -179,7 +191,9 @@ def _twelve_is_midnight(text: str) -> bool:
 def find_clock(text: str) -> int | None:
     """A clock time as minutes after midnight, or None."""
     if _NOON.search(text):
-        return 12 * 60
+        near = None if _NOON_WORD.search(text) else _LUNCH_AT.search(text)
+        found = find_clock(near.group("at") or near.group("time")) if near else None
+        return 12 * 60 if found is None else found
     match = _CLOCK.search(text)
     if match:
         hour, minute = int(match.group(1)), int(match.group(2) or 0)
@@ -190,7 +204,8 @@ def find_clock(text: str) -> int | None:
     match = _CLOCK_24.search(text)
     if match:
         hour, minute = int(match.group(1)), int(match.group(2))
-        if hour <= 7 and hour != 0:         # "at 3:30" means the afternoon
+        # "at 3:30" means the afternoon; "07:30", written with the zero, is a 24-hour time.
+        if len(match.group(1)) == 1 and 1 <= hour <= 7:
             hour += 12
         return hour * 60 + minute
     match = _CLOCK_AT.search(text)

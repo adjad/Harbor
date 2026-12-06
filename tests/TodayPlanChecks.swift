@@ -417,6 +417,12 @@ struct TodayPlanChecks {
         await waitFor("A 503 is also retried quietly") { retryWakes.count == 1 && model.transientFailures == 2 }
         check(retryNaps.last == .seconds(2) && model.error.isEmpty, "Retries back off")
         check(TodayModel.retryDelay(after: 3) == .seconds(4) && TodayModel.retryDelay(after: 9) == .seconds(15))
+        let lateEnd = Date(timeIntervalSince1970: 1_800_000_000)
+        check(TodayModel.runningLateTime(now: lateEnd.addingTimeInterval(-3600), delayMinutes: 15, dayEnd: lateEnd)
+              == lateEnd.timeIntervalSince1970 - 2700
+              && TodayModel.runningLateTime(now: lateEnd.addingTimeInterval(-600), delayMinutes: 15, dayEnd: lateEnd)
+              == lateEnd.timeIntervalSince1970,
+              "Running late is held to the day's end, so the service never refuses it")
         model.transport = { req in
             (Data("{\"detail\":\"Refresh before editing\"}".utf8),
              HTTPURLResponse(url: req.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!)
@@ -1018,6 +1024,17 @@ struct TodayPlanChecks {
               && DayReminderCancel.question(reason: "Past due; review what is still needed.", backend: nil) == "Delete from Reminders?"
               && DayReminderCancel.store(reason: "Due in this day.", backend: nil) == "Reminders",
               "a reminder is deleted from Reminders")
+        // The row's Done tip and its more-menu name the same store: a Google task is checked off in
+        // Google Tasks, and Open Reminders (Apple's app, where it doesn't exist) is not offered.
+        check(DayReminderCancel.doneHelp(reason: named, backend: "google_tasks") == "Check it off in Google Tasks"
+              && DayReminderCancel.doneHelp(reason: "Google Tasks. Due in this day.", backend: nil) == "Check it off in Google Tasks"
+              && DayReminderCancel.doneHelp(reason: "Due in this day.", backend: nil) == "Check it off in Reminders",
+              "Done's tip names where the item is checked off")
+        check(!DayReminderCancel.opensRemindersApp(reason: named, backend: "google_tasks")
+              && !DayReminderCancel.opensRemindersApp(reason: "Google Tasks. Due in this day.", backend: nil)
+              && DayReminderCancel.opensRemindersApp(reason: "Due in this day.", backend: nil)
+              && DayReminderCancel.opensRemindersApp(reason: "Past due; review what is still needed.", backend: nil),
+              "Open Reminders is offered for a Reminders reminder, never a Google task")
     }
 
     /// A Day row whose own Done, Plan time or Cancel failed says why in one red line;

@@ -25,6 +25,7 @@ import sqlite3
 import time
 from collections import Counter, defaultdict
 from typing import Any
+from urllib.parse import urlparse
 
 from pydantic import ValidationError
 
@@ -77,6 +78,14 @@ _NAMED_SUBJECT = re.compile(r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b")
 _NAMED_SUBJECT_VERBS = {"analyze", "assess", "characterize", "compare", "determine",
                         "evaluate", "explain", "find", "investigate", "research", "review",
                         "summarize", "understand"}
+# Question words that open an objective ("Does Ozempic ...", "Is Rust ...")
+# are never part of the name after them. "Will", "Can" and "Do" are left out:
+# Will Smith, Can Tho, Do Kwon. An article is dropped only from a longer name,
+# so "The Great Barrier Reef" keeps "Great Barrier Reef" and "The Who" stays.
+_NAMED_SUBJECT_LEADERS = {"is", "are", "was", "were", "does", "did", "should", "could",
+                          "would", "has", "have", "what", "how", "why", "which", "where",
+                          "when"}
+_NAMED_SUBJECT_ARTICLES = {"the", "an"}
 
 # Report writing is deliberately generic. A former vaccine-evaluation clause
 # leaked into every report and produced headings such as "Vaccine Candidate"
@@ -186,9 +195,13 @@ def _fallback_plan(prompt: str, depth: str = "standard") -> dict:
             "max_model_calls": _MODEL_CALL_BUDGET_BY_DEPTH[depth], **budgets}
 
 
-def _normalize_plan(raw: Any, prompt: str, depth: str) -> dict:
+def _normalize_plan(raw: Any, prompt: str, depth: str, *, edited: bool = False) -> dict:
+    """`edited`: the person's own plan from the editor. Questions it can't keep
+    (more than six, or fewer than two usable) raise ValueError, never the fallback."""
     fallback = _fallback_plan(prompt, depth)
     if not isinstance(raw, dict):
+        if edited:
+            raise ValueError("The plan must be an object.")
         return fallback
     # Each subquestion is validated INDIVIDUALLY and a bad one is skipped, not
     # fatal. A single malformed item (wrong key, a bare string, a null field)
@@ -198,9 +211,14 @@ def _normalize_plan(raw: Any, prompt: str, depth: str) -> dict:
     # vaccinations" run: one bad item dropped four good ones.
     normalized = []
     raw_questions = raw.get("subquestions")
+    if edited and isinstance(raw_questions, list) and len(raw_questions) > 6:
+        raise ValueError("A research plan can have at most 6 subquestions.")
     if isinstance(raw_questions, list):
         for i, row in enumerate(raw_questions[:6], 1):
             candidate = row if isinstance(row, dict) else {"question": row}
+            if isinstance(candidate.get("question"), str):
+                # Shortened, not dropped: an over-long question is still the one asked.
+                candidate = {**candidate, "question": " ".join(candidate["question"].split())[:400]}
             try:
                 sq = SubquestionDraft.model_validate(candidate)
             except ValidationError:
@@ -209,6 +227,8 @@ def _normalize_plan(raw: Any, prompt: str, depth: str) -> dict:
             if question:
                 normalized.append({"id": f"Q{i}", "question": question[:400]})
     if len(normalized) < 2:
+        if edited:
+            raise ValueError("A research plan needs at least two subquestions.")
         normalized = fallback["subquestions"]
     chosen = str(raw.get("depth") or depth).lower()
     if chosen not in {"quick", "standard", "deep"}:
@@ -222,14 +242,34 @@ def _normalize_plan(raw: Any, prompt: str, depth: str) -> dict:
         # `raw.get(key, [])` only falls back when the key is ABSENT — a small
         # model emitting `"allowed_domains": null` (a common quirk) leaves the
         # default unused and hands `None` to the for-loop, so use `or []`.
-        "allowed_domains": [str(x).lower() for x in (raw.get("allowed_domains") or [])
-                            if isinstance(x, str)][:20],
-        "blocked_domains": [str(x).lower() for x in (raw.get("blocked_domains") or [])
-                            if isinstance(x, str)][:20],
+        "allowed_domains": _normalize_domains(
+            x for x in (raw.get("allowed_domains") or []) if isinstance(x, str)),
+        "blocked_domains": _normalize_domains(
+            x for x in (raw.get("blocked_domains") or []) if isinstance(x, str)),
         "max_queries": budget["max_queries"],
         "max_sources": budget["max_sources"],
         "max_model_calls": budget["max_model_calls"],
     }
+
+
+def _normalize_domain(entry: object) -> str:
+    """The host a typed domain entry names, as search hits store it.
+
+    A hit's domain has no "www.", scheme, path or port, so an entry typed as
+    "www.nature.com" or "https://nature.com/" never matched: an allow list
+    then dropped every hit and a block list blocked nothing.
+    """
+    text = str(entry).strip().lower()
+    try:
+        host = urlparse(text if "://" in text else "//" + text).hostname or ""
+    except ValueError:
+        return ""
+    return host.lstrip("*.").removeprefix("www.").rstrip(".")
+
+
+def _normalize_domains(entries) -> list[str]:
+    return list(dict.fromkeys(
+        host for host in (_normalize_domain(x) for x in entries) if host))[:20]
 
 
 def _passage_terms(questions: list[dict]) -> set[str]:
@@ -255,15 +295,26 @@ def _compact_query(objective: str, question: str, *, limit: int = 10) -> str:
     return " ".join(selected) or " ".join(question.split())[:500]
 
 
+def _named_subject(objective: str) -> str:
+    """The objective's one multi-word named subject, or "" when it has none or several."""
+    named_subjects = list(dict.fromkeys(
+        phrase for phrase in _NAMED_SUBJECT.findall(objective or "")
+        if phrase.split()[0].lower() not in _NAMED_SUBJECT_VERBS))
+    if len(named_subjects) != 1:
+        return ""
+    words = named_subjects[0].split()
+    while words and (words[0].lower() in _NAMED_SUBJECT_LEADERS or (
+            words[0].lower() in _NAMED_SUBJECT_ARTICLES and len(words) > 2)):
+        words = words[1:]
+    return " ".join(words) if len(words) >= 2 else ""
+
+
 def _subject_anchor(objective: str) -> str:
     """Return an exact subject phrase that every generated search must retain."""
     scientific = _SCIENTIFIC_NAME.search(objective or "")
     if scientific:
         return scientific.group(0)[1:-1]
-    named_subjects = list(dict.fromkeys(
-        phrase for phrase in _NAMED_SUBJECT.findall(objective or "")
-        if phrase.split()[0].lower() not in _NAMED_SUBJECT_VERBS))
-    return named_subjects[0] if len(named_subjects) == 1 else ""
+    return _named_subject(objective)
 
 
 def _with_subject_anchor(query: str, objective: str) -> str:
@@ -363,10 +414,8 @@ def _source_relevance(*, title: str, snippet: str = "", body: str = "",
         # multi-species paper from qualifying simply because a search snippet
         # happens to contain the phrase. Do not apply this conservative guard
         # to comparisons with multiple named subjects.
-        named_subjects = list(dict.fromkeys(
-            phrase for phrase in _NAMED_SUBJECT.findall(objective or "")
-            if phrase.split()[0].lower() not in _NAMED_SUBJECT_VERBS))
-        if len(named_subjects) == 1 and named_subjects[0].lower() not in (title or "").lower():
+        named_subject = _named_subject(objective)
+        if named_subject and named_subject.lower() not in (title or "").lower():
             return 0.0, {"objective_hits": 0, "query_hits": 0, "distinct_hits": 0}
 
     samples = [f"{title}\n{snippet}".strip()]
@@ -641,7 +690,8 @@ class ResearchManager:
         job = self.store.get_job(job_id)
         if not job:
             raise KeyError(job_id)
-        normalized = _normalize_plan(plan, job["prompt"], str(plan.get("depth") or "standard"))
+        normalized = _normalize_plan(plan, job["prompt"], str(plan.get("depth") or "standard"),
+                                     edited=True)
         self.store.update_job(job_id, plan=normalized)
         self.store.event(job_id, "plan", {"plan": normalized, "edited": True})
         return self.detail(job_id)
@@ -656,9 +706,9 @@ class ResearchManager:
             raise KeyError(job_id)
         plan = dict(job["plan"])
         if allowed is not None:
-            plan["allowed_domains"] = [str(x).lower() for x in allowed][:20]
+            plan["allowed_domains"] = _normalize_domains(allowed)
         if blocked is not None:
-            plan["blocked_domains"] = [str(x).lower() for x in blocked][:20]
+            plan["blocked_domains"] = _normalize_domains(blocked)
         self.store.update_job(job_id, plan=plan)
         self.store.event(job_id, "plan", {"plan": plan, "domains_edited": True})
         return self.detail(job_id)
@@ -816,8 +866,9 @@ class ResearchManager:
     @staticmethod
     def _domain_allowed(domain: str, plan: dict) -> bool:
         domain = domain.lower().removeprefix("www.")
-        blocked = plan.get("blocked_domains") or []
-        allowed = plan.get("allowed_domains") or []
+        # Normalized again for plans saved before entries were cleaned up.
+        blocked = _normalize_domains(plan.get("blocked_domains") or [])
+        allowed = _normalize_domains(plan.get("allowed_domains") or [])
         if any(domain == d or domain.endswith("." + d) for d in blocked):
             return False
         return not allowed or any(domain == d or domain.endswith("." + d) for d in allowed)
@@ -867,7 +918,17 @@ class ResearchManager:
     async def _fetch(self, job_id: str, max_new: int, plan: dict) -> None:
         if max_new <= 0:
             return
-        candidates_all = self.store.sources(job_id, statuses={"found"})
+        candidates_all = []
+        for row in self.store.sources(job_id, statuses={"found"}):
+            # Found before the source domains were edited: the new lists apply.
+            if self._domain_allowed(row["domain"], plan):
+                candidates_all.append(row)
+                continue
+            self.store.update_source(job_id, row["source_id"], status="rejected",
+                error="Domain left out of the source domains")
+            self.store.event(job_id, "source_skipped", {"source_id": row["source_id"],
+                "title": row["title"], "url": row["url"], "domain": row["domain"],
+                "text": "Domain left out of the source domains"})
         # This is a per-batch diversity cap. Counting every source accepted in
         # prior rounds accidentally made four OpenAlex works a permanent global
         # ceiling and stranded good pending results forever.
@@ -989,6 +1050,7 @@ class ResearchManager:
             "subquestion_id, claim, quote, stance, confidence. quote MUST be copied exactly from SOURCE "
             "and directly support the claim. Use only the listed subquestion IDs. Do not use prior knowledge. "
             "stance is supports, contradicts, or context. If nothing is useful return [].")
+        known_ids: set[str] | None = None
         for index, source in enumerate(sources, 1):
             if not await self._checkpoint(job_id): return
             source_qid = query_to_qid.get(source.get("query", ""), "")
@@ -1046,14 +1108,22 @@ class ResearchManager:
                     # Keep the exact passage as the synthesis proposition; the
                     # report writer may paraphrase it only if the critic agrees.
                     supported_claim = quote
+                    if known_ids is None:
+                        # add_evidence keeps one row per source and quote and
+                        # returns the saved row's id for a repeat; the app
+                        # counts one evidence per event.
+                        known_ids = {row["evidence_id"] for row in self.store.evidence(job_id)}
                     eid = self.store.add_evidence(job_id, source_id=source["source_id"],
                         subquestion_id=item.subquestion_id, claim=supported_claim, quote=quote,
                         start_offset=start, end_offset=start + len(quote),
                         stance=item.stance, confidence=item.confidence)
+                    added += 1
+                    if eid in known_ids:
+                        continue
+                    known_ids.add(eid)
                     self.store.event(job_id, "evidence", {"evidence_id": eid,
                         "source_id": source["source_id"], "subquestion_id": item.subquestion_id,
                         "claim": supported_claim})
-                    added += 1
             self.store.update_source(job_id, source["source_id"], status="extracted")
             if not added:
                 self.store.event(job_id, "source_rejected", {"source_id": source["source_id"],

@@ -502,8 +502,8 @@
       cleanStats.truncated = true;
       if (!cleanStats.truncation.includes('trusted_bounds')) cleanStats.truncation.push('trusted_bounds');
     }
-    for (const [k, v] of Object.entries(counts)) cleanStats.redactions[k] = (cleanStats.redactions[k] || 0) + v;
     const title = again(data.title, LIMITS.titleUnits);
+    for (const [k, v] of Object.entries(counts)) cleanStats.redactions[k] = (cleanStats.redactions[k] || 0) + v;
     return {url: data.url, title, blocks, stats: cleanStats};
   }
   function deepFreeze(value) {

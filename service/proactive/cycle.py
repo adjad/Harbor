@@ -617,6 +617,9 @@ def _served_thread(thread: dict, names: list[str]) -> dict:
 def _attended(thread: dict, now: float, tz: str) -> dict:
     kind, reason = attention(thread, now, tz)
     public = {k: v for k, v in thread.items() if k not in ("asked", "deadline")}
+    if kind == "deadline":
+        # The Emails board sorts the email by when it is due, as it does a to-do.
+        public["deadline_ts"] = thread["deadline"]["due_ts"]
     return {**public, "attention": kind, "attention_reason": reason}
 
 
@@ -740,6 +743,23 @@ def _threads(survivors: list[dict], now: float | None = None, tz: str = "UTC") -
                     "asks": [a] if (a := stable.ask_key(item)) else []})
         if len(out) >= MAX_THREADS:
             break
+    return out
+
+
+def _keep_answered(threads: list[dict], stored) -> list[dict]:
+    """This cycle's threads, with the answers handled.retire marked on the stored ones
+    (`handled`, after a verified send or a sweep) kept: the cycle read its items before
+    the reply went out, and the Sent cache can lag the send by minutes. A mark stands
+    until someone writes again (a later received_ts is a new ask)."""
+    marks = {t.get("id"): t.get("received_ts") for t in stored or [] if isinstance(t, dict) and t.get("handled")}
+    if not marks:
+        return threads
+    out = []
+    for thread in threads:
+        was, ts = marks.get(thread.get("id")), thread.get("received_ts")
+        if not thread.get("replied") and type(was) in (int, float) and type(ts) in (int, float) and ts <= was:
+            thread = {**thread, "replied": True, "needs_reply": False, "handled": True}
+        out.append(thread)
     return out
 
 
@@ -888,6 +908,7 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
     todos_by_account = {a: [t for t in previous.get("todos") or [] if t.get("account") == a] for a in accounts}
     summaries = dict(previous.get("summaries") or {})
     debug_by_account: dict = dict(previous.get("debug") or {})
+    drafted_by_rule = False
     _status["phase"] = "judging"
     for acct in () if light else accounts:
         mine = [s for s in actionable if (s["item"].get("account") or own) == acct]
@@ -964,9 +985,14 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
             if abort():
                 yielded = True
                 break
+            # The model left before a reply was drafted: the drafts already shown stay, the rest
+            # are templates, and this is no Brief the model wrote. The build stays due, and
+            # redoes this account (no judge key) to draft them.
+            model_ok, drafted_by_rule, key = False, True, ""
             state, cards = await prepare_mod.prepare(card_ranked, acct_sched, _offline, abort, now=now, tz=tz,
                                                      linked=linked, resolve_handle=resolve or resolve_handle,
-                                                     allowed=allowed, freeze=freeze)
+                                                     allowed=allowed, freeze=freeze, debug=waiting_debug,
+                                                     drafts=stable.reusable_drafts(shown))
         decided = store.decisions()
         dismissed = set(decided["dismissed"]) | set(decided["fired"])
         suppressed_now = store.suppressed_fingerprints()
@@ -1044,10 +1070,11 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
     # on Calendar/Reminders through the verified writes, then a "Harbor did this"
     # card leads. Never once a turn has started; every write re-checks it.
     if not light:      # adding from mail and texts waits for a build
+        skip_add = yielded or abort()
         await _auto_add(cards_by_account, accounts, own,
                         _add_candidates(items, actionable, store) + _chat_candidates(chats), sched,
                         now=now, tz=tz, store=store,
-                        abort=abort, autoadd_fn=None if yielded or abort() else autoadd_fn)
+                        abort=abort, autoadd_fn=None if skip_add else autoadd_fn, keep_tap=skip_add)
     else:
         # A light cycle adds from texts only (_light_add), by code alone; email waits for a
         # build. What it added, and an hour it just held (step 3), show their "Harbor did this"
@@ -1085,7 +1112,12 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
     cards_by_account = {a: [c for c in v if not stable.is_gone(c, gone, handled_now)]
                         for a, v in cards_by_account.items()}
     store.prune(now)
-    store.save_state(
+    # Under the store's lock, read and write as one step: a reply's bookkeeping (handled.retire) lands
+    # before or after them, never between. (The arguments keep their indentation: a test reads this call.)
+    with store._lock:
+        # A thread answered while this cycle ran (a verified send's bookkeeping) is not written back unanswered.
+        threads = _keep_answered(threads, store.state().get("threads"))
+        store.save_state(
         as_of=now, timezone=tz, accounts=accounts,
         cards=[c for a in accounts for c in cards_by_account.get(a, [])],
         todos=[t for a in accounts for t in todos_by_account.get(a, [])],
@@ -1097,8 +1129,9 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         # yielded to a turn before judging and drafting did not write the Brief either.
         **({"model_as_of": now} if model_ok and not yielded else {}),
         # A finished cycle that really used the model starts the gap before the next
-        # automatic one (brief_pace). One that only read the caches doesn't.
-        **({"build_at": now + (time.time() - started)} if answered and not yielded else {}),
+        # automatic one (brief_pace). One that only read the caches doesn't, nor one whose
+        # replies the model left undrafted.
+        **({"build_at": now + (time.time() - started)} if answered and not yielded and not drafted_by_rule else {}),
         # What handled.py needs to see the user answer a conversation themselves.
         seen={i["id"]: e for i in items if (i.get("account") or own) not in erased
               and (e := handled.seen_entry(i)) is not None},
@@ -1207,16 +1240,26 @@ def _merge_done(cards_by_account: dict, accounts: list[str], own: str, store, no
 
 
 async def _auto_add(cards_by_account: dict, accounts: list[str], own: str, survivors: list[dict], sched: dict, *,
-                    now: float, tz: str, store, abort, autoadd_fn) -> None:
+                    now: float, tz: str, store, abort, autoadd_fn, keep_tap: bool = False) -> None:
     """Run auto-add (when given one), then put its cards in each account's
     list: done cards first, tap-to-add ones after replies. Cards from an
-    earlier cycle's auto-add are rebuilt, never carried over."""
+    earlier cycle's auto-add are rebuilt, never carried over, unless this one
+    skipped auto-add for a turn (`keep_tap`): then the saved tap-to-add cards
+    stand until a build reads them again, as between builds."""
     from service.proactive import autoadd
     auto = {"tap": [], "items": set()}
     if autoadd_fn is not None:
         try:
             auto = await autoadd_fn(survivors, sched, now=now, tz=tz, store=store, abort=abort)
         except Exception:  # noqa: BLE001 — no auto-add this time; the Brief still saves
+            traceback.print_exc()
+    carried = autoadd_fn is None and keep_tap
+    if carried:
+        # From the saved Brief: a judged account's list no longer holds them (stable.carry).
+        try:
+            auto = {"tap": [c for c in store.state().get("cards") or [] if c.get("auto_add_tap")],
+                    "items": set()}
+        except Exception:  # noqa: BLE001 — unreadable: no tap cards this time, as before
             traceback.print_exc()
     done = autoadd.done_cards(store, now)
     added_items = set(auto.get("items") or set())
@@ -1230,6 +1273,13 @@ async def _auto_add(cards_by_account: dict, accounts: list[str], own: str, survi
         held = autoadd.held_items(store)
     except Exception:  # noqa: BLE001 — unreadable: the cards stand
         held = set()
+    if carried:
+        # One for an item Harbor has since added, or holds an hour for, goes (as merge_cards does for the rest).
+        ref = lambda c: str(((c.get("sources") or [{}])[0] or {}).get("ref") or "")      # noqa: E731
+        method = lambda c: (c.get("action") or {}).get("method")                          # noqa: E731
+        auto["tap"] = [c for c in auto.get("tap") or []
+                       if not (ref(c) in added_items and method(c) in autoadd._TAP_METHODS)
+                       and not (ref(c) in held and method(c) in autoadd._HOLD_METHODS)]
     for acct in accounts:
         mine_done = [c for c in done if (c.get("account") or own) == acct]
         mine_tap = [{**c, "auto_add_tap": True} for c in auto.get("tap") or [] if (c.get("account") or own) == acct]
@@ -2230,8 +2280,10 @@ def honest(view: dict, coverage, google_mail=(), google_unread=(), unread_reason
 
 
 def attach(workspace: dict, now: float | None = None) -> None:
-    """Add workspace["proactive"] to the Today workspace. Never fatal."""
+    """Add workspace["proactive"] to the Today workspace. Never fatal. The Brief and
+    Day rows read it, so a to-do answered elsewhere says "you replied <Day>" here."""
     try:
-        workspace["proactive"] = honest(snapshot(now=now), workspace.get("source_coverage"), *google_mail_status())
+        workspace["proactive"] = honest(handled.with_replied_labels(snapshot(now=now), now=now),
+                                        workspace.get("source_coverage"), *google_mail_status())
     except Exception:  # noqa: BLE001
         traceback.print_exc()

@@ -17,7 +17,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from service.study import api, connector, deck, drive, fetch, find, find_api
+from service.study import api, connector, deck, drive, drive_api, fetch, find, find_api
 from tests.test_study_drive import JSON, google  # noqa: F401 — fixture
 
 COURSE = {"id": "canvas:101", "name": "Statistics 10", "url": "https://school.instructure.com/courses/101"}
@@ -405,6 +405,38 @@ def test_a_failed_page_read_is_failed_and_the_text_stays(setup):
     setup.run_worker()
     (s,) = setup.store.sources()
     assert s["deck_status"] == "failed" and setup.store.source(s["id"])["text"] == "Sampling slides."
+
+
+def test_a_failed_background_read_says_why(setup, monkeypatch):
+    # Over the reader's cap pdf_bytes gives None: Try again could never help, so the row must say so.
+    setup.reading(True)
+    real = drive.pdf_bytes
+    fetched = {"result": None}
+
+    async def pdf_bytes(file_id, kind, **kw):
+        if isinstance(fetched["result"], Exception):
+            raise fetched["result"]
+        return fetched["result"] if fetched["result"] != "real" else await real(file_id, kind, **kw)
+    monkeypatch.setattr(drive, "pdf_bytes", pdf_bytes)
+    add(setup, [{"url": f"https://drive.google.com/file/d/{PDF_ID}/view", "title": "L5.pdf", "kind": "pdf"}])
+    setup.run_worker()
+    (s,) = setup.store.sources()
+    assert s["deck_status"] == "failed" and s["deck_error"] == drive_api.TOO_BIG_DECK
+    assert setup.pages["calls"] == 0
+
+    def read_again():
+        assert asyncio.run(deck.read_source(setup.store, s["id"], PDF_ID, "pdf")) in ("failed", "ready")
+        return setup.store.sources()[0]
+    fetched["result"] = drive.DriveError(413, "too_large", drive.TOO_LARGE)     # Google's own export limit
+    assert read_again()["deck_error"] == drive.TOO_LARGE
+    fetched["result"], setup.pages["error"] = "real", deck.DeckError("busy")
+    assert read_again()["deck_error"] == connector.MESSAGES["busy"]
+    fetched["result"], setup.pages["error"] = RuntimeError("boom"), None
+    assert read_again()["deck_error"] == "Harbor couldn't read the slides."      # no reason known: the plain one
+    fetched["result"] = "real"
+    after = read_again()
+    assert after["deck_status"] == "ready" and "deck_error" not in after
+    assert s["id"] not in (setup.store.meta("deck_errors", {}) or {})
 
 
 def test_labels_are_one_call_with_the_text_inside_the_data_block(setup):

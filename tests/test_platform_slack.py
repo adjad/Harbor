@@ -134,7 +134,10 @@ class FakeSlack:
         return {"ok": True, "messages": sorted(msgs, key=lambda m: -float(m["ts"])), "has_more": False}
 
     def r_conversations_replies(self, params, kind, request):
-        return {"ok": True, "messages": self.replies.get((params["channel"], params["ts"]), [])}
+        # As Slack does: the parent, and only the replies newer than `oldest`.
+        oldest = float(params.get("oldest") or 0)
+        return {"ok": True, "messages": [m for m in self.replies.get((params["channel"], params["ts"]), [])
+                                         if m["ts"] == params["ts"] or float(m["ts"]) > oldest]}
 
     def r_apps_connections_open(self, params, kind, request):
         if kind != "app":
@@ -558,6 +561,131 @@ def test_polling_reads_new_replies_and_edits_in_older_threads(tokens):
         "first reply", "late reply", "thread start (edited)"]
 
 
+def test_a_first_reply_or_edit_is_found_after_a_newer_message_was_polled(tokens):
+    # Polls move the read cursor to the newest top-level message. A first reply
+    # (or an edit) that landed before that newer message must still be found
+    # by the next whole-window pass, at every pass, not lost behind the cursor.
+    from service.platforms import slack as slack_module
+    fake = FakeSlack()
+    first = msg("C0GEN", 3600, "who can cover Friday?")
+    second = msg("C0GEN", 3500, "lunch order?")
+    fake.history = {"C0GEN": [first, second]}
+    adapter, _ = make(fake)
+    clock = [1000.0]
+    adapter.clock = lambda: clock[0]
+
+    async def poll_then_rescan():
+        clock[0] += 120
+        await adapter._read_channel("C0GEN", store.add)          # only newer
+        clock[0] += slack_module.THREAD_RESCAN_S
+        await adapter._read_channel("C0GEN", store.add)          # the window again
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN"])
+        await adapter._read_channel("C0GEN", store.add)
+        # A first reply and an edit, then a newer top-level message.
+        first.update(reply_count=1, latest_reply=ts(3000))
+        fake.replies[("C0GEN", ts(3600))] = [first, msg("C0GEN", 3000, "I can", user="U0ALEX",
+                                                        thread_ts=ts(3600))]
+        second.update(text="lunch order? (edited)", edited={"user": "U0SAM1", "ts": ts(2990)})
+        fake.history["C0GEN"].append(msg("C0GEN", 2900, "standup in 5"))
+        await poll_then_rescan()
+        assert sorted(m.text for m in store.messages("slack")) == [
+            "I can", "lunch order? (edited)", "standup in 5", "who can cover Friday?"]
+        # Again, one pass later: the cursor kept moving meanwhile.
+        second.update(reply_count=1, latest_reply=ts(2000))
+        fake.replies[("C0GEN", ts(3500))] = [second, msg("C0GEN", 2000, "pizza", user="U0ALEX",
+                                                         thread_ts=ts(3500))]
+        first.update(text="who can cover Friday? (edited)", edited={"user": "U0SAM1",
+                                                                     "ts": ts(1990)})
+        fake.history["C0GEN"].append(msg("C0GEN", 1900, "standup done"))
+        await poll_then_rescan()
+    asyncio.run(run())
+    assert sorted(m.text for m in store.messages("slack")) == [
+        "I can", "lunch order? (edited)", "pizza", "standup done", "standup in 5",
+        "who can cover Friday? (edited)"]
+
+
+def test_a_thread_left_out_by_the_per_pass_cap_is_read_by_a_later_pass(tokens):
+    # Only MAX_THREADS_PER_CHANNEL threads are read in one pass. One left out
+    # is read by a later pass, even after newer messages moved the cursor.
+    from service.platforms import slack as slack_module
+    fake = FakeSlack()
+    count = slack_module.MAX_THREADS_PER_CHANNEL + 1
+    parents = [msg("C0GEN", 7200 - 60 * n, f"question {n}", reply_count=1,
+                   latest_reply=ts(5000 - 60 * n)) for n in range(count)]
+    fake.history = {"C0GEN": list(parents)}
+    fake.replies = {("C0GEN", p["ts"]): [p, msg("C0GEN", 5000 - 60 * n, f"answer {n}",
+                                                user="U0ALEX", thread_ts=p["ts"])]
+                    for n, p in enumerate(parents)}
+    adapter, _ = make(fake)
+    clock = [1000.0]
+    adapter.clock = lambda: clock[0]
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN"])
+        await adapter._read_channel("C0GEN", store.add)
+        assert "answer 0" not in {m.text for m in store.messages("slack")}   # the oldest, cut
+        fake.history["C0GEN"].append(msg("C0GEN", 4000, "later"))
+        clock[0] += 120
+        await adapter._read_channel("C0GEN", store.add)          # only newer
+        # Five newer replies keep the cut thread out of the next pass too.
+        for k, p in enumerate(parents[1:], start=1):
+            p.update(reply_count=2, latest_reply=ts(3000 - 60 * k))
+            fake.replies[("C0GEN", p["ts"])].append(
+                msg("C0GEN", 3000 - 60 * k, f"more {k}", user="U0ALEX", thread_ts=p["ts"]))
+        clock[0] += slack_module.THREAD_RESCAN_S
+        await adapter._read_channel("C0GEN", store.add)
+        assert "answer 0" not in {m.text for m in store.messages("slack")}
+        clock[0] += slack_module.THREAD_RESCAN_S
+        await adapter._read_channel("C0GEN", store.add)
+    asyncio.run(run())
+    texts = {m.text for m in store.messages("slack")}
+    assert {"answer 0", "more 1", "more 5"} <= texts
+
+
+@pytest.mark.parametrize("code", ["channel_not_found", "not_in_channel", "missing_scope"])
+def test_a_picked_chat_slack_refuses_holds_back_none_of_the_others(tokens, code):
+    # A picked chat the owner left, or one deleted or archived, stays picked
+    # ("Not found"). It is skipped and named in the status; the chats that
+    # were read are ready to ask about.
+    fake = FakeSlack()
+    fake.history = {"C0GEN": [msg("C0GEN", 300, "standup moved to 10")]}
+
+    def history(params, kind, request):
+        if params["channel"] == "G0SEC":
+            return {"ok": False, "error": code, "needed": "groups:history"}
+        return fake.r_conversations_history(params, kind, request)
+    fake.routes["conversations.history"] = history
+    adapter, _ = make(fake)
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN", "G0SEC"])
+        await adapter._read_picked(store.add)
+        await adapter._read_picked(store.add)
+    asyncio.run(run())
+    assert [m.text for m in store.messages("slack")] == ["standup moved to 10"]
+    assert store.sync_state("slack") == "ready"
+    detail = adapter.status().detail
+    if code == "missing_scope":
+        assert "groups:history" in detail and "won't let" not in detail
+    else:
+        assert "won't let Harbor read some chats you picked" in detail
+
+
+def test_a_rate_limited_pass_still_holds_back_readiness(tokens):
+    fake = FakeSlack()
+    fake.routes["conversations.history"] = {"ok": False, "error": "ratelimited",
+                                            "_status": 429, "_headers": {"retry-after": "120"}}
+    adapter, _ = make(fake)
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN"])
+        return await adapter._read_picked(store.add)
+    assert asyncio.run(run()) is False
+    assert store.sync_state("slack") == "syncing"
+
+
 @pytest.mark.parametrize("while_connected", [True, False])
 def test_a_chat_unpicked_and_picked_again_gets_its_history_back(tokens, slack_in_registry,
                                                                 while_connected):
@@ -769,6 +897,65 @@ def test_a_chat_picked_after_hello_gets_its_history_now(tokens, slack_in_registr
     status = asyncio.run(run())
     assert [m.text for m in store.messages("slack")] == ["sam sent this this morning"]
     assert "live" in status.detail and fake.sessions_opened == 1
+
+
+@pytest.mark.parametrize("failure", [lambda: httpx.Response(503, text="Service Unavailable"),
+                                     lambda: httpx.ReadTimeout("slow")])
+def test_one_chat_failing_its_socket_backfill_leaves_slack_readable(tokens, failure):
+    # Socket Mode is live and storing messages. A timeout or a 5xx on one
+    # chat's history, in a backfill hours after the last one, must not skip
+    # the other chats or make all of Slack unreadable until the next hello.
+    fake, adapter, sessions, _ = socket_setup(tokens, [[{"type": "hello"}]])
+    fake.history = {"C0GEN": [msg("C0GEN", 600, "standup moved to 10")],
+                    "C0RND": [msg("C0RND", 500, "lunch?")]}
+    failing: set = set()
+
+    def history(params, kind, request):
+        if params["channel"] in failing:
+            return failure()
+        return fake.r_conversations_history(params, kind, request)
+    fake.routes["conversations.history"] = history
+
+    async def backfill_with(channels):
+        failing.clear()
+        failing.update(channels)
+        with store._lock:
+            store._store("slack").read_at -= 3 * 3600      # the last good read, hours ago
+        before = len(fake.called("conversations.history"))
+        adapter._request_backfill()
+        await until(lambda: len(fake.called("conversations.history")) > before
+                    and adapter._rt.backfill_task.done())
+        return {p["channel"] for p in fake.called("conversations.history")[before:]}
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN", "C0RND"])
+        await adapter.start_listener(store.add)
+        await until(lambda: store.sync_state("slack") == "ready" and len(store.messages("slack")) == 2)
+        fake.history["C0RND"].append(msg("C0RND", 100, "after the refresh"))
+        assert await backfill_with({"C0GEN"}) == {"C0GEN", "C0RND"}
+        assert "after the refresh" in {m.text for m in store.messages("slack")}
+        assert store.sync_state("slack") == "ready"
+        assert "Some recent history couldn't be fetched from Slack" in adapter.status().detail
+        await backfill_with(set())                  # a later one that works
+        assert "couldn't be fetched" not in adapter.status().detail
+        await backfill_with({"C0GEN", "C0RND"})     # nothing could be read
+        assert store.unavailable("slack") == ("Slack couldn't be reached", "network")
+        await adapter.stop_listener()
+    asyncio.run(run())
+
+
+def test_a_polled_read_that_cannot_reach_slack_still_says_so(tokens):
+    fake = FakeSlack()
+    fake.routes["conversations.history"] = httpx.Response(503, text="Service Unavailable")
+    adapter, _ = make(fake)
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN", "C0RND"])
+        adapter._rt.mode = "polling"
+        return await adapter._read_picked(store.add)
+    assert asyncio.run(run()) is False
+    assert store.unavailable("slack") == ("Slack couldn't be reached", "network")
+    assert len(fake.called("conversations.history")) == 1               # the next poll retries
 
 
 def test_socket_failures_back_off_then_fall_back_to_polling(tokens):

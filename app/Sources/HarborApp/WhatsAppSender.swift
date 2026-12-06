@@ -70,6 +70,7 @@ enum WhatsAppSender {
         case notInstalled = "not_installed"
         case accessibility = "accessibility"
         case busy = "busy"
+        case storeUnreadable = "store_unreadable"
 
         var reason: String {
             switch self {
@@ -78,6 +79,8 @@ enum WhatsAppSender {
             case .notInstalled: return "WhatsApp isn't installed on this Mac; nothing was sent."
             case .accessibility: return "Harbor needs Accessibility to press Send in WhatsApp; nothing was sent."
             case .busy: return "Another WhatsApp send was still running; nothing was sent."
+            case .storeUnreadable:
+                return "Harbor can't read WhatsApp's message store, so it couldn't confirm a send; nothing was sent."
             }
         }
     }
@@ -183,9 +186,11 @@ enum WhatsAppSender {
             .contains { findCompose(pid: $0.processIdentifier, text: body) != nil }
 
         // The store must be readable before anything is opened, or a sent row
-        // could never be checked.
+        // could never be checked: then WhatsApp is never opened.
         let storePath = WhatsAppStore.defaultPath
-        let baseline = WhatsAppStore.newestMessageKey(path: storePath)
+        guard let baseline = WhatsAppStore.newestMessageKey(path: storePath) else {
+            return refuse(actionId, .storeUnreadable)
+        }
 
         // From here on WhatsApp may hold the text.
         let config = NSWorkspace.OpenConfiguration()
@@ -247,7 +252,6 @@ enum WhatsAppSender {
         // Looked for in EVERY chat until the window ends: the target chat's row
         // wins whenever it appears; another chat's row is the wrong chat only if,
         // at the end, it is there and the target's is not (WhatsAppStore.settle).
-        guard let pressKey else { return report(actionId, delivery: "handed_over") }
         let seen = WhatsAppStore.awaitSent(path: storePath, jid: to, text: body,
                                            since: pressedAt.addingTimeInterval(-1), afterKey: pressKey,
                                            window: max(1, min(10, deadline.untilEnd())))

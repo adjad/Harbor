@@ -92,6 +92,55 @@ def test_the_scheduled_brief_is_kept_only_when_real(isolated, monkeypatch):
     assert L.latest("2026-10-18")["text"] == "**🧭 Keeping in mind**\n- PA 2" and len(published) == 1
 
 
+def test_a_brief_read_before_an_erase_is_not_kept_after_it(isolated):
+    # Disconnect & erase clears the kept brief; a compose that read the mail first must not write it back.
+    started = L.generation()
+    L.clear()
+    L.record("Worth a look: HR", "morning", day="2026-10-18", generation=started)
+    assert not L._PATH.exists() and L.latest("2026-10-18") is None
+    L.record("After the erase", "morning", day="2026-10-18", generation=L.generation())
+    assert L.latest("2026-10-18")["text"] == "After the erase"
+    L.record("No generation given", "evening", day="2026-10-18")
+    assert L.latest("2026-10-18")["text"] == "No generation given"
+
+
+def _erase_while_composing(monkeypatch, brief, full):
+    async def composing(part, **kwargs):
+        L.clear()                                   # Disconnect & erase lands mid-compose
+        return {"READY": True, "FULL": full, "TODAY": "", "MESSAGES": ""}
+    monkeypatch.setattr(brief, "_sections", composing)
+
+
+def test_a_scheduled_brief_composed_across_an_erase_is_neither_kept_nor_published(isolated, monkeypatch):
+    from service.assistant import brief
+    from service.assistant.hub import hub
+    published = []
+
+    async def publish(event, **kwargs):
+        published.append(event)
+
+    monkeypatch.setattr(hub, "publish", publish)
+    monkeypatch.setattr(brief.assistant_store, "event_by_key", lambda key: None)
+    _erase_while_composing(monkeypatch, brief, "**Inbox**\n- Worth a look: HR")
+    assert asyncio.run(brief.run_scheduled_brief("morning", day="2026-10-18")) is False
+    assert L.latest("2026-10-18") is None and not L._PATH.exists() and published == []
+
+
+def test_a_refresh_composed_across_an_erase_is_not_kept(isolated, monkeypatch):
+    from service import main
+    from service.assistant import brief, sync_status
+
+    async def ready(**kwargs):
+        return {"state": "ready"}
+
+    monkeypatch.setattr(sync_status, "ensure_daily_sources", ready)
+    monkeypatch.setattr(main, "store", SimpleNamespace(create_session=lambda: "s1",
+                                                       add_turn=lambda *a, **kw: None))
+    _erase_while_composing(monkeypatch, brief, "**Inbox**\n- Worth a look: HR")
+    assert asyncio.run(main.assistant_daily_summary({}))["ok"] is True
+    assert L.latest(L.today()) is None and not L._PATH.exists()
+
+
 def test_bulk_mail_calls_to_action_do_not_make_it_need_you():
     """Build 2042: event promos with "RSVP"/"register" lines counted among the
     emails that need the user."""

@@ -81,12 +81,14 @@ def _mail_class_of_title(title: str) -> str | None:
 
 
 def _notice_class(item: dict) -> str | None:
-    """The class of recalled mail, read from its subject and its own quoted lines."""
-    from service.tools.email_tools import _CRITICAL_LIFE_MAIL
+    """The class of recalled mail, read from its subject and its own quoted lines. Recalled
+    mail is bulk mail: a subject that borrows a notice's words for a promotion, a podcast or
+    a subscription (email_tools.life_mail_promo) is no notice."""
+    from service.tools.email_tools import _CRITICAL_LIFE_MAIL, life_mail_promo
     words = "\n".join([str(item.get("title") or "")] + [str(x) for x in (item.get("lines") or [])[:6]])[:1200]
     kind = next((k for k, pattern in _CRITICAL_LIFE_MAIL if pattern.search(words)), None)
     if kind in _NOTICE_CLASSES:
-        return kind
+        return None if life_mail_promo(kind, str(item.get("title") or "")) else kind
     return "fraud_alert" if _CHARGE.search(words) else None
 
 

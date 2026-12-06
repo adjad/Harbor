@@ -212,6 +212,27 @@ def _is_holiday_calendar_item(item: dict) -> bool:
                for name in calendar_names)
 
 
+# The Mac's built-in Birthdays calendar (Contacts' birthdays), by its plural name in
+# the languages it most often appears in. A singular "Birthday party" calendar is
+# not it.
+_BIRTHDAY_CALENDAR_RE = re.compile(
+    r"\b(?:birthdays|geburtstage|anniversaires|cumpleaños|compleanni|verjaardagen|aniversários)\b",
+    re.I)
+
+
+def _is_birthday_calendar_item(item: dict) -> bool:
+    """True only for an EventKit event from a calendar named Birthdays. A Google row
+    never counts by its calendar's name, as for holidays above: every one is read-only
+    to Harbor, so a user's own Google calendar of that name can't be told apart."""
+    if item.get("source") != "calendar":
+        return False
+    from service.google_calendar_source import PREFIX
+    if str(item.get("source_id") or "").startswith(PREFIX):
+        return False
+    return any(_BIRTHDAY_CALENDAR_RE.search(str(item.get(key) or ""))
+               for key in ("context", "calendar", "calendar_name"))
+
+
 def _without_holiday_calendars(items: list[dict], *, include_holidays: bool) -> list[dict]:
     if include_holidays:
         return items
@@ -1808,6 +1829,21 @@ def past_due_matching(query: str = "", days: int = 365) -> list[dict]:
     # Includes reminders the stale policy hides: "clear my old reminders" is exactly how
     # they should leave, and the confirmation card reads through this same helper.
     items = assistant_store.history(days=max(1, min(int(days or 365), 3650)), include_stale=True)
+    # Reminders only. A Calendar event is not a reminder, and neither is the Calendar
+    # twin of one (same title and minute): neither is listed nor cancelled.
+    kept = []
+    for c in items:
+        if c.get("source") == "calendar":
+            continue
+        if "calendar" in (c.get("duplicate_sources") or []):
+            twins = [(i, s) for i, s in zip(c.get("duplicate_ids") or [],
+                                            c.get("duplicate_sources") or []) if s != "calendar"]
+            c = {k: v for k, v in c.items() if k not in ("duplicate_ids", "duplicate_sources")}
+            if twins:
+                c["duplicate_ids"] = [i for i, _ in twins]
+                c["duplicate_sources"] = [s for _, s in twins]
+        kept.append(c)
+    items = kept
     q = (query or "").lower().strip()
     if q:
         items = [c for c in items if q in c["title"].lower()]
@@ -1816,12 +1852,12 @@ def past_due_matching(query: str = "", days: int = 365) -> list[dict]:
 
 @register(
     "clear_past_reminders",
-    "Delete the user's PAST-DUE reminders and events in one go — everything "
+    "Delete the user's PAST-DUE reminders (not events) in one go — everything "
     "whose time has already gone by. This is the tool for 'delete my old "
     "reminders', 'clear out my past due stuff', 'get rid of the overdue "
     "ones'. Do NOT call cancel_event over and over for that: it takes one "
     "title at a time and there are often dozens. Pass `query` only to narrow "
-    "it to matching titles. Nothing upcoming is ever touched, and the user "
+    "it to matching titles. Nothing upcoming is touched, and the user "
     "sees the full list and confirms before anything is deleted.",
     {"type": "object",
      "properties": {
@@ -1856,8 +1892,13 @@ async def clear_past_reminders(query: str = "", days: int = 365,
         return ("Nothing past-due to clear"
                 + (f" matching {query!r}" if query else "") + ".")
     from service.assistant.hub import hub
-    for c in items:
+    for done, c in enumerate(items):
         error = await _retire(c)
+        if error and done:
+            # The items before this one are already gone: say so.
+            await hub.publish({"type": "changed"})
+            return (f"(error: stopped before completing all removals: {error.rstrip('. ')}. "
+                    f"{done} of {len(items)} past-due item(s) were already cleared.)")
         if error:
             return f"(error: stopped before completing all removals: {error})"
     await hub.publish({"type": "changed"})

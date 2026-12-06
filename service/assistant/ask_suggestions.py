@@ -174,16 +174,21 @@ def course(now: float) -> Suggestion | None:
 def free_tomorrow(now: float) -> Suggestion | None:
     """Offered only when tomorrow (9 to 6) has a gap of two hours, so the answer is
     a time and never "no matches"."""
-    from service.tools.assistant_tools import _is_holiday_calendar_item
+    from service.tools.assistant_tools import _is_birthday_calendar_item, _is_holiday_calendar_item
     tomorrow = (datetime.fromtimestamp(now) + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     lo = tomorrow.replace(hour=9).timestamp()
     hi = tomorrow.replace(hour=18).timestamp()
     if not (_native_ready("calendar", now) and _native_ready("reminders", now)
             and _covers(now, tomorrow.timestamp() + 86400)):
         return None
+    store = _store()
     busy = []
-    for row in _store().calendar_events_overlapping(tomorrow.timestamp(), tomorrow.timestamp() + 86400):
-        if row.get("all_day") and row.get("calendar_writable") is False and _is_holiday_calendar_item(row):
+    for row in store.calendar_events_overlapping(tomorrow.timestamp(), tomorrow.timestamp() + 86400):
+        # The same marker rule as find_free_time. These rows don't carry the calendar's
+        # writability, so it is read from the stored occurrence.
+        if (row.get("all_day") and (_is_holiday_calendar_item(row) or _is_birthday_calendar_item(row))
+                and (store.calendar_occurrence(row.get("source_id"), row.get("when_ts")) or {})
+                .get("calendar_writable") is False):
             continue
         begin, finish = row.get("when_ts"), row.get("end_ts")
         if not isinstance(begin, (int, float)) or not isinstance(finish, (int, float)) or finish < begin:

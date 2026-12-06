@@ -373,3 +373,61 @@ async def test_update_that_asks_which_reminder_is_a_question_not_a_failure(monke
         direct_calls=[('update_reminder',{'title':t}) for t in titles] if dispatch == 'direct' else None)
     assert calls == titles
     assert result == ((good + '\n') if earlier else '') + _WHICH
+
+
+_UNDATED = '“Water the plants” has no due time to keep; what time today should it be?'
+_UNDATED_ASK = 'What time today should “Water the plants” be due?'
+
+
+# update_reminder's own question (an undated reminder needs a time; several
+# match) is asked as a question, also on a route that requires update_reminder.
+@pytest.mark.asyncio
+@pytest.mark.parametrize('dispatch', ['direct', 'model'])
+@pytest.mark.parametrize('refusal,question,required', [
+    (_UNDATED, _UNDATED_ASK, ()),
+    (_UNDATED, _UNDATED_ASK, (frozenset({'update_reminder'}),)),
+    (_WHICH, '', (frozenset({'update_reminder'}),)),
+])
+async def test_update_reminders_own_question_is_not_a_failed_change(monkeypatch, dispatch, refusal, question,
+                                                                     required):
+    from service.agent import loop
+    from service.tools.registry import REGISTRY, Tool, not_done
+    def update(title=''):
+        return not_done(refusal, question=question)
+    update.__module__ = 'service.tools.assistant_tools'
+    monkeypatch.setitem(REGISTRY,'update_reminder',Tool('update_reminder','synthetic update',
+        {'type':'object','properties':{'title':{'type':'string'}}},'assistant_write',update))
+    class Client:
+        async def ensure_only(self,*args,**kwargs):
+            pass
+        async def stream_events(self,*args,**kwargs):
+            yield {'kind':'final','message':{'role':'assistant','content':'','tool_calls':[
+                {'id':'u0','function':{'name':'update_reminder','arguments':'{"title": "Water the plants"}'}}]}}
+    async def emit(event):
+        pass
+    result = await loop.run_agent(Client(),'Agents-A1-4B-oQe6',
+        [{'role':'user','content':'Move my water the plants reminder to today.'}],emit,
+        SimpleNamespace(confirm=AsyncMock(return_value=True)),tools=['update_reminder'],
+        direct_calls=[('update_reminder',{'title':'Water the plants'})] if dispatch == 'direct' else None,
+        required_tool_groups=required)
+    assert result == (question or refusal)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_reminder_update_is_still_reported_as_not_completed(monkeypatch):
+    from service.agent import loop
+    from service.tools.registry import REGISTRY, Tool, not_done
+    def update(title=''):
+        return not_done('(error: that date has passed; the reminder was not changed.)')
+    update.__module__ = 'service.tools.assistant_tools'
+    monkeypatch.setitem(REGISTRY,'update_reminder',Tool('update_reminder','synthetic update',
+        {'type':'object','properties':{'title':{'type':'string'}}},'assistant_write',update))
+    async def emit(event):
+        pass
+    result = await loop.run_agent(None,'Agents-A1-4B-oQe6',
+        [{'role':'user','content':'Move my water the plants reminder to yesterday.'}],emit,
+        SimpleNamespace(confirm=AsyncMock(return_value=True)),tools=['update_reminder'],
+        direct_calls=[('update_reminder',{'title':'Water the plants'})],
+        required_tool_groups=(frozenset({'update_reminder'}),))
+    assert result.startswith('Reminder change not completed: ')
+    assert result.endswith("I couldn't complete every requested step.")

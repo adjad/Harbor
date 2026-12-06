@@ -53,7 +53,9 @@ def words(proactive) -> str:
 
 
 def both_apps(proactive):
-    connect([slack(f"{SAID} {WHEN}?")], [whatsapp(f"Lunch {WHEN}?")])
+    # Two different hours: a second event named for an hour just added in the same pass is
+    # taken as already on the calendar.
+    connect([slack(f"{SAID} {WHEN}?")], [whatsapp(f"Lunch {WHEN.replace('3pm', '12pm')}?")])
     out, writers = add(proactive, sources.chat_items(NOW))
     assert len(writers.calls) == 2 and "Jo Park" in words(proactive) and "Sam Lake" in words(proactive)
     return out

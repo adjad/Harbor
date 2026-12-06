@@ -106,7 +106,8 @@ def _asked_for_bullet() -> bool:
 
 
 _LIST_ASK = re.compile(r"\b(?:bullets?|bullet\s+points?|(?:check)?list|list\s+items?)\b", re.I)
-_LIST_JOIN = re.compile(r"\s*[,;]\s*(?:and\s+)?|\s+and\s+", re.I)
+_LIST_JOIN = re.compile(r"\s*[,;]\s*(and\s+)?", re.I)
+_LIST_AND = re.compile(r"\s+and\s+", re.I)
 
 
 def _split_one_list_line(body: str) -> str:
@@ -119,7 +120,14 @@ def _split_one_list_line(body: str) -> str:
     lines = [line for line in (body or "").split("\n") if line.strip()]
     if len(lines) != 1 or not _LIST_ASK.search(turn_text()):
         return body
-    items = [i.strip() for i in _LIST_JOIN.split(_item_text(lines[0]).rstrip(".")) if i.strip()]
+    parts = _LIST_JOIN.split(_item_text(lines[0]).rstrip("."))
+    pieces, oxford = parts[0::2], parts[1::2]
+    # "mac and cheese, bread, salt and pepper": with commas, only the last
+    # item's "and" joins two items (none after ", and"); an earlier one is part
+    # of its item. With no comma at all, every "and" joins.
+    if not oxford or not oxford[-1]:
+        pieces[-1:] = _LIST_AND.split(pieces[-1])
+    items = [i.strip() for i in pieces if i.strip()]
     if len(items) < 2 or any(len(i.split()) > 5 for i in items):
         return body
     return "\n".join(f"- {i}" for i in items)

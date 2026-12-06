@@ -253,13 +253,17 @@ struct MailRecacheChecks {
 
         // Mail open is not a live read: the index must have moved since Mail launched.
         let launch = now.addingTimeInterval(-600)
-        check(M.indexReadIsLive(launchDate: launch, lastIndexChange: launch.addingTimeInterval(30)),
+        check(M.indexReadIsLive(launchDate: launch, lastIndexChange: launch.addingTimeInterval(30), online: true),
               "index written after launch: live")
-        check(M.indexReadIsLive(launchDate: launch, lastIndexChange: launch), "written at launch: live")
-        check(!M.indexReadIsLive(launchDate: launch, lastIndexChange: launch.addingTimeInterval(-3600)),
+        check(M.indexReadIsLive(launchDate: launch, lastIndexChange: launch, online: true), "written at launch: live")
+        check(!M.indexReadIsLive(launchDate: launch, lastIndexChange: launch.addingTimeInterval(-3600), online: true),
               "offline Mail, index older than launch: not live")
-        check(!M.indexReadIsLive(launchDate: launch, lastIndexChange: nil), "no index files: not live")
-        check(!M.indexReadIsLive(launchDate: nil, lastIndexChange: now), "unknown launch: not vouched for")
+        check(!M.indexReadIsLive(launchDate: launch, lastIndexChange: nil, online: true), "no index files: not live")
+        check(!M.indexReadIsLive(launchDate: nil, lastIndexChange: now, online: true), "unknown launch: not vouched for")
+        check(!M.indexReadIsLive(launchDate: launch, lastIndexChange: launch.addingTimeInterval(30), online: false),
+              "written since launch but the Mac is offline: not live")
+        check(!M.indexReadIsLive(launchDate: launch, lastIndexChange: now, online: false),
+              "a local write while offline does not vouch for a fetch")
         // Only a Mail Harbor started is Harbor's to quit.
         let asked = now
         check(M.launchWasHarborsOwn(launchDate: asked.addingTimeInterval(1), askedAt: asked, wasRunningBefore: false),

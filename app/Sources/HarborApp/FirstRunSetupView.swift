@@ -1132,6 +1132,19 @@ final class FirstRunPermissions: ObservableObject {
 
     static func noteGranted(_ entity: EKEntityType) { grantedThisLaunch.insert(entity) }
 
+    /// Start over drops macOS's saved answer, so the yes noted for this launch no
+    /// longer stands for anything: the row must read what macOS says now.
+    static func forgetGranted(_ item: Item) {
+        switch item {
+        case .calendar: grantedThisLaunch.remove(.event)
+        case .reminders: grantedThisLaunch.remove(.reminder)
+        default: break
+        }
+    }
+
+    /// Whether a yes was noted for this launch (the checks read it).
+    static func isGrantedThisLaunch(_ entity: EKEntityType) -> Bool { grantedThisLaunch.contains(entity) }
+
     /// macOS's answer for Calendar or Reminders, counting a yes it gave this launch.
     nonisolated static func eventKitStatus(_ entity: EKEntityType) -> EKAuthorizationStatus {
         effectiveStatus(EKEventStore.authorizationStatus(for: entity), grantedThisLaunch: grantedThisLaunch.contains(entity))
@@ -1549,6 +1562,8 @@ struct FirstRunSetupView: View {
     @State private var progressWatch = DownloadProgressWatch()
     /// A finished download the engine still hadn't listed after 30 s.
     @State private var stuckDownload: String?
+    /// When the current wait for the engine to list a finished download began.
+    @State private var waitingSince: Date?
     /// When step 1 began looking for the person's own oMLX (FirstRunBrain.connectGrace).
     @State private var connectingSince: Date?
     @State private var connectGraceTick = 0
@@ -1704,7 +1719,8 @@ struct FirstRunSetupView: View {
             // One read up front: the last step's prompts follow what is allowed.
             Task { await permissions.refresh() }
             if step == .permissions || step == .access { permissions.start() }
-            if !qaFixture { Task { await knowYou.load() } }
+            // The model outlives the window: each opening reads the profile afresh.
+            if !qaFixture { Task { await knowYou.reload() } }
             knowYou.onClose = { _ in
                 aboutYouDecided()
                 step = .customize
@@ -1777,6 +1793,8 @@ struct FirstRunSetupView: View {
                 }
             }
         }
+        // The 30 s flag belongs to one wait: a later wait for the same model starts fresh.
+        if case .waitingForEngine = state {} else { stuckDownload = nil; waitingSince = nil }
         guard FirstRunSetup.drivesModel(setupDone: setupDone) else { return }
         switch state {
         case .switching(let model, _) where appliedModel != model && setup.busy == nil:
@@ -1790,8 +1808,11 @@ struct FirstRunSetupView: View {
             testedOnce = true
             Task { await setup.test() }
         case .waitingForEngine(let model, _):
+            if waitingSince == nil { waitingSince = Date() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
-                if case .waitingForEngine(let current, _) = brain, current == model { stuckDownload = model }
+                // An older wait's timer must not mark a newer wait stuck early.
+                if case .waitingForEngine(let current, _) = brain, current == model,
+                   let since = waitingSince, Date().timeIntervalSince(since) >= 29.5 { stuckDownload = model }
             }
         default:
             break
@@ -2066,6 +2087,8 @@ struct FirstRunSetupView: View {
     /// timeline sees each start.
     private func startDownload(_ model: String) {
         OnboardingTimeline.record("download started")
+        stuckDownload = nil
+        waitingSince = nil
         Task { await setup.download(model) }
     }
 
@@ -2360,7 +2383,7 @@ struct FirstRunSetupView: View {
             permissionRow(.contacts, icon: "person.crop.circle", title: "Contacts",
                           detail: "So the people in your mail and texts show by name, not number.")
             launchAtLoginRow
-            Text("Skipped one? Open Harbor's Settings and choose Permissions… under Privacy, any time. "
+            Text("Skipped one? Open Harbor's Settings and choose Review next to Mac permissions under Privacy, any time. "
                  + "Full Disk Access comes on the last page. The rest are asked when a task needs them: "
                  + "Messages when you first send a text, Notifications when Harbor first has an alert for you, "
                  + "the microphone when you first ask by voice, and Screen Recording or "

@@ -1024,8 +1024,12 @@ def _private_read_policy(text: str) -> tuple[str, frozenset[str]]:
             continue
         if _PRIVATE_SOURCE_DENIAL_CLAUSE_RE.fullmatch(probe):
             targets = re.findall(
-                r"\b(notes?|messages?|texts?|imessages?|e-?mails?|mail|inbox|calendar|schedule|agenda|reminders?)\b",
+                r"\b(notes?|messages?|texts?|imessages?|e-?mails?|mail|inbox|calendar|schedule|agenda|reminders?"
+                r"|whatsapp|slack|discord)\b",
                 probe, re.I)
+            if any(re.fullmatch(r"whatsapp|slack|discord", target, re.I) for target in targets):
+                # One read covers every picked chat app, so excluding one closes it.
+                forbidden.add("view_chats")
             if any(target.lower().startswith("note") for target in targets):
                 forbidden.add("search_notes")
             if any(re.fullmatch(r"messages?|texts?|imessages?", target, re.I)
@@ -1965,12 +1969,33 @@ def _said_by_known_person(text: str) -> bool:
         return True
     import difflib
     from service.tools.imessage_tools import contact_names
-    for name in contact_names():
+    for name in [*contact_names(), *_picked_chat_people()]:
         full = name.casefold()
         for part in (full, *full.split()):
             if who == part or difflib.SequenceMatcher(None, who, part).ratio() >= 0.8:
                 return True
     return False
+
+
+def _picked_chat_people() -> list[str]:
+    """People in the WhatsApp, Slack and Discord chats the owner picked: the
+    other side of a picked one-to-one chat and whoever wrote in a picked chat.
+    A coworker known only from Slack is someone in the user's life too."""
+    try:
+        from service.platforms import selection, store
+        from service.platforms.base import PLATFORM_IDS
+        names: set[str] = set()
+        for platform in PLATFORM_IDS:
+            picked = selection.selected(platform)
+            if not picked:
+                continue
+            names.update(c.label for c in selection.discovered(platform)
+                         if c.kind == "dm" and c.id in picked and c.label)
+            names.update(m.sender_name for m in store.messages(platform)
+                         if m.direction == "in" and m.sender_name and m.channel_id in picked)
+        return sorted(names)
+    except Exception:  # noqa: BLE001 - a chat store never breaks routing
+        return []
 # A bare calendar noun, for COMPOUND read requests where "calendar" isn't
 # preceded by "my/the" — e.g. "what's on my messages and calendar". Only used
 # inside _domain_subset, which now offers write tools alongside reads, so a
@@ -4391,6 +4416,51 @@ def _without_message_body(text: str) -> str:
     return text[:match.end()] if match else text
 
 
+# "Tell Sam I don't text while driving", "Let Sam know we never email on
+# weekends", "Reply to Dana: don't send the contract yet": a negation that
+# opens the dictated words is what the message says, not the user forbidding
+# the send. Only that opening negation is hidden from the send prohibitions,
+# and only in two shapes: a habit someone states ("I/we/he/she/they never
+# text ...") that is not about the message itself, or an order with a named
+# object that is not the message ("don't email the client", "don't forward
+# the slides"). Anything else ("don't send out the reply", "don't send so
+# fast"), a later clause or a further request still forbids the send.
+_TELL_RECIPIENT = r"(?:my\s+\w+|him|her|them|everyone|(?!(?:me|myself|us)\b)[A-Za-z][\w'-]*)"
+_TELL_BODY_RE = re.compile(
+    r"^(?P<lead>\s*(?:(?:please|pls|ok|okay|can\s+you|could\s+you|just)[,\s]+)*"
+    r"(?:tell\s+" + _TELL_RECIPIENT + r"|let\s+" + _TELL_RECIPIENT + r"\s+know))"
+    r"(?:\s*:\s*|\s+)(?:that\s+)?(?=\S)", re.I)
+_NO_SEND = r"(?:do\s+not|don'?t|never)\s+"
+_SENT_ITEM = (r"(?:repl(?:y|ies)|responses?|answers?|messages?|texts?|e-?mails?|drafts?|notes?|"
+              r"versions?|ones?|cop(?:y|ies)|things?)")
+_BODY_OPENING_NO_SEND_RE = re.compile(
+    r"(?:(?:i|we|he|she|they)\s+(?P<habit>" + _NO_SEND +
+    r"(?:send|e-?mail|text|message|forward|reply|respond|write\s+back))\b"
+    r"(?!\s+(?:(?:out|off|over|back)\s+)?(?:it|this|that|these|those|them|him|her|anything|yet|now|"
+    r"until|till|unless|before|(?:the|my|your|our)\s+" + _SENT_ITEM + r")\b)"
+    r"(?!\s*[.!?]*\s*$)"
+    r"|(?:(?:please|pls|kindly)[,\s]+)?(?:you\s+)?(?P<order>" + _NO_SEND +
+    r"(?:send|e-?mail|text|message|forward|(?:reply|respond|write\s+back)\s+to))"
+    r"\s+(?:the|a|an|any|your)\s+(?!(?:[\w'-]+\s+){0,2}" + _SENT_ITEM + r"\b)[a-z])", re.I)
+
+
+def _dictated_send_guard_text(text: str) -> str:
+    match = _REPLY_BODY_RE.match(text)
+    if match is not None:
+        body = match.end() - 1
+    elif (match := _TELL_BODY_RE.match(text)) is not None:
+        body = match.end()
+    else:
+        return text
+    if _AFTER_BODY_ACTION_RE.search(text, match.end("lead")):
+        return text
+    opening = _BODY_OPENING_NO_SEND_RE.match(text, body)
+    if opening is None:
+        return text
+    start, end = opening.span("habit") if opening.group("habit") else opening.span("order")
+    return text[:start] + " " * (end - start) + text[end:]
+
+
 def _domain_subset(t: str, pre_claims: list[_Claim] | None = None) -> RouteDecision | None:
     """Messages/email/calendar/notes requests -> a toolset scoped to the
     domains the request actually names.
@@ -6724,10 +6794,25 @@ _HISTORY_READ_TOOLS = frozenset({'view_messages', 'summarize_messages', 'view_em
                                  'view_chats'})
 
 
+def _with_chat_history_read(names: list[str]) -> list[str]:
+    """A history menu that reads both Messages and Mail names no channel, so
+    the picked WhatsApp, Slack and Discord chats are read too: Ask tells the
+    model to check view_chats then ("what did Jo say?"). A named channel
+    ("what did Jo text me?") keeps its own reads, and nothing is added while
+    no chat app is connected."""
+    from service.tools.registry import is_tool_routable
+    present = set(names)
+    if ("view_chats" not in present and present & {"view_messages", "summarize_messages"}
+            and present & {"view_emails", "summarize_emails"} and is_tool_routable("view_chats")):
+        return [*names, "view_chats"]
+    return names
+
+
 def _inherited_history_reads(text: str, subset) -> list[str]:
     """Keep an existing finite person-said read owner, never a generic menu."""
     names = list(subset or ())
-    return names if names and set(names) <= _HISTORY_READ_TOOLS and _PERSON_SAID_RE.search(text) else []
+    return (_with_chat_history_read(names)
+            if names and set(names) <= _HISTORY_READ_TOOLS and _PERSON_SAID_RE.search(text) else [])
 
 
 def _history_read_contract(text: str) -> list[str] | None:
@@ -6742,7 +6827,7 @@ def _history_read_contract(text: str) -> list[str] | None:
         return None
     scoped = _domain_subset(text)
     existing = scoped.tool_subset if scoped is not None else ()
-    return [name for name in (existing or ()) if name in _HISTORY_READ_TOOLS]
+    return _with_chat_history_read([name for name in (existing or ()) if name in _HISTORY_READ_TOOLS])
 
 
 def _explanation_clause_contract(text: str) -> tuple[list[str], dict[str, dict]] | None:
@@ -6896,11 +6981,12 @@ def routing_guard_contract(text: str, *, model_led: bool = False) -> tuple[froze
         return frozenset(set(REGISTRY) - allowed), bindings
     if re.search(r"\bwithout\s+(?:opening|checking|reading)\s+(?:my\s+|the\s+)?inbox\b", t, re.I):
         forbidden.update(_INBOX_READ_TOOLS)
-    if re.search(r"\b(?:do\s+not|don'?t|never)\s+(?:send|email|e-mail|text|message|forward)\b", t, re.I):
+    send_t = _dictated_send_guard_text(t)
+    if re.search(r"\b(?:do\s+not|don'?t|never)\s+(?:send|email|e-mail|text|message|forward)\b", send_t, re.I):
         forbidden.update(_SEND_TOOLS)
-    if re.search(r"\b(?:do\s+not|don'?t|never)\s+(?:reply|respond|write\s+back)\b", t, re.I):
+    if re.search(r"\b(?:do\s+not|don'?t|never)\s+(?:reply|respond|write\s+back)\b", send_t, re.I):
         forbidden.add("reply_to_email")
-    if _DRAFT_INTENT_RE.search(t):
+    if _DRAFT_INTENT_RE.search(send_t):
         forbidden.update(_SEND_TOOLS)
     positive = _positive_clause_remainder(t)
     if (re.search(r"\b(?:do\s+not|don'?t|never)\s+(?:add|set|create|change|modify)\b|\bread\s+only\b", t, re.I)
@@ -6978,6 +7064,11 @@ def routing_guard_contract(text: str, *, model_led: bool = False) -> tuple[froze
         source_families.add("notes")
     if "get_upcoming" in forbidden:
         source_families.add("calendar")
+    if "view_chats" in forbidden:
+        # Chat apps share the Messages family; closing that family would also
+        # close iMessage, which the owner did not exclude. Only the escape
+        # paths below are closed for them.
+        source_families.add("chats")
     if source_families or bindings:
         forbidden.update({"daily_brief", "get_recent_activity", "search_browser_history",
                           "run_shell", "run_applescript", "http_request", "create_tool", "use_skill"})
@@ -7626,10 +7717,13 @@ def _complete_reminder_clause(clause: str) -> RouteDecision | None:
     Retrieval and substring rule matches cannot establish a separate action.
     The generic compound router remains available for other request types.
     """
-    from service.tasks.compiler import compile_reminder_create, compile_message_send, compile_email_send
+    from service.tasks.compiler import (compile_reminder_create, compile_message_send, compile_email_send,
+                                        defaulted_time_passed, repeating_reminder)
     from service.workflows.reads import _calendar_read_args
     if plan := compile_reminder_create(clause):
-        if plan.status != "ready":
+        # "tonight" said after 8pm has no default hour left to bind, and
+        # "every night" is a repeat a one-off reminder cannot hold.
+        if plan.status != "ready" or defaulted_time_passed(plan) or repeating_reminder(plan):
             return None
         decision = _mk_scoped(["add_reminder"], "complete typed reminder clause",
                               force="add_reminder", light=False)
@@ -7860,6 +7954,9 @@ def _priority_read(text: str) -> RouteDecision | None:
     for name, tool in excluded.items():
         if tool in policy_forbidden:
             args[f"include_{name}"] = False
+    if "view_chats" in policy_forbidden:
+        # It reads the picked chat apps with Messages, under the same flag.
+        args["include_messages"] = False
     bindings = {"collect_task_evidence": args}
     decision = _mk_scoped(tools, "source-grounded personal priorities",
                           multi=True, after=frozenset(tools), light=False)
@@ -8484,6 +8581,8 @@ def _priority_context_claim(text: str) -> RouteDecision | None:
                        'notes':'search_notes'}.items():
         if tool in policy_forbidden:
             args[f'include_{name}'] = False
+    if 'view_chats' in policy_forbidden:
+        args['include_messages'] = False
     private_request = replace(_classify_web_request(source), provenance=_WebProvenance.PRIVATE,
                               current=False, query=None, public_reference=False,
                               inherited=False, clarification=None)

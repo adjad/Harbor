@@ -137,6 +137,19 @@ def _arrival_identity(value: str) -> str:
     return name
 
 
+# Places only the person knows. A map lookup of "home" finds a town called
+# Home, so these are asked about, never looked up.
+_AMBIGUOUS_PLACES = frozenset({
+    "home", "my home", "my house", "my place", "office", "my office", "the office", "work",
+    "my work", "here", "there", "current location", "current_location", "my location",
+    "my current location"})
+
+
+def _place_label(name: str) -> str:
+    """Enough of a resolved name to show a wrong match ("Home, Pierce County")."""
+    return ", ".join(part.strip() for part in name.split(",")[:2])
+
+
 def _arrival_time(value: object, zone: ZoneInfo) -> datetime:
     """An explicit instant or an unambiguous wall clock in the named zone."""
     if not isinstance(value, str) or len(value) > 80 or "T" not in value:
@@ -218,10 +231,9 @@ async def route_to_arrive(destination: str, arrive_by: str, timezone: str = "",
     if not isinstance(destination, str) or not isinstance(origin, str):
         return "(ask the user for an exact destination and starting address)"
     destination, origin = (destination or "").strip(), (origin or "").strip()
-    ambiguous = {"home", "my home", "office", "my office", "here", "there", "current location", "current_location"}
-    if not destination or _arrival_identity(destination) in ambiguous | {"airport", "the airport"}:
+    if not destination or _arrival_identity(destination) in _AMBIGUOUS_PLACES | {"airport", "the airport"}:
         return "(ask the user for the exact destination and arrival date/time; do not guess an airport)"
-    if origin and _arrival_identity(origin) in ambiguous:
+    if origin and _arrival_identity(origin) in _AMBIGUOUS_PLACES:
         return "(ask the user for the actual starting address, or use an empty origin for measured current location; do not guess home)"
     try:
         if not isinstance(timezone, str) or not timezone:
@@ -378,48 +390,58 @@ async def find_place(what: str, near: str, radius_km: float = 3.0) -> str:
                 if re.search(rf"\b{re.escape(k)}(?:e?s)?\b", key)]
         if hits:
             selector = tags[max(hits, key=len)]
-    if selector:
-        clause = (f'node[{selector}](around:{metres},{lat},{lon});'
-                  f'way[{selector}](around:{metres},{lat},{lon});')
-    else:
+    def clause(around: int) -> str:
+        if selector:
+            return (f'node[{selector}](around:{around},{lat},{lon});'
+                    f'way[{selector}](around:{around},{lat},{lon});')
         esc = _overpass_regex_literal(key)
-        clause = (f'node[name~"{esc}",i](around:{metres},{lat},{lon});'
-                  f'way[name~"{esc}",i](around:{metres},{lat},{lon});')
-
-    query = f"[out:json][timeout:20];({clause});out center 100;"
-    data = await _get("https://overpass-api.de/api/interpreter",
-                      params={"data": query})
-    if isinstance(data, str):
-        return data
-    elements = data.get("elements", []) if isinstance(data, dict) else []
-    if not elements:
-        return (f"Nothing matching {what!r} within {radius:.0f}km of "
-                f"{display.split(',')[0]}. Try a wider `radius_km`.")
+        return (f'node[name~"{esc}",i](around:{around},{lat},{lon});'
+                f'way[name~"{esc}",i](around:{around},{lat},{lon});')
 
     import math
 
-    rows = []
-    for el in elements:
-        t = el.get("tags") or {}
-        name = t.get("name")
-        if not name:
-            continue
-        center = el.get("center") or {}
-        elat = el.get("lat") if el.get("lat") is not None else center.get("lat")
-        elon = el.get("lon") if el.get("lon") is not None else center.get("lon")
-        if elat is None or elon is None:
-            continue
-        # Equirectangular approximation — at these radii the error is metres,
-        # and it avoids a trig-heavy haversine per element.
-        dx = math.radians(float(elon) - lon) * math.cos(math.radians(lat)) * 6371000
-        dy = math.radians(float(elat) - lat) * 6371000
-        dist = math.hypot(dx, dy)
-        addr = " ".join(filter(None, [t.get("addr:housenumber"), t.get("addr:street")]))
-        rows.append((dist, name, addr))
+    # Overpass lists matches by id, not distance, so a count cut keeps the
+    # oldest places anywhere in the radius, not the nearest. Search outward
+    # instead: once ten named places are found within a step, everything
+    # beyond it is farther away, and the wider radius is never asked for.
+    found: dict[tuple, tuple[float, str, str]] = {}
+    any_elements = False
+    for around in sorted({min(metres, 750), min(metres, 2000), metres}):
+        query = f"[out:json][timeout:20];({clause(around)});out center 1000;"
+        data = await _get("https://overpass-api.de/api/interpreter",
+                          params={"data": query})
+        if isinstance(data, str):
+            if found:
+                break  # the nearest found so far are still the nearest
+            return data
+        elements = data.get("elements", []) if isinstance(data, dict) else []
+        any_elements = any_elements or bool(elements)
+        for el in elements:
+            t = el.get("tags") or {}
+            name = t.get("name")
+            if not name:
+                continue
+            center = el.get("center") or {}
+            elat = el.get("lat") if el.get("lat") is not None else center.get("lat")
+            elon = el.get("lon") if el.get("lon") is not None else center.get("lon")
+            if elat is None or elon is None:
+                continue
+            # Equirectangular approximation — at these radii the error is metres,
+            # and it avoids a trig-heavy haversine per element.
+            dx = math.radians(float(elon) - lon) * math.cos(math.radians(lat)) * 6371000
+            dy = math.radians(float(elat) - lat) * 6371000
+            dist = math.hypot(dx, dy)
+            addr = " ".join(filter(None, [t.get("addr:housenumber"), t.get("addr:street")]))
+            found[(el.get("type"), el.get("id"), name, elat, elon)] = (dist, name, addr)
+        if len(found) >= 10:
+            break
+    if not any_elements:
+        return (f"Nothing matching {what!r} within {radius:.0f}km of "
+                f"{display.split(',')[0]}. Try a wider `radius_km`.")
 
+    rows = sorted(found.values())
     if not rows:
         return f"Found places near {display.split(',')[0]} but none had names on record."
-    rows.sort()
     lines = [f"{name} — {dist / 1000:.1f}km" + (f", {addr}" if addr else "")
              for dist, name, addr in rows[:10]]
     return (f"Near {display.split(',')[0]}:\n" + "\n".join(f"  {ln}" for ln in lines)
@@ -460,6 +482,10 @@ async def travel_time(origin: str, destination: str) -> str:
     mode = "driving"
     profile = "car"
 
+    if _arrival_identity(origin or "") in _AMBIGUOUS_PLACES:
+        return "(ask the user for the actual starting address; do not guess home or the current location)"
+    if _arrival_identity(destination or "") in _AMBIGUOUS_PLACES:
+        return "(ask the user for the actual destination address; do not guess home, work or the office)"
     a = await _geocode(origin)
     if isinstance(a, str):
         return a
@@ -475,11 +501,11 @@ async def travel_time(origin: str, destination: str) -> str:
         return data
     routes = data.get("routes") if isinstance(data, dict) else None
     if not routes:
-        return (f"No {mode} route found between {aname.split(',')[0]} and "
-                f"{bname.split(',')[0]}.")
+        return (f"No {mode} route found between {_place_label(aname)} and "
+                f"{_place_label(bname)}.")
     route = routes[0]
     dist, dur = route.get("distance", 0), route.get("duration", 0)
-    return (f"{aname.split(',')[0]} to {bname.split(',')[0]} by car: "
+    return (f"{_place_label(aname)} to {_place_label(bname)} by car: "
             f"{_mins(dur)}, {_km(dist)} "
             f"(free-flow estimate — live traffic not included). {OSM_ATTRIBUTION}.")
 

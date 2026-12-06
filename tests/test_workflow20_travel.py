@@ -255,3 +255,59 @@ def test_osrm_estimate_remains_explicitly_without_live_traffic(monkeypatch):
     result = asyncio.run(travel.travel_time(HOME, "SFO"))
     assert "free-flow estimate" in result and "live traffic not included" in result
     assert result.endswith("© OpenStreetMap contributors.")
+
+
+# travel_time took "home" and "here" literally: Nominatim's first "home" is a
+# town of that name, and the answer read "Home to Lake Tahoe by car: 11h 57m".
+@pytest.mark.parametrize("origin, destination", [
+    ("home", "Lake Tahoe"), ("Home", "Lake Tahoe"), (" my  home ", "SFO"), ("here", "Portland"),
+    ("my house", "SFO"), ("my place", "SFO"), ("current location", "SFO"), ("my location", "SFO"),
+    ("current_location", "SFO"), ("SFO", "home"), (HOME, "work"), (HOME, "the office"),
+    (HOME, "my office"), (HOME, "office"), (HOME, "there"),
+])
+def test_travel_time_asks_instead_of_guessing_home_or_here(origin, destination):
+    result = asyncio.run(travel.travel_time(origin, destination))   # the fixture fails on any lookup
+    assert result.startswith("(ask the user for the actual ")
+    assert ("starting address" in result) == (origin.strip().lower() in {
+        "home", "my  home", "here", "my house", "my place", "current location", "my location",
+        "current_location"})
+
+
+@pytest.mark.parametrize("origin, destination", [
+    ("Home, WA", "Lake Tahoe"), ("Home Depot, Oakland", "SFO"), ("Homer, AK", "Anchorage"),
+    ("Hereford", "London"), ("Office Depot, Seattle", "SFO"), ("Workington", "Carlisle"),
+    (HOME, "SFO"), ("Union Square, San Francisco", "the airport"), ("Paris, TX", "my parents"),
+])
+def test_travel_time_still_looks_up_real_places(origin, destination, monkeypatch):
+    looked_up = []
+
+    async def geocode(place):
+        looked_up.append(place)
+        return (37.33, -121.89, f"{place}, Synthetic County, Nowhere State")
+    async def get(url, **kwargs):
+        return {"routes": [{"distance": 16093.44, "duration": 1800}]}
+    monkeypatch.setattr(travel, "_geocode", geocode)
+    monkeypatch.setattr(travel, "_get", get)
+    result = asyncio.run(travel.travel_time(origin, destination))
+    assert looked_up == [origin, destination] and "free-flow estimate" in result
+
+
+def test_travel_time_names_enough_of_each_place_to_show_a_wrong_match(monkeypatch):
+    async def geocode(place):
+        return {"Home, WA": (47.0, -122.6, "Home, Pierce County, Washington, United States"),
+                "Lake Tahoe": (39.1, -120.0, "Lake Tahoe, Placer County, California, United States")}[place]
+    async def get(url, **kwargs):
+        return {"routes": [{"distance": 1_200_000, "duration": 43_000}]}
+    monkeypatch.setattr(travel, "_geocode", geocode)
+    monkeypatch.setattr(travel, "_get", get)
+    result = asyncio.run(travel.travel_time("Home, WA", "Lake Tahoe"))
+    assert result.startswith("Home, Pierce County to Lake Tahoe, Placer County by car: ")
+
+
+def test_route_to_arrive_refuses_the_same_vague_places(monkeypatch):
+    async def fail(request):
+        pytest.fail("ambiguous place reached provider")
+    monkeypatch.setattr(travel, "_arrival_provider", fail)
+    for origin in ("my place", "my location", "work"):
+        assert "ask the user" in run(origin=origin)
+    assert "ask the user" in asyncio.run(travel.route_to_arrive("work", DEADLINE, ZONE))

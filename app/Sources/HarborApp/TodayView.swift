@@ -72,6 +72,9 @@ struct TodayBlock: Decodable, Identifiable {
     /// which then offers no "Add to calendar".
     var added: Bool? = nil
     var event_source_id: String? = nil
+    /// A time Harbor held for the person on its own ("Let Harbor act for me"):
+    /// it stays on the Day plan in Harbor and is never written to the calendar.
+    var harbor_hold: Bool? = nil
     // TodayBlock.calendarEvent (CheckInView.swift) turns these into a CheckInEvent;
     // it lives there because scripts/test_today_contract.sh compiles this file alone.
 
@@ -129,7 +132,7 @@ extension TodayBlock {
     private enum CodingKeys: String, CodingKey {
         case id, title, start, end, kind, task_id, warnings, pattern_id, evidence_id, members, source_id, all_day,
              invitee_count, organizer_is_user, calendar_writable, cancel_blocked, move_blocked, slides, covers_text,
-             added, event_source_id
+             added, event_source_id, harbor_hold
     }
 
     /// The fields it always had decode as before; a study block's slides and
@@ -157,6 +160,7 @@ extension TodayBlock {
         covers_text = (try? c.decodeIfPresent(String.self, forKey: .covers_text)) ?? nil
         added = (try? c.decodeIfPresent(Bool.self, forKey: .added)) ?? nil
         event_source_id = (try? c.decodeIfPresent(String.self, forKey: .event_source_id)) ?? nil
+        harbor_hold = (try? c.decodeIfPresent(Bool.self, forKey: .harbor_hold)) ?? nil
     }
 
     /// The facts "Add to calendar" decides by.
@@ -1153,8 +1157,9 @@ final class TodayModel: ObservableObject {
     /// week and zone (`weekReply(start:)`).
     @Published private(set) var weekReply: DayWeekReply?
     /// What the last finished read was for: one read per week, zone and plan
-    /// revision, a failed one included, so a service without the route (404)
-    /// is asked once, not at every redraw.
+    /// revision, a refused one included, so a service without the route (404)
+    /// is asked once, not at every redraw. A passing failure (timeout, 5xx)
+    /// is not recorded, so the next opening of the Day asks again.
     private var weekReadFor: (start: String, zone: String, revision: Int)?
     /// The week row's form for this opening of the Day, chosen at its first frame.
     private var weekFormLatch: (key: String, full: Bool)?
@@ -1188,15 +1193,24 @@ final class TodayModel: ObservableObject {
     /// after today's plan is on screen, from a task that ends with the Day's
     /// view, so closing the panel cancels a read in flight. No timer and no
     /// loop: a new plan revision or another week is the only reason to read
-    /// again. A failure keeps what was read before; a reply for another week,
-    /// zone or day count is no data.
+    /// again, except after a passing failure. A failure keeps what was read
+    /// before; a reply for another week, zone or day count is no data.
     func refreshWeek(start: String, days: [String], revision: Int) async {
         let zone = timezone.identifier
         if let read = weekReadFor, read.start == start, read.zone == zone, read.revision == revision { return }
-        let data = try? await request(DayWeekReply.query(start: start, timezone: zone))
+        let data: Data
+        do {
+            data = try await request(DayWeekReply.query(start: start, timezone: zone))
+        } catch {
+            guard !Task.isCancelled, zone == timezone.identifier else { return }
+            // A passing failure (timeout, dropped connection, 429, 5xx) is not an
+            // answer: leave the week unread so the next opening asks again.
+            if !Self.isTransient(error) { weekReadFor = (start, zone, revision) }
+            return
+        }
         guard !Task.isCancelled, zone == timezone.identifier else { return }
         weekReadFor = (start, zone, revision)
-        guard let data, let reply = DayWeekReply.decode(data, start: start, timezone: zone, days: days) else { return }
+        guard let reply = DayWeekReply.decode(data, start: start, timezone: zone, days: days) else { return }
         if reply != weekReply { weekReply = reply }
     }
 
@@ -1316,6 +1330,12 @@ final class TodayModel: ObservableObject {
         return await mutate("/assistant/today/tasks/\(task.id)", method: "PATCH", body: body)
     }
 
+    /// When "running late" lets the planner start again: the delay from now,
+    /// held to the day's end, which the service accepts. Past it, no slot is left.
+    nonisolated static func runningLateTime(now: Date, delayMinutes: Int, dayEnd: Date) -> Double {
+        min(now.addingTimeInterval(Double(delayMinutes * 60)), dayEnd).timeIntervalSince1970
+    }
+
     func replan(start: Int, end: Int, delayMinutes: Int? = nil, planAllDay: Bool? = nil) async {
         guard let plan, plan.day == day else { return }
         var body: [String: Any] = ["day": day, "timezone": timezone.identifier,
@@ -1323,7 +1343,7 @@ final class TodayModel: ObservableObject {
         // A replan keeps the person's "Plan my day anyway" unless it changes it.
         if planAllDay ?? (plan.preferences.plan_all_day == true) { body["plan_all_day"] = true }
         if let delayMinutes {
-            body["not_before"] = Date().addingTimeInterval(Double(delayMinutes * 60)).timeIntervalSince1970
+            body["not_before"] = Self.runningLateTime(now: Date(), delayMinutes: delayMinutes, dayEnd: dayInterval.end)
         } else {
             body["not_before"] = NSNull() // explicit replan clears a prior delay
         }

@@ -203,6 +203,17 @@ test('late disclosure after capture cannot re-enable popup', () => {
   assert.equal(p.nodes.capture.disabled, true);
   p.nodes.capture.events.click({isTrusted: true}); assert.equal(p.sent.length, 2);
 });
+test('popup keeps the captured status when the worker port drops afterwards', () => {
+  const p = panel(); p.nodes.review.events.click({isTrusted: true});
+  p.port.onMessage.emit({type: 'disclosure', preview: {texts: ['public']}});
+  p.nodes.capture.events.click({isTrusted: true});
+  p.port.onMessage.emit({type: 'captured'});
+  p.port.onDisconnect.emit();
+  assert.match(p.nodes.status.textContent, /manifest captured/);
+  assert.doesNotMatch(p.nodes.status.textContent, /unavailable/);
+  assert.equal(p.nodes.capture.disabled, true);
+  p.nodes.capture.events.click({isTrusted: true}); assert.equal(p.sent.length, 2);
+});
 test('combined popup/worker/host requires visible disclosure and delivers once', () => {
   const f = host(), onConnect = event(), id = 'syntheticextension';
   let serverPort;
@@ -227,7 +238,7 @@ test('combined popup/worker/host requires visible disclosure and delivers once',
   serverPort.postMessage({type: 'disclosure', preview: {texts: ['late']}});
   assert.equal(nodes.capture.disabled, true);
   serverPort.disconnect(); nodes.capture.events.click({isTrusted: true});
-  assert.equal(f.delivered.length, 1);
+  assert.equal(f.delivered.length, 1); assert.match(nodes.status.textContent, /manifest captured/);
 });
 test('HTML has inactive capture control and no external resources', () => {
   const html = fs.readFileSync(path.join(__dirname, '../../browser-extension/chrome/disclosure.html'), 'utf8');

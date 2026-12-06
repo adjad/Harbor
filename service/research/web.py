@@ -13,6 +13,7 @@ import contextlib
 import contextvars
 import datetime
 import html
+import html.entities
 import io
 import ipaddress
 import json
@@ -89,9 +90,29 @@ class Page:
     archived_at: str = ""
 
 
+_URL_CHARREF = re.compile(r"&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[A-Za-z][A-Za-z0-9]*;?)")
+
+
+def _unescape_url(raw: str) -> str:
+    """Decode character references in a URL the way a browser reads an href.
+
+    ``html.unescape`` also decodes a legacy name with no ``;`` inside a longer
+    word, so a plain query's ``&section=`` became ``§ion=`` and ``&current=``
+    became ``¤t=``. In an attribute those are text: a name without ``;``
+    decodes only when it is the whole word and no ``=`` follows.
+    """
+    def one(match: re.Match) -> str:
+        ref = match.group(1)
+        if ref[0] == "#" or (ref in html.entities.html5 and (
+                ref.endswith(";") or raw[match.end():match.end() + 1] != "=")):
+            return html.unescape(match.group(0))
+        return match.group(0)
+    return _URL_CHARREF.sub(one, raw)
+
+
 def canonicalize_url(raw: str) -> str:
     """Stable URL identity without tracking parameters or fragments."""
-    raw = html.unescape((raw or "").strip())
+    raw = _unescape_url((raw or "").strip())
     p = urlparse(raw)
     if p.scheme not in {"http", "https"} or not p.hostname:
         return ""
@@ -144,7 +165,7 @@ def _request_url(raw: str, canonical: str) -> str:
     which is what was checked; userinfo and the fragment are dropped; path
     and query are kept as given.
     """
-    original = urlparse(html.unescape((raw or "").strip()))
+    original = urlparse(_unescape_url((raw or "").strip()))
     checked = urlparse(canonical)
     return urlunparse((checked.scheme, checked.netloc, original.path or "/",
                        original.params, original.query, ""))
@@ -337,7 +358,7 @@ def _clean_inline(value: str) -> str:
 
 
 def _ddg_target(href: str) -> str:
-    href = html.unescape(href)
+    href = _unescape_url(href)
     if href.startswith("//"):
         href = "https:" + href
     p = urlparse(href)
@@ -352,7 +373,7 @@ def _ddg_target(href: str) -> str:
 
 def _bing_target(href: str) -> str:
     """Decode Bing's `ck/a?...&u=a1<base64>` wrapper to the real result URL."""
-    href = html.unescape(href)
+    href = _unescape_url(href)
     p = urlparse(href)
     if (p.hostname or "").lower().endswith("bing.com") and p.path.startswith("/ck/"):
         encoded = parse_qs(p.query).get("u", [""])[0]

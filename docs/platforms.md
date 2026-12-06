@@ -437,9 +437,12 @@ file (`~/.moe/platforms/whatsapp/enabled`, 0600). Disconnect & erase removes it.
   - the chat is a group, since WhatsApp's link can't open one exact group;
   - the chat has no number (`@lid`);
   - the text is empty or over 4,000 characters;
-  - the last read says WhatsApp is missing, or Full Disk Access is off;
+  - the last read says WhatsApp is missing, its store can't be read, or Full
+    Disk Access is off;
   - the app reported no Accessibility.
-- When none of those applies, the app opens
+- When none of those applies, the app reads the store's newest row. A store it
+  can't read opens nothing (`check: "store_unreadable"`), since no row could
+  ever confirm the send. Otherwise it opens
   `whatsapp://send?phone=<digits>&text=<text>` in WhatsApp itself.
 - It presses Return only after it has seen, through Accessibility, a WhatsApp
   text field holding exactly the text, with WhatsApp frontmost, that field
@@ -809,6 +812,9 @@ this page lists the copies that stay elsewhere).
     backfill. It also runs when channels are picked while connected
     (`on_selection_changed`). One runs at a time; a request during a running
     one asks for one more pass after it.
+    - Each pass reads every picked channel, however many were picked (a
+      server's "All" picks them all at once). Channels picked while
+      connected are read first.
     - After a gap it reads forward 100 messages at a time, up to 5 pages. A
       longer gap also gets the newest 50, so what is missing then lies in
       the middle, never at the end.
@@ -1037,8 +1043,20 @@ covered by Slack's [API Terms of Service](https://slack.com/terms-of-service/api
     (and at the first read) it reads the chat's whole 2-day window again, the
     newest 100 top-level messages: `conversations.history` holds no replies,
     so that is how a new reply in an older thread, or an edit of an older
-    message, is found. A chat unpicked and picked again (unpicking erased its
-    messages) is read afresh over its whole window.
+    message, is found. That pass looks for replies and edits made since the
+    previous whole-window read began, not only since the newest message, so
+    one that landed before a newer message was polled is still found. A
+    thread left out by the 5-thread limit is read by a later pass. A chat
+    unpicked and picked again (unpicking erased its messages) is read afresh
+    over its whole window.
+  - A picked chat Slack refuses to read (one you left, or that was archived
+    or deleted, or a missing scope) is skipped and named in the status. The
+    other chats are still read, and Slack becomes ready. A rate limit holds
+    readiness back until a pass gets through.
+  - With Socket Mode up, a timeout or 5xx on one chat's history skips only
+    that chat. The others are still read, Slack stays ready, and the status
+    says some recent history couldn't be fetched. While polling, or when no
+    chat could be read at all, Slack is shown as unreachable.
   - Thread replies count as messages in their channel. Edits replace the
     stored text. Deletes that arrive over Socket Mode remove the message
     (`store.remove`). Polling can't see a delete, so a message deleted while
@@ -1134,6 +1152,10 @@ never waits for it.
 - A group or channel message is listed only when it @mentions the owner by name
   (not `@here`, `@channel` or `@everyone`) or replies in a Slack thread the owner
   started or wrote in.
+- A WhatsApp group adds nothing yet. WhatsApp stores a mention as the person's
+  number or WhatsApp id (`@15550100999`), not a name, and Harbor doesn't know the
+  owner's own, so it can't tell a mention of the owner from anyone else's.
+  WhatsApp DMs are listed as above.
 - It is gone once the owner writes in that chat afterwards, or after a week.
   On Discord Harbor can't tell which account is the owner's (it has only a bot
   token), so there only a reply the owner sent through Harbor (`send_chat`)
@@ -1166,11 +1188,12 @@ picked chat on Calendar or Reminders, the same way it does from a text.
   - a Slack group or channel: only a line whose own mention markup names the
     owner's account id (`ChatMessage.mentions_owner`, set by the Slack adapter
     from `<@id>`, never from a name in the text, so a typed name or a lookalike
-    display name counts for nothing), or a reply in a thread the owner started
-    or wrote in;
+    display name counts for nothing). A reply in a thread the owner started or
+    wrote in that doesn't mention them is shown in Needs you and the Brief but
+    never acted on: the `add_chats` yes names only DMs and @mentions;
   - never a Discord channel (Harbor reads Discord as a bot and does not know the
-    owner's Discord id) and never a WhatsApp group (its mentions carry no
-    account id);
+    owner's Discord id) and never a WhatsApp group (a mention there is the
+    person's number, and Harbor doesn't know the owner's own);
   - never an app or a bot: Slack and Discord drop bot, app and webhook messages
     as they read them, and Slackbot and Harbor's own Discord bot are left out
     here too.

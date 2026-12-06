@@ -700,9 +700,12 @@ def main(argv=None):
 TAILSCALE = "/opt/homebrew/bin/tailscale"
 
 
+# The remote runs python3 -I, so the receiver carries every module it imports.
+RECEIVER_FILES = ('artifact_signature.py','socket_posture.py','bundle_contract.py','omlx_update.py','receiver.py')
+
+
 def receiver_source():
-    return '\n'.join((ROOT/'infra/mac-mini'/name).read_text() for name in
-                     ('artifact_signature.py','socket_posture.py','bundle_contract.py','omlx_update.py','receiver.py'))
+    return '\n'.join((ROOT/'infra/mac-mini'/name).read_text() for name in RECEIVER_FILES)
 
 
 def ssh(plan, source, *arguments, data=None):
@@ -832,7 +835,7 @@ def rollback(plan, *, expected_source=None):
     try:
         source = "\n".join(run(["/usr/bin/git", "-C", str(ROOT), "show",
             expected_source + ":infra/mac-mini/" + name]).decode("utf-8")
-            for name in ("artifact_signature.py", "socket_posture.py", "bundle_contract.py", "receiver.py"))
+            for name in RECEIVER_FILES)
     except UnicodeError:
         raise Refused("invalid_rollback_source") from None
     current_peer(plan)

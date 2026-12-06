@@ -314,6 +314,39 @@ def test_an_invite_inside_a_forwarded_message_is_not_this_emails_calendar():
     assert [k["due"] for k in kept] == ["2026-10-30"]
 
 
+def _forward_as_attachment(outer_kind: bytes, outer: bytes) -> bytes:
+    inner = (b"From: School Office <office@school.example>\r\nSubject: Field trip\r\nMIME-Version: 1.0\r\n"
+             b"Content-Type: text/plain; charset=utf-8\r\n\r\nThe permission slip is due by October 30.\r\n")
+    return (b"From: Lee <lee@x.example>\r\nTo: Sam <sam@example.com>\r\nSubject: Field trip\r\n"
+            b"Date: Mon, 19 Oct 2026 09:00:00 -0700\r\nMessage-ID: <t@x.example>\r\nMIME-Version: 1.0\r\n"
+            b'Content-Type: multipart/mixed; boundary="o"\r\n\r\n'
+            b"--o\r\nContent-Type: " + outer_kind + b"; charset=utf-8\r\n\r\n" + outer + b"\r\n"
+            b'--o\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; filename="trip.eml"\r\n\r\n'
+            + inner + b"--o--\r\n")
+
+
+@pytest.mark.parametrize("outer_kind, outer", [
+    (b"text/plain", b"Can you handle this one? Thanks."),
+    (b"text/html", b"<p>Can you handle this one? Thanks.</p>"),
+])
+def test_a_message_forwarded_as_an_attachment_sits_below_a_forward_divider(outer_kind, outer):
+    # Mail's Forward as Attachment: the attached message was written by someone else, so it is
+    # never this email's own text. Inbox reminders read it as forwarded content; Sent mail and
+    # every other reader stop above it, as they do for a forward written inline.
+    raw = _forward_as_attachment(outer_kind, outer)
+    inbox = extract.parse_raw(raw, 0, reminders=True).body
+    assert inbox.startswith("Can you handle this one? Thanks.")
+    assert extract.FORWARDED_LABEL in inbox
+    assert inbox.index(extract.FORWARDED_LABEL) < inbox.index("The permission slip is due by October 30.")
+    email = extract.parse_raw(raw, 0, reminders=True)
+    item = {"what": "Return the permission slip", "date_phrase": "by October 30",
+            "evidence": "The permission slip is due by October 30."}
+    kept, _ = extract.validate([item], email, tz=TZ, today=date(2026, 10, 26), month_first=True)
+    assert [k["due"] for k in kept] == ["2026-10-30"]
+    assert extract.parse_raw(raw, 0, reminders=True, sent_by_user=True).body == "Can you handle this one? Thanks."
+    assert extract.parse_raw(raw, 0).body == "Can you handle this one? Thanks."
+
+
 def test_an_attached_ics_file_marks_the_email_as_calendar():
     raw = (b"From: a@x.example\r\nSubject: Cancelled: Standup\r\nMIME-Version: 1.0\r\n"
            b'Content-Type: multipart/mixed; boundary="o"\r\n\r\n--o\r\nContent-Type: text/plain\r\n\r\nStandup is off\r\n'

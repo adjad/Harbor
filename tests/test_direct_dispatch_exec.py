@@ -362,6 +362,104 @@ def test_unknown_tool_does_not_kill_the_turn() -> None:
     check("the model was still called", len(client.calls) == 1)
 
 
+_EMPTY_CALENDAR = "Nothing scheduled in the next 2 day(s)."
+_EMPTY_REMINDERS = "Nothing active matches “synthetic errand”."
+
+
+def _sources(monkeypatch, calendar: str, reminders: str, *, mail: str = "",
+             messages: str = "") -> list[str]:
+    read: list[str] = []
+
+    def source(name, text):
+        def fn(**kwargs):
+            read.append(name)
+            return text
+        monkeypatch.setitem(REGISTRY, name, Tool(
+            name, f"synthetic {name}", {"type": "object", "properties": {"days": {"type": "integer"}}},
+            "assistant_read", fn))
+    source("get_upcoming", calendar)
+    source("search_reminders", reminders)
+    source("view_emails", mail)
+    source("view_messages", messages)
+    return read
+
+
+# A required read that was checked and found nothing has answered its part of
+# the request: the model's answer stands, and the other sources still run.
+def test_an_empty_required_read_is_answered_on_the_step_path(monkeypatch) -> None:
+    read = _sources(monkeypatch, "Nothing scheduled in today.", "Pay the synthetic rent (due today)")
+    answer = "You have Pay the synthetic rent due today, and your calendar is empty today."
+    client = ScriptedClient([
+        {"tool_calls": [_tool_call("search_reminders", {}, "r-1")]},
+        {"tool_calls": [_tool_call("get_upcoming", {}, "c-1")]}, {"content": answer}])
+    out, _, _, _ = run([], client=client, tools=["search_reminders", "get_upcoming"], multi_round=True,
+                       required_tool_groups=(frozenset({"search_reminders"}), frozenset({"get_upcoming"})))
+    assert read == ["search_reminders", "get_upcoming"]
+    assert out == answer
+
+
+def test_an_empty_direct_read_lets_the_other_required_source_run(monkeypatch) -> None:
+    read = _sources(monkeypatch, _EMPTY_CALENDAR, "Pay the synthetic rent (due today)")
+    answer = "To do: pay the synthetic rent. Your calendar is clear for the next two days."
+    client = ScriptedClient([
+        {"tool_calls": [_tool_call("search_reminders", {}, "r-1")]}, {"content": answer}])
+    out, _, _, _ = run([("get_upcoming", {"days": 2})], client=client,
+                       tools=["get_upcoming", "search_reminders"], multi_round=True,
+                       required_tool_groups=(frozenset({"get_upcoming"}), frozenset({"search_reminders"})))
+    assert read == ["get_upcoming", "search_reminders"]
+    assert out == answer and len(client.calls) == 2
+
+
+def test_every_required_read_empty_answers_each_source_without_narration(monkeypatch) -> None:
+    read = _sources(monkeypatch, _EMPTY_CALENDAR, _EMPTY_REMINDERS)
+    out, client, _, _ = run([("get_upcoming", {"days": 2}), ("search_reminders", {})],
+                            tools=["get_upcoming", "search_reminders"], multi_round=True,
+                            required_tool_groups=(frozenset({"get_upcoming"}), frozenset({"search_reminders"})))
+    assert read == ["get_upcoming", "search_reminders"]
+    assert out == _EMPTY_CALENDAR + "\n" + _EMPTY_REMINDERS and client.calls == []
+
+
+def test_an_empty_source_for_a_change_still_ends_the_turn(monkeypatch) -> None:
+    # A source feeding a send or a reminder: nothing to build it from.
+    read = _sources(monkeypatch, _EMPTY_CALENDAR, "Pay the synthetic rent (due today)")
+    out, client, _, _ = run([("get_upcoming", {"days": 2})], tools=["get_upcoming"], multi_round=True,
+                            required_tool_groups=(frozenset({"get_upcoming"}), frozenset({"send_message"})))
+    assert read == ["get_upcoming"]
+    assert out == _EMPTY_CALENDAR and client.calls == []
+
+
+def test_an_empty_source_for_a_write_off_the_effect_list_still_ends_the_turn(monkeypatch) -> None:
+    # create_note is a write by its category even though it is not one of the
+    # loop's named effect tools: an empty calendar gives it nothing to save.
+    read = _sources(monkeypatch, _EMPTY_CALENDAR, "Pay the synthetic rent (due today)")
+
+    def create_note(**kwargs):
+        read.append("create_note")
+        return "Created note 'Synthetic agenda'."
+    monkeypatch.setitem(REGISTRY, "create_note", Tool(
+        "create_note", "synthetic create_note", {"type": "object", "properties": {}},
+        "notes_write", create_note))
+    client = ScriptedClient([
+        {"tool_calls": [_tool_call("create_note", {}, "n-1")]}, {"content": "Saved your agenda."}])
+    out, _, _, _ = run([("get_upcoming", {"days": 2})], client=client,
+                       tools=["get_upcoming", "create_note"], multi_round=True,
+                       required_tool_groups=(frozenset({"get_upcoming"}), frozenset({"create_note"})))
+    assert read == ["get_upcoming"]
+    assert out == _EMPTY_CALENDAR and client.calls == []
+
+
+def test_one_empty_source_of_several_still_asks_for_the_others(monkeypatch) -> None:
+    _sources(monkeypatch, _EMPTY_CALENDAR, _EMPTY_REMINDERS, mail="No emails matching 'synthetic Friday'.",
+             messages="Synthetic Dana: Friday works.")
+    client = ScriptedClient([
+        {"tool_calls": [_tool_call("view_emails", {}, "m-1")]}, {"content": "Nothing from Dana."}])
+    run([], client=client, tools=["view_emails", "view_messages"], multi_round=True,
+        required_tool_groups=(frozenset({"view_emails", "view_messages"}),))
+    assert len(client.calls) >= 3
+    nudge = client.calls[2][-1]
+    assert nudge["role"] == "user" and "view_messages" in str(nudge.get("content"))
+
+
 def _run_asserting(test, *, patched: bool = False) -> None:
     """Count a bare-assert test like a check(); a script run has no monkeypatch fixture."""
     with pytest.MonkeyPatch.context() as patcher:
@@ -383,6 +481,13 @@ if __name__ == "__main__":
     _run_asserting(test_strict_private_budget_blocks_repeated_two_source_reads,
                    patched=True)
     _run_asserting(test_generic_direct_read_remains_iterative_without_strict_budget)
+    _run_asserting(test_an_empty_required_read_is_answered_on_the_step_path, patched=True)
+    _run_asserting(test_an_empty_direct_read_lets_the_other_required_source_run, patched=True)
+    _run_asserting(test_every_required_read_empty_answers_each_source_without_narration, patched=True)
+    _run_asserting(test_an_empty_source_for_a_change_still_ends_the_turn, patched=True)
+    _run_asserting(test_an_empty_source_for_a_write_off_the_effect_list_still_ends_the_turn,
+                   patched=True)
+    _run_asserting(test_one_empty_source_of_several_still_asks_for_the_others, patched=True)
     test_call_runs_before_the_first_model_call()
     test_transcript_stays_well_formed()
     test_summary_short_circuits_with_zero_model_calls()

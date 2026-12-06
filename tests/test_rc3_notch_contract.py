@@ -216,11 +216,24 @@ def test_try_again_is_not_offered_for_a_question_that_had_an_attachment():
 def test_try_again_keeps_what_is_in_the_box():
     model = swift("OverlayModel.swift")
     again = region(model, "func tryAgain(_ turn: Turn) {", "\n    }\n")
-    guard = again.index(
-        "guard input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !hasAttachment else {")
+    # Typed text, an attachment, or a file still being read (which has no
+    # attachment yet, and which submit() would cancel) is the person's.
+    found = re.search(r"guard input\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty, !hasAttachment,"
+                      r"\s+attachmentReadTask == nil else \{", again)
+    assert found
     # Checked before the failed exchange is removed or the box is written.
-    assert guard < again.index("turns.removeSubrange(") < again.index("input = question") < again.index("submit()")
+    assert found.start() < again.index("turns.removeSubrange(") < again.index("input = question") < again.index("submit()")
     assert again.count("input = ") == 1
+
+
+def test_a_spoken_question_waits_while_a_file_is_still_being_read():
+    model = swift("OverlayModel.swift")
+    voice = region(model, "func askByVoice(_ text: String) {", "\n    }\n")
+    # Sent at once only into an empty Ask box with no read under way; otherwise
+    # the words wait in the box, and the read goes on.
+    guard = voice.index("guard typed.isEmpty, tab == .ask, attachmentReadTask == nil else {")
+    waits = voice.index('input = typed.isEmpty ? text : typed + " " + text')
+    assert guard < waits < voice.index("submit()")
 
 
 # --- A failed second attachment leaves the first one's chip alone ------------
@@ -349,3 +362,122 @@ def test_a_rule_with_no_limit_says_it_covers_every_action():
     # An empty hint is how the service says the rule is tool-wide.
     grants = (ROOT / "service" / "safety" / "grants.py").read_text()
     assert 'The narrowing key for a grant on this call, or "" for tool-wide.' in grants
+
+
+# --- About you in the setup window reads the profile afresh (KnowYouModel) ---
+
+
+def test_know_you_load_still_reads_only_once():
+    # reload() relies on load() honouring `loaded`; without the guard there is nothing to reset.
+    load = region(swift("KnowYouView.swift"), "func load() async {", "\n    }\n")
+    assert load.splitlines()[1].strip() == "guard !loaded else { return }"
+
+
+def test_know_you_reload_forgets_the_last_read_and_the_ended_flow_then_loads():
+    reload = region(swift("KnowYouView.swift"), "func reload() async {", "\n    }\n")
+    # Never while a save is under way, then forget the last read and the last Done.
+    assert [line.strip() for line in reload.splitlines()[1:]] == [
+        "guard !busy else { return }",
+        "loaded = false",
+        "ended = false",
+        "await load()",
+    ]
+
+
+def test_the_setup_window_reads_about_you_afresh_each_time_it_opens():
+    # The window's model lives as long as Harbor; a once-only load would leave a
+    # reopened window on old answers, and Continue would send them back.
+    setup = swift("FirstRunSetupView.swift")
+    appear = region(setup, ".onAppear {\n            drive(brain)", "\n        }\n")
+    assert "if !qaFixture { Task { await knowYou.reload() } }" in appear
+    assert "knowYou.onClose = {" in appear
+    assert "knowYou.load()" not in setup
+    app = swift("AppDelegate.swift")
+    assert "private lazy var onboardingKnowYou = KnowYouModel(client: client)" in app
+
+
+# --- A scheduled text is announced as gone only when Messages showed it ------
+
+
+def test_a_scheduled_send_result_reads_what_messages_showed():
+    # service/assistant/scheduler.py forwards Messages' reading as `delivery`;
+    # only "sent" or "delivered" means the text went out (as Ask's send_message says).
+    model = swift("OverlayModel.swift")
+    case = region(model, 'case "scheduled_send_result":', 'case "scheduled_send_missed":')
+    assert 'delivery: ev.str("delivery")' in case
+    assert "await post(title: notice.title, body: notice.body)" in case
+    assert 'post(title: "' not in case  # the wording is the helper's alone
+    notice = region(model, "nonisolated static func scheduledSendNotice(", "\n    }\n")
+    gone = notice.index('if kind == "Email" || delivery == "delivered" || delivery == "sent" {')
+    handed = notice.index('"📨 Scheduled text handed to Messages"')
+    assert notice.index("guard ok else {") < gone < notice.index("went out.") < handed
+    assert "was handed to Messages, but delivery isn't confirmed yet." in notice[handed:]
+    scheduler = (ROOT / "service" / "assistant" / "scheduler.py").read_text()
+    assert 'result["delivery"] = delivery' in scheduler
+
+
+# --- A spoken question sent with an attachment is answered aloud -------------
+
+
+def test_a_spoken_question_with_an_attachment_is_still_known_as_spoken():
+    # The transcript keeps "<question> <marker>" (start()), and askByVoice
+    # remembers the bare question; the marker comes off before they are matched.
+    model = swift("OverlayModel.swift")
+    answered = region(model, "private func answered(_ text: String, question: String?, isError: Bool) {", "\n    }\n")
+    assert "voicePrompts.firstIndex(of: QueuedPrompt.withoutHistoryMarker(question))" in answered
+    queue = swift("PromptQueue.swift")
+    strip = region(queue, "static func withoutHistoryMarker(_ text: String) -> String {", "\n    }\n")
+    assert 'historyMarkers.first(where: { text.hasSuffix(" " + $0) })' in strip
+    # Ask's ↑ recall drops the marker by the same rule.
+    recall = swift("AskRecall.swift")
+    assert "QueuedPrompt.withoutHistoryMarker(text)" in recall
+
+
+# --- Added to Day survives a relaunch (the plan's added_to_day) --------------
+
+
+def test_added_to_day_reads_the_plans_word_behind_the_local_mark():
+    # The local mark is memory only; the service's added_to_day, for the ask it
+    # was made on, is what holds after a relaunch, as `done` does for a check-off.
+    cards = swift("ProactiveCards.swift")
+    assert ("func isAddedToDay(_ todo: ProactiveTodo) -> Bool { BriefTodoMark.state(addedMarks[todo.id], of: todo, "
+            "plan: todo.addedToDay) }") in cards
+    models = swift("ProactiveModels.swift")
+    todo = region(models, "struct ProactiveTodo: Decodable, Equatable, Identifiable {", "\n}\n")
+    assert "case added_to_day" in todo
+    assert "addedToDay = c.lenient(.added_to_day, Bool.self) ?? false" in todo
+
+
+# --- A fired card stays while its question or warning shows ------------------
+
+
+def test_a_fired_card_is_kept_from_before_the_send_until_its_question_or_warning_is_done():
+    # The service drops a fired card and says "changed" at once, so the plan can
+    # lose the card before the fire's answer arrives: it is kept from the send on.
+    cards = swift("ProactiveCards.swift")
+    fire = region(cards, "func fire(_ card: ProactiveCard, today: TodayModel) async {", "\n    }\n")
+    sending = fire.index("fires[card.id] = .sending")
+    keep = fire.index("kept[card.id] = BriefKeptCard(card: card, listed:")
+    post = fire.index("try await post(")
+    assert sending < keep < post
+    # Every way out lets it go, but the question, which waits for an answer, and
+    # the calendar warning, which waits a few seconds to be read.
+    assert "defer { if !keepShown { withAnimation(.easeOut(duration: 0.2)) { _ = kept.removeValue(forKey: card.id) } } }" in fire
+    failed = region(fire, "if outcome.eventFailed {", "\n            }\n")
+    assert "try? await Task.sleep(for: .seconds(8))" in failed
+    assert "keepShown" not in failed
+    asked = region(fire, "if let kind = await ActForConsent.kindToAsk(", "\n            }\n")
+    assert "keepShown = true" in asked
+    answer = region(cards, "func answerConsent(_ card: ProactiveCard, yes: Bool, today: TodayModel) async {", "\n    }\n")
+    assert answer.index("hidden.insert(card.id)") < answer.index("kept.removeValue(forKey: card.id)")
+
+
+def test_the_brief_draws_the_kept_cards_the_plan_dropped():
+    cards = swift("ProactiveCards.swift")
+    assert "@Published private(set) var kept: [String: BriefKeptCard] = [:]" in cards
+    live = region(cards, "private func liveCards(_ shown: ProactiveState) -> [ProactiveCard] {", "\n    }\n")
+    assert ("BriefKeptCard.merged(shown.cards, kept: Array(actions.kept.values), "
+            "belongs: { shown.belongs($0.account, to: chosen) })") in live
+    assert "!actions.hidden.contains(card.id)" in live
+    models = swift("ProactiveModels.swift")
+    assert "struct BriefKeptCard: Equatable {" in models

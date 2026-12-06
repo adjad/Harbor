@@ -486,6 +486,21 @@ enum MailMemoryReaderRegression {
                   "imap://A/Trashed%20ideas", "imap://A/Trash/Old", "imap://A/Binder", "imap://A/Draftsmen", "imap://Trash", ""] {
             check(!MailMemoryReader.isHiddenMailbox(url: u), "not hidden: \(u)")
         }
+        // Gmail and Exchange name Trash, Junk and Drafts in the account's language.
+        for u in ["imap://A/%5BGmail%5D/Corbeille", "imap://A/%5BGmail%5D/Entw%C3%BCrfe", "ews://A/Gel%C3%B6schte%20Elemente",
+                  "ews://A/Junk-E-Mail", "ews://A/%C3%89l%C3%A9ments%20supprim%C3%A9s", "imap://A/%5BGmail%5D/Brouillons",
+                  "ews://A/Courrier%20ind%C3%A9sirable", "imap://A/%5BGmail%5D/Papelera", "imap://A/%5BGmail%5D/Borradores",
+                  "imap://A/%5BGmail%5D/Lixeira", "ews://A/Itens%20Exclu%C3%ADdos", "imap://A/%5BGmail%5D/Cestino",
+                  "imap://A/%5BGmail%5D/Bozze", "imap://A/%5BGmail%5D/Prullenbak", "ews://A/Verwijderde%20items",
+                  "imap://A/%5BGmail%5D/Papperskorgen", "ews://A/Skr%C3%A4ppost", "imap://A/%5BGmail%5D/Kladder",
+                  "imap://A/CORBEILLE", "imap://A/TRASH"] {
+            check(MailMemoryReader.isHiddenMailbox(url: u), "hidden in another language: \(u)")
+        }
+        for u in ["imap://A/Projects/Corbeille%20Studio", "imap://A/Papierkorb%20alt", "imap://A/Bozze/2025",
+                  "imap://A/Lixo%20antigo", "imap://A/Kladde", "imap://A/Concepts", "imap://A/%5BGmail%5D/Gesendet",
+                  "ews://W/%C3%89l%C3%A9ments%20envoy%C3%A9s"] {
+            check(!MailMemoryReader.isHiddenMailbox(url: u), "not hidden in another language: \(u)")
+        }
         check(MailMemoryReader.likePattern("50%_off\\") == "%50\\%\\_off\\\\%", "LIKE terms are escaped")
 
         // Fixture mail folder: one Gmail account, hidden folders, labels, files on disk.
@@ -609,6 +624,27 @@ enum MailMemoryReaderRegression {
         check(names(listing(["terms": [], "rfc_ids": ["<a@x>", "<b@x>"]])).count == 4, "several rfc_ids")
         check(names(listing(["terms": [], "rfc_ids": ["<nope@x>"]])).isEmpty, "unknown rfc_id: nothing")
         check(names(listing(["terms": [], "rfc_ids": ["<a@x>' OR '1'='1"]])).isEmpty, "rfc_ids are bound")
+        // The service sends RFC ids casefolded; Mail keeps a header as written ("<AbC-1@Example.test>").
+        let mixedCase = makeDB("attachmentcase", """
+        CREATE TABLE mailboxes (ROWID INTEGER PRIMARY KEY, url TEXT);
+        CREATE TABLE messages (ROWID INTEGER PRIMARY KEY, date_received REAL, mailbox INTEGER, global_message_id INTEGER);
+        CREATE TABLE message_global_data (ROWID INTEGER PRIMARY KEY, message_id_header TEXT);
+        CREATE TABLE attachments (ROWID INTEGER PRIMARY KEY, message INTEGER, attachment_id TEXT, name TEXT);
+        INSERT INTO mailboxes VALUES (1, 'imap://GM/INBOX');
+        INSERT INTO message_global_data VALUES (1, '<AbC-1@Example.test>'), (2, 'Bare-2@Example.test'), (3, '<low@x>');
+        INSERT INTO messages VALUES (1, \(now - 60), 1, 1), (2, \(now - 120), 1, 2), (3, \(now - 180), 1, 3);
+        INSERT INTO attachments VALUES (1, 1, '1', 'plan.pdf'), (2, 2, '1', 'bare.pdf'), (3, 3, '1', 'low.pdf');
+        """)
+        let foldedIDs = ["abc-1@example.test", "<abc-1@example.test>", "bare-2@example.test", "<bare-2@example.test>",
+                         "low@x", "<low@x>"]
+        let caseRows = (try? MailMemoryReader.attachmentRows(dbPath: mixedCase, terms: [], since: 0, until: 0, rfcIDs: foldedIDs,
+                                                             limit: 10, onDisk: { _, _, _ in nil }))?.0 ?? []
+        check(caseRows.map { $0["name"] as? String ?? "" } == ["plan.pdf", "bare.pdf", "low.pdf"],
+              "rfc_ids match a header whatever its case: \(caseRows)")
+        let otherRows = (try? MailMemoryReader.attachmentRows(dbPath: mixedCase, terms: [], since: 0, until: 0,
+                                                              rfcIDs: ["abc-2@example.test", "<abc-2@example.test>"],
+                                                              limit: 10, onDisk: { _, _, _ in nil }))?.0
+        check(otherRows?.isEmpty == true, "another id still matches nothing: \(otherRows ?? [])")
         let few = listing(["terms": [], "limit": 3])
         check(names(few).count == 3 && few["capped"] as? Bool == true, "limit caps and says so")
         let exact = listing(["terms": [], "limit": 8])
@@ -666,6 +702,20 @@ enum MailMemoryReaderRegression {
         check(MailMemoryReader.attachmentFile(emlxPath: emlxPath, versionDirectory: version, rowid: 10,
                                               attachmentID: "1", name: "..") == nil, "a directory is never a file")
 
+        // A listing reads the .emlx map again (at most once per rebuildInterval), not only the
+        // first time: a message Mail saved after the first listing is found on disk.
+        let relisting = makeReader(attRoot, rebuildInterval: 0)
+        func sentOnDisk() -> Bool? {
+            let reply = relisting.1.ask(relisting.0, attachmentsRequest(["terms": ["sent"]]))
+            let rows = reply["rows"] as? [[String: Any]] ?? []
+            return rows.first(where: { $0["name"] as? String == "sent.pdf" })?["on_disk"] as? Bool
+        }
+        check(sentOnDisk() == false, "before Mail saves the message: not on disk")
+        try emlx("\(store)/Messages/19.emlx", "Subject: Sent\r\n\r\ny")
+        try put("19/1/sent.pdf", Data("SENT".utf8))
+        check(sentOnDisk() == true, "a message saved after the first listing is on disk in the next one")
+        try FileManager.default.removeItem(atPath: "\(store)/Messages/19.emlx")
+        try FileManager.default.removeItem(atPath: "\(store)/Attachments/19")
 
         // MARK: Archive search (kind "archive_search"): mail outside the Inbox and Sent, headers only
 

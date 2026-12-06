@@ -161,6 +161,7 @@ enum ResearchLibraryChecks {
         await steeringStaysWithItsJob()
         await failedDomainUpdateIsExplained()
         await completionWinsOverDelayedPause()
+        await planEditsStayWithinWhatTheServiceKeeps()
         runClockCountsOnlyRunningTime()
         await elapsedChipIgnoresPlanAge()
         exportIsOwnerOnly()
@@ -350,6 +351,35 @@ enum ResearchLibraryChecks {
         await wait("successful deletion dismisses") { dismissed }
         check(selected.phase == .idle && selected.jobId.isEmpty, "successful deletion clears selected job")
         await open(model, "complete")
+    }
+
+    /// The service researches at most six questions and shortens one over 400
+    /// characters, so the editor refuses those plans before anything is sent.
+    static func planEditsStayWithinWhatTheServiceKeeps() async {
+        let two = ["Where do hermit crabs find shells?", "What do anemones eat?"]
+        let six = (1...6).map { "Which tide pool animal number \($0) is most common?" }
+        check(ResearchModel.planProblem(objective: "Tide pools", questions: two) == nil, "two questions send")
+        check(ResearchModel.planProblem(objective: "Tide pools", questions: two + ["", "  "]) == nil,
+              "blank rows are left out")
+        check(ResearchModel.planProblem(objective: "Tide pools", questions: six) == nil, "six questions send")
+        check(ResearchModel.planProblem(objective: "Tide pools", questions: six + ["One more?"]) != nil,
+              "a seventh question is refused")
+        let long = String(repeating: "tide ", count: 81)
+        let longProblem = ResearchModel.planProblem(objective: "Tide pools", questions: [two[0], long]) ?? ""
+        check(longProblem.contains("Subquestion 2"), "an over-long question is named")
+        let spaced = String(repeating: "tide  ", count: 70)
+        check(ResearchModel.planProblem(objective: "Tide pools", questions: [two[0], spaced]) == nil,
+              "spaces the service collapses are not counted")
+        check(ResearchModel.planProblem(objective: " ", questions: two) != nil, "an empty objective is refused")
+        let client = FixtureResearchClient(data)
+        let model = ResearchModel(client: client)
+        await open(model, "awaiting_approval")
+        model.subquestions = six + ["One more?"]
+        model.start()
+        await settle()
+        check(!client.actions.contains(where: { $0.1 == "save" }) && !model.errorText.isEmpty
+              && model.phase == .awaitingApproval, "a refused plan is never sent")
+        await cleanup(model, client)
     }
 
     static func steeringStaysWithItsJob() async {

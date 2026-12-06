@@ -186,6 +186,49 @@ def test_an_unchanged_brief_is_not_judged_or_drafted_again(store):
     assert [(c["id"], c["action"]["draft"]) for c in cards(store)] == shown
 
 
+class LeavesBeforeADraft(Counting):
+    """Answers until `gone`; then a reply's words come back as None, as when the model is
+    unloaded after the judge answered and before a card's reply is drafted."""
+    gone = False
+
+    async def __call__(self, system, material, abort, tokens):
+        if self.gone and "You write a short reply" in system:
+            self.calls["draft"] += 1
+            return None
+        return await super().__call__(system, material, abort, tokens)
+
+
+def test_the_model_leaving_before_a_draft_keeps_the_drafts_already_shown(store):
+    model = LeavesBeforeADraft()
+    texts_to = lambda item: "+15551234567"  # noqa: E731
+    run(store, model, items_for(), resolve=texts_to)
+    first = store.state()
+
+    def drafts():
+        return {c["sources"][0]["who"]: (c["action"].get("draft_source"), c["action"]["draft"])
+                for c in cards(store)}
+    assert drafts() == {"Mom": ("model", model.draft), "Sam Lee": ("model", model.draft)}
+    # Ann writes; the judge answers, then the model is gone before her reply is drafted.
+    model.gone = True
+    with_ann = items_for(texts=mom_texts(extra_before=[(NOW - 900, "Ann", "Ann: can you call me tonight?")]))
+    result = run(store, model, with_ann, now=NOW + 60, resolve=texts_to)
+    shown = drafts()
+    assert shown["Mom"] == ("model", model.draft) and shown["Sam Lee"] == ("model", model.draft), \
+        "the model's drafts already shown were replaced by templates"
+    assert shown["Ann"][0] == "template"
+    # Not a Brief the model wrote: the build stays due.
+    state = store.state()
+    assert result["model"] is False and state["model"] is False
+    assert state["model_as_of"] == first["model_as_of"] and state["build_at"] == first["build_at"]
+    # The model is back two minutes on: Ann's reply is drafted, and only hers.
+    model.gone = False
+    written = model.calls["draft"]
+    result = run(store, model, with_ann, now=NOW + 180, resolve=texts_to)
+    assert result["model"] is True and model.calls["draft"] == written + 1
+    assert drafts() == {"Mom": ("model", model.draft), "Sam Lee": ("model", model.draft),
+                        "Ann": ("model", model.draft)}
+
+
 def test_new_mail_still_reaches_the_model(store):
     model = Counting()
     run(store, model, items_for(texts=[]))
@@ -562,6 +605,51 @@ def test_an_add_to_day_covers_only_the_ask_it_was_made_for(store):
     assert added() == [False], "the new ask arrived already added to Day"
     store.mark_added_to_day(todo["id"], "task-2", now=NOW + 60)
     assert added(NOW + 120) == [True]
+
+
+class DayTasks:
+    """The Day plan's task table, as executor.add_to_day and the to-do route use it."""
+
+    def __init__(self):
+        self.tasks = {}
+        self.made = 0
+
+    def today_save_task(self, values):
+        self.made += 1
+        task = {**values, "id": f"task-{self.made}"}
+        self.tasks[task["id"]] = task
+        return task
+
+    def today_task(self, task_id):
+        return self.tasks.get(task_id)
+
+
+def test_add_to_day_again_for_the_same_ask_answers_with_the_task_it_made(store, client, monkeypatch):
+    """A second Add to Day for an ask already added (a Brief that relaunched before it read
+    added_to_day, a double tap) answers with the task it made, not a copy on the Day plan.
+    Someone writing again is a new ask, and a task deleted from Day can be added again."""
+    from service.assistant import store as assistant_store_mod
+    day = DayTasks()
+    monkeypatch.setattr(assistant_store_mod, "assistant_store", day)
+    model = Counting()
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST]), force=True)
+    todo = next(t for t in cycle.snapshot()["todos"] if t["who"] == "Mom")
+    path = f"/assistant/proactive/todos/{todo['id']}"
+    first = client.post(path, json={"add_to_day": True}).json()
+    again = client.post(path, json={"add_to_day": True}).json()
+    assert first["ok"] is True and again["ok"] is True and again["task_id"] == first["task_id"]
+    assert list(day.tasks) == [first["task_id"]]
+    assert [t["added_to_day"] for t in cycle.snapshot()["todos"] if t["who"] == "Mom"] == [True]
+    # Deleted from Day since: added again.
+    del day.tasks[first["task_id"]]
+    readded = client.post(path, json={"add_to_day": True}).json()
+    assert readded["ok"] is True and readded["task_id"] != first["task_id"] and list(day.tasks) == [readded["task_id"]]
+    # Mom writes again: a new ask, not yet added.
+    run(store, model, items_for(rows=[], texts=[MOM_FIRST, MOM_AGAIN]), force=True)
+    assert [t["added_to_day"] for t in cycle.snapshot()["todos"] if t["who"] == "Mom"] == [False]
+    newer = client.post(path, json={"add_to_day": True}).json()
+    assert newer["ok"] is True and newer["task_id"] not in (first["task_id"], readded["task_id"])
+    assert len(day.tasks) == 2
 
 
 def test_a_reply_whose_calendar_hold_fails_says_so_in_its_result(store):
