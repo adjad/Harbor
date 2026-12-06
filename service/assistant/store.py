@@ -927,7 +927,8 @@ class AssistantStore:
     # already have run: the app was interrupted, the save returned no identity, or the save
     # threw (today's receipt reads every one of these as unknown). A capture retries a
     # "failed" create under a new generation (outbox._request), so these must never read
-    # as failed: the event may exist, and a retry could add it twice.
+    # as failed: the event may exist, and a retry could add it twice. Defensive only: no
+    # shipped build wrote these strings on a capture's id (they predate the capture path).
     _UNCERTAIN_LEGACY_CREATE = ("Harbor was interrupted; native Calendar outcome is unknown",
                                 "Wisp was interrupted; native Calendar outcome is unknown",
                                 "Calendar saved but returned no identity; check before retrying")
@@ -952,7 +953,8 @@ class AssistantStore:
                 if not isinstance(result, dict):
                     continue
                 if "status" in result:
-                    # An earlier run of this migration read one of these as failed: correct it.
+                    # Stamped failed already, by this migration or by the app's own
+                    # terminalResult (which reads a statusless ok:false as failed).
                     if not (result["status"] == "failed" and self._uncertain_legacy_create(row["kind"], result)):
                         continue
                     result = {k: v for k, v in result.items() if k != "status"}
