@@ -1,7 +1,7 @@
 """Save memory: give back the resident chat model's memory while Harbor isn't being used.
 
-The chat model (Gemma E4B, every text role) takes 5.5 GB of wired memory that
-macOS can't compress or swap, so other apps get squeezed instead. Measured on
+The chat model (Gemma, every text role; E4B takes 5.5 GB of wired memory, the E2B on 8 GB
+Macs less) is memory that macOS can't compress or swap, so other apps get squeezed instead. Measured on
 the M5 Pro, 2026-10-30, with Gemma the only model on the engine:
 
     situation                                   first token
