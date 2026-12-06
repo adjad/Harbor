@@ -9,6 +9,7 @@ the answer is right even while the model is still loading on a first launch.
 """
 from __future__ import annotations
 
+import re
 import asyncio
 import os
 import sys
@@ -279,6 +280,8 @@ def test_the_ask_shortcut_is_named_as_the_default_the_person_can_change(monkeypa
     assert "a shortcut that already uses ⇧ has none" in harbor_about.howto("how do I ask by voice?")
     for text in (harbor_about.overview(), harbor_about.identity(), mo.ASK_CAPABILITY_HINT):
         assert "Settings › General" in text.replace("**", "")
+        # A shortcut that already holds ⇧ has no voice key (GlobalHotKey.swift).
+        assert re.search(r"already (uses|has) ⇧ has (no voice key|none)", text), text[:80]
 
 
 def test_howto_points_at_settings_google_only_when_it_can_be_used(monkeypatch):

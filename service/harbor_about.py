@@ -661,7 +661,8 @@ def overview() -> str:
     out += ["",
             "**Where things are**",
             "- Press ⌥ Space to ask me from anywhere, or ⌥⇧Space to ask out loud. If you picked "
-            "another Ask shortcut in Settings › General, use it (with ⇧ added for voice).",
+            "another Ask shortcut in Settings › General, use it (with ⇧ added for voice; a "
+            "shortcut that already uses ⇧ has no voice key).",
             "- Type / in Ask to see shortcuts, like /today and /report.",
             "- Brief and Day are the tabs next to Ask: a summary of what's new, and your plan for today.",
             "- Getting to know you (type /about) tells me your name and what matters to you, "
@@ -701,8 +702,9 @@ def identity() -> str:
            "",
            "Open me any time with **⌥Space** (or the shortcut you picked in **Settings › General**) "
            "or by moving the pointer to the notch. Ask me anything "
-           "(press **⌥⇧Space** to ask out loud), check **Brief** for your day at a glance, or **Day** "
-           "for today's timeline."]
+           "(press **⌥⇧Space** to ask out loud, unless you picked another Ask shortcut: voice is it "
+           "plus ⇧, and a shortcut that already uses ⇧ has none), check **Brief** for your day "
+           "at a glance, or **Day** for today's timeline."]
     if name:
         out += ["", f"And you're {name}: you told me in Getting to know you. Type **/about** to change it."]
     else:
