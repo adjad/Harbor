@@ -170,7 +170,8 @@ The full policy is [PRIVACY.md](PRIVACY.md). In short:
   from Google, for 90 days. Nothing is trained on it, nothing in it is sent anywhere, and it is not
   used to train any model shared with anyone else. Turn it off in Settings › Advanced › Privacy and
   data.
-- **Every action** Harbor takes is appended to `~/.moe/audit.jsonl`.
+- **Tool actions** the assistant takes, and each message you confirm from a draft card, are appended to
+  `~/.moe/audit.jsonl`. Text me texts and the events Day's calendar sync writes are not in it.
 - **"Report a Problem"** builds a file you save yourself. Nothing is uploaded.
 
 What can leave the Mac:

@@ -948,3 +948,10 @@ def test_a_skipped_stage_does_not_stop_the_next_one(home, monkeypatch):
     assert bridge.calls[0]["text"] == "Harbor: Call the dentist starts in 9 min"
     # Once one stage was sent, no further stage of that item is queued.
     assert text_me.offer_reminder({**meeting, "stage": "T-10m"}, now=NOW + 1300) is False
+
+
+def test_the_readme_does_not_claim_every_action_is_in_the_audit_log():
+    # Text me sends and Day's calendar writes leave no audit line, so the README says what does.
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    assert "**Every action** Harbor takes" not in readme
+    assert "Text me texts and the events Day's calendar sync writes are not in it" in readme
