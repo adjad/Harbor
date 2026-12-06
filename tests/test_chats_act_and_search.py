@@ -325,7 +325,9 @@ def test_discord_channels_and_whatsapp_groups_are_never_read_for_acting():
     assert found == set()
 
 
-def test_slack_dms_whatsapp_dms_id_mentions_and_replies_in_the_owners_thread_are_read():
+def test_slack_dms_whatsapp_dms_and_id_mentions_are_read_but_not_a_reply_in_the_owners_thread():
+    # The add_chats yes names a direct message and a message that @mentions the owner. A reply in a
+    # thread the owner started, from anyone in the channel, names neither: it is shown, never acted on.
     root = f"{NOW - 900:.6f}"
     thread = f"https://example-team.slack.com/archives/C100/p1?thread_ts={root}&cid=C100"
     records = [
@@ -335,10 +337,40 @@ def test_slack_dms_whatsapp_dms_id_mentions_and_replies_in_the_owners_thread_are
         slack("Draft is up", channel="C100", sender="Robin Vale", direction="out", ago=900),
         slack(f"Review session {WHEN}?", channel="C100", sender="Ari Moss", ago=500, url=thread),
         slack(f"Team lunch {WHEN}", channel="C100", sender="Ari Moss", ago=400),
+        slack(f"<owner> and the review {WHEN}?", channel="C100", sender="Lee Fox", ago=300, url=thread,
+              mentions_owner=True),
     ]
     records[3] = ChatMessage(**{**records[3].to_dict(), "message_id": f"C100:{root}"})
     found = chat_attention.addressed(records)
-    assert found == {records[0].message_id, records[1].message_id, records[2].message_id, records[4].message_id}
+    assert found == {records[0].message_id, records[1].message_id, records[2].message_id, records[6].message_id}
+
+
+def test_an_unmentioned_reply_in_the_owners_thread_adds_nothing(tmp_path):
+    root = f"{NOW - 900:.6f}"
+    thread = f"https://example-team.slack.com/archives/C100/p1?thread_ts={root}&cid=C100"
+    own = slack("Who is running the planning session?", channel="C100", sender="Robin Vale",
+                direction="out", ago=900)
+    own = ChatMessage(**{**own.to_dict(), "message_id": f"C100:{root}"})
+    connect([own, slack(f"The planning session is {WHEN}, see you there", channel="C100",
+                        sender="Ari Moss", ago=500, url=thread)], None)
+    out, writers, _ = step(tmp_path, sources.chat_items(NOW))
+    assert writers.calls == [] and out["added"] == []
+    # Still shown in Needs you and the Brief, which only show.
+    assert [i.sender for i in chat_attention.items(NOW)] == ["Ari Moss"]
+
+
+def test_the_chats_yes_names_only_what_auto_add_reads():
+    # acting.ACTIONS is what a yes is given to: it names DMs on Slack and WhatsApp and a Slack
+    # message that @mentions the owner, and nothing addressed() never reads.
+    words = acting.ACTIONS["add_chats"]
+    assert "WhatsApp or Slack direct message" in words
+    assert "Slack group or channel message" in words and "@mentions you" in words
+    assert "Discord" not in words and "Discord" not in acting.SHORT["add_chats"]
+    from service import harbor_about
+    from unittest import mock
+    with mock.patch.object(harbor_about, "_auto_add_chats", return_value=True):
+        full, _short = harbor_about._auto_add_lines()
+    assert "Discord" not in full and "@mentions you" in full
 
 
 # -- Ask: the same masking and own-source handling as Messages ---------------------------------

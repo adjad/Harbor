@@ -1789,7 +1789,7 @@ def chat_items(now: float | None = None, *, own: str | None = None,
       nothing else; the selection is checked again here.
     - Only lines written to the owner (chat_attention.addressed): a Slack or WhatsApp
       DM's incoming lines; in a Slack group or channel, a line whose mention markup names
-      the owner's account id, or a reply in their thread. Never a Discord channel or a
+      the owner's account id (not a reply in their thread that doesn't). Never a Discord channel or a
       WhatsApp group, never a bot. Other people's chatter is never read. The owner's own lines are kept,
       so a plain "yes" after a date still counts as handled (autoadd._confirmed).
     - Who wrote a line is the platform's own sender field (line_who), never a name in the text.

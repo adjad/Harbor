@@ -31,7 +31,7 @@ nothing without loading an adapter.
 Acting for the owner (service/proactive/autoadd.py) reads only what
 `addressed` returns, through proactive.sources.chat_items: a Slack or WhatsApp
 DM's incoming lines, and a Slack group or channel line that mentions the owner's
-account id or replies in their thread. It only adds events and deadlines, under its own yes
+account id. It only adds events and deadlines, under its own yes
 (acting "add_chats"). Follow-ups, holds and drafts never read chats, and
 proactive.sources.collect does not include them.
 """
@@ -163,17 +163,15 @@ def addressed(messages) -> set[str]:
     - A Slack or WhatsApp DM: every incoming line from a person.
     - A Slack group or channel: only a line whose own mention markup names the owner's
       account id (ChatMessage.mentions_owner, never a name in the text, so a lookalike
-      name counts for nothing), or a reply in a thread the owner started or wrote in.
+      name counts for nothing). A reply in the owner's thread that doesn't mention them
+      is shown (`items`), never read here: the "add_chats" yes doesn't name it.
     - Never a Discord channel (Harbor reads Discord as a bot and does not know the
-      owner's own Discord id) or a WhatsApp group (its mentions carry no account id).
+      owner's own Discord id) or a WhatsApp group (Harbor doesn't know the owner's own
+      WhatsApp number, which is how a mention there names them).
     - Never an app or bot: Slack and Discord drop bot, app and webhook messages as they
       read them; Slackbot and Harbor's own Discord bot are left out here too.
     - Never noise (sign-in codes, promotions)."""
     from service.tools.imessage_tools import is_summary_noise_message
-    owner_threads: dict[str, set[str]] = {}
-    for m in messages:
-        if m.direction == "out" and m.platform == "slack":
-            owner_threads.setdefault(m.channel_id, set()).add(_thread(m) or m.message_id.rpartition(":")[2])
     out = set()
     for m in messages:
         body = " ".join(str(m.text or "").split())
@@ -185,10 +183,7 @@ def addressed(messages) -> set[str]:
             if m.platform in ("slack", "whatsapp"):
                 out.add(m.message_id)
             continue
-        if m.platform != "slack":
-            continue
-        thread = _thread(m)
-        if m.mentions_owner is True or (thread and thread in owner_threads.get(m.channel_id, set())):
+        if m.platform == "slack" and m.mentions_owner is True:
             out.add(m.message_id)
     return out
 

@@ -1157,11 +1157,12 @@ picked chat on Calendar or Reminders, the same way it does from a text.
   - a Slack group or channel: only a line whose own mention markup names the
     owner's account id (`ChatMessage.mentions_owner`, set by the Slack adapter
     from `<@id>`, never from a name in the text, so a typed name or a lookalike
-    display name counts for nothing), or a reply in a thread the owner started
-    or wrote in;
+    display name counts for nothing). A reply in a thread the owner started or
+    wrote in that doesn't mention them is shown in Needs you and the Brief but
+    never acted on: the `add_chats` yes names only DMs and @mentions;
   - never a Discord channel (Harbor reads Discord as a bot and does not know the
-    owner's Discord id) and never a WhatsApp group (its mentions carry no
-    account id);
+    owner's Discord id) and never a WhatsApp group (a mention there is the
+    person's number, and Harbor doesn't know the owner's own);
   - never an app or a bot: Slack and Discord drop bot, app and webhook messages
     as they read them, and Slackbot and Harbor's own Discord bot are left out
     here too.

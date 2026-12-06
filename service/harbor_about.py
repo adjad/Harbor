@@ -374,8 +374,9 @@ def _auto_add_more() -> tuple[bool, bool]:
 
 
 def _auto_add_chats() -> bool:
-    """Whether the yes names "add_chats" (acting.ACTIONS): autoadd adds from a message
-    written to the owner in a picked WhatsApp, Slack or Discord chat. Unreadable: no."""
+    """Whether the yes names "add_chats" (acting.ACTIONS): autoadd adds from a picked
+    WhatsApp or Slack DM, or a picked Slack chat's message that @mentions the owner.
+    Unreadable: no."""
     try:
         from service.proactive import acting
         return acting.enabled("add_chats")
@@ -396,7 +397,8 @@ def _auto_add_lines() -> tuple[str, str]:
                   "an email from someone you know that Google verified")
         short = "an iMessage, a text, a group chat or a verified email"
     if _auto_add_chats():
-        source += ", or a message written to you in a WhatsApp, Slack or Discord chat you picked"
+        source += (", or a WhatsApp or Slack direct message, or a Slack message that @mentions you, "
+                   "in a chat you picked")
         short += " or a picked chat"
     tail = ("For any other date in an email I show a card and wait for your tap." if email else
             "For a date in an email I show a card and wait for your tap.")
