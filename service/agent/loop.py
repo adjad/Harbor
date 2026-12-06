@@ -3613,12 +3613,14 @@ async def run_agent(
             from dataclasses import replace
             outcome = replace(outcome, status="succeeded")
         from service.tools.registry import not_done_receipt
-        if (outcome.status == "needs_input" and not planned and not denied
-                and not_done_receipt(get_tool(name), result)):
-            # The tool's proven "Which one?" before any write: what the person
-            # reads is its question, as _stopped_text says it, not a failure.
+        if (not planned and not denied and not_done_receipt(get_tool(name), result)
+                and (outcome.status == "needs_input"
+                     or (name == "update_reminder" and result.question))):
+            # The tool's proven "Which one?" before any write, or its own question
+            # ("What time today should it be due?"): what the person reads is its
+            # question, as _stopped_text says it, not a failure.
             from dataclasses import replace
-            outcome = replace(outcome, facts={
+            outcome = replace(outcome, status="needs_input", facts={
                 **outcome.facts, "question": result.question or _user_facing_failure(result)})
         if model_led_discovery and str(result).startswith((
                 "(error: Action was attempted but", "(error: Action did not return a verified")):
@@ -3710,8 +3712,9 @@ async def run_agent(
         every tool in its group came back empty, so another source is still tried."""
         return _reads_only and bool(group) and group <= tools_read_empty
 
-    def _unmet_group() -> frozenset[str] | None:
-        covered = tools_answered | waived_tools
+    def _unmet_group(asked: frozenset[str] = frozenset()) -> frozenset[str] | None:
+        """`asked`: tools that stopped on their own question to the person."""
+        covered = tools_answered | waived_tools | asked
         return next((group for group in required_tool_groups
                      if not (group & covered) and not _read_empty(group)), None)
 
@@ -3772,7 +3775,11 @@ async def run_agent(
             return ("Dry run only — planned update_reminder. No message, email, reminder, "
                     "file, calendar item, or setting was changed.")
         receipts = []
-        incomplete = _unmet_group() is not None
+        # A required update that asked the person a question is waiting on
+        # their answer, not left undone.
+        asked = any(outcome.status == "needs_input" and outcome.facts.get("question")
+                    for _, outcome in actions)
+        incomplete = _unmet_group(frozenset({"update_reminder"}) if asked else frozenset()) is not None
         for _, outcome in actions:
             if outcome.status == "succeeded" and outcome.text.startswith("Reminder updated:"):
                 receipts.append(outcome.text)
