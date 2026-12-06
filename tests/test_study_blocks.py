@@ -226,6 +226,17 @@ def test_unchanged_event_still_undoes_through_the_bridge(env, monkeypatch):
     assert client.post(f"/study/blocks/{BID}/undo", json={}).json()["status"] == "succeeded" and calls["delete"]
 
 
+def test_after_an_undo_adding_again_books_with_a_new_key(env, monkeypatch):
+    # The Calendar bridge keeps each capture key's first result: the old key would hand back the
+    # deleted event and book nothing.
+    client, store, calls = _booked(env, monkeypatch, FRESH, {"EVT-1": (BLOCK["start"], BLOCK["end"], BLOCK["title"])})
+    assert client.post(f"/study/blocks/{BID}/undo", json={}).json()["status"] == "succeeded" and calls["delete"]
+    assert BID not in store.meta(blocks_api.META, {})
+    client.post(f"/study/blocks/{BID}/add", json={"day": DAY, "timezone": TZ})
+    keys = [p["capture_key"] for p in calls["create"]]
+    assert keys == [f"capture:study:{BID}:{DAY}", f"capture:study:{BID}:{DAY}:1"]
+
+
 def test_day_stops_showing_a_block_deleted_in_calendar():
     forgot = []
     booked = {BID: _rec()}

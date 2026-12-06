@@ -253,7 +253,8 @@ async def undo_block(block_id: str):
         if result.get("ok") is not True:
             return _fail(str(result.get("status") or "failed"),
                          str(result.get("error") or "Calendar didn't confirm the event was removed."))
-        _save(block_id, None)
+        # Its event is gone now, so the booking key moves on: the old key's stored result names that event.
+        _forget(block_id, record.get("day") or "")
         return {"ok": True, "status": "succeeded", "block_id": block_id}
     except Exception as exc:  # noqa: BLE001
         log.info("Study block undo failed (%s)", type(exc).__name__)
