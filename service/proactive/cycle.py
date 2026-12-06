@@ -1108,6 +1108,7 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
     if collect is None:
         # Again after saving: a chat unpicked while this cycle ran had its cards written back.
         await asyncio.to_thread(sweep_unpicked_chats, store)
+    if collect is None:
         # The few items that cannot wait for the Brief get one quiet notification
         # (urgent_notice.py). Only from the real caches: an injected collect (tests) announces nothing.
         from service.proactive import urgent_notice
