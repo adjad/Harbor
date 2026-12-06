@@ -257,6 +257,36 @@ def test_a_send_claim_after_a_read_is_still_replaced(text):
     assert 'haven\'t sent' in verify_delivery_claims(text, [_outcome('view_emails', 'read')])
 
 
+# What a read showed about a send someone made, dated or by a named sender: kept.
+@pytest.mark.parametrize('text', [
+    'The invoice was sent by Dana on March 3.', 'The email was sent to Sam by Dana on March 3.',
+    'Your email was sent to Dana on March 3.', 'Your message was sent to Sam 3 hours ago.',
+    'Your email was sent to the landlord an hour ago.', 'Your email was sent to Dana a few days ago.',
+    'Your email was sent to Dana earlier today.', 'The email was sent to Sam by Dana.',
+    'The report was forwarded to Sam by your manager.', 'It was sent to Robin, who replied.',
+])
+def test_a_passive_reporting_what_a_read_showed_is_kept(text):
+    assert verify_delivery_claims(text, [_outcome('view_emails', 'read')]) == text
+
+
+# A passive claiming this chat's own send, near misses of the reports above included:
+# replaced after a read-only turn, and with nothing read.
+@pytest.mark.parametrize('text', [
+    'Your message was sent.', 'The email was sent to Sam.', 'It was sent just now.',
+    'It was just sent to Sam.', 'It was sent successfully.', 'It was successfully sent to Sam.',
+    'It has been sent to Sam just now.', 'It was forwarded to Sam a moment ago.',
+    'Your email was sent to Sam a moment ago.', 'Your email was sent to Sam a few seconds ago.',
+    'Your message was sent to Sam a minute ago.', 'Your email was sent to Sam earlier in this chat.',
+    'Your email was sent to Sam by Mail.', 'The text was sent to Sam by Messages.',
+    'Your email was sent to Sam by your assistant.', 'The email was sent to Sam by your request.',
+])
+def test_a_passive_claiming_this_chats_send_is_replaced_after_a_read(text):
+    assert 'haven\'t sent' in verify_delivery_claims(text, [_outcome('view_emails', 'read')])
+    assert 'haven\'t sent' in verify_delivery_claims(text, [])
+    # With this turn's send on record, the same words are the truth and stay.
+    assert verify_delivery_claims(text, [_outcome('send_email', 'sent')]) == text
+
+
 @pytest.mark.parametrize("tool_name,result", [
     ("get_upcoming", "Today is Monday. Nothing scheduled in tomorrow."),
     ("get_upcoming", "Today is Monday. Nothing scheduled in this week."),
