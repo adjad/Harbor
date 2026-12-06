@@ -12,7 +12,6 @@ All notable changes to Harbor are documented here.
 - **Privacy policy, terms and third-party notices**: [PRIVACY.md](PRIVACY.md), [TERMS.md](TERMS.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), plus a NOTICE file, [SUPPORT.md](SUPPORT.md) and a code of conduct. Records of where Harbor stands under the EU AI Act and export rules are in [docs/ai-act.md](docs/ai-act.md) and [docs/export-compliance.md](docs/export-compliance.md).
 
 ### Fixed
-- After only reading, Ask no longer lets a reply say something "was sent just now" or "a moment ago" as if Harbor had sent it in this chat.
 - To-dos from Notes that you finished or cleared before this update stay finished as long as your notes have not changed since. To-dos you had added to Day from a note may show once more.
 - **Encrypted vault: Turn On now works on the builds Harbor ships.** The vault key could not be saved, so turning the vault on always failed. The key is now kept in your login keychain, trusted only for Harbor.
 - Encrypted vault: Turn On no longer fails with "you don't have permission to view .Spotlight-V100". Harbor now leaves alone the folders macOS keeps for itself on the new vault volume, and says what went wrong in plain words.

@@ -6,7 +6,6 @@ of encoding the private content of the September debug export.
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
-import re
 
 import pytest
 
@@ -119,19 +118,16 @@ def test_scheduled_receipt_cannot_prove_immediate_delivery():
     assert verify_delivery_claims('Done — message sent to Alex.', outcomes).startswith('Scheduled:')
 
 
-_ABSENT_EFFECT_CLAIMS = [
+@pytest.mark.parametrize('claim', [
     'Message delivered to Dad.', "I've sent the email.", 'Your email was sent to Morgan.',
     'Your email was sent.', '**Your message has been sent** to Morgan.', 'The report was sent to you.',
     'Your email was sent to Morgan at 3 PM.', 'The email was sent by me.',
-    'Your message is scheduled at 9 PM.', 'The email is queued on Friday.']
-
-
-@pytest.mark.parametrize('claim', _ABSENT_EFFECT_CLAIMS)
+    'Your message is scheduled at 9 PM.', 'The email is queued on Friday.'])
 def test_absent_effect_is_detected_even_on_read_only_route(claim):
     assert 'haven\'t sent' in verify_delivery_claims(claim, [])
 
 
-_NONCLAIMS = ['The message was not sent.', 'Should I send the report?',
+@pytest.mark.parametrize('text', ['The message was not sent.', 'Should I send the report?',
                                   '> Message sent to Alex.', 'I will send it tomorrow.',
                                   'I prepared a summary.', 'I scheduled the meeting.',
                                   # What a read found about someone else's message, or when one arrived.
@@ -143,10 +139,7 @@ _NONCLAIMS = ['The message was not sent.', 'Should I send the report?',
                                   '**The email was sent** on Monday, November 3 by your landlord.',
                                   'The summary was forwarded from Dana yesterday.',
                                   'The draft was sent 3 days ago.',
-                                  'The text was delivered, but Mom hasn\u2019t read it.']
-
-
-@pytest.mark.parametrize('text', _NONCLAIMS)
+                                  'The text was delivered, but Mom hasn\u2019t read it.'])
 def test_nonclaims_are_preserved(text):
     assert verify_delivery_claims(text, []) == text
 
@@ -253,124 +246,15 @@ def test_the_same_report_without_a_read_or_beside_a_send_is_checked(text):
 
 
 # A claim of this turn's send is checked after a read too.
-_SEND_CLAIMS_AFTER_A_READ = [
+@pytest.mark.parametrize('text', [
     'Your email was sent to Dana.', 'Your email has been sent to Dana.', 'Your message was sent to Sam at 3:15 PM.',
     'The email was sent successfully.', 'Your email was sent to Dana by me.', 'Your email was sent to Dana by Harbor.',
     'I sent your email to the landlord yesterday.', "I've sent the email to Dana.",
     'Done — your message was sent to Sam.', 'Message delivered to Dad.', 'Your email was sent to Morgan at 3 PM.',
     'Your message is scheduled at 9 PM.',
-]
-
-
-@pytest.mark.parametrize('text', _SEND_CLAIMS_AFTER_A_READ)
+])
 def test_a_send_claim_after_a_read_is_still_replaced(text):
     assert 'haven\'t sent' in verify_delivery_claims(text, [_outcome('view_emails', 'read')])
-
-
-# What a read showed about a send someone made, dated, sourced, listed or by a named
-# sender: kept after a read-only turn (a false replace costs the whole answer).
-_KEPT_AFTER_A_READ = [
-    'The invoice was sent by Dana on March 3.', 'The email was sent to Sam by Dana on March 3.',
-    'Your email was sent to Dana on March 3.', 'Your message was sent to Sam 3 hours ago.',
-    'Your email was sent to the landlord an hour ago.', 'Your email was sent to Dana a few days ago.',
-    'Your email was sent to Dana earlier today.', 'The email was sent to Sam by Dana.',
-    'The report was forwarded to Sam by your manager.', 'It was sent to Robin, who replied.',
-    'Your email was sent to Sam 5 minutes ago.', 'Your email was sent to Sam 20 minutes ago.',
-    'Your email was sent to Sam earlier in the thread.',
-    'Your email was sent to Sam by your assistant Jordan.', 'Mail shows it was sent by your assistant Jordan.',
-    'The email was sent to Sam by Messages team.', 'The email was sent to you by Messages team.',
-    'It was just forwarded to you by Sam.', 'It was just sent by Dana.',
-    'It was sent successfully according to the tracking page.',
-    'The package was sent 2 minutes ago per the carrier email.',
-    'I checked your Sent folder. It was sent successfully.', 'It was sent successfully.',
-    'Your email was sent to Sam a couple of minutes ago.', 'Your email was sent to Sam a couple of hours ago.',
-    'Your email was sent to Sam 1 minute ago.', 'Your email was sent to Sam 2 mins ago.',
-    'Your email was sent to Sam 3 hrs ago.', 'Your email was sent to Sam 45 minutes ago.',
-    'Your email was sent to Sam thirty-five minutes ago.', 'Your email was sent to Sam half an hour ago.',
-    'Your email was sent to Sam last Tuesday.',
-    'Your email was sent to Sam by your account manager, Priya.', 'Your email was sent to Sam by your mail carrier.',
-    'Your email was sent to Sam by your accountant.', 'Your email was sent to Sam by Dana\u2019s assistant.',
-    'The email was sent to you by Mail Delivery Subsystem.', 'Your email was sent to Sam by Outlook on Tuesday.',
-    'It was sent successfully to Sam on Monday.', 'It was just forwarded to Sam by your manager.',
-    'Your email was sent to Sam and Dana replied an hour later.', 'Your message was delivered to Sam and she read it.',
-    "Sent just now: Dana's note about the rent.", 'It was sent just now to you and Sam.',
-    'It was sent just now; Mail shows it in Sent.',
-]
-# Replaced before this check changed and still: "…sent to Sam this afternoon.", "…at 9:14
-# AM.", "…on 3/14." (the read-report rule has no such times; it is kept as it was).
-
-
-@pytest.mark.parametrize('text', _KEPT_AFTER_A_READ)
-def test_a_passive_reporting_what_a_read_showed_is_kept(text):
-    assert verify_delivery_claims(text, [_outcome('view_emails', 'read')]) == text
-    assert verify_delivery_claims(text, [_outcome('view_messages', 'read')]) == text
-
-
-# A send with one of the closed-list this-chat times: replaced after a read-only turn,
-# and with nothing read.
-_REPLACED_AFTER_A_READ = [
-    'It was sent just now.', "It's been sent just now.", 'It\u2019s just been sent.', 'It has just been sent to Sam.',
-    'Yes, it was sent just now.', 'Great \u2014 it was sent a moment ago.', '**It was sent just now.**',
-    'Done. It was sent just now.', 'All done, it was sent just now.', 'Sure! It was sent just now.',
-    'Sent just now.', 'Just sent!', 'Sent to Sam just now.', '1. Sent just now.',
-    'It was sent just now, as you asked.', 'It was sent a moment ago, per your request.',
-    'It was sent just now by Mail for you.', 'It was forwarded to Sam a moment ago.',
-    'Your message was sent a moment ago.', 'The email was sent to Sam just now.',
-    'Your email was sent earlier in this chat.', 'Your email was sent to Sam earlier in this chat.',
-    'Your email was sent to Sam earlier, in this chat.', 'Your email was sent to Sam a few seconds ago.',
-    'Your message was sent to Sam a minute ago.', 'Your email was sent to Sam a moment ago.',
-    'Your email was sent to Sam by Mail just now.', 'Your email was sent to Sam by Apple Mail just now.',
-    'Your message was sent to Sam by Messages a moment ago.',
-    'Your message was sent.', 'The email was sent to Sam.',
-]
-# Accepted misses, kept as the base check kept them: an app or device with no marker
-# ("sent to Sam by Mail.", "by your iPhone", "by Gmail for you"), "It went out just
-# now", "Your email went out to Sam a moment ago", a list dash before "It was sent",
-# "right away", "a few minutes ago", and a marker beside "to you" or "shows".
-
-
-@pytest.mark.parametrize('text', _REPLACED_AFTER_A_READ)
-def test_a_send_with_a_this_chat_time_is_replaced_after_a_read(text):
-    assert 'haven\'t sent' in verify_delivery_claims(text, [_outcome('view_emails', 'read')])
-    assert 'haven\'t sent' in verify_delivery_claims(text, [])
-
-
-# With this turn's send on record, every one of these is kept, read or not.
-@pytest.mark.parametrize('text', _KEPT_AFTER_A_READ + _REPLACED_AFTER_A_READ)
-def test_every_passive_is_kept_beside_a_real_send(text):
-    assert verify_delivery_claims(text, [_outcome('send_email', 'sent')]) == text
-    assert verify_delivery_claims(text, [_outcome('view_emails', 'read'), _outcome('send_email', 'sent')]) == text
-
-
-# The read-report rule exactly as a2baf06a had it. The check may differ from it only by
-# the closed list of this-chat times: change these and this test must change with them.
-_BASE_REPORTED_FACT = (r"\*{0,2}\s+(?:to\s+(?:you|us)\s+)?"
-                       r"(?:(?:by(?!\s+(?:me|harbor)\b)|from|on|at|in|last|yesterday|earlier|today|around|about)\b|\d)")
-_BASE_READ_REPORT = (
-    r"\b(?:yesterday|ago|earlier|last\s+(?:night|week|month|year|\w+day)"
-    r"|on\s+(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|january|february|march|april|may|june|july"
-    r"|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec))\b"
-    r"|(?:(?-i:\b[A-Z])\w+|\b(?:she|he|they|who))\s+(?:replied|responded|answered|wrote\s+back|read\s+it|opened\s+it)\b"
-    r"|\bby\s+(?:(?!harbor\b)(?-i:[A-Z])\w+|(?:your|his|her|their)\s+\w+)")
-_CLOSED_LIST = re.compile(
-    r"\b(?:just\s+now|a\s+moment\s+ago|moments\s+ago|a\s+second\s+ago|seconds\s+ago|a\s+minute\s+ago"
-    r"|earlier,?\s+in\s+this\s+(?:chat|conversation)|in\s+this\s+chat|(?:has\s+)?just\s+(?:been\s+)?sent)\b", re.I)
-
-
-def test_only_a_closed_list_this_chat_time_turns_a_kept_sentence_into_a_replaced_one():
-    from service.agent import verification
-    assert verification._REPORTED_FACT == _BASE_REPORTED_FACT
-    assert verification._READ_REPORT.pattern == _BASE_READ_REPORT
-    assert verification._THIS_CHAT.pattern == _CLOSED_LIST.pattern
-    corpus = (_KEPT_AFTER_A_READ + _REPLACED_AFTER_A_READ + _READ_REPORTS + _SEND_CLAIMS_AFTER_A_READ
-              + _NONCLAIMS + _ABSENT_EFFECT_CLAIMS)
-    for outcomes in ([_outcome('view_emails', 'read')], [_outcome('view_messages', 'read')], []):
-        for text in corpus:
-            base = verify_delivery_claims(text, outcomes, this_chat=False) == text
-            now = verify_delivery_claims(text, outcomes) == text
-            assert not (base and not now) or _CLOSED_LIST.search(text), text
-            # And the other way: nothing the base check replaced is now let through.
-            assert not (now and not base), text
 
 
 @pytest.mark.parametrize("tool_name,result", [
