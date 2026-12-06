@@ -409,6 +409,54 @@ async def test_expired_displayed_reminder_requires_updated_exact_preview(wired):
     assert added.status_code == 200 and added.json()['state'] == 'created'
 
 
+SOON_PLANS = [  # (subject, received at): the reminder is already "as soon as possible"
+    ('STAT 7 Exam today', datetime(2026, 10, 19, 14, tzinfo=ZONE).timestamp()),
+    ('STAT 7 Exam today at 4pm', datetime(2026, 10, 19, 15, 50, tzinfo=ZONE).timestamp()),
+]
+
+
+async def _soon_preview(w, subject, received):
+    w.sources['rows'] = [mail(ts=received, subject=subject)]
+    w.clock.value = received + 10
+    await w.wiring.run_capture_tick(w.clock.value, TZ, Settings())
+    shown = w.client.get('/assistant/attention').json()['recent'][0]
+    assert shown['captureable'] and shown['due_ts'] == w.clock.value + 120
+    return shown
+
+
+@pytest.mark.parametrize('subject,received', SOON_PLANS)
+async def test_a_soon_reminder_preview_stays_addable_between_passes(wired, subject, received):
+    w = wired
+    shown = await _soon_preview(w, subject, received)
+    start = w.clock.value
+    for later in (60, 95, 119, 300):
+        w.clock.value = start + later
+        again = w.client.get('/assistant/attention').json()['recent'][0]
+        assert again['captureable'] and again['fingerprint'] == shown['fingerprint'], later
+    added = w.client.post('/assistant/attention/capture', json={
+        'source_id': shown['source_id'], 'fingerprint': shown['fingerprint']})
+    assert added.status_code == 200 and added.json()['effects']['reminder']['status'] == 'succeeded'
+
+
+async def test_a_soon_reminder_added_later_is_never_filed_in_the_past(wired, monkeypatch):
+    from service.assistant import outbox
+    w = wired
+    await _soon_preview(w, *SOON_PLANS[0])
+    candidate = w.wiring.capture_candidates(w.clock.value, TZ, Settings())[0]
+    w.clock.value += 300
+    sent = []
+    async def native(kind, payload, *, before_dispatch):
+        assert before_dispatch() is None
+        sent.append(payload['due_ts'])
+        return {'ok': True, 'status': 'succeeded', 'source_id': 'fake-reminder'}
+    async def quiet(*args, **kwargs):
+        pass
+    monkeypatch.setattr(outbox, 'request', native)
+    monkeypatch.setattr(w.wiring.hub, 'publish', quiet)
+    assert (await w.native_reminder(candidate, automatic=False))['status'] == 'succeeded'
+    assert sent == [w.clock.value + 30]
+
+
 async def test_old_reminder_live_optin_never_writes_calendar(wired):
     w = wired
     save_settings(w.settings, Settings(mode='live'))
