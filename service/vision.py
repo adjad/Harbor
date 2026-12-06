@@ -715,6 +715,8 @@ async def answer_request(prompt: str, *, image: str | None = None, video: dict |
                     transcript = (await voice._transcribe(data, client, model)) or None
                 except (voice.VoiceUnavailable, TimeoutError, asyncio.TimeoutError):
                     sound_dropped = True          # frames alone still answer
+                except Exception:  # noqa: BLE001 - the sound is optional: an engine or cloud error too
+                    sound_dropped = True
             result = await _answer(prompt, list(frames), transcript, float(seconds), client, model)
         finally:
             idle.end_foreground()

@@ -292,6 +292,28 @@ def test_a_bad_audio_track_falls_back_to_frames(checkpoint):
         assert "Transcript" not in client.calls[0]["messages"][1]["content"][-1]["text"]
 
 
+@pytest.mark.parametrize("failure", [RuntimeError("the cloud model ran out of room before the transcript"),
+                                      OSError("audio tower failed to load"), ValueError("bad reply")])
+def test_a_transcription_that_fails_falls_back_to_frames(checkpoint, failure):
+    # The sound is optional: any failure of the transcript still answers from the frames.
+    client = StubClient(checkpoint(), reply="A slide.")
+    audio = base64.b64encode(wav(1.0)).decode()
+    with patch("service.voice._transcribe", AsyncMock(side_effect=failure)):
+        result = run(V.answer_request("?", video={"frames": [url()], "seconds": 5, "audio": audio},
+                                      client=client, model=MODEL))
+    assert result.answer == "A slide." + V.SOUND_DROPPED
+    assert "Transcript" not in client.calls[0]["messages"][1]["content"][-1]["text"]
+
+
+def test_a_cancelled_transcription_is_still_cancelled(checkpoint):
+    client = StubClient(checkpoint(), reply="A slide.")
+    audio = base64.b64encode(wav(1.0)).decode()
+    with patch("service.voice._transcribe", AsyncMock(side_effect=asyncio.CancelledError())):
+        with pytest.raises(asyncio.CancelledError):
+            run(V.answer_request("?", video={"frames": [url()], "seconds": 5, "audio": audio},
+                                 client=client, model=MODEL))
+
+
 # ------------------------------------------------------------ token estimator
 
 def test_est_tokens_counts_an_image_flat():
