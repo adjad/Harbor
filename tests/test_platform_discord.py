@@ -1250,6 +1250,33 @@ async def test_a_picked_thread_that_archives_is_not_marked_not_found(adapter, fa
     assert again.dispatch_started is False and "archived" in again.error
 
 
+async def test_a_thread_that_becomes_active_again_is_posted_to_after_a_refusal(adapter, fake):
+    await connected(adapter, pick=(GENERAL, THREAD))
+    active = fake.route
+    _archive_thread(fake)
+    await _refresh(adapter)
+    refused = await adapter.send(THREAD, "Still on for Saturday?")
+    assert refused.status == "not_sent" and "archived" in refused.error
+    fake.route = active                              # someone posts: Discord unarchives it
+    result = await adapter.send(THREAD, "Still on for Saturday?")
+    assert result.status == "sent" and [p for p, _ in fake.posts()] == [
+        f"/channels/{THREAD}/messages"]
+
+
+async def test_a_thread_still_archived_stays_refused_and_a_failed_recheck_keeps_it(adapter, fake):
+    await connected(adapter, pick=(GENERAL, THREAD))
+    active = fake.route
+    _archive_thread(fake)
+    await _refresh(adapter)
+    fake.queue("GET", f"/channels/{THREAD}", httpx.Response(500, json={"message": "oops"}))
+    first = await adapter.send(THREAD, "Still on for Saturday?")
+    assert first.status == "not_sent" and "archived" in first.error
+    again = await adapter.send(THREAD, "Still on for Saturday?")
+    assert again.status == "not_sent" and "archived" in again.error and fake.posts() == []
+    fake.route = active
+    assert (await adapter.send(THREAD, "Still on for Saturday?")).status == "sent"
+
+
 async def test_a_picked_thread_that_was_deleted_is_marked_not_found(adapter, fake):
     await connected(adapter, pick=(GENERAL, THREAD))
     _archive_thread(fake, gone=True)

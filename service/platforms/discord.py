@@ -640,6 +640,17 @@ class DiscordAdapter(PlatformAdapter):
                                   f"{channel.label}. Try again in a moment.",
                                   dispatch_started=False, display=display)
             self._channels[target] = info
+        elif info.thread and not info.can_send:
+            # A thread that was archived or locked when it was cached may be
+            # active again (Discord unarchives it when someone posts): ask
+            # again, and keep the earlier refusal if the check itself fails.
+            from service.platforms.discord_channels import channel_info
+            try:
+                fresh = await channel_info(rest, self._bot_id, target, channel.group_label)
+            except DiscordError:
+                fresh = None
+            if fresh is not None:
+                info = self._channels[target] = fresh
         if not info.can_send:
             if info.archived:
                 return SendResult("not_sent", f"{channel.label} is an archived thread on Discord; "
