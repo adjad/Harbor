@@ -56,6 +56,12 @@ struct IdeateRoutingChecks {
             ("brainstorm features for my todo app", .brainstorm),
             ("brainstorm a name for my to-do list app", .brainstorm),
             ("brainstorm a logo with post-its and markers", .brainstorm),
+            // A verb that is a noun or a participle here, not a request.
+            ("brainstorm ways to cut costs and save money", .brainstorm),
+            ("brainstorm ideas for a play, set in victorian london", .brainstorm),
+            ("brainstorm ideas for a cafe and book shop", .brainstorm),
+            ("brainstorm ideas for a picnic and order of games", .brainstorm),
+            ("brainstorm a story; set during a storm", .brainstorm),
         ]
         for (text, expected) in route {
             check(kind(text) == expected, "routes as \(expected): \(text)")
@@ -91,6 +97,10 @@ struct IdeateRoutingChecks {
             "brainstorm a playlist and save it",
             "brainstorm party themes and share them with the group",
             "brainstorm a recipe and order the ingredients",
+            "brainstorm gift ideas and book a table",
+            "brainstorm gift ideas and book dinner for friday",
+            "brainstorm a picnic menu and order pizza",
+            "brainstorm a toast, set the table",
             "brainstorm a dinner plan and also set a timer",
             "brainstorm a plan for my day tomorrow",
             "come up with ideas for my weekend this saturday",

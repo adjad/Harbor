@@ -195,8 +195,10 @@ enum IdeateRoute {
     /// An action after the creative part, with or without an object: "… and remind sam friday",
     /// ", then send it", "… and add to my list", "… and save them". "ways to remind me …",
     /// "songs that remind me …" and "a gift to send to …" are not: no joining word before the verb.
+    /// Nor are the verbs as nouns or participles: "… and save money", "a play, set in london",
+    /// "a cafe and book shop", "a picnic and order of games".
     private static let actionAfter = try! NSRegularExpression(
-        pattern: #"(?:\band|\bthen|\balso|\bplease|[,;.]) +(?:just +)?(?:remind|send|add|save|share|create|set|order|post|put|book|schedule|forward|text|email|message|buy)\b(?!-)"#)
+        pattern: #"(?:\band|\bthen|\balso|\bplease|[,;.]) +(?:just +)?(?:remind|send|add|save(?! +(?:money|time|energy|space) *(?:[,;.!?]|$))|share|create|set(?! +(?:in|during|against|within|amid|aboard|across|around|beneath)\b)|order(?! +of\b)|post|put|book(?! +(?:shop|store|club|cover|covers|fair|stall) *(?:[,;.!?]|$))|schedule|forward|text|email|message|buy)\b(?!-)"#)
 
     private static func asksForAction(_ core: String) -> Bool {
         actionAfter.firstMatch(in: core, range: NSRange(core.startIndex..., in: core)) != nil
