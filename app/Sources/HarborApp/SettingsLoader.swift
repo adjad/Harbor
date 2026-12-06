@@ -1193,13 +1193,20 @@ final class SettingsLoader: ObservableObject {
     }
 
     func setUseLogEnabled(_ on: Bool) {
+        let previous = useLogEnabled
         useLogEnabled = on
         Task {
             if let state = await client.setUseLogEnabled(on) {
                 self.useLogEnabled = state["enabled"] as? Bool ?? on
                 self.useLogBytes = state["bytes"] as? Int ?? self.useLogBytes
+            } else if let state = await client.useLogState() {
+                // The write didn't land: show what the service really has.
+                self.useLogEnabled = state["enabled"] as? Bool ?? true
+                self.useLogBytes = state["bytes"] as? Int ?? 0
             } else {
-                await self.refreshUseLog()
+                // Nothing saved and nothing answers: the switch goes back, and says why.
+                self.useLogEnabled = previous
+                self.useLogStatus = "Couldn't change this. Harbor isn't answering, so the switch is back where it was."
             }
         }
     }

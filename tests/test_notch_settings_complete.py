@@ -437,3 +437,17 @@ def test_a_refused_model_folder_keeps_the_typed_path():
     assert save.index('folderPath = ""') > save.index("await save(section: .folders")
     assert "@discardableResult" in model[model.index("func save(section") - 40:model.index("func save(section")]
     assert re.search(r"func save\(section: Section, _ body: \[String: Any\]\) async -> Bool", model)
+
+
+def test_a_use_log_switch_goes_back_when_nothing_was_saved_and_nothing_answers():
+    """If the write fails and the re-read fails too (the service is restarting),
+    the switch returns to where it was and says so, instead of keeping a value
+    nothing stored."""
+    loader = _read("SettingsLoader.swift")
+    body = _body(loader, "func setUseLogEnabled(")
+    assert "let previous = useLogEnabled" in body
+    assert body.index("let previous = useLogEnabled") < body.index("useLogEnabled = on")
+    failure = body.split("} else", 1)[1]
+    assert "client.useLogState()" in failure
+    assert "self.useLogEnabled = previous" in failure
+    assert "self.useLogStatus" in failure
