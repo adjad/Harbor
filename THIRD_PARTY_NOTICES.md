@@ -190,10 +190,10 @@ CPython from python-build-standalone (PSF-2.0) and the service's Python packages
 `build-support/requirements-linux-runtime.lock` (each package's licence is in its dist-info; certifi
 is MPL-2.0). `harbor setup` downloads the Gemma 4 E2B model below. The package's own notice ships as
 `share/doc/harbor/THIRD-PARTY-NOTICES.md`; the same folder also carries `llama.cpp/LICENSE`
-and `python-licenses/`. llama.cpp builds in JSON for Modern C++ (nlohmann/json, MIT); that licence
-file (`licenses/LICENSE-jsonhpp` in llama.cpp's source at the same tag) is carried too once it is
-added to `linux/packaging/llama.cpp-licenses/`, and until then the package's notices give its
-address.
+and `python-licenses/`. llama.cpp builds in JSON for Modern C++ (nlohmann/json, MIT, copyright
+Niels Lohmann); that licence file (`licenses/LICENSE-jsonhpp` in llama.cpp's source at the same
+tag) is kept unchanged in `linux/packaging/llama.cpp-licenses/` and ships in the package as
+`llama.cpp/LICENSE-jsonhpp`, with its text in the package's notices.
 
 ## AI models
 

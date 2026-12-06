@@ -33,10 +33,6 @@ struct OverlayView: View {
     // change values that child views read when they are built, so a change
     // rebuilds the panel's content once. Cheap: both are rare, deliberate.
     @AppStorage(Theme.textSizeKey) private var textSize: Double = 1.0
-    // The skin's hues are read the same way, so a new skin rebuilds once too.
-    // So does the decal: raised cards turn see-through over it (Theme.raised).
-    @AppStorage(HarborSkin.key) private var skin: String = HarborSkin.classic.rawValue
-    @AppStorage(HarborSkin.decalKey) private var showsDecal = false
     @State private var contrastTick = 0
     // The wildcard tabs changed (setup's You step, settings): the strip is
     // read again, and a tab that left it gives way to Ask.
@@ -152,7 +148,7 @@ struct OverlayView: View {
         }
     }
 
-    private var renderKey: String { "\(textSize)-\(contrastTick)-\(skin)-\(showsDecal)" }
+    private var renderKey: String { "\(textSize)-\(contrastTick)" }
     private var layout: SurfaceLayout { display.layout }
     /// Whether the panel can be wide (NotchWide.canShow: Brief or Day); the
     /// header's toggle shows only then.
@@ -284,13 +280,6 @@ struct OverlayView: View {
         // SurfaceLayout.expandedWidth from the same state (AppDelegate's layout
         // provider and `panelIsWide` both ask NotchWide), so they cannot disagree.
         .frame(width: surfaceWidth)
-        // The skin's decal, across the whole surface under everything on it.
-        .background {
-            if showsDecal {
-                SkinDecal(skin: HarborSkin(rawValue: skin) ?? .classic, animated: !reduceMotion)
-                    .opacity(veil)
-            }
-        }
         .background(Theme.surface)
         .clipShape(layout.panelShape)
         // No drop shadow. The window is exactly the surface at rest, so a
@@ -398,6 +387,7 @@ struct OverlayView: View {
                     .padding(.top, 8)
             }
             if model.serviceDown { serviceDownCard }
+            AskKeyTakenNotice { model.openSettings(section: .general) }
             MemoryReviewNotice()
             NudgeStack(model: model)
             promptArea(tab)
@@ -664,7 +654,7 @@ struct OverlayView: View {
 
     /// The strip's white capsule, wherever the selected tab is.
     private var selectionCapsule: some View {
-        Capsule().fill(HarborSkin.current == .classic ? Color.white : Theme.selected)
+        Capsule().fill(Color.white)
             .matchedGeometryEffect(id: model.tab.stripTab, in: tabSelection, isSource: false)
             .animation(Theme.Motion.panel(reduceMotion: reduceMotion), value: model.tab.stripTab)
     }

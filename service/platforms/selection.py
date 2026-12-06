@@ -10,13 +10,16 @@ freshly connected platform stores nothing until the owner picks chats.
 A discovery only retires chats it saw in full (base.Discovery): a partial one
 never removes anything outside the groups it listed completely.
 
-Deselecting a channel drops every stored message of it (store.drop_channels);
-set_selected does that itself, so no caller can forget.
+Deselecting a channel drops every stored message of it (store.drop_channels)
+and the chat's words from what auto-add recorded (_forget_quotes); set_selected
+does both itself, and clear() does the second for the whole app, so no caller
+can forget.
 """
 from __future__ import annotations
 
 import json
 import threading
+import traceback
 
 from service.paths import MOE_DIR, private_write_bytes
 from service.platforms.base import PLATFORM_IDS, Channel, Discovery
@@ -198,15 +201,36 @@ def set_selected(platform: str, channel_ids, *, revision_number: int | None = No
     if removed:
         from service.platforms import store
         store.drop_channels(platform, removed)
+        _forget_quotes(platform, removed)
     return result
 
 
 def clear(platform: str) -> None:
-    """Forget the discovered list and the selection (disconnect & erase)."""
+    """Forget the discovered list and the selection (disconnect & erase), and
+    every quote auto-add kept from the app's chats."""
     _check(platform)
     with _lock:
+        entry = _load()[platform]
+        known = [*entry["selected"], *entry["missing"], *(c.id for c in entry["channels"])]
         _load()[platform] = _clean(None)
         _save()
+    _forget_quotes(platform, known, whole_app=True)
+
+
+def _forget_quotes(platform: str, channel_ids, *, whole_app: bool = False) -> None:
+    """Scrub what auto-add recorded from these chats (ProactiveStore.forget_chat_quotes).
+    `whole_app`: also every record that names the app, for chats no longer listed."""
+    try:
+        from service.proactive import sources
+        from service.proactive.store import store as proactive_store
+        app = None
+        if whole_app:
+            from service.platforms import registry
+            adapter = registry.get(platform)
+            app = adapter.label if adapter is not None else None
+        proactive_store().forget_chat_quotes({sources.chat_item_id(platform, c) for c in channel_ids}, app=app)
+    except Exception:  # noqa: BLE001 - never blocks unpicking; Disconnect & erase scrubs the whole app
+        traceback.print_exc()
 
 
 def _reset_for_tests() -> None:

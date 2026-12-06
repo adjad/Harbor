@@ -887,9 +887,33 @@ this page lists the copies that stay elsewhere).
   logged, returned or chained into an error. Message text is never logged.
   - An interaction's token sits in the callback and follow-up URL paths
     (`/interactions/{id}/{token}/…`, `/webhooks/{app}/{token}/…`).
-    `discord_rest.redact_path` is the one place a path is shown: a filter on
-    the `httpx` and `httpcore` loggers rewrites it to `[token]`, and rate-limit
-    bucket keys use a hash of it.
+    `discord_rest.redact_path` is the one place a path is shown, and
+    rate-limit bucket keys use a hash of the token.
+  - Log lines: `service/platforms/log_redaction.py` wraps Python's log record
+    factory, chaining to whichever factory was there. It is installed when the
+    `service.platforms` package is imported, which the service does at start,
+    so a Slack-only session is covered too. It rewrites every record made by
+    `httpx`, `httpcore` or any child of either (`httpcore.connection`,
+    `httpcore.http11`, `httpcore.http2`, …); it works on the record because a
+    filter on a parent logger never sees a child logger's records. Scrubbed:
+    - the token in an interaction or webhook URL path (`[token]`);
+    - the whole value of an `Authorization` or `Proxy-Authorization` header,
+      in any written form, including a header dump at TRACE;
+    - `Bot <token>` and `Bearer <token>` wherever they appear;
+    - query-string secrets: `token`, `*_token`, `ticket` (Slack Socket Mode),
+      `*secret`, `*key`, `code`, `sig`, `signature`, `password`;
+    - every shape `service/safety/redaction.py` knows, among them Slack
+      `xox?-` and `xapp-` tokens and Discord bot tokens.
+
+    The message and its arguments are joined and scrubbed as one line. A
+    traceback is formatted at that moment into `exc_text`, scrubbed, and that
+    text is what a standard formatter writes; `stack_info` is scrubbed too. A
+    record that cannot be checked is replaced by a fixed "withheld" line.
+    Limits: only those two libraries' loggers are covered; `record.exc_info`
+    still refers to the exception object, so a handler that formats
+    tracebacks its own way bypasses this; a secret in a shape not listed
+    above is not recognised; and code that later sets its own record factory
+    must chain to the existing one.
   - A failed request raises a fixed-text `DiscordError` built outside the
     `except` block, so not even `__context__` refers to httpx's request (its
     URL and Authorization header). Slack's client (`slack_api`) does the same.
@@ -1174,9 +1198,25 @@ picked chat on Calendar or Reminders, the same way it does from a text.
   (`$HARBOR_HOME/proactive/decisions.json`, `auto_added`) for Undo and so it is never added twice: the
   event's title, the dated sentence as a quote of at most 160 characters, the
   sender and chat name ("Lee Fox in #design"), the app, and the times. It is kept
-  90 days (`autoadd.KEEP_S`), like a text's, and unpicking the chat does not
-  remove it; Disconnect & erase does not either. The item's other lines (at most
+  90 days (`autoadd.KEEP_S`), like a text's. The item's other lines (at most
   300 characters each) live only in memory for the cycle and are never written.
+- **Unpicking or erasing scrubs it.** Unpicking a chat (`selection.set_selected`)
+  removes the quote, the sender and chat name, and the app from that chat's records
+  (`ProactiveStore.forget_chat_quotes`, matched by `sources.chat_item_id`); Disconnect
+  & erase (`selection.clear`) does the same for every record from that app, including
+  chats the picker no longer lists. What Undo and "never add it twice" need stays:
+  the kind, the event's title (it is on your calendar anyway), the times, the
+  Calendar or Reminders identifier and the fingerprints. The chat's cards leave the
+  Brief; a "Harbor did this" card comes back at the next cycle as "From a chat
+  message", with its Undo. A scrub that fails is logged and never blocks unpicking.
+- **A cycle that races the unpick.** A cycle reads the chats minutes before it
+  writes, so auto-add reads the selection again right before each Calendar or
+  Reminders write (a chat unpicked by then is never added) and again before it
+  records the outcome (a chat unpicked during the write keeps its outcome, not its
+  words). Undo re-reads the record after its await, so it never puts the words
+  back. As a backstop, every cycle scrubs any record or card whose chat is not
+  picked now (`cycle.sweep_unpicked_chats`), at its start and after it saves its
+  cards; a selection that can't be read scrubs nothing.
 
 ## Tests
 

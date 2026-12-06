@@ -148,7 +148,7 @@ enum NotchSettingsChrome {
         .foregroundStyle(on ? Color.black : Theme.textSecondary)
         .padding(.horizontal, 12).padding(.vertical, 5)
         .frame(minHeight: Theme.iconButtonSize)
-        .background(Capsule().fill(on ? Theme.selected : Color.clear))
+        .background(Capsule().fill(on ? Color(white: 0.95) : Color.clear))
         .overlay(Capsule().strokeBorder(on ? Color.clear : Theme.chipStroke, lineWidth: 1))
         .contentShape(Capsule())
     }
@@ -189,7 +189,7 @@ enum NotchSettingsChrome {
                 .foregroundStyle(chosen ? Color.black : Theme.textSecondary)
                 .padding(.horizontal, 12).padding(.vertical, 5)
                 .frame(minHeight: Theme.iconButtonSize)
-                .background(Capsule().fill(chosen ? Theme.selected : Theme.chipFill))
+                .background(Capsule().fill(chosen ? Color(white: 0.95) : Theme.chipFill))
                 .overlay(Capsule().strokeBorder(chosen ? Color.clear : Theme.chipStroke, lineWidth: 1))
                 .contentShape(Capsule())
         }
@@ -377,7 +377,7 @@ struct NotchSwitch: ToggleStyle {
         let on = configuration.isOn
         return Button { configuration.isOn.toggle() } label: {
             Capsule()
-                .fill(on ? (amber ? Theme.warn : Theme.selected) : Theme.controlFill)
+                .fill(on ? (amber ? Theme.warn : Color(white: 0.95)) : Theme.controlFill)
                 .frame(width: 38, height: 22)
                 .overlay(alignment: on ? .trailing : .leading) {
                     Circle().fill(on ? Color.black : Theme.textMuted)

@@ -170,17 +170,22 @@ def test_a_missing_or_changed_licence_stops_the_build(inputs, tmp_path):
         _build(inputs, tmp_path / "no-licence", engine_archive=engine, lock=shell_lock.validate(doc))
 
 
-def test_the_pinned_engine_has_its_licence_pins_and_any_vendored_file_matches():
-    """The real pins, for the engine tag engine.lock.json pins. A vendored file that differs from
-    its pin raises here; one not in the repository yet is None and is named in the notices."""
+def test_the_pinned_engine_has_its_licence_pins_and_every_vendored_file_is_here_and_matches():
+    """The real pins, for the engine tag engine.lock.json pins. Every pinned file is in the
+    repository: one that differs from its pin raises here, and one that is missing fails here,
+    so the package carries each text in full and never falls back to naming its address."""
     tag = json.loads((ROOT / "linux" / "engine.lock.json").read_text())["engine"]["tag"]
     found = build_tarball.llama_vendored_licences(tag)
     assert set(found) == set(build_tarball.LLAMA_VENDORED_LICENSES[tag])
+    missing = sorted(name for name, text in found.items() if text is None)
+    assert not missing, f"not in linux/packaging/llama.cpp-licenses: {missing}"
     notices = build_tarball.third_party_notices(
         shell_lock.validate(json.loads((ROOT / "linux" / "engine.lock.json").read_text())),
         "engine licence", "python licence", found, [])
     for name, text in found.items():
-        assert (text.strip() if text is not None else build_tarball.llama_licence_url(tag, name)) in notices
+        assert text.strip() in notices
+        assert build_tarball.llama_licence_url(tag, name) not in notices
+    assert "not carried in this package" not in notices
 
 
 def test_a_pinned_licence_that_is_not_vendored_is_named_with_its_address(inputs, tmp_path, capsys):

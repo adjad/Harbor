@@ -83,6 +83,8 @@ final class AskShortcutCenter: ObservableObject {
     /// The Ask shortcut in use (saved, and registered when `askRegistered`).
     @Published private(set) var current = AskShortcut.stored()
     @Published private(set) var askRegistered = true
+    /// True while Settings records a key: Harbor's keys are let go on purpose.
+    @Published private(set) var paused = false
     /// False when voice has no key (the Ask key holds ⇧) or another app owns it.
     @Published private(set) var voiceRegistered = true
 
@@ -98,7 +100,8 @@ final class AskShortcutCenter: ObservableObject {
     }
 
     /// AppDelegate reports what it holds after each (re)registration.
-    func report(current: AskShortcut, askRegistered: Bool, voiceRegistered: Bool) {
+    func report(current: AskShortcut, askRegistered: Bool, voiceRegistered: Bool, paused: Bool = false) {
+        self.paused = paused
         self.current = current
         self.askRegistered = askRegistered
         self.voiceRegistered = voiceRegistered
@@ -129,5 +132,26 @@ struct AskShortcutHelp: ViewModifier {
 
     func body(content: Content) -> some View {
         content.help(text(keys.askRegistered ? keys.current : nil, keys.voiceRegistered ? keys.current.voice : nil))
+    }
+}
+
+/// Shown in Ask while another app owns the Ask key, so pressing it isn't a silent
+/// nothing. Gone as soon as Harbor holds a key again (a new one picked in Settings).
+struct AskKeyTakenNotice: View {
+    @ObservedObject private var keys = AskShortcutCenter.shared
+    let openSettings: () -> Void
+
+    var body: some View {
+        if let text = AskShortcut.takenNotice(current: keys.current, registered: keys.askRegistered, paused: keys.paused) {
+            HStack(spacing: 6) {
+                Text(text).font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
+                Button(AskShortcut.takenNoticeAction, action: openSettings)
+                    .buttonStyle(.plain).font(.harbor(.footnote, weight: .medium))
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer(minLength: 0)
+            }
+            .lineLimit(1)
+            .padding(.top, 8)
+        }
     }
 }
