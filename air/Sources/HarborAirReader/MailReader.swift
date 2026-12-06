@@ -59,15 +59,19 @@ final class MailReader {
     // own early exit. The unified inbox is only the fallback for when no
     // account's inbox could be read at all.
     private func script(cutoff: Double, scanTo: Double?) -> String {
-        """
+        // The script compares on its own clock, local wall-clock seconds
+        // (wallClockSeconds), so the bounds are written on that clock.
+        let cutoffWall = Int(MailReader.wallClockSeconds(unix: cutoff))
+        let scanToWall = scanTo.map { Int(MailReader.wallClockSeconds(unix: $0).rounded(.up)) } ?? 0
+        return """
         tell application "Mail"
             set refDate to current date
             set year of refDate to 2001
             set month of refDate to 1
             set day of refDate to 1
             set time of refDate to 0
-            set cutoffSecs to \(Int(cutoff))
-            set scanToSecs to \(Int((scanTo ?? 0).rounded(.up)))
+            set cutoffSecs to \(cutoffWall)
+            set scanToSecs to \(scanToWall)
             set cutAt to 0
             set output to ""
             set scanned to false
@@ -99,6 +103,38 @@ final class MailReader {
             return output
         end tell
         """
+    }
+
+    // AppleScript dates carry no time zone and subtract as wall-clock times, so
+    // the script's `(date - refDate) + 978307200`, with refDate at local
+    // midnight on 1 January 2001, is the local wall-clock time read as if it
+    // were UTC: Unix time plus the zone's offset on that date. Every time the
+    // script prints is moved back to Unix time before it is posted; otherwise
+    // each time is off by the offset, and after a trip to another time zone
+    // (this is a laptop) every re-read message gets a new dedupe key and is
+    // summarized again. Copies of the Pro's HistoryMerge.wallClockSeconds and
+    // unixSeconds (app/Sources/HarborApp/MailHistoryMerge.swift): this package
+    // builds on its own, so it cannot share that file.
+    static func wallClockSeconds(unix: Double, timeZone: TimeZone = .current) -> Double {
+        unix + Double(timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: unix)))
+    }
+
+    /// By the zone's offset on that date rather than today's; the second pass
+    /// settles the offset next to a daylight-saving change.
+    static func unixSeconds(wallClock: Double, timeZone: TimeZone = .current) -> Double {
+        let guess = wallClock - Double(timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: wallClock)))
+        return wallClock - Double(timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: guess)))
+    }
+
+    /// A header row ("<epoch> | account | sender | subject") with its epoch in
+    /// whole Unix seconds. A line that doesn't start with a usable time is
+    /// left as it was.
+    static func unixRow(_ line: String, timeZone: TimeZone = .current) -> String {
+        guard let bar = line.range(of: " | ") else { return line }
+        let field = line[line.startIndex..<bar.lowerBound].trimmingCharacters(in: .whitespaces)
+        guard let wall = Double(field), wall.isFinite, wall > 0, wall < 1e12 else { return line }
+        let unix = Int64(unixSeconds(wallClock: wall, timeZone: timeZone).rounded())
+        return String(unix) + String(line[bar.lowerBound...])
     }
 
     // The script's last line when a walk stopped at the cap with messages
@@ -202,7 +238,11 @@ final class MailReader {
                 return
             }
 
-            let (headers, cutAt) = MailReader.splitCut(result.stringValue ?? "")
+            let (wallRows, wallCut) = MailReader.splitCut(result.stringValue ?? "")
+            let headers = wallRows.components(separatedBy: "\n")
+                .map { MailReader.unixRow($0) }
+                .joined(separator: "\n")
+            let cutAt = wallCut.map { MailReader.unixSeconds(wallClock: $0) }
             let count = headers.split(separator: "\n").count
             var diagnostics: [String: Any] = ["available": true, "count": count,
                                               "scanned_from": cutoff]

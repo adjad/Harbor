@@ -524,6 +524,23 @@ def test_mail_reader_scans_each_account() -> None:
           and src.find("every account") < fallback, f"{fallback} {unified}")
 
 
+def test_mail_reader_posts_unix_time() -> None:
+    print("\nmail reader posts Unix time, not the script's wall clock")
+    src = _swift_source("MailReader.swift")
+    # AppleScript dates carry no zone: the script's numbers are local wall-clock
+    # seconds. Posted as they are, every time is off by the zone's offset, and
+    # a trip to another zone gives each re-read message a new dedupe key.
+    check("the script's cutoff and scan_to are written on its wall clock",
+          "MailReader.wallClockSeconds(unix: cutoff)" in src
+          and "MailReader.wallClockSeconds(unix: $0)" in src)
+    check("every row is moved to Unix time before it is posted",
+          ".map { MailReader.unixRow($0) }" in src and '"headers": headers' in src)
+    check("the cut is moved to Unix time too",
+          "wallCut.map { MailReader.unixSeconds(wallClock: $0) }" in src)
+    check("each time uses its own date's offset, not today's",
+          src.count("secondsFromGMT(for: Date(timeIntervalSince1970:") == 3)
+
+
 def test_messages_reader_decodes_safely() -> None:
     print("\nmessages reader reads typedstream bodies without an insecure unarchiver")
     src = _swift_source("MessagesReader.swift")
@@ -571,6 +588,7 @@ def main() -> int:
     test_bind_hosts()
     test_key_and_errors_stay_private()
     test_mail_reader_scans_each_account()
+    test_mail_reader_posts_unix_time()
     test_messages_reader_decodes_safely()
     test_reminder_delivery_is_idempotent()
     print(f"\n{PASS} passed, {FAIL} failed")

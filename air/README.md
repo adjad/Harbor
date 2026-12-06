@@ -231,7 +231,7 @@ You can also run the offline suite (no model, no permissions needed) to confirm
 nothing broke in transit:
 
 ```bash
-python3 tests/test_air.py     # expect 142 passed, 0 failed
+python3 tests/test_air.py     # expect 146 passed, 0 failed
 ```
 
 ---
@@ -294,6 +294,11 @@ Read this before "cleaning up" anything.
 - **Field parsing splits on a regex, not `" | "`.** An empty account field
   really does emit two spaces between pipes, which a fixed-string split
   mis-assigns.
+- **The Mail script counts local wall-clock seconds, not Unix time.**
+  AppleScript dates carry no time zone. `MailReader` writes the script's
+  bounds on that clock and moves every time it prints back to Unix time before
+  posting; without that, a trip to another time zone gives every re-read
+  message a new dedupe key and it is summarized again.
 
 ## 8. Do not
 
