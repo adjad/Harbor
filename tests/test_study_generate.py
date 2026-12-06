@@ -340,7 +340,7 @@ def test_extract_school_data(parsed_page):
     assert lab["id"] == "canvas:123:678" and lab["course_id"] == "canvas:123"
     assert lab["kind"] == "quiz" and lab["points"] == 20.0 and lab["all_day"] is False
     assert lab["due_ts"] == datetime(2026, 11, 16, 23, 59, tzinfo=ZoneInfo("America/Los_Angeles")).timestamp()
-    assert essay["id"] == "canvas:" + hashlib.sha1("History|Essay".encode()).hexdigest()[:12]
+    assert essay["id"] == "canvas:" + hashlib.sha1("History|Essay".encode()).hexdigest()[:12] + ":2026-11-20"
     assert essay["course_id"] == history_id and essay["kind"] == "assignment" and essay["status"] == "upcoming"
     assert essay["all_day"] is True and essay["url"] is None and essay["details"] == ""
     assert set(lab) == {"id", "course_id", "title", "kind", "due_ts", "all_day", "points", "score", "status",
@@ -355,6 +355,33 @@ def test_extract_caps_and_web_source(parsed_page):
                                      complete=Fake(reply)))
     assert page.kind == "other" and len(page.courses) == 20 and len(page.assignments) == 60
     assert all(a["source"] == "web" and a["id"].startswith("web:") and a["due_ts"] is None for a in page.assignments)
+
+
+def test_same_title_items_on_different_days_all_survive(parsed_page):
+    """A weekly "Reading Quiz" on a calendar page is three items; one seen twice on one day is one."""
+    quiz = {"course_name": "Intro Bio", "title": "Reading Quiz", "kind": "quiz"}
+    reply = {"kind": "calendar", "courses": [{"name": "Intro Bio"}], "assignments": [
+        quiz | {"due": "2026-12-07"}, quiz | {"due": "2026-12-14T09:00"}, quiz | {"due": "2026-12-21"},
+        quiz | {"due": "2026-12-21T23:59"}]}
+    page = run(G.extract_school_data("https://moodle.example.edu/calendar", "t", "x", now=NOW,
+                                     timezone="America/Los_Angeles", complete=Fake(reply)))
+    days = [datetime.fromtimestamp(a["due_ts"], ZoneInfo("America/Los_Angeles")).date().isoformat()
+            for a in page.assignments]
+    assert days == ["2026-12-07", "2026-12-14", "2026-12-21"]
+    base = "web:" + hashlib.sha1("Intro Bio|Reading Quiz".encode()).hexdigest()[:12]
+    assert [a["id"] for a in page.assignments] == [base + ":" + d for d in days]
+
+
+def test_an_undated_or_courseless_item_keeps_its_id(parsed_page):
+    reply = {"kind": "calendar", "courses": [{"name": "Intro Bio"}, {"name": "Chemistry"}], "assignments": [
+        {"course_name": "Intro Bio", "title": "Field Notes"},
+        {"title": "Orientation", "due": "2026-12-07"}]}
+    page = run(G.extract_school_data("https://moodle.example.edu/calendar", "t", "x", now=NOW,
+                                     timezone="America/Los_Angeles", complete=Fake(reply)))
+    notes, orientation = page.assignments
+    assert notes["id"] == "web:" + hashlib.sha1("Intro Bio|Field Notes".encode()).hexdigest()[:12]
+    assert orientation["course_id"] is None and orientation["due_ts"] is not None
+    assert orientation["id"] == "web:" + hashlib.sha1("|Orientation".encode()).hexdigest()[:12]
 
 
 def test_extract_bad_reply(parsed_page):

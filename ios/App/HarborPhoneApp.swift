@@ -19,7 +19,7 @@ struct HarborPhoneApp: App {
                     Button("Pair") { model.confirmPairing() }
                     Button("Cancel", role: .cancel) { model.pairingOffer = nil }
                 } message: {
-                    Text("This iPhone will send its Harbor requests to \(model.pairingOffer?.addressDescription ?? "?") over Tailscale and can use that Mac's mail, calendar and tools. Pair only with a code you just made on your own Mac.")
+                    Text("This iPhone will send its Harbor requests to \(model.pairingOffer?.addressDescription ?? "?") over Tailscale and can use that Mac's mail, calendar and tools. If that Mac is set to use a cloud model, it may send your requests there. Pair only with a code you just made on your own Mac.")
                 }
                 .task { await model.refreshMac() }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in

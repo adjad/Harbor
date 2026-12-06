@@ -524,10 +524,11 @@ struct FirstRunSetupChecks {
                   + "Google's consent screen, tick the box to view your email messages, then try again")
               == GoogleGrantNames.gmailNotGrantedMessage, "Gmail unticked: the tick-box message")
 
-        // Getting to know you, offered by Harbor itself: due by the service's word,
-        // shown only in a quiet moment, and never waiting on the model.
+        // Getting to know you, offered by Harbor itself: due by the service's word and
+        // shown only in a quiet moment. While setup holds the notch for the model the
+        // app waits instead (AppDelegate.considerKnowYouOffer; tests/test_settings_in_notch.py).
         let calm = KnowYouOffer.Moment()
-        check(KnowYouOffer.shouldOffer(calm, serviceOffers: true), "Quiet and due: offer it, even mid-download")
+        check(KnowYouOffer.shouldOffer(calm, serviceOffers: true), "Quiet and due: offer it")
         check(!KnowYouOffer.shouldOffer(calm, serviceOffers: false), "Not due (finished, Later recently, twice already): never")
         let busy: [(String, WritableKeyPath<KnowYouOffer.Moment, Bool>)] = [
             ("the first-run window", \.firstRunWindowUp), ("the setup window", \.setupWindowUp),
@@ -832,9 +833,9 @@ struct FirstRunSetupChecks {
               && FirstRunBrain.from(status: status(), downloads: [task("downloading")]).modelToFetch == nil,
               "Download and Retry fetch the recommended model")
 
-        // A Mac nothing fits (8 GB, or memory unread): no Download the engine would
+        // A Mac nothing fits (under 8 GB, or memory unread): no Download the engine would
         // refuse; the reason, with the detailed setup's other routes.
-        let tooSmall = "Harbor's models need a Mac with at least 16 GB of memory, and this one has 8 GB."
+        let tooSmall = "Harbor's models need a Mac with at least 8 GB of memory, and this one has 4 GB."
         check(FirstRunBrain.from(status: status(fits: false, download: false, warning: tooSmall), downloads: [])
                 == .unavailable(tooSmall), "Nothing fits: say why, never Download")
         check(FirstRunBrain.from(status: status(fits: false, download: false, warning: tooSmall), downloads: []).footer(stalled: false)

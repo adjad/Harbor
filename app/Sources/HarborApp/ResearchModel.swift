@@ -280,9 +280,15 @@ final class ResearchModel: ObservableObject {
                 activity.append("Updated source domains")
                 allowedDomainsText = snapshot.allowedDomains.joined(separator: ", ")
                 blockedDomainsText = snapshot.blockedDomains.joined(separator: ", ")
+                if errorText == ResearchModel.domainsFailedLine { errorText = "" }
+            } else {
+                // The typed domains stay in the fields, so pressing Apply again retries them.
+                errorText = ResearchModel.domainsFailedLine
             }
         }
     }
+
+    private static let domainsFailedLine = "Couldn't update the source domains. Try again."
 
     private func startElapsedTimer() {
         elapsedTimer?.invalidate()

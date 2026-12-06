@@ -13,11 +13,13 @@ import os
 import socket
 import socketserver
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 from service import hostplatform
+from tests import fake_proc
 
 
 class QuickServer(ThreadingHTTPServer):
@@ -28,11 +30,19 @@ class QuickServer(ThreadingHTTPServer):
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
 
+    accepted = 0                # connections taken, whether or not a request followed
+
+    def get_request(self):
+        request = super().get_request()
+        self.accepted += 1
+        return request
+
 
 ENGINE_KEY = "fedcba9876543210" * 4        # invented
 MODEL = hostplatform.LINUX_GENERAL_MODEL
 LLAMA_ROUTES = {("GET", "/health"), ("GET", "/v1/models"), ("POST", "/v1/chat/completions")}
-OMLX_ONLY_FIELDS = {"gpu_power_limit_w", "top_p", "top_k", "min_p", "repetition_penalty"}
+# top_p and top_k are llama-server request fields too: Gemma's sampling is sent with each request.
+OMLX_ONLY_FIELDS = {"gpu_power_limit_w", "min_p", "repetition_penalty"}
 
 
 def _loopback_refusal() -> str | None:
@@ -127,6 +137,14 @@ class FakeLlamaServer:
         self.server.shutdown()
         self.server.server_close()
 
+    def accepted(self, at_least=0):
+        """How many connections the fake engine has taken. The server's thread takes
+        one a moment after the client's connect returns, so wait briefly for `at_least`."""
+        deadline = time.monotonic() + 5
+        while self.server.accepted < at_least and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return self.server.accepted
+
     def paths(self):
         return {(r["method"], r["path"]) for r in self.requests}
 
@@ -154,6 +172,14 @@ def engine(monkeypatch, tmp_path):
     monkeypatch.setenv("HARBOR_ENGINE_MODEL", MODEL)
     monkeypatch.setenv("HARBOR_ENGINE_CONTEXT", "16384")
     server.key_file = key
+    # The kernel's socket table, made up so the tests run the same on macOS: the fake
+    # engine's port is listed as this user's until a test rewrites the table.
+    server.proc = tmp_path / "proc"
+    server.listed = lambda uid=None, port=None: fake_proc.write(server.proc, v4=[fake_proc.row(
+        "127.0.0.1", server.port if port is None else port,
+        os.geteuid() if uid is None else uid, 4242)], v6=[])
+    server.listed()
+    monkeypatch.setattr(hostplatform, "PROC", server.proc)
     yield server
     server.close()
 
@@ -259,12 +285,167 @@ async def test_the_linux_transport_is_pinned_to_the_launchers_origin(engine):
     try:
         transport = CredentialTransport(f"http://127.0.0.1:{other.port}", ENGINE_KEY, managed=True)
         assert transport.backend is None and transport.linux_engine is hostplatform
+        assert transport.linux_backend.port == other.port
         async with httpx.AsyncClient(transport=transport, base_url=f"http://127.0.0.1:{other.port}") as c:
             with pytest.raises(ModelLoadError, match="HARBOR_ENGINE_URL"):
                 await c.get("/health")
     finally:
         other.close()
     assert other.requests == [] and engine.requests == []
+
+
+def _engine_transport(engine):
+    from service.inference.attributed_transport import CredentialTransport
+    import httpx
+    origin = f"http://127.0.0.1:{engine.port}"
+    return httpx.AsyncClient(transport=CredentialTransport(origin, ENGINE_KEY, managed=True),
+                             base_url=origin)
+
+
+async def test_another_users_listener_on_the_engine_port_gets_nothing(engine):
+    """The engine died and another user's program took its port: it answers every
+    request, so only the kernel's word on who owns the socket can stop the send."""
+    from service.inference.omlx_client import ModelLoadError, OMLXClient
+    engine.listed(uid=os.geteuid() + 1000)
+    client = OMLXClient()
+    try:
+        with pytest.raises(ModelLoadError, match="another user's program") as caught:
+            await client.health()
+        assert caught.value.reason == "linux_engine_unverified"
+        with pytest.raises(ModelLoadError, match="another user's program"):
+            await client.chat(MODEL, [{"role": "user", "content": "A made-up question"}],
+                              max_tokens=16)
+    finally:
+        await client.aclose()
+    assert engine.requests == []
+
+
+async def test_a_stopped_engine_is_a_failed_connection_and_nothing_is_sent(engine):
+    """Nothing of ours listens there any more: the request fails as a refused connection
+    does, without a connection being opened (something else may be about to take the port)."""
+    import httpx
+    engine.listed(port=engine.port + 1)
+    async with _engine_transport(engine) as client:
+        with pytest.raises(httpx.ConnectError):
+            await client.get("/health")
+    assert engine.requests == [] and engine.accepted() == 0
+
+
+async def test_a_listener_that_changes_during_the_connect_gets_nothing(engine, monkeypatch):
+    from service.inference.omlx_client import ModelLoadError
+    seen = []
+
+    def listeners(port):
+        # The first reading comes before any connection; the second once it is open.
+        seen.append(engine.accepted(at_least=len(seen)))
+        return frozenset({"4242"}) if len(seen) == 1 else frozenset({"9999"})
+    monkeypatch.setattr(hostplatform, "engine_listeners", listeners)
+    async with _engine_transport(engine) as client:
+        with pytest.raises(ModelLoadError, match="changed while Harbor was connecting") as caught:
+            await client.get("/health")
+    assert caught.value.reason == "linux_engine_unverified"
+    assert seen == [0, 1] and engine.requests == []
+
+
+async def test_a_listener_lost_during_the_connect_gets_nothing(engine, monkeypatch):
+    import httpx
+    seen = []
+
+    def listeners(port):
+        seen.append(engine.accepted(at_least=len(seen)))
+        if len(seen) == 2:
+            raise hostplatform.EngineGoneError("the engine is not listening any more")
+        return frozenset({"4242"})
+    monkeypatch.setattr(hostplatform, "engine_listeners", listeners)
+    async with _engine_transport(engine) as client:
+        with pytest.raises(httpx.ConnectError):
+            await client.get("/health")
+    assert seen == [0, 1] and engine.requests == []
+
+
+async def test_every_request_is_checked_before_and_after_its_own_connect(engine, monkeypatch):
+    from service.inference.omlx_client import ModelLoadError
+    calls = []
+    real = hostplatform.engine_listeners
+
+    def listeners(port):
+        calls.append(port)
+        return real(port)
+    monkeypatch.setattr(hostplatform, "engine_listeners", listeners)
+    async with _engine_transport(engine) as client:
+        for _ in range(3):
+            assert (await client.get("/health")).status_code == 200
+        assert calls == [engine.port] * 6 and len(engine.requests) == 3
+        assert engine.accepted() == 3           # no connection is kept and used again
+        # So a change is seen by the very next request on the same client.
+        engine.listed(uid=os.geteuid() + 1000)
+        with pytest.raises(ModelLoadError, match="another user's program"):
+            await client.get("/health")
+    assert len(engine.requests) == 3 and engine.accepted() == 3
+
+
+async def test_the_embedder_and_reranker_clients_get_the_checked_transport(engine, monkeypatch):
+    """They build their own HTTP client and ask bundled_transport for its transport: on
+    Linux that must be the checked one, or the key and the text would go out unchecked."""
+    from service.config.endpoints import Target, endpoint
+    from service.inference.attributed_transport import CredentialTransport, bundled_transport
+    from service.search import embedder
+    origin = f"http://127.0.0.1:{engine.port}"
+    checked = bundled_transport(origin, ENGINE_KEY)
+    assert isinstance(checked, CredentialTransport) and checked.linux_backend.port == engine.port
+    await checked.aclose()
+    assert bundled_transport(f"http://127.0.0.1:{engine.port + 1}", ENGINE_KEY) is None
+    assert bundled_transport("https://example.invalid", ENGINE_KEY) is None
+    # Another name for this computer on the engine's port is checked too, and then refused.
+    other = bundled_transport(f"http://localhost:{engine.port}", ENGINE_KEY)
+    assert isinstance(other, CredentialTransport)
+    await other.aclose()
+
+    target = Target("embedding", endpoint(), "made-up-embedder")
+    engine.listed(uid=os.geteuid() + 1000)
+    # The refusal is the failure the embedder already falls back on, with the reason kept.
+    with pytest.raises(embedder.EmbedUnavailable, match="another user's program"):
+        await embedder._embed_batches(["An invented sentence."], timeout=5, target=target)
+    assert engine.requests == [] and engine.accepted() == 0
+    # With the engine's own listener the request does go out, with the launcher's key.
+    engine.listed()
+    with pytest.raises(embedder.EmbedUnavailable, match="404"):     # the fake has no such route
+        await embedder._embed_batches(["An invented sentence."], timeout=5, target=target)
+    assert [(r["method"], r["path"]) for r in engine.requests] == [("POST", "/v1/embeddings")]
+    assert engine.requests[0]["headers"].get("authorization") == f"Bearer {ENGINE_KEY}"
+
+    # A Mac is as before: only the bundled engine's port gets a checked transport.
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    monkeypatch.setattr(hostplatform, "IS_MACOS", True)
+    assert bundled_transport(origin, ENGINE_KEY) is None
+
+
+async def test_an_unreadable_socket_table_refuses_the_engine(engine, monkeypatch, tmp_path):
+    from service.inference.omlx_client import ModelLoadError
+    monkeypatch.setattr(hostplatform, "PROC", tmp_path / "no-proc-here")
+    async with _engine_transport(engine) as client:
+        with pytest.raises(ModelLoadError, match="who holds the engine's port is unknown"):
+            await client.get("/health")
+    assert engine.requests == []
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/net/tcp"),
+                    reason="Linux only: reads the kernel's real socket table")
+def test_the_real_socket_table_names_a_real_listener():
+    """The made-up tables above follow the kernel's format; this reads the real one."""
+    reason = _loopback_refusal()
+    if reason:
+        pytest.skip(reason)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        with pytest.raises(hostplatform.EngineGoneError):       # bound, not yet listening
+            hostplatform.engine_listeners(port, hostplatform.PROC)
+        listener.listen(1)
+        assert hostplatform.engine_listeners(port, hostplatform.PROC) == frozenset(
+            {str(os.fstat(listener.fileno()).st_ino)})
+    with pytest.raises(hostplatform.EngineGoneError):
+        hostplatform.engine_listeners(port, hostplatform.PROC)
 
 
 async def test_the_launchers_key_replaces_any_caller_key(engine):

@@ -66,8 +66,13 @@ def test_the_service_is_never_started_trusting_proxy_headers():
                     if "uvicorn" in line and "service.main:app" in line and not line.lstrip().startswith("#"):
                         launches.append((f"{path.relative_to(ROOT)}:{number}", line))
     assert {where.split(":")[0] for where, _ in launches} >= {"scripts/run.sh", "sandbox/run.sh", "scripts/eval_arms.py"}
-    missing = [where for where, line in launches if "--no-proxy-headers" not in line]
+    # A shell or subprocess launch names the flag; a Python launch (uvicorn.run) passes the argument.
+    missing = [where for where, line in launches
+               if "--no-proxy-headers" not in line and not re.search(r"\bproxy_headers\s*=\s*False\b", line)]
     assert missing == [], missing
+    trusting = [where for where, line in launches
+                if re.search(r"--proxy-headers|--forwarded-allow-ips|proxy_headers\s*=\s*True|forwarded_allow_ips", line)]
+    assert trusting == [], trusting
 
 
 def test_the_service_never_loads_python_code_from_outside_the_bundle():
@@ -79,6 +84,9 @@ def test_the_service_never_loads_python_code_from_outside_the_bundle():
     body = source[start:source.index("nonisolated static func fileSize", start)]
     assert re.search(r'"PYTHONNOUSERSITE":\s*"1"', body), "the service must start with PYTHONNOUSERSITE=1"
     assert "!inheritedPythonPathKeys.contains($0.key)" in body
+    # Nor any DYLD_* variable, in any build (no allowlist: QA launches pass HARBOR_HOME).
+    assert "&& !isDynamicLoaderKey($0.key)" in body
+    assert 'key.uppercased().hasPrefix("DYLD_")' in source
     keys = re.search(r"inheritedPythonPathKeys: Set<String> = \[(?P<keys>[^\]]*)\]", source)
     assert keys and {"PYTHONPATH", "PYTHONHOME"} <= set(re.findall(r'"([A-Z]+)"', keys.group("keys")))
     # The app sets none of them on purpose anywhere (the one place it starts Python is the launch above).

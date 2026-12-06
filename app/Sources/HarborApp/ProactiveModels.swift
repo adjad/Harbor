@@ -381,11 +381,17 @@ struct ProactiveCard: Decodable, Equatable, Identifiable {
         var recipient = ""
         /// For "block_time": the hour Harbor would hold.
         var slot: Slot? = nil
+        /// "unknown" while the service holds the card locked (store.locked): a send of
+        /// it, or of another reply in its conversation within the hour, wasn't
+        /// confirmed. The lock outlives a relaunch, and the service refuses a second send.
+        var locked = ""
         struct Slot: Decodable, Equatable { var start: Double; var end: Double }
-        private enum Keys: String, CodingKey { case method, button, draft, recipient, slot }
+        private enum Keys: String, CodingKey { case method, button, draft, recipient, slot, locked }
         private enum SlotKeys: String, CodingKey { case start, end }
-        init(method: String = "", button: String = "", draft: String = "", recipient: String = "", slot: Slot? = nil) {
+        init(method: String = "", button: String = "", draft: String = "", recipient: String = "", slot: Slot? = nil,
+             locked: String = "") {
             self.method = method; self.button = button; self.draft = draft; self.recipient = recipient; self.slot = slot
+            self.locked = locked
         }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Keys.self)
@@ -393,6 +399,7 @@ struct ProactiveCard: Decodable, Equatable, Identifiable {
             button = c.lenientString(.button) ?? ""
             draft = c.lenientString(.draft) ?? ""
             recipient = c.lenientString(.recipient) ?? ""
+            locked = c.lenientString(.locked) ?? ""
             if let sc = try? c.nestedContainer(keyedBy: SlotKeys.self, forKey: .slot),
                let start = sc.lenient(.start, Double.self), let end = sc.lenient(.end, Double.self), end > start {
                 slot = Slot(start: start, end: end)
@@ -419,6 +426,14 @@ struct ProactiveCard: Decodable, Equatable, Identifiable {
 
         /// Whether the draft is something the person sends, so it opens editable.
         var sendsDraft: Bool { method == "email_reply" || method == "text_reply" }
+
+        /// A reply the service holds locked: it may already have gone out, so the
+        /// card offers no Send and says where to check, as after a send this
+        /// session couldn't confirm.
+        var isUnconfirmed: Bool { sendsDraft && locked == "unknown" }
+
+        /// What such a card says (ProactiveOutcome.unconfirmedLine); nil for any other.
+        var lockedLine: String? { isUnconfirmed ? ProactiveOutcome.unconfirmedLine(method: method) : nil }
 
         /// How long the app waits for the service to answer a fire. A reply is
         /// two round trips to Mail, each allowed 45 seconds, so it gets the
@@ -533,8 +548,15 @@ struct ProactiveTodo: Decodable, Equatable, Identifiable {
     var cardID: String? = nil
     /// What Clear sends back (cycle.item_fingerprint); empty from an older service.
     var fingerprint = ""
+    /// The email or conversation it was made from: its thread's id is "thread:" + ref,
+    /// its card's source carries it. Empty from an older service and for rule-made to-dos.
+    var ref = ""
     /// A dated reminder Mark done can complete in Reminders.
     var canComplete = false
+    /// The ask it is about now (the conversation and its latest incoming message):
+    /// someone writing again keeps the id and changes this (BriefTodoMark). Empty
+    /// for a rule-made to-do and from an older service.
+    var ask = ""
     /// Set for a row the Brief took from Day (DayTimeline.briefTasks), which the
     /// engine never sent: a planner task its check completes (TodayModel.edit),
     /// or a Needs you reminder its Mark done completes. Never decoded.
@@ -542,7 +564,7 @@ struct ProactiveTodo: Decodable, Equatable, Identifiable {
     var needID: String? = nil
 
     private enum Keys: String, CodingKey {
-        case id, title, source, account, who, quote, due_ts, due_label, kind, done, card_id, fingerprint, can_complete
+        case id, title, source, account, who, quote, due_ts, due_label, kind, done, card_id, fingerprint, ref, can_complete, ask
     }
 
     init(id: String, title: String, source: String, account: String = "", who: String = "", quote: String = "",
@@ -566,7 +588,9 @@ struct ProactiveTodo: Decodable, Equatable, Identifiable {
         done = c.lenient(.done, Bool.self) ?? false
         cardID = c.lenientString(.card_id).flatMap { $0.isEmpty ? nil : $0 }
         fingerprint = c.lenientString(.fingerprint) ?? ""
+        ref = c.lenientString(.ref) ?? ""
         canComplete = c.lenient(.can_complete, Bool.self) ?? false
+        ask = c.lenientString(.ask) ?? ""
     }
 
     /// Its trailing × (NeedsYouActionsModel): Clear for every to-do, Mark done
@@ -603,6 +627,42 @@ struct ProactiveTodo: Decodable, Equatable, Identifiable {
 
     /// A calendar event is already on the Day, and a row taken from Day is on it; anything else can be added to it.
     var canAddToDay: Bool { source != "calendar" && planTaskID == nil && needID == nil }
+}
+
+/// A check-off or Add to Day made on this Mac, shown ahead of the next plan. A
+/// to-do is named by its conversation, so the mark holds for the ask it was made
+/// on, as the service's own done mark does: someone writing again is a new ask,
+/// and the plan's word stands for it. A mark or a to-do with no ask holds by id.
+struct BriefTodoMark: Equatable {
+    /// Checked off (or added to Day), or not.
+    var value: Bool
+    /// The to-do's ask when it was marked (ProactiveTodo.ask).
+    var ask: String
+
+    init(_ value: Bool, for todo: ProactiveTodo?) {
+        self.value = value
+        ask = todo?.ask ?? ""
+    }
+
+    /// Whether the mark is about the to-do as the plan lists it now.
+    func holds(for todo: ProactiveTodo) -> Bool { ask.isEmpty || todo.ask.isEmpty || ask == todo.ask }
+
+    /// A to-do's state: its mark while that holds, else what the plan says.
+    static func state(_ mark: BriefTodoMark?, of todo: ProactiveTodo, plan: Bool) -> Bool {
+        guard let mark, mark.holds(for: todo) else { return plan }
+        return mark.value
+    }
+
+    /// The ids marked on whose mark holds for the plan's to-do of that id; an id
+    /// the plan doesn't list keeps its mark.
+    static func held(_ marks: [String: BriefTodoMark], listed: [ProactiveTodo]) -> Set<String> {
+        var out: Set<String> = []
+        for (id, mark) in marks where mark.value {
+            if let todo = listed.first(where: { $0.id == id }), !mark.holds(for: todo) { continue }
+            out.insert(id)
+        }
+        return out
+    }
 }
 
 /// One mail thread or text conversation, summarized.
@@ -684,6 +744,24 @@ struct ProactiveOutcome: Equatable {
     /// The service's word for how a fire ended ("sent", "confirm", "refused",
     /// "unknown", "locked", "blocked", …); empty when it sent none.
     var status: String = ""
+    /// A reply that also promised a calendar hold went out, but the hold wasn't
+    /// added (the service's `event.ok` is false). The send stands, so `ok` does too.
+    var eventFailed: Bool = false
+
+    /// What a card says once its fire went through: the service's sentence,
+    /// else "Opened to finish" for a step handed back, else "Done". A reply
+    /// whose calendar hold wasn't added says so instead, never "Done".
+    func doneLine(handedBack: Bool) -> String {
+        if eventFailed { return Self.holdFailedLine }
+        if !message.isEmpty { return message }
+        return handedBack ? "Opened to finish" : "Done"
+    }
+
+    static let holdFailedLine = "Sent, but not added to your calendar"
+
+    /// Whether a card's done line is a warning rather than a success: the reply
+    /// went out but its calendar hold didn't. Drawn with the attention mark.
+    static func doneWarns(_ line: String) -> Bool { line == holdFailedLine }
 
     /// A 2xx reply is a success unless it says `ok: false` (or names an error).
     static func parse(_ data: Data) -> ProactiveOutcome {
@@ -699,8 +777,9 @@ struct ProactiveOutcome: Equatable {
             let said = (obj["result"] as? String) ?? ""
             message = isSentence(said) && !said.hasPrefix("open_") ? said : ""
         }
+        let eventFailed = ((obj["event"] as? [String: Any])?["ok"] as? Bool) == false
         return ProactiveOutcome(ok: ok, message: message, handoff: handoff, url: url,
-                                status: (obj["status"] as? String) ?? "")
+                                status: (obj["status"] as? String) ?? "", eventFailed: eventFailed)
     }
 
     /// Words for a person, not a code like "recipients_changed" or "KeyError".
@@ -1040,7 +1119,8 @@ extension BriefReady {
     }
 
     /// The open to-dos made from email that no thread or reply card already shows
-    /// (the same sender), so an email is never two pages.
+    /// (the same email), so an email is never two pages. Another email from the
+    /// same sender is its own page.
     static func emailTodos(_ todos: [ProactiveTodo], besides threads: [ProactiveThread],
                            cards: [ProactiveCard]) -> [ProactiveTodo] {
         // "Sam Rivera, recruiter" and "Sam Rivera" are one sender.
@@ -1051,7 +1131,15 @@ extension BriefReady {
         var shown = Set(threads.map { key($0.who) })
         for card in cards { for source in card.sources { shown.insert(key(source.who)) } }
         shown.remove("")
-        return todos.filter { isEmail($0.source) && !shown.contains(key($0.who)) }
+        // Each email by its item id: a thread's id is "thread:" + it, a card's source carries it.
+        var refs = Set(threads.map { $0.id.hasPrefix("thread:") ? String($0.id.dropFirst("thread:".count)) : $0.id })
+        for card in cards { for source in card.sources where !source.ref.isEmpty { refs.insert(source.ref) } }
+        refs.remove("")
+        return todos.filter { todo in
+            guard isEmail(todo.source) else { return false }
+            // An older service sends no ref: the same sender stands for the same email.
+            return todo.ref.isEmpty ? !shown.contains(key(todo.who)) : !refs.contains(todo.ref)
+        }
     }
 
     /// The to-dos not made from email (texts, anything else): they stay on Ready.
@@ -1064,6 +1152,12 @@ extension BriefReady {
         if readyItems == 0 { return .emails }
         return chosen ?? .ready
     }
+
+    /// Whether the Emails tab has the Brief to itself, YOUR LISTS and the footer
+    /// left out: only when it is showing because the person chose it. Shown
+    /// because nothing else is ready, it sits beside YOUR LISTS, so texts,
+    /// to-dos and school stay in reach.
+    static func emailsAlone(chosen: Tab?, shown: Tab?) -> Bool { chosen == .emails && shown == .emails }
 
     /// REPLY when it needs an answer, else TO READ.
     static func emailTag(_ thread: ProactiveThread) -> String { thread.needsReply ? "REPLY" : "TO READ" }
@@ -1162,7 +1256,9 @@ extension BriefReady {
 
     /// A drafted reply card (isEmailCard) with a draft in it.
     static func replyState(card: ProactiveCard) -> ReplyState {
-        (card.action?.draft ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .none : .drafted
+        // A locked reply may already have gone out: it is no draft one tap from sending.
+        if card.action?.isUnconfirmed == true { return .none }
+        return (card.action?.draft ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .none : .drafted
     }
 
     /// An email that needs a reply and that Harbor can answer from (its message id).

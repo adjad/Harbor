@@ -330,8 +330,10 @@ SYSTEM = (
     "their messages through these tools — never claim you cannot and never "
     "give a generic tutorial on how to use the Messages app. If the user "
     "names a specific day, pass it as `day`.\n"
-    "  WhatsApp, Slack and Discord are separate apps: `view_chats`/`send_chat` "
-    "with `app`, only when the user names one.\n"
+    "  WhatsApp, Slack and Discord chats the user picked are read with `view_chats` "
+    "(`app` when the user names one; leave it out to search them all). When the user names NO "
+    "channel ('what did Jo say about the launch?'), check `view_chats` too, and say which app "
+    "and chat an answer came from. Send there with `send_chat` only when the user names the app.\n"
     "- For anything the user wrote down or saved in Notes — an idea, a list, a "
     "code, project notes — call `search_notes` with a keyword `query`. This is "
     "always RAW verbatim content (there is no separate summary tool for notes).\n"
@@ -860,8 +862,113 @@ def _answer_beside_reminder(text: str, *, titles: tuple[str, ...] = ()) -> str:
     return "\n".join(kept).strip()
 
 
+# A final reply that only says which tool it will call, and calls none: "I
+# should call `calculate` with ..." ended a Linux smoke turn with Gemma as the
+# answer. The announcement opens a sentence with first-person intent and a call
+# verb and names a tool offered this step, written as one (in backticks, with a
+# call's brackets, in snake_case, as "the X tool", or after "call"/"invoke").
+# Every other sentence must be planning too, so an answer that also names a
+# tool ("15% of 80 is 12. I'll call `calculate` to double-check.") is kept.
+_ANNOUNCE_OPENER = r"(?:(?:so|now|first|next|then|okay|ok|alright|sure|right)\b[,:]?\s*)?"
+_ANNOUNCE_INTENT = (r"(?:i\s+(?:should|will|must|need\s+to|have\s+to|am\s+going\s+to)|i'll|i'm\s+going\s+to"
+                    r"|let\s+me|let's|we\s+(?:should|will|must|need\s+to)|we'll)")
+_ANNOUNCE_CALL = re.compile(
+    "^" + _ANNOUNCE_OPENER + r"(?:to\s+[a-z][\w'-]*(?:\s+[\w'%.*/+-]+){0,6},\s*)?" + _ANNOUNCE_INTENT
+    + r"\s+(?:(?:now|first|just|then|go\s+ahead\s+and)\s+)?(?P<verb>call|use|run|invoke|execute|try)\s+"
+    r"(?:the\s+)?(?P<tick>`?)(?P<name>[A-Za-z][A-Za-z0-9_]*)\b(?P<rest>.*)$", re.I | re.S)
+# What may follow the name: the call's brackets or "tool", then the arguments.
+_ANNOUNCE_TAIL = re.compile(
+    r"`?(?:\s*\((?:[^()\n]|\([^()\n]*\))*\))?`?(?P<tool>\s+(?:tool|function)\b)?"
+    r"(?:\s+(?:now|first|again|here|for\s+(?:this|that|it|you)))?"
+    r"(?P<args>\s+(?:with|using|passing|on|for|and\s+then|to\s+(?:compute|calculate|evaluate|get|find|"
+    r"check|look\s+up|search|fetch|convert|work\s+out|figure\s+out|see|read|list|load|answer|do))\b.*)?"
+    r"[\s.:!…]*", re.I | re.S)
+# Arguments as written ("`0.15 * 80`", "expression=0.15*80", {...}) are masked
+# before the arguments are checked for an answer or a condition on the user.
+_ANNOUNCE_ARG_SPANS = re.compile(
+    r"`[^`\n]*`|\"[^\"\n]*\"|\{[^{}\n]*\}|\([^()\n]*\)"
+    r"|\b[A-Za-z_]\w*\s*=\s*(?:'[^'\n]*'|\"[^\"\n]*\"|[^\s,;]+)")
+_ANNOUNCE_NOT_ARGS = re.compile(r"[,;:=≈]|\b(?:once|when|if|unless|until|whenever|as\s+soon\s+as)\b", re.I)
+_ANNOUNCE_PLAN = re.compile(
+    "^" + _ANNOUNCE_OPENER + r"(?:the\s+user\b|user\s+(?:wants|asks|asked|is|needs)\b"
+    r"|they\s+(?:want|asked|are\s+asking|need)\b|this\s+(?:requires|needs)\b|then\b|after\s+that\b|"
+    + _ANNOUNCE_INTENT + r"\b)", re.I)
+_ANNOUNCE_FILLER = re.compile(
+    r"^(?:(?:just\s+)?(?:a|one)\s+moment|please\s+wait|hang\s+on|bear\s+with\s+me|give\s+me\s+(?:a|one)\s+"
+    r"(?:moment|sec(?:ond)?)|sure|okay|ok|alright|got\s+it|of\s+course|absolutely|on\s+it)\W*$", re.I)
+_ANNOUNCE_SENTENCES = re.compile(r"(?<=[.!…])\s+|\n+|;\s*|,\s*(?=so\s)", re.I)
+# A sentence that states a result is an answer, whatever it also plans: "...
+# which is 12", "(that's 12)", "→ 12", "— it should be 12", "to get 12", "The
+# user wants 15% of 80, which is 12." It is read as written, brackets and
+# backticks included; only a keyword argument's "=" ("expression=0.15*80") is
+# not taken for one. A number inside the arithmetic ("15% of", "0.15 *") is not
+# a stated value.
+_ANNOUNCE_VALUE = (
+    r"(?:about\s+|around\s+|roughly\s+|approximately\s+|exactly\s+|just\s+|only\s+)?(?:[-+]?[$£€]?\d[\d,]*"
+    r"(?:\.\d+)?(?![\d.,]*\s*(?:%|percent\b|[*x×/+^÷-]|of\b|times\b|divided\b|plus\b|minus\b|over\b))"
+    r"|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen"
+    r"|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred"
+    r"|thousand|million|billion)\b)")
+_ANNOUNCE_RESULT = re.compile(
+    r"[=≈≅→⇒⟶—–]|->|~\s*\d|\s-\s+[a-z]|(?<![\d\"']):\s*" + _ANNOUNCE_VALUE
+    + r"|\b(?:is|are|was|were)\b(?!\s+(?:asking|wanting|looking|trying|requesting|after|interested|curious"
+    r"|wondering|referring|talking|planning|hoping)\b)"
+    r"|\b(?:that|it|which|what|this|answer|result|total|sum|there|here)'s\b"
+    r"|\b(?:should|would|will|must|might|could|may)\s+(?:be|equal|give|come)\b|'(?:ll|d)\s+be\b"
+    r"|\b(?:equals?|equalled|equaled|equalling|equaling|gives|giving|gave|yields?|yielding|yielded|makes"
+    r"|comes?\s+(?:to|out)|came\s+(?:to|out)|results?\s+in|resulting\s+in|works\s+out|worked\s+out"
+    r"|amounts?\s+to|got|gotten|namely|i\.e)\b"
+    r"|\b(?:get|gets|getting|give(?:\s+you)?|report|reports|reporting|confirm|confirms|confirming|expect"
+    r"|expects|expecting|verify|verifies|verifying|check|checks|checking|say|says|saying|tell\s+you|show"
+    r"|shows|showing|return|returns|returning|output|outputs|print|prints|see|so|answer|result|total|sum"
+    r"|reach|reaches|land\s+on|arrive\s+at|end\s+up\s+with)\s*[:=]?\s*" + _ANNOUNCE_VALUE, re.I)
+# A bare value in brackets after the arguments: "with 0.15*80 (12)".
+_ANNOUNCE_BRACKET_VALUE = re.compile(r"\(\s*(?:about\s+|~\s*)?[-+]?[$£€]?\d[\d,]*(?:\.\d+)?\s*%?\s*\)")
+_ANNOUNCE_KEYWORD_ARG = re.compile(
+    r"\b(?!(?:result|answer|total|sum|value|output|it|that|this|which)\b)([A-Za-z_]\w*)\s*=(?!=)", re.I)
+
+
+def _announce_states_result(sentence: str, args: str = "") -> bool:
+    plain = _ANNOUNCE_KEYWORD_ARG.sub(r"\1 ", sentence)
+    return bool(_ANNOUNCE_RESULT.search(plain) or _ANNOUNCE_BRACKET_VALUE.search(args))
+
+
+def _announced_tool_call(text: str, offered) -> str:
+    """The offered tool a reply only announces it will call, or "" when the
+    reply is anything else: an answer, a question, a refusal, code, or a plan
+    that also states the result."""
+    text = (text or "").strip().replace("\u2019", "'")
+    names = set(offered or ())
+    if not text or not names or len(text) > 400 or "?" in text or "```" in text:
+        return ""
+    announced = ""
+    for sentence in _ANNOUNCE_SENTENCES.split(text):
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        call = _ANNOUNCE_CALL.match(sentence)
+        tail = _ANNOUNCE_TAIL.fullmatch(call["rest"]) if call and call["name"] in names else None
+        if tail and (call["tick"] or "_" in call["name"] or call["rest"].lstrip().startswith("(")
+                     or tail["tool"] or call["verb"].lower() in ("call", "invoke")):
+            if _announce_states_result(sentence, tail["args"] or ""):
+                return ""
+            args = _ANNOUNCE_ARG_SPANS.sub("x", tail["args"] or "").rstrip(" .:!…")
+            if _ANNOUNCE_NOT_ARGS.search(args):
+                return ""
+            announced = announced or call["name"]
+            continue
+        if _ANNOUNCE_FILLER.match(sentence):
+            continue
+        if not _ANNOUNCE_PLAN.match(sentence) or _announce_states_result(sentence):
+            return ""
+    return announced
+
+
 # Offered on a web-only personal re-prompt when the head start held none.
-_ASK_OWN_SOURCE_READS = ("view_emails", "search_reminders", "search_notes", "view_messages")
+# view_chats only while a chat app is connected (tool_schemas drops it otherwise); its
+# output is masked for a cloud model like every tool result (cloud_mask, with the chat
+# senders' names from platforms.store.sender_names).
+_ASK_OWN_SOURCE_READS = ("view_emails", "search_reminders", "search_notes", "view_messages", "view_chats")
 _ASK_GUARD_MESSAGE = (
     "My local model is short on memory for that request right now. Give it a "
     "moment and ask again, or narrow it down (one source or a shorter time range)."
@@ -3620,7 +3727,10 @@ async def run_agent(
             return "I couldn't do that: a safety rule stopped it."
         from service.agent.verification import verify_delivery_claims
         text = verify_delivery_claims(text, tool_outcomes)
-        if (require_fresh_personal or fresh_personal_scope) and not fresh_personal_evidence and not test_mode:
+        if ((require_fresh_personal or fresh_personal_scope) and not fresh_personal_evidence
+                and not test_mode and not _host.IS_LINUX):
+            # Linux has no personal source to check, so its plain "isn't available in the
+            # Linux build yet" stands instead of a question about which source to use.
             # Preserve reference history, but refuse to promote an old answer,
             # memory or unrelated public search into a current personal fact.
             if ask_quality and (_ask_capability_prompt or _ask_personal_source_ran()
@@ -4365,6 +4475,14 @@ async def run_agent(
     ask_stall_nudged = False
     ask_claim_nudged = False
     ask_send_text_nudged = False
+    # A final that only announced a tool call got its one nudge (any path).
+    announce_nudged = False
+    # The sum the person asked the calculator for ("What is 48271 times 9173?
+    # Use the calculator."; common_claims.explicit_calculation), and whether
+    # the host has run it for them this turn (see the final-answer branch).
+    from service.router.common_claims import explicit_calculation
+    calc_expression = "" if test_mode else explicit_calculation(memory_query)
+    calc_host_ran = False
     ask_scale = 1.0
     ask_tool_calls: Counter = Counter()
     ask_blocked: set[str] = set()
@@ -4985,7 +5103,46 @@ async def run_agent(
             await emit({"type": "clear_answer"})
 
         if not tool_calls:
+            # The person named the calculator and gave one sum it reads, and
+            # the model answered without it: Gemma 4 E2B said 442,617,083 for
+            # 48271 × 9173 (442,789,883). Its reply is dropped; the host runs
+            # the calculator once on the sum as written, and the next step (or
+            # the step-limit fallback) answers from that result.
+            calc_tool = get_tool("calculate") if calc_expression and not calc_host_ran else None
+            calc_args = {"expression": calc_expression}
+            if (calc_tool is not None and not calc_tool.unavailable_reason
+                    and "calculate" not in attempted_tools and "calculate" not in forbidden_tools
+                    and not _skill_boundary("calculate")
+                    and ("calculate" in turn_tool_names or (capability_catalog is not None
+                                                            and "calculate" in capability_catalog.tools))
+                    and (calc_dec := tool_policy(calc_tool, calc_args)).tier is Tier.ALLOW):
+                calc_host_ran = True
+                audit("explicit_calculation_host_call", step=_step)
+                if content_streamed:
+                    await emit({"type": "clear_answer"})
+                await emit({"type": "tool_call", "id": "host_calculate", "name": "calculate",
+                            "args": calc_args, "decision": calc_dec.tier.value, "reason": calc_dec.reason})
+                calc_result = await execute_tool(calc_tool, calc_args)
+                await emit({"type": "tool_result", "id": "host_calculate", "result": calc_result[:20000]})
+                calc_outcome = _record_outcome("calculate", calc_result, args=calc_args)
+                msgs.append({"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "host_calculate", "type": "function",
+                     "function": {"name": "calculate", "arguments": json.dumps(calc_args)}}]})
+                msgs.append({"role": "tool", "tool_call_id": "host_calculate",
+                             "content": _fit_tool_result(calc_result, "calculate")})
+                if calc_result.strip():
+                    last_tool_result, last_tier = calc_result, calc_dec.tier
+                    if not is_tool_error(calc_result):
+                        clean_results.append(("calculate", calc_result))
+                if calc_outcome.status == "succeeded":
+                    tools_answered.add("calculate")
+                else:
+                    failed_tools.add("calculate")
+                continue
             text = msg.get("content") or ""
+            # The reply before a call written in it is removed: "Let me call
+            # `calculate(expression='0.15*80')`." still names what it announces.
+            written = text
             if ask_quality:
                 from service.model_only import (asks_personal_data, promise_only_reply,
                                                 pure_writing, salvage_answer, stall_reply,
@@ -5000,6 +5157,7 @@ async def run_agent(
                         # around it is false and never reaches the user.
                         text = ""
                 from service.model_only import strip_call_text
+                written = text
                 if (plain := strip_call_text(text, list(_registry()))) != text:
                     # `get_my_day_plan(day='tomorrow')` printed in the answer.
                     audit("ask_call_text", step=_step)
@@ -5177,6 +5335,29 @@ async def run_agent(
                 await emit({"type": "text", "text": text})
                 await emit({"type": "done"})
                 return text
+            # "I should call `calculate` with ..." with no call made is a plan,
+            # not an answer. One host note to make the call or answer, unless a
+            # nudge for an unmade call already went out this turn; a plan after
+            # that is treated as an empty reply, so the fallbacks below answer.
+            offered_now = {s["function"]["name"] for s in step_schemas}
+            if (not test_mode and not _ask_capability_prompt
+                    and (announced := _announced_tool_call(text, offered_now)
+                         or _announced_tool_call(written, offered_now))):
+                if content_streamed:
+                    await emit({"type": "clear_answer"})
+                if (not (announce_nudged or ask_stall_nudged or ask_text_call_nudged or ask_reprompted)
+                        and choice != "none" and _step < max_steps - 1):
+                    announce_nudged = True
+                    audit("announced_tool_call_nudge", step=_step, tool=announced)
+                    msgs.append({"role": "assistant", "content": text or "(nothing has run yet)"})
+                    msgs.append({"role": "user", "content": (
+                        f"Host note, not from the user: you said you would call {announced}, but "
+                        "nothing has run. Call the tool now through the tool interface, or answer "
+                        "the user in plain text. Do not describe a call. Do not mention or reply "
+                        "to this note.")})
+                    continue
+                audit("announced_tool_call_dropped", step=_step, tool=announced)
+                text = ""
             # The model's own words; any fallback below replaces `text` only.
             narrated = text
             if unmet is not None:
@@ -6113,6 +6294,13 @@ async def run_agent(
                         from service.tools.assistant_tools import past_due_matching
                         _items = past_due_matching(args.get("query", ""),
                                                    args.get("days", 365))
+                        # Bind the deletion to exactly the items this card
+                        # shows, whatever ids the call arrived with: an item
+                        # that goes past due or syncs in while the card is
+                        # open makes the set differ and nothing is deleted.
+                        args = {**args, "expected_ids": [str(c.get("id") or "") for c in _items]}
+                        action["args"] = json.loads(json.dumps(args))
+                        action["fingerprint"] = _action_fingerprint(name, args)
                         _rows = [
                             f"{datetime.fromtimestamp(c['when_ts']):%a %b %-d, %Y}"
                             f"  {c['title']}" for c in _items]

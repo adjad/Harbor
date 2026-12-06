@@ -269,7 +269,7 @@ def test_a_yes_from_before_email_was_named_does_not_cover_it(store, world, tmp_p
     when = NOW - 2 * 3600
     (tmp_path / acting.FILE).write_text(json.dumps(
         {"enabled": True, "enabled_at": when, "asked": True, "covers": {"add": when, "hold": when, "follow_up": when}}))
-    assert acting.pending() == ["add_more"]
+    assert acting.pending() == ["add_more", "add_chats"]
     wrote, out, notes = run(store, item_for(gmail_row()))                # fully proven, and still not added
     assert wrote == [] and out["added"] == [] and store.auto_added() == {}
     # Not agreed to, and the user has not written in this thread: no card either, exactly as before email could act.

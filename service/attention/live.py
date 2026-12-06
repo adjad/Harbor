@@ -11,6 +11,7 @@ choice cannot be read the safe reading is that nothing should happen.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from dataclasses import asdict, dataclass, replace
@@ -92,6 +93,19 @@ def updated(settings: Settings, **changes) -> Settings:
     return replace(settings, **changes).validate()
 
 
+def _record_ts(value) -> float:
+    """Epoch seconds from a feed record. The normalized feed sends UTC RFC 3339 strings
+    ("2026-09-21T14:13:20.000000Z"); plain numbers are accepted too. Raises ValueError."""
+    if isinstance(value, str):
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            raise ValueError("timestamp without an offset")
+        return parsed.timestamp()
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError("timestamp is not a finite number")
+    return float(value)
+
+
 def items_from_records(records: list[dict]) -> list[Item]:
     """Records from imessage_tools.structured_messages_snapshot() -> Items."""
     items: list[Item] = []
@@ -100,8 +114,8 @@ def items_from_records(records: list[dict]) -> list[Item]:
             # `identity` is the feed's stable key; `guid` can be absent (content fingerprint).
             text, direction = r["text"], r["direction"]
             guid = str(r.get("identity") or r["guid"])
-            ts = float(r["timestamp"])
-        except (KeyError, TypeError, ValueError):
+            ts = _record_ts(r["timestamp"])
+        except (KeyError, TypeError, ValueError, OverflowError):
             continue
         if guid in ("None", ""):
             continue

@@ -43,6 +43,12 @@ enum NotchTab: Int, CaseIterable, Equatable {
         Self.strip.firstIndex(of: self).map { Character(String($0 + 1)) }
     }
 
+    /// " (⌘4)" for a hint that names this tab's shortcut, "" when it has none. The
+    /// digit is the tab's place in the strip, so Study's follows the tabs chosen.
+    func shortcutHint(in strip: [NotchTab] = NotchTab.strip) -> String {
+        strip.firstIndex(of: self).map { " (⌘\($0 + 1))" } ?? ""
+    }
+
     /// Brief and Day load and show the day, not a prompt field.
     var showsDay: Bool { self == .brief || self == .day }
 

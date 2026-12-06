@@ -1183,6 +1183,7 @@ _PUBLIC_PLANNING_SOURCES = (
     'service/tools/message_digest.py',
     'service/tools/notes_tools.py',
     'service/tools/registry.py',
+    'service/tools/sync_lanes.py',  # the unchanged-sync lane hash; stdlib only, no effects
     'service/tools/timeranges.py',
     'service/tools/untrusted.py',  # email_tools fences bodies with it; stdlib only, no effects
 )

@@ -41,7 +41,11 @@ System packages:
   normal Ubuntu desktop has. `harbor doctor` lists anything missing.
 - The window needs GTK 4 and PyGObject for the system Python:
   `sudo apt install python3-gi gir1.2-gtk-4.0`. Without them, `harbor` falls back to the
-  terminal chat.
+  terminal chat, and `harbor window` says what is missing.
+
+The `harbor` command itself runs on `/usr/bin/python3`, because that is the Python those
+packages are installed for; a pyenv, conda or venv `python3` earlier in your `PATH` is not
+used. `harbor doctor` shows which Python is running it.
 
 ## Commands
 
@@ -57,13 +61,26 @@ System packages:
 
 `ask` and `chat` exit with 0 for an answer, 1 for an empty answer, 2 when the service
 reported an error, 3 when the answer was cut off, and 4 when the engine or the service
-could not start (the last lines of its log are printed).
+could not start (the last lines of its log are printed). `harbor window` also exits with 4
+when the window cannot open. If the engine or the service dies during a question, the code
+is still 2 or 3, and a line says which one stopped and why.
 
 ## Where things are kept
 
 - Data: `~/.moe`, or the folder named by `HARBOR_HOME`. Logs are in its `logs/` folder.
-- The model: `<data>/engine/models/`, or the folder named by `HARBOR_MODEL_DIR`.
+- The model: `<data>/engine/models/`, or the folder named by `HARBOR_MODEL_DIR`. Only one
+  `harbor` downloads it at a time; a second one started meanwhile waits for the first.
 - Per-launch keys: `$XDG_RUNTIME_DIR/harbor` (or `<data>/run`), mode 0700, removed on exit.
+
+Each time it starts, Harbor closes its data folder to other accounts (no access for your
+group or anyone else). A file Harbor saves for you somewhere else (a document, a web page)
+gets the permissions your other programs give, from the umask `harbor` was started with.
+Where the data folder cannot be closed (another user owns it, or its disk does not keep
+permissions), Harbor says so and makes every file it writes readable by you alone.
+
+`HARBOR_ENGINE_TEMPERATURE` (a number from 0 to 2) sets how freely the engine picks its
+words. Leave it unset for the engine's own default. At 0 it always takes the most likely
+word; the package's own tests use that for one step.
 
 ## How it starts
 
@@ -71,7 +88,18 @@ could not start (the last lines of its log are printed).
 private file, waits until the engine reports healthy, then starts the service and hands
 it the engine's address and key file. The service gets its own per-launch key on a
 private pipe, the same way the Mac app does it, and every request from the window or
-the terminal carries that key. Closing Harbor stops the service and then the engine.
+the terminal carries that key. Closing Harbor stops the service and then the engine. If
+either of them dies while Harbor is open, the window or the terminal chat says which one
+and why at your next question, with the last lines of its log, and stops the other. The
+window then asks you to start Harbor again; the terminal chat ends.
+
+Before every request to the engine, the service reads the kernel's list of listening
+sockets (`/proc/net/tcp` and `/proc/net/tcp6`) and sends nothing unless this user owns
+every socket that could receive it. If the engine stops while Harbor is open and another
+user's program takes its port, that program gets no question, no memory and no key:
+Harbor says the engine was refused, and you quit and start it again. A system that hides
+`/proc/net/tcp` cannot run Harbor's local engine. A program running as you is not told
+apart from the engine; it could read the key file anyway.
 
 With the real `~/.moe` the service listens on 127.0.0.1:8765, like the Mac app. With any
 other `HARBOR_HOME` it takes a free port instead.

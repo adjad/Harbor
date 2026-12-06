@@ -77,6 +77,63 @@ async def test_the_draft_card_does_not_call_a_handed_over_text_failed(contacts, 
     assert 'hasPrefix("Handed to Messages")' in app and 'hasPrefix("Handed to Messages")' in chat
 
 
+@pytest.mark.parametrize("bridge", [
+    {"delivery": "uncertain"},                                    # Messages raised; the store can't tell
+    {"ok": False, "status": "unknown", "dispatch_started": True},  # the outbox's own timeout
+])
+async def test_the_draft_card_hears_an_unknown_send_as_unknown(contacts, monkeypatch, bridge):
+    """A text that may have gone out is neither sent nor failed: the card is told
+    "unknown", so it can never offer the same send again."""
+    calls = _bridge(monkeypatch, **bridge)
+    answer = await main.assistant_send_message_draft({"to": PHONE, "text": "Hi"})
+    assert answer["ok"] is False and answer["status"] == "unknown" and len(calls) == 1
+    assert type(answer["result"]) is _OutboundUnknownResult
+
+
+async def test_the_draft_card_keeps_a_plain_failure_and_a_sent_text_as_they_were(contacts, monkeypatch):
+    _bridge(monkeypatch, ok=False, status="not_attempted", dispatch_started=False, error="Messages is closed")
+    answer = await main.assistant_send_message_draft({"to": PHONE, "text": "Hi"})
+    assert answer["ok"] is False and "status" not in answer
+    _bridge(monkeypatch, delivery="sent")
+    answer = await main.assistant_send_message_draft({"to": PHONE, "text": "Hi"})
+    assert answer["ok"] is True and "status" not in answer and answer["result"].startswith("Message sent to ")
+
+
+def _between(source, start, end):
+    begin = source.index(start)
+    return source[begin:source.index(end, begin + len(start))]
+
+
+def test_no_draft_card_offers_a_send_that_may_have_gone_out_again():
+    client = (ROOT / "app/Sources/HarborApp/HarborClient.swift").read_text(encoding="utf-8")
+    types = (ROOT / "app/Sources/HarborApp/Chat/ChatTypes.swift").read_text(encoding="utf-8")
+    store = (ROOT / "app/Sources/HarborApp/Chat/ChatStore.swift").read_text(encoding="utf-8")
+    model = (ROOT / "app/Sources/HarborApp/OverlayModel.swift").read_text(encoding="utf-8")
+    view = (ROOT / "app/Sources/HarborApp/OverlayView.swift").read_text(encoding="utf-8")
+    # The client says "may have gone out" for the service's unknown and for an
+    # answer that never came; both apps read it by the same line.
+    line = re.search(r'static let draftMayHaveSent = "([^"]+)"', client).group(1)
+    assert f'static let mayHaveSentLine = "{line}"' in types
+    reply = _between(client, "static func draftSendOutcome(", "\n    }\n")
+    assert '"unknown"' in reply and "draftMayHaveSent" in reply
+    lost = _between(client, "static func draftSendLost(", "\n    }\n")
+    assert ".cannotConnectToHost" in lost and "draftMayHaveSent" in lost
+    send = _between(client, "func sendMessageDraft(", "\n    }\n")
+    assert "draftSendOutcome(" in send and "draftSendLost(" in send
+    # The notch: a second tap, Edit and the button itself are all closed.
+    sender = _between(model, "func sendMessageDraft()", "\n    }\n")
+    assert "!draft.mayHaveSent" in sender.splitlines()[1]
+    assert "ChatDraft.mayHaveSent(" in sender
+    assert "mayHaveSent != true" in _between(model, "func toggleDraftEditing()", "\n    }\n")
+    card = _between(view, "private func messageDraftCard(", "\n    }\n")
+    send_button = card[card.index('Button(draft.isSending ? "Sending…" : "Send")'):]
+    assert "draft.mayHaveSent" in send_button[:send_button.index("\n                }")]
+    # The chat window: the store never sends a draft that may have gone out.
+    chat = _between(store, "func sendDraft(_ conversation", "\n    }\n")
+    assert "!draft.mayHaveSent" in chat.split("else { return }")[0]
+    assert "ChatDraft.mayHaveSent(" in chat
+
+
 @pytest.mark.parametrize("result, reason", [
     ("The user denied this action.", "you declined the approval"),
     ("BLOCKED by safety policy: (error: NOT sent — `me@example.com` is the USER'S OWN address, not a recipient.)",
@@ -110,7 +167,8 @@ def test_the_app_resends_by_the_other_route_only_when_the_store_shows_nothing_qu
     check = body.index("MessageDeliveryCheck.confirmQueued(")
     fallback = body.index("fallback: true")
     assert check < fallback
-    assert re.search(r"case \.absent:\s*let backup = messageScript\(", body)
+    absent = body[body.index("case .absent:"):body.index("case .found:")]
+    assert absent.count("fallback: true") == 1 and "let backup = messageScript(" in absent
     unreadable = body[body.index("case .unreadable:"):body.index("let out = result.out")]
     # An unreadable store: a lookup error (nothing queued yet) still falls back; any
     # other error is "uncertain" with no resend.
@@ -123,6 +181,20 @@ def test_the_app_resends_by_the_other_route_only_when_the_store_shows_nothing_qu
     assert re.search(r"static func confirmQueued\([^)]*window: TimeInterval = 4\.5", reader, re.S)
     assert re.search(r"case \.found:[^}]*result = \(out: nil, error: nil\)", body, re.S)
     assert "code != -1743" in body
+
+
+def test_a_messages_timeout_is_uncertain_and_never_resent_by_the_other_route():
+    """-1712 only stops the wait: Messages still runs the queued send once it
+    answers, so an empty store then doesn't show nothing will go out."""
+    sender = (ROOT / "app/Sources/HarborApp/OutboundSender.swift").read_text(encoding="utf-8")
+    body = sender[sender.index("static func sendMessage("):sender.index("private static func run(")]
+    absent = body[body.index("case .absent:"):body.index("case .found:")]
+    timeout = re.search(r'if code == -1712 \{\s*post\(actionId: actionId, ok: true, error: "",\s*'
+                        r'extra: \["delivery": "uncertain"\]\)\s*return\s*\}', absent)
+    assert timeout, "a timed-out send must post uncertain and stop before any second route"
+    assert timeout.end() < absent.index("fallback: true")
+    # The unreadable branch already treats it so: -1712 is no lookup failure.
+    assert "-1712" not in sender[sender.index("lookupFailureCodes: Set<Int>"):][:80]
 
 
 @pytest.mark.parametrize("said, expected", [

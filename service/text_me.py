@@ -65,6 +65,52 @@ _STAGE_KIND = {
 _PHONE = re.compile(r"\+?[0-9]{7,15}")
 _EMAIL = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}")
 _LINK = re.compile(r"(?:https?://|www\.)\S+", re.I)
+# A bare domain ("bit.ly/abc", "secure.example-bank.net"): Messages makes it tappable too, and a
+# calendar invite's sender chooses its title: ending, letters and dots included. A dotted word goes
+# - when it ends like a common domain ("report.pdf" and "Node.js" stay), with whatever port,
+#   path, query or fragment follows it;
+# - whatever its ending, when a /path or a ?query follows, a :port before it allowed
+#   ("Node.js/React" and "notes.txt/old" stay: a file type); on a name of three parts or more, a
+#   #fragment or a lone :port is enough.
+# Its labels may be in any script ("münchen-bank.de", or one Cyrillic letter in a Latin name), and
+# its dots full-width (U+3002, U+FF0E, U+FF61) between Latin letters. A run of dots before it
+# ("Details...bit.ly") does not shield it. An email address stays; one followed by a path or a
+# port is a web address with a user part ("login@evil.example/claim") and goes.
+_LINK_ENDINGS = (
+    "com|net|org|edu|gov|io|co|ly|me|us|uk|ru|cn|cc|tk|info|biz|xyz|top|link|click|site|online"
+    "|shop|club|icu|de|fr|ca|in|to|gl|tv|gg|app|dev|ai|page|store|support|vip|xn--[a-z0-9-]+")
+_FILE_ENDINGS = "js|jsx|ts|tsx|json|pdf|txt|html?|csv|png|jpe?g|gif|docx|xlsx|pptx"
+_DOMAIN_LABEL = r"\w(?:[\w-]*\w)?"
+_DOMAIN_DOT = r"(?:\.|(?<=[a-z0-9])[\u3002\uff0e\uff61](?=[a-z0-9]))"
+# A common ending; Japanese, Chinese and Korean run on with no space ("shop.comへ").
+_COMMON_HOST = (rf"{_DOMAIN_LABEL}(?:{_DOMAIN_DOT}{_DOMAIN_LABEL})*{_DOMAIN_DOT}(?:{_LINK_ENDINGS})"
+                r"(?:(?=[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af])|(?![\w@-]))")
+# Any ending: Latin letters, or another script's after a letter ("пример.рф", not "1.会議").
+_ANY_ENDING = (rf"(?!(?:{_FILE_ENDINGS})(?![\w-]))"
+               r"(?:[a-z][a-z0-9-]*|(?<=[^\W\d_]\.)[^\W\d_\x00-\u024f\u1e00-\u1eff][\w-]*)")
+_ANY_HOST = rf"{_DOMAIN_LABEL}(?:\.{_DOMAIN_LABEL})*\.{_ANY_ENDING}"
+_LONG_HOST = rf"{_DOMAIN_LABEL}(?:\.{_DOMAIN_LABEL})+\.{_ANY_ENDING}"
+_PORT = r":\d{2,5}\b(?![:.,]\d)"
+_PATH = rf"(?:{_PORT})?(?:/|\?(?=[\w%=&/~+-])|#!?/)\S*"
+_LONE = rf"(?:(?:{_PORT})?#(?=[^\W\d_])\S*|:\d{{3,5}}\b(?![:.,]\d))"
+_HOST_END = r"(?:(?<=\w\w)\.)?"           # a common ending's trailing dot: "user@example.com./pay"
+# On any other ending, a dot after the name is its trailing dot ("example.company./claim") only
+# when the name has a part of seven characters or more and ends in three letters or more. An
+# abbreviation's closing dot is not one: its pieces are shorter ("B.Sc./M.Sc.", "Ref.Nr./Datum",
+# "Dr.rer.nat./Dr.med.", "Dipl.Inform./M.Sc.").
+_ROOT_DOT = r"(?<=[^\W\d_]{3})\."
+# The seven-character part is looked for inside the name only (its labels and the single dots
+# between them), so a hostile run of dots ("..a..a", "-.a-.a") is not read again from every letter.
+_LONG_PART = r"(?=(?:[\w-]|(?<=\w)\.(?=\w))*?[\w-]{7})"
+_ANY_TAILED = (rf"(?:{_LONG_PART}(?:{_ANY_HOST}{_ROOT_DOT}{_PATH}|{_LONG_HOST}{_ROOT_DOT}{_LONE})"
+               rf"|{_ANY_HOST}{_PATH}|{_LONG_HOST}{_LONE})")
+# Not inside a word, nor after an address's "@" or a dotted word's dot.
+_HOST_START = r"(?<![\w-])(?<!\S@)(?<!\w\.)(?<![a-z0-9][\u3002\uff0e\uff61])"
+_BARE_LINK = re.compile(
+    rf"{_HOST_START}{_COMMON_HOST}(?:\.?(?:{_PORT})?[/?#]\S*|\.?{_PORT})?"
+    rf"|{_HOST_START}{_ANY_TAILED}"
+    rf"|(?<!\S)[^\s@]*@(?=[^\s@]*(?!\S))"      # a user part, and no second address after it
+    rf"(?:{_COMMON_HOST}{_HOST_END}(?:{_PATH}|{_LONE})|{_ANY_TAILED})", re.I)
 _APPLE_ID_DOMAINS = ("icloud.com", "me.com", "mac.com")
 
 _lock = threading.Lock()
@@ -159,16 +205,21 @@ def save(*, enabled: bool, handle: str, kinds: dict | None = None) -> dict:
 
 
 def status(now: float | None = None) -> dict:
-    """For Settings: the switches, a suggested handle, and today's count. No item titles."""
+    """For Settings: the switches, a suggested handle, today's count and what became of the
+    newest test text (by its key, so Send test can say why it didn't go). No item titles."""
     now = time.time() if now is None else now
     state = settings()
     with _lock:
         queue = _load_queue()
-    sent = [e for e in queue.values() if e.get("state") == "sent" and now - float(e.get("done_at") or 0) < 86400]
+    sent = _recent(queue, now)
     done = [e for e in queue.values() if e.get("done_at")]
     last = max(done, key=lambda e: float(e["done_at"]), default={})
+    tests = [(k, e) for k, e in queue.items() if e.get("kind") == "test"]
+    test_key, test = max(tests, key=lambda kv: float(kv[1].get("queued_at") or 0), default=("", {}))
+    last_test = {"key": test_key, "state": test.get("state"), "reason": test.get("reason") or ""} if test_key else None
     return {**state, "suggested_handle": suggested_handle(), "sent_today": len(sent),
-            "daily_cap": DAILY_CAP, "last_result": last.get("state"), "last_reason": last.get("reason") or ""}
+            "daily_cap": DAILY_CAP, "last_result": last.get("state"), "last_reason": last.get("reason") or "",
+            "last_test": last_test}
 
 
 # --- the queue ------------------------------------------------------------------------------
@@ -191,6 +242,14 @@ def _save_queue(queue: dict, now: float) -> None:
         newest = sorted(keep, key=lambda k: -float(keep[k].get("queued_at") or 0))[:_QUEUE_MAX]
         keep = {k: keep[k] for k in newest}
     _write(_queue_path(), {"items": keep})
+
+
+def _recent(queue: dict, now: float) -> list[dict]:
+    """The texts that count toward DAILY_CAP: sent, or possibly sent, in the last 24 hours.
+    Settings shows this same count."""
+    return [e for e in queue.values()
+            if e.get("state") in ("sent", "unknown", "sending")
+            and now - float(e.get("done_at") or e.get("claimed_at") or 0) < 86400]
 
 
 def _finish(queue: dict, key: str, state: str, reason: str, now: float) -> None:
@@ -218,7 +277,7 @@ def recover(now: float | None = None) -> None:
 
 def _clean_title(value) -> str:
     from service.proactive import guard
-    text = _LINK.sub("", str(value or ""))
+    text = _BARE_LINK.sub("", _LINK.sub("", str(value or "")))
     return guard.clean_title(text, TITLE_MAX)
 
 
@@ -315,19 +374,20 @@ def offer_urgent(notice_key: str, words: str, now: float | None = None) -> bool:
         return False
 
 
-def offer_test(now: float | None = None) -> bool:
-    """Settings' "Send a test text". Queued like any other, so it passes the same gates."""
+def offer_test(now: float | None = None) -> str:
+    """Settings' "Send a test text". Queued like any other, so it passes the same gates.
+    Returns its key (status()["last_test"] reports it), or "" when Text me is off."""
     now = time.time() if now is None else now
     state = settings()
     if not state["enabled"]:
-        return False
+        return ""
     key = "test:" + str(int(now * 1000))
     with _lock:
         queue = _load_queue()
         queue[key] = {"kind": "test", "text": "Harbor: this is a test. Reminders you chose will be texted here.",
                       "expires_at": now + TEST_TTL_S, "state": "pending", "queued_at": now}
         _save_queue(queue, now)
-    return True
+    return key
 
 
 # --- sending --------------------------------------------------------------------------------
@@ -410,10 +470,7 @@ async def flush(now: float | None = None, *, bridge=None, connected=None) -> lis
             entry = queue.get(key)
             if entry is None or entry.get("state") != "pending":
                 continue
-            recent = [e for e in queue.values()
-                      if e.get("state") in ("sent", "unknown", "sending")
-                      and t - float(e.get("done_at") or e.get("claimed_at") or 0) < 86400]
-            if len(recent) >= DAILY_CAP:
+            if len(_recent(queue, t)) >= DAILY_CAP:
                 _finish(queue, key, "skipped", "Daily text limit reached", t)
                 _save_queue(queue, t)
                 continue

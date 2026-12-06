@@ -6835,9 +6835,27 @@ def routing_guard_contract(text: str, *, model_led: bool = False) -> tuple[froze
         named = None
     if named is not None:
         allowed = set()
+        from service.model_only import mail_first, personal_event_question
+        own_event = personal_event_question(text)
+        # The whole request is the one question: no source rule or second clause.
+        whole = re.sub(r'[\s.!?]+$', '', text) == re.sub(r'[\s.!?]+$', '', named.query)
         if named.supported and named.personal and not named.no_calendar:
             allowed.add('get_upcoming')
             bindings['get_upcoming'] = named.calendar_bindings()
+        elif (model_led and named.supported and not named.personal and named.public_provenance
+              and not named.no_calendar and named.single_request
+              and (own_event or (whole and mail_first(text)))):
+            # "What time is the meeting tomorrow?" / "When is the W-9 due?" name
+            # no owner, but the answer is in the user's own calendar, reminders
+            # or mail; the public-title branch below left only a web search.
+            # A bare own event reads the calendar and reminders and nothing
+            # else, as below. Something due also reads mail and keeps that one
+            # search of the user's words, for a public date ("the tax deadline").
+            allowed.update({'get_upcoming', 'search_reminders'})
+            bindings['get_upcoming'] = {'include_holidays': False}
+            if not own_event:
+                allowed.update({'view_emails', 'web_search'})
+                bindings['web_search'] = {'query': named.query}
         elif named.supported and not named.personal and named.public_provenance and not named.no_web:
             allowed.add('web_search')
             bindings['web_search'] = {'query': named.query}
@@ -8540,7 +8558,7 @@ def _common_prompt_claim(text: str, *, last_user: str | None, recent_users: list
     if last_tools and re.match(r"\s*(?:yes|yeah|yep|sure|ok|okay|no|nope)\b", text, re.I):
         return None
     from service.router import common_claims
-    claim = common_claims.claim(text)
+    claim = common_claims.claim(text) or common_claims.explicit_calculation_claim(text)
     if claim is None:
         return None
     decision = _mk_scoped(list(claim.subset), claim.reason, force=claim.force,

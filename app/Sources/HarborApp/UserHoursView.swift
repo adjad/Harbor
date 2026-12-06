@@ -131,13 +131,16 @@ struct UserHoursEditor: View {
         }
     }
 
+    /// The Mac's clock, as Day reads it.
+    private var h24: Bool { HarborClock.uses24Hour(.autoupdatingCurrent) }
+
     private func time(_ minute: Binding<Int>, label: String, upTo last: Int) -> some View {
         Menu {
             ForEach(UserHours.options(including: minute.wrappedValue, upTo: last), id: \.self) { option in
-                Button(UserHours.clock(option)) { minute.wrappedValue = option }
+                Button(UserHours.clock(option, h24: h24)) { minute.wrappedValue = option }
             }
         } label: {
-            Text(UserHours.clock(minute.wrappedValue))
+            Text(UserHours.clock(minute.wrappedValue, h24: h24))
                 .font(scaled(12, weight: .medium).monospacedDigit()).foregroundStyle(ink.label)
                 .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(Capsule().fill(ink.fill))
@@ -145,7 +148,7 @@ struct UserHoursEditor: View {
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .accessibilityLabel(label)
-        .accessibilityValue(UserHours.clock(minute.wrappedValue))
+        .accessibilityValue(UserHours.clock(minute.wrappedValue, h24: h24))
     }
 
     private var days: some View {

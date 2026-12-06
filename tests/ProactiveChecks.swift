@@ -174,6 +174,31 @@ struct ProactiveChecks {
         check(handed.message == "Finish in Calendar"
               && ProactiveOutcome.parse(Data(#"{"ok":true,"status":"sent","result":"Reply sent to a@b.c."}"#.utf8)).message.isEmpty,
               "a success never takes its words from result")
+        // "Reply & add to calendar?": the reply went out, the hold didn't. The send stands (ok),
+        // and the card says the hold is missing instead of "Done".
+        let holdFailed = ProactiveOutcome.parse(Data(#"{"ok":true,"status":"sent","result":"Sent.","event":{"ok":false,"status":"blocked"}}"#.utf8))
+        check(holdFailed.ok && holdFailed.eventFailed && holdFailed.doneLine(handedBack: false) == ProactiveOutcome.holdFailedLine
+                && holdFailed.doneLine(handedBack: false) != "Done",
+              "a reply whose calendar hold failed never says Done: \(holdFailed.doneLine(handedBack: false))")
+        check(ProactiveOutcome.parse(Data(#"{"ok":true,"status":"sent","detail":"Sent to Dana.","event":{"ok":false}}"#.utf8))
+                .doneLine(handedBack: false) == ProactiveOutcome.holdFailedLine, "not even with a sentence of its own")
+        let holdAdded = ProactiveOutcome.parse(Data(#"{"ok":true,"status":"sent","event":{"ok":true,"status":"created"}}"#.utf8))
+        check(!holdAdded.eventFailed && holdAdded.doneLine(handedBack: false) == "Done", "a hold that was added is just Done")
+        check(!ProactiveOutcome.parse(Data(#"{"ok":true,"event":null}"#.utf8)).eventFailed
+                && !ProactiveOutcome.parse(Data(#"{"ok":true,"event":{"status":"blocked"}}"#.utf8)).eventFailed
+                && !ProactiveOutcome.parse(Data(#"{"ok":true,"event":"no"}"#.utf8)).eventFailed,
+              "only an event that says ok: false is a failed hold")
+        check(handed.doneLine(handedBack: true) == "Finish in Calendar"
+                && ProactiveOutcome.parse(Data(#"{"ok":true,"open_url":"https://mail.google.com/"}"#.utf8)).doneLine(handedBack: true) == "Opened to finish"
+                && ProactiveOutcome.parse(Data(#"{"ok":true}"#.utf8)).doneLine(handedBack: false) == "Done",
+              "otherwise the service's sentence, else Opened to finish or Done")
+        // The card draws that line as a warning, not with the success checkmark.
+        check(ProactiveOutcome.doneWarns(holdFailed.doneLine(handedBack: false)),
+              "a reply whose calendar hold failed is drawn as a warning")
+        check(!ProactiveOutcome.doneWarns(holdAdded.doneLine(handedBack: false))
+                && !ProactiveOutcome.doneWarns(handed.doneLine(handedBack: true))
+                && !ProactiveOutcome.doneWarns("Opened to finish") && !ProactiveOutcome.doneWarns(""),
+              "every other done line keeps its checkmark")
 
         // A reply's fire waits as long as the service may take (two round trips
         // to Mail, 45 seconds each); no answer in that time is not "it failed".
@@ -494,6 +519,40 @@ struct ProactiveChecks {
                 && BriefReady.todoDid(pageMail, addedToDay: true) == "Added to your Day", "a page says what Harbor already did")
         check(BriefReady.todoPageID("m1") != "m1", "a to-do's page id never matches a card's")
 
+        // A check-off or Add to Day made here holds for the ask it was made on: a to-do is
+        // named by its conversation, and someone writing again is a new ask, still open.
+        let askTodos = decode("""
+        {"state":"ready","todos":[{"id":"todo:k","title":"Talk tomorrow","source":"messages","who":"Kim","ask":"ask:messages:k@100"},
+         {"id":"todo:r","title":"Water the plants","source":"reminders"}]}
+        """)?.todos ?? []
+        check(askTodos.map(\.ask) == ["ask:messages:k@100", ""], "a to-do's ask decodes; a rule-made one has none")
+        var askFirst = ProactiveTodo(id: "todo:k", title: "Talk tomorrow", source: "messages", who: "Kim")
+        askFirst.ask = "ask:messages:k@100"
+        var askReworded = askFirst
+        askReworded.title = "Talk with Kim tomorrow"
+        var askAgain = askFirst
+        askAgain.title = "Bring the charger on Saturday"
+        askAgain.ask = "ask:messages:k@900"
+        var askNone = askAgain
+        askNone.ask = ""
+        let ticked = BriefTodoMark(true, for: askFirst)
+        check(BriefTodoMark.state(ticked, of: askFirst, plan: false), "a check-off shows at once, ahead of the plan")
+        check(BriefTodoMark.state(ticked, of: askReworded, plan: false), "the same ask, worded again, stays checked")
+        check(!BriefTodoMark.state(ticked, of: askAgain, plan: false), "a new ask in the same conversation shows open")
+        check(BriefTodoMark.state(ticked, of: askAgain, plan: true), "for a new ask the plan's own word stands")
+        check(!BriefTodoMark.state(BriefTodoMark(false, for: askFirst), of: askFirst, plan: true), "an uncheck shows at once too")
+        check(!BriefTodoMark.state(nil, of: askFirst, plan: false) && BriefTodoMark.state(nil, of: askFirst, plan: true),
+              "with no mark, the plan's word")
+        check(BriefTodoMark.state(BriefTodoMark(true, for: nil), of: askAgain, plan: false), "a mark made by id alone (a planner task) holds by id")
+        check(BriefTodoMark.state(ticked, of: askNone, plan: false), "a to-do with no ask (rule-made, an older service) holds by id")
+        let addedMarks: [String: BriefTodoMark] = ["todo:k": BriefTodoMark(true, for: askFirst),
+                                                   "todo:unlisted": BriefTodoMark(true, for: askAgain),
+                                                   "todo:off": BriefTodoMark(false, for: nil)]
+        check(BriefTodoMark.held(addedMarks, listed: [askFirst]) == ["todo:k", "todo:unlisted"], "added to Day shows at once")
+        check(BriefTodoMark.held(addedMarks, listed: [askReworded]) == ["todo:k", "todo:unlisted"], "the same ask stays added")
+        check(BriefTodoMark.held(addedMarks, listed: [askAgain]) == ["todo:unlisted"], "a new ask in the same conversation isn't added yet")
+        check(BriefTodoMark.held(addedMarks, listed: []) == ["todo:k", "todo:unlisted"], "with no plan to compare, every mark stands")
+
         // READY FOR YOU's Emails tab.
         let tabMail = ProactiveThread(id: "e1", source: "mail", who: "Dana Okafor", title: "Lab report",
                                       summary: "Asks for the lab report by Friday.", needsReply: true)
@@ -533,9 +592,35 @@ struct ProactiveChecks {
         let todoAll = [todoMail, todoDup, todoSame, todoText, todoTitled]
         check(BriefReady.emailTodos(todoAll, besides: [tabMail, tabRead], cards: [draftedMail]).map { $0.id } == ["q1"],
               "a mail to-do joins the tab unless its email already shows (thread or reply card)")
+        // Two emails from one sender: the to-do names its own email (ref), so the other one's thread or card doesn't hide it.
+        let refTodos = decode("""
+        {"state":"ready","todos":[{"id":"q6","title":"Submit the lab report","source":"mail","who":"Dana Okafor","ref":"mail:x2"},
+         {"id":"q7","title":"Lab report due","source":"mail","who":"Dana Okafor","ref":"mail:x1"},
+         {"id":"q8","title":"Confirm","source":"mail","who":"Dana Okafor"}]}
+        """)?.todos ?? []
+        check(refTodos.map(\.ref) == ["mail:x2", "mail:x1", ""], "a to-do's ref decodes; an older service sends none")
+        let danaThread = ProactiveThread(id: "thread:mail:x1", source: "mail", who: "Dana Okafor", needsReply: true)
+        check(BriefReady.emailTodos(refTodos, besides: [danaThread], cards: []).map { $0.id } == ["q6"],
+              "the same sender's thread for another email leaves this email's to-do; one without a ref goes by sender")
+        check(BriefReady.emailTodos(refTodos, besides: [], cards: [draftedMail]).map { $0.id } == ["q6"],
+              "the same sender's reply card for another email leaves this email's to-do")
+        check(BriefReady.emailTodos(refTodos, besides: [], cards: []).map { $0.id } == ["q6", "q7", "q8"],
+              "nothing shown, every mail to-do")
         check(BriefReady.otherTodos(todoAll).map { $0.id } == ["q4"], "otherTodos keeps only the non-email to-dos")
         check(BriefReady.tab(chosen: nil, readyItems: 0, emails: 1) == .emails && BriefReady.tab(chosen: .ready, readyItems: 0, emails: 1) == .emails,
               "one drafted email is enough for the tabs; with Ready empty, Emails is the default")
+        // Shown because nothing else is ready, the Emails tab sits beside YOUR LISTS, so texts,
+        // to-dos and school stay in reach; only an Emails tab the person chose has the Brief to itself.
+        let forcedTab = BriefReady.tab(chosen: .ready, readyItems: 0, emails: 1)
+        check(forcedTab == .emails && !BriefReady.emailsAlone(chosen: .ready, shown: forcedTab)
+                && !BriefReady.emailsAlone(chosen: nil, shown: BriefReady.tab(chosen: nil, readyItems: 0, emails: 1)),
+              "an Emails tab shown because Ready is empty keeps YOUR LISTS and the footer")
+        check(BriefReady.emailsAlone(chosen: .emails, shown: BriefReady.tab(chosen: .emails, readyItems: 3, emails: 2))
+                && BriefReady.emailsAlone(chosen: .emails, shown: BriefReady.tab(chosen: .emails, readyItems: 0, emails: 2)),
+              "a chosen Emails tab has the Brief to itself")
+        check(!BriefReady.emailsAlone(chosen: .emails, shown: BriefReady.tab(chosen: .emails, readyItems: 3, emails: 0))
+                && !BriefReady.emailsAlone(chosen: .ready, shown: .ready),
+              "with no email open, or Ready showing, the lists stay")
 
         // The Emails tab as a board: Act now, This week, Whenever.
         let boardNow: Double = 1_800_000_000
@@ -572,6 +657,22 @@ struct ProactiveChecks {
                 && BriefReady.replyMarkHelp(.canDraft)?.contains("Nothing sends by itself") == true,
               "the mark says nothing goes out without a tap")
         check(BriefReady.draftedCount(2) == "2 drafted" && BriefReady.draftedCount(0) == nil, "ACT NOW counts its drafted replies")
+        // A reply the service holds locked (its send wasn't confirmed, and the app may have been
+        // relaunched since) shows as one that may have gone out: no Send, no "Reply drafted".
+        let lockedCards = decode("""
+        {"state":"ready","cards":[{"id":"c-lock","title":"Reply to Dana","sources":[{"kind":"mail","ref":"mail:x1","who":"Dana"}],
+          "action":{"method":"email_reply","draft":"Hi Dana","locked":"unknown"}},
+         {"id":"c-open","title":"Reply to Jo","action":{"method":"text_reply","draft":"ok"}},
+         {"id":"c-rem","title":"Remind me","action":{"method":"reminder","locked":"unknown"}}]}
+        """)?.cards ?? []
+        check(lockedCards.map { $0.action?.locked ?? "-" } == ["unknown", "", "unknown"], "a card's lock decodes")
+        check(lockedCards.map { $0.action?.isUnconfirmed == true } == [true, false, false], "only a locked reply is unconfirmed")
+        check(lockedCards.first?.action?.lockedLine == "Harbor couldn't confirm the reply. Check Mail before trying again."
+                && lockedCards.dropFirst().allSatisfy { $0.action?.lockedLine == nil }, "a locked reply says where to check")
+        let lockedMarks: [BriefReady.ReplyState] = lockedCards.map { BriefReady.replyState(card: $0) }
+        check(lockedMarks == [.none, .drafted, .none], "a locked reply is not marked drafted: \(lockedMarks)")
+        check(ProactiveCard.Action(method: "text_reply", draft: "ok", locked: "unknown").lockedLine
+                == ProactiveOutcome.unconfirmedLine(method: "text_reply"), "a locked text says to check Messages")
         print("Proactive checks: \(count) passed")
     }
 }

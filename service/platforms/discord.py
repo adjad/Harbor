@@ -52,6 +52,10 @@ FLAG_MESSAGE_CONTENT_LIMITED = 1 << 19
 MAX_TEXT = 2000
 BACKFILL_CHANNELS = 25
 BACKFILL_MESSAGES = 50
+# After a gap, history is read forward 100 at a time, at most this many pages.
+BACKFILL_PAGES = 5
+# Ids of the last posts send() made for the owner: theirs ("out") when stored.
+MAX_SENT_IDS = 200
 # Message types that are people talking: DEFAULT and REPLY. Joins, pins,
 # boosts, thread starters and the rest are system noise.
 CHAT_TYPES = (0, 19)
@@ -71,6 +75,7 @@ NO_SERVER = ("The bot isn't in any server yet. Invite it with the bot and applic
              "scopes (see Harbor's Discord setup steps).")
 NO_PERMISSION = ("The bot can't read any text channel. In each server's channel settings, give "
                  "the bot View Channels and Read Message History.")
+MISSED_HISTORY = "Some recent history couldn't be fetched from Discord."
 
 
 def _snowflake_time(value: str) -> float:
@@ -78,6 +83,12 @@ def _snowflake_time(value: str) -> float:
         return ((int(value) >> 22) + DISCORD_EPOCH_MS) / 1000.0
     except (TypeError, ValueError):
         return 0.0
+
+
+def _id_number(value: Any) -> int:
+    """A snowflake id as a number, for ordering (0 when it isn't one)."""
+    value = str(value or "")
+    return int(value) if value.isdigit() else 0
 
 
 def _parse_time(raw: Any, message_id: str) -> float:
@@ -99,7 +110,9 @@ class DiscordAdapter(PlatformAdapter):
                              "reads and posts as this bot, never as you."),
     ), steps=(
         "In the Discord Developer Portal, create an application; on its Bot page, turn on the "
-        "Message Content intent.",
+        "Message Content intent, then turn off Public Bot (so only you can add the bot to a "
+        "server) and Requires OAuth2 Code Grant. You are the bot's developer, under Discord's "
+        "Developer Terms of Service and Developer Policy.",
         "Invite the bot to your servers (OAuth2 › URL Generator: scopes bot and "
         "applications.commands; permissions View Channels, Send Messages, Send Messages in "
         "Threads, Read Message History).",
@@ -135,6 +148,8 @@ class DiscordAdapter(PlatformAdapter):
         self._sink: Callable | None = None
         self._flood = FloodGuard()
         self._backfill_running = False
+        self._backfill_again = False
+        self._sent: dict[str, None] = {}
         self.permission_note = ""     # from discovery: channels the bot can't read
         self.backfill_note = ""       # from backfill: picked channels it can't read
 
@@ -211,8 +226,10 @@ class DiscordAdapter(PlatformAdapter):
         if self._rest is None or not self._status.connected:
             return []
         from service.platforms.discord_channels import discover
+        chosen = selection.selected(PLATFORM)
+        picked = {c.id: c.group_id for c in selection.discovered(PLATFORM) if c.id in chosen}
         try:
-            found = await discover(self._rest, self._bot_id)
+            found = await discover(self._rest, self._bot_id, picked)
         except AuthError:
             await self._fatal(BAD_TOKEN)
             raise
@@ -424,66 +441,114 @@ class DiscordAdapter(PlatformAdapter):
         name = _display(author, d.get("member"))
         if own:
             name = f"{name} (your bot)"
+        # A post send() made for the owner is the owner's reply, so it answers
+        # earlier messages in that channel (chat_attention). The bot's other
+        # posts (answers to people who ask it) are not the owner's words.
+        direction = "out" if own and message_id in self._sent else "in"
         return store.ChatMessage(
             platform=PLATFORM, channel_id=channel_id,
             channel_label=channel.label if channel else "", channel_kind="channel",
-            sender_id=str(author.get("id") or ""), sender_name=name, direction="in",
+            sender_id=str(author.get("id") or ""), sender_name=name, direction=direction,
             timestamp=_parse_time(d.get("timestamp"), message_id), text=text,
             message_id=message_id,
             url=MESSAGE_URL.format(guild=guild_id, channel=channel_id, message=message_id)
             if guild_id else "")
 
     # -- backfill --------------------------------------------------------------
+    def on_selection_changed(self, added: list[str]) -> None:
+        """Channels picked while connected: their history is fetched now, not
+        at the next new Gateway session."""
+        if added and self._rest is not None and self._sink is not None \
+                and self._gateway_task is not None:
+            self._spawn(self.backfill())
+
     async def backfill(self) -> int:
-        """Recent history of the selected channels (at connect and after a
-        session that could not resume). Returns how many records were passed on."""
-        if self._rest is None or self._backfill_running:
+        """Recent history of the selected channels (at connect, after a
+        session that could not resume, and when channels are picked). One at a
+        time: a request during a running one asks for one more pass after it.
+        Returns how many records were passed on."""
+        if self._rest is None:
+            return 0
+        if self._backfill_running:
+            self._backfill_again = True
             return 0
         self._backfill_running = True
         passed = 0
-        problem = ""
         try:
-            for channel_id in sorted(selection.selected(PLATFORM))[:BACKFILL_CHANNELS]:
-                if not selection.is_selected(PLATFORM, channel_id):
-                    continue
-                channel = self._channel(channel_id)
-                guild_id = channel.group_id if channel else ""
-                held = store.messages(PLATFORM, channel_id)
-                params: dict = {"limit": BACKFILL_MESSAGES}
-                if held:
-                    params = {"limit": 100, "after": max(held, key=lambda m: int(m.message_id)
-                                                         if m.message_id.isdigit() else 0).message_id}
-                try:
-                    rows = await self._rest.request("GET", f"/channels/{channel_id}/messages",
-                                                    params=params)
-                except AuthError:
-                    await self._fatal(BAD_TOKEN)
+            while True:
+                self._backfill_again = False
+                passed += await self._backfill_pass()
+                if not self._backfill_again or self._rest is None:
                     return passed
-                except DiscordError as exc:
-                    if exc.status in (403, 404):
-                        problem = ("The bot can't read some channels you picked. Give it View "
-                                   "Channels and Read Message History there.")
-                        continue
-                    store.mark_unavailable(PLATFORM, UNREACHABLE, "network")
-                    return passed
-                for row in reversed(rows or []):
-                    if not isinstance(row, dict):
-                        continue
-                    row = {**row, "guild_id": row.get("guild_id") or guild_id}
-                    if not selection.is_selected(PLATFORM, channel_id):
-                        break
-                    record = self._record(row)
-                    if record is not None and self._sink is not None:
-                        self._sink(record)
-                        passed += 1
-            if problem != self.backfill_note:
-                self.backfill_note = problem
-                if self._status.connected:
-                    self._set_connected()
-            store.mark_ready(PLATFORM)
-            return passed
         finally:
             self._backfill_running = False
+
+    async def _backfill_pass(self) -> int:
+        passed = 0
+        problem = ""
+        missed = False
+        for channel_id in sorted(selection.selected(PLATFORM))[:BACKFILL_CHANNELS]:
+            if not selection.is_selected(PLATFORM, channel_id):
+                continue
+            channel = self._channel(channel_id)
+            guild_id = channel.group_id if channel else ""
+            held = store.messages(PLATFORM, channel_id)
+            after = max(held, key=lambda m: _id_number(m.message_id)).message_id if held else ""
+            try:
+                rows = await self._history(channel_id, after)
+            except AuthError:
+                await self._fatal(BAD_TOKEN)
+                return passed
+            except DiscordError as exc:
+                if exc.status in (403, 404):
+                    problem = ("The bot can't read some channels you picked. Give it View "
+                               "Channels and Read Message History there.")
+                    continue
+                # A 5xx, a timeout or a long rate limit on one channel: the
+                # Gateway is live and storing messages, so the other channels
+                # are still read and Discord stays readable.
+                missed = True
+                continue
+            for row in rows:
+                row = {**row, "guild_id": row.get("guild_id") or guild_id}
+                if not selection.is_selected(PLATFORM, channel_id):
+                    break
+                record = self._record(row)
+                if record is not None and self._sink is not None:
+                    self._sink(record)
+                    passed += 1
+        note = " ".join(x for x in (problem, MISSED_HISTORY if missed else "") if x)
+        if note != self.backfill_note:
+            self.backfill_note = note
+            if self._status.connected:
+                self._set_connected()
+        store.mark_ready(PLATFORM)
+        return passed
+
+    async def _history(self, channel_id: str, after: str) -> list[dict]:
+        """What a backfill passes on, oldest first: the newest BACKFILL_MESSAGES
+        when nothing is held, else everything after `after`, read forward a
+        page at a time (Discord answers `after` with the 100 right after it).
+        A gap longer than BACKFILL_PAGES pages also gets the newest messages,
+        so what is missing then lies in the middle, never at the end."""
+        path = f"/channels/{channel_id}/messages"
+        rows: list = []
+        if after:
+            for _ in range(BACKFILL_PAGES):
+                page = await self._rest.request("GET", path, params={"limit": 100, "after": after})
+                page = [r for r in page or [] if isinstance(r, dict)]
+                rows += page
+                newest = max((_id_number(r.get("id")) for r in page), default=0)
+                if len(page) < 100 or not newest or not selection.is_selected(PLATFORM, channel_id):
+                    break
+                after = str(newest)
+            else:
+                rows += await self._rest.request(
+                    "GET", path, params={"limit": BACKFILL_MESSAGES}) or []
+        else:
+            rows = await self._rest.request("GET", path, params={"limit": BACKFILL_MESSAGES}) or []
+        unique = {str(r.get("id") or ""): r for r in rows if isinstance(r, dict)}
+        return sorted(unique.values(), key=lambda r: _id_number(r.get("id")))
 
     # -- sending ---------------------------------------------------------------
     def _posts_as(self) -> str:
@@ -570,6 +635,10 @@ class DiscordAdapter(PlatformAdapter):
                                   dispatch_started=False, display=display)
             self._channels[target] = info
         if not info.can_send:
+            if info.archived:
+                return SendResult("not_sent", f"{channel.label} is an archived thread on Discord; "
+                                  "Harbor doesn't post to it.", dispatch_started=False,
+                                  display=display)
             return SendResult("not_sent", f"The bot isn't allowed to post in {channel.label}.",
                               dispatch_started=False, display=display)
         # No pings at all: not @everyone, @here or roles, and not a <@id>
@@ -596,9 +665,24 @@ class DiscordAdapter(PlatformAdapter):
         message_id = str((sent or {}).get("id") or "")
         if not message_id:
             return SendResult("unknown", "Discord didn't confirm the message.", display=display)
+        self._mark_sent(target, message_id)
         link = MESSAGE_URL.format(guild=channel.group_id, channel=target, message=message_id)
         return SendResult("sent", permalink=link, display=display,
                           extra={"message_id": message_id, "posted_by": "bot"})
+
+    def _mark_sent(self, channel_id: str, message_id: str) -> None:
+        """Remember a post made for the owner. The Gateway's copy of it may
+        already be stored (it can arrive before Discord answers the post):
+        that record becomes the owner's too."""
+        self._sent[message_id] = None
+        while len(self._sent) > MAX_SENT_IDS:
+            self._sent.pop(next(iter(self._sent)))
+        for held in store.messages(PLATFORM, channel_id):
+            if held.message_id == message_id and held.direction != "out":
+                record = store.ChatMessage.from_dict({**held.to_dict(), "direction": "out"})
+                if record is not None and self._sink is not None:
+                    self._sink(record)
+                return
 
 
 def _display(user: dict, member: dict | None = None) -> str:

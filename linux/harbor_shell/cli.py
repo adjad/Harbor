@@ -2,7 +2,9 @@
 
 Exit codes for `ask` and `chat`: 0 answer, 1 empty answer, 2 error event, 3 stream
 ended early, 4 the engine or the service failed to start (the last lines of the
-failing child's log are printed).
+failing child's log are printed). When the engine or the service dies during a
+question, the code is still that question's (2 or 3); what stopped, why, and the last
+lines of its log are printed too.
 """
 from __future__ import annotations
 
@@ -23,6 +25,9 @@ from .lock import LockError
 ENGINE_SYSTEM_LIBRARIES = ("libstdc++.so.6", "libgcc_s.so.1", "libgomp.so.1", "libssl.so.3", "libcrypto.so.3")
 _LIBRARY_DIRS = ("/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib/aarch64-linux-gnu",
                  "/usr/lib/aarch64-linux-gnu", "/lib64", "/usr/lib64", "/lib", "/usr/lib")
+# The umask `harbor` was started with. main() replaces it with 077 for the launcher's own
+# files and records it here; the service is started with it again (see main).
+_started_umask: int | None = None
 
 
 def _err(message: str) -> None:
@@ -56,7 +61,9 @@ def ensure_model(layout: paths.Layout, environ=os.environ, say=_err) -> Path:
         if percent != last[0] and sys.stderr.isatty():
             last[0] = percent
             print(f"\r  {percent:3d}%", end="", file=sys.stderr, flush=True)
-    fetch.fetch(asset, dest, allowed=lock.allowed_urls(), progress=progress)
+    fetch.fetch(asset, dest, allowed=lock.allowed_urls(), progress=progress,
+                waiting=lambda: say("Another Harbor is already downloading the model. "
+                                    "Waiting for it to finish …"))
     if sys.stderr.isatty():
         print(file=sys.stderr)
     say("Model verified.")
@@ -65,18 +72,40 @@ def ensure_model(layout: paths.Layout, environ=os.environ, say=_err) -> Path:
 
 def _start(layout: paths.Layout, environ=os.environ, say=_err) -> Launcher:
     ensure_model(layout, environ, say)
-    launcher = Launcher(settings_from_layout(layout, environ), say=say)
+    launcher = Launcher(settings_from_layout(layout, environ, service_umask=_started_umask), say=say)
     launcher.start()
     return launcher
 
 
-def _report_launch_failure(error: LaunchError) -> int:
-    _err(f"Harbor could not start: {error}")
+def _print_log_tail(error: LaunchError) -> None:
     tail = error.tail()
     if tail:
         _err(f"--- last lines of {error.log} ---")
         _err(tail.rstrip("\n"))
+
+
+def _report_launch_failure(error: LaunchError) -> int:
+    _err(f"Harbor could not start: {error}")
+    _print_log_tail(error)
     return EXIT_START_FAILED
+
+
+def _child_stopped(launcher: Launcher, state: TurnState) -> bool:
+    """After a turn that failed or was cut off: has the engine or the service died? If
+    so, say which, why, and show the end of its log. The turn's own error line only
+    says what the caller saw (a closed stream, an engine that does not answer)."""
+    if state.error is None and state.finished:
+        return False
+    # A child's connections close a moment before it can be seen to have exited. A
+    # dropped stream gets a second for that. An error the service sent proves the
+    # service was alive; only the engine may be on its way out, so a short look is
+    # enough and an ordinary error is not held up.
+    exited = launcher.exited(wait=1 if state.error is None else 0.2)
+    if exited is None:
+        return False
+    _err(f"{exited}. Start Harbor again.")
+    _print_log_tail(exited)
+    return True
 
 
 def _print_turn_status(state: TurnState, change, _event) -> None:
@@ -91,9 +120,11 @@ def cmd_ask(layout: paths.Layout, question: str) -> int:
         return _report_launch_failure(error)
     try:
         state = Client(launcher.service_port, launcher.app_key).ask(question, on_event=_print_turn_status)
+        code = _finish_turn(state, already_printed=False)
+        _child_stopped(launcher, state)     # before stop(): after it both have exited
     finally:
         launcher.stop()
-    return _finish_turn(state, already_printed=False)
+    return code
 
 
 def _finish_turn(state: TurnState, *, already_printed: bool) -> int:
@@ -152,6 +183,10 @@ def cmd_chat(layout: paths.Layout) -> int:
                 print(f"harbor> {state.answer.strip()}", flush=True)
             session = state.session_id or session
             code = _finish_turn(state, already_printed=True)
+            if _child_stopped(launcher, state):
+                # No later question could be answered. Leaving stops the other child
+                # too, so the model's memory is freed rather than held by a dead chat.
+                break
     finally:
         launcher.stop()
     return code
@@ -191,8 +226,30 @@ def _has_gtk4() -> bool:
     return True
 
 
+def _gtk4_load_error() -> str | None:
+    """Why GTK 4 will not load, or None. require_version only finds the Gtk typelib; the
+    import loads it and the typelibs it needs (Gdk, Gsk, Pango), any of which can be missing."""
+    try:
+        import gi
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk  # noqa: F401
+    except (ImportError, ValueError) as error:
+        return str(error)
+    return None
+
+
 def gui_available(environ=os.environ) -> bool:
     return _has_display(environ) and _has_gtk4()
+
+
+def _window_missing(environ=os.environ) -> str | None:
+    """What keeps the window from opening, as doctor words it; None when nothing does."""
+    if not _has_gtk4():
+        # Name the Python: the packages may be installed for another one than this.
+        return f"PyGObject with GTK 4 is missing for {sys.executable} (python3-gi gir1.2-gtk-4.0)"
+    if not _has_display(environ):
+        return "no display (DISPLAY or WAYLAND_DISPLAY is not set)"
+    return None
 
 
 def cmd_doctor(layout: paths.Layout, environ=os.environ) -> int:
@@ -206,6 +263,7 @@ def cmd_doctor(layout: paths.Layout, environ=os.environ) -> int:
         print(f"{mark} {label}" + (f": {detail}" if detail else ""))
 
     line(None, "Harbor", f"{version(layout)} ({'package' if layout.packaged else 'source checkout'} at {layout.root})")
+    line(None, "shell Python", sys.executable)
     line(None, "data", str(paths.data_root(environ)) + (" (the real ~/.moe)" if paths.is_real_data_root(environ) else ""))
     try:
         lock = layout.lock()
@@ -235,12 +293,8 @@ def cmd_doctor(layout: paths.Layout, environ=os.environ) -> int:
         line(True, "runtime directory", str(paths.runtime_dir(environ)))
     except (OSError, paths.PathError) as error:
         line(False, "runtime directory", str(error))
-    if not _has_gtk4():
-        line(None, "window", "not available: PyGObject with GTK 4 is missing (python3-gi gir1.2-gtk-4.0)")
-    elif not _has_display(environ):
-        line(None, "window", "not available: no display (DISPLAY or WAYLAND_DISPLAY is not set)")
-    else:
-        line(None, "window", "available")
+    missing = _window_missing(environ)
+    line(None, "window", f"not available: {missing}" if missing else "available")
     return 0 if problems == 0 else 1
 
 
@@ -265,7 +319,14 @@ def main(argv: list[str] | None = None) -> int:
 
     signal.signal(signal.SIGTERM, _sigterm_to_exit)
     # Everything the launcher creates is private; mkdir(mode=) alone leaves parents (~/.moe) group-writable under umask 002.
-    os.umask(0o077)
+    # The service gets the old mask back (_start): a file it saves for the user keeps the
+    # permissions the user's own programs would give it, and its own stores set their modes.
+    global _started_umask
+    previous = os.umask(0o077)
+    if _started_umask is None:      # a second main() in one process would read back 077
+        # Group and others only: the service's own stores need the owner's bits, as
+        # they had under 077, whatever stricter mask the user's shell has.
+        _started_umask = previous & 0o077
     try:
         layout = paths.layout()
     except paths.PathError as error:
@@ -288,6 +349,17 @@ def main(argv: list[str] | None = None) -> int:
         if command == "chat":
             return cmd_chat(layout)
         if command == "window":
+            # The menu entry runs `harbor window`; without GTK 4 or a display, say why
+            # rather than end in a traceback nobody sees.
+            missing = _window_missing()
+            if missing:
+                _err(f"Harbor cannot open the window: {missing}. `harbor chat` works in a terminal.")
+                return EXIT_START_FAILED
+            error = _gtk4_load_error()
+            if error:
+                _err(f"Harbor cannot open the window: GTK 4 could not be loaded for {sys.executable} "
+                     f"({error}). `harbor chat` works in a terminal.")
+                return EXIT_START_FAILED
             from . import window
             return window.run(layout, self_test=getattr(args, "self_test", None),
                               timeout=getattr(args, "timeout", 1800))

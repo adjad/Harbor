@@ -271,12 +271,15 @@ async def _transcribe(data: bytes, client, model: str | None) -> str:
 async def _ask_model(data: bytes, client, model: str, deadline: float) -> str:
     """Wait for a free engine, then one transcription call; both end by `deadline` (time.monotonic())."""
     from service import debug_capture
+    from service import vision
     cloud = _is_cloud(client)
+    began = time.monotonic()
     # A cloud model serves calls side by side; only this Mac's engine is waited for.
     while not cloud and idle.in_flight(client.activity_key(model)) > 0:
         if time.monotonic() >= deadline:
             raise TimeoutError("model busy")
         await asyncio.sleep(_IDLE_POLL_S)
+    waited = time.monotonic() - began
     request = [{"role": "user", "content": [
         {"type": "input_audio", "input_audio": {"data": base64.b64encode(data).decode("ascii"),
                                                  "format": "wav"}},
@@ -292,9 +295,9 @@ async def _ask_model(data: bytes, client, model: str, deadline: float) -> str:
         # never wait on a think block.
         options = {"max_tokens": _MAX_TOKENS, "engine_headers": _NO_CACHE_STORE,
                    "chat_template_kwargs": {"enable_thinking": False}}
-    response = await asyncio.wait_for(
-        client.chat(model, request, temperature=0, **options),
-        timeout=max(0.5, deadline - time.monotonic()))
+    # A call cut short because the wait took most of the deadline is "busy", not "too slow".
+    response = await vision.timed_call(client.chat(model, request, temperature=0, **options),
+                                       deadline, waited_s=waited, cloud=cloud)
     debug_capture.record("model_call", model=model,
                          request=[{"role": "user", "content": [{"type": "input_audio", "omitted": True},
                                                                {"type": "text", "text": _PROMPT}]}],

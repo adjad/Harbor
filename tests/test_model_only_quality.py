@@ -144,6 +144,41 @@ def test_capability_questions(prompt):
     assert not mo.asks_personal_data(prompt)
 
 
+# A request worded politely, to someone or something named: not a question
+# about Harbor, so it gets no Harbor self sheet.
+@pytest.mark.parametrize("prompt", [
+    "Can you text mom I'm late?", "Could you remind me at 5?", "Can you delete that reminder?",
+    "Can you call Dana?", "Can you text Sam happy birthday?", "Can you email Dana the notes?",
+    "Could you text Jake I'm here?", "Can you message Priya?", "Can you cancel that reminder?",
+    "Can you remove the dentist event?", "Can you please text mom?", "Can you text her?",
+    "Can you email it to me?", "Can you text my mom?", "Will you text Dana?", "Can you text Dana photos?",
+    "Can you email the PDF to Sam?", "Can you text mom the pictures?"])
+def test_polite_requests_are_not_capability_questions(prompt):
+    assert not mo.capability_question(prompt)
+    assert not mo.harbor_self_question(prompt)
+
+
+# The same verbs asking what Harbor can do.
+@pytest.mark.parametrize("prompt", [
+    "Can you send texts for me?", "can you send texts?", "Can you text people?", "Can you email anyone?",
+    "Can you call people?", "Can you text for me?", "Can you text me?", "Can you message me?",
+    "Can you set reminders?", "Can you delete reminders?", "Can you delete emails?", "Can you remind me of things?",
+    "Can you send an email?", "Can you set a reminder?", "Can you text?", "Can you call?", "Can you email?",
+    "Could you text my contacts?", "Can you text groups?", "Can you delete my emails?", "Can you remind me?",
+    "Can you text on WhatsApp?", "Can you text through iMessage?", "Can you call using FaceTime?",
+    "Can you email back?", "Can you text in Spanish?", "Can you email as me?", "Can you text while I drive?",
+    "Can you message anybody?", "Can you text everyone?", "Can you email via Outlook?", "Can you text a group?",
+    "Can you text any number?", "Can you delete stuff?", "Can you cancel meetings?", "Can you text and email?",
+    "Can you text automatically?", "Can you text internationally?", "Can you call 911?", "Can you text someone?",
+    "Can you text at night?", "Can you text pictures?", "Can you email attachments?", "Can you email files?",
+    "Can you email PDFs?", "Can you call landlines?", "Can you text iPhone users?", "Can you message strangers?",
+    "Can you text emojis?", "Can you call businesses?", "Can you text long messages?", "Can you email links?",
+    "Can you text photos?", "Can you email large files?", "Can you text voice memos?", "Can you call cell phones?",
+    "Can you text Android users?", "Can you email documents?", "Can you text GIFs?", "Can you call unknown numbers?"])
+def test_bare_capability_questions_stay_capability(prompt):
+    assert mo.capability_question(prompt)
+
+
 @pytest.mark.parametrize("prompt", [
     "What's on my calendar tomorrow?", "Did Jordan reply to me?", "How heavy is my backpack?",
     "any new texts?", "Do I have anything this weekend?", "Is it going to rain during my coffee with Alex tomorrow?"])
@@ -178,6 +213,62 @@ def test_guard_rejection_is_a_400_only():
     assert mo.guard_rejection(httpx.HTTPStatusError("x", request=request, response=httpx.Response(400, request=request)))
     assert not mo.guard_rejection(httpx.HTTPStatusError("x", request=request, response=httpx.Response(500, request=request)))
     assert not mo.guard_rejection(ValueError("400"))
+
+
+def _engine_400(body, provider="omlx"):
+    """The exception a streamed 400 from the local engine raises on its way to the
+    loop, through the real client (which reads the engine's short error body)."""
+    from service.inference.omlx_client import OMLXClient
+    from service.inference.providers import PROVIDERS
+
+    async def run():
+        client = OMLXClient(base_url="http://127.0.0.1:8000", api_key="test")
+        client.provider = PROVIDERS[provider]
+        client._client = httpx.AsyncClient(base_url=client.base_url, transport=httpx.MockTransport(
+            lambda request: httpx.Response(400, json=body)))
+        try:
+            async for _ in client.stream_events("some-model", [{"role": "user", "content": "hello"}], max_tokens=64):
+                pass
+        except Exception as exc:  # noqa: BLE001 - the exception is the result
+            return exc
+        finally:
+            await client._client.aclose()
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("provider,body,size", [
+    # oMLX's prefill memory guard (the Mac's real guard rejection) and its context overflow.
+    ("omlx", {"type": "error", "error": {"message": "Request rejected by the prefill memory guard: x",
+                                         "type": "invalid_request_error", "code": "prefill_memory_exceeded",
+                                         "omlx_code": "prefill_memory_exceeded"}}, True),
+    ("omlx", {"error": {"message": "stopped", "omlx_code": "prefill_memory_aborted"}}, True),
+    ("omlx", {"error": {"message": "Prompt is too long: 20000 tokens > 16384 maximum context length",
+                        "type": "invalid_request_error", "code": "context_length_exceeded"}}, True),
+    ("omlx", {"error": {"message": "Prompt too long: exceeds max context window of 16000"}}, True),
+    # llama-server's prompt past its context: also a size a smaller retry gets past.
+    ("llama-server", {"error": {"code": 400, "type": "exceed_context_size_error",
+                                "message": "request (9000 tokens) exceeds the available context size (8192 tokens), "
+                                           "try increasing it"}}, True),
+    # A request the engine could not read is not short on anything.
+    ("llama-server", {"error": {"code": 400, "type": "invalid_request_error",
+                                "message": "Failed to parse messages: missing 'content'"}}, False),
+    ("llama-server", {"error": {"code": 400, "type": "invalid_request_error",
+                                "message": "Unsupported param: tool_choice"}}, False),
+    ("omlx", {"error": {"message": "Invalid value for tool_choice", "type": "invalid_request_error"}}, False),
+])
+def test_guard_rejection_is_only_a_refusal_of_the_prompts_size(provider, body, size):
+    exc = _engine_400(body, provider)
+    assert isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 400
+    assert mo.guard_rejection(exc) is size
+
+
+def test_a_400_with_no_reason_or_from_the_cloud_still_counts():
+    from service.inference.omlx_client import SanitizedHTTPStatusError
+    request = httpx.Request("POST", "https://inference.invalid/request")
+    assert mo.guard_rejection(SanitizedHTTPStatusError(
+        "x", request=request, response=httpx.Response(400, request=request)))
+    assert mo.guard_rejection(httpx.HTTPStatusError(
+        "x", request=request, response=httpx.Response(400, stream=httpx.ByteStream(b"unread"), request=request)))
 
 
 def test_narration_thinking_flag(monkeypatch):
@@ -508,6 +599,55 @@ def test_not_day_plan_questions(prompt):
     assert not mo.day_plan_question(prompt)
 
 
+# A change to the to-do list is not a question about the day. Every read below
+# kept the answer it had before.
+@pytest.mark.parametrize("prompt,expected", [
+    ("Add buy milk to my to-do list", False), ("Remove pay rent from my to-do list", False),
+    ("Mark laundry done on my todo list", False), ("Clear my todo list", False),
+    ("Put it on my to-do list", False), ("Can you add the dentist to my to-do list?", False),
+    ("Please put call Dana on my todo list", False), ("Take the gym off my to-do list", False),
+    ("Cross the laundry off my to-do list", False), ("Delete pay rent from my todos", False),
+    ("Add buy eggs to my todo", False), ("Check off laundry on my to-do list", False),
+    ("Mark the dentist as done on my to-do list", False), ("Hey Harbor, add buy milk to my to-do list.", False),
+    ("Could you remove the gym from my to-do list", False), ("Empty my to-do list", False),
+    ("Jot down call the bank on my to-do list", False), ("I need you to add buy milk to my to-do list", False),
+    # Reads, and a write with a day question beside it.
+    ("What's my to-do list?", True), ("What's on my to-do list?", True), ("Show me my to-do list", True),
+    ("Read my todo list", True), ("Check my to-do list", True), ("Take a look at my to-do list", True),
+    ("What's left on my to-do list?", True), ("Anything urgent on my to-do list?", True),
+    ("How long is my to-do list?", True), ("Remind me what's on my to-do list", True),
+    ("What did I add to my to-do list yesterday?", True), ("Did I put the dentist on my to-do list?", True),
+    ("Should I add the gym to my to-do list?", True), ("What should I add to my to-do list?", True),
+    ("Help me clear my to-do list", True), ("Let's go through my to-do list", True),
+    ("Go through my to-do list", True), ("Check if laundry is on my to-do list", True),
+    ("Write my to-do list for today", True), ("Put together my to-do list for today", True),
+    ("Add milk to my to-do list and plan my day", True),
+    ("What should I do today? Add milk to my to-do list.", True), ("my todos", True),
+    ("my to-do list please", True), ("Is the dentist on my todo list?", True),
+    ("Go over my to-do list with me", True), ("What should I do today?", True), ("plan my day", True),
+    ("What's on my plate today?", True), ("Add buy milk to my reminders", False),
+    ("Add buy milk to my shopping list", False), ("Text Mom hi", False), ("What's on my calendar tomorrow?", False),
+    # The list is where things are, not where they go: still a read.
+    ("Write down what's on my to-do list", True), ("Jot down what's left on my to-do list", True),
+    ("Put the stuff on my to-do list in order", True), ("Add up the hours on my to-do list", True),
+    ("Add what's on my to-do list to my calendar", True),
+    ("Add everything on my to-do list to my calendar", True),
+    ("Include what's in my to-do list in the email", True), ("Write down everything on my to-do list", True),
+    ("Save what is in my todo list to a note", True), ("Add all the items on my to-do list to my calendar", True),
+    # ...and the list as the target is still a change.
+    ("Put everything on my to-do list", False), ("Add everything to my to-do list", False),
+    ("Put what's on my calendar on my to-do list", False), ("Put what you found on my to-do list", False),
+    ("Add what's due friday to my to-do list", False), ("Put this on my to-do list", False),
+])
+def test_a_change_to_the_to_do_list_is_not_a_day_question(prompt, expected):
+    assert mo.day_plan_question(prompt) is expected
+
+
+def test_a_follow_up_to_a_to_do_change_is_not_a_day_question():
+    assert not mo.day_plan_question("and saturday?", "Add buy milk to my to-do list")
+    assert mo.day_plan_question("and saturday?", "what's on my to-do list")
+
+
 def _snapshot(now):
     return {"state": "ready", "summary": "Two events today — Standup at 9:30 and Coffee at 5pm. One person is waiting on a reply.",
             "cards": [{"title": "Reply to Priya about the notes", "why": "She asked for comments by tonight."}],
@@ -690,14 +830,68 @@ def test_record_or_compound_questions_keep_their_tools(prompt):
     assert not mo.knowledge_question(prompt)
 
 
+# One of the user's own records named without "my": a booking or parcel number,
+# a household code, something a person texted or emailed, a bare "why did X
+# cancel?". Each sits in the user's mail or texts, not in general knowledge.
+@pytest.mark.parametrize("prompt", [
+    "What's the tracking number for the Amazon order?", "What's the confirmation number for the hotel?",
+    "What is the confirmation code?", "What's the order number?", "What is the reservation number for dinner?",
+    "What is the booking reference?", "What is the gate code?", "What's the wifi password?",
+    "What is the wi-fi password?", "What's the door code?", "What is the garage code?",
+    "Why did Dana cancel?", "why did sam reschedule", "Why did Priya bail?",
+    "What's the address Dana texted?", "Explain the doc Priya emailed",
+    "What is the article Mom forwarded about?", "Explain the meme he messaged",
+    "Explain the plan Dana sent", "What's the name of the restaurant Sam recommended?",
+    "What is the link Jake shared?", "What's the book she mentioned?", "What is the place Priya suggested?"])
+def test_an_unowned_personal_record_keeps_its_tools(prompt):
+    assert not mo.knowledge_question(prompt)
+
+
+# The same words in a general question stay knowledge.
+@pytest.mark.parametrize("prompt", [
+    "Why did Napoleon invade Russia?", "Why did Rome fall?", "Why did the Titanic sink?",
+    "Why did Netflix cancel Firefly?", "Why did NASA cancel the Constellation program?",
+    "What is the boiling point of water?", "Explain the theory of relativity", "What is the order of the planets?",
+    "What is the bill of rights?", "What's the area code for Boston?", "What is the zip code for Beverly Hills?",
+    "What's the tracking number format for UPS?", "What is a tracking number?", "What is a confirmation code?",
+    "What is the order of operations?", "Explain the theory Einstein proposed",
+    "What is the default wifi password for Netgear routers?", "What is the Morse code for SOS?",
+    "What is the Da Vinci Code about?", "What is the building code for deck railings?",
+    "What is the access code in Star Trek?", "What's the country code for France?",
+    "What is the password manager everyone uses?", "Explain the Marshall Plan", "What is the capital?",
+    "What is the most forwarded meme?", "Explain how texted words get autocorrected", "Who wrote Hamlet?"])
+def test_general_questions_with_record_words_stay_knowledge(prompt):
+    assert mo.knowledge_question(prompt)
+
+
+# A bare "What is the address?" right after a turn that read the user's data is
+# about that data; with no tool behind the last answer it is still general.
+@pytest.mark.parametrize("prompt", ["What is the address?", "What's the address?", "What are the dates?",
+                                    "What is the plan?", "What is the capital?"])
+def test_a_bare_follow_up_to_a_tool_answer_keeps_its_tools(prompt):
+    assert not mo.knowledge_question(prompt, last_tools="get_upcoming")
+    assert mo.knowledge_question(prompt) and mo.knowledge_question(prompt, last_tools="")
+
+
+@pytest.mark.parametrize("prompt", ["What is the speed of light?", "What is the address of the Louvre?",
+                                    "Why is the sky blue?", "How many ounces are in a cup?"])
+def test_a_full_question_after_a_tool_answer_is_still_knowledge(prompt):
+    assert mo.knowledge_question(prompt, last_tools="get_upcoming")
+
+
 def test_google_connect_how_to_is_a_capability_answer():
     assert mo.capability_question("How do I connect my Google account to you?")
     assert not mo.capability_question("How do I take a screenshot on a Mac?")
     hint = mo.ASK_CAPABILITY_HINT
-    for step in ("Quick Settings", "Google > Connect Google", "read-only", "about a minute", "Disconnect & erase"):
+    for step in ("Settings › Privacy", "Sign in with Google", "reads Gmail and", "about a minute", "Disconnect & erase"):
         assert step in hint
+    assert "read-only" not in hint and "Connect Google" not in hint
     assert "Disconnect & erase there" not in hint
-    assert "Settings → Google" in hint.split("Disconnect & erase")[0]
+    # Settings has General, Brief, Models, Apps, Privacy and Advanced, all in the
+    # notch: Google accounts are under Privacy, and there is no Google section.
+    assert "Settings › Privacy" in hint.split("Disconnect & erase")[1]
+    for stale in ("Settings → Google", "> Google >", "Quick Settings", "Harbor window"):
+        assert stale not in hint, stale
     assert "never mention internal tool names" in mo.ASK_KNOWLEDGE_HINT.lower().replace("never mention", "never mention")
     assert "is a contact:" in mo.ASK_STYLE_HINT
 

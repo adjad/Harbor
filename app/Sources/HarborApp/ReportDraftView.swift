@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 /// Report a problem, unfolded under what it is about (a reply in the notch,
 /// Today's plan) instead of a window per click. Nothing is uploaded: the report
@@ -14,6 +15,9 @@ struct ReportDraftCard: View {
     /// Runs the save panel. The notch wraps it so the panel's focus isn't
     /// mistaken for the person leaving.
     var save: () -> Void
+    /// Opens a page in the browser. The notch passes NotchSettingsAbout.open, which
+    /// steps the panel aside first so the browser doesn't open under it.
+    var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
     @State private var larger = false
 
     var body: some View {
@@ -67,12 +71,26 @@ struct ReportDraftCard: View {
                     chip(draft.status.hasPrefix("Saved") ? "Done" : "Cancel") { draft.close() }
                     chip("Save report…", primary: true) { save() }
                 }
+                if draft.status.hasPrefix("Saved") { sendOn }
             }
             .padding(12)
             .background(RoundedRectangle(cornerRadius: 12).fill(card))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(stroke, lineWidth: 1))
             .accessibilityElement(children: .contain)
             .accessibilityLabel(title)
+        }
+    }
+
+    /// After the report is saved: the person may open a GitHub issue and attach it
+    /// themselves. Opening the page sends nothing; no file is attached for them.
+    private var sendOn: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("To share it, open an issue and attach the report yourself. Issues are public, so remove personal details first.")
+                .font(.harbor(size: 11)).foregroundStyle(muted)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            chip("Open an issue on GitHub") { openLink(HarborLinks.reportIssue) }
+                .help("Opens GitHub in your browser. Nothing is attached.")
         }
     }
 

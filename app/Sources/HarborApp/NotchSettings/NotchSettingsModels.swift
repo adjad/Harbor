@@ -24,8 +24,9 @@ struct NotchSettingsModels: View {
     /// Bumped by Refresh models, so the engine rows read again too.
     @State private var engineReload = 0
     /// Set once the person has read and accepted what leaves the Mac; later turns
-    /// on skip the question. Turning it off never asks.
-    @AppStorage("HarborGeminiEverythingConsented") private var geminiEverythingConsented = false
+    /// on skip the question. Turning it off never asks. ".v2" since the disclosure
+    /// gained the free-key sentence: a yes to the older wording is asked again once.
+    @AppStorage("HarborGeminiEverythingConsented.v2") private var geminiEverythingConsented = false
 
     /// What leaves the Mac while Gemini handles everything, said before it is turned on.
     static let geminiEverythingDisclosure =
@@ -33,7 +34,7 @@ struct NotchSettingsModels: View {
         + "your questions, your voice recordings and meeting audio, and the mail, messages, "
         + "calendar, reminders, notes, files, pictures and screen captures it uses for them, "
         + "plus what it reads in the background for the Brief and Day. Google's terms for your "
-        + "API key apply. Turn it off to go back to the on-device model, which stays installed "
+        + "API key apply. " + GeminiKeyTerms.freeTier + " Turn it off to go back to the on-device model, which stays installed "
         + "(cloud roles or Super Model you set in Models › Cloud keep using the cloud). "
         + "Read-aloud stays on this Mac."
 
@@ -115,7 +116,7 @@ struct NotchSettingsModels: View {
         NotchSettingsChrome.groupTitle("Connections")
         NotchSettingsChrome.card {
             connectionRow("Local app",
-                          help: "Connect Ollama, LM Studio, llama.cpp, Ling, or another OpenAI-compatible app running on this Mac.",
+                          help: "Connect Ollama, LM Studio, llama.cpp or another OpenAI-compatible app running on this Mac.",
                           status: settings.localProviderDisplayStatus,
                           unknown: settings.localProviderStateUnknown) { page = .local }
             NotchSettingsChrome.hairline
@@ -184,7 +185,9 @@ struct NotchSettingsModels: View {
                 checkPill
             }
         } else if settings.groupOnLocalApp(group) {
-            NotchSettingsChrome.status("Local · \(settings.savedModelLabel(for: group.primary))",
+            NotchSettingsChrome.status(settings.localProviderActive
+                                       ? "Local · \(settings.savedModelLabel(for: group.primary))"
+                                       : "Local · paused by Super Model",
                                        symbol: "desktopcomputer")
         } else if settings.savedCloudRoles.contains(group.primary) {
             NotchSettingsChrome.status("Cloud · \(settings.savedModelLabel(for: group.primary))",

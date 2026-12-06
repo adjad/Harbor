@@ -1782,6 +1782,46 @@ def test_production_scheduled_payload_matches_preview(monkeypatch, channel, allo
         assert result.status == 'denied' and not queued
 
 
+@pytest.mark.parametrize('delivery_mode', ['scheduled', 'send'])
+def test_a_scheduled_calendar_says_dates_not_today_or_tomorrow(delivery, monkeypatch, delivery_mode):
+    """The body is composed when the user approves, but read when it arrives:
+    "Tomorrow" written on Friday evening means Sunday to someone reading it Saturday."""
+    import time
+    from datetime import datetime, timedelta
+    from service.tools.assistant_tools import _format_forward_agenda
+    now = time.time()
+    day = (datetime.fromtimestamp(now) + timedelta(days=1)).replace(
+        hour=9, minute=0, second=0, microsecond=0)
+    agenda = _format_forward_agenda(
+        [{'when_ts': now - 600, 'end_ts': now + 3600, 'source': 'calendar',
+          'kind': 'meeting', 'title': 'Synthetic workshop'},
+         {'when_ts': day.timestamp(), 'source': 'calendar', 'kind': 'meeting',
+          'title': 'Synthetic standup'}],
+        now=now, window_label='next 2 day(s)')
+
+    async def calendar_read(**kwargs):
+        return agenda
+
+    monkeypatch.setitem(REGISTRY, 'get_upcoming', Tool(
+        'get_upcoming', 'synthetic', {'properties': {'days': {'type': 'integer'},
+                                                     'period': {'type': 'string'}}},
+        'calendar_read', calendar_read))
+    plan = WorkflowPlan(recipient='+15555550123', channel='messages', sources=['calendar'],
+                        source_args={'calendar': {'days': 2}}, delivery=delivery_mode,
+                        when='2099-01-01T12:00:00+00:00' if delivery_mode == 'scheduled' else '')
+    execute(delivery, plan)
+    args = delivery.previews[-1]['args']
+    body = args['body' if delivery_mode == 'scheduled' else 'text']
+    assert 'Synthetic standup' in body and day.strftime('%a, %b %-d') in body
+    assert 'Synthetic workshop' in body
+    relative = ('(today)', '(tomorrow)', 'in progress', 'next 2 days')
+    if delivery_mode == 'scheduled':
+        assert not [word for word in relative if word in body], body
+    else:
+        # Read now, sent now: the relative words are still true and stay.
+        assert '(tomorrow)' in body and 'in progress' in body
+
+
 @pytest.mark.parametrize('prompt,mode,when', [
     ('draft it to Dad via Messages', 'draft', ''),
     ('send it to Dad via Messages now', 'send', ''),
@@ -2132,6 +2172,16 @@ def test_unsupported_private_source_qualifiers_wait_for_content(prompt):
     plan = compile_new(prompt)
     assert plan is not None and plan.status == 'waiting_for_content'
     assert plan.content_error and not plan.artifact_text
+
+
+def test_the_content_question_example_is_a_request_that_compiles():
+    """Typing the example the clarification offers must not ask the same question again."""
+    import re
+    from service.workflows import compiler
+    example =re.search(r'“([^”]+)”', compiler.CONTENT_QUESTION).group(1)
+    plan = compile_new(example)
+    assert plan is not None and plan.status == 'ready', (example, plan and plan.content_error)
+    assert plan.sources == ['email'] and not plan.content_error
 
 
 @pytest.mark.parametrize('prompt', [

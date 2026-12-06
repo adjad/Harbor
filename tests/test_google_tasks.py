@@ -373,6 +373,26 @@ def test_search_reminders_appends_the_google_section(world, monkeypatch):
     assert "Google Tasks (open" in text and "Return the library atlas" in text and "Book the tuner" in text
 
 
+@pytest.mark.parametrize("word", ["urgent", "important tasks", "ASAP"])
+def test_an_urgent_browse_lists_only_google_tasks_overdue_or_due_soon(world, word):
+    from service.tools import assistant_tools
+    home = world["fake"].data["access-pat"]["tasks"]["home"]
+    home.append({"id": "t7", "title": "Plan the garden beds", "status": "needsAction", "due": due(40)})
+    home.append({"id": "t8", "title": f"{word.lower()}: call the landlord", "status": "needsAction"})
+    refresh()
+    section = asyncio.run(assistant_tools._google_tasks_section(word, "all"))
+    for title in ("Return the library atlas", "Pay the plumber", "Sketch the logo draft",
+                  f"{word.lower()}: call the landlord"):
+        assert title in section, (title, section)
+    for title in ("Water the fern", "Plan the garden beds"):
+        assert title not in section, (title, section)
+    assert "Google Tasks has no priority" in section and "not listed here" in section
+    everything = asyncio.run(assistant_tools._google_tasks_section("", "all"))
+    assert everything.startswith("Google Tasks (open; dates only, no alert times):")
+    assert "Water the fern" in everything and "Plan the garden beds" in everything
+    assert "not listed here" not in everything
+
+
 # --- Day, Needs you and the Brief ----------------------------------------------------------------
 
 def test_day_merges_google_tasks_with_reminders_and_mark_done_completes_them(world, monkeypatch, tmp_path):
@@ -422,6 +442,46 @@ def test_the_brief_lists_google_tasks_due_today_and_overdue(world, monkeypatch, 
     section = brief._schedule_section(time.time())
     assert "Return the library atlas (Google Tasks)" in section
     store._db.close()
+
+
+class _OneEventStore:
+    def __init__(self, event):
+        self.event = event
+
+    def calendar_events_overlapping(self, start, end):
+        return [dict(self.event)]
+
+    def active_between(self, start, end, now=None):
+        return []
+
+    def upcoming(self, now=0, days=7):
+        return []
+
+
+@pytest.mark.parametrize("several", [False, True])
+def test_the_brief_names_a_google_account_only_when_several_have_tasks(monkeypatch, several):
+    from service.assistant import brief, sync_status
+    from service.tools.assistant_tools import _local_day_bounds
+    now = datetime(2026, 10, 14, 9, 0).timestamp()
+    day_start, _ = _local_day_bounds(now)
+    event = {"source": "calendar", "kind": "event", "id": "ev-1", "title": "Standup",
+             "when_ts": now + 7200, "end_ts": now + 9000, "account": "iCloud"}
+    monkeypatch.setattr(brief, "assistant_store", _OneEventStore(event))
+    monkeypatch.setattr(sync_status, "source_status", lambda source: {"state": "ready"})
+    tasks = [{"id": "gt-1", "source": "google_tasks", "kind": "reminder", "title": "Return the atlas",
+              "when_ts": day_start + 600, "all_day": True, "account": PAT,
+              "account_label": PAT if several else ""}]
+    if several:
+        tasks.append({**tasks[0], "id": "gt-2", "title": "Book the van", "account": SAM, "account_label": SAM})
+    monkeypatch.setattr(T, "brief_items", lambda day_end, now: [dict(t) for t in tasks])
+    section = brief._schedule_section(now)
+    assert "Return the atlas (Google Tasks)" in section
+    if several:
+        assert "(Google Tasks) (pat.rowe@example.test)" in section
+        assert "(Google Tasks) (sam.okafor@example.test)" in section
+    else:
+        assert "Standup —" in section and "(iCloud)" not in section
+        assert "pat.rowe" not in section
 
 
 # --- settings, status and erase -----------------------------------------------------------------
@@ -568,6 +628,39 @@ def test_a_title_less_correction_moves_the_google_task_just_added(world, monkeyp
     after = [dict(r) for r in store.active_between(time.time() - 60, None)]
     assert [(r["title"], r["when_ts"]) for r in after] == [(r["title"], r["when_ts"]) for r in before], \
         "the unrelated Harbor reminder is untouched"
+    store._db.close()
+
+
+def test_google_with_no_list_named_uses_the_first_list_harbor_shows(world):
+    from service.tools import assistant_tools
+    refresh(PAT, SAM)
+    T.set_account(SAM, enabled=False)
+    T.set_account(PAT, list_id="home", list_on=False)
+    assert T.resolve_list("Google Tasks") == (PAT, "work", "Studio")
+    text = asyncio.run(assistant_tools.add_reminder("Pick up the dry cleaning", iso(1), task_list="Google Tasks"))
+    assert text.startswith("Reminder set:") and "Studio" in text, text
+    assert any(r["title"] == "Pick up the dry cleaning" for r in T.rows()), "the new task is shown"
+    assert T.resolve_list("Errands") == (PAT, "home", "Errands"), "a list named outright is still used"
+    T.set_account(PAT, lists=[])
+    refusal = T.resolve_list("Google Tasks")
+    assert isinstance(refusal, str) and "switched off" in refusal, refusal
+
+
+def test_a_title_less_correction_after_adding_to_a_hidden_list_changes_nothing(world, monkeypatch, tmp_path):
+    from service.tools import assistant_tools
+    from service.tools.registry import classify_tool_outcome
+    store = _apple_store(monkeypatch, tmp_path)
+    store.add_manual("Older Harbor reminder", time.time() + 7200, kind="reminder")
+    refresh(PAT, SAM)
+    T.set_account(PAT, list_id="home", list_on=False)
+    text = asyncio.run(assistant_tools.add_reminder("Collect the dry cleaning", iso(2), task_list="Errands"))
+    assert text.startswith("Reminder set:"), text
+    before = [(r["title"], r["when_ts"]) for r in store.active_between(time.time() - 60, None)]
+    text = asyncio.run(assistant_tools.update_reminder(day="tomorrow"))
+    assert classify_tool_outcome("update_reminder", text).status != "succeeded", text
+    after = [(r["title"], r["when_ts"]) for r in store.active_between(time.time() - 60, None)]
+    assert after == before, "the unrelated Harbor reminder is untouched"
+    assert not [c for c in world["fake"].calls if c[0] == "PATCH"]
     store._db.close()
 
 
@@ -747,6 +840,28 @@ def test_needs_you_cancel_deletes_a_dated_google_task(world, monkeypatch, tmp_pa
     assert response.status_code == 200, response.text
     assert all(t["id"] != "t5" for t in world["fake"].data["access-pat"]["tasks"]["home"])
     assert not T.find("plumber")
+    store._db.close()
+
+
+def test_a_google_task_naming_one_of_your_people_is_still_marked_as_a_google_task(world, monkeypatch, tmp_path):
+    """The Day's Cancel asks "Delete from Google Tasks?" for a Google task. The profile's
+    "From <name>, who you said matters to you." goes in front of the reason, so the
+    reason alone can't say where the task lives: the item carries it as a field."""
+    from service.assistant import daily_workspace as dw
+    from service.tools import schedule_extras
+    _, store = _day_client(monkeypatch, tmp_path)
+    world["fake"].data["access-pat"]["tasks"]["home"].append(
+        {"id": "t7", "title": "Call Aunt Ines about the quilt", "status": "needsAction", "due": due(0)})
+    refresh(PAT)
+    now = time.time()
+    day = TODAY.isoformat()
+    tz = schedule_extras._availability_timezone() or "UTC"
+    workspace = dw.workspace(store, day, tz, now=now, profile={"people": [{"name": "Ines"}]})
+    google = [i for i in workspace["attention"] if "Google Tasks" in i["reason"]]
+    named = [i for i in google if i["title"] == "Call Aunt Ines about the quilt"]
+    assert named and named[0]["reason"].startswith("From Ines, who you said matters to you. Google Tasks.")
+    assert all(i.get("backend") == "google_tasks" for i in google), google
+    assert not [i for i in workspace["attention"] if "Google Tasks" not in i["reason"] and "backend" in i]
     store._db.close()
 
 

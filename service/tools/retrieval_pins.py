@@ -183,6 +183,17 @@ PINS = {
         "reminder is updated. Supply either when_iso for an exact new time or day="
         "'today'/'tomorrow' to keep its existing time of day on that date."
     ),
+    # The connected chat apps keep the text routing was validated on (PR #39),
+    # so trimming what the model reads moves no lexical rank or embedding.
+    'view_chats': (
+        "Read the WhatsApp, Slack or Discord chats the user picked: exact text, newest last. `app` "
+        "required. iMessage/SMS is view_messages, not this."
+    ),
+    'send_chat': (
+        "Send a WhatsApp, Slack or Discord message to a chat the user picked; always confirmed first. "
+        "`app` required. Full text once in `text`, short, in the user's voice. iMessage/SMS is "
+        "send_message, not this."
+    ),
 }
 
 

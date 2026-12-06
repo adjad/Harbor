@@ -29,11 +29,14 @@ struct StudyConnectorCard: View {
         if case .saving? = study.busy { return true }
         return false
     }
+    /// Study is reading, making or loading: saving or removing would be
+    /// refused, so those wait (the choices and the field stay usable).
+    private var busyNow: Bool { study.busy != nil }
     private var showsField: Bool { !hasKey || replacing }
     private var trimmedKey: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
     /// Save needs a new key unless one is saved and only the model changes.
     private var canSave: Bool {
-        guard provider != nil, !saving else { return false }
+        guard provider != nil, !busyNow else { return false }
         return !trimmedKey.isEmpty || hasKey
     }
 
@@ -46,6 +49,7 @@ struct StudyConnectorCard: View {
             if connector?.usesCloudFallback == true { cloudLine }
             if providers.count > 1 { providerSwitcher }
             if let provider {
+                disclosure(provider)
                 keyArea(provider)
                 modelRow(provider)
             }
@@ -81,6 +85,24 @@ struct StudyConnectorCard: View {
                 .font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// What goes to the chosen provider, under whose terms, and the age those terms set.
+    /// While Study uses this Mac's cloud connection, that connection's provider isn't
+    /// known here, so the line names where it is set instead of a provider.
+    private func disclosure(_ provider: StudyProvider) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if connector?.usesCloudFallback == true {
+                Text(StudyText.connectorSendsMacCloud)
+                Text(StudyText.connectorSendsAfterKey(providerID: provider.id, label: provider.label))
+            } else {
+                Text(StudyText.connectorSends(providerID: provider.id, label: provider.label))
+            }
+            if provider.id == "gemini" { Text(StudyText.geminiFreeKey) }
+            Text(StudyText.providerAge)
+        }
+        .font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var providerSwitcher: some View {
@@ -169,7 +191,7 @@ struct StudyConnectorCard: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(saving)
+                .disabled(busyNow)
                 StudyChrome.pill(StudyText.removeKeyNo) { confirmingRemove = false }
             }
         }
@@ -242,6 +264,10 @@ struct StudyConnectorCard: View {
                     .accessibilityLabel("Saving key")
                 Text("Saving…").font(.harbor(.footnote)).foregroundStyle(Theme.textMuted)
                     .accessibilityHidden(true)
+            } else if let busy = study.busy {
+                // Why Save and Remove wait.
+                Text(StudyText.busy(busy)).font(.harbor(.footnote)).foregroundStyle(Theme.textMuted)
+                    .lineLimit(1)
             }
             Spacer()
             StudyChrome.pill("Cancel") { close() }

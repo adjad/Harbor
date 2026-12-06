@@ -483,10 +483,16 @@ enum NotesScriptRead {
     /// The second script: reads the given notes in order and stops after
     /// `limit`. Recently Deleted is matched by its English name, as the write
     /// tools do: AppleScript doesn't expose the folder's type.
+    /// AppleScript dates carry no time zone, so `(date - refDate) + 978307200`
+    /// counts local wall-clock seconds; subtracting `time to GMT` makes it Unix
+    /// time, as the on-disk read posts. That is today's offset: a note last
+    /// changed on the other side of a daylight-saving change is an hour off,
+    /// since this text is posted as it is (NotesReader) with no per-date step.
     static func readScript(ids: [String]) -> String {
         let list = ids.map { "\"" + $0.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"") + "\"" }.joined(separator: ", ")
         return """
+        set gmtOffset to time to GMT
         tell application "Notes"
             set refDate to current date
             set year of refDate to 2001
@@ -506,8 +512,14 @@ enum NotesScriptRead {
                     try
                         set folderName to name of container of nt
                     end try
-                    if folderName is not "Recently Deleted" then
-                        set epochSecs to ((modification date of nt) - refDate) + 978307200
+                    -- A locked note is never read, as the on-disk read never reads one:
+                    -- not its title, nor a body unlocked earlier in the session.
+                    set isLocked to false
+                    try
+                        set isLocked to (password protected of nt)
+                    end try
+                    if folderName is not "Recently Deleted" and not isLocked then
+                        set epochSecs to ((modification date of nt) - refDate) + 978307200 - gmtOffset
                         set output to output & epochSecs & FS & (name of nt) & FS & folderName & FS & (plaintext of nt) & RS
                         set kept to kept + 1
                     end if

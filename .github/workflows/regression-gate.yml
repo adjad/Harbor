@@ -18,7 +18,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2; same as strict artifact CI
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as strict artifact CI
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -27,7 +27,7 @@ jobs:
         env:
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
           cache: pip
@@ -37,7 +37,7 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: -r build-support/requirements-test.lock
       # Pull requests: Simulation QA (harbor-build.yml) already runs every module of
       # its full profile under the OS sandbox on this exact head, so this required
-      # check runs only the modules that profile does not run (normally none) and
+      # check runs only what that profile does not run or skips in its sandbox and
       # never repeats that work. Pushes to main keep the complete run outside the
       # sandbox as a cross-check. Both run one module per runner CPU at a time.
       - name: Run regression modules outside Simulation QA

@@ -170,10 +170,11 @@ func studyChecks(_ check: (Bool, String) -> Void) {
     let school = ["https://canvas.example.edu/courses/1", "https://school.instructure.com/", "https://classroom.google.com/u/0",
                   "https://app.schoology.com/home", "https://district.powerschool.com/", "https://learn.d2l.com/",
                   "https://moodle.school.org/my", "https://edstem.org/us/dashboard", "https://www.gradescope.com/",
-                  "https://my.example.edu/", "https://district.k12.ca.us/grades", "https://blackboard.example.com/"]
+                  "https://my.example.edu/", "https://district.k12.ca.us/grades", "https://blackboard.example.com/",
+                  "https://moodle2.example.ac.uk/my", "https://moodlecloud.example.org/"]
     let notSchool = ["http://canvas.example.edu/", "https://example.com/", "https://google.com/classroom",
                      "https://canvasfake.com/", "https://edu.example.com/", "file:///Users/x/edu", "not a url",
-                     "https://k12.ca.us/", "https://instructure.com.evil.net/"]
+                     "https://k12.ca.us/", "https://instructure.com.evil.net/", "https://notmoodle.example.org/"]
     check(school.allSatisfy { StudySchoolURL.isSchool($0) }, "school sites are recognised: "
           + school.filter { !StudySchoolURL.isSchool($0) }.joined(separator: ", "))
     check(!notSchool.contains { StudySchoolURL.isSchool($0) }, "other pages are not: "
@@ -261,6 +262,16 @@ func studyChecks(_ check: (Bool, String) -> Void) {
           && StudyText.dueShort(assignment("a", at(13, 9), status: "graded"), now: now, calendar: calendar) == "Graded"
           && StudyText.dueShort(assignment("a", nil), now: now, calendar: calendar) == "No date",
           "short due: missing and handed-in work read as before; no date is short")
+    // A Mac on a 24-hour clock reads due times as Day does (HarborClock); the default stays 12-hour.
+    let clock24 = Locale(identifier: "en_GB")
+    check(StudyText.time(at(14, 23, 59), calendar: calendar, locale: clock24) == "23:59"
+          && StudyText.time(at(14, 23, 59), calendar: calendar) == "11:59 PM"
+          && StudyText.time(at(15, 9, 30), calendar: calendar, locale: HarborClock.fixedLocale) == "9:30 AM",
+          "a due time follows the Mac's clock")
+    check(StudyText.due(assignment("a", at(15, 9, 30)), now: now, calendar: calendar, locale: clock24) == "Due tomorrow, 09:30"
+          && StudyText.dueShort(assignment("a", at(14, 23, 59)), now: now, calendar: calendar, locale: clock24) == "Today 23:59"
+          && StudyText.dueShort(assignment("a", at(16, 9)), now: now, calendar: calendar, locale: clock24) == "Mon, Nov 16",
+          "due labels on a 24-hour clock")
 
     // Brief and Day's school rows (StudyDaySummary.upcoming) word their due time as Study's list does.
     let schoolQuiz = StudyDaySummary.Due(id: "q3", title: "Quiz 3", courseName: "Intro to Programming", courseLabel: "CS 101",
@@ -335,7 +346,30 @@ func studyChecks(_ check: (Bool, String) -> Void) {
     check(StudyText.problem(code: "missing").contains("Study key"), "missing asks for a Study key")
     check(StudyText.connectorIntro == "Study uses its own cloud model. Your key is kept in the Keychain and used for Study only.",
           "the connector sentence")
-    let copy = problems + [StudyText.emptyBody, StudyText.needsAccessibility, StudyText.noSchoolTabs, StudyText.nothingDue,
+    let sendsOpenRouter: String = StudyText.connectorSends(providerID: "openrouter", label: "OpenRouter")
+    let sendsGemini: String = StudyText.connectorSends(providerID: "gemini", label: "Gemini API")
+    check(sendsOpenRouter == "The course page text, assignment titles and grades Study reads are sent to OpenRouter to write your study material, under OpenRouter's terms.",
+          "the connector names who receives what Study reads")
+    check(sendsGemini.contains("sent to the Gemini API ") && sendsGemini.hasSuffix("under Google's terms."),
+          "the Gemini connector names the Gemini API and Google's terms")
+    // Word for word GeminiKeyTerms.freeTier in NotchSettings/CloudConsent.swift.
+    check(StudyText.geminiFreeKey == "On a free Gemini API key, outside the EEA, Switzerland and the UK, Google may use "
+            + "what Harbor sends, including other people's mail and messages, to improve its products, and "
+            + "people at Google may read it. Use a key from a project with billing turned on."
+          && StudyText.providerAge.contains("18"),
+          "the free-key and minimum-age lines")
+    check(StudyText.problem(code: "no_private_provider")
+            == "OpenRouter found no provider for this model that meets Harbor's request not to keep your data, "
+            + "or the model isn't available. Pick another model.",
+          "the OpenRouter no-provider line is the shared sentence")
+    check(StudyText.connectorSendsMacCloud.contains("Settings \u{203A} Models \u{203A} Cloud")
+          && !StudyText.connectorSendsMacCloud.contains("OpenRouter")
+          && StudyText.connectorSendsAfterKey(providerID: "gemini", label: "Gemini API").hasSuffix("under Google's terms."),
+          "with this Mac's cloud connection, the connector names no provider it can't know")
+    check(StudyText.aiMadeNote == "AI-made from your course pages. Check it against your materials.",
+          "study material says it was made by AI")
+    let copy = problems + [StudyText.geminiFreeKey, StudyText.providerAge, StudyText.aiMadeNote,
+                           sendsGemini, StudyText.emptyBody, StudyText.needsAccessibility, StudyText.noSchoolTabs, StudyText.nothingDue,
                            StudyText.noMaterials, StudyText.connectorIntro, StudyText.connectorFallback, StudyText.keyNotSaved,
                            StudyText.readOnlyNote, StudyText.clearConfirm, StudyText.sampleNote,
                            StudyText.removeKeyConfirm, StudyText.keyRemoved]
@@ -505,6 +539,11 @@ func studySourceChecks(_ check: (Bool, String) -> Void, now: Date, calendar: Cal
           "Drive files decode; one without an id is dropped")
     check(files?.files[1].symbol == "play.rectangle" && files?.files[1].modified == nil, "a deck and a missing date")
     check(decode(StudyDriveFiles.self, "{}")?.files == [], "no files key: an empty list")
+    check(StudyDriveFiles.query("C++ lecture", limit: 25) == "q=C%2B%2B%20lecture&limit=25",
+          "a typed plus reaches the service as a plus, not a space")
+    check(StudyDriveFiles.query("", limit: 25) == "q=&limit=25"
+          && StudyDriveFiles.query("Q&A notes", limit: 25) == "q=Q%26A%20notes&limit=25",
+          "the Drive search keeps every other character's encoding")
     let addReply = decode(StudyDriveAddReply.self, """
     {"source": {"id": "src_z", "kind": "drive", "title": "Essay draft", "chars": 5}, "state": {}}
     """)
@@ -715,6 +754,25 @@ func studySourceChecks(_ check: (Bool, String) -> Void, now: Date, calendar: Cal
     check(deckPageSrc?.driveFileID == nil && deckPageSrc?.canRetryDeck == false, "a school page is never re-added")
     let deckNoLink = decode(StudySource.self, #"{"id": "d1", "kind": "drive", "title": "T", "url": "https://docs.google.com/x", "deck_status": "failed"}"#)
     check(deckNoLink?.driveFileID == nil && deckNoLink?.canRetryDeck == false, "a link without /d/ has no file to re-add")
+    // Find materials saves Drive files under their own kind and link.
+    let foundSlides = decode(StudySource.self, #"{"id": "f1", "kind": "slides", "title": "Week 3", "#
+                             + #""url": "https://docs.google.com/presentation/d/1AbC-d_9", "deck_status": "failed"}"#)
+    check(foundSlides?.driveFileID == "1AbC-d_9" && foundSlides?.canRetryDeck == true && foundSlides?.isSlides == true
+          && foundSlides?.symbol == "play.rectangle" && foundSlides?.kindName == "Google Slides",
+          "a deck Find materials added can be read again and is a Slides deck")
+    let foundPDF = decode(StudySource.self, #"{"id": "f2", "kind": "pdf", "title": "Reading", "#
+                          + #""url": "https://drive.google.com/file/d/1AbC-d_9", "deck_status": "failed"}"#)
+    check(foundPDF?.driveFileID == "1AbC-d_9" && foundPDF?.canRetryDeck == true && foundPDF?.isSlides == false
+          && foundPDF?.kindName == "PDF", "a PDF Find materials added can be read again and is called a PDF")
+    let pickedPDF = decode(StudySource.self, #"{"id": "f3", "kind": "drive", "title": "Reading", "#
+                           + #""url": "https://drive.google.com/file/d/1AbC-d_9/view"}"#)
+    check(pickedPDF?.kindName == "PDF" && deckFailedSrc?.kindName == "Google Slides"
+          && deckPageSrc?.kindName == "School page"
+          && decode(StudySource.self, #"{"id": "f4", "kind": "drive", "title": "Essay", "url": "https://docs.google.com/document/d/x/edit"}"#)?.kindName == "Google Doc",
+          "every Drive source keeps its own name")
+    let foundArticle = decode(StudySource.self, #"{"id": "f5", "kind": "article", "title": "A", "#
+                              + #""url": "https://news.example.org/d/abc", "deck_status": "failed"}"#)
+    check(foundArticle?.driveFileID == nil && foundArticle?.canRetryDeck == false, "an article is never re-added from Drive")
     check(StudyText.deckFailure(nil) == "Couldn't read the slides"
           && StudyText.deckFailure("  \n ") == "Couldn't read the slides", "no reason: fixed copy")
     check(StudyText.deckFailure("Too\nlarge") == "Couldn't read the slides: Too large", "a reason stays on one line")

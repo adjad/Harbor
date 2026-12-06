@@ -81,6 +81,8 @@ struct NotchDayView: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.reduceMotionOverride) private var reduceMotionOverride
     private var reduceMotion: Bool { reduceMotionOverride ?? systemReduceMotion }
+    /// Whether this page is the one in front (NotchPageDeck); always true outside the deck.
+    @Environment(\.notchPageShown) private var pageShown
 
     /// Which optional pieces of the tab are showing. Only these flags drive the
     /// fade, never the plan's data, so a routine refresh doesn't animate.
@@ -177,7 +179,8 @@ struct NotchDayView: View {
             .accessibilityHidden(holding)
             if plan != nil && (addingTask || !model.todayTaskTitle.isEmpty) { addTaskRow.transition(.opacity) }
             ReportDraftCard(draft: today.report, title: "Report a problem with this plan",
-                            detailsLabel: "Include planner details", save: { model.saveReport(today.report) })
+                            detailsLabel: "Include planner details", save: { model.saveReport(today.report) },
+                            openLink: { NotchSettingsAbout.open($0) })
             footer
         }
         // Content fades in while the panel's height follows the same spring.
@@ -188,8 +191,13 @@ struct NotchDayView: View {
         .onNotchPageShown { if BriefFollowsToday.restore(today) { Task { await today.refresh() } } }
         // A change anywhere (a sync, an answer from another place) refreshes the
         // stale-reminder questions now instead of at the next minute.
+        // Hidden (kept behind the page in front), the cards are still read, so
+        // the Day is current when it comes back, but the panel isn't laid out
+        // again for a page nobody sees: that pass, landing during a switch, was
+        // a stall in it. Coming back, the page's new height resizes the panel.
         .onReceive(NotificationCenter.default.publisher(for: .harborAssistantChanged)) { _ in
-            Task { await DayCards.refresh(force: true); model.onResize() }
+            let shown = pageShown
+            Task { await DayCards.refresh(force: true); if shown { model.onResize() } }
         }
         .onChange(of: model.checkInDue) { _, due in
             guard due, today.isShowingCurrentDay else { return }
@@ -208,6 +216,9 @@ struct NotchDayView: View {
             guard !before.isSubset(of: now) else { return }
             Task { await today.refresh(afterMutation: true); model.onResize() }
         }
+        // A row's Done or Plan time that failed grows the row by its red line.
+        .onChange(of: needActions.failures) { _, _ in model.onResize() }
+        .onChange(of: proactive.todoErrors) { _, _ in model.onResize() }
     }
 
     /// Above everything, the whole width: notices, the check-in.
@@ -275,14 +286,15 @@ struct NotchDayView: View {
         }
     }
 
-    /// A fresh plan for the shown day: a timeline cancel whose block changed or
-    /// left is dropped before it is sent, and a Move panel for such a block is
-    /// closed. No plan (a failed refresh, a day change) proves nothing and
-    /// changes nothing.
+    /// A fresh plan for the shown day: a timeline cancel tapped on that day whose
+    /// block changed or left is dropped before it is sent, and a Move panel for
+    /// such a block is closed. No plan (a failed refresh, a day change) proves
+    /// nothing and changes nothing, and neither does another day's plan for a
+    /// cancel tapped before the day changed.
     private func planChanged() {
         guard let plan = today.currentPlan else { return }
         let events = plan.displayBlocks.compactMap(\.calendarEvent)
-        checkIn.reconcileTimelineCancels(events)
+        checkIn.reconcileTimelineCancels(events, day: plan.day, timezone: plan.timezone)
         if let movingEvent, !events.contains(where: { CheckInModel.sameOccurrence($0, movingEvent) }) { closeMove() }
         // A study block's add or undo from this session gives way to a newer
         // plan (an event deleted in Calendar comes back `added: false`).
@@ -305,7 +317,9 @@ struct NotchDayView: View {
                                                   rowAllowance: Double(44 * Theme.textScale))
         laterTrim = (key, trimmed)
         DayLaterTrimMemory.last = (key, trimmed)
-        if trimmed { model.onResize() }
+        // A row taken away resizes the panel; a page already laid out trimmed
+        // (from the last decision, on its first frame) has nothing to resize for.
+        if trimmed, current?.trimmed != true { model.onResize() }
     }
 
     /// The exact occurrence when Calendar still has it; else Calendar itself.
@@ -826,7 +840,7 @@ struct NotchDayView: View {
         }
         .buttonStyle(.plain)
         .padding(.top, 2)
-        .help("Your school work (⌘5)")
+        .help("Your school work" + NotchTab.study.shortcutHint())
         .accessibilityLabel("School this week: " + StudyText.upcomingSpoken(rows, now: today.now, calendar: calendar))
         .accessibilityHint("Opens Study")
     }
@@ -845,7 +859,7 @@ struct NotchDayView: View {
                 Color.clear.frame(width: 0, height: 0)
             }
             Spacer(minLength: 8)
-            Text(StudyText.dueShort(assignment, now: today.now, calendar: calendar))
+            Text(StudyText.dueShort(assignment, now: today.now, calendar: calendar, locale: today.clockLocale))
                 .font(.harbor(size: 11.5)).monospacedDigit().foregroundStyle(Theme.textSecondary)
                 .lineLimit(1).fixedSize()
         }
@@ -856,16 +870,25 @@ struct NotchDayView: View {
     private func fitRow(_ row: DayFitRow) -> some View {
         let todo = proactiveTodo(row.todoID)
         let busy = row.todoID.map { proactive.todoBusy.contains($0) } ?? false
+        // Why its Done or Add to Day didn't go through.
+        let failure: String? = row.todoID.flatMap { proactive.todoErrors[$0] }
+            ?? (row.taskID != nil ? proactive.todoErrors[row.id] : nil)
         return HStack(alignment: .center, spacing: 9) {
             Image(systemName: row.symbol).font(.harbor(size: 11)).foregroundStyle(Theme.textMuted).frame(width: 15)
-            fitText(row)
+            VStack(alignment: .leading, spacing: 1) {
+                fitText(row)
+                if let failure {
+                    Text(failure).font(.harbor(size: 11)).foregroundStyle(Theme.bad)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Spacer(minLength: 6)
             if let todo {
                 if busy {
                     ProgressView().controlSize(.small)
                 } else {
                     if todo.canAddToDay {
-                        if proactive.addedToDay.contains(todo.id) {
+                        if proactive.isAddedToDay(todo) {
                             Text("ADDED ✓").font(.harbor(size: 9.5, design: .monospaced)).foregroundStyle(Theme.textMuted)
                         } else {
                             NotchChrome.small("Add to Day") { Task { await proactive.addToDay(todo, today: today) } }
@@ -1099,6 +1122,7 @@ struct NotchDayView: View {
     /// beyond what it is: nil for a row with nothing to report.
     private func laterStatus(_ item: DayItem) -> (text: String, failed: Bool)? {
         if let status = cancelStatus(item) { return status }
+        if let failure = actionFailure(item) { return (failure, true) }
         if let id = item.blockID, let block = plan?.displayBlocks.first(where: { $0.id == id }),
            let warning = block.warnings.lazy.compactMap(DayTimeline.plainWarning).first {
             return (warning, false)
@@ -1457,6 +1481,13 @@ struct NotchDayView: View {
                     .lineLimit(1).truncationMode(.tail)
                     .transition(.opacity)
             }
+            // Why the row's own Done, Plan time or Cancel didn't go through.
+            if let failure = actionFailure(item) {
+                Text(failure).font(.harbor(.footnote))
+                    .foregroundStyle(Theme.bad)
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    .transition(.opacity)
+            }
         }
         .animation(Theme.Motion.panel(reduceMotion: reduceMotion), value: calendarShow(item))
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1473,6 +1504,7 @@ struct NotchDayView: View {
         if !what.isEmpty { parts.append(what) }
         if let covers = schoolCovers(item), !covers.isEmpty { parts.append(covers) }
         if let line = calendarLine(item), !line.text.isEmpty { parts.append(line.text) }
+        if let failure = actionFailure(item) { parts.append(failure) }
         var spoken: String = parts.joined(separator: ", ")
         if item.members.count > 1 {
             let titles: [String] = item.members.map(\.title)
@@ -1676,7 +1708,8 @@ struct NotchDayView: View {
                         model.onResize()
                     }
                     .disabled(today.busy || cancelBusy != nil)
-                    .help(cancelFailed[reminder.id] ?? "Delete this reminder from Reminders")
+                    .help(cancelFailed[reminder.id]
+                          ?? "Delete this reminder from \(DayReminderCancel.store(reason: reminder.reason, backend: reminder.backend))")
                     .accessibilityLabel("Cancel \(reminder.title)")
                 }
             case .calendar, .task:
@@ -1734,7 +1767,7 @@ struct NotchDayView: View {
                 }
             case .needsYou, .overdue, .todo:
                 if let todo = proactiveTodo(item.todoID) {
-                    if todo.canAddToDay && !proactive.addedToDay.contains(todo.id) {
+                    if todo.canAddToDay && !proactive.isAddedToDay(todo) {
                         Button("Plan time for it") { Task { await proactive.addToDay(todo, today: today) } }
                     }
                     if todo.source == "reminders" { Button("Open Reminders") { NotchChrome.open(.reminders) } }
@@ -1780,7 +1813,7 @@ struct NotchDayView: View {
             case .cancel:
                 Button(CheckInCancel.cancelLabel(inviteeCount: event.inviteeCount, retry: failure?.canRetry == true)) {
                     if movingEvent?.id == event.id { closeMove() }   // not moving what is being cancelled
-                    checkIn.beginCancel(event, timezone: today.timezone.identifier, fromCard: false)
+                    checkIn.beginCancel(event, timezone: today.timezone.identifier, fromCard: false, day: today.day)
                 }
                 .help("Removes it from your Calendar after a 5-second Undo; Calendar tells its invitees")
             case .move:
@@ -1855,6 +1888,15 @@ struct NotchDayView: View {
         return need
     }
 
+    /// Why the row's own Done, Plan time or Cancel didn't go through, or nil
+    /// (DayTimeline.actionFailure). The same models as the Brief's, so a Done
+    /// that failed there, and took Day's Done away, says why here too.
+    private func actionFailure(_ item: DayItem) -> String? {
+        DayTimeline.actionFailure(needFailure: item.needID.flatMap { needActions.failures[$0] },
+                                  todoError: item.todoID.flatMap { proactive.todoErrors[$0] },
+                                  cancelFailure: cancellableReminder(item).flatMap { cancelFailed[$0.id] })
+    }
+
     /// Cancel's one question, in the row: nothing is deleted until Delete.
     private func reminderCancelConfirm(_ reminder: DailyAttentionItem) -> some View {
         HStack(spacing: 6) {
@@ -1862,7 +1904,7 @@ struct NotchDayView: View {
                 ProgressView().controlSize(.small)
                 Text("Deleting…").font(.harbor(size: 10.5)).foregroundStyle(Theme.textSecondary)
             } else {
-                Text(DayReminderCancel.question(reason: reminder.reason)).font(.harbor(size: 10.5, weight: .medium)).foregroundStyle(Theme.textPrimary)
+                Text(DayReminderCancel.question(reason: reminder.reason, backend: reminder.backend)).font(.harbor(size: 10.5, weight: .medium)).foregroundStyle(Theme.textPrimary)
                 NotchChrome.small("Keep") { cancelAsking = nil; model.onResize() }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityLabel("Keep \(reminder.title)")
@@ -1872,7 +1914,7 @@ struct NotchDayView: View {
                     .padding(.horizontal, 8).padding(.vertical, 2)
                     .background(Capsule().fill(Theme.bad))
                     .fixedSize()
-                    .accessibilityLabel("Delete \(reminder.title) from \(reminder.reason.hasPrefix("Google Tasks.") ? "Google Tasks" : "Reminders")")
+                    .accessibilityLabel("Delete \(reminder.title) from \(DayReminderCancel.store(reason: reminder.reason, backend: reminder.backend))")
             }
         }
     }
@@ -1883,13 +1925,18 @@ struct NotchDayView: View {
         guard cancelBusy == nil, let due = reminder.due_ts else { return }
         cancelBusy = reminder.id
         Task {
-            let failure = await DayReminderCancel.send(id: reminder.id, title: reminder.title, due: due)
+            let failure = await DayReminderCancel.send(id: reminder.id, title: reminder.title, due: due,
+                                                       store: DayReminderCancel.store(reason: reminder.reason, backend: reminder.backend))
             cancelBusy = nil
             cancelAsking = nil
             if let failure {
-                cancelFailed[reminder.id] = failure
+                cancelFailed[reminder.id] = failure.message
+                let spoken = failure.uncertain ? "Delete of \(reminder.title) unconfirmed. \(failure.message)"
+                    : "Not cancelled: \(failure.message)"
                 NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
-                                     userInfo: [.announcement: "Not cancelled: \(failure)"])
+                                     userInfo: [.announcement: spoken])
+                // It may be gone: read the day again, so a deleted reminder leaves.
+                if failure.uncertain { await today.refresh(afterMutation: true) }
             } else {
                 await today.refresh(afterMutation: true)
             }
@@ -2333,13 +2380,18 @@ struct DayHalfHeights: PreferenceKey {
 
 /// Data refresh belongs to the app. These views only size the panel when the
 /// shared plan changes; their disappearance never cancels a network request.
+/// Only the page in front asks: a kept, hidden Brief or Day laid the whole
+/// panel out again on every plan publish, and one landing during a tab switch
+/// was a stall in the switch. A page coming back needs no catch-up here: its
+/// height changing as it is shown resizes the panel (OverlayView's measure).
 struct DayRefreshLoop: ViewModifier {
     let model: OverlayModel
     @ObservedObject var today: TodayModel
+    @Environment(\.notchPageShown) private var shown
 
     func body(content: Content) -> some View {
         content.onReceive(today.$plan) { _ in
-            model.onResize()
+            if shown { model.onResize() }
         }
     }
 }
@@ -2672,8 +2724,9 @@ enum NotchChrome {
 
 
 extension DayReminderCancel {
-    /// Nil once Reminders confirmed the delete, else what to say.
-    static func send(id: String, title: String, due: Double) async -> String? {
+    /// Nil once Reminders confirmed the delete, else what to say and whether
+    /// the delete may still have gone through (no reply once the request left).
+    static func send(id: String, title: String, due: Double, store: String) async -> (message: String, uncertain: Bool)? {
         var request = URLRequest(url: HarborClient.baseURL.appendingPathComponent("assistant/needs_you")
             .appendingPathComponent(id).appendingPathComponent("cancel"))
         request.httpMethod = "POST"
@@ -2683,9 +2736,12 @@ extension DayReminderCancel {
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            return failure(status: status, body: data)
+            guard let message = failure(status: status, body: data) else { return nil }
+            return (message, false)
+        } catch let error as URLError {
+            return noReply(transport: error.code, store: store)
         } catch {
-            return "Harbor couldn't reach its service. Nothing was deleted."
+            return noReply(transport: nil, store: store)
         }
     }
 }

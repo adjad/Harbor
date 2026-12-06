@@ -43,6 +43,17 @@ struct NotchSettingsGoogle: View {
             object = NotchGoogleAccounts.shared
         }
         _google = StateObject(wrappedValue: object)
+        // Read now, not only in onChange(initial:), which runs after the first
+        // frame: a note the person put away showed for a frame and then went,
+        // shrinking the panel every time Privacy opened.
+        _dismissedNotes = State(initialValue: Self.savedDismissedNotes(for: object.status.accounts.map(\.id)))
+    }
+
+    /// The note each account's "Not now" put away (UserDefaults, per account), "" for none.
+    private static func savedDismissedNotes(for ids: [String]) -> [String: String] {
+        ids.reduce(into: [:]) { notes, id in
+            notes[id] = UserDefaults.standard.string(forKey: "HarborGoogleNoteDismissed." + id) ?? ""
+        }
     }
 
     /// A fixture's account state and sign-in stage, shown the way a real sign-in shows them.
@@ -240,14 +251,18 @@ struct NotchSettingsGoogle: View {
             }
         } else {
             NotchSettingsRow(first ? "Google account" : "Add another account",
-                             help: "Brief reads your mail and calendar; Ask can use Google tools and asks before anything that changes.",
+                             help: "Brief reads your mail and calendar, and Ask can read your Google files, chats and contacts. "
+                                 + "Harbor can change Google Tasks the way it changes reminders. Sending mail or editing "
+                                 + "Drive files would need another Google sign-in and your yes on a card.",
                              detailLines: nil) {
                 Text(NotchGoogleModel.consentText)
             } control: {
-                pill(google.authorizing ? "Waiting for Google…" : first ? "Connect Google account" : "Connect another account",
+                pill(google.authorizing ? "Waiting for Google…" : OnboardingGoogleCopy.signInTitle,
                      primary: true, disabled: google.authorizing || !google.canConnect) {
                     if refreshes { google.connect() }
                 }
+                .accessibilityHint(first ? "Opens Google's sign-in page in your browser"
+                                         : "Adds another Google account. Opens Google's sign-in page in your browser")
             }
             if !google.consentNotice.isEmpty && !google.authorizing {
                 NotchSettingsChrome.note(google.consentNotice)

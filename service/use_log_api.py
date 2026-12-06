@@ -6,6 +6,8 @@ IMPORTANT rules:
 """
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, StrictBool
 
@@ -26,6 +28,9 @@ def _state() -> dict:
 
 @router.get("/use_log")
 async def get_use_log() -> dict:
+    # Days past the age cap go even when nothing is written. Off the event loop: it
+    # takes the log's file lock and deletes files.
+    await asyncio.to_thread(use_log.prune_now)
     return _state()
 
 

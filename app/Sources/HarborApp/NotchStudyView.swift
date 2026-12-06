@@ -763,6 +763,10 @@ private struct StudyMaterialPage<Notice: View>: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             Text(metaLine).font(.harbor(.caption)).foregroundStyle(Theme.textMuted)
+            if !material.sample {
+                Text(StudyText.aiMadeNote).font(.harbor(.caption)).foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -950,7 +954,7 @@ private struct StudyDueRow: View {
                 Text("Late").font(.harbor(.footnote, weight: .medium)).foregroundStyle(Theme.warn)
                     .fixedSize()
             }
-            Text(StudyText.dueShort(item, now: now, calendar: .current))
+            Text(StudyText.dueShort(item, now: now, calendar: .current, locale: .autoupdatingCurrent))
                 .font(.harbor(.footnote)).monospacedDigit().foregroundStyle(dueColor)
                 .lineLimit(1).fixedSize()
             Text(StudyText.points(item) ?? "")
@@ -987,7 +991,7 @@ private struct StudyDueRow: View {
     }
 
     private var spoken: String {
-        var parts = [item.title, item.courseName, StudyText.due(item, now: now, calendar: .current)]
+        var parts = [item.title, item.courseName, StudyText.due(item, now: now, calendar: .current, locale: .autoupdatingCurrent)]
         if let points = StudyText.points(item) { parts.append(points) }
         return parts.joined(separator: ", ")
     }

@@ -1,5 +1,9 @@
 # Harbor Browser and Proactive Planning
 
+> **Working notes.** This page was written while Harbor was being built. It records plans,
+> measurements or decisions from that time and is not a statement of what Harbor does today.
+> For that, see the [README](../README.md) and the [privacy policy](../PRIVACY.md).
+
 > **Revision R2 (adopted by the user, 2026-09-27): small-model fit, Canvas-first browser loop.**
 > This revision keeps the A01 wire contract, the safety obligations and the
 > delivery gates unchanged.

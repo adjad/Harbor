@@ -1687,7 +1687,7 @@ def make_fakes(w: World) -> dict:
         return (f"Cleared {len(rows)} reminder(s) for {label}"
                 + (f" matching {query!r}" if query else "") + ".")
 
-    def clear_past_reminders(query=None, days=None, **_):
+    def clear_past_reminders(query=None, days=None, expected_ids=None, **_):
         rows = _past_due_rows(w, query or "", days or 365)
         if not rows:
             return ("Nothing past-due to clear"

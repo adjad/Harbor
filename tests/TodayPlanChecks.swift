@@ -989,6 +989,53 @@ struct TodayPlanChecks {
               && DayReminderCancel.failure(status: 409, body: refused) == "That reminder changed; nothing was cancelled."
               && DayReminderCancel.failure(status: 500, body: Data()) == "Reminders didn't confirm the delete (500).",
               "A confirmed delete is quiet; anything else says why")
+        // No reply: only a request that never left deleted nothing for sure. A timeout or a
+        // dropped connection may have come after the service deleted it (its bridge waits 45 s).
+        let down = DayReminderCancel.noReply(transport: .cannotConnectToHost, store: "Reminders")
+        check(down.message == "Harbor couldn't reach its service. Nothing was deleted." && !down.uncertain
+              && !DayReminderCancel.noReply(transport: .notConnectedToInternet, store: "Reminders").uncertain
+              && !DayReminderCancel.noReply(transport: .cannotFindHost, store: "Reminders").uncertain,
+              "a request that never reached the service deleted nothing")
+        let afterSending: [URLError.Code] = [.timedOut, .networkConnectionLost, .badServerResponse]
+        for code in afterSending {
+            let late = DayReminderCancel.noReply(transport: code, store: "Reminders")
+            check(late.uncertain && !late.message.contains("Nothing was deleted") && late.message.hasSuffix("Check Reminders."),
+                  "no answer after the request left may have come after the delete: \(late.message)")
+        }
+        let unknown = DayReminderCancel.noReply(transport: nil, store: "Google Tasks")
+        check(unknown.uncertain && unknown.message.hasSuffix("Check Google Tasks."),
+              "an error that isn't a URL error is no proof either, and names where to check")
+        // Where the Cancel deletes from: the service marks a Google task, since the profile's
+        // "From <name>, …" can stand in front of its "Google Tasks." reason.
+        let named = "From Ines, who you said matters to you. Google Tasks. Due in this day."
+        check(DayReminderCancel.question(reason: named, backend: "google_tasks") == "Delete from Google Tasks?"
+              && DayReminderCancel.store(reason: named, backend: "google_tasks") == "Google Tasks",
+              "a Google task naming one of your people is still deleted from Google Tasks")
+        check(DayReminderCancel.question(reason: "Google Tasks. Due in this day.", backend: nil) == "Delete from Google Tasks?",
+              "an older service without the mark: the reason's start, as before")
+        check(DayReminderCancel.question(reason: "From Ines, who you said matters to you. Due in this day.", backend: nil)
+              == "Delete from Reminders?"
+              && DayReminderCancel.question(reason: "Past due; review what is still needed.", backend: nil) == "Delete from Reminders?"
+              && DayReminderCancel.store(reason: "Due in this day.", backend: nil) == "Reminders",
+              "a reminder is deleted from Reminders")
+    }
+
+    /// A Day row whose own Done, Plan time or Cancel failed says why in one red line;
+    /// a failed Done otherwise just lost its button.
+    @MainActor static func dayActionFailureChecks() {
+        let unknown = "Harbor didn't hear back, so it may or may not be done. Check Reminders."
+        check(DayTimeline.actionFailure(needFailure: nil, todoError: nil, cancelFailure: nil) == nil,
+              "a row whose buttons all went through has no failure line")
+        check(DayTimeline.actionFailure(needFailure: unknown, todoError: nil, cancelFailure: nil) == unknown,
+              "a reminder's Done that ended unknown says to check Reminders")
+        check(DayTimeline.actionFailure(needFailure: nil, todoError: "That didn't save.", cancelFailure: nil) == "That didn't save.",
+              "a to-do's Done or Plan time that failed says so")
+        check(DayTimeline.actionFailure(needFailure: nil, todoError: nil, cancelFailure: "Reminders didn't confirm the delete (500).")
+              == "Reminders didn't confirm the delete (500).", "a Cancel that failed says so beyond its tooltip")
+        check(DayTimeline.actionFailure(needFailure: unknown, todoError: "That didn't save.", cancelFailure: "x") == unknown,
+              "one line: the reminder's Done first")
+        check(DayTimeline.actionFailure(needFailure: "", todoError: nil, cancelFailure: "Not deleted.") == "Not deleted.",
+              "an empty message is no failure")
     }
 
     @MainActor static func dayPlanHoldChecks() {
@@ -1437,8 +1484,54 @@ struct TodayPlanChecks {
               "A change on another day updates today's count (\(model.dueTodayCount))")
     }
 
+    // The window's working-hours pickers held whole hours: a plan of 8:30 to 5:30 showed 8:00 to 5:00,
+    // and Replan saved those. Copying the plan in also counted as the person's change, so a later plan
+    // (the notch's Plan tonight) never showed, and Replan sent the old end back.
+    @MainActor
+    static func workingHoursDraftChecks() {
+        let us = HarborClock.fixedLocale
+        var hours = TodayHoursDraft()
+        hours.follow(start: 510, end: 1050)
+        check(hours.start == 510 && hours.end == 1050 && !hours.edited, "the plan's 8:30 to 5:30 is shown as it is")
+        check(TodayModel.workingMinuteLabel(hours.start, locale: us) == "8:30 AM")
+        check(TodayModel.workingMinuteLabel(hours.end, locale: us) == "5:30 PM")
+        check(TodayModel.workingMinuteLabel(1440, locale: us) == "12:00 AM (next day)")
+        check(TodayModel.workingMinuteLabel(0, locale: us) == "12:00 AM")
+        check(TodayModel.workingMinuteLabel(720, locale: us) == "12:00 PM")
+        check(TodayModel.workingMinuteLabel(1050, locale: Locale(identifier: "en_GB")) == "17:30")
+        check(TodayModel.workingMinuteLabel(1440, locale: Locale(identifier: "en_GB")) == "00:00 (next day)")
+        for hour in [0, 9, 12, 18, 24] {
+            check(TodayModel.workingMinuteLabel(hour * 60, locale: us) == TodayModel.workingHourLabel(hour, locale: us),
+                  "a whole hour reads as before: \(hour)")
+        }
+
+        // Offered every half hour, with the plan's own minute between them; the end can be midnight.
+        let starts = TodayHoursDraft.startOptions(including: 510)
+        check(starts.first == 0 && starts.last == 1410 && starts.count == 48 && starts.contains(510))
+        let ends = TodayHoursDraft.endOptions(including: 1440)
+        check(ends.first == 30 && ends.last == 1440 && ends.count == 48)
+        let odd = TodayHoursDraft.startOptions(including: 495)
+        check(odd.count == 49 && odd.contains(495) && odd == odd.sorted(), "an odd saved minute is offered in order")
+        check(TodayHoursDraft.endOptions(including: 1415).contains(1415), "any end the service allows is offered")
+
+        // The plan's later hours still show while the person hasn't touched a picker.
+        hours.follow(start: 510, end: 1440)
+        check(hours.end == 1440 && !hours.edited, "Plan tonight updates untouched pickers")
+        // The person's choice is what Replan sends, and it stays until then.
+        hours.setEnd(1020)
+        check(hours.edited && hours.start == 510 && hours.end == 1020, "Replan sends 8:30 and the chosen end")
+        hours.follow(start: 540, end: 1080)
+        check(hours.start == 510 && hours.end == 1020, "a new plan doesn't undo the person's choice")
+        hours.reset()
+        hours.follow(start: 540, end: 1080)
+        check(hours.start == 540 && hours.end == 1080 && !hours.edited, "after Replan the plan's hours show again")
+        hours.setStart(480)
+        check(hours.edited && hours.start == 480, "the start is the person's too")
+    }
+
     static func main() async throws {
         await reminderCancelChecks()
+        await dayActionFailureChecks()
         try await cacheFirstChecks()
         await dayPlanHoldChecks()
         try diskCacheWriteChecks()
@@ -1463,6 +1556,7 @@ struct TodayPlanChecks {
         check(TodayModel.workingHourLabel(12, locale: HarborClock.fixedLocale) == "12:00 PM")
         check(TodayModel.workingHourLabel(18, locale: HarborClock.fixedLocale) == "6:00 PM")
         check(TodayModel.workingHourLabel(24, locale: HarborClock.fixedLocale) == "12:00 AM (next day)")
+        workingHoursDraftChecks()
         check(TodayModel.defaultDeadline(for: "2026-03-08", in: zone) == instant("2026-03-09T07:00:00Z"),
               "Spring-forward deadline must use the next civil midnight after a 23-hour day")
         check(TodayModel.defaultDeadline(for: "2026-11-01", in: zone) == instant("2026-11-02T08:00:00Z"),

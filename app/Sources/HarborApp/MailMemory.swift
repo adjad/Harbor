@@ -92,8 +92,12 @@ struct MailSuggestion: Identifiable, Equatable {
     }
 
     /// "Fri, Jul 2, 2027", "in October", "week of Jun 15" — in the person's calendar.
+    /// `due` is a Gregorian ISO date, so it is resolved in the Gregorian calendar (in the
+    /// person's time zone) and only shown in theirs: Buddhist 2027 is not Gregorian 2027.
     func dueLabel(now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current) -> String {
-        guard let parts = MailSuggestion.day(due), let date = calendar.date(from: parts) else { return due }
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        guard let parts = MailSuggestion.day(due), let date = gregorian.date(from: parts) else { return due }
         let format = DateFormatter()
         format.locale = locale
         format.calendar = calendar
@@ -214,24 +218,31 @@ final class MailMemoryModel: ObservableObject {
               let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let parsed = MailSuggestion.parse(reply)
         else {
-            fetchFailed = true
+            update(\.fetchFailed, true)
             return
         }
-        fetchFailed = false
-        mode = parsed.mode
-        readError = MailSuggestion.readError(reply)
-        mailReadFailed = MailSuggestion.readFailed(reply)
-        factsEnabled = (reply["facts"] as? [String: Any])?["enabled"] as? Bool
-        known = true
+        update(\.fetchFailed, false)
+        update(\.mode, parsed.mode)
+        update(\.readError, MailSuggestion.readError(reply))
+        update(\.mailReadFailed, MailSuggestion.readFailed(reply))
+        update(\.factsEnabled, (reply["facts"] as? [String: Any])?["enabled"] as? Bool)
+        update(\.known, true)
         let live = parsed.mode == "live"
-        suggestions = live ? parsed.items : []
-        heldRecent = live ? MailSuggestion.count(reply, "held_recent") : 0
-        unchecked = live ? MailSuggestion.count(reply, "unchecked") : 0
+        update(\.suggestions, live ? parsed.items : [])
+        update(\.heldRecent, live ? MailSuggestion.count(reply, "held_recent") : 0)
+        update(\.unchecked, live ? MailSuggestion.count(reply, "unchecked") : 0)
         if !live {
-            held = []
-            heldLoad = .idle
+            update(\.held, [])
+            update(\.heldLoad, .idle)
         }
-        failures = failures.filter { id, _ in suggestions.contains { $0.id == id } || held.contains { $0.id == id } }
+        update(\.failures, failures.filter { id, _ in suggestions.contains { $0.id == id } || held.contains { $0.id == id } })
+    }
+
+    /// Sets a published value only when it differs. Every Brief open refreshes,
+    /// and each plain assignment would publish even an unchanged answer, which
+    /// redraws the Brief (and Settings) for nothing.
+    private func update<Value: Equatable>(_ key: ReferenceWritableKeyPath<MailMemoryModel, Value>, _ value: Value) {
+        if self[keyPath: key] != value { self[keyPath: key] = value }
     }
 
     /// The held-back list ("N possible deadlines not shown"), read when the person

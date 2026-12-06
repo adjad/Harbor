@@ -9,7 +9,10 @@ struct OverlayView: View {
     // Shared with the Harbor window's planner, so both show the same day.
     @ObservedObject var todayModel: TodayModel
     // The app's one SettingsLoader, shared with the Harbor window's Full access pill.
-    @ObservedObject var settings: SettingsLoader
+    // Only handed down: the settings views that read it observe it themselves.
+    // Observed here, each of its writes (about ten as settings open) rebuilt the
+    // whole panel and measured it again, whichever tab was in front.
+    let settings: SettingsLoader
     // The person's own starter questions, read from the service each time Ask opens empty.
     @ObservedObject private var askSuggestions = AskSuggestions.shared
     // The app's one setup model: the setup card on Ask and Settings › Models › Setup guide.
@@ -30,10 +33,6 @@ struct OverlayView: View {
     // change values that child views read when they are built, so a change
     // rebuilds the panel's content once. Cheap: both are rare, deliberate.
     @AppStorage(Theme.textSizeKey) private var textSize: Double = 1.0
-    // The skin's hues are read the same way, so a new skin rebuilds once too.
-    // So does the decal: raised cards turn see-through over it (Theme.raised).
-    @AppStorage(HarborSkin.key) private var skin: String = HarborSkin.classic.rawValue
-    @AppStorage(HarborSkin.decalKey) private var showsDecal = false
     @State private var contrastTick = 0
     // The wildcard tabs changed (setup's You step, settings): the strip is
     // read again, and a tab that left it gives way to Ask.
@@ -149,7 +148,7 @@ struct OverlayView: View {
         }
     }
 
-    private var renderKey: String { "\(textSize)-\(contrastTick)-\(skin)-\(showsDecal)" }
+    private var renderKey: String { "\(textSize)-\(contrastTick)" }
     private var layout: SurfaceLayout { display.layout }
     /// Whether the panel can be wide (NotchWide.canShow: Brief or Day); the
     /// header's toggle shows only then.
@@ -279,15 +278,8 @@ struct OverlayView: View {
         // them on each frame of the close.
         // Must match the width OverlayPanel sizes its window to — both widen
         // SurfaceLayout.expandedWidth from the same state (AppDelegate's layout
-        // provider asks NotchBriefView.showsWide), so they cannot disagree.
+        // provider and `panelIsWide` both ask NotchWide), so they cannot disagree.
         .frame(width: surfaceWidth)
-        // The skin's decal, across the whole surface under everything on it.
-        .background {
-            if showsDecal {
-                SkinDecal(skin: HarborSkin(rawValue: skin) ?? .classic, animated: !reduceMotion)
-                    .opacity(veil)
-            }
-        }
         .background(Theme.surface)
         .clipShape(layout.panelShape)
         // No drop shadow. The window is exactly the surface at rest, so a
@@ -391,10 +383,11 @@ struct OverlayView: View {
                 ReportDraftCard(draft: model.report,
                                 title: model.report.snapshot?.key == "chat:none"
                                     ? "Report a problem" : "Report a problem with the last turn",
-                                save: { model.saveReport(model.report) })
+                                save: { model.saveReport(model.report) }, openLink: { NotchSettingsAbout.open($0) })
                     .padding(.top, 8)
             }
             if model.serviceDown { serviceDownCard }
+            AskKeyTakenNotice { model.openSettings(section: .general) }
             MemoryReviewNotice()
             NudgeStack(model: model)
             promptArea(tab)
@@ -661,7 +654,7 @@ struct OverlayView: View {
 
     /// The strip's white capsule, wherever the selected tab is.
     private var selectionCapsule: some View {
-        Capsule().fill(HarborSkin.current == .classic ? Color.white : Theme.selected)
+        Capsule().fill(Color.white)
             .matchedGeometryEffect(id: model.tab.stripTab, in: tabSelection, isSource: false)
             .animation(Theme.Motion.panel(reduceMotion: reduceMotion), value: model.tab.stripTab)
     }
@@ -779,6 +772,8 @@ struct OverlayView: View {
     /// widening edges cut off at the old width until it caught up. The height
     /// follows in its own turn (followHeight), with the window ahead of it.
     private func selectTab(_ tab: NotchTab) {
+        // A switch to the Brief pins the day to today first (OverlayModel.tab's
+        // willSet), so this refit already sees the Brief's real width.
         model.tab = tab
         model.onResizeNow()
     }
@@ -1119,6 +1114,13 @@ struct OverlayView: View {
                 // A reply goes to its start: the question at the top and the
                 // answer reading down from there, never parked at its last line.
                 .onChange(of: model.turns.count) {
+                    // A paired Mac's result comes on its own, with no question: it
+                    // is shown from its start, and a reply streaming meanwhile keeps
+                    // its place and its latch.
+                    if model.turns.last?.nodeResultID != nil {
+                        if model.answer.isEmpty { DispatchQueue.main.async { scrollToReplyStart(proxy) } }
+                        return
+                    }
                     let replyAlreadyShown = liveAnswerShown
                     liveAnswerShown = false
                     if model.turns.last?.role == "assistant" {
@@ -1153,7 +1155,10 @@ struct OverlayView: View {
         let hasLive = !model.answer.isEmpty
         let lastReply = model.turns.last(where: { $0.role == "assistant" })
         guard hasLive || model.turns.last?.role == "assistant" else { return false }
-        if let question = model.turns.last(where: { $0.role == "user" }),
+        if !hasLive, let node = model.turns.last, node.nodeResultID != nil {
+            // A paired Mac's result answers no question here: it leads itself.
+            target = node.id
+        } else if let question = model.turns.last(where: { $0.role == "user" }),
            question.text.count <= Self.questionLeadLimit {
             target = question.id
         } else if hasLive {
@@ -1259,7 +1264,8 @@ struct OverlayView: View {
                 .padding(.vertical, -6)
                 if showDetails { debugLine(for: turn) }
                 if model.report.snapshot?.key == OverlayModel.reportKey(for: turn) {
-                    ReportDraftCard(draft: model.report, save: { model.saveReport(model.report) })
+                    ReportDraftCard(draft: model.report, save: { model.saveReport(model.report) },
+                                    openLink: { NotchSettingsAbout.open($0) })
                         .padding(.top, 4)
                         .id("report")
                 }
@@ -1401,36 +1407,54 @@ struct OverlayView: View {
     }
 
     // The person's own questions (AskSuggestionsStore: built from their calendar, mail and
-    // notes), two to a row under a greeting once they have told Harbor their name. Nothing
-    // shows until the service answers; when it has none the general starters stay, so a
-    // fresh install still has questions it can answer.
+    // notes), two to a row under a greeting once they have told Harbor their name. The
+    // last answer is kept on disk (AskSuggestionsDiskCache), so an open draws it at once
+    // while the service is asked again; with nothing kept, nothing shows until the service
+    // answers. When it has none the general starters stay, so a fresh install still has
+    // questions it can answer.
+    //
+    // Laid out at its final size on the first pass, so the panel doesn't grow as
+    // the answers land: before the service has answered, the general starters hold
+    // the grid's room unseen (AskSuggestionPrompts.placeholder), and the greeting's
+    // line is kept while the name is read again if the last read had one.
     private var suggestionsRow: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let personal = askSuggestions.prompts
+        let unseen = AskSuggestionPrompts.placeholder(personal: personal, general: model.suggestions)
+        return VStack(alignment: .leading, spacing: 6) {
             if let greeting = AskStarters.greeting(name: model.starterName) {
                 Text(greeting).font(.harbor(.footnote)).foregroundStyle(Theme.textMuted)
+            } else if model.expectsGreeting {
+                Text("Hi.").font(.harbor(.footnote)).hidden().accessibilityHidden(true)
             }
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
-                      alignment: .leading, spacing: 8) {
-                ForEach(AskSuggestionPrompts.shown(personal: askSuggestions.prompts, general: model.suggestions),
-                        id: \.self) { s in
-                    Button { model.pick(s) } label: {
-                        Text(s).lineLimit(2).multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.chipFill))
-                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .stroke(Theme.chipStroke, lineWidth: 1))
-                            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .font(.harbor(.body)).foregroundStyle(Theme.textSecondary)
-                    .help("Ask \u{201C}\(s)\u{201D}")
-                }
+            if !unseen.isEmpty {
+                suggestionsGrid(unseen).hidden().allowsHitTesting(false).accessibilityHidden(true)
+            } else {
+                suggestionsGrid(AskSuggestionPrompts.shown(personal: personal, general: model.suggestions))
             }
         }
         // Each time Ask opens empty (or a new chat empties it): read what is cached now.
         .notchPageTask { await askSuggestions.refresh() }
+    }
+
+    private func suggestionsGrid(_ prompts: [String]) -> some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                  alignment: .leading, spacing: 8) {
+            ForEach(prompts, id: \.self) { s in
+                Button { model.pick(s) } label: {
+                    Text(s).lineLimit(2).multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.chipFill))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Theme.chipStroke, lineWidth: 1))
+                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .font(.harbor(.body)).foregroundStyle(Theme.textSecondary)
+                .help("Ask \u{201C}\(s)\u{201D}")
+            }
+        }
     }
 
     // A light row of the starters not yet asked in this chat, under the last reply.
@@ -1556,7 +1580,7 @@ struct OverlayView: View {
                 Text(draft.status)
                     .font(.harbor(.footnote))
                     .foregroundStyle((draft.sent || draft.isSending)
-                                     ? Theme.textSecondary : Theme.bad)
+                                     ? Theme.textSecondary : draft.mayHaveSent ? Theme.warn : Theme.bad)
             }
             if !draft.sent {
                 HStack(spacing: 8) {
@@ -1573,13 +1597,15 @@ struct OverlayView: View {
                         .padding(.horizontal, 14).padding(.vertical, 6)
                         .background(Capsule().fill(Theme.chipFill))
                         .overlay(Capsule().stroke(Theme.chipStroke, lineWidth: 1))
-                        .disabled(draft.isSending)
+                        .disabled(draft.isSending || draft.mayHaveSent)
+                    // A send that may have gone out is never offered again.
                     Button(draft.isSending ? "Sending…" : "Send") { model.sendMessageDraft() }
                         .buttonStyle(.plain)
                         .font(.harbor(.body, weight: .medium)).foregroundStyle(.black)
                         .padding(.horizontal, 14).padding(.vertical, 6)
                         .background(Capsule().fill(.white))
-                        .disabled(draft.isSending || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(draft.isSending || draft.mayHaveSent
+                                  || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }

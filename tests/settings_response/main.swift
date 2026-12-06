@@ -54,6 +54,25 @@ everything["roles"] = ["everything", "reasoning"]
 check(!SettingsResponseValidator.valid(everything, path: "inference/cloud"), "Mixed everything reply accepted")
 everything["roles"] = ["everything", "everything"]
 check(!SettingsResponseValidator.valid(everything, path: "inference/cloud"), "Repeated everything accepted")
+// "Everything" saves the cloud model's own 1M window; a single cloud role and the
+// Local app keep the 262,144 cap, and nothing passes the remote profile's 1,048,576.
+everything = cloud
+everything["roles"] = ["everything"]
+everything["context_window"] = 1_000_000
+check(SettingsResponseValidator.valid(everything, path: "inference/cloud"), "Everything 1M window rejected")
+everything["context_window"] = 1_048_576
+check(SettingsResponseValidator.valid(everything, path: "inference/cloud"), "Everything window at limit rejected")
+everything["context_window"] = 1_048_577
+check(!SettingsResponseValidator.valid(everything, path: "inference/cloud"), "Everything window past limit accepted")
+var wideRole = cloud
+wideRole["context_window"] = 1_000_000
+check(!SettingsResponseValidator.valid(wideRole, path: "inference/cloud"), "Reasoning 1M window accepted")
+wideRole["context_window"] = 262_144
+check(SettingsResponseValidator.valid(wideRole, path: "inference/cloud"), "Reasoning window at cap rejected")
+var wideLocal = local
+wideLocal["context_window"] = 1_000_000
+check(!SettingsResponseValidator.valid(wideLocal, path: "inference/local-provider"), "Local 1M window accepted")
+check(SettingsResponseValidator.contextValue(NSNumber(value: 1_000_000)) == nil, "Default cap lifted")
 // The Gemini API's own provider is a live cloud reply like OpenRouter's; any other
 // provider name is not.
 var gemini = cloud

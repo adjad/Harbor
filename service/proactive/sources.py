@@ -1775,6 +1775,116 @@ _TODO_LINE = re.compile(r"^\s*(?:[-*]\s+\[ \]\s+|TODO:?\s+|Action(?: item)?:\s+)
 MAX_NOTE_TODOS = 60
 
 
+# --- picked WhatsApp, Slack and Discord chats (auto-add only) ----------------------
+
+
+def chat_item_id(platform: str, channel_id: str) -> str:
+    """The item id of one picked chat: what auto-add's records hold instead of the chat's
+    own id, and what unpicking it scrubs them by (ProactiveStore.forget_chat_quotes)."""
+    return "chats:" + _digest(platform, channel_id)
+
+
+def picked_chat_ids() -> set[str] | None:
+    """The item ids of every chat picked now, in every app; None if the selection can't be read."""
+    try:
+        from service.platforms import selection
+        from service.platforms.base import PLATFORM_IDS
+        return {chat_item_id(pid, c) for pid in PLATFORM_IDS for c in selection.selected(pid)}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def chat_items(now: float | None = None, *, own: str | None = None,
+               window: float = TEXT_WINDOW_S) -> list[dict]:
+    """One item per picked chat with a line written to the owner in the window, for
+    auto-add only (cycle._chat_candidates; never collect(), triage, a card or a reply).
+
+    IMPORTANT rules:
+    - Only chats the owner picked in Settings › Apps, and only while that app is
+      connected and was read in this launch (chat_attention.platforms). The store holds
+      nothing else; the selection is checked again here.
+    - Only lines written to the owner (chat_attention.addressed): a Slack or WhatsApp
+      DM's incoming lines; in a Slack group or channel, a line whose mention markup names
+      the owner's account id, or a reply in their thread. Never a Discord channel or a
+      WhatsApp group, never a bot. Other people's chatter is never read. The owner's own lines are kept,
+      so a plain "yes" after a date still counts as handled (autoadd._confirmed).
+    - Who wrote a line is the platform's own sender field (line_who), never a name in the text.
+    - Lines are redacted the way a text's are (redact_summary_codes); `secret` comes
+      from the raw lines, so a chat that carried a code is never acted on."""
+    now = time.time() if now is None else now
+    try:
+        from service.assistant import chat_attention
+        chosen = chat_attention.platforms()
+    except Exception:  # noqa: BLE001 — a broken chat app never takes a cycle with it
+        return []
+    if not chosen:
+        return []
+    from service.platforms import registry, selection, store
+    own = own_account() if own is None else own
+    items = []
+    for pid in chosen:
+        adapter = registry.get(pid)
+        app = adapter.label if adapter is not None else pid
+        picked = selection.selected(pid)
+        held = [m for m in store.messages(pid) if m.channel_id in picked]
+        to_owner = chat_attention.addressed(held)
+        by_chat: dict[str, list] = {}
+        for m in held:
+            if now - window <= m.timestamp <= now + 300:
+                by_chat.setdefault(m.channel_id, []).append(m)
+        for channel_id, rows in by_chat.items():
+            item = _chat_item(pid, app, channel_id, sorted(rows, key=lambda m: m.timestamp), to_owner, own)
+            if item is not None:
+                items.append(item)
+    items.sort(key=lambda i: i["received_ts"], reverse=True)
+    return items[:MAX_CONVERSATIONS]
+
+
+def _chat_item(pid: str, app: str, channel_id: str, messages: list, to_owner: set[str], own: str) -> dict | None:
+    from service.assistant.chat_attention import _sender, safe_url
+    from service.tools.imessage_tools import redact_summary_codes
+    kept = [m for m in messages if m.direction == "out" or m.message_id in to_owner][-MAX_TEXT_LINES:]
+    incoming = [m for m in kept if m.direction == "in"]
+    if not incoming:
+        return None
+    newest = kept[-1]
+    group = newest.channel_kind != "dm"
+    chat = clean(" ".join(str(newest.channel_label or "").split()), 60) or app
+    label = f"{app} · {chat}"
+
+    def line(m) -> str:
+        who = "Me" if m.direction == "out" else (_sender(m) or "Someone")
+        return f"{who}: {' '.join(str(m.text or '').split())}"
+
+    raw = [(float(m.timestamp), label, line(m)) for m in kept]
+    rows = [(ts, ctx, redact_summary_codes(text)) for ts, ctx, text in raw]
+    text, _first = fit_newest("Conversation: " + label + (" (group)" if group else "") + "\n", _render(rows),
+                              MAX_ITEM_CHARS)
+    quotes, line_ts, line_who = [], [], []
+    for m, (_ts, _ctx, redacted) in zip(kept, rows):
+        body = redacted.partition(":")[2]
+        if m.direction == "in" and body.strip():
+            quotes.append(clean(body, 300))
+            line_ts.append(float(m.timestamp))
+            line_who.append(clean(_sender(m), 60))
+    if not quotes:
+        return None
+    last_mine = max((i for i, m in enumerate(kept) if m.direction == "out"), default=-1)
+    pending = [clean(r[2].partition(":")[2], 300) for m, r in zip(kept[last_mine + 1:], rows[last_mine + 1:])
+               if m.direction == "in" and r[2].partition(":")[2].strip()] if last_mine >= 0 else []
+    last_in = incoming[-1]
+    speaker = line_who[-1]
+    who = (speaker or chat) if not group else (f"{speaker} in {chat}" if speaker else chat)
+    return dict(id=chat_item_id(pid, channel_id), source="chats", account=own, raw_account="",
+                app=app, platform=pid, who=who, title=chat, text=text, lines=quotes, line_ts=line_ts,
+                line_who=line_who, pending=pending, received_ts=float(last_in.timestamp),
+                replied=newest.direction == "out", group=group, person=True, unread=last_in.unread,
+                user_wrote=last_mine >= 0, secret=_raw_secret("\n".join(r[2] for r in raw)),
+                url=safe_url(last_in.url),
+                ref={"kind": "chat", "platform": pid, "channel_id": channel_id, "label": chat},
+                hash=_digest(text, newest.direction == "out"))
+
+
 def note_items(*, own: str | None = None, counts: dict | None = None) -> list[dict]:
     """Explicit unchecked tasks in Notes ("- [ ] …", "TODO: …"): to-dos as written,
     the first MAX_NOTE_TODOS; the rest are counted under `counts`' "cut"."""

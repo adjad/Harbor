@@ -476,7 +476,7 @@ def _contextual_update(store, sid: str, prompt: str, *, now: datetime,
     clock = re.fullmatch(
         r"\s*(?:(?:actually|like)\s+)?"
         r"(\d{1,2}(?::\d{2})?\s*[ap]m|noon|midnight)"
-        r"(?:\s+(?:today|tomorrow))?[.!]?\s*", prompt, re.I)
+        r"(?:\s+(?P<day>today|tomorrow))?[.!]?\s*", prompt, re.I)
     if (not match and not clock) or not persist:
         return None
     raw = store.latest_task(sid)
@@ -506,6 +506,14 @@ def _contextual_update(store, sid: str, prompt: str, *, now: datetime,
         resolved, _ = resolve_named_time(clock.group(1), now=base)
         if resolved is None:
             return None
+        if day_word := (clock.group("day") or "").casefold():
+            # "6pm today" and "8am tomorrow" name the day; only a bare clock
+            # keeps the reminder's own day. Midnight today can only be the one
+            # at the end of today.
+            date = now.date() + timedelta(days=1 if day_word == "tomorrow" else 0)
+            if day_word == "today" and (resolved.hour, resolved.minute) == (0, 0):
+                date += timedelta(days=1)
+            base = base.replace(year=date.year, month=date.month, day=date.day)
         target_time = base.replace(hour=resolved.hour, minute=resolved.minute)
         if target_time.timestamp() <= now.timestamp():
             return None

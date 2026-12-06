@@ -211,6 +211,8 @@ def todo_from_item(item: dict, card_ids: dict[str, str]) -> dict:
             "account": item.get("account", ""), "who": item.get("who", ""), "quote": item.get("quote", ""),
             "due_ts": item.get("due_ts"), "due_label": item.get("due_label", ""), "kind": item["kind"],
             "done": False, "card_id": card_ids.get(item["primary"]),
+            # The email or conversation it was made from: its thread is "thread:" + ref, its card's source ref.
+            "ref": item["primary"],
             "fingerprints": list(item.get("fingerprints") or []), "asks": list(item.get("asks") or [])}
 
 
@@ -381,13 +383,47 @@ def _light_candidates(items: list[dict], store) -> list[dict]:
     return out
 
 
-async def _light_add(items: list[dict], sched: dict, *, now: float, tz: str, store, abort) -> None:
-    """Auto-add in a light cycle (autoadd.step, texts only). Never fails the cycle."""
+def sweep_unpicked_chats(store) -> None:
+    """The backstop for a write that raced an unpick: every record or card from a chat that
+    is not picked now loses the chat's words (ProactiveStore.forget_unpicked_chat_quotes).
+    Run at the start of each cycle and again after it saves its cards."""
+    picked = sources.picked_chat_ids()
+    if picked is None:
+        return                       # the selection unreadable: nothing is judged unpicked
+    try:
+        store.forget_unpicked_chat_quotes(picked)
+    except Exception:  # noqa: BLE001 — never takes a cycle with it; the next one tries again
+        traceback.print_exc()
+
+
+def _read_chats(read, now: float, own: str) -> list[dict]:
+    """The picked chats' items (sources.chat_items), or none. Never fails the cycle."""
+    if read is None:
+        return []
+    try:
+        return [i for i in (read(now, own=own) or []) if isinstance(i, dict) and i.get("source") == "chats"]
+    except Exception:  # noqa: BLE001 — no chats this time; mail and texts stand
+        traceback.print_exc()
+        return []
+
+
+def _chat_candidates(chats) -> list[dict]:
+    """What auto-add may look at from the picked chats: each item `add_only`, with the neutral
+    reading. Never triaged, so never a card, a thread, a summary or a reply; plan_for's own
+    code decides everything (a line written to the owner, an explicit date in the sender's
+    words, after the yes to "add_chats", not withheld, secret or sensitive)."""
+    neutral = {"junk": False, "sensitive": False, "title": "", "summary": "", "asks_of_me": "", "fallback": True}
+    return [{"item": item, "add_only": True, "result": dict(neutral)} for item in chats or ()]
+
+
+async def _light_add(items: list[dict], sched: dict, *, now: float, tz: str, store, abort,
+                     chats: list[dict] = ()) -> None:
+    """Auto-add in a light cycle (autoadd.step, texts and picked chats only). Never fails the cycle."""
     try:
         from service.proactive import autoadd
         if not autoadd.enabled():
             return
-        candidates = _light_candidates(items, store)
+        candidates = _light_candidates(items, store) + _chat_candidates(chats)
         if not candidates or abort():
             return
         out = await autoadd.step(candidates, sched, now=now, tz=tz, store=store, abort=abort)
@@ -718,7 +754,7 @@ async def run_cycle(*, now: float | None = None, tz: str | None = None, account:
                     force: bool = False, patient: bool = False, reply_fn=None, abort=None,
                     collect=None, schedule_fn=None, store=None, resolve=None, linked: set[str] | None = None,
                     own: str | None = None, allowed: set[str] | None = None, freeze=None,
-                    deadline_fn=None, autoadd_fn=None, light: bool = False) -> dict:
+                    deadline_fn=None, autoadd_fn=None, light: bool = False, chat_collect=None) -> dict:
     """One full cycle. Every dependency can be injected (tests use a fake model
     and fixture sources); production reads the caches and the resident model.
     `light` makes no model call and leaves what the model wrote in place."""
@@ -733,7 +769,8 @@ async def run_cycle(*, now: float | None = None, tz: str | None = None, account:
                             deadline_fn=deadline_fn if deadline_fn is not None else
                             (_default_deadlines if schedule_fn is None else None),
                             autoadd_fn=autoadd_fn if autoadd_fn is not None else
-                            (_default_autoadd if schedule_fn is None else None), light=light)
+                            (_default_autoadd if schedule_fn is None else None), light=light,
+                            chat_collect=chat_collect)
     except Exception as exc:  # noqa: BLE001 — a failed cycle leaves the last good output in place
         traceback.print_exc()
         _status.update(state="error", error=type(exc).__name__, finished_at=time.time())
@@ -743,7 +780,8 @@ async def run_cycle(*, now: float | None = None, tz: str | None = None, account:
 
 
 async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, schedule_fn, store, resolve,
-                 linked, own, allowed, freeze, deadline_fn=None, autoadd_fn=None, light=False) -> dict:
+                 linked, own, allowed, freeze, deadline_fn=None, autoadd_fn=None, light=False,
+                 chat_collect=None) -> dict:
     from service.proactive.store import store as default_store
     store = store or default_store()
     now = time.time() if now is None else now
@@ -775,6 +813,12 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         except Exception:  # noqa: BLE001 — no list means the item stands
             pass
     items = await asyncio.to_thread(collect or (lambda n, z: sources.collect(n, z, counts=looked)), now, tz)
+    # Picked WhatsApp, Slack and Discord chats: auto-add only (_chat_candidates), never triage or a card.
+    # An injected collect (tests) reads none unless chat_collect is injected too.
+    chats = await asyncio.to_thread(_read_chats, chat_collect if chat_collect is not None else
+                                    (None if collect is not None else sources.chat_items), now, own)
+    if collect is None:
+        await asyncio.to_thread(sweep_unpicked_chats, store)
     if account:
         items.sort(key=lambda i: str(i.get("account", "")).casefold() != account.casefold())
 
@@ -930,7 +974,7 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         # A card already shown stays until its ask is handled, dismissed or
         # changed; this cycle's cards are added after it, never reshuffled.
         cards = stable.carry(shown, cards, items=items_by_id, withheld=withheld_ids, gone=dismissed,
-                             suppressed=suppressed_now, done_todos=set(decided["done"]), now=now,
+                             suppressed=suppressed_now, done_todos=decided["done"], now=now,
                              since=float(previous.get("as_of") or now), limit=prepare_mod.MAX_CARDS, tz=tz,
                              # A light cycle stamps as_of but builds no cards: an ask is new
                              # to the cards if it arrived after this account's last build.
@@ -1000,7 +1044,8 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
     # on Calendar/Reminders through the verified writes, then a "Harbor did this"
     # card leads. Never once a turn has started; every write re-checks it.
     if not light:      # adding from mail and texts waits for a build
-        await _auto_add(cards_by_account, accounts, own, _add_candidates(items, actionable, store), sched,
+        await _auto_add(cards_by_account, accounts, own,
+                        _add_candidates(items, actionable, store) + _chat_candidates(chats), sched,
                         now=now, tz=tz, store=store,
                         abort=abort, autoadd_fn=None if yielded or abort() else autoadd_fn)
     else:
@@ -1008,7 +1053,7 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         # build. What it added, and an hour it just held (step 3), show their "Harbor did this"
         # card with Undo now, not at the next build.
         if autoadd_fn is not None and not (yielded or abort()):
-            await _light_add(items, sched, now=now, tz=tz, store=store, abort=abort)
+            await _light_add(items, sched, now=now, tz=tz, store=store, abort=abort, chats=chats)
         _merge_done(cards_by_account, accounts, own, store, now)
     # What Harbor looked at, bulk mail it skipped included. An injected collect
     # (tests) reports nothing (at most the reminders cap), so its items stand in.
@@ -1060,6 +1105,9 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         debug={a: v for a, v in debug_by_account.items() if a in accounts},
         # Every account looked at counts, even one whose mail was all bulk.
         stats=looked_stats)
+    if collect is None:
+        # Again after saving: a chat unpicked while this cycle ran had its cards written back.
+        await asyncio.to_thread(sweep_unpicked_chats, store)
     if collect is None:
         # The few items that cannot wait for the Brief get one quiet notification
         # (urgent_notice.py). Only from the real caches: an injected collect (tests) announces nothing.
@@ -1202,7 +1250,7 @@ def _default_deadlines(now: float, tz: str, skip: set[str], own: str, linked: se
     return deadlines.deadline_cards(rows, deadlines.default_day_state, now, tz, skip=skip)
 
 
-_OWNER_ONLY = ("messages", "notes", "reminders")
+_OWNER_ONLY = ("messages", "notes", "reminders", "chats")
 
 
 def account_list(own: str, linked: set[str], seen) -> list[str]:
@@ -1387,8 +1435,15 @@ async def _light_tick() -> None:
     while _rerun is not None:
         # Analyze now was pressed while this light cycle ran: the full cycle it asked for runs now.
         request, _rerun = _rerun, None
-        _log("analyze: starting (it was queued)")
-        await run_cycle(force=True, patient=True, account=request.get("account"))
+        await _queued_analyze(request)
+
+
+async def _queued_analyze(request: dict) -> None:
+    """An Analyze now that waited behind a tick: the model is brought up as the
+    user asking, as analyze() does, before its full cycle."""
+    _log("analyze: starting (it was queued)")
+    await load_model_for_brief(asked=True)
+    await run_cycle(force=True, patient=True, account=request.get("account"))
 
 
 async def _build_tick() -> None:
@@ -1436,8 +1491,7 @@ async def _tick() -> None:
     _next_tick_at = time.time() + (TICK_GAP_S if result.get("status") in ("yielded",) else IDLE_GAP_S)
     while _rerun is not None:
         request, _rerun = _rerun, None
-        _log("analyze: starting (it was queued)")
-        await run_cycle(force=True, patient=True, account=request.get("account"))
+        await _queued_analyze(request)
 
 
 async def _sweep_handled() -> None:
@@ -1682,6 +1736,13 @@ def _public(record: dict) -> dict:
     return {k: v for k, v in record.items() if k not in ("fingerprints", "asks", "seen_at")}
 
 
+def _public_todo(todo: dict) -> dict:
+    """A to-do as served, with the ask it is about now (stable.ask_key; empty for a
+    rule-built one). A to-do is named by its conversation, so the app holds its own
+    check-off or Add to Day for this ask, not the next one the same person asks."""
+    return {**_public(todo), "ask": stable.card_ask(todo) or ""}
+
+
 _NUMBER = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
 
 
@@ -1880,16 +1941,20 @@ def snapshot(*, account: str | None = None, now: float | None = None, tz: str | 
     merged = without_passed_events(merged, now, tz)
     for todo_id_, entry in done.items():
         if todo_id_ in merged:
+            if not stable.done_covers(entry, merged[todo_id_].get("asks")):
+                continue                 # someone wrote again: a new ask, still open
             merged[todo_id_]["done"] = True
             merged[todo_id_]["card_id"] = None
         elif isinstance(entry.get("todo"), dict):
             merged[todo_id_] = {**entry["todo"], "done": True, "card_id": None}
     added = store.added_to_day()
     for todo in merged.values():
-        todo["added_to_day"] = todo["id"] in added
+        # Like a done mark, it covers the ask it was made for: someone writing again is a new ask.
+        todo["added_to_day"] = todo["id"] in added and stable.done_covers(added[todo["id"]], todo.get("asks"))
     handled_asks = store.suppressed_fingerprints() if hasattr(store, "suppressed_fingerprints") else set()
     dismissed_ids = set(store.decisions()["dismissed"]) | set(store.decisions()["fired"])
-    cards = [c for c in state.get("cards") or [] if c.get("todo_id") not in done
+    cards = [c for c in state.get("cards") or []
+             if not (c.get("todo_id") in done and stable.done_covers(done[c["todo_id"]], c.get("asks")))
              and not stable.is_gone(c, dismissed_ids, handled_asks)]
     cards = [{**c, "action": {**c["action"], "locked": "unknown"}} if store.locked(c, now) else c for c in cards]
     # A held slot that has started is no offer; the next cycle finds another.
@@ -1952,7 +2017,7 @@ def snapshot(*, account: str | None = None, now: float | None = None, tz: str | 
               "accounts": accounts, "owner": {"id": own, "label": sources.owner_label()}, "summary": summary,
               "cards": [{**_public(c), "members": [_public(m) for m in c["members"]]} if c.get("members") else _public(c)
                         for c in shown],
-              "todos": [_public(t) for t in todos], "threads": [{k: v for k, v in t.items() if k != "asks"} for t in threads],
+              "todos": [_public_todo(t) for t in todos], "threads": [{k: v for k, v in t.items() if k != "asks"} for t in threads],
               "lede": _lede(cards, todos, summary, now, tz), "stats": _stats(state, cards, todos, account),
               "updating": _updating(), **_building()}
     if view_state == "unavailable":

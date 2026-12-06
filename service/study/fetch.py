@@ -371,7 +371,8 @@ async def fetch_many(urls: list[str], *, timeout_s: float = ITEM_S) -> list[dict
 
 # --- readable text --------------------------------------------------------------------
 
-_SKIP = frozenset(("script", "style", "nav", "footer", "aside", "noscript", "template", "svg", "form",
+# Not "form": classic ASP.NET and SharePoint pages wrap the whole body in one.
+_SKIP = frozenset(("script", "style", "nav", "footer", "aside", "noscript", "template", "svg", "textarea",
                    "iframe", "button", "select", "canvas", "object"))
 _BLOCKS = {"p": "", "li": "- ", "blockquote": "", "pre": "", "figcaption": "", "dt": "", "dd": "",
            "h1": "# ", "h2": "## ", "h3": "### ", "h4": "#### ", "h5": "##### ", "h6": "###### "}

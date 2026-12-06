@@ -301,8 +301,10 @@ enum HarborResetChecks {
               == "Everything outside Harbor: your own oMLX app and its cache, and the iPhone app's cache",
               "Keeps names no device Harbor no longer uses")
         check(!card.contains(".defaultAction") && !card.contains(".return"), "Return never confirms the card")
-        check(card.contains("HarborReset.clearDefaults(UserDefaults.standard, domain: bundleID)"),
-              "the launch step clears Harbor's defaults domain")
+        check(card.contains("HarborReset.clearDefaultsForResetLaunch(UserDefaults.standard, domain: bundleID)")
+              && card.contains("        clearDefaults(defaults, domain: domain)\n"
+                               + "        defaults.set(FreshStart.id, forKey: FreshStart.doneDefaultsKey)\n"),
+              "the launch step clears Harbor's defaults domain and keeps the fresh start recorded as run")
         check(card.contains("HarborReset.tccArguments(bundleID: bundleID)")
               && card.components(separatedBy: "Process()").count == 2
               && card.components(separatedBy: "URL(fileURLWithPath: HarborReset.tccutil)").count == 2,
@@ -383,8 +385,13 @@ enum HarborResetChecks {
         check(!card.contains("try? data.write(to: URL(fileURLWithPath: path)"), "a failed record write is logged")
         check(delegate.contains("reply = .afterNoAnswer(markerOnDisk: true)"),
               "no answer: the marker on disk decides what Harbor says")
-        check(delegate.contains("guard reply.relaunches else { return reply.detail }"),
-              "only a committed reset quits and relaunches")
+        check(delegate.contains("        guard reply.relaunches else {\n"
+                                + "            // Nothing was reset and Harbor carries on: the Day and Brief reads come\n"
+                                + "            // back with the launch's cadence and follow-ups (not while quitting).\n"
+                                + "            if !shutdownStarted { todayModel.startBackgroundRefresh() }\n"
+                                + "            return reply.detail\n"
+                                + "        }\n"),
+              "only a committed reset quits and relaunches; one that did not run brings the Day refresh back")
         check(delegate.contains("return await self.performHarborReset()")
               && delegate.components(separatedBy: "performHarborReset()").count == 3,
               "the reset is reached only from the card's callback")

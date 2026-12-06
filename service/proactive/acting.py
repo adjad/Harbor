@@ -91,6 +91,8 @@ ACTIONS: dict[str, str] = {
     "add_more": ("Does the same for a green-bubble text (SMS or RCS) or a group-chat message from someone saved in "
                  "your Contacts, and for an email from someone you know that your mail provider verified (Google "
                  "accounts you linked in Harbor). Never from an unknown number."),
+    "add_chats": ("Does the same for a WhatsApp, Slack or Discord message written to you in a chat you picked "
+                  "in Settings › Apps: a direct message, or a group or channel message that @mentions you."),
     "hold": ("Holds a free hour on your Day plan for work due today or in the next three days "
              "(in Harbor only, never on your calendar)."),
     "follow_up": ("Adds a “Reply to <name>” reminder to Reminders when someone you email asked you something by "
@@ -103,6 +105,7 @@ DOES: list[str] = list(ACTIONS.values())
 SHORT: dict[str, str] = {
     "add": "Adds events and deadlines from your contacts' iMessages",
     "add_more": "Also adds them from texts, group chats and verified emails",
+    "add_chats": "Also adds them from the chats you picked in Apps",
     "hold": "Holds time on your Day for work due soon",
     "follow_up": "Reminds you to reply to emails still waiting on you",
 }
@@ -116,11 +119,13 @@ NEVER = "Harbor never sends, replies, deletes or pays for anything by itself."
 # green-bubble text (an SMS sender number can be forged; the owner chose to act on a saved
 # contact's all the same), a group-chat line whose own sender is saved (autoadd._group_sender),
 # and an email that passes autoadd.default_mail_proof (autoadd.MAIL_ACTS). It has its own key
-# so that a yes given before it existed does not cover it.
+# so that a yes given before it existed does not cover it. "add_chats" (2026-12-05) is the
+# same for a picked WhatsApp, Slack or Discord chat (autoadd._action_of, sources.chat_items):
+# only lines written to the owner, the sender being the platform's own field.
 # What the yes reaches, said the same way everywhere. True for the list above: adds read
 # messages (acting.allows on the line's own arrival); a hold reads the person's own calendar
 # and reminders, where "arrived" has no meaning, so it covers deadlines already there.
-SCOPE = ("Adding from texts and emails, and reply reminders from emails, cover only messages that arrive after "
+SCOPE = ("Adding from texts, emails and picked chats, and reply reminders from emails, cover only messages that arrive after "
          "you say yes, never older ones. "
          "Holding time is for deadlines on your calendar or in Reminders, including ones already there.")
 

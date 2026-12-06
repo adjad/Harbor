@@ -13,6 +13,7 @@ from __future__ import annotations
 import ctypes
 import fcntl
 import json
+import math
 import os
 import re
 import secrets
@@ -58,6 +59,7 @@ _NOT_INHERITED = frozenset({
     "PYTHONPYCACHEPREFIX", "PYTHONSAFEPATH", "PYTHONINSPECT",
 })
 _PR_SET_PDEATHSIG = 1
+PRIVATE_UMASK = 0o077
 
 
 class LaunchError(RuntimeError):
@@ -77,21 +79,27 @@ class LaunchError(RuntimeError):
             return ""
 
 
-def _die_with_parent_hook():
-    """A preexec_fn that makes the child get SIGTERM when the launcher dies (Linux only).
+def _child_hook(umask: int | None = None):
+    """A preexec_fn for a child. It gives the child `umask` (None: the launcher's own),
+    and on Linux makes the child get SIGTERM when the launcher dies. None when there is
+    nothing to do.
 
+    The umask is set here rather than with Popen(umask=), which Python 3.8 lacks.
     PDEATHSIG fires when the *thread* that forked exits, so the launcher must run on a
     thread that lives as long as Harbor does (the main thread, or the window's backend
     thread). libc is loaded here, before the fork, so the child only makes the call."""
-    if not sys.platform.startswith("linux"):
+    prctl = ctypes.CDLL(None, use_errno=True).prctl if sys.platform.startswith("linux") else None
+    if prctl is None and umask is None:
         return None
-    prctl = ctypes.CDLL(None, use_errno=True).prctl
     parent = os.getpid()
 
     def hook() -> None:
-        prctl(_PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0)
-        if os.getppid() != parent:      # the launcher died before prctl took effect
-            os._exit(1)
+        if umask is not None:
+            os.umask(umask)
+        if prctl is not None:
+            prctl(_PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0)
+            if os.getppid() != parent:      # the launcher died before prctl took effect
+                os._exit(1)
     return hook
 
 
@@ -205,13 +213,33 @@ def credential_frame(*, pid: int, app_key: str, generation: str) -> bytes:
 
 
 def engine_command(server: Path, model: Path, *, port: int, key_file: Path, model_id: str,
-                   context: int, threads: int) -> list[str]:
-    return [str(server), "--model", str(model), "--alias", model_id,
-            "--host", "127.0.0.1", "--port", str(port),
-            # One slot keeps memory predictable; a background model call can therefore
-            # delay a foreground question until it finishes.
-            "--ctx-size", str(context), "--parallel", "1", "--threads", str(threads),
-            "--no-webui", "--api-key-file", str(key_file)]
+                   context: int, threads: int, temperature: float | None = None) -> list[str]:
+    command = [str(server), "--model", str(model), "--alias", model_id,
+               "--host", "127.0.0.1", "--port", str(port),
+               # One slot keeps memory predictable; a background model call can therefore
+               # delay a foreground question until it finishes.
+               "--ctx-size", str(context), "--parallel", "1", "--threads", str(threads),
+               "--no-webui", "--api-key-file", str(key_file)]
+    if temperature is not None:
+        command += ["--temp", f"{temperature:g}"]
+    return command
+
+
+def engine_temperature(environ=os.environ) -> float | None:
+    """HARBOR_ENGINE_TEMPERATURE: the sampling temperature llama-server uses for a
+    request that names none, and Harbor's service names none on Linux. Unset keeps
+    the engine's own default. At 0 the engine always takes the most likely next word,
+    so one question gets one answer; the package's smoke test relies on that."""
+    raw = (environ.get("HARBOR_ENGINE_TEMPERATURE") or "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not 0 <= value <= 2:
+        raise LaunchError(f"HARBOR_ENGINE_TEMPERATURE must be a number from 0 to 2, not {raw!r}")
+    return value + 0.0    # "-0" is 0, not an argument that starts with a dash
 
 
 def engine_environment(environ=os.environ) -> dict:
@@ -245,10 +273,27 @@ def service_environment(*, engine_port: int, key_file: Path, model_id: str, cont
         "PYTHONNOUSERSITE": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
     })
+    if environ.get("HARBOR_HOME"):
+        # The service runs from the backend folder and does not make HARBOR_HOME
+        # absolute, so a relative value would put its data inside the install tree
+        # while the launcher's logs and run files go where the user meant.
+        env["HARBOR_HOME"] = str(paths.data_root(environ))
     if site_packages is not None:
         # The package's own dependencies, and nothing inherited (removed above).
         env["PYTHONPATH"] = str(site_packages)
     return env
+
+
+def _how(returncode: int) -> str:
+    """Popen gives a child killed by a signal as minus the signal number; say which
+    signal instead, and that SIGKILL is what the kernel sends when memory runs out."""
+    if returncode >= 0:
+        return f"exit code {returncode}"
+    try:
+        how = f"killed by signal {signal.Signals(-returncode).name}"
+    except ValueError:
+        return f"killed by signal {-returncode}"
+    return how + (", possibly out of memory" if -returncode == signal.SIGKILL else "")
 
 
 def _open_log(path: Path):
@@ -274,6 +319,12 @@ class Settings:
     service_port: int | None          # None: pick a free one
     environ: dict = field(default_factory=lambda: dict(os.environ))
     threads: int = 0
+    temperature: float | None = None  # None: the engine's own default
+    # The service's umask. None: the launcher's own, which `harbor` has set to 077 by
+    # then, so the command passes the one it was started with. The service saves files
+    # for the user (a document, a web page) and those must not all come out owner-only.
+    # Used only when the data folder is closed to other accounts (_start_service).
+    service_umask: int | None = None
     engine_timeout: float = ENGINE_START_TIMEOUT
     service_timeout: float = SERVICE_START_TIMEOUT
     app_key_delivery: str = APP_KEY_DELIVERY
@@ -281,7 +332,8 @@ class Settings:
     service_command: Callable[[Path, int], list[str]] = service_command
 
 
-def settings_from_layout(layout: paths.Layout, environ=os.environ) -> Settings:
+def settings_from_layout(layout: paths.Layout, environ=os.environ, *,
+                         service_umask: int | None = None) -> Settings:
     lock = layout.lock()
     return Settings(
         engine_server=layout.engine_server, model=paths.model_path(lock, environ),
@@ -289,7 +341,8 @@ def settings_from_layout(layout: paths.Layout, environ=os.environ) -> Settings:
         backend_root=layout.backend_root, site_packages=layout.site_packages,
         runtime=paths.runtime_dir(environ), logs=paths.private_dir(paths.logs_dir(environ)),
         service_port=PRODUCTION_SERVICE_PORT if paths.is_real_data_root(environ) else None,
-        environ=dict(environ))
+        environ=dict(environ), temperature=engine_temperature(environ),
+        service_umask=service_umask)
 
 
 class Launcher:
@@ -366,13 +419,13 @@ class Launcher:
         return value, path
 
     def _spawn(self, command: list[str], *, log: Path, env: dict, cwd: Path | None = None,
-               stdin=subprocess.DEVNULL) -> subprocess.Popen:
+               stdin=subprocess.DEVNULL, umask: int | None = None) -> subprocess.Popen:
         sink = _open_log(log)
         self._logs.append(sink)
         try:
             return subprocess.Popen(command, stdin=stdin, stdout=sink, stderr=subprocess.STDOUT,
                                     env=env, cwd=cwd, close_fds=True, start_new_session=True,
-                                    preexec_fn=_die_with_parent_hook())
+                                    preexec_fn=_child_hook(umask))
         except OSError as error:
             raise LaunchError(f"cannot run {command[0]}: {error}", log) from None
 
@@ -382,9 +435,13 @@ class Launcher:
         self.engine_port = free_port()
         command = self.s.engine_command(self.s.engine_server, self.s.model, port=self.engine_port,
                                         key_file=key_file, model_id=self.s.model_id,
-                                        context=self.s.context, threads=self.s.threads or physical_cores())
+                                        context=self.s.context, threads=self.s.threads or physical_cores(),
+                                        temperature=self.s.temperature)
         self.say(f"Starting the engine on 127.0.0.1:{self.engine_port}…")
-        self.engine = self._spawn(command, log=self.engine_log, env=engine_environment(self.s.environ))
+        # The engine writes nothing for the user: whatever it creates is owner-only,
+        # whatever umask the launcher itself runs under.
+        self.engine = self._spawn(command, log=self.engine_log, env=engine_environment(self.s.environ),
+                                  umask=PRIVATE_UMASK)
         self._wait("engine", self.engine, self.engine_log, self.s.engine_timeout,
                    lambda: get_json(self.engine_port, "/health")[0] == 200)
         # On Linux, also prove the listener is our child's own socket: a stranger that
@@ -395,6 +452,16 @@ class Launcher:
     def _start_service(self) -> None:
         self.app_key = secrets.token_hex(32)
         generation = credential_generation(Path(self.s.environ.get("HOME") or Path.home()))
+        # After the check above, which refuses a ~/.moe that others can write rather
+        # than repair it. Under the user's umask the service's files are only as private
+        # as the data folder they are in; where that cannot be closed to other accounts,
+        # the service keeps the private umask instead.
+        umask = self.s.service_umask
+        if not paths.close_data_root(self.s.environ):
+            if umask != PRIVATE_UMASK:      # otherwise nothing changes for the user
+                self.say(f"{paths.data_root(self.s.environ)} cannot be closed to other accounts, so every "
+                         "file Harbor writes is readable by you alone, the ones it saves for you too.")
+            umask = PRIVATE_UMASK
         self.service_port = self.s.service_port or free_port()
         env = service_environment(engine_port=self.engine_port, key_file=self._engine_key_file,
                                   model_id=self.s.model_id, context=self.s.context,
@@ -407,14 +474,16 @@ class Launcher:
             write_secret(path, self.app_key)
             self._secrets.append(path)
             env["HARBOR_APP_KEY_FILE"] = str(path)
-            self.service = self._spawn(command, log=self.service_log, env=env, cwd=self.s.backend_root)
+            self.service = self._spawn(command, log=self.service_log, env=env, cwd=self.s.backend_root,
+                                       umask=umask)
         else:
-            self.service = self._spawn_with_frame(command, env, generation)
+            self.service = self._spawn_with_frame(command, env, generation, umask)
         pid = self.service.pid
         self._wait("service", self.service, self.service_log, self.s.service_timeout,
                    lambda: self._service_ready(pid))
 
-    def _spawn_with_frame(self, command: list[str], env: dict, generation: str) -> subprocess.Popen:
+    def _spawn_with_frame(self, command: list[str], env: dict, generation: str,
+                          umask: int | None) -> subprocess.Popen:
         """The child's stdin is the read end of a fresh pipe whose identity is named in
         HARBOR_CREDENTIAL_PIPE; the frame naming the child's pid is written once it exists."""
         read_end, write_end = os.pipe()
@@ -422,7 +491,7 @@ class Launcher:
             info = os.fstat(read_end)
             env["HARBOR_CREDENTIAL_PIPE"] = f"v1:{info.st_dev}:{info.st_ino}"
             child = self._spawn(command, log=self.service_log, env=env, cwd=self.s.backend_root,
-                                stdin=read_end)
+                                stdin=read_end, umask=umask)
             os.close(read_end)
             read_end = -1
             frame = credential_frame(pid=child.pid, app_key=self.app_key, generation=generation)
@@ -472,6 +541,22 @@ class Launcher:
             if time.monotonic() > deadline:
                 raise LaunchError(f"the {name} did not become ready within {int(timeout)} s", log)
             time.sleep(0.25)
+
+    # -- after start-up ------------------------------------------------------------------------
+
+    def exited(self, wait: float = 0) -> LaunchError | None:
+        """A child that is no longer running, as an error naming it, its exit code and
+        its log; None while both run. `wait` gives a child whose connection just closed
+        a moment to finish exiting before it counts as alive."""
+        deadline = time.monotonic() + wait
+        while True:
+            for name, child, log in (("service", self.service, self.service_log),
+                                     ("engine", self.engine, self.engine_log)):
+                if child is not None and child.poll() is not None:
+                    return LaunchError(f"Harbor's {name} stopped ({_how(child.returncode)})", log)
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.05)
 
     # -- stop ----------------------------------------------------------------------------------
 

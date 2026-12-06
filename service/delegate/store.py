@@ -4,7 +4,8 @@
   delegate/state.json      people, waiting approvals, meeting requests, meetings booked
                            through the bot, notes, "tell me when free" requests, and
                            replies waiting for the bot to post
-  delegate/log.json        the owner-visible "Recent questions" (bounded)
+  delegate/log.json        the owner-visible "Recent questions": the last LOG_MAX lines,
+                           none older than LOG_TTL_S (30 days), pruned on write and on read
 
 All 0600 through paths.private_write_bytes, written atomically. A missing settings file, or
 a damaged one, reads as the defaults (feature off). A damaged state.json is different: it
@@ -36,6 +37,7 @@ DM_SCOPE = "dm"
 DEFAULT_HORIZON = 14
 MAX_HORIZON = 28
 LOG_MAX = 300
+LOG_TTL_S = 30 * 86400    # Recent questions name other people: none kept past 30 days
 NOTES_MAX = 100
 OUTBOX_MAX = 200
 PEOPLE_MAX = 500
@@ -373,13 +375,20 @@ def new_id() -> str:
 
 # --- the log --------------------------------------------------------------------------------
 
+def _fresh(rows, now: float) -> list[dict]:
+    """The log's rows younger than LOG_TTL_S; a row without a usable time goes too."""
+    return [r for r in (rows if isinstance(rows, list) else [])
+            if isinstance(r, dict) and type(r.get("ts")) in (int, float)
+            and now - r["ts"] < LOG_TTL_S]
+
+
 def log(entry: dict) -> None:
     """Add one line to Recent questions. Never raises."""
     try:
         with _lock:
-            rows = _read("log.json")
-            rows = rows if isinstance(rows, list) else []
-            rows.append({"ts": time.time(), **entry})
+            now = clock()
+            rows = _fresh(_read("log.json"), now)
+            rows.append({**entry, "ts": now})
             _write("log.json", rows[-LOG_MAX:])
     except Exception:  # noqa: BLE001 - the log is a record, never the outcome
         pass
@@ -392,10 +401,17 @@ def log(entry: dict) -> None:
 
 
 def recent(limit: int = 50) -> list[dict]:
+    """The newest rows first. Rows past LOG_TTL_S are dropped from the file here too, so
+    they go even when nobody asks anything new."""
     with _lock:
-        rows = _read("log.json")
-    rows = rows if isinstance(rows, list) else []
-    return [r for r in rows if isinstance(r, dict)][-limit:][::-1]
+        raw = _read("log.json")
+        rows = _fresh(raw, clock())
+        if isinstance(raw, list) and len(rows) != len(raw):
+            try:
+                _write("log.json", rows)
+            except OSError:
+                pass                      # shown pruned anyway; the next write retries
+    return rows[-limit:][::-1]
 
 
 def clear_log() -> None:

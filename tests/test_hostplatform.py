@@ -7,11 +7,13 @@ build existed: the other suites cover that in depth, these check the switch poin
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
 from service import hostplatform
+from tests import fake_proc
 from service.config.endpoints import EndpointConfigurationError
 
 ENGINE_KEY = "0123456789abcdef" * 4      # invented, the launcher's 64-hex shape
@@ -160,6 +162,150 @@ def test_engine_mode_is_external_on_linux(monkeypatch):
     monkeypatch.setattr(hostplatform, "IS_LINUX", False)
     monkeypatch.setattr(mode, "selection_unset", lambda: True)
     assert mode._configured_mode(lambda: False) == mode.BUNDLED
+
+
+# -- who is listening on the engine's port ----------------------------------------
+
+PORT, ME, STRANGER = 41234, os.geteuid(), os.geteuid() + 1000     # invented
+
+
+def test_our_own_engine_listener_is_accepted(tmp_path):
+    proc = fake_proc.write(tmp_path, v4=[
+        fake_proc.row("127.0.0.1", PORT, ME, 5001),
+        fake_proc.row("127.0.0.1", 40000, STRANGER, 5002),          # another port: not ours to judge
+        fake_proc.row("127.0.0.2", PORT, STRANGER, 5003),           # never offered 127.0.0.1's connections
+        fake_proc.row("192.0.2.7", PORT, STRANGER, 5004),
+        fake_proc.row("127.0.0.1", PORT, STRANGER, 5005, fake_proc.ESTABLISHED),
+    ], v6=[fake_proc.row("2001:db8::7", PORT, STRANGER, 5006),
+           fake_proc.row("::1", PORT, STRANGER, 5007),
+           fake_proc.row("::ffff:192.0.2.7", PORT, STRANGER, 5008)])
+    assert hostplatform.engine_listeners(PORT, proc) == frozenset({"5001"})
+    # No tcp6 at all (IPv6 turned off) is not an error.
+    fake_proc.write(tmp_path, v4=[fake_proc.row("127.0.0.1", PORT, ME, 5001)])
+    assert hostplatform.engine_listeners(PORT, proc) == frozenset({"5001"})
+
+
+def test_every_listener_of_ours_on_the_port_is_named(tmp_path):
+    proc = fake_proc.write(tmp_path, v4=[fake_proc.row("127.0.0.1", PORT, ME, 5001),
+                                         fake_proc.row("0.0.0.0", PORT, ME, 5002)],
+                           v6=[fake_proc.row("::", PORT, ME, 5003),
+                               fake_proc.row("::ffff:127.0.0.1", PORT, ME, 5004)])
+    assert hostplatform.engine_listeners(PORT, proc) == frozenset({"5001", "5002", "5003", "5004"})
+
+
+@pytest.mark.parametrize("v4,v6", [
+    (["127.0.0.1"], []),                     # the engine died and a stranger took its address
+    (["0.0.0.0"], []),
+    ([], ["::ffff:127.0.0.1"]),              # an IPv6 socket bound to the IPv4 address
+    ([], ["::ffff:0.0.0.0"]),
+])
+def test_another_users_listener_is_refused(tmp_path, v4, v6):
+    def table(mine):
+        rows4 = [fake_proc.row(a, PORT, STRANGER, 6000 + n) for n, a in enumerate(v4)]
+        rows6 = [fake_proc.row(a, PORT, STRANGER, 6100 + n) for n, a in enumerate(v6)]
+        return fake_proc.write(tmp_path, v4=mine + rows4, v6=rows6)
+    # Without our own engine listening, which is when a stranger can be there at all. The
+    # kernel lets none of these listen beside ours; they are refused then too, in case.
+    for mine in ([], [fake_proc.row("127.0.0.1", PORT, ME, 5001)]):
+        if mine and v4 == ["127.0.0.1"]:
+            continue
+        with pytest.raises(hostplatform.EngineSettingsError, match="another user") as caught:
+            hostplatform.engine_listeners(PORT, table(mine))
+        assert not isinstance(caught.value, hostplatform.EngineGoneError)
+
+
+def test_another_users_ipv6_any_socket_cannot_stop_the_engine(tmp_path):
+    """Beside our listener it can only be IPv6-only, which gets no IPv4 connection; if it
+    counted, any user could stop Harbor's engine by binding one. Without our listener the
+    engine is gone, whoever else is there."""
+    stranger = fake_proc.row("::", PORT, STRANGER, 6100)
+    proc = fake_proc.write(tmp_path, v4=[fake_proc.row("127.0.0.1", PORT, ME, 5001)], v6=[stranger])
+    assert hostplatform.engine_listeners(PORT, proc) == frozenset({"5001"})
+    fake_proc.write(tmp_path, v4=[], v6=[stranger])
+    with pytest.raises(hostplatform.EngineGoneError):
+        hostplatform.engine_listeners(PORT, proc)
+
+
+def test_a_stopped_engine_is_reported_as_gone(tmp_path):
+    for v4, v6 in (([], []), ([fake_proc.row("0.0.0.0", PORT, ME, 5002)], []),
+                   ([fake_proc.row("127.0.0.1", PORT, ME, 5001, fake_proc.ESTABLISHED)], []),
+                   # llama-server binds the IPv4 address itself: nothing else is the engine.
+                   ([], [fake_proc.row("::ffff:127.0.0.1", PORT, ME, 5003)]),
+                   ([], [fake_proc.row("::", PORT, ME, 5004)])):
+        with pytest.raises(hostplatform.EngineGoneError, match="not listening"):
+            hostplatform.engine_listeners(PORT, fake_proc.write(tmp_path, v4=v4, v6=v6))
+
+
+def test_a_user_the_kernel_cannot_name_is_refused(tmp_path, monkeypatch):
+    """In a user namespace with no mapping, this process and every stranger are printed
+    with the same overflow uid, so the table cannot tell them apart."""
+    proc = fake_proc.write(tmp_path, v4=[fake_proc.row("127.0.0.1", PORT, 65534, 5001)], v6=[])
+    monkeypatch.setattr(os, "geteuid", lambda: 65534)
+    with pytest.raises(hostplatform.EngineSettingsError, match="can't tell apart"):
+        hostplatform.engine_listeners(PORT, proc)
+    # The number is the kernel's setting, not always 65534.
+    monkeypatch.setattr(os, "geteuid", lambda: 4321)
+    fake_proc.write(tmp_path, v4=[fake_proc.row("127.0.0.1", PORT, 4321, 5001)], v6=[])
+    assert hostplatform.engine_listeners(PORT, proc) == frozenset({"5001"})
+    (proc / "sys" / "kernel").mkdir(parents=True)
+    (proc / "sys" / "kernel" / "overflowuid").write_text("4321\n")
+    with pytest.raises(hostplatform.EngineSettingsError, match="can't tell apart"):
+        hostplatform.engine_listeners(PORT, proc)
+    # With that setting hidden, the namespace's own map still says who it can name.
+    (proc / "sys" / "kernel" / "overflowuid").unlink()
+    (proc / "self").mkdir()
+    for uid_map, named in (("         0          0 4294967295\n", True), ("0 100000 65536\n", True),
+                           ("0 100000 1000\n", False), ("", False), ("not a map\n", False)):
+        (proc / "self" / "uid_map").write_text(uid_map)
+        if named:
+            assert hostplatform.engine_listeners(PORT, proc) == frozenset({"5001"})
+        else:
+            with pytest.raises(hostplatform.EngineSettingsError, match="can't tell apart"):
+                hostplatform.engine_listeners(PORT, proc)
+
+
+def test_an_unreadable_socket_table_is_refused_not_trusted(tmp_path):
+    with pytest.raises(hostplatform.EngineSettingsError, match="/proc/net/tcp is missing"):
+        hostplatform.engine_listeners(PORT, tmp_path / "absent")
+    proc = fake_proc.write(tmp_path, v4=[fake_proc.row("127.0.0.1", PORT, ME, 5001)], v6=[])
+    (proc / "net" / "tcp6").unlink()
+    (proc / "net" / "tcp6").mkdir()                       # reading it fails, and not as "absent"
+    with pytest.raises(hostplatform.EngineSettingsError, match="tcp6 can't be read"):
+        hostplatform.engine_listeners(PORT, proc)
+    (proc / "net" / "tcp6").rmdir()
+    # A listening row on our port that cannot be read might be a stranger's: never skipped.
+    good, port = fake_proc.row("127.0.0.1", PORT, ME, 5001), f"{PORT:04X}"
+    for bad in (f"   1: 7F:{port} 00000000:0000 0A 0:0 0:0 0 1000 0 77\n",         # short address
+                f"   1: 0100007F:{port} 00000000:0000 0A 0:0 0:0 0 someone 0 77\n",
+                f"   1: 0100007F:{port} 00000000:0000 0A 0:0 0:0 0 1000\n",        # no inode
+                f"   1: 0100007G:{port} 00000000:0000 0A 0:0 0:0 0 1000 0 77\n"):
+        fake_proc.write(tmp_path, v4=[good, bad], v6=[])
+        with pytest.raises(hostplatform.EngineSettingsError, match="could not be read"):
+            hostplatform.engine_listeners(PORT, proc)
+    # Rows for other ports are passed over unread, however many and however odd.
+    others = [fake_proc.row("127.0.0.1", 20000 + n, STRANGER, 7000 + n) for n in range(2000)]
+    fake_proc.write(tmp_path, v4=[*others, "   1: 7F:9C40 00000000:0000 0A 0:0 0:0 0 x\n", good,
+                                  # Our port as the far end of someone's connection, and of a listener.
+                                  f"   2: 0200007F:9C41 0100007F:{port} 01 0:0 0:0 0 {STRANGER} 0 78\n",
+                                  f"   3: 0200007F:9C42 0100007F:{port} 0A 0:0 0:0 0 {STRANGER} 0 79\n"], v6=[])
+    assert hostplatform.engine_listeners(PORT, proc) == frozenset({"5001"})
+
+
+@pytest.mark.skipif(sys.byteorder != "little", reason="the literal rows below are little-endian")
+def test_the_kernels_own_row_text_is_read():
+    """Rows as a little-endian Linux prints them, not as tests/fake_proc.py writes them."""
+    v4 = ["   0: 0100007F:A0F2 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000"
+          "        0 73422 1 0000000000000000 100 0 0 10 0\n",
+          "   1: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001"
+          "        0 73425 1 0000000000000000 100 0 0 10 0\n"]
+    assert [(str(a), u, i) for a, u, i in hostplatform._listening(v4, 8, 41202)] == [
+        ("127.0.0.1", 1000, "73422")]
+    v6 = ["   0: 0000000000000000FFFF00000100007F:A0F2 00000000000000000000000000000000:0000 0A "
+          "00000000:00000000 00:00000000 00000000  1000        0 73423 1 0000000000000000 100 0 0 10 0\n",
+          "   1: 00000000000000000000000001000000:A0F2 00000000000000000000000000000000:0000 0A "
+          "00000000:00000000 00:00000000 00000000  1000        0 73424 1 0000000000000000 100 0 0 10 0\n"]
+    assert [(str(a), u, i) for a, u, i in hostplatform._listening(v6, 32, 41202)] == [
+        ("::ffff:127.0.0.1", 1000, "73423"), ("::1", 1000, "73424")]
 
 
 # -- endpoint, roles, thinking -----------------------------------------------------
@@ -324,6 +470,59 @@ def test_questions_about_harbor_get_the_linux_answer(monkeypatch):
     assert "Mac" not in hostplatform.LINUX_ABOUT and "notch" not in hostplatform.LINUX_ABOUT
     assert "Mac" not in hostplatform.LINUX_NO_SWITCHES and "notch" not in hostplatform.LINUX_NO_SWITCHES
     assert "Linux build" in asyncio.run(misc_t1.harbor_status(topic="sync"))
+
+
+@pytest.mark.parametrize("query, tools", [
+    # A word inside another word, or a file kind, is not a question about that ability.
+    ("can you edit text files?", []),
+    ("can you read a text file for me?", []),
+    ("can you open a text editor?", []),
+    ("what can you do with my context", []),
+    ("can you prevent typos in a file?", []),
+    ("can you eventually learn this?", []),
+    ("can you help with my history essay?", []),
+    ("can you help me study for a history test?", []),
+    ("can you open a notebook file?", []),
+    ("write some footnotes", []),
+    ("noted, thanks", []),
+    # The abilities themselves still get their sentence.
+    ("can you send texts?", ["view_messages"]),
+    ("can you text Dana?", ["view_messages"]),
+    ("can you send a text to Dana?", ["view_messages"]),
+    ("can you read my text messages?", ["view_messages"]),
+    ("do you do texting?", ["view_messages"]),
+    ("can you write plain text?", ["view_messages"]),
+    ("send texts and read my email?", ["view_emails", "view_messages"]),
+    ("can you add an event to my calendar?", ["get_upcoming"]),
+    ("what events do I have today?", ["get_upcoming"]),
+    ("can you set a reminder?", ["add_reminder"]),
+    ("can you set a timer?", ["set_timer"]),
+    ("can you search my notes?", ["search_notes"]),
+    ("make a note for me", ["search_notes"]),
+    ("can you look up a contact?", ["lookup_contact"]),
+    ("can you search my browser history?", ["search_browser_history"]),
+    ("can you read my browser history file?", ["search_browser_history"]),
+    ("what's in my browsing history?", ["search_browser_history"]),
+    ("can you search my history?", ["search_browser_history"]),
+    ("can you search my history for the recipe site?", ["search_browser_history"]),
+    ("can you summarize my chat history?", ["search_browser_history"]),
+    ("tell me the history of Rome", ["search_browser_history"]),
+    ("can you do a history search?", ["search_browser_history"]),
+    ("open my history page", ["search_browser_history"]),
+    ("delete history items", ["search_browser_history"]),
+    ("can you help with my history homework?", []),
+    ("I have a history class at noon", []),
+    ("do you use skills?", ["use_skill"]),
+    ("can you check my gmail?", ["view_emails"]),
+])
+def test_linux_ability_sentences_match_whole_words(monkeypatch, query, tools):
+    import service.tools  # noqa: F401
+    from service.tools import misc_t1
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    text = misc_t1.harbor_capabilities(query=query)
+    assert text.endswith(hostplatform.LINUX_ABOUT)
+    said = [line for line in text[:-len(hostplatform.LINUX_ABOUT)].split("\n\n") if line]
+    assert said == list(dict.fromkeys(hostplatform.MAC_ONLY_TOOLS[t] for t in tools))
 
 
 def test_mac_only_reason_names_real_tools():

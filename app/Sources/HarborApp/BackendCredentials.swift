@@ -299,9 +299,18 @@ enum BackendCredentials {
         frame.append(body)
         defer { frame.resetBytes(in: 0..<frame.count); try? pipe.fileHandleForWriting.close() }
         let fd = pipe.fileHandleForWriting.fileDescriptor
-        guard frame.count <= 4096, frame.count <= fpathconf(fd, _PC_PIPE_BUF),
-              fcntl(fd, F_SETNOSIGPIPE, 1) == 0 else { throw Failure.unavailable }
-        let count = frame.withUnsafeBytes { write(fd, $0.baseAddress!, $0.count) }
-        guard count == frame.count else { throw Failure.unavailable }
+        // 4096 is the service reader's limit. It reads until EOF, so the frame need not fit
+        // PIPE_BUF (512): all three keys, a generation and the app key can pass it.
+        guard frame.count <= 4096, fcntl(fd, F_SETNOSIGPIPE, 1) == 0 else { throw Failure.unavailable }
+        // write(2) may write less than asked or be interrupted: continue until done.
+        try frame.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+            var offset = 0
+            while offset < buffer.count {
+                let count = write(fd, buffer.baseAddress!.advanced(by: offset), buffer.count - offset)
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0 else { throw Failure.unavailable }
+                offset += count
+            }
+        }
     }
 }

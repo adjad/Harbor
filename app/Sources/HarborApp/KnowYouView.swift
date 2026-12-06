@@ -15,6 +15,9 @@ import AppKit
 final class KnowYouModel: ObservableObject {
     @Published var flow = KnowYouFlow()
     @Published var profile = UserProfile()
+    /// The name the service has kept. The field may hold a suggestion that was
+    /// never saved (or a typed name that was skipped); the summary greets only this.
+    @Published private(set) var savedName = ""
     @Published var preview: [String] = []
     @Published var status = ProfileStatus()
     @Published var loaded = false
@@ -49,6 +52,7 @@ final class KnowYouModel: ObservableObject {
         }
         error = ""
         profile = envelope.profile
+        savedName = envelope.profile.name
         preview = envelope.preview
         status = envelope.status
         // Hours that can't be read aren't asked about, so saved ones can't be overwritten.
@@ -171,7 +175,7 @@ final class KnowYouModel: ObservableObject {
     private func apply(_ envelope: ProfileEnvelope, step: KnowYouStep) {
         let saved = envelope.profile
         switch step {
-        case .name: profile.name = saved.name
+        case .name: profile.name = saved.name; savedName = saved.name
         case .goals: profile.goals = saved.goals
         case .tone: profile.tone = saved.tone; profile.detail = saved.detail
         default: break
@@ -206,7 +210,7 @@ final class KnowYouModel: ObservableObject {
     }
 
     /// The last screen: what the answers now do, the hours only if they were saved.
-    var summaryLines: [String] { preview + (hours.isSet ? [hours.summaryLine] : []) }
+    var summaryLines: [String] { preview + (hours.isSet ? [hours.summaryLine(h24: HarborClock.uses24Hour(.autoupdatingCurrent))] : []) }
 }
 
 struct KnowYouView: View {
@@ -324,10 +328,10 @@ struct KnowYouView: View {
         }
     }
 
-    /// The summary greets the person by the name they just gave.
+    /// The summary greets the person by the name they saved, never an unsaved suggestion.
     private func title(for step: KnowYouStep) -> String {
         guard step == .done else { return step.title }
-        let name = model.profile.name.trimmingCharacters(in: .whitespaces)
+        let name = model.savedName.trimmingCharacters(in: .whitespaces)
         return name.isEmpty ? "All set. Thank you!" : "All set, \(name). Thank you!"
     }
 

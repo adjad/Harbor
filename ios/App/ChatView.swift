@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ChatView: View {
     @Environment(AppModel.self) private var model
@@ -43,6 +44,25 @@ struct ChatView: View {
             .toolbarBackground(.hidden, for: .navigationBar)
             .sheet(isPresented: $showConversations) { ConversationsView() }
             .sheet(isPresented: $showSettings) { SettingsView() }
+            .cloudConsentDialog()
+            // A fresh install picks where Harbor runs first, then sets that up in Settings. A pairing
+            // link opened meanwhile ends first run; its question appears once the cover has gone.
+            .fullScreenCover(isPresented: Binding(get: { model.showFirstRun }, set: { _ in }),
+                             onDismiss: {
+                                 if model.showHeldPairingOffer() || model.pairingOffer != nil { return }
+                                 if model.readiness != nil { showSettings = true }
+                             }) {
+                FirstRunView { kind in model.finishFirstRun(choosing: kind) }
+            }
+            // A link opened as the app launches can end first run before its screen is ever on
+            // screen, and then nothing is dismissed: show the held question a moment later.
+            .onChange(of: model.showFirstRun) { _, showing in
+                guard !showing else { return }
+                Task {
+                    try? await Task.sleep(for: .seconds(1))
+                    _ = model.showHeldPairingOffer()
+                }
+            }
         }
     }
 
@@ -71,11 +91,16 @@ struct ChatView: View {
     private var composer: some View {
         VStack(spacing: 6) {
             if let readiness = model.readiness {
-                Text(readiness)
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.75))
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
+                // Tapping it opens Settings, where every engine can be set up.
+                Button { showSettings = true } label: {
+                    Text(readiness)
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.75))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens Settings")
             }
             HStack(alignment: .bottom, spacing: 10) {
                 TextField("Ask Harbor", text: $draft, axis: .vertical)
@@ -117,8 +142,8 @@ struct ChatView: View {
 
     private func submit() {
         guard sendEnabled, !model.isSending else { return }
-        model.send(draft)
-        draft = ""
+        // Kept when nothing was sent (Harbor is asking before a first Cloud chat).
+        if model.send(draft) { draft = "" }
     }
 }
 
@@ -149,9 +174,14 @@ private struct EmptyChat: View {
             BreathingOrb(active: model.isSending, diameter: 120)
             Text("Hi, I'm Harbor")
                 .font(.title2.weight(.semibold))
-            Label(model.engine.privacyLine, systemImage: model.engine.symbol)
+            Label(model.engine.privacyLine(cloud: model.cloudSettings), systemImage: model.engine.symbol)
                 .font(.footnote)
                 .foregroundStyle(.white.opacity(0.7))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+            Text("Harbor can be wrong. Check anything important.")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.55))
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
             VStack(spacing: 10) {
@@ -179,6 +209,7 @@ private struct MessageRow: View {
     let message: ChatMessage
     let isStreaming: Bool
     let status: String
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         if message.role == .user {
@@ -209,12 +240,17 @@ private struct MessageRow: View {
                 } else if !message.text.isEmpty {
                     Text(Self.markdown(message.text))
                         .textSelection(.enabled)
+                        // Behind the link rule in `markdown`: nothing but a web page opens from an answer.
+                        .environment(\.openURL, OpenURLAction { url in
+                            MarkdownLinks.mayOpen(url) ? .systemAction : .discarded
+                        })
                 }
                 if let failure = message.failure {
                     Label(failure, systemImage: "exclamationmark.triangle")
                         .font(.footnote)
                         .foregroundStyle(Theme.danger)
                 }
+                if !isStreaming && !message.text.isEmpty { replyMenu }
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -222,9 +258,37 @@ private struct MessageRow: View {
         }
     }
 
+    /// Copy, and a way to report a bad answer. Reporting opens GitHub's issue form in the
+    /// browser; nothing from the chat goes with it unless the person pastes it in.
+    private var replyMenu: some View {
+        HStack {
+            Spacer()
+            Menu {
+                Button { UIPasteboard.general.string = message.text } label: {
+                    Label("Copy reply", systemImage: "doc.on.doc")
+                }
+                Section("Opens GitHub. Nothing is sent unless you paste it.") {
+                    Button { openURL(HarborLinks.reportProblem) } label: {
+                        Label("Report this reply", systemImage: "flag")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.5))
+                    .frame(width: 32, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("More for this reply")
+        }
+    }
+
+    /// An answer can repeat mail or a web page Harbor read: a link that opens anything
+    /// but a web page, or whose label names another site, is shown as plain text.
     private static func markdown(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(text)
+        guard let parsed = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        else { return AttributedString(text) }
+        return MarkdownLinks.safe(parsed)
     }
 }
 
@@ -249,8 +313,10 @@ private struct ApprovalCard: View {
                 .padding(10)
                 .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
             }
-            if request.grantable && !request.scopeHint.isEmpty {
-                Text("Always allow applies to \(ToolNames.friendly(request.tool)) on \(request.scopeHint)")
+            if request.grantable {
+                // The gateway answers only this card (service/gateway_link.py), so the
+                // phone offers no Always allow of its own.
+                Text("This answer applies once. Always allow is set on your Mac.")
                     .font(.footnote)
                     .foregroundStyle(.white.opacity(0.7))
             }
@@ -258,10 +324,6 @@ private struct ApprovalCard: View {
                 Button("Deny", role: .cancel) { model.answer(request, approved: false) }
                     .buttonStyle(.bordered)
                 Spacer()
-                if request.grantable {
-                    Button("Always allow") { model.answer(request, approved: true, scope: .always) }
-                        .buttonStyle(.bordered)
-                }
                 Button("Allow") { model.answer(request, approved: true) }
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.teal)
@@ -287,7 +349,7 @@ struct EngineSwitcher: View {
         Menu {
             ForEach(EngineKind.allCases) { kind in
                 Button { model.select(kind) } label: {
-                    Label(kind.title, systemImage: kind == model.engine ? "checkmark" : kind.symbol)
+                    Label(menuTitle(kind), systemImage: kind == model.engine ? "checkmark" : kind.symbol)
                 }
             }
         } label: {
@@ -302,6 +364,12 @@ struct EngineSwitcher: View {
             .glassCard(cornerRadius: 14)
         }
         .accessibilityLabel("Harbor runs on \(model.engine.title)")
+    }
+
+    /// Cloud names its host, so the destination is visible before it's picked.
+    private func menuTitle(_ kind: EngineKind) -> String {
+        guard kind == .cloud, let host = model.cloudSettings.host else { return kind.title }
+        return "\(kind.title) · \(host)"
     }
 
     private var dotColor: Color {

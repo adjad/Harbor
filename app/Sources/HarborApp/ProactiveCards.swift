@@ -74,9 +74,19 @@ final class ProactiveActions: ObservableObject {
     @Published var dismissing: Set<String> = []
     @Published var cardErrors: [String: String] = [:]
     @Published var todoBusy: Set<String> = []
-    /// Local check-offs the service confirmed, ahead of the next plan.
-    @Published var todoDone: [String: Bool] = [:]
-    @Published var addedToDay: Set<String> = []
+    /// Local check-offs the service confirmed, ahead of the next plan, each for
+    /// the ask it was made on (BriefTodoMark).
+    @Published var todoDone: [String: BriefTodoMark] = [:]
+    /// Add to Day, the same way.
+    @Published private(set) var addedMarks: [String: BriefTodoMark] = [:]
+    /// The model whose plan lists the to-dos the marks were made on.
+    private weak var markedToday: TodayModel?
+    /// The to-dos added to Day from here that still ask what they asked then: a
+    /// to-do is named by its conversation, and someone writing again is a new
+    /// ask, not yet added. With the to-do at hand, isAddedToDay says the same.
+    var addedToDay: Set<String> {
+        BriefTodoMark.held(addedMarks, listed: markedToday?.currentPlan?.workspace?.proactive?.todos ?? [])
+    }
     @Published var todoErrors: [String: String] = [:]
     /// Analyze now was tapped and the engine hasn't reported working yet.
     @Published var analyzeRequested: Date? = nil
@@ -102,7 +112,7 @@ final class ProactiveActions: ObservableObject {
     /// Whether the Emails tab is the one showing (set as the panel lays out; the pager reads it).
     var onEmailsTab = false
     /// The same, published once the Brief has laid out, for the Brief's footer
-    /// (Ask about this, what Harbor read), which the Emails tab leaves out.
+    /// (what Harbor read), which the Emails tab leaves out.
     @Published var emailsTabShown = false
     /// The one of the Brief's rows that is open: "todos" or "threads".
     @Published var openRow: String? = nil
@@ -147,6 +157,24 @@ final class ProactiveActions: ObservableObject {
         if let kept = replyModels[id], kept.phase != .sending { replyModels[id] = nil }
     }
 
+    /// Reply on an email's own card (Ready's large card, the Emails board): no
+    /// row opens for it, so the card counts as the open row and an unfinished
+    /// reply holds the panel while the card shows (replyInProgress).
+    func openReply(_ id: String) {
+        expanded.insert(id)
+        replying = id
+    }
+
+    /// The page in view became `page` (a page turned, the Emails board's Close
+    /// or another email opened, the other tab chosen): a reply whose email left
+    /// view closes and stops holding the panel. What was typed, or a send still
+    /// out, is kept for Reply to show again.
+    func showingPage(_ page: String?) {
+        guard let id = replying, page != BriefReady.emailPageID(id) else { return }
+        expanded.remove(id)
+        replying = nil
+    }
+
     /// Whether the open reply is unfinished: being drafted, holding text that
     /// hasn't been sent, or sending. The panel stays open for it. False when no
     /// reply is open, its row is closed, or it is sent.
@@ -170,7 +198,17 @@ final class ProactiveActions: ObservableObject {
 
     func draft(_ card: ProactiveCard) -> String { drafts[card.id] ?? card.action?.draft ?? "" }
 
-    func isDone(_ todo: ProactiveTodo) -> Bool { todoDone[todo.id] ?? todo.done }
+    /// A card's fire as it shows: this session's, else the lock the service holds
+    /// on a reply that may have gone out (kept across a relaunch, which forgets `fires`).
+    func fireState(_ card: ProactiveCard) -> Fire? {
+        if let fire = fires[card.id] { return fire }
+        guard let line = card.action?.lockedLine else { return nil }
+        return .unconfirmed(line)
+    }
+
+    func isDone(_ todo: ProactiveTodo) -> Bool { BriefTodoMark.state(todoDone[todo.id], of: todo, plan: todo.done) }
+
+    func isAddedToDay(_ todo: ProactiveTodo) -> Bool { BriefTodoMark.state(addedMarks[todo.id], of: todo, plan: false) }
 
     /// A POST through the Brief's own transport (so fixtures answer it), with
     /// room for a send that takes a while. A non-2xx reply is a failed outcome.
@@ -240,8 +278,14 @@ final class ProactiveActions: ObservableObject {
                 NSWorkspace.shared.open(url)
             }
             let handedBack = !outcome.handoff.isEmpty || !outcome.url.isEmpty
-            fires[card.id] = .done(outcome.message.isEmpty ? (handedBack ? "Opened to finish" : "Done") : outcome.message)
+            fires[card.id] = .done(outcome.doneLine(handedBack: handedBack))
             guard !handedBack else { return }
+            // The reply went out but its calendar hold didn't: the card keeps saying so (no
+            // question, no quick hide) until the next read of the plan, which no longer has it.
+            if outcome.eventFailed {
+                openDrafts.remove(card.id)
+                return
+            }
             // An action Harbor could do by itself next time: ask once, on this card, before it goes.
             if let kind = await ActForConsent.kindToAsk(method: action.method, title: card.title) {
                 withAnimation(.easeOut(duration: 0.2)) { consentAsk[card.id] = kind }
@@ -297,7 +341,9 @@ final class ProactiveActions: ObservableObject {
 
     /// Check a to-do off (or back on).
     func toggleDone(_ todo: ProactiveTodo, today: TodayModel) async {
-        await changeTodo(todo, body: ["done": !isDone(todo)], today: today) { [self] in todoDone[todo.id] = !isDone(todo) }
+        await changeTodo(todo, body: ["done": !isDone(todo)], today: today) { [self] in
+            todoDone[todo.id] = BriefTodoMark(!isDone(todo), for: todo)
+        }
     }
 
     /// Check off a task the planner couldn't place, the way Day's own task list
@@ -310,14 +356,17 @@ final class ProactiveActions: ObservableObject {
         defer { todoBusy.remove(key) }
         if await today.edit(task, values: ["status": "done"]) {
             todoErrors[key] = nil
-            todoDone[key] = true
+            todoDone[key] = BriefTodoMark(true, for: nil)
         } else {
             todoErrors[key] = "That didn't save."
         }
     }
 
     func addToDay(_ todo: ProactiveTodo, today: TodayModel) async {
-        await changeTodo(todo, body: ["add_to_day": true], today: today) { [self] in _ = addedToDay.insert(todo.id) }
+        await changeTodo(todo, body: ["add_to_day": true], today: today) { [self] in
+            addedMarks[todo.id] = BriefTodoMark(true, for: todo)
+            markedToday = today
+        }
     }
 
     private func changeTodo(_ todo: ProactiveTodo, body: [String: Any], today: TodayModel, onSuccess: () -> Void) async {
@@ -591,12 +640,15 @@ struct ProactiveBriefSection: View, Equatable {
         }
     }
 
-    /// On the Emails tab the board takes the whole width: YOUR LISTS (the
-    /// calendar line, to-dos, school, texts) is Day's, so only the mail's own
-    /// foot stays: how many the service left out, and the skipped newsletters.
+    /// On the Emails tab the person chose, the board takes the whole width:
+    /// YOUR LISTS (the calendar line, to-dos, school, texts) is Day's, so only
+    /// the mail's own foot stays: how many the service left out, and the
+    /// skipped newsletters. Shown because nothing else is ready, the board sits
+    /// beside YOUR LISTS, as texts live nowhere else (BriefReady.emailsAlone).
     @ViewBuilder private func zonePair(_ shown: ProactiveState) -> some View {
         let held: Ready = ready(shown)
-        let emails: Bool = chosenTab(held) == .emails
+        let emails: Bool = BriefReady.emailsAlone(chosen: actions.readyTab.flatMap(BriefReady.Tab.init(rawValue:)),
+                                                  shown: chosenTab(held))
         Group {
             if emails {
                 VStack(alignment: .leading, spacing: 10) {
@@ -616,7 +668,10 @@ struct ProactiveBriefSection: View, Equatable {
             actions.emailsTabShown = on
             model.onResize()
         }
-        .onDisappear { actions.emailsTabShown = false }
+        // Not reset when the section goes: the footer beside it goes with it, and
+        // a reset made every reopen on the Emails tab draw the footer for a pass
+        // (the panel a line taller) until the line above took it away again.
+        // `initial: true` still corrects it as the section appears.
     }
 
     /// A zone's heading: the name, and its count in a ring while there is one.
@@ -929,6 +984,7 @@ struct ProactiveBriefSection: View, Equatable {
     private func toggleEmail(_ id: String) {
         withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) {
             actions.emailHeroID = actions.emailHeroID == id ? nil : id
+            actions.showingPage(actions.emailHeroID)
         }
         model.onResize()
     }
@@ -1058,6 +1114,7 @@ struct ProactiveBriefSection: View, Equatable {
         ReadyTabButton(title: title, count: count, on: tab == chosen,
                        help: tab == .emails ? "Every email Harbor flagged, sorted by what it needs" : "What Harbor got ready") {
             withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) { actions.readyTab = tab.rawValue }
+            if tab != chosen { actions.showingPage(tab == .emails ? actions.emailHeroID : actions.heroID) }
             model.onResize()
         }
     }
@@ -1169,36 +1226,53 @@ struct ProactiveBriefSection: View, Equatable {
     @ViewBuilder private func actingArea(_ did: [ProactiveCard]) -> some View {
         if let state = actingState, state.enabled {
             actingBox(state, did: did)
+        } else if actingRemembered {
+            // Not read yet this launch, and it was on last time: the box's room,
+            // invisible (no "ON", no count: that would be a guess), so the box
+            // arriving doesn't make the panel taller just after it opens.
+            actingBox(ActForMeModel.roomHolder, did: did, placeholder: true)
         } else if !did.isEmpty {
             actingAdded(did)
         }
     }
 
+    /// No acting state read yet this launch, but the last one said on (ActForMeModel.lastKnownOn).
+    /// The QA driver never reads it, so its renders stay exactly qaActing's.
+    private var actingRemembered: Bool {
+        #if HARBOR_NOTCH_QA
+        false
+        #else
+        actingState == nil && !acting.readAttempted && ActForMeModel.lastKnownOn
+        #endif
+    }
+
     /// Acting for you: on, today's count and the log, then what Harbor added
-    /// today, each with the Undo its card always had.
-    private func actingBox(_ state: ActForMe, did: [ProactiveCard]) -> some View {
+    /// today, each with the Undo its card always had. `placeholder`: only its
+    /// room (what Harbor added still shows, with its Undo), until the state is read.
+    private func actingBox(_ state: ActForMe, did: [ProactiveCard], placeholder: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         let oneLine: Bool = !sideBySide && did.count == 1 && !did[0].isGroup && Theme.textScale < 1.2
+        let chrome: Double = placeholder ? 0 : 1
         return VStack(alignment: .leading, spacing: 6) {
             if oneLine {
                 // Stacked, one thing added: the state, it and its Undo, and Log share a line.
                 HStack(alignment: .center, spacing: 10) {
-                    actingLabel(state).fixedSize()
+                    actingLabel(state).fixedSize().opacity(chrome).accessibilityHidden(placeholder)
                     addedRow(did[0])
-                    actingLogButton
+                    actingLogButton.opacity(chrome).disabled(placeholder).accessibilityHidden(placeholder)
                 }
             } else {
-                actingHead(state)
+                actingHead(state).opacity(chrome).disabled(placeholder).accessibilityHidden(placeholder)
                 if !did.isEmpty { actingAdded(did) }
             }
-            if actions.showActingLog { actingLog(state) }
+            if actions.showActingLog && !placeholder { actingLog(state) }
         }
         .padding(EdgeInsets(top: 6, leading: 11, bottom: 8, trailing: 8))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(shape.fill(Theme.raised))
-        .overlay(shape.stroke(Theme.chipStroke, lineWidth: 1))
+        .background(shape.fill(Theme.raised).opacity(chrome))
+        .overlay(shape.stroke(Theme.chipStroke, lineWidth: 1).opacity(chrome))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Acting for you")
+        .accessibilityLabel(placeholder ? "" : "Acting for you")
     }
 
     /// "ON  Acting for you · 1 today", then Log. The switch itself stays in
@@ -1363,7 +1437,7 @@ struct ProactiveBriefSection: View, Equatable {
                 if let study {
                     Button(study) { model.tab = .study }
                         .buttonStyle(StudyRowButtonStyle())
-                        .help("Your school work (⌘5)")
+                        .help("Your school work" + NotchTab.study.shortcutHint())
                 }
             }
             .font(.harbor(size: 11.5, weight: .medium)).foregroundStyle(Theme.textSecondary)
@@ -1465,7 +1539,7 @@ struct ProactiveBriefSection: View, Equatable {
         let detail: String = BriefReady.rowDetail(context: card.context, sendsDraft: card.action?.sendsDraft == true,
                                                   otherwise: card.body.isEmpty ? card.metaLine.capitalized : card.body)
         let context: String? = card.action?.sendsDraft == true ? BriefReady.contextLine(card.context) : nil
-        let state = actions.fires[card.id]
+        let state = actions.fireState(card)
         return VStack(alignment: .leading, spacing: 2) {
             compactRow(tag: tag, title: card.chipTitle, detail: detail,
                        help: context ?? (card.why.isEmpty ? card.title : card.why),
@@ -1500,11 +1574,12 @@ struct ProactiveBriefSection: View, Equatable {
         case .sending:
             ProgressView().controlSize(.small).accessibilityLabel("Working")
         case .done(let message):
+            let warns: Bool = ProactiveOutcome.doneWarns(message)
             HStack(spacing: 4) {
-                Image(systemName: "checkmark").font(.harbor(size: 9, weight: .bold))
+                Image(systemName: warns ? "exclamationmark.circle" : "checkmark").font(.harbor(size: 9, weight: .bold))
                 Text(message).lineLimit(1)
             }
-            .font(.harbor(size: 11, weight: .medium)).foregroundStyle(Theme.textSecondary)
+            .font(.harbor(size: 11, weight: .medium)).foregroundStyle(warns ? Theme.warn : Theme.textSecondary)
             .fixedSize()
         default:
             let undo: Bool = step.method == "undo_add"
@@ -1518,7 +1593,7 @@ struct ProactiveBriefSection: View, Equatable {
     }
 
     @ViewBuilder private func cardRowAction(_ card: ProactiveCard) -> some View {
-        let state = actions.fires[card.id]
+        let state = actions.fireState(card)
         if let step = card.action, !isUnconfirmed(state) {
             if step.sendsDraft && state == nil {
                 NotchChrome.action(step.primaryLabel(draftOpen: false),
@@ -1537,7 +1612,7 @@ struct ProactiveBriefSection: View, Equatable {
     }
 
     @ViewBuilder private func cardDismiss(_ card: ProactiveCard) -> some View {
-        let state = actions.fires[card.id]
+        let state = actions.fireState(card)
         if actions.dismissing.contains(card.id) {
             ProgressView().controlSize(.mini).frame(width: Theme.iconButtonSize, height: Theme.iconButtonSize)
         } else if state != .sending, !isDone(state) {
@@ -1570,7 +1645,7 @@ struct ProactiveBriefSection: View, Equatable {
         let tag: String = BriefReady.dueTag(day: item.day) ?? ""
         // The tag says the day; the muted line says the time (none for an all-day item).
         let when: String = item.allDay ? "" : item.dueTS.map {
-            StudyText.time(Date(timeIntervalSince1970: $0), calendar: schoolCalendar)
+            StudyText.time(Date(timeIntervalSince1970: $0), calendar: schoolCalendar, locale: today.clockLocale)
         } ?? ""
         // The time first, so a long course name is what gets cut.
         let detail: String = [when, item.course].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -1695,7 +1770,7 @@ struct ProactiveBriefSection: View, Equatable {
     // MARK: The large card
 
     private func cardView(_ card: ProactiveCard, position: Int, of cards: [String]) -> some View {
-        let fire = actions.fires[card.id]
+        let fire = actions.fireState(card)
         let draftOpen = actions.openDrafts.contains(card.id)
         let action = card.action
         let hasDraft = !(action?.draft ?? "").isEmpty
@@ -1827,6 +1902,7 @@ struct ProactiveBriefSection: View, Equatable {
         let next: String = pages[((at + step) % pages.count + pages.count) % pages.count]
         withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) {
             if emails { actions.emailHeroID = next } else { actions.heroID = next }
+            actions.showingPage(next)
         }
         model.onResize()
     }
@@ -1839,7 +1915,7 @@ struct ProactiveBriefSection: View, Equatable {
     private func todoCard(_ todo: ProactiveTodo, position: Int, of pages: [String]) -> some View {
         let now: Double = today.now.timeIntervalSince1970
         let busy: Bool = actions.todoBusy.contains(todo.id)
-        let added: Bool = actions.addedToDay.contains(todo.id)
+        let added: Bool = actions.isAddedToDay(todo)
         let clearing: Bool = itemActions.busy[todo.briefRow.id] != nil
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 8) {
@@ -1945,7 +2021,7 @@ struct ProactiveBriefSection: View, Equatable {
                 if thread.canReply {
                     todoPrimary(replying ? "Close reply" : "Reply") {
                         if replying { actions.closeReply(thread.id) } else {
-                            actions.replying = thread.id
+                            actions.openReply(thread.id)
                             onReply?(thread)
                         }
                         model.onResize()
@@ -2121,11 +2197,12 @@ struct ProactiveBriefSection: View, Equatable {
             .padding(.horizontal, 12).padding(.vertical, 5)
             .background(Capsule().fill(Theme.chipFill))
         case .done(let message):
+            let warns: Bool = ProactiveOutcome.doneWarns(message)
             HStack(spacing: 5) {
-                Image(systemName: "checkmark").font(.harbor(size: 10.5, weight: .bold))
+                Image(systemName: warns ? "exclamationmark.circle" : "checkmark").font(.harbor(size: 10.5, weight: .bold))
                 Text(message).font(.harbor(size: 12.5, weight: .medium)).lineLimit(1)
             }
-            .foregroundStyle(Theme.textPrimary)
+            .foregroundStyle(warns ? Theme.warn : Theme.textPrimary)
             .padding(.horizontal, 12).padding(.vertical, 5)
             .background(Capsule().fill(Theme.chipOn))
         default:
@@ -2427,7 +2504,7 @@ struct ProactiveBriefSection: View, Equatable {
             VStack(alignment: .leading, spacing: 1) {
                 listHeading(BriefLists.schoolHeading(dueToday: dueToday, total: total),
                             spoken: BriefLists.schoolHeading(dueToday: dueToday, total: total).capitalized,
-                            link: "Study", help: "Your school work (⌘5)") { model.tab = .study }
+                            link: "Study", help: "Your school work" + NotchTab.study.shortcutHint()) { model.tab = .study }
                 let linked: Bool = visible.contains { $0.url != nil }
                 ForEach(Array(visible.enumerated()), id: \.offset) { _, item in schoolRow(item, linked: linked) }
             }
@@ -2461,7 +2538,7 @@ struct ProactiveBriefSection: View, Equatable {
     private func schoolRowButton(_ item: StudyDaySummary.Due) -> some View {
         let calendar = schoolCalendar
         let assignment = item.assignment
-        let due: String = StudyText.dueShort(assignment, now: today.now, calendar: calendar)
+        let due: String = StudyText.dueShort(assignment, now: today.now, calendar: calendar, locale: today.clockLocale)
         let spoken: String = ["School: " + assignment.title, item.course, "due " + due].filter { !$0.isEmpty }.joined(separator: ", ")
         return Button { model.tab = .study } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -2476,7 +2553,7 @@ struct ProactiveBriefSection: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(StudyRowButtonStyle())
-        .help(assignment.title + (item.course.isEmpty ? "" : " · " + item.course) + " · " + due + "\nOpen it in Study (⌘5)")
+        .help(assignment.title + (item.course.isEmpty ? "" : " · " + item.course) + " · " + due + "\nOpen it in Study" + NotchTab.study.shortcutHint())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
         .accessibilityHint("Opens Study")
@@ -2595,7 +2672,7 @@ struct ProactiveBriefSection: View, Equatable {
     @ViewBuilder private func addToDayIcon(_ todo: ProactiveTodo, done: Bool) -> some View {
         if !todo.canAddToDay || done {
             Color.clear.frame(width: Theme.iconButtonSize, height: Theme.iconButtonSize).accessibilityHidden(true)
-        } else if actions.addedToDay.contains(todo.id) {
+        } else if actions.isAddedToDay(todo) {
             Image(systemName: "calendar.badge.checkmark").font(.harbor(size: 11)).foregroundStyle(Theme.textMuted)
                 .frame(width: Theme.iconButtonSize, height: Theme.iconButtonSize)
                 .help("On your Day")
@@ -2946,9 +3023,12 @@ struct BoardColumnRows<Row: View>: View {
     private var topIndex: Int { top.flatMap { ids.firstIndex(of: $0) } ?? 0 }
     private var below: Int { max(0, ids.count - topIndex - shown) }
 
+    /// Before this view measures its rows (a pass after it first lays out),
+    /// what the last board measured for the same row, so a reopened Brief's
+    /// column is its real height on the first frame rather than the guess.
     private var windowHeight: CGFloat {
         let first = ids.prefix(shown)
-        let rows: CGFloat = first.reduce(0) { $0 + (heights[$1] ?? Self.guessRow) }
+        let rows: CGFloat = first.reduce(0) { $0 + (heights[$1] ?? BoardRowHeightMemory.height($1) ?? Self.guessRow) }
         return rows + spacing * CGFloat(max(0, first.count - 1))
     }
 
@@ -2975,6 +3055,8 @@ struct BoardColumnRows<Row: View>: View {
                 .mask(fade)
                 .onPreferenceChange(BoardRowHeights.self) { new in
                     heights.merge(new) { $1 }
+                    // The preference callback runs on the main thread, as view updates do.
+                    MainActor.assumeIsolated { BoardRowHeightMemory.remember(new) }
                 }
                 .onChange(of: windowHeight) { _, _ in onResize() }
                 moreButton
@@ -3015,6 +3097,30 @@ struct BoardColumnRows<Row: View>: View {
         .buttonStyle(.plain)
         .help(more ? "Scroll this column to the next emails" : "Scroll this column back to the top")
         .accessibilityLabel(more ? "Show \(below) more" : "Back to top")
+    }
+}
+
+/// BoardColumnRows' last measured row heights, by row id, for the next board's
+/// first frame. In memory for the app's life only (a generic view can't hold a
+/// static); bounded so it can't grow without end. Off in the QA driver, so its
+/// renders never depend on what an earlier scenario measured.
+@MainActor
+private enum BoardRowHeightMemory {
+    private static var heights: [String: CGFloat] = [:]
+
+    static func height(_ id: String) -> CGFloat? {
+        #if HARBOR_NOTCH_QA
+        nil
+        #else
+        heights[id]
+        #endif
+    }
+
+    static func remember(_ measured: [String: CGFloat]) {
+        #if !HARBOR_NOTCH_QA
+        if heights.count + measured.count > 400 { heights.removeAll() }
+        heights.merge(measured) { $1 }
+        #endif
     }
 }
 
@@ -3312,7 +3418,25 @@ struct ClampedText: View {
     @State private var clampedHeight: CGFloat = 0
     @State private var fullHeight: CGFloat = 0
 
-    private var cut: Bool { fullHeight > clampedHeight + 1 }
+    /// Whether the text was cut, once both heights are measured; nil before.
+    private var measuredCut: Bool? {
+        guard clampedHeight > 0, fullHeight > 0 else { return nil }
+        return fullHeight > clampedHeight + 1
+    }
+
+    /// Until this view has measured (a pass after it first lays out), the
+    /// answer the last one with the same text measured, so a reopened Brief
+    /// draws More on its first frame instead of growing by a line a pass later.
+    private var cut: Bool { measuredCut ?? ClampedTextMemory.cut(memoryKey) ?? false }
+
+    /// A hash of the line count and the text, never the text itself: the
+    /// memory outlives the card, and the text is mail or plan content.
+    private var memoryKey: Int {
+        var hasher = Hasher()
+        hasher.combine(lines)
+        hasher.combine(text)
+        return hasher.finalize()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -3345,10 +3469,40 @@ struct ClampedText: View {
                 .accessibilityHint(open ? "Shows two lines" : "Shows the whole note")
             }
         }
+        // Only while closed: open, both heights are the whole text, which
+        // would read as "not cut" and lose More on the next first frame.
+        .onChange(of: measuredCut) { _, now in
+            if let now, !open { ClampedTextMemory.remember(memoryKey, cut: now) }
+        }
     }
 
     private func styled(_ t: Text) -> some View {
         t.font(.harbor(size: 12.5)).foregroundStyle(Theme.textSecondary).lineSpacing(1.5)
+    }
+}
+
+/// What ClampedText last measured, by a hash of its text (never the text): in
+/// memory for the app's life only, never written anywhere. Bounded so it can't
+/// grow without end. Off in the QA driver, so its renders never depend on what
+/// an earlier scenario measured.
+@MainActor
+private enum ClampedTextMemory {
+    private static var measured: [Int: Bool] = [:]
+
+    static func cut(_ key: Int) -> Bool? {
+        #if HARBOR_NOTCH_QA
+        nil
+        #else
+        measured[key]
+        #endif
+    }
+
+    static func remember(_ key: Int, cut value: Bool) {
+        #if !HARBOR_NOTCH_QA
+        guard measured[key] != value else { return }
+        if measured.count >= 400 { measured.removeAll() }
+        measured[key] = value
+        #endif
     }
 }
 
@@ -3402,8 +3556,8 @@ struct StudyBriefCardsView: View {
 private extension StudyBriefCard.Action {
     var help: String {
         switch self {
-        case .open: return "Open it in Study (⌘5)"
-        case .review: return "Make flash cards from these slides, in Study (⌘5)"
+        case .open: return "Open it in Study" + NotchTab.study.shortcutHint()
+        case .review: return "Make flash cards from these slides, in Study" + NotchTab.study.shortcutHint()
         }
     }
 }

@@ -734,7 +734,8 @@ enum StudyRefusal {
 
     /// Codes the app has its own sentence for.
     static let knownCodes: Set<String> = ["missing", "rejected", "busy", "unreachable", "bad_reply",
-                                          "google_missing", "google_error", "too_large"]
+                                          "google_missing", "google_error", "too_large",
+                                          "no_private_provider"]
 
     /// Codes whose server sentence is shown in place of the app's own.
     static let serverWords: Set<String> = ["google_error", "drive_off"]
@@ -1030,10 +1031,14 @@ struct StudySource: Decodable, Equatable, Identifiable {
         }
     }
 
+    /// Kinds saved from Google Drive: "drive" from the picker; Find materials
+    /// keeps the file's own kind.
+    static let driveKinds: Set<String> = ["drive", "slides", "pdf", "doc"]
+
     /// The Drive file id in its Drive link (`…/d/<id>/…`), for reading it again
     /// through the same add; nil for a school page or a link without one.
     var driveFileID: String? {
-        guard kind == "drive", let url, let range = url.range(of: "/d/") else { return nil }
+        guard Self.driveKinds.contains(kind), let url, let range = url.range(of: "/d/") else { return nil }
         let id = url[range.upperBound...].prefix { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
         guard !id.isEmpty, id.count <= 200, id.allSatisfy({ $0.isASCII }) else { return nil }
         return String(id)
@@ -1043,8 +1048,18 @@ struct StudySource: Decodable, Equatable, Identifiable {
     /// keeps the source's id (same kind and link).
     var canRetryDeck: Bool { deckState == .failed && driveFileID != nil }
 
-    /// A Slides deck, told by its Drive link.
-    var isSlides: Bool { kind == "drive" && (url ?? "").contains("/presentation/") }
+    /// A Slides deck, told by its kind or its Drive link.
+    var isSlides: Bool { kind == "slides" || (kind == "drive" && (url ?? "").contains("/presentation/")) }
+
+    /// A PDF, told by its kind or its Drive link.
+    var isPDF: Bool { kind == "pdf" || (kind == "drive" && (url ?? "").contains("drive.google.com/file/")) }
+
+    /// What the sources row calls it.
+    var kindName: String {
+        if kind == "page" { return "School page" }
+        if isSlides { return "Google Slides" }
+        return isPDF ? "PDF" : "Google Doc"
+    }
 
     /// SF Symbol for the source's kind.
     var symbol: String {
@@ -1158,6 +1173,14 @@ struct StudyDriveFiles: Decodable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         files = c.studyList(StudyDriveFile.self, .files)
+    }
+
+    /// The list request's query string. URLComponents leaves "+" as is, and the
+    /// service reads a bare "+" as a space, so it is sent as "%2B" ("C++").
+    static func query(_ search: String, limit: Int) -> String {
+        var parts = URLComponents()
+        parts.queryItems = [URLQueryItem(name: "q", value: search), URLQueryItem(name: "limit", value: String(limit))]
+        return (parts.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
     }
 }
 
@@ -1284,7 +1307,7 @@ struct StudyPage: Encodable, Equatable, Sendable {
 /// `canvas_parse.is_school_url`.
 enum StudySchoolURL {
     private static let namedLabels: Set<String> = [
-        "canvas", "schoology", "powerschool", "blackboard", "brightspace", "d2l", "moodle",
+        "canvas", "schoology", "powerschool", "blackboard", "brightspace", "d2l",
     ]
 
     static func isSchool(_ url: String) -> Bool {
@@ -1301,6 +1324,8 @@ enum StudySchoolURL {
             return true
         }
         if labels.contains(where: { namedLabels.contains($0) }) { return true }
+        // Moodle sites are often numbered or branded ("moodle2", "moodlecloud"), as the backend allows.
+        if labels.contains(where: { $0.hasPrefix("moodle") }) { return true }
         if labels.last == "edu" { return true }
         // *.k12.<state>.us
         if labels.count >= 4, labels[labels.count - 1] == "us", labels[labels.count - 3] == "k12" { return true }
@@ -1566,6 +1591,33 @@ enum StudyText {
     // Connector
     static let connectorTitle = "Study model"
     static let connectorIntro = "Study uses its own cloud model. Your key is kept in the Keychain and used for Study only."
+    /// Names who receives what Study reads, for the provider chosen in the connector.
+    static func connectorSends(providerID: String, label: String) -> String {
+        let gemini = providerID == "gemini"
+        let name = gemini ? "the Gemini API" : label
+        let terms = gemini ? "Google's" : "\(label)'s"
+        return "The course page text, assignment titles and grades Study reads are sent to \(name) "
+            + "to write your study material, under \(terms) terms."
+    }
+    /// While Study uses this Mac's own cloud connection (no Study key yet). Study can't
+    /// tell which provider that is, so it names where it is set rather than a provider.
+    static let connectorSendsMacCloud = "The course page text, assignment titles and grades Study reads "
+        + "are sent to the cloud provider set in Settings › Models › Cloud, under its terms."
+    /// Under connectorSendsMacCloud: where a Study key, once saved, sends them instead.
+    static func connectorSendsAfterKey(providerID: String, label: String) -> String {
+        let gemini = providerID == "gemini"
+        let name = gemini ? "the Gemini API" : label
+        let terms = gemini ? "Google's" : "\(label)'s"
+        return "With a Study key saved, they go to \(name) instead, under \(terms) terms."
+    }
+    /// Word for word GeminiKeyTerms.freeTier (NotchSettings/CloudConsent.swift). A literal
+    /// here because Study.swift is also compiled on its own, without that file.
+    static let geminiFreeKey = "On a free Gemini API key, outside the EEA, Switzerland and the UK, Google may use "
+        + "what Harbor sends, including other people's mail and messages, to improve its products, and "
+        + "people at Google may read it. Use a key from a project with billing turned on."
+    static let providerAge = "Each cloud provider sets its own minimum age. For the Gemini API it is 18."
+    /// On every Study material header: it was written by a model, not checked by a person.
+    static let aiMadeNote = "AI-made from your course pages. Check it against your materials."
     static let connectorFallback = "Study is using this Mac's cloud connection. Add a Study key to keep them separate."
     static let connectorReady = "Study is ready."
     static let keyKept = "A key is saved. Leave this empty to keep it."
@@ -1736,6 +1788,9 @@ enum StudyText {
         case "busy": return "The Study model is busy right now. Try again in a minute."
         case "unreachable": return "Harbor couldn't reach the Study model. Check your connection and try again."
         case "bad_reply": return "The Study model sent back something Harbor couldn't use. Try again."
+        case "no_private_provider":
+            return "OpenRouter found no provider for this model that meets Harbor's request not to keep "
+                + "your data, or the model isn't available. Pick another model."
         case "not_found": return "That isn't here anymore."
         case "google_missing": return driveConnectHint
         case "google_error": return "Google Drive didn't answer. Try again in a moment."
@@ -1763,13 +1818,15 @@ enum StudyText {
         return formatter(pattern, calendar).string(from: date)
     }
 
-    /// "11:59 PM".
-    static func time(_ date: Date, calendar: Calendar) -> String {
-        formatter("h:mm a", calendar).string(from: date)
+    /// "11:59 PM", or "23:59" where `locale` keeps a 24-hour clock (the Mac's,
+    /// read as Day reads it: HarborClock.uses24Hour). The default is fixed.
+    static func time(_ date: Date, calendar: Calendar, locale: Locale = HarborClock.fixedLocale) -> String {
+        formatter(HarborClock.uses24Hour(locale) ? "HH:mm" : "h:mm a", calendar).string(from: date)
     }
 
     /// "Due today, 11:59 PM", "Due tomorrow", "Due Mon, Nov 16", "Missing since Nov 12", "No due date".
-    static func due(_ a: StudyAssignment, now: Date, calendar: Calendar) -> String {
+    /// The time follows `locale`'s clock, as in `time`.
+    static func due(_ a: StudyAssignment, now: Date, calendar: Calendar, locale: Locale = HarborClock.fixedLocale) -> String {
         if a.isMissing(now: now) {
             guard let date = a.dueDate else { return "Missing" }
             return "Missing since " + dayText(date, now: now, calendar: calendar, weekday: false)
@@ -1780,10 +1837,10 @@ enum StudyText {
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? today.addingTimeInterval(86_400)
         let dayAfter = calendar.date(byAdding: .day, value: 2, to: today) ?? today.addingTimeInterval(172_800)
         if date < tomorrow {
-            return a.allDay ? "Due today" : "Due today, " + time(date, calendar: calendar)
+            return a.allDay ? "Due today" : "Due today, " + time(date, calendar: calendar, locale: locale)
         }
         if date < dayAfter {
-            return a.allDay ? "Due tomorrow" : "Due tomorrow, " + time(date, calendar: calendar)
+            return a.allDay ? "Due tomorrow" : "Due tomorrow, " + time(date, calendar: calendar, locale: locale)
         }
         return "Due " + dayText(date, now: now, calendar: calendar, weekday: true)
     }
@@ -1791,13 +1848,14 @@ enum StudyText {
     /// The due list's right-hand column, where the row already says "due":
     /// "Today 11:59 PM", "Tomorrow", "Mon, Nov 16", "No date". Missing,
     /// submitted and graded work read as in `due`.
-    static func dueShort(_ a: StudyAssignment, now: Date, calendar: Calendar) -> String {
-        if a.isMissing(now: now) || (a.isDone && a.isPast(now: now)) { return due(a, now: now, calendar: calendar) }
+    static func dueShort(_ a: StudyAssignment, now: Date, calendar: Calendar,
+                         locale: Locale = HarborClock.fixedLocale) -> String {
+        if a.isMissing(now: now) || (a.isDone && a.isPast(now: now)) { return due(a, now: now, calendar: calendar, locale: locale) }
         guard let date = a.dueDate else { return "No date" }
         let today = calendar.startOfDay(for: now)
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? today.addingTimeInterval(86_400)
         let dayAfter = calendar.date(byAdding: .day, value: 2, to: today) ?? today.addingTimeInterval(172_800)
-        let at = a.allDay ? "" : " " + time(date, calendar: calendar)
+        let at = a.allDay ? "" : " " + time(date, calendar: calendar, locale: locale)
         if date < tomorrow { return "Today" + at }
         if date < dayAfter { return "Tomorrow" + at }
         return dayText(date, now: now, calendar: calendar, weekday: true)

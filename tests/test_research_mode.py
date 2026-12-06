@@ -11,8 +11,8 @@ from unittest.mock import patch
 from service.research import cache as research_cache
 from service.research import coverage as coverage_lib
 from service.research import rank as rank_lib
-from service.research.citations import critic_verify
-from service.research.orchestrator import (ResearchManager, _annotate_empty_sections,
+from service.research.citations import critic_verify, line_supported
+from service.research.orchestrator import (ResearchManager, _annotate_empty_sections, _heading_qids,
                                            _compact_query, _fallback_plan, _normalize_plan,
                                            _PLAN_SYSTEM, _REPORT_SYSTEM, _select_research_model,
                                            _evidence_matches_question, _source_relevance,
@@ -64,6 +64,21 @@ class WebParsingTests(unittest.TestCase):
         self.assertIn("42 percent", text)
         self.assertNotIn("IGNORE_ME", text)
         self.assertNotIn("Menu junk", text)
+
+    def test_html_extractor_reads_a_body_wrapped_in_one_form(self):
+        # Classic ASP.NET and SharePoint pages wrap the whole body in one form.
+        parser = _ReadableHTML()
+        parser.feed('''<html><head><title>Program overview - Example County</title></head>
+          <body><form id="aspnetForm" method="post"><div><h1>Program overview</h1>
+          <p>The program serves 1200 households across the county every year.</p>
+          <select name="lang"><option>English<option>Espanol</select>
+          <textarea name="note">Type a note</textarea><button>Submit</button>
+          <p>Applications open in March.</p></div></form></body></html>''')
+        text = parser.text()
+        self.assertIn("1200 households", text)
+        self.assertIn("Applications open in March.", text)
+        for control in ("English", "Espanol", "Type a note", "Submit"):
+            self.assertNotIn(control, text)
 
     def test_private_targets_are_rejected_before_fetch(self):
         for url in ("http://127.0.0.1/admin", "http://10.0.0.4/", "http://[::1]/"):
@@ -395,6 +410,89 @@ class ResearchStoreTests(unittest.IsolatedAsyncioTestCase):
             plan)
         self.assertNotIn("Unsupported gaps", report)
         self.assertIn("drafted synthesis did not pass citation verification", report)
+
+    async def test_business_quarter_heading_does_not_restrict_its_evidence(self):
+        # (heading, subquestion the cited evidence is filed under, line kept?)
+        cases = [("## Q3 2025 revenue", "Q1", True), ("## Q1, Q2, and Q3 2025", "Q3", True),
+                 ("## Q1 to Q3 2025", "Q3", True), ("## Q3 2025 revenue (Q1)", "Q3", True),
+                 ("## Q3 results", "Q1", False)]
+        plan = _fallback_plan("Test a claim", "quick")
+        for heading, qid, kept in cases:
+            with self.subTest(heading=heading):
+                job = self.store.create_job("Test a claim", plan, state="running")
+                sid = self.store.add_source(job["id"], url="https://example.com/a",
+                    canonical_url="https://example.com/a", title="Primary source",
+                    domain="example.com", score=1.0)
+                self.store.update_source(job["id"], sid, status="read",
+                    body="Quarterly revenue rose to 42 million dollars.")
+                self.store.add_evidence(job["id"], source_id=sid, subquestion_id=qid,
+                    claim="Quarterly revenue rose to 42 million dollars.",
+                    quote="Quarterly revenue rose to 42 million dollars.",
+                    start_offset=0, end_offset=45, confidence=0.9)
+                report, _ = await self.manager._render_report(_FakeResearchClient(), job["id"],
+                    f"# Result\n\n{heading}\n\nQuarterly revenue rose to 42 million dollars [E:1].",
+                    plan)
+                fallback = "drafted synthesis did not pass citation verification"
+                if kept:
+                    self.assertIn("Quarterly revenue rose to 42 million dollars [1].", report)
+                    self.assertNotIn(fallback, report)
+                else:
+                    self.assertIn(fallback, report)
+
+    # (heading, subquestion ids). A heading drops its ids only when every
+    # Q-number in it is a business quarter written with its year. Every other
+    # heading keeps exactly the ids it always had, so no heading restricts more
+    # than before; the non-empty rows below are the previous results.
+    HEADING_QID_CASES = [
+        # Quarters with a year name periods, not subquestions.
+        ("## Q3 2025 revenue", []), ("## Q3 FY25 results", []), ("## Q3'25 results", []),
+        ("## Q3\u201925 results", []), ("## Q1\u2013Q4 2025 trends", []),
+        ("## 2025 Q3 revenue", []), ("## FY2024 Q4 earnings", []), ("## Q3-2025 outlook", []),
+        ("## Q3/2025 outlook", []), ("## Q3FY2025 margins", []), ("## q2 2024 sales", []),
+        ("## Q1, Q2 FY25 review", []), ("## 2025 Q1 and Q2 sales", []),
+        ("## Revenue in Q3 2025", []), ("### Q3 2025", []), ("## Q3 2025: revenue", []),
+        ("## Q1 and Q2 2025 results", []), ("## Q1 & Q2 2025", []), ("## Q1/Q2 2025", []),
+        ("## Q2 vs Q3 2025 margins", []), ("## Q1, Q2 and Q3 2025", []),
+        ("## Q1 \u2013 Q3 2025", []), ("## Q1 vs. Q2 2025", []), ("## Q2 2025 vs Q2 2024", []),
+        ("## Q4 2024 to Q1 2025", []), ("## Q1 2025 through Q3 2025", []),
+        ("## Q2 and Q3 FY25", []), ("## H1 2025 and Q3 2025", []), ("## Q1-4 2025 summary", []),
+        # A list or range the quarter pattern does not cover whole keeps every id.
+        ("## Q1, Q2, and Q3 2025", ["Q1", "Q2", "Q3"]), ("## Q1, Q2, & Q3 2025", ["Q1", "Q2", "Q3"]),
+        ("## Q1 to Q3 2025", ["Q1", "Q3"]), ("## Q1 through Q3 2025", ["Q1", "Q3"]),
+        ("Q1 through Q3 2025", ["Q1", "Q3"]), ("## Q1 thru Q3 2025", ["Q1", "Q3"]),
+        ("## Q1 until Q3 2025", ["Q1", "Q3"]), ("## Q1 through Q4 FY2025", ["Q1", "Q4"]),
+        ("## Q1 or Q2 2025", ["Q1", "Q2"]), ("## Q2 or Q3 2025 outlook", ["Q2", "Q3"]),
+        ("## Q1 versus Q2 2025", ["Q1", "Q2"]), ("## FY2025 Q1 to Q3", ["Q1", "Q3"]),
+        ("## 2025 Q1, Q2, and Q3 sales", ["Q1", "Q2", "Q3"]),
+        ("## Q1 to Q3 2025 and Q4 2025", ["Q1", "Q3", "Q4"]),
+        # A quarter-year beside another Q-number keeps every id too.
+        ("## Q3 2025 revenue (Q1)", ["Q1", "Q3"]), ("## Q1 2025 results for Q2", ["Q1", "Q2"]),
+        ("## Q2 2025 and Q3", ["Q2", "Q3"]), ("## Q3 2025 and Q10", ["Q10", "Q3"]),
+        ("## Q1 & Q2 2025 (Q3\u2013Q5)", ["Q1", "Q2", "Q3", "Q4", "Q5"]),
+        ("## Q1, Q2, and Q3 2025 (Q4)", ["Q1", "Q2", "Q3", "Q4"]),
+        # No year, a year set apart, or not a quarter: unchanged.
+        ("## Q1 Distribution", ["Q1"]), ("## Distribution (Q1)", ["Q1"]),
+        ("## Unsupported gaps (Q3\u2013Q5)", ["Q3", "Q4", "Q5"]),
+        ("## Q1-Q2 Background", ["Q1", "Q2"]), ("## Q4 Practical conclusions", ["Q4"]),
+        ("## Q2: 2024 developments", ["Q2"]), ("## Q2 \u2013 2024 developments", ["Q2"]),
+        ("## Q2 (2024 onward)", ["Q2"]), ("## Q1\u2013Q4 trends", ["Q1", "Q2", "Q3", "Q4"]),
+        ("## Q3 results", ["Q3"]), ("## Executive summary", []),
+        ("## Findings for Q1 and Q2", ["Q1", "Q2"]), ("## Q10 outcomes", ["Q10"]),
+        ("## Q3 25 percent rise", ["Q3"]), ("## 2025 outlook (Q2)", ["Q2"]), ("### Q2", ["Q2"]),
+        ("## Q1, Q2, and Q3 findings", ["Q1", "Q2", "Q3"]), ("## Q1 to Q3 findings", ["Q1", "Q3"]),
+        ("## Q1 through Q3", ["Q1", "Q3"]), ("## Q1 and Q2 results", ["Q1", "Q2"]),
+        ("## Q1 and Q2", ["Q1", "Q2"]), ("## Q1 and Q3 of 2025", ["Q1", "Q3"]),
+        ("## Q3 of 2025 revenue", ["Q3"]), ("## Q1 and Q2, 2025", ["Q1", "Q2"]),
+        ("## Q3, 2025", ["Q3"]), ("## Q3: 2025 revenue", ["Q3"]),
+        ("## Q1 and Q2 of FY25", ["Q1", "Q2"]), ("## Q1, Q2 and Q3, 2025", ["Q1", "Q2", "Q3"]),
+        ("## Q5 2025 plans", ["Q5"]), ("## Q1\u2013Q5 2025", ["Q1", "Q2", "Q3", "Q4", "Q5"]),
+        ("## Q10 2025", ["Q10"]),
+    ]
+
+    def test_heading_subquestion_ids_skip_business_quarters(self):
+        for heading, expected in self.HEADING_QID_CASES:
+            with self.subTest(heading=heading):
+                self.assertEqual(sorted(_heading_qids(heading)), expected)
 
     async def test_event_cursor_is_replayable(self):
         job = self.store.create_job("x", _fallback_plan("x", "quick"))
@@ -860,6 +958,47 @@ class CriticVerifyTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(called)
 
 
+class LineSupportTests(unittest.TestCase):
+    ROW = [{"quote": "Giant squid inhabit deep ocean waters worldwide, typically between 300 "
+                     "and 1000 metres down. About 12 species are known.",
+            "title": "Deep sea animals", "published_at": "2021-06-14"}]
+    # (line, supported?). A numbered-list marker is not a figure the line claims;
+    # every other number, including one at the start of a line, is still checked.
+    CASES = [
+        ("Giant squid inhabit deep ocean waters worldwide [E:1].", True),
+        ("1. Giant squid inhabit deep ocean waters worldwide [E:1].", True),
+        ("2. **Depth**: typically between 300 and 1000 metres [E:1].", True),
+        ("1) Giant squid inhabit deep ocean waters worldwide [E:1].", True),
+        ("3) Giant squid live between 300 and 1000 metres down [E:1].", True),
+        ("12. About 12 species of giant squid are known [E:1].", True),
+        ("  4. Giant squid inhabit deep ocean waters worldwide [E:1].", True),
+        ("> 1. Giant squid inhabit deep ocean waters worldwide [E:1].", True),
+        ("- **Depth**: typically between 300 and 1000 metres [E:1].", True),
+        ("* Giant squid inhabit deep ocean waters worldwide [E:1].", True),
+        ("+ Giant squid inhabit deep ocean waters worldwide [E:1].", True),
+        ("1. Giant squid live at 4500 metres in deep ocean waters [E:1].", False),
+        ("2. About 40 species of giant squid are known [E:1].", False),
+        ("Giant squid live at 4500 metres in deep ocean waters [E:1].", False),
+        ("2021. Giant squid inhabit deep ocean waters worldwide [E:1].", True),
+        ("2019. Giant squid inhabit deep ocean waters worldwide [E:1].", False),
+        ("300 metres is the typical upper depth for giant squid [E:1].", True),
+        ("3.5 metres is the depth of giant squid ocean waters [E:1].", False),
+        ("1.Giant squid inhabit deep ocean waters worldwide [E:1].", False),
+        ("7 giant squid inhabit deep ocean waters worldwide [E:1].", False),
+        ("1. Penguins waddle across Antarctic sea ice [E:1].", False),
+        ("Penguins waddle across Antarctic sea ice [E:1].", False),
+        ("1000. Giant squid inhabit deep ocean waters [E:1].", True),
+        ("999. Giant squid inhabit deep ocean waters [E:1].", False),
+        ("#1 Giant squid inhabit deep ocean waters worldwide [E:1].", False),
+        ("1 - Giant squid inhabit deep ocean waters worldwide [E:1].", False),
+    ]
+
+    def test_numbered_list_marker_is_not_a_figure(self):
+        for line, expected in self.CASES:
+            with self.subTest(line=line):
+                self.assertEqual(line_supported(line, self.ROW), expected)
+
+
 class StoreLifecycleTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1141,6 +1280,24 @@ class ReportRenderingTests(unittest.TestCase):
     def test_section_with_content_is_left_alone(self):
         lines = ["## Findings", "A real finding here."]
         self.assertEqual(_annotate_empty_sections(lines), lines)
+
+    def test_parent_heading_with_a_cited_subsection_gets_no_note(self):
+        lines = ["# Report title", "", "## Findings", "", "### Distribution", "",
+                 "Giant squid inhabit deep ocean waters worldwide [E:1]."]
+        self.assertEqual(_annotate_empty_sections(lines), lines)
+
+    def test_empty_subsection_still_gets_its_own_note(self):
+        lines = ["## Findings", "### Distribution", "", "### Depth", "A real finding here.",
+                 "## Gaps", ""]
+        out = _annotate_empty_sections(lines)
+        note = "_No claims in this section passed verification against the retrieved sources._"
+        self.assertEqual(out, ["## Findings", "### Distribution", note, "", "### Depth",
+                               "A real finding here.", "## Gaps", note, ""])
+
+    def test_heading_followed_by_a_sibling_or_parent_heading_is_empty(self):
+        lines = ["### Depth", "## Gaps", "Nothing found yet."]
+        out = _annotate_empty_sections(lines)
+        self.assertIn("No claims in this section passed verification", out[1])
 
     def test_fallback_search_query_is_compact_keywords_not_a_full_question(self):
         query = _compact_query("Compare powdered and frozen vaccine efficacy",

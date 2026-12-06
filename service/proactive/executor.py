@@ -278,6 +278,28 @@ def add_to_day(title: str, due_ts: float | None, *, now: float | None = None, da
 # --- fire -----------------------------------------------------------------------------
 
 
+# The tool (service/hostplatform.py MAC_ONLY_TOOLS) whose work each method does natively.
+# add_to_day, block_time and read stay in Harbor's own data.
+_METHOD_TOOLS = {"text_reply": "send_message", "email_reply": "reply_to_email",
+                 "reminder": "add_reminder", "calendar_event": "add_calendar_event"}
+_UNDO_TOOLS = {"calendar": "cancel_event", "reminder": "clear_reminders"}
+
+
+def native_tool(card_id: str, store=None) -> str:
+    """The tool whose native work firing this card does, or "" when it stays in Harbor
+    (or there is no such card). On Linux, where those tools are hidden, the fire route
+    refuses with that tool's reason (service/main.py _LINUX_HIDDEN_ROUTES)."""
+    if store is None:
+        from service.proactive.store import store as default_store
+        store = default_store()
+    action = (store.card(card_id) or {}).get("action") or {}
+    if action.get("method") == "undo_add":
+        fp = action.get("record")
+        record = store.auto_added().get(fp) if isinstance(fp, str) else None
+        return _UNDO_TOOLS.get(record.get("kind"), "") if isinstance(record, dict) else ""
+    return _METHOD_TOOLS.get(action.get("method"), "")
+
+
 async def fire(card_id: str, draft: str | None = None, recipient: str | None = None, *,
                store=None, methods: dict | None = None, now: float | None = None) -> dict:
     """Run one card's action. The card is removed only when the result is a

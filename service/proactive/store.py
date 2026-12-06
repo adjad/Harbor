@@ -365,11 +365,16 @@ class ProactiveStore:
             self._write("decisions.json")
 
     def done_todos(self, now: float | None = None) -> dict[str, dict]:
-        """To-dos marked done in the last day, shown checked; older ones drop off."""
+        """To-dos marked done in the last day, shown checked; older ones drop off.
+        So does a mark for an earlier ask in a conversation whose stored to-do
+        is now about a new one (someone wrote again): that to-do is open."""
+        from service.proactive.stable import done_covers
         now = time.time() if now is None else now
+        asks = {t.get("id"): t.get("asks") for t in self.state().get("todos") or [] if isinstance(t, dict)}
         out = {}
         for todo_id, entry in self.decisions()["done"].items():
-            if isinstance(entry, dict) and now - float(entry.get("at") or 0) < _DONE_SHOWN_S:
+            if isinstance(entry, dict) and now - float(entry.get("at") or 0) < _DONE_SHOWN_S \
+                    and done_covers(entry, asks.get(todo_id)):
                 out[todo_id] = entry
         return out
 
@@ -421,9 +426,12 @@ class ProactiveStore:
 
     def mark_added_to_day(self, todo_id: str, task_id: str, now: float | None = None) -> None:
         with self._lock:
+            # What the mark covers: the to-do's ask now, not the next one in its conversation.
+            asks = next((t.get("asks") for t in self.state().get("todos") or []
+                         if isinstance(t, dict) and t.get("id") == todo_id), None)
             data = self._read("decisions.json")
             data.setdefault("added_to_day", {})[todo_id] = {"at": time.time() if now is None else now,
-                                                            "task_id": task_id}
+                                                            "task_id": task_id, "asks": list(asks or [])}
             self._write("decisions.json")
 
     def added_to_day(self) -> dict:
@@ -474,6 +482,50 @@ class ProactiveStore:
             data.setdefault("erased_at", {})[account] = time.time()
             self._write("decisions.json")
 
+    def forget_chat_quotes(self, item_ids, *, app: str | None = None) -> int:
+        """A picked chat unpicked, or its app disconnected and erased: forget the chat's
+        words everywhere auto-add kept them. Its records (and, with `app`, every record from
+        that app) lose the quote, who wrote it and the app; what Undo and "never add it
+        twice" need stays (kind, title, times, the native identifier, fingerprints). Its
+        cards leave the Brief; a done card comes back at the next cycle, built from the
+        scrubbed record. Returns how many records were scrubbed."""
+        ids = {str(i) for i in item_ids or () if str(i).startswith("chats:")}
+        app = (app or "").strip().casefold()
+        def from_chat(item_id, record_app="") -> bool:
+            return str(item_id) in ids or bool(app and str(item_id).startswith("chats:")
+                                                and str(record_app or "").strip().casefold() == app)
+        with self._lock:
+            records = self.auto_added()
+            scrubbed = 0
+            for key, record in list(records.items()):
+                if isinstance(record, dict) and from_chat(record.get("item_id"), record.get("app")) \
+                        and any(k in record for k in CHAT_WORDS):
+                    records[key] = {k: v for k, v in record.items() if k not in CHAT_WORDS}
+                    ids.add(str(record.get("item_id")))
+                    scrubbed += 1
+            if scrubbed:
+                self._write("decisions.json")
+            def chat_card(card) -> bool:
+                return isinstance(card, dict) and any(_bare_ref(r) in ids for r in _card_refs(card))
+            state = self.state()
+            cards = state.get("cards") or []
+            kept = [c for c in cards if not chat_card(c)]
+            if len(kept) != len(cards):
+                state["cards"] = kept
+                self._write("state.json")
+            return scrubbed
+
+    def forget_unpicked_chat_quotes(self, picked) -> int:
+        """The backstop, at each cycle: scrub every chat record and card whose chat is not in
+        `picked` (sources.picked_chat_ids) now, whatever wrote it after the unpick."""
+        picked = {str(i) for i in picked or ()}
+        with self._lock:
+            ids = {str(r.get("item_id")) for r in self.auto_added().values()
+                   if isinstance(r, dict) and str(r.get("item_id") or "").startswith("chats:")}
+            ids |= {ref for c in self.state().get("cards") or [] if isinstance(c, dict)
+                    for ref in map(_bare_ref, _card_refs(c)) if ref.startswith("chats:")}
+            return self.forget_chat_quotes(ids - picked)
+
     def erased_accounts(self) -> set[str]:
         with self._lock:
             return {str(a).casefold() for a in (self._read("decisions.json").get("erased_at") or {})}
@@ -486,6 +538,15 @@ class ProactiveStore:
 THREAD_LOCK_S = 3600
 OWNER = "me"                             # sources.OWN: the owner's bucket
 _OWNER_ONLY = ("messages", "notes", "reminders")  # cycle._OWNER_ONLY
+CHAT_WORDS = ("quote", "who", "app")    # what an auto-add record keeps of a picked chat's message
+
+
+def _bare_ref(ref: str) -> str:
+    """A card's source ref without the prefix its kind of card adds ("autoadd:", "acted:")."""
+    for prefix in ("autoadd:", "acted:"):
+        if ref.startswith(prefix):
+            return ref[len(prefix):]
+    return ref
 
 
 def _card_refs(card: dict) -> list[str]:
@@ -496,7 +557,9 @@ def _todo_snapshot(card: dict) -> dict:
     source = (card.get("sources") or [{}])[0]
     return {"id": card.get("todo_id"), "title": card.get("title"), "source": source.get("kind"),
             "account": card.get("account"), "who": source.get("who", ""), "quote": source.get("quote", ""),
-            "due_ts": None, "due_label": "", "kind": "task", "done": True, "card_id": None}
+            "due_ts": None, "due_label": "", "kind": "task", "done": True, "card_id": None,
+            # What the mark covers: the card's ask, not every later one in the conversation.
+            "fingerprints": list(card.get("fingerprints") or []), "asks": list(card.get("asks") or [])}
 
 
 _store: ProactiveStore | None = None

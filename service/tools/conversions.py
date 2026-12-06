@@ -176,7 +176,12 @@ def _tidy(value: float) -> str:
         if value != 0 and round(value, 10) == 0:
             # Too small for ten decimals: keep significant digits, not "0".
             return f"{value:.6g}"
-        return f"{round(value, 10):,}".rstrip("0").rstrip(".")
+        text = f"{round(value, 10):,}"
+        if "e" in text:
+            # Exponent form: stripping zeros would eat the exponent's digits
+            # ("1e+20" -> "1e+2"), and the rounding has already cut digits.
+            return f"{value:.10g}"
+        return text.rstrip("0").rstrip(".")
     return f"{value:,}" if isinstance(value, int) else str(value)
 
 
@@ -185,6 +190,16 @@ def _tidy(value: float) -> str:
 _PCT_OF_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent)\s+of\s+"
     r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)", re.I)
 _PCT_BARE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+# "64.50 + 20%" is a total with a tip: 64.50 * 1.2, as on any calculator,
+# not 64.50 + 0.2. Only a lone number or bracketed group counts as the base;
+# a percentage added to anything longer is refused rather than guessed.
+_PCT_OP = r"\s*([+-]|\bplus\b|\bminus\b)\s*"
+_PCT_ADD_RE = re.compile(
+    r"(?:^|(?<=[,(]))\s*(-?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)"
+    r"|\([^()]*\))" + _PCT_OP + r"(\d+(?:\.\d+)?)\s*(?:%|percent\b)"
+    r"(?=\s*(?:$|[,)]))", re.I)
+_PCT_ADD_UNCLEAR_RE = re.compile(
+    r"(?<=[\d)])" + _PCT_OP + r"(?:\d+(?:\.\d+)?|\.\d+)\s*(?:%|percent\b)", re.I)
 
 # People say "15 times 32" as often as "15*32", and the model relays it
 # verbatim. Rewritten BEFORE parsing rather than taught to the parser, so the
@@ -227,6 +242,13 @@ def calculate(expression: str) -> str:
 
     expr = raw.rstrip("=?").strip()
     expr = _PCT_OF_RE.sub(lambda m: f"({m.group(1)}/100)*({m.group(2).replace(',', '')})", expr)
+    expr = _PCT_ADD_RE.sub(
+        lambda m: (f"({m.group(1).replace(',', '')})"
+                   f"*(1{'-' if m.group(2).lower() in ('-', 'minus') else '+'}{m.group(3)}/100)"),
+        expr)
+    if _PCT_ADD_UNCLEAR_RE.search(expr):
+        return (f"(error: I can't tell what the percentage in {raw!r} is a percentage of. "
+                f"Write it as '20% of 155', or bracket the base: '(120+35) + 20%'.)")
     expr = _PCT_BARE_RE.sub(lambda m: f"({m.group(1)}/100)", expr)
     expr = expr.replace("×", "*").replace("÷", "/").replace("^", "**")
     expr = _WORD_OPS_RE.sub(lambda m: _WORD_OPS[m.group(0).lower()], expr)
@@ -294,7 +316,11 @@ _DATA = {"kilobyte": 1e3, "kilobytes": 1e3, "megabyte": 1e6, "megabytes": 1e6,
          "gigabyte": 1e9, "gigabytes": 1e9, "terabyte": 1e12, "terabytes": 1e12,
          "b": 1.0, "byte": 1.0, "bytes": 1.0, "kb": 1e3, "mb": 1e6, "gb": 1e9,
          "tb": 1e12, "kib": 1024.0, "mib": 1024.0 ** 2, "gib": 1024.0 ** 3,
-         "tib": 1024.0 ** 4, "bit": .125, "bits": .125}
+         "tib": 1024.0 ** 4, "bit": .125, "bits": .125,
+         "kilobit": 125.0, "kilobits": 125.0, "kbit": 125.0,
+         "megabit": 125e3, "megabits": 125e3, "mbit": 125e3,
+         "gigabit": 125e6, "gigabits": 125e6, "gbit": 125e6,
+         "terabit": 125e9, "terabits": 125e9, "tbit": 125e9}
 _SPEED = {"mps": 1.0, "m/s": 1.0, "kmh": 1 / 3.6, "km/h": 1 / 3.6,
           "kph": 1 / 3.6, "mph": .44704, "knot": .514444, "knots": .514444}
 
@@ -320,6 +346,10 @@ def _from_celsius(c: float, unit: str) -> float:
 
 
 def _norm_unit(unit: str) -> str:
+    # "Mb" is megabits and "MB" megabytes; lowercasing would merge them.
+    bits = re.fullmatch(r"([KMGT])b", (unit or "").strip())
+    if bits:
+        return bits.group(1).lower() + "bit"
     u = (unit or "").strip().lower().replace("°", " ")
     u = re.sub(r"\bdegrees?\b", " ", u)
     return re.sub(r"\s+", " ", u).strip()

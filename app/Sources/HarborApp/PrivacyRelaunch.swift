@@ -78,14 +78,31 @@ enum PrivacyRelaunch {
         return unknown || partOfMacOS
     }
 
+    /// Set with paneOpenedKey when that page is Full Disk Access's: the only switch
+    /// the live probe sees, so the only trip that arms the reopen prompt (AccessProbeMonitor).
+    static let fullDiskAccessPaneKey = "harbor.privacyPaneIsFullDiskAccess"
+
     /// Before Harbor opens a privacy page or asks for a privacy permission.
-    static func notePaneOpened(_ defaults: UserDefaults = .standard, now: Date = Date()) {
+    static func notePaneOpened(_ defaults: UserDefaults = .standard, now: Date = Date(),
+                               fullDiskAccess: Bool = false) {
         defaults.set(now.timeIntervalSince1970, forKey: paneOpenedKey)
+        defaults.set(fullDiskAccess, forKey: fullDiskAccessPaneKey)
     }
 
     /// Once a reopen is scheduled: the page has done its part.
     static func clearPaneOpened(_ defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: paneOpenedKey)
+        defaults.removeObject(forKey: fullDiskAccessPaneKey)
+    }
+
+    /// Whether the privacy page Harbor last noted was Full Disk Access's.
+    static func paneWasFullDiskAccess(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: fullDiskAccessPaneKey)
+    }
+
+    /// A System Settings path or URL for Full Disk Access's page, in either form. Pure.
+    static func isFullDiskAccessPane(_ path: String) -> Bool {
+        path.hasSuffix("?Privacy_AllFiles")
     }
 
     static func paneOpenedAt(_ defaults: UserDefaults = .standard) -> TimeInterval? {

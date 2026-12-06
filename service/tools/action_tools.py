@@ -2111,8 +2111,8 @@ def _chat_preview(args: dict) -> str:
 
 @register(
     "send_chat",
-    "Send a WhatsApp, Slack or Discord message to a picked chat; always confirmed first. `app` "
-    "required. Short `text`, in the user's voice. iMessage/SMS: send_message.",
+    "Send a WhatsApp, Slack or Discord message to a chat the user picked; always confirmed first. "
+    "`app` required. Short `text`, in the user's voice. iMessage/SMS: send_message.",
     {"type": "object",
      "properties": {
          "app": {"type": "string", "enum": ["whatsapp", "slack", "discord"]},
@@ -2121,12 +2121,7 @@ def _chat_preview(args: dict) -> str:
      },
      "required": ["app", "to", "text"]},
     category="chats_send",
-    # Retrieval keeps the text routing was validated on (PR #39), so trimming
-    # what the model reads moves no lexical rank or embedding.
-    retrieval_description=(
-        "Send a WhatsApp, Slack or Discord message to a chat the user picked; always confirmed first. "
-        "`app` required. Full text once in `text`, short, in the user's voice. iMessage/SMS is "
-        "send_message, not this."),
+    # Retrieval text: service/tools/retrieval_pins.py.
     aliases=["whatsapp Sam I'm running late", "post in the team slack channel that the build is fixed",
              "tell the discord server the game starts at eight"],
     unavailable_reason="No chat app is connected. Connect WhatsApp, Slack or Discord in "

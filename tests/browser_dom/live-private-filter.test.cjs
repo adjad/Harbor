@@ -184,3 +184,48 @@ test('path-prefixed hex tokens are still redacted and URL false positives stay r
   const grades = '92.5 88.25 91.0 77.75 80.5 99.125';
   assert.equal(F.redact(grades), grades);
 });
+
+test('dash-prefixed and unqualified "your code is" one-time codes are redacted', () => {
+  const gone = [
+    ['G-482913 is your Google verification code.', 'G-[redacted] is your Google verification code.'],
+    ['G-482913 is your Google verification code', 'G-[redacted] is your Google verification code'],
+    ['Your code is 482913', 'Your code is [redacted]'],
+    ['Your code is 482913.', 'Your code is [redacted].'],
+    ['Your code is 482 913', 'Your code is [redacted]'],
+    ['Your code is 482-913 and expires in 10 minutes', 'Your code is [redacted] and expires in 10 minutes'],
+    ['My code is 48291357', 'My code is [redacted]'],
+    ['Your code is: 482913', 'Your code is: [redacted]'],
+    ['Ref A-123456 is your booking code', 'Ref A-[redacted] is your booking code'],
+  ];
+  for (const [input, expected] of gone) assert.equal(F.redact(input), expected, input);
+  // Boundary shapes keep the result they had before.
+  const same = [
+    ['123456 is your Google verification code', '[redacted] is your Google verification code'],
+    ['Your verification code is 482913', 'Your verification code is [redacted]'],
+    ['Pages 10-12 is the code review section', 'Pages [redacted] is the code review section'],
+    ['Call 555-1234 is your pin', 'Call [redacted] is your pin'],
+    ['Is your code 482913?', 'Is your code [redacted]?'],
+    ['Version 2-482913 is your build code', 'Version [redacted] is your build code'],
+    ['Your code is 4111 1111 1111 1111', 'Your code is [redacted]'],
+    ['Your code is 4821', 'Your code is 4821'],
+    ['Your code is 48291', 'Your code is 48291'],
+    ['My code is 4821, use it at the door', 'My code is 4821, use it at the door'],
+    ['Your code is ready', 'Your code is ready'],
+    ['Your code is 12', 'Your code is 12'],
+    ['Your code is 2000 lines long', 'Your code is 2000 lines long'],
+    ['The source code is 2000 lines long', 'The source code is 2000 lines long'],
+    ['The code is 482913', 'The code is 482913'],
+    ['Model X-2024 is the code name', 'Model X-2024 is the code name'],
+    ['X-2024 is the code name', 'X-2024 is the code name'],
+    ['Your promo code is SAVE20', 'Your promo code is SAVE20'],
+    ['Your zip code is 94110', 'Your zip code is 94110'],
+    ['Your code is 1234567890123', 'Your code is 1234567890123'],
+    ['PR-1234 is your code review', 'PR-1234 is your code review'],
+    ['JIRA-1234 is your code review', 'JIRA-1234 is your code review'],
+    ['Use G-482913 as your code', 'Use G-482913 as your code'],
+    ['Unit A-12 is your classroom', 'Unit A-12 is your classroom'],
+    ['G-48 is your code', 'G-48 is your code'],
+    ['Room 101 is open', 'Room 101 is open'],
+  ];
+  for (const [input, expected] of same) assert.equal(F.redact(input), expected, input);
+});

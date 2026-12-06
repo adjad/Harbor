@@ -780,3 +780,64 @@ def test_the_data_volume_spelling_of_harbor_settings_is_still_guarded(monkeypatc
     decision = policy.decide("fs_write", {"path": target, "content": "x"}, "write_file")
     assert decision.tier != policy.Tier.ALLOW, decision.reason
     assert policy.private_read_path_hit({"path": prefix + str(home / ".ssh")}) is not None
+
+
+# ------------------------------------------- where a Linux desktop keeps secrets
+
+# Browser profiles (saved logins, cookies), the desktop keyring and the pass
+# store get the same always-ask treatment as ~/.ssh: in full access too, and a
+# standing grant cannot lift it. Listed on every platform, like ~/Library/Keychains.
+_LINUX_SECRET_STORES = [".mozilla", ".config/google-chrome", ".config/chromium",
+                        ".local/share/keyrings", ".password-store"]
+
+
+@pytest.fixture
+def invented_home(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+@pytest.mark.parametrize("full_access", [False, True])
+@pytest.mark.parametrize("store", _LINUX_SECRET_STORES)
+def test_a_read_inside_a_linux_secret_store_is_judged_like_one_inside_ssh(
+        invented_home, monkeypatch, store, full_access):
+    _mode(monkeypatch, full_access=full_access)
+    inside = f"~/{store}/profile/logins.json"
+    assert policy.credential_path_hit({"path": inside}, "read_file") == inside
+    assert policy.credential_path_hit({"path": f"~/{store}"}, "read_file") == f"~/{store}"
+    reference = policy.decide("fs_read", {"path": "~/.ssh/id_ed25519"}, "read_file")
+    decision = policy.decide("fs_read", {"path": inside}, "read_file")
+    assert decision.tier == reference.tier == policy.Tier.CONFIRM, decision.reason
+    assert "holds keys, saved sign-ins" in decision.reason
+    _mode(monkeypatch, read_only=True)
+    assert policy.decide("fs_read", {"path": inside}, "read_file").tier == policy.Tier.DENY
+
+
+@pytest.mark.parametrize("store", _LINUX_SECRET_STORES)
+def test_a_standing_grant_does_not_open_a_linux_secret_store(invented_home, monkeypatch, store):
+    _mode(monkeypatch)
+    from service.safety import grants
+    monkeypatch.setattr(grants, "check", lambda tool, args: "allow")
+    monkeypatch.setattr(grants, "is_grantable", lambda tool, args=None: True)
+    assert policy.decide("fs_read", {"path": "~/Documents/notes.txt"}, "read_file").tier == policy.Tier.ALLOW
+    decision = policy.decide("fs_read", {"path": f"~/{store}/profile/logins.json"}, "read_file")
+    assert decision.tier == policy.Tier.CONFIRM, decision.reason
+
+
+@pytest.mark.parametrize("store", _LINUX_SECRET_STORES)
+def test_a_shell_read_of_a_linux_secret_store_always_asks(invented_home, monkeypatch, store):
+    _mode(monkeypatch, full_access=True)
+    for cmd in (f"cat ~/{store}/profile/logins.json", f"ls -la $HOME/{store}"):
+        assert policy.shell_secret_hit({"cmd": cmd}) is not None, cmd
+        decision = policy.decide("shell", {"cmd": cmd}, "run_shell")
+        assert decision.tier == policy.Tier.CONFIRM and "read a secret" in decision.reason, (cmd, decision)
+
+
+@pytest.mark.parametrize("neighbour", [".mozilla-notes", ".config/google-chrome-backup", ".config/chromium-old",
+                                       ".local/share/keyrings-old", ".password-store-notes"])
+def test_a_folder_that_only_shares_a_prefix_with_a_linux_secret_store_is_not_one(invented_home, neighbour):
+    for path in (f"~/{neighbour}/readme.txt", f"~/{neighbour}"):
+        assert policy.credential_path_hit({"path": path}, "read_file") is None, path
+    assert policy.shell_secret_hit({"cmd": f"cat ~/{neighbour}/readme.txt"}) is None

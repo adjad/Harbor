@@ -21,6 +21,8 @@ import subprocess
 import tarfile
 from typing import Callable
 
+# The uv bundled in Harbor.app for the Google tools. Not the uv that runs the build itself:
+# that one is build-support/toolchain.json "uv" (bootstrap_uv.py), pinned separately.
 UV_VERSION = "0.12.23"          # released 2026-10-03
 UV_ASSET = "uv-aarch64-apple-darwin.tar.gz"
 UV_SIZE = 17044217
@@ -30,6 +32,15 @@ UV_URL = f"https://github.com/astral-sh/uv/releases/download/{UV_VERSION}/{UV_AS
 BUNDLE_DIR = "Contents/Resources/bin"
 BINARIES = ("uv", "uvx")
 _MEMBER_DIR = "uv-aarch64-apple-darwin"
+# uv is "MIT OR Apache-2.0". The release tarball holds only the two binaries, so both licence
+# texts are kept in build-support/uv-licenses (LICENSE-MIT and LICENSE-APACHE from the uv
+# repository at tag UV_VERSION), pinned here, and copied next to the app's other licences.
+LICENSE_SOURCE = Path(__file__).resolve().parent / "uv-licenses"
+LICENSE_DIR = "Contents/Resources/Licenses/uv"
+LICENSES = {
+    "LICENSE-MIT": "860e3d7a86b84e6a7012c7a635fc64df475cebc6cce34dfeb73a5982ec58176c",
+    "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+}
 _MAX_BINARY = 128 * 1024 * 1024
 
 
@@ -116,7 +127,15 @@ def stage(bundle: Path, archive: Path) -> dict:
             raise UVToolError(f"Bundle already has {BUNDLE_DIR}/{name}")
         path.write_bytes(data)
         path.chmod(0o755)
-    return {"version": UV_VERSION, "asset": UV_ASSET, "sha256": UV_SHA256, "path": BUNDLE_DIR}
+    licences = bundle / LICENSE_DIR
+    licences.mkdir(parents=True, exist_ok=True)
+    for name, sha256 in LICENSES.items():
+        source = LICENSE_SOURCE / name
+        if source.is_symlink() or not source.is_file() or _sha256(source) != sha256:
+            raise UVToolError(f"uv licence text build-support/uv-licenses/{name} is missing or changed")
+        (licences / name).write_bytes(source.read_bytes())
+    return {"version": UV_VERSION, "asset": UV_ASSET, "sha256": UV_SHA256, "path": BUNDLE_DIR,
+            "licenses": LICENSE_DIR}
 
 
 def validate(bundle: Path, record) -> None:
@@ -132,3 +151,10 @@ def validate(bundle: Path, record) -> None:
         path = target / name
         if path.is_symlink() or not path.is_file() or not (path.stat().st_mode & 0o111):
             raise UVToolError(f"Missing or non-executable bundled {name}")
+    if "licenses" in record:         # records from before the licence texts shipped have none
+        if record["licenses"] != LICENSE_DIR:
+            raise UVToolError("Bundled uv record names an unexpected licence folder")
+        for name, sha256 in LICENSES.items():
+            path = bundle / LICENSE_DIR / name
+            if path.is_symlink() or not path.is_file() or _sha256(path) != sha256:
+                raise UVToolError(f"Missing or changed uv licence text: {LICENSE_DIR}/{name}")

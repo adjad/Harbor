@@ -1047,6 +1047,36 @@ _EXACT_DAYS_RE = re.compile(
 # mode is reserved for spans genuinely too fine-grained for any bucket.
 _EXACT_DAYS_MAX = 45
 
+# A numbered span ("past 2 months", "3 years") must name a bucket exactly.
+# The bare-unit patterns in _PERIOD_WORDS match after ANY count, so without
+# this "past 2 months" fetched 1mo and "3 years" fetched 1y.
+_PERIOD_COUNT_RE = re.compile(
+    r"(?<![\w.])(\d+(?:\.\d+)?|" + "|".join(_NUM_WORDS)
+    + r")[\s-]*(day|week|month|year)s?\b")
+_PERIOD_COUNT_BUCKETS = {
+    ("day", 5): "5d", ("day", 7): "5d", ("day", 30): "1mo",
+    ("week", 1): "5d", ("week", 4): "1mo", ("week", 52): "1y",
+    ("month", 1): "1mo", ("month", 3): "3mo", ("month", 6): "6mo",
+    ("month", 12): "1y", ("month", 24): "2y", ("month", 60): "5y",
+    ("month", 120): "10y", ("year", 1): "1y", ("year", 2): "2y",
+    ("year", 5): "5y", ("year", 10): "10y",
+}
+# A span no single count can name: a number word _NUM_WORDS doesn't know
+# ("eighteen months", "twenty-one days"), a half ("one and a half years"), or
+# two units ("2 years and 6 months"). Reading only the first count or the
+# trailing digit word would answer about a different span, so these are
+# refused rather than bucketed.
+_PERIOD_UNNAMED_COUNT_RE = re.compile(
+    r"\b(?:thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen"
+    r"|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred"
+    r"|thousand|dozen|half)\b")
+_PERIOD_UNIT_RE = re.compile(r"\b(?:day|week|month|year)s?\b")
+
+
+def _unnameable_span(p: str) -> bool:
+    return bool(_PERIOD_UNNAMED_COUNT_RE.search(p)) \
+        or len(_PERIOD_UNIT_RE.findall(p)) > 1
+
 
 _YTD_RE = re.compile(r"\b(?:ytd|year[\s-]*to[\s-]*date)\b", re.I)
 
@@ -1076,6 +1106,8 @@ def _exact_days(period: str) -> int | None:
         return count if 1 <= count <= _EXACT_DAYS_MAX else None
     if p in {"last week", "past week", "one week ago"}:
         return 7
+    if _unnameable_span(p):
+        return None
     m = _EXACT_DAYS_RE.search(p)
     if not m:
         return None
@@ -1105,6 +1137,18 @@ def _norm_period(period: str) -> str | None:
         return compact
     if compact in ("1d", "today", "now", "current"):
         return None
+    if _unnameable_span(p):
+        return None
+    counted = _PERIOD_COUNT_RE.search(p)
+    if counted:
+        raw, unit = counted.group(1), counted.group(2)
+        if raw in _NUM_WORDS:
+            n = _NUM_WORDS[raw]
+        elif float(raw).is_integer():
+            n = int(float(raw))
+        else:
+            return None
+        return _PERIOD_COUNT_BUCKETS.get((unit, n))
     for pattern, token in _PERIOD_WORDS:
         if re.search(pattern, p):
             return token
@@ -1719,6 +1763,9 @@ async def _get_weather_impl(location: str, period: str = "", include: list[str] 
     if extras:
         out.extend(await _weather_extras(extras, area, resolved or place,
                                          _first(area, "country")))
+    if geo_label:
+        from service.tools.web_extras import OPEN_METEO_PLACE_ATTRIBUTION
+        out.append(f"  {OPEN_METEO_PLACE_ATTRIBUTION}.")   # the place came from its geocoder
     return "\n".join(out)
 
 

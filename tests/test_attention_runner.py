@@ -491,6 +491,27 @@ def test_messages_without_a_guid_get_distinct_ids_from_the_feed_identity():
     assert [i.id for i in items] == ["msg:fp:aaa", "msg:fp:bbb"]
 
 
+def test_feed_records_with_rfc3339_timestamps_become_items():
+    # The live feed normalizes every timestamp to a UTC RFC 3339 string.
+    from service.message_content import normalize_message_content
+    stamp = normalize_message_content({
+        "guid": "g-1", "conversation": "Ana", "sender": "Ana", "direction": "incoming",
+        "timestamp": 1790000000.0, "text": "Dinner Friday at 7pm"}).message.timestamp
+    assert isinstance(stamp, str)
+    base = {"direction": "incoming", "sender": "Ana", "conversation": "Ana", "text": "Dinner Friday at 7pm"}
+    items = live.items_from_records([
+        {**base, "identity": "fp:one", "timestamp": stamp},
+        {**base, "identity": "fp:two", "timestamp": "2026-09-21T16:13:20+02:00"},
+        {**base, "identity": "fp:three", "timestamp": 1790000000},
+        {**base, "identity": "fp:naive", "timestamp": "2026-09-21T14:13:20"},
+        {**base, "identity": "fp:junk", "timestamp": "next Friday"},
+        {**base, "identity": "fp:nan", "timestamp": float("nan")},
+        {**base, "identity": "fp:bool", "timestamp": True},
+    ])
+    assert [(i.id, i.ts) for i in items] == [
+        ("msg:fp:one", 1790000000.0), ("msg:fp:two", 1790000000.0), ("msg:fp:three", 1790000000.0)]
+
+
 def test_a_bare_number_is_masked_not_called_plain_text():
     assert live.who_label("+16505550123") == "Text from …0123"
     assert live.who_label("Mom") == "Mom" and live.who_label("") == "Text"

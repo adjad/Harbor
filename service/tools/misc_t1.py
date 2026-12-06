@@ -442,11 +442,20 @@ def harbor_capabilities(query: str = "", topic: str = "") -> str:
         # Every other answer here describes the Mac app. A question about one ability
         # ("can you send texts?") gets that ability's own sentence first.
         asked = (query or "").lower()
-        areas = (("mail", "view_emails"), ("text", "view_messages"), ("message", "view_messages"),
-                 ("calendar", "get_upcoming"), ("event", "get_upcoming"), ("remind", "add_reminder"),
-                 ("timer", "set_timer"), ("note", "search_notes"), ("contact", "lookup_contact"),
-                 ("history", "search_browser_history"), ("skill", "use_skill"))
-        said = list(dict.fromkeys(hostplatform.MAC_ONLY_TOOLS[tool] for word, tool in areas if word in asked))
+        # Whole words where a plain substring would hit "context", "text files",
+        # "prevent", "notebook" or "history essay".
+        areas = (("mail", "view_emails"),
+                 (r"\btext(?:s|ing|ed)?\b(?!\s+(?:files?|documents?|editors?)\b)", "view_messages"),
+                 ("message", "view_messages"), ("calendar", "get_upcoming"),
+                 (r"\bevents?\b", "get_upcoming"), ("remind", "add_reminder"), ("timer", "set_timer"),
+                 (r"\bnotes?\b", "search_notes"), ("contact", "lookup_contact"),
+                 # Any "history" but a school subject ("history essay", "history class").
+                 (r"\bhistory\b(?!\s+(?:essays?|tests?|class(?:es)?|homework|papers?|lessons?|exams?|"
+                  r"quiz(?:zes)?|books?|teachers?|projects?|courses?|assignments?)\b)",
+                  "search_browser_history"),
+                 ("skill", "use_skill"))
+        said = list(dict.fromkeys(hostplatform.MAC_ONLY_TOOLS[tool] for word, tool in areas
+                                  if re.search(word, asked)))
         return "\n\n".join([*said, hostplatform.LINUX_ABOUT])
     if topic in harbor_about.TOPICS:
         return harbor_about.answer(topic, query)

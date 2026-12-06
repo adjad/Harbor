@@ -663,6 +663,8 @@ async def tick(*, now: float | None = None) -> float:
         st.set_meta("last_index", "0")
         log.info("mail memory: index moved under us; refreshing")
         return gap
+    if st.meta("index_moved_key") == row["key"]:
+        st.set_meta("index_moved_key", "")    # read as itself: a later move gets its own refresh
     if len(email.body) < extract.MIN_BODY:     # inbox mail falls back to its whole text first (`_clean`)
         if facts_only:
             st.set_facts_state(row["key"], "skipped")

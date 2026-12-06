@@ -51,6 +51,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextlib
 import contextvars
 import json
 import logging
@@ -190,8 +191,15 @@ LINUX_NO_SANDBOX = ("Harbor reads documents only inside macOS's sandbox, which i
                     "on Linux yet, so this document wasn't read.")
 
 # Run the reader children under sandbox-exec (child_profile). Where a sandbox can't
-# be applied (_contained) the child runs as before and that is logged once.
+# be applied (_contained) that is logged once, and only the person's own files are read.
 CHILD_SANDBOX = True
+# Whose bytes the next reader child parses. By default someone else's: a mail attachment,
+# a Canvas or Drive download. A file or picture the person attached in Ask themselves is
+# marked with own_file(); only those are read where the reader's sandbox can't be applied.
+_OWN_FILE: contextvars.ContextVar[bool] = contextvars.ContextVar("document_child_own_file", default=False)
+NO_SANDBOX_FOR_OTHERS = ("Harbor opens files from other people only inside macOS's sandbox, which "
+                         "couldn't start just now, so this file wasn't read. Quit and reopen Harbor, "
+                         "then try again.")
 # The one folder the child of this call may write (run_attachment_child's private directory).
 _WORKDIR: contextvars.ContextVar[str | None] = contextvars.ContextVar("document_child_workdir", default=None)
 _CHILD_DEVICES = ['(literal "/dev/null")', '(literal "/dev/zero")', '(literal "/dev/stdout")',
@@ -336,10 +344,35 @@ def _self_test() -> str | None:
     return None
 
 
+@contextlib.contextmanager
+def own_file():
+    """Reader children started inside this block parse the person's own file (Ask)."""
+    token = _OWN_FILE.set(True)
+    try:
+        yield
+    finally:
+        _OWN_FILE.reset(token)
+
+
+def _already_sandboxed() -> bool:
+    """Whether this process itself runs in a macOS sandbox (Simulation QA, an App Sandbox
+    build), which every child inherits. False when it can't be told."""
+    try:
+        import ctypes
+        check = ctypes.CDLL("/usr/lib/libSystem.B.dylib").sandbox_check
+        check.restype = ctypes.c_int
+        check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+        return check(os.getpid(), None, 0) == 1
+    except Exception:  # noqa: BLE001 - unknown: treated as not sandboxed
+        return False
+
+
 def _contained(argv: list[str], workdir: str | None) -> list[str]:
     """`argv` under the reader's sandbox, or unchanged where one can't be applied: no
     sandbox-exec, Harbor itself sandboxed (Simulation QA), or a first trial child that
-    did not start under the profile. The sandbox never stops a document being read."""
+    did not start under the profile. Without the reader's sandbox, someone else's file
+    is refused (NO_SANDBOX_FOR_OTHERS) unless Harbor itself runs sandboxed; the person's
+    own file (own_file) is still read."""
     global _sandbox_ok
     from service import hostplatform
     if hostplatform.IS_LINUX:
@@ -354,13 +387,16 @@ def _contained(argv: list[str], workdir: str | None) -> list[str]:
             why = f"the sandbox self-test failed ({type(exc).__name__})"
         _sandbox_ok = why is None
         if why:
-            log.warning("%s; document readers run without a sandbox for the rest of this run", why)
+            log.warning("%s; document readers run without a sandbox for the rest of this run, "
+                        "and only for the person's own files", why)
     if _sandbox_ok:
         from service.skills.sandbox import SANDBOX_EXEC
         try:
             return [SANDBOX_EXEC, "-p", child_profile(workdir), *argv]
         except Exception:  # noqa: BLE001 - a profile that can't be built leaves today's child
             log.exception("could not build the document reader's sandbox profile")
+    if not _OWN_FILE.get() and not _already_sandboxed():
+        raise ValueError(NO_SANDBOX_FOR_OTHERS)
     return argv
 
 
@@ -639,8 +675,9 @@ async def answer_request(prompt: str, document: dict, *, client=None, model: str
     data = _decode(document.get("data"))
     if client is None or model is None:
         client, model = local_model()      # refuse before reading anything for a cloud binding
-    text, cut = await extract_async(name, data, timeout=min(_EXTRACT_TIMEOUT_S, deadline - time.monotonic()),
-                                    large=True)
+    with own_file():       # the person attached it in Ask
+        text, cut = await extract_async(name, data, timeout=min(_EXTRACT_TIMEOUT_S, deadline - time.monotonic()),
+                                        large=True)
     # The `[Pages: N]` line is a fact about the file for page picking, never content. The `[Page n]`
     # lines stay: they let the answer say which page a figure is on.
     text = large_document.without_header(text)

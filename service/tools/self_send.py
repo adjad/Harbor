@@ -25,7 +25,7 @@ _MINE = (r"(?:my\s+own\s+(?:e-?mail(?:\s+address)?|address|inbox|account|number|
 _LEAD = (r"^(?:(?:please|pls|hey|hi|ok(?:ay)?|harbor|now|just|also|then|and|so|quickly|"
          r"can|could|would|will|you|go\s+ahead\s+and|i\s+(?:want|need)\s+you\s+to)\b\s*)*")
 # "email me …", "text myself …", "send me a text …", "text my own number".
-_DIRECT = re.compile(_LEAD + _VERB + r"\s+(?:(?:it|this|that)\s+)?(?:" + _ME + "|" + _MINE + r")\b", re.I)
+_DIRECT = re.compile(_LEAD + _VERB + r"\s+(?:(?:it|this|that)\s+)?(?:" + _ME + "|(?P<mine>" + _MINE + r"))\b", re.I)
 # Words that, between the send verb and "to me", start a clause of their own:
 # a body ("that …", "saying …", "tell …"), a relative clause ("the file he
 # sent to me", "the invoice Bob sent to my email"), or another subject. The
@@ -55,8 +55,15 @@ def user_names_self(text: str) -> bool:
     # A colon after the instruction starts the message body: "Text myself: hi".
     # "Hey Harbor: email me …": a colon not after a send is not a body.
     head = _request_head(text)
-    return any(_DIRECT.match(c.strip()) or _to_me(c.strip())
+    return any(_direct(c.strip()) or _to_me(c.strip())
                for c in _CLAUSES.split(head) if c.strip())
+
+
+def _direct(clause: str) -> bool:
+    """A send verb aimed straight at me. "Text my number to Dana": "my number"
+    right before another recipient is what is sent, not where it goes."""
+    m = _DIRECT.match(clause)
+    return bool(m) and not (m.group("mine") and _LATER_RECIPIENT.match(clause[m.end():].lstrip()))
 
 
 def _to_me(clause: str) -> bool:
@@ -84,7 +91,10 @@ def typed_this_turn(handle: str) -> bool:
     if not want:
         return False
     digits = re.sub(r"\D", "", want)
-    return want in said or ("@" not in want and len(digits) >= 7 and digits in re.sub(r"\D", "", said))
+    # "925-555-0100" typed, "+19255550100" passed: the same number with its +1.
+    forms = [digits] + ([digits[1:]] if len(digits) == 11 and digits.startswith("1") else [])
+    return want in said or ("@" not in want and len(digits) >= 7
+                            and any(d in re.sub(r"\D", "", said) for d in forms))
 
 
 def _request_head(text: str) -> str:

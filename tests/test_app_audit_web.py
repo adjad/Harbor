@@ -43,8 +43,9 @@ def test_find_place_keeps_zero_coordinates_and_sorts_by_distance(monkeypatch):
            {"type": "way", "center": {"lat": 0.001, "lon": 0.0}, "tags": {"name": "Near Cafe"}}]
     _place_env(monkeypatch, els, cap)
     out = run(maps_travel.find_place("coffee", "anywhere"))
-    names = [ln.split(" — ")[0].strip() for ln in out.splitlines()[1:]]
+    names = [ln.split(" — ")[0].strip() for ln in out.splitlines()[1:-1]]
     assert names == ["Zero Cafe", "Near Cafe", "Far Cafe"]
+    assert out.splitlines()[-1] == "(© OpenStreetMap contributors)"     # ODbL attribution
     # the cap is applied after distance sorting, so the query must over-fetch
     assert "out center 25;" not in cap[0]
 
@@ -126,6 +127,80 @@ def test_ytd_is_year_to_date_not_one_year():
     assert web_tools._ytd_days("YTD", today=date(2026, 3, 1)) == 60
     assert web_tools._ytd_days("year to date", today=date(2026, 1, 1)) == 1
     assert web_tools._ytd_days("1y") is None
+
+
+@pytest.mark.parametrize("period,want", [
+    # A numbered span with no matching bucket is refused, not answered
+    # with a different span.
+    ("past 2 months", None), ("last two months", None), ("18 months", None),
+    ("past 9 months", None), ("past 3 years", None), ("last 4 years", None),
+    ("8 weeks", None), ("3 years ago", None), ("1.5 years", None),
+    # Number words past twelve, halves and two spans can't be read off one
+    # count either.
+    ("eighteen months", None), ("fifteen years", None), ("twenty years", None),
+    ("thirty-six months", None), ("twenty-one months", None),
+    ("a dozen years", None), ("one and a half years", None),
+    ("a year and a half", None), ("half a year", None),
+    ("2 years and 6 months", None), ("a year and 6 months", None),
+    ("1.0 years", "1y"),
+    # Numbered spans that name a bucket another way now find it.
+    ("twelve months", "1y"), ("the past twelve months", "1y"),
+    ("10-year", "10y"), ("5-year", "5y"), ("24 months", "2y"),
+    ("60 months", "5y"), ("52 weeks", "1y"),
+    # Unchanged.
+    ("10 years", "10y"), ("ten years", "10y"), ("5 years", "5y"),
+    ("five years", "5y"), ("2 years", "2y"), ("two years", "2y"),
+    ("2 year", "2y"), ("1 year", "1y"), ("one year", "1y"), ("a year", "1y"),
+    ("past year", "1y"), ("last year", "1y"), ("12 months", "1y"),
+    ("6 months", "6mo"), ("six months", "6mo"), ("past 6 months", "6mo"),
+    ("6 month", "6mo"), ("3 months", "3mo"), ("three months", "3mo"),
+    ("last 3 months", "3mo"), ("quarter", "3mo"), ("last quarter", "3mo"),
+    ("1 month", "1mo"), ("one month", "1mo"), ("last month", "1mo"),
+    ("a month", "1mo"), ("past month", "1mo"), ("30 days", "1mo"),
+    ("4 weeks", "1mo"), ("5 days", "5d"), ("7 days", "5d"), ("1 week", "5d"),
+    ("one week", "5d"), ("last week", "5d"), ("few weeks", "5d"),
+    ("a few weeks back", "5d"), ("weeks", "5d"), ("years", "1y"),
+    ("months", "1mo"), ("last 10 years", "10y"), ("over the last 5 years", "5y"),
+    ("1mo", "1mo"), ("3mo", "3mo"), ("1y", "1y"), ("5d", "5d"), ("max", "max"),
+    ("since 2020", None), ("90 days", None), ("365 days", None), ("1 day", None),
+])
+def test_numbered_stock_periods_match_a_bucket_or_are_refused(period, want):
+    assert web_tools._norm_period(period) == want
+
+
+@pytest.mark.parametrize("period", [
+    "twenty-one days", "twenty one days", "one week and 3 days",
+    "1 week 2 days", "one and a half weeks", "fifteen days",
+])
+def test_exact_days_refuses_a_span_it_cannot_read_whole(period):
+    assert web_tools._exact_days(period) is None
+    assert web_tools._norm_period(period) is None
+
+
+def test_exact_days_still_reads_a_single_count():
+    assert web_tools._exact_days("3 weeks") == 21
+    assert web_tools._exact_days("ten days") == 10
+    assert web_tools._exact_days("last week") == 7
+
+
+@pytest.mark.parametrize("period", [
+    "eighteen months", "one and a half years", "2 years and 6 months",
+])
+def test_get_stock_price_refuses_a_span_it_cannot_read_whole(
+        monkeypatch, period):
+    async def one(*a, **kw):
+        raise AssertionError("no history should be fetched")
+    monkeypatch.setattr(web_tools, "_one_history", one)
+    out = run(web_tools.get_stock_price(["XYZ"], period))
+    assert out.startswith("(error: unsupported stock period")
+
+
+def test_get_stock_price_refuses_a_numbered_span_with_no_bucket(monkeypatch):
+    async def one(*a, **kw):
+        raise AssertionError("no history should be fetched")
+    monkeypatch.setattr(web_tools, "_one_history", one)
+    out = run(web_tools.get_stock_price(["XYZ"], "past 2 months"))
+    assert out.startswith("(error: unsupported stock period")
 
 
 def test_get_stock_price_ytd_requests_exact_days(monkeypatch):
@@ -228,6 +303,23 @@ def test_rain_handles_null_probability(monkeypatch):
     fn = web_extras.rain_next_hours_at
     out = run(fn(1.0, 2.0, "Testville", 2)) if inspect.iscoroutinefunction(fn) else fn(1.0, 2.0, "Testville", 2)
     assert "unavailable" in out and "60% chance" in out
+    assert out.endswith("Weather data by Open-Meteo.com (CC BY 4.0).")     # CC BY 4.0 attribution
+
+
+def test_air_quality_names_open_meteo(monkeypatch):
+    async def js(url, **kw):
+        return {"current": {"us_aqi": 42, "pm2_5": 3, "pm10": 5, "ozone": 60}}
+    monkeypatch.setattr(web_extras, "_json", js)
+    out = run(web_extras.air_quality_at(1.0, 2.0, "Testville"))
+    assert out.startswith("AQI 42 (Good).") and "\n" not in out
+    assert out.endswith("Weather data by Open-Meteo.com (CC BY 4.0).")
+
+
+def test_third_party_data_services_get_a_contact_url():
+    from service.research.web import _WIKI_UA
+    for agent in (maps_travel._UA, web_extras._UA, _WIKI_UA):
+        assert "https://github.com/adjad/Harbor" in agent
+        assert "localhost" not in agent
 
 
 def test_wikipedia_summary_encodes_title_and_fences(monkeypatch):
@@ -244,7 +336,22 @@ def test_wikipedia_summary_encodes_title_and_fences(monkeypatch):
     assert urls[1].endswith("/C%23") and urls[2].endswith("/100%25")
     assert "<<<untrusted" in out
     assert out.index("A band") > out.index("<<<untrusted")
-    assert out.rstrip().endswith("<<<end untrusted " + web_tools.WEB_PAGE + ">>>")
+    # Harbor's own attribution line sits outside the fence, after it.
+    fenced, attribution = out.rstrip().rsplit("\n", 1)
+    assert fenced.endswith("<<<end untrusted " + web_tools.WEB_PAGE + ">>>")
+    assert attribution == "(Source: Wikipedia (CC BY-SA 4.0))"
+
+
+def test_wikipedia_summary_identifies_harbor_with_its_public_url(monkeypatch):
+    from service.research.web import _WIKI_UA
+    seen = []
+
+    async def js(url, headers=None, **kw):
+        seen.append(headers)
+        return {"title": "Tide", "extract": "Sea level changes."}
+    monkeypatch.setattr(web_extras, "_json", js)
+    run(web_extras.wikipedia_summary("Tide"))
+    assert seen == [{"User-Agent": _WIKI_UA, "Api-User-Agent": _WIKI_UA}]
 
 
 # --- reference_tools.world_time ---------------------------------------------

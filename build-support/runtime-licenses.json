@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "packages": {
+    "certifi": {
+      "class": "weak-copyleft",
+      "source": "https://github.com/certifi/python-certifi",
+      "note": "MPL-2.0 (CA bundle data). Shipped unmodified, as readable files in the service runtime."
+    },
+    "tqdm": {
+      "class": "weak-copyleft",
+      "source": "https://github.com/tqdm/tqdm",
+      "note": "MPL-2.0 and MIT. Pure Python, shipped unmodified as readable source in the service runtime."
+    },
+    "pyaml": {
+      "class": "unknown",
+      "source": "https://github.com/mk-fg/pretty-yaml",
+      "note": "WTFPL, a permissive licence this gate does not recognise by name. Reviewed: it places no conditions on use or redistribution. Pulled in by coremltools."
+    },
+    "tokenizers": {
+      "class": "permissive",
+      "no_licence_file": true,
+      "note": "Apache-2.0 per its package metadata; the upstream wheel ships no licence file, so the notice names it and its project address instead."
+    }
+  }
+}

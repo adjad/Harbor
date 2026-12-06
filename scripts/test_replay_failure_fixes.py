@@ -7,8 +7,9 @@ No live prompt replay or external send is part of this runner.
 Every module runs in its own process with its own disposable HOME/HARBOR_HOME.
 ``--jobs N`` (default: one per CPU) runs that many modules at once; ``--jobs 1``
 is the historical sequential, streaming run. ``--only-outside-simulation-qa``
-runs modules not covered by Simulation QA's full profile, plus the engine
-socket checks whose live branches are skipped inside its OS sandbox.
+runs modules not covered by Simulation QA's full profile, plus the socket,
+kernel-sandbox and tool checks whose live branches are skipped inside its OS
+sandbox.
 ``--log-dir DIR`` also writes each module's whole output to its own file there.
 
 Off macOS, the modules in tests/linux_skips.py are skipped with their reason
@@ -229,8 +230,10 @@ def _classify_failures(
     )
 
 
-# These modules are listed in Simulation QA, but their real-listener branches
-# skip under its network sandbox. They also need an unrestricted PR run.
+# These modules are listed in Simulation QA, but some of their real branches
+# skip under its OS sandbox: a loopback listener (no network), a kernel sandbox
+# (macOS refuses one inside another) or a tool the profile may not run. They
+# also need an unrestricted PR run.
 UNSANDBOXED_SOCKET_TESTS = frozenset({
     "tests/test_bundled_attribution.py",
     "tests/test_bundled_engine.py",
@@ -238,11 +241,21 @@ UNSANDBOXED_SOCKET_TESTS = frozenset({
     "tests/test_linux_shell_client.py",
     "tests/test_linux_shell_launcher.py",
     "tests/test_llama_server_engine.py",
+    # Loopback listeners: the engine's credential-free probe, the parent-app socket check.
+    "tests/test_bundled_engine_api.py",
+    "tests/test_harbor_reset.py",
+    # Real kernel sandboxes: run_shell's write guard, skill scopes, document children.
+    "tests/test_shell_sandbox.py",
+    "tests/test_security_fix_skill_sandbox.py",
+    "tests/test_security_fix_skill_scopes.py",
+    "tests/test_audit_document_child_sandbox.py",
+    # textutil's RTF reading.
+    "tests/test_documents.py",
 })
 
 
 def _outside_simulation_qa(tests: list[Path]) -> list[Path]:
-    """Uncovered modules plus socket branches not exercised by the sandbox.
+    """Uncovered modules plus branches the sandbox skips (UNSANDBOXED_SOCKET_TESTS).
 
     Filter once in discovery order, so membership in both groups never adds a
     second execution. Ordinary fully covered modules are still deduplicated.
@@ -366,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--only-outside-simulation-qa", action="store_true",
-        help="Run uncovered modules and supplemental unrestricted engine socket checks.",
+        help="Run uncovered modules and the checks Simulation QA's sandbox skips.",
     )
     parser.add_argument(
         "--log-dir", type=Path, default=None, metavar="DIR",

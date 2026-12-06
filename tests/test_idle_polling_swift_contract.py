@@ -65,7 +65,10 @@ def test_background_loop_asks_a_cadence_and_can_be_woken():
 
 def test_app_wires_cadence_and_wake_triggers_once():
     source = swift("AppDelegate.swift")
-    assert source.count("todayModel.startBackgroundRefresh(") == 1
+    # The launch wires the cadence; the only other start is a reset that did not
+    # run (test_refused_reset_brings_the_day_refresh_back), which reuses it.
+    assert source.count("todayModel.startBackgroundRefresh(") == 2
+    assert source.count("todayModel.startBackgroundRefresh()") == 1
     call = region(source, "todayModel.startBackgroundRefresh(", "self.observeDayRefreshTriggers()")
     assert "cadence:" in call
     assert "DayRefreshPace.interval(notchOpen: self?.model.collapsed == false" in call
@@ -83,6 +86,27 @@ def test_app_wires_cadence_and_wake_triggers_once():
     # Brief shows "Updating…" at once. Only on the service's yes, never per event.
     assert "await self.client.noteReturn()" in triggers
     assert triggers.count("refreshSoon(") == 3
+
+
+def test_refused_reset_brings_the_day_refresh_back():
+    # /resetharbor stops the loop before it asks the service. A reset that did not
+    # run (refused, or no answer and no marker) leaves Harbor running, so the loop
+    # must come back: without it refreshSoon does nothing and the notch's Day and
+    # Brief never read again this session.
+    reset = region(swift("AppDelegate.swift"), "func performHarborReset() async -> String {", "\n    }\n")
+    stop = reset.index("todayModel.stopBackgroundRefresh()")
+    ask = reset.index("await client.resetHarbor()")
+    refused = reset.index("guard reply.relaunches else {")
+    relaunch = reset.index("noteTerminating()")
+    assert stop < ask < refused < relaunch
+    branch = reset[refused:relaunch]
+    # The plain start keeps the launch's cadence and afterRefresh; a quit that began
+    # while the request was out keeps the loop stopped.
+    assert "if !shutdownStarted { todayModel.startBackgroundRefresh() }" in branch
+    assert branch.index("startBackgroundRefresh()") < branch.index("return reply.detail")
+    # A reset that did run is unchanged: nothing restarts the loop before it exits.
+    assert "startBackgroundRefresh" not in reset[relaunch:]
+    assert reset.count("startBackgroundRefresh") == 1
 
 
 def test_no_second_thirty_second_day_poller():

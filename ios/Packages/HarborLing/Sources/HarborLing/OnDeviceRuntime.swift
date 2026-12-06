@@ -8,7 +8,11 @@ import Foundation
 public protocol OnDeviceRuntime: Actor {
     var modelDirectory: URL { get }
     var isLoaded: Bool { get }
-    /// Loads weights and tokenizer from the local directory. Never touches the network.
+    /// Loaded, or a `load()` is still running (one a stopped turn began keeps going). Its weights
+    /// may already be resident, so a memory check before loading would read them as missing room.
+    var isLoadingOrLoaded: Bool { get }
+    /// Loads weights and tokenizer from the local directory. Never touches the network. A call
+    /// while a load is running waits for that one.
     func load() async throws
     /// Drops weights and clears MLX's buffer cache.
     func unload()

@@ -1,10 +1,12 @@
 """Resumable download of a pinned file, checked by size and SHA-256.
 
 Only URLs the lock names are fetched. A file is moved into place only after its
-size and digest match; a mismatch deletes the partial download and fails.
+size and digest match; a mismatch deletes the partial download and fails. One
+process at a time downloads a given file; a second one waits for it.
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -80,13 +82,48 @@ def verified(dest: Path, asset: Asset, *, full: bool = False) -> bool:
 
 def fetch(asset: Asset, dest: Path, *, allowed: Iterable[str],
           urlopen: Callable | None = None,
-          progress: Callable[[int, int], None] | None = None) -> Path:
+          progress: Callable[[int, int], None] | None = None,
+          waiting: Callable[[], None] | None = None) -> Path:
+    """`waiting` is called when another process is already downloading `dest`, before
+    this one waits for it to finish."""
     if asset.url not in frozenset(allowed):
         raise FetchError(f"refusing a download that engine.lock.json does not name: {asset.url}")
     dest = Path(dest)
     if verified(dest, asset):
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
+    fd = _lock_download(dest, waiting)
+    try:
+        # The process that held the lock may have finished the file meanwhile.
+        if verified(dest, asset):
+            return dest
+        return _fetch_locked(asset, dest, urlopen, progress)
+    finally:
+        os.close(fd)
+
+
+def _lock_download(dest: Path, waiting: Callable[[], None] | None) -> int:
+    """Two processes appending to one .partial file ruin it, so the download runs under
+    an exclusive lock on <model>.lock. The lock file stays behind (empty): removing it
+    while another process waits on it would let a third lock a new file at the same
+    path, and both would download at once."""
+    fd = os.open(dest.with_name(dest.name + ".lock"),
+                 os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if waiting:
+                waiting()
+            fcntl.flock(fd, fcntl.LOCK_EX)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _fetch_locked(asset: Asset, dest: Path, urlopen: Callable | None,
+                  progress: Callable[[int, int], None] | None) -> Path:
     partial = dest.with_name(dest.name + ".partial")
     have = partial.stat().st_size if partial.exists() else 0
     if have > asset.size:

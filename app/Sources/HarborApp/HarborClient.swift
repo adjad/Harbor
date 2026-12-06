@@ -673,12 +673,141 @@ final class HarborClient {
     // the same tool+target stops asking), or "never" (record a standing block).
     // See service/safety/grants.py — some tools, notably sending mail and
     // messages, refuse a standing grant and always re-ask regardless.
-    /// True once the service took the answer (2xx). A transport error is tried once
-    /// more; a refusal is not (swarm #10: the answer used to be fire-and-forget, so a
-    /// lost POST left the turn waiting out the service's 300 s confirm timeout).
+    /// What became of an approval answer.
+    enum ApprovalDelivery: Equatable {
+        /// The request that raised the card took it.
+        case delivered
+        /// The service answered that no running request holds that action (its
+        /// turn ended, or the service restarted), on the first try or on a retry
+        /// after a first try that never connected: no answer can reach it now, and
+        /// this one didn't. For a card an earlier Allow left unanswered it reads as
+        /// `.unconfirmed` instead (approvalDelivery(_:earlierAllowUnanswered:)).
+        case ended
+        /// No request is waiting on the action any more, but a reply was lost
+        /// before the service said so: this answer's first try (a timeout while
+        /// the model is busy, a connection lost mid-request), or an earlier Allow
+        /// for the same card (`.noReply`). That answer most likely got there, so an
+        /// allowed action may already have run. Never "nothing was done", and
+        /// never offered again.
+        case unconfirmed
+        /// The service refused it (a 4xx or 5xx: its approve route refuses before
+        /// it takes an answer), or no try ever connected: it never arrived, and the
+        /// card can be answered again.
+        case lost
+        /// No reply came to a try that may have reached the service, and no later
+        /// reply settled it. The card can be answered again, but the service may
+        /// still take this answer, and an allowed action then runs; the card
+        /// remembers that (OverlayModel.Pending.allowMayHaveLanded).
+        case noReply
+    }
+
+    /// The service's reply to an approval. A 2xx is delivered unless its body says
+    /// `"ok": false` (service/main.py approve: "no pending action for that id").
+    nonisolated static func approvalDelivery(status: Int, body: Data) -> ApprovalDelivery {
+        guard (200..<300).contains(status) else { return .lost }
+        let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+        return (obj?["ok"] as? Bool) == false ? .ended : .delivered
+    }
+
+    /// Whether a try that threw may still have reached the service. Only a
+    /// connection that never opened provably delivered nothing (as for a draft text,
+    /// draftSendLost); a timeout or a connection lost mid-request may follow the
+    /// service taking the request.
+    nonisolated static func mayHaveReachedService(_ error: Error) -> Bool {
+        (error as? URLError)?.code != .cannotConnectToHost
+    }
+
+    /// What the reply read means, given what became of the tries that threw before
+    /// it (`reply` nil: every try threw). The service resolves an action once
+    /// (service/agent/approver.py resolve), so a retry can never run it twice, but
+    /// its "no pending action" after a try that may have reached the service is no
+    /// proof nothing ran: the lost reply may have followed the service taking the
+    /// answer. Nor is a refusal of the retry proof that try was never taken. Tries
+    /// that never connected (mayHaveReachedService) change nothing.
+    nonisolated static func approvalDelivery(_ reply: ApprovalDelivery?,
+                                             thrownTryMayHaveLanded: Bool) -> ApprovalDelivery {
+        guard let reply else { return thrownTryMayHaveLanded ? .noReply : .lost }
+        guard thrownTryMayHaveLanded else { return reply }
+        switch reply {
+        case .ended: return .unconfirmed
+        case .lost: return .noReply
+        case .delivered, .unconfirmed, .noReply: return reply
+        }
+    }
+
+    /// A reply for a card that an earlier Allow left unanswered (`.noReply`): the
+    /// service may have taken that Allow since and run the action, so its "no
+    /// pending action" now is no proof nothing ran, whatever this answer was.
+    nonisolated static func approvalDelivery(_ delivery: ApprovalDelivery,
+                                             earlierAllowUnanswered: Bool) -> ApprovalDelivery {
+        delivery == .ended && earlierAllowUnanswered ? .unconfirmed : delivery
+    }
+
+    /// Whether a card that comes back (`.lost`, `.noReply`) may already have had an
+    /// Allow taken: it had before, or this answer was an Allow that got no reply at
+    /// all. A refusal the service answered never took it, and a Deny runs nothing.
+    nonisolated static func allowMayHaveLanded(before: Bool, approved: Bool,
+                                               after delivery: ApprovalDelivery) -> Bool {
+        before || (approved && delivery == .noReply)
+    }
+
+    /// Sends the approval answer at most twice (readWithOneRetry) and reads it with
+    /// approvalDelivery(_:thrownTryMayHaveLanded:).
+    nonisolated static func approvalWithOneRetry(pause: TimeInterval = 0.5,
+                                                 _ send: () async throws -> ApprovalDelivery) async -> ApprovalDelivery {
+        var thrownTryMayHaveLanded = false
+        let reply: ApprovalDelivery? = await readWithOneRetry(pause: pause) {
+            do {
+                return try await send()
+            } catch {
+                // A try that never connected delivered nothing; any other may have.
+                if mayHaveReachedService(error) { thrownTryMayHaveLanded = true }
+                throw error
+            }
+        }
+        return approvalDelivery(reply, thrownTryMayHaveLanded: thrownTryMayHaveLanded)
+    }
+
+    /// Ask's line once no request is waiting on the card (`.ended`, `.unconfirmed`);
+    /// nil when the answer was delivered or can be given again. `approved` is true
+    /// for any card an Allow went out for, this answer's or an earlier unanswered one.
+    nonisolated static func approvalGoneNotice(_ delivery: ApprovalDelivery, approved: Bool) -> String? {
+        switch delivery {
+        case .ended: return "That request had already ended, so nothing was done."
+        case .unconfirmed: return approved ? approvalMayHaveRun : approvalDeclineSlow
+        case .delivered, .lost, .noReply: return nil
+        }
+    }
+
+    /// An allow whose reply was lost, then found nothing waiting: like a draft text
+    /// that may have gone out (draftMayHaveSent), it is never called failed and the
+    /// card never comes back for a second tap.
+    static let approvalMayHaveRun = "Harbor's service didn't answer in time. Your answer may already have been taken, so the action may have run. Check before asking again."
+
+    /// A decline runs nothing, whichever try took it.
+    static let approvalDeclineSlow = "Harbor's service was slow to answer, but nothing was done."
+
+    /// A later answer on a card whose earlier Allow got no reply, when the service
+    /// then says nothing is waiting: the earlier Allow is the one that may have
+    /// been taken, not this answer.
+    static let approvalEarlierAllowMayHaveRun = "Your earlier Allow may already have gone through, so the action may have run. Check before asking again."
+
+    /// An Allow that got no reply at all: the service may still take it and run the
+    /// action, so the card that comes back never says the answer didn't arrive.
+    static let approvalNoReply = "Harbor's service didn't answer. Your Allow may still go through, so the action may run. Check before answering again."
+
+    /// What Ask says when the card comes back to be answered again.
+    nonisolated static func approvalBackNotice(_ delivery: ApprovalDelivery, allowMayHaveLanded: Bool) -> String {
+        delivery == .noReply && allowMayHaveLanded ? approvalNoReply : "Harbor didn't get that answer. Try again."
+    }
+
+    /// `.delivered` once the request that raised the card took the answer. A
+    /// transport error is tried once more; a refusal is not (swarm #10: the answer
+    /// used to be fire-and-forget, so a lost POST left the turn waiting out the
+    /// service's 300 s confirm timeout).
     @discardableResult
     func approve(sessionId: String, actionId: String, approved: Bool,
-                 scope: String = "once", requestId: String = "") async -> Bool {
+                 scope: String = "once", requestId: String = "") async -> ApprovalDelivery {
         var req = URLRequest(url: Self.baseURL.appendingPathComponent("agent/approve"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -690,25 +819,33 @@ final class HarborClient {
         if !requestId.isEmpty { body["request_id"] = requestId }
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         req.timeoutInterval = 10
-        return await Self.postWithOneRetry {
-            let (_, response) = try await URLSession.shared.data(for: req)
-            return (response as? HTTPURLResponse)?.statusCode ?? 0
+        return await Self.approvalWithOneRetry {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            return Self.approvalDelivery(status: (response as? HTTPURLResponse)?.statusCode ?? 0, body: data)
         }
     }
 
     /// Runs `send` and reports a 2xx; a thrown (transport) error is tried once more
-    /// after `pause`. Used by the approval answer.
+    /// after `pause`.
     nonisolated static func postWithOneRetry(pause: TimeInterval = 0.5,
                                              _ send: () async throws -> Int) async -> Bool {
+        guard let status = await readWithOneRetry(pause: pause, send) else { return false }
+        return (200..<300).contains(status)
+    }
+
+    /// Runs `send` and returns what it read; a thrown (transport) error is tried
+    /// once more after `pause`, and nil means both tries threw. Used by the
+    /// approval answer, whose reply body counts as well as its status.
+    nonisolated static func readWithOneRetry<Reply>(pause: TimeInterval = 0.5,
+                                                    _ send: () async throws -> Reply) async -> Reply? {
         for attempt in 0..<2 {
             do {
-                let status = try await send()
-                return (200..<300).contains(status)
+                return try await send()
             } catch {
                 if attempt == 0 { try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000)) }
             }
         }
-        return false
+        return nil
     }
 
     // Send the exact text the user reviewed in Harbor's editable draft card.
@@ -719,18 +856,44 @@ final class HarborClient {
     /// in the failure style.
     static let quietNotDelivered = "Not delivered"
 
+    /// The draft card's line for a text that may have gone out: the service said
+    /// Messages didn't confirm it, or its answer never came. It is never "failed",
+    /// and the card never offers that send again (a second tap would text them
+    /// twice). ChatDraft.mayHaveSentLine is the same line.
+    static let draftMayHaveSent = "It may have gone out. Check Messages before sending again."
+
+    /// The draft send's answer, read. The service's "unknown" may have gone out.
+    static func draftSendOutcome(status: Int, body: Data) -> (ok: Bool, result: String) {
+        guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+        else { return draftSendLost(nil) }
+        if obj["status"] as? String == "unknown" {
+            return (false, "Messages didn't confirm the text. " + draftMayHaveSent)
+        }
+        let result = obj["result"] as? String ?? "The message was not sent."
+        return (status == 200 && (obj["ok"] as? Bool ?? false), result)
+    }
+
+    /// No readable answer from the service. Only a connection that never opened
+    /// provably sent nothing; a timeout or a lost reply may follow a send.
+    static func draftSendLost(_ error: Error?) -> (ok: Bool, result: String) {
+        if (error as? URLError)?.code == .cannotConnectToHost {
+            return (false, "Harbor could not reach the message service. Nothing was sent.")
+        }
+        return (false, "Harbor's message service didn't answer. " + draftMayHaveSent)
+    }
+
     func sendMessageDraft(to: String, text: String) async -> (ok: Bool, result: String) {
         var req = URLRequest(url: Self.baseURL.appendingPathComponent("assistant/send_message_draft"))
         req.httpMethod = "POST"
         req.timeoutInterval = 60
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["to": to, "text": text])
-        guard let (data, response) = try? await URLSession.shared.data(for: req),
-              let http = response as? HTTPURLResponse,
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return (false, "Harbor could not reach the message service.") }
-        let result = obj["result"] as? String ?? "The message was not sent."
-        return (http.statusCode == 200 && (obj["ok"] as? Bool ?? false), result)
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            return Self.draftSendOutcome(status: (response as? HTTPURLResponse)?.statusCode ?? 0, body: data)
+        } catch {
+            return Self.draftSendLost(error)
+        }
     }
 
     // Unload all resident models from oMLX to free memory/power. True only when

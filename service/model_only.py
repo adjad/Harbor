@@ -266,17 +266,59 @@ _DAY_PLAN = re.compile(
     r"|\bmy\s+plans?\s+(?:for|on|this|next|today|tomorrow|tonight)\b"
     r"|\bwhat(?:['’]?s| is)\s+(?:up|on|going\s+on|happening|planned)\s+(?:for\s+|on\s+)?" + _WHEN,
     re.I)
+# "Add buy milk to my to-do list", "Clear my todo list": a request that changes
+# the list, said as the sentence's own verb. It is not a question about the day.
+_TODO_WRITE = re.compile(
+    r"(?:^|[.!?;]\s+)\W*(?:(?:please|pls|ok(?:ay)?|hey\s+harbor|harbor|and|also|now|then|just)[,\s]+)*"
+    r"(?:(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+)?|go\s+ahead\s+and\s+|i\s+(?:need|want)\s+you\s+to\s+)?"
+    r"(?:(?P<verb>add(?!\s+up\b)|put|append|stick|pop|jot(?:\s+down)?|write\s+down|include|save)\b"
+    r"(?P<what>[^.?!\n]{0,80}?)\b(?P<prep>to|on|onto|in|into)\s+"
+    r"|(?:remove|delete|take|cross|strike|check|tick|drop|erase|scratch|clear)\b[^.?!\n]{0,80}?\b(?:off(?:\s+of)?|from)\s+"
+    r"|(?:check|tick|cross)\s+off\b[^.?!\n]{0,80}?\b(?:on|in)\s+"
+    r"|mark\b[^.?!\n]{0,80}?\b(?:done|complete[d]?|finished|checked\s+off)\s+(?:on|in)\s+"
+    r"|(?:clear|empty|wipe|erase|delete|reset)\s+(?:out\s+)?)"
+    r"my\s+(?:to-?do|todo)s?(?:\s+list)?\b", re.I)
+# "Add what's on my to-do list to my calendar", "Write down everything on my
+# to-do list", "Put the stuff on my to-do list in order": the list is where the
+# things are, not where they go, so the sentence still reads the list.
+_TODO_THERE = re.compile(r"(?:['’]s|\b(?:is|are|was|were|left))$", re.I)
+_TODO_ALL = re.compile(r"(?:(?:all\s+(?:of\s+)?)?the\s+)?(?:what|whatever|everything|anything|all|stuff|items?|things?)",
+                       re.I)
+_TODO_ELSEWHERE = re.compile(r"\s+(?:in(?:to)?|on(?:to)?|to)\b", re.I)
+
+
+def _todo_change(match: re.Match) -> str:
+    """A blank in place of a change to the to-do list; the words unchanged
+    when the list is only where the things named are."""
+    prep = (match.group("prep") or "").lower()
+    if match.group("verb") and prep in ("on", "in"):
+        what = match.group("what").strip()
+        if _TODO_THERE.search(what):
+            return match.group(0)
+        if _TODO_ALL.fullmatch(what):
+            # "Put everything on my to-do list" puts it there; with another
+            # place after the list ("… in order", "… on my calendar") it reads it.
+            putting = re.match(r"put|stick|pop", match.group("verb"), re.I)
+            if not putting or _TODO_ELSEWHERE.match(match.string, match.end()):
+                return match.group(0)
+    return " "
+
+
+def _asks_day_plan(text: str) -> bool:
+    # What is left once a change to the to-do list is set aside may still ask
+    # about the day ("Add milk to my to-do list and plan my day").
+    return bool(_DAY_PLAN.search(_TODO_WRITE.sub(_todo_change, normalize_day_words(text))))
 
 
 def day_plan_question(prompt: str, previous: str = "") -> bool:
     """"What should I do today?", "what's on friday?" and their paraphrases:
     one get_my_day_plan read answers it better than four separate source
     reads. A bare follow-up ("and saturday?") counts when the previous user
-    prompt was one."""
-    if _DAY_PLAN.search(normalize_day_words(prompt)):
+    prompt was one. A change to the to-do list is not one."""
+    if _asks_day_plan(prompt):
         return True
     return bool(previous and _DAY_FOLLOWUP.match(normalize_day_words(prompt).strip())
-                and _DAY_PLAN.search(normalize_day_words(previous)))
+                and _asks_day_plan(previous))
 
 
 # Misspellings of "tomorrow" seen in real prompts ("what is up for tommorow"
@@ -410,6 +452,18 @@ _CLAIM_LEAD = re.compile(
 # "I'll add…") never matches the claim patterns in the first place.
 _CLAIM_HEDGE = re.compile(r"\?|\b(?:not|never|nothing|n't)\b|n't\b|^(?:if|once|when|whenever|after)\b",
                           re.I)
+# What a first-person claim says was sent or set can itself be negative ("I've
+# texted Dana that you can't make it tonight"): only a negation right after
+# the verb takes that claim back ("I've sent nothing", "I've set none up").
+_CLAIM_NEGATED = re.compile(r"\s+(?:up\s+)?(?:not|never|nothing|none|no|no\s+one|nobody)\b", re.I)
+
+
+def _claim_hedged(body: str) -> bool:
+    """_CLAIM_HEDGE, except a negation inside what a first-person claim says."""
+    if not _CLAIM_HEDGE.search(body):
+        return False
+    claim = _CLAIM_I.search(body)
+    return claim is None or "?" in body or bool(_CLAIM_NEGATED.match(body, claim.end()))
 _CLAIM_BACKREF = re.compile(r"\b(?:earlier|already|before|previously|last\s+time|yesterday|this\s+morning|"
                             r"a\s+(?:moment|minute|while)\s+ago)\b", re.I)
 _CLAIM_PREFIX = re.compile(r"^\s*(?:\*\*)?(?:(?:ok(?:ay)?|sure|great|got\s+it|alright|perfect|done|yes|yep|"
@@ -441,7 +495,7 @@ def claimed_effect(text: str) -> EffectClaim | None:
             body = _CLAIM_PREFIX.sub("", sentence).strip().strip("*").strip()
             if re.fullmatch(r"(?:done|all\s+set)\s*[.!]*", sentence.strip().strip("*"), re.I):
                 body = "done"
-            if body and not _CLAIM_HEDGE.search(re.sub(r"\bdo\s+not\s+disturb\b", "", body, flags=re.I)):
+            if body and not _claim_hedged(re.sub(r"\bdo\s+not\s+disturb\b", "", body, flags=re.I)):
                 first = bool(_CLAIM_I.search(body))
                 if first or (lead and _CLAIM_LEAD.search(body)):
                     return EffectClaim(sentence.strip(), bool(_CLAIM_BACKREF.search(sentence)), first)
@@ -499,12 +553,12 @@ ASK_CAPABILITY_HINT = (
     "⌥Space; to ask out loud press ⌥⇧Space or click the mic in Ask (Harbor has its "
     "own voice input; never send the user to Siri).\n"
     "Connecting Google (Gmail and Google Calendar), when asked: answer with ALL of "
-    "these, in 3 short sentences: (1) open the notch, then Quick Settings (the gear) > "
-    "Google > Connect Google, and sign in in the browser; (2) Harbor reads Gmail and "
-    "Google Calendar read-only and builds your to-dos in about a minute; (3) "
-    "to remove it later, open Settings → Google in the Harbor window (⌘, or right-click the "
-    "menu bar icon, then Settings…) and choose \"Disconnect & erase\", which removes the "
-    "account and everything Harbor derived from it. Never say it cannot be done."
+    "these, in 3 short sentences: (1) open Settings › Privacy (the gear in the notch, ⌘, or "
+    "right-click the menu bar icon, then Settings…), choose Sign in with Google, and sign in "
+    "in the browser; (2) Harbor reads Gmail and "
+    "Google Calendar and builds your to-dos in about a minute; (3) "
+    "to remove it later, choose \"Disconnect & erase\" next to the account in Settings › Privacy, "
+    "which removes the account and everything Harbor derived from it. Never say it cannot be done."
 )
 
 # Harbor's own reports, in the order a self-question should reach for them: each
@@ -632,7 +686,7 @@ def claimed_write(text: str) -> str:
             body = _CLAIM_PREFIX.sub("", sentence).strip().strip("*").strip()
             if body and _WRITE_PROGRESS.search(body) and not _PROGRESS_HEDGE.search(body):
                 return sentence.strip()
-            if not body or _CLAIM_HEDGE.search(body) or _WRITE_MODAL.search(body):
+            if not body or _claim_hedged(body) or _WRITE_MODAL.search(body):
                 continue
             if _CLAIM_I.search(body) or _CLAIM_LEAD.search(body) or _WRITE_PASSIVE.search(body):
                 return sentence.strip()
@@ -747,8 +801,9 @@ def typed_reminder_hint(args: dict) -> str:
 # ("Reply to Dana"), and the answer was that nothing was found. The sender's
 # name is the search; the newest email from them is the one to answer.
 _REPLY_VERB = r"(?:reply|respond|write\s+back|answer)"
-_REPLY_WHO = (r"((?-i:[A-Z][\w.-]*(?:\s+[A-Z][\w.-]*)?)|(?:my\s+)?(?:mom|mum|dad|mother|father|sister|brother|"
-              r"boss|manager|professor|prof|teacher|landlord|roommate|wife|husband|partner|girlfriend|boyfriend))")
+_REPLY_RELATION = (r"(?:mom|mum|dad|mother|father|sister|brother|"
+                   r"boss|manager|professor|prof|teacher|landlord|roommate|wife|husband|partner|girlfriend|boyfriend)")
+_REPLY_WHO = rf"((?-i:[A-Z][\w.-]*(?:\s+[A-Z][\w.-]*)?)|(?:my\s+)?{_REPLY_RELATION})"
 _REPLY_NEWEST = r"(?:(?:last|latest|most\s+recent|recent|newest)\s+)?"
 _EMAIL_REPLY = re.compile(
     rf"\b{_REPLY_VERB}\s+(?:to\s+)?{_REPLY_WHO}'s\s+{_REPLY_NEWEST}e-?mail\b"
@@ -807,20 +862,47 @@ EMAILS_TO_ANSWER_HINT = (
 )
 
 
+_EMAIL_ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def _found_person(query: str) -> bool:
+    """The search names one person exactly: an email address, or a saved
+    contact's whole name (what lookup_contact gives for "Mom")."""
+    query = query.strip()
+    if _EMAIL_ADDRESS.fullmatch(query):
+        return True
+    try:
+        from service.tools.imessage_tools import find_contacts
+        return any(str(m.get("name") or "").casefold() == query.casefold() for m in find_contacts(query))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def reply_search_args(args: dict, sender: str) -> dict:
     """view_emails arguments for a reply turn: the search is the sender's name
-    when the model searched for the instruction's words or for nothing."""
+    when the model searched for the instruction's words or for nothing. "My
+    boss" is no name the mail shows, so a search by the person the model found
+    (their email address or saved contact name) stays."""
     query = str((args or {}).get("query") or "")
     if query and sender.casefold() in query.casefold() and not _REPLY_WORDS.search(query):
+        return args
+    if query and re.fullmatch(_REPLY_RELATION, sender, re.I) and _found_person(query):
         return args
     return {**(args or {}), "query": sender}
 
 
 def email_reply_hint(sender: str) -> str:
+    answer = ("take its Message-ID and call reply_to_email with that message_id and the reply text in `body`, "
+              "written as the user would send it.")
+    if re.fullmatch(_REPLY_RELATION, sender, re.I):
+        return (f"REPLY TO AN EMAIL: \"{sender}\" is who they are to the user, not the name their mail shows. "
+                f"First call lookup_contact with name=\"{sender}\", then call view_emails with query set to the "
+                "full name or the email address it gives. Only if no contact matches, call view_emails with "
+                f"query=\"{sender}\". The newest email from that person is the one to answer: {answer} "
+                "Never say nothing was found before searching.")
     return (f"REPLY TO AN EMAIL: first call view_emails with query=\"{sender}\" (the sender's name only, "
             f"never the words of the instruction). The newest email from {sender} is the one to answer: "
-            "take its Message-ID and call reply_to_email with that message_id and the reply text in `body`, "
-            "written as the user would send it. Never say nothing was found before searching by the name.")
+            f"{answer} Never say nothing was found before searching by the name.")
 
 
 # --- A tool call written as plain text in an answer -------------------------
@@ -909,6 +991,8 @@ def own_switch_request(prompt: str) -> bool:
     text = " ".join((prompt or "").replace("’", "'").split())
     if not text or len(text) > 400 or _OWN_STATE_QUESTION.search(text):
         return False
+    if relayed := _OWN_RELAY.match(text):
+        text = text[relayed.end():]  # what is passed on, reminded or noted is not for Harbor
     named = _OWN_OTHER_ACCESS.sub(" ", text)
     return bool(_OWN_NAMED_REQUEST.search(named) or _OWN_ACT_REQUEST.search(text)
                 or _OWN_STANDING_REQUEST.search(text))
@@ -916,8 +1000,9 @@ def own_switch_request(prompt: str) -> bool:
 
 _OWN_THING = (r"(?:full\s+access|view[-\s]only|read[-\s]only\s+mode|demo\s+mode|act(?:ing)?\s+for\s+(?:you|me)"
               r"|always[-\s]allow\w*|standing\s+rule|without\s+asking|auto[-\s]?(?:approv\w+|send\w*))")
-_OWN_DID = (r"(?:\bi(?:'ve|\s+have)?(?:\s+(?:just|now|also|already))?\s+(?:turned|switched|enabled|disabled|activated"
-            r"|allowed|set|granted|updated|changed|added|saved|stopped|started|put|given)\b"
+_OWN_I_DID = (r"\bi(?:'ve|\s+have)?(?:\s+(?:just|now|also|already))?\s+(?:turned|switched|enabled|disabled|activated"
+              r"|allowed|set|granted|updated|changed|added|saved|stopped|started|put|given)\b")
+_OWN_DID = (rf"(?:{_OWN_I_DID}"
             r"|\b(?:is|are)\s+now\s+(?:on|off|enabled|disabled|active|allowed|set|in\s+place)\b"
             r"|\b(?:has|have)\s+been\s+(?:turned|switched|enabled|disabled|activated|allowed|set|granted|saved)\b"
             r"|\b(?:both|all)\s+(?:are|of\s+(?:those|them)\s+are)\s+(?:now\s+)?(?:on|enabled|set)\b)")
@@ -929,6 +1014,26 @@ _OWN_CLAIM = re.compile(rf"{_OWN_DID}[^.?!\n]{{0,80}}\b{_OWN_THING}|\b{_OWN_THIN
 _OWN_CLAIM_HEDGE = re.compile(
     r"\?|\b(?:can't|cannot|can\s+not|couldn't|unable|not|never|nothing|haven't|hasn't|didn't)\b"
     r"|^(?:if|once|when|whenever|after|to)\b", re.I)
+# What a message or someone else said, passed on ("Dana's email says full access
+# has been granted to the folder", "IT replied: your full access is now enabled").
+_OWN_REPORTED = re.compile(
+    r"\b(?:e-?mail|message|text|reply|note|letter)\b[^.?!\n]{0,40}?\b(?:says?|said|states?|stated|reads?"
+    r"|mentions?|mentioned|confirms?|confirmed)\b"
+    r"|(?:(?-i:\b(?!I\b)[A-Z][\w.'-]*)|\bthey|\bhe|\bshe)\s+(?:replied|wrote|responded|answered|says|said)"
+    r"\s*(?::|\bthat\b)|\baccording\s+to\b", re.I)
+_OWN_I_CLAIM = re.compile(rf"{_OWN_I_DID}[^.?!\n]{{0,80}}\b{_OWN_THING}", re.I)
+# "Your email says thanks, and full access has been turned on": a new clause
+# after the report is Harbor speaking again.
+_OWN_NEW_CLAUSE = re.compile(r";|,\s*(?:and|but|so)\b", re.I)
+
+
+def _passed_on(body: str, claim: re.Match) -> bool:
+    """The switch clause passes on what a message or another person said,
+    framed just before it, and Harbor says nothing of its own doing ("I've turned on…")."""
+    frames = [m for m in _OWN_REPORTED.finditer(body) if m.start() < claim.start()]
+    if not frames or _OWN_I_CLAIM.search(body):
+        return False
+    return not _OWN_NEW_CLAUSE.search(body, frames[-1].end(), claim.start())
 
 
 def own_switch_claim(text: str) -> bool:
@@ -942,7 +1047,8 @@ def own_switch_claim(text: str) -> bool:
                 continue
             if _OWN_PROMISE.search(body):
                 return True
-            if _OWN_CLAIM.search(body) and not _OWN_CLAIM_HEDGE.search(body):
+            claim = _OWN_CLAIM.search(body)
+            if claim and not _OWN_CLAIM_HEDGE.search(body) and not _passed_on(body, claim):
                 return True
     return False
 
@@ -1204,6 +1310,20 @@ COMPOSE_ONLY_FORBIDDEN_CATEGORIES = frozenset({
 _CHANNEL_LEAD = r"^\W*(?:(?:please|pls|hey\s+harbor|harbor|ok(?:ay)?|can\s+you|could\s+you|quickly|just)[,\s]+)*"
 _EMAIL_SOMEONE = re.compile(_CHANNEL_LEAD + r"(?:send\s+(?:an?\s+)?e-?mail\s+to|e-?mail)\s+\w", re.I)
 _TEXT_SOMEONE = re.compile(_CHANNEL_LEAD + r"(?:send\s+(?:a\s+)?(?:text|i?message)\s+to|text|i?message)\s+\w", re.I)
+# own_switch_request: the message passed on to someone ("Tell mom to stop
+# asking me for money", "Text Jake: don't ask me again"), a reminder ("Remind
+# me to always allow 20 minutes") or a note, up to the end of its first clause.
+# "Tell Harbor to stop asking me" ("it", "the app", "my assistant") is for
+# Harbor ("Email IT ..." is the IT desk), and anything after the clause ("Text
+# Dana: late, and always allow texts to her") is still read.
+_OWN_RELAY = re.compile(
+    _CHANNEL_LEAD + r"(?:(?:text|i?message|e-?mail|tell|ask|reply\s+to|send\s+(?:an?\s+)?(?:text|i?message|e-?mail)\s+to)\s+"
+    r"(?!(?:me|myself|you|yourself|u|harbor|(?-i:[iI]t)|(?:this|the)\s+app|(?:my|the|this)\s+assistant|"
+    r"messages?|texts?|e-?mails?)\b)[\w'-]+(?:\s+(?!without\b)[\w'-]+){0,3}?"
+    r"(?::|\s+(?:that|to|saying|asking)\b)"
+    r"|remind\s+me\s+(?:to|that)\b|(?:add|make|create|write|take|save)\s+(?:a|an|the)?\s*(?:note|reminder)"
+    r"(?::|\s+(?:that|to|saying)\b))"
+    r"[^.?!;\n]*?(?=[.?!;\n]|,?\s+(?:and|also|then|plus)\b|$)", re.I)
 _EMAIL_WORD = re.compile(r"\be-?mail\w*|\bmail\b|\binbox\b", re.I)
 _TEXT_WORD = re.compile(r"\btext\w*|\bi?messag\w+|\bsms\b", re.I)
 
@@ -1299,10 +1419,22 @@ PERSONAL_SOURCE_TOOLS = frozenset({
 })
 
 
+# What a local engine's 400 body says when the prompt is too big: oMLX's prefill
+# memory guard, oMLX's context overflow (0.7.3 and earlier wording), and
+# llama-server's (the Linux build).
+_SIZE_REFUSAL = re.compile(
+    r"prefill_memory_(?:exceeded|aborted)|context_length_exceeded|maximum context length"
+    r"|exceeds max context window|exceed_context_size|exceeds the available context size", re.I)
+
+
 def guard_rejection(exc: BaseException) -> bool:
     """A local-engine refusal of the prompt's SIZE: oMLX answers its prefill
-    memory guard and context overflows with HTTP 400. The streamed body is not
-    readable here, so any 400 from the managed engine counts."""
+    memory guard and context overflows, and llama-server its context overflow,
+    with HTTP 400. The client reads a streamed error body before raising
+    (OMLXClient._check_stream_response), so a 400 whose body gives another
+    reason (a request the engine could not parse) is an ordinary error. A
+    cloud 400 has no body (SanitizedHTTPStatusError), nor does one whose body
+    could not be read: the status is all there is, and it counts."""
     try:
         import httpx
     except Exception:  # noqa: BLE001
@@ -1310,9 +1442,15 @@ def guard_rejection(exc: BaseException) -> bool:
     if not isinstance(exc, httpx.HTTPStatusError):
         return False
     try:
-        return exc.response.status_code == 400
+        if exc.response.status_code != 400:
+            return False
     except Exception:  # noqa: BLE001
         return False
+    try:
+        body = exc.response.text
+    except Exception:  # noqa: BLE001 - an unread body says nothing either way
+        return True
+    return not body.strip() or bool(_SIZE_REFUSAL.search(body))
 
 
 # --- text clean-up -----------------------------------------------------------
@@ -1547,14 +1685,20 @@ def calendar_first(prompt: str) -> bool:
 # request. It names no owner, but nobody asks the web when "the meeting" is:
 # it is the user's own event (0.5.0-rc2 known issue). The whole request must
 # be this shape; anything more keeps its existing route.
-_OWN_EVENT_KIND = (r"(?:(?:team|staff|work|office|birthday|dinner|holiday|surprise|family)\s+)?"
+_OWN_EVENT_KIND = (r"(?:(?:team|staff|work|office|birthday|dinner|holiday|surprise|family|dentist|dental|"
+                   r"doctor(?:'s)?|vet)\s+)?"
                    r"(?:meeting|party|appointment|class|call|dinner|lunch|brunch|interview|"
                    r"stand-?up|shift|practice|rehearsal|check-?up|event)")
 _OWN_EVENT_DAY = (r"(?:today|tomorrow|tonight|this\s+(?:week|weekend|morning|afternoon|evening)|next\s+week|"
                   r"(?:(?:on|this|next)\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))")
+# Who the event is with: a name ("with Dana", "with Professor Lee") or one of
+# the user's own people ("with the recruiter"). "with the Lakers" is not.
+_OWN_EVENT_WITH = (r"with\s+(?:the\s+(?:recruiter|landlord|dentist|doctor|team|client|manager|boss|coach|tutor|"
+                   r"advisor|professor|teacher|therapist)|(?!(?:the|a|an)\b)[\w'-]+(?:\s+[\w'-]+)?)")
 _OWN_EVENT = re.compile(
     r"^(?:(?:when|what\s+time)\s+is\s+|when'?s\s+)?the\s+(?:next\s+)?" + _OWN_EVENT_KIND
-    + r"(?:\s+" + _OWN_EVENT_DAY + r")?\s*[?.!]?$", re.I)
+    + r"(?:\s+" + _OWN_EVENT_WITH + r")?(?:\s+" + _OWN_EVENT_DAY + r")?(?:\s+" + _OWN_EVENT_WITH + r")?\s*[?.!]?$",
+    re.I)
 
 
 def personal_event_question(prompt: str) -> bool:
@@ -1674,14 +1818,17 @@ def advice_question(prompt: str) -> bool:
                 and not _DEVICE_STATE.search(text))
 
 
-def knowledge_question(prompt: str) -> bool:
+def knowledge_question(prompt: str, last_tools: str = "") -> bool:
     """General knowledge or a general how-to ("How many ounces are in a cup?",
     "How do I take a screenshot on a Mac?", "Give me tips for studying"): no
     personal data, nothing live, nothing about Harbor. Answered from knowledge in
-    one tool-free step, since a tool path only added failures and refusals."""
+    one tool-free step, since a tool path only added failures and refusals.
+    `last_tools`: the tools behind the chat's last answer, if any."""
     text = (prompt or "").strip()
     head = _KNOWLEDGE.match(text)
-    if not head or _DEVICE_STATE.search(text):
+    if not head or _DEVICE_STATE.search(text) or _OWNED_RECORD.search(text):
+        return False
+    if (last_tools or "").strip() and _BARE_FOLLOW_UP.match(text):
         return False
     if advice_question(text):
         return not _ABOUT_HARBOR.search(text) and not _SECOND_CLAUSE.search(text)
@@ -1707,6 +1854,25 @@ _SOURCE_RECORD = re.compile(
 _PERSONAL_RECORD = re.compile(
     r"(?<!\ba\s)(?<!\ban\s)\b(?:schedules?|calendars?|agendas?|tasks?|to-?dos?|todos?|birthdays?|"
     r"projects?|deadlines?|anniversar(?:y|ies)|assignments?|homework)\b", re.I)
+# One of the user's own records named without "my": a booking or parcel
+# number ("What's the tracking number for the Amazon order?"), a household
+# code ("What is the gate code?"), something a person sent, texted or
+# recommended ("the doc Priya emailed", "the restaurant Sam recommended") or a
+# bare "Why did Dana cancel?". All sit in the user's mail and texts. "What's
+# the area code for Boston?", "What is a tracking number?" and "Why did Netflix
+# cancel Firefly?" stay general. A miss only keeps the tools on ("the letter
+# Lincoln sent", "Why did Netflix cancel?"), so the person words lean wide.
+_OWNED_RECORD = re.compile(
+    r"\bthe\s+(?:tracking|confirmation|order|reservation|booking)\s+(?:number|code|reference|#)"
+    r"(?=\s*(?:[?.!]|$)|\s+(?:for|of|on|from|with)\b)"
+    r"|\bthe\s+(?:wi-?fi|gate|door|garage|alarm|lockbox)\s+(?:code|password|pin)\b"
+    r"|\bthe\s+(?:[\w'-]+\s+){1,2}?(?:(?-i:[A-Z])[\w'-]*|he|she|they)\s+"
+    r"(?:texted|e-?mailed|messaged|forwarded|sent|shared|recommended|mentioned|suggested)\b"
+    r"|^why\s+did\s+[\w'-]+\s+(?:cancel|reschedule|bail|flake|back\s+out)\s*[?.!]*$", re.I)
+# "What is the address?" with nothing more, right after an answer a tool gave:
+# it asks about that answer, which the tool-free step cannot see again.
+_BARE_FOLLOW_UP = re.compile(r"^(?:so\s+)?what(?:'s|\s+is|\s+are|\s+was|\s+were)\s+the\s+[\w'-]+(?:\s+[\w'-]+)?\s*[?.!]*$",
+                             re.I)
 _SECOND_CLAUSE = re.compile(r"[;]|\b(?:and|then|also)\s+(?:please\s+)?(?:delete|remove|clear|send|"
                             r"text|e-?mail|add|create|set|remind|cancel|move|mark|reply|forward|save|"
                             r"schedule|open|show|read|summari[sz]e|check)\b", re.I)
@@ -1733,6 +1899,24 @@ _DATA_REQUEST = re.compile(
     r"(?:find|see|tell\s+me|show\s+me|pull\s+up|dig\s+up|get|spot)\s+"
     r"(?:in|on|from|about|across|inside)\s+(?:my|our)\s+(?:[\w'-]+\s+){0,2}" + _DATA_SOURCE + r"\b",
     re.I)
+
+
+# "Can you text mom I'm late?", "Could you remind me at 5?", "Can you delete
+# that reminder?": a request worded politely, aimed at someone or something
+# named. Short, so the last rule of capability_question took them for questions
+# about Harbor. "Can you text people?", "Can you remind me?" and "Can you
+# delete reminders?" still ask what Harbor can do, as do a kind of thing or of
+# person as the object ("Can you email PDFs?", "Can you text iPhone users?",
+# "Can you text long messages?").
+_POLITE_REQUEST = re.compile(
+    r"^(?:can|could|will|would)\s+(?:you|u)\s+(?:please\s+)?"
+    r"(?:(?:text|i?message|e-?mail|call)\s+(?!(?:me|myself|us|people|anyone|anybody|someone|somebody|others|"
+    r"everyone|everybody|contacts?|groups?|texts?|messages?|e-?mails?|for|from|on|in|at|with|through|using|via|"
+    r"over|as|while|when|if|back|again|and|or|automatically|internationally|a|an|any|my\s+contacts|"
+    r"pictures?|photos?|pics?|images?|videos?|files?|attachments?|links?|pdfs?|documents?|docs?|emojis?|gifs?|"
+    r"landlines?|numbers?|strangers?|business(?:es)?|users?|phones?|iphones?|androids?|cell|mobile|voice|"
+    r"long|short|large|big|international|foreign|unknown|multiple|several|many)\b)[a-z]"
+    r"|remind\s+me\s+(?:at|in|on|to|that)\b|(?:delete|remove|cancel)\s+(?:that|this|the)\b)", re.I)
 
 
 def data_request(prompt: str) -> bool:
@@ -1762,6 +1946,8 @@ def capability_question(prompt: str) -> bool:
     if re.search(r"\bwhat\s+are\s+you\s+(?:able|good|capable)\b|\bwhat\s+do\s+you\s+(?:do|know how)\b"
                  r"|\b(?:do|does)\s+(?:you|harbor)\s+have\s+access\b|\bare\s+you\s+able\s+to\b", text):
         return True
+    if _POLITE_REQUEST.match(text):
+        return False
     words = re.findall(r"[a-z']+", text)
     return bool(re.match(r"^(?:can|could|will|do|are)\s+you\b", text) and len(words) <= 6
                 and not _TIME_WORDS.search(text))

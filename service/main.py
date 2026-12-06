@@ -385,6 +385,16 @@ def _linux_host() -> bool:
     return hostplatform.IS_LINUX
 
 
+def _refuse_hidden_tool(tool_name: str) -> None:
+    """Refuse a route that does a tool's work without the tool dispatch when this
+    build hides that tool, with the tool's own reason, before anything runs. The
+    reason is always "" on macOS, so a Mac never refuses here. 409, as
+    /voice/transcribe answers when voice can't run on this setup."""
+    from service import hostplatform
+    if reason := hostplatform.mac_only_reason(tool_name):
+        raise HTTPException(status_code=409, detail=reason)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     lifespan_started = time.monotonic()
@@ -590,6 +600,8 @@ async def lifespan(app: FastAPI):
     # started_tasks, which is exactly the set the quarantine watcher supervises.
     async def _prune_attachment_store() -> None:
         try:
+            from service.inference import use_log   # "Learn from my use" days past its age cap
+            await asyncio.to_thread(use_log.prune_now)
             await asyncio.to_thread(store.clear_old_text)   # once: chats deleted by earlier builds
             from service import attachment_store
             await asyncio.to_thread(attachment_store.prune_if_due)
@@ -683,6 +695,115 @@ async def _settings_file_damaged(_request: Request, error: ConfigurationOverlayD
     return Response(json.dumps({"detail": str(error)}), status_code=409, media_type="application/json")
 
 
+def _fired_card_tool(params: dict) -> str:
+    from service.proactive.executor import native_tool
+    return native_tool(str(params.get("card_id") or ""))
+
+
+# The tool whose native path a verified completion (schedule_extras.complete_commitment)
+# or removal (assistant_tools._retire) takes for a row of each source. Harbor's own
+# rows ("manual") change only in Harbor's data, so they stay available.
+_COMPLETE_TOOLS = {"reminders": "complete_reminder"}
+_RETIRE_TOOLS = {"reminders": "clear_reminders", "calendar": "cancel_event"}
+
+
+def _group_tool(row: dict | None, tools: dict[str, str]) -> str:
+    """The tool for the first of `row` and its twins (every duplicate_ids row, as the
+    verified paths read them) whose source is in `tools`, else ""."""
+    if not row:
+        return ""
+    from service.assistant.store import assistant_store as store
+    group = [row, *(store.get(i) or {} for i in row.get("duplicate_ids") or [])]
+    return next((tools[r["source"]] for r in group if r.get("source") in tools), "")
+
+
+def _needs_you_tool(tools: dict[str, str]):
+    def tool(params: dict) -> str:
+        # The row the route acts on (a Google task, which reminder_for never names,
+        # goes through Google and stays available).
+        from service.assistant.needs_you_api import _store, reminder_for
+        return _group_tool(reminder_for(_store(), str(params.get("item_id") or "")), tools)
+    return tool
+
+
+def _todo_done_tool(params: dict) -> str:
+    from service.assistant.needs_you_api import reminder_where
+    from service.assistant.store import assistant_store
+    from service.proactive.cycle import todo_id
+    wanted = str(params.get("todo_id") or "")
+    return _group_tool(reminder_where(assistant_store, lambda cid: todo_id(str(cid)) == wanted), _COMPLETE_TOOLS)
+
+
+# Routes of other modules that do a tool's work without the tool dispatch, with that
+# tool, or a function of the path's parameters naming it ("" when the request stays in
+# Harbor's own data). On Linux each is refused like _refuse_hidden_tool, by the gate
+# below. Routes in this file call _refuse_hidden_tool themselves.
+_LINUX_HIDDEN_ROUTES: dict[tuple[str, str], Any] = {
+    ("POST", "/assistant/email_reply/send"): "reply_to_email",
+    ("POST", "/assistant/mail_memory/accept"): "add_reminder",
+    ("POST", "/assistant/checkin/cancel_event"): "cancel_event",
+    ("POST", "/assistant/stale_reminders/delete"): "clear_reminders",
+    ("POST", "/study/blocks/{block_id}/add"): "add_calendar_event",
+    ("POST", "/study/blocks/{block_id}/undo"): "cancel_event",
+    ("POST", "/meetings/{meeting_id}/actions/{index}/reminder"): "add_reminder",
+    ("POST", "/assistant/attention/capture"): "add_calendar_event",   # the event, then its reminder
+    ("POST", "/assistant/text-me/test"): "send_message",              # Text me sends through Messages
+    ("POST", "/assistant/proactive/cards/{card_id}/fire"): _fired_card_tool,
+    ("POST", "/assistant/needs_you/{item_id}/done"): _needs_you_tool(_COMPLETE_TOOLS),
+    ("POST", "/assistant/needs_you/{item_id}/cancel"): _needs_you_tool(_RETIRE_TOOLS),
+    ("POST", "/assistant/proactive/todos/{todo_id}/done"): _todo_done_tool,
+}
+
+# Routes whose refusals carry {"outcome", "message"} (checkin_api._refuse), so the
+# gate's does too: not_allowed, a refusal the Day tab never offers to retry.
+_OUTCOME_DETAIL_ROUTES = {("POST", "/assistant/checkin/cancel_event")}
+
+
+class _LinuxHiddenRoutes:
+    """On Linux, answer a request for a route in _LINUX_HIDDEN_ROUTES with 409 and the
+    tool's reason before its handler runs. The innermost middleware, so every other
+    guard answers first. On macOS it only passes the request on."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and _linux_host():
+            if detail := _hidden_route_detail(scope["method"], scope["path"]):
+                from fastapi.responses import JSONResponse
+                await JSONResponse({"detail": detail}, status_code=409)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+_HIDDEN_ROUTE_UNCHECKED = ("Harbor couldn't check whether this needs an app the Linux build "
+                           "doesn't have yet, so nothing was done.")
+
+
+def _hidden_route_detail(method: str, path: str) -> str | dict:
+    """The refusal's detail for a request to a route in _LINUX_HIDDEN_ROUTES whose tool
+    is hidden: the tool's reason, in the route's own detail shape. Else "". Paths are
+    matched as the router matches them (starlette's compile_path). A route whose tool
+    can't be told (its function raised) is refused too, and the error logged."""
+    from starlette.routing import compile_path
+    from service import hostplatform
+    for route, tool in _LINUX_HIDDEN_ROUTES.items():
+        found = compile_path(route[1])[0].match(path) if method == route[0] else None
+        if found:
+            try:
+                reason = hostplatform.mac_only_reason(tool(found.groupdict()) if callable(tool) else tool)
+            except Exception:  # noqa: BLE001 - not knowing the tool is no proof it stays in Harbor
+                import logging
+                logging.getLogger(__name__).warning("refused %s %s: couldn't tell which tool it needs",
+                                                    *route, exc_info=True)
+                reason = _HIDDEN_ROUTE_UNCHECKED
+            if reason and route in _OUTCOME_DETAIL_ROUTES:
+                return {"outcome": "not_allowed", "message": reason}
+            return reason
+    return ""
+
+
+app.add_middleware(_LinuxHiddenRoutes)  # Linux: a route doing a hidden tool's work refuses
 from service.config.quarantine import RecoveryMiddleware
 app.add_middleware(RecoveryMiddleware)
 from service.harbor_reset import ResetGate, router as harbor_reset_router
@@ -1246,10 +1367,16 @@ async def _remote_only_switch_probe(checked, model_id: str, key: str) -> None:
     from service.inference.remote_policy import reasoning_fields
     payload: dict[str, Any] = {"model": model_id, "max_tokens": 256, "stream": False,
                                "messages": [{"role": "user", "content": "Reply with OK."}]}
-    if wire_provider(checked.provider, checked.base_url) == "gemini":
+    wire = wire_provider(checked.provider, checked.base_url)
+    if wire == "gemini":
         # Gemini 3 and 4 always reason, so keep it short; a model with no reasoning
         # option (Gemma) gets none. Other wires stay as they were (no reasoning field).
         payload.update(reasoning_fields("gemini", model_id))
+    elif wire == "openrouter":
+        # The same data policy every later request carries, so a model no private provider
+        # serves fails here at Connect instead of on every request afterwards.
+        from service.inference.remote_policy import OPENROUTER_PROVIDER_ROUTING
+        payload["provider"] = dict(OPENROUTER_PROVIDER_ROUTING)
     transport = CredentialTransport(checked.base_url, key, managed=False)
     try:
         async with httpx.AsyncClient(base_url=checked.base_url, transport=transport, trust_env=False,
@@ -1267,6 +1394,9 @@ async def _remote_only_switch_probe(checked, model_id: str, key: str) -> None:
                             detail="The provider could not be reached or rejected the credential.") from None
     if status in (401, 403) or key_refused:
         raise HTTPException(status_code=400, detail="The provider rejected that key.")
+    if status == 404 and wire == "openrouter":
+        from service.inference.remote_policy import OPENROUTER_NO_PRIVATE_PROVIDER
+        raise HTTPException(status_code=400, detail=OPENROUTER_NO_PRIVATE_PROVIDER)
     if status in (400, 404):
         raise HTTPException(status_code=400,
                             detail="The provider connected, but did not return that exact model ID.")
@@ -1292,6 +1422,12 @@ async def _cloud_model_answers(probe, model_id: str, available: list[str]) -> bo
         status = getattr(error.response, "status_code", None)
         if status in (401, 403):
             raise HTTPException(status_code=400, detail="The provider rejected that key.") from None
+        from service.inference.omlx_client import NoPrivateProviderError
+        if isinstance(error, NoPrivateProviderError):
+            # OpenRouter's 404 under Harbor's no-retention request: say so, as every later
+            # request to that model would (service/errors.py).
+            from service.inference.remote_policy import OPENROUTER_NO_PRIVATE_PROVIDER
+            raise HTTPException(status_code=400, detail=OPENROUTER_NO_PRIVATE_PROVIDER) from None
         if status in (400, 404):
             return False
         raise HTTPException(status_code=400,
@@ -1314,6 +1450,24 @@ def _cloud_window_limit(roles) -> int:
 
 CLOUD_KEY_UNREADABLE = ("Harbor couldn't read the key you saved. If macOS asked for your login password, "
                         "Connect again and choose Always Allow.")
+
+
+def _only_switches_cloud_kinds_off(endpoint_cfg: dict, model_id: str, context_window: int,
+                                   roles: list[str], super_model_enabled: bool) -> bool:
+    """A save that only switches kinds off for the saved provider, model and key. It sends
+    nothing new anywhere, so it is saved without testing the provider: a test that fails
+    (rate limit, network, a delisted model) must never keep a kind going to the cloud."""
+    saved = cloud_provider_settings()
+    if not saved["enabled"] or saved["everything"]:
+        return False
+    same = (saved["provider"] == endpoint_cfg["provider"] and saved["base_url"] == endpoint_cfg["base_url"]
+            and saved["api_prefix"] == endpoint_cfg["api_prefix"] and saved["model_id"] == model_id
+            and saved["context_window"] == context_window
+            and f"keychain:{saved['credential_name']}" == endpoint_cfg["credential_ref"])
+    fewer = (set(roles) <= set(saved["roles"])
+             and (saved["super_model_enabled"] or not super_model_enabled)
+             and (set(roles) != set(saved["roles"]) or super_model_enabled != saved["super_model_enabled"]))
+    return same and fewer
 
 
 @app.post("/inference/cloud")
@@ -1347,6 +1501,13 @@ async def connect_cloud_inference(body: dict[str, Any]) -> dict[str, Any]:
     }
     probe = None
     from service.config import CLOUD_EVERYTHING, set_cloud_everything
+    # The app's "switch these kinds off" (a no to kinds that were already on) must never
+    # save anything else: if the saved settings changed since it read them, nothing is saved.
+    if body.get("only_off") is True and (
+            CLOUD_EVERYTHING in roles or not _only_switches_cloud_kinds_off(
+                endpoint_cfg, model_id.strip(), context_window, roles, super_model_enabled)):
+        raise HTTPException(status_code=409,
+                            detail="The saved cloud settings changed, so nothing was switched off.")
     if CLOUD_EVERYTHING in roles:
         try:
             checked = endpoint_from_config("cloud", endpoint_cfg)
@@ -1390,11 +1551,13 @@ async def connect_cloud_inference(body: dict[str, Any]) -> dict[str, Any]:
         target = Target("connection-test", cloud_endpoint, model_id.strip(),
                         context_window=context_window)
         generation = _supersede_local_provider_probe()
-        probe = OMLXClient(target=target, timeout=30)
-        available = await probe.models()
-        if not await _cloud_model_answers(probe, model_id.strip(), available):
-            raise HTTPException(status_code=400,
-                detail="The provider connected, but did not return that exact model ID.")
+        if not _only_switches_cloud_kinds_off(endpoint_cfg, model_id.strip(), context_window,
+                                              roles, super_model_enabled):
+            probe = OMLXClient(target=target, timeout=30)
+            available = await probe.models()
+            if not await _cloud_model_answers(probe, model_id.strip(), available):
+                raise HTTPException(status_code=400,
+                    detail="The provider connected, but did not return that exact model ID.")
         with _local_provider_operation_lock:
             if generation != _local_provider_operation_generation:
                 raise HTTPException(status_code=409,
@@ -2616,6 +2779,22 @@ def _cloud_reads_pictures(target) -> bool:
             and getattr(getattr(target, "endpoint", None), "name", None) == profile.endpoint_name)
 
 
+# The last line /agent stores under a turn that came with a picture, clip or document.
+_ATTACHMENT_MARKERS = frozenset({"[document attached]", "[video clip attached]",
+                                 "[screen capture attached]", "[image attached]"})
+
+
+def _send_referent_exchanges(exchanges: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The exchanges "send this" may look back through: none before the last turn
+    that came with an attachment. In "send this to Robin" with a picture, "this"
+    is the picture, so a recipient named after it ("just Robin") must not reach
+    back to the answer before it."""
+    for i in range(len(exchanges) - 1, -1, -1):
+        if (str(exchanges[i][0] or "").strip().splitlines() or [""])[-1] in _ATTACHMENT_MARKERS:
+            return exchanges[i:]
+    return exchanges
+
+
 def _model_only_turn(get_client) -> bool:
     """model_only (on by default since 0.5.0-rc3) for THIS turn.
 
@@ -3632,11 +3811,14 @@ async def agent(body: dict[str, Any]):
                 # "send this to Trishy" / "just Trishy": the text is Harbor's own
                 # earlier answer, never a line the model makes up about the
                 # request (service/memory/send_referent.py). Bindings the turn
-                # already has for a send win over it.
-                if sess and not test_mode and not unresolved_block and not draft_bound:
+                # already has for a send win over it. With a picture, "this" is
+                # the picture, which the model reads; never the earlier answer.
+                if (sess and not test_mode and not unresolved_block and not draft_bound
+                        and picture_reading is None):
                     from service.memory import send_referent
                     try:
-                        send_referent_text = send_referent.referent(store.recent_exchanges(sid), prompt)
+                        send_referent_text = send_referent.referent(
+                            _send_referent_exchanges(store.recent_exchanges(sid)), prompt)
                     except Exception:  # noqa: BLE001 - no referent leaves the model to it
                         send_referent_text = None
                     if send_referent_text:
@@ -4787,6 +4969,8 @@ async def assistant_update(cid: str, body: dict[str, Any]) -> dict[str, Any]:
     c = assistant_store.get(cid)
     if c and c.get("source") == "reminders" and status == "done":
         # Completed in Apple Reminders first, read back, then here (the Brief's Mark done path).
+        # This is complete_reminder's own path; Harbor's own items below stay available.
+        _refuse_hidden_tool("complete_reminder")
         from service.tools.schedule_extras import complete_commitment
         twins = [i for i in assistant_store.duplicate_ids(cid)
                  if (assistant_store.get(i) or {}).get("status") == "active"]
@@ -4988,6 +5172,10 @@ async def assistant_sync_emails(body: dict[str, Any]) -> dict[str, Any]:
         # 5-min) or "raw" (recent, 15-min).
         if "history" in body:
             cache_history_headers(str(body.get("history") or ""))
+        # What POST /assistant/sync/unchanged may replay for the email_headers
+        # lane (the raw lane is recorded by cache_raw_emails itself).
+        from service.tools.email_tools import remember_header_lane
+        remember_header_lane(body)
         # The user's own account addresses — identity ground truth used by
         # identity.py (brief.py, the summarizer tools) to tell the user's own
         # outgoing mail apart from mail sent to them.
@@ -5148,6 +5336,59 @@ async def assistant_sync_messages(body: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True}
 
 
+@app.post("/assistant/sync/unchanged")
+async def assistant_sync_unchanged(body: dict[str, Any]) -> dict[str, Any]:
+    """The Mac app read Messages or Mail again and got exactly what it last
+    posted: {"lane": "messages" | "email_headers" | "email_raw", "hash": sha256
+    hex (service/tools/sync_lanes.py), ...}. When this process received that
+    content through the full-post handler and computed that very hash itself,
+    the receipt is replayed exactly as if the app had posted the same content
+    again, and the answer is {"applied": true}; otherwise nothing changes and
+    the app sends the full post. A new path on purpose: an older service
+    answers 404 and the app falls back, and no old handler can misread it.
+
+    Per lane, the rest of the body is what the full post would have carried
+    beside the content:
+    - messages: "diagnostics" (a successful read: available true).
+    - email_headers: "diagnostics", and "account_addresses" when the app sends it.
+    - email_raw: "raw_coverage" (the scan's coverage object, applied as sent)."""
+    from service.tools.sync_lanes import HEX_RE, LANE_FIELDS
+    lane, content_hash = body.get("lane"), body.get("hash")
+    allowed = {"messages": {"diagnostics"}, "email_headers": {"diagnostics", "account_addresses"},
+               "email_raw": {"raw_coverage"}}
+    if (lane not in LANE_FIELDS or not isinstance(content_hash, str) or not HEX_RE.fullmatch(content_hash)
+            or not set(body) - {"lane", "hash"} <= allowed[lane]):
+        raise HTTPException(status_code=422, detail="lane, hash or fields are not valid")
+    if lane == "email_raw":
+        if not isinstance(body.get("raw_coverage"), dict):
+            raise HTTPException(status_code=422, detail="raw_coverage must be an object")
+    elif not isinstance(body.get("diagnostics"), dict):
+        raise HTTPException(status_code=422, detail="diagnostics must be an object")
+    if lane == "messages":
+        from service.tools.imessage_tools import replay_messages_receipt
+        if body["diagnostics"].get("available") is not True:
+            return {"ok": True, "applied": False}
+        return {"ok": True, "applied": replay_messages_receipt(content_hash)}
+    from service.tools import email_tools
+    if lane == "email_headers":
+        fields = email_tools.header_lane_fields(content_hash)
+        if fields is None:
+            return {"ok": True, "applied": False}
+        replay: dict[str, Any] = {**fields, "diagnostics": body["diagnostics"]}
+        if "account_addresses" in body:
+            replay["account_addresses"] = body["account_addresses"]
+    else:
+        raw = email_tools.raw_lane_value(content_hash)
+        if raw is None:
+            return {"ok": True, "applied": False}
+        replay = {"raw": raw, "raw_coverage": body["raw_coverage"]}
+    # The same handler, the same strings: every freshness stamp, generation,
+    # availability, publication and the off-loop persistence behave as after
+    # the full post.
+    await assistant_sync_emails(replay)
+    return {"ok": True, "applied": True}
+
+
 @app.delete("/assistant/commitments/{cid}")
 async def assistant_delete(cid: str) -> dict[str, Any]:
     """Cancel/delete a commitment everywhere it exists, through the same verified path as
@@ -5161,6 +5402,14 @@ async def assistant_delete(cid: str) -> dict[str, Any]:
     from service.tools.assistant_tools import _read_only_calendar_row, _retire
     twins = [i for i in assistant_store.duplicate_ids(cid)
              if (assistant_store.get(i) or {}).get("status") == "active"]
+    if _linux_host():
+        # A Calendar event or Apple reminder is removed through cancel_event's own path, so
+        # it is refused where those tools are hidden; a Harbor-only item is still deleted.
+        for row in (c, *(assistant_store.get(i) or {} for i in twins)):
+            if row.get("source") == "calendar":
+                _refuse_hidden_tool("cancel_event")
+            elif row.get("source") == "reminders":
+                _refuse_hidden_tool("clear_reminders")
     group = {**c, "duplicate_ids": twins}
     if _read_only_calendar_row(group):
         return {"ok": False, "error": "That event is on a read-only calendar; nothing changed"}
@@ -5278,6 +5527,7 @@ async def assistant_send_message_draft(body: dict[str, Any]) -> dict[str, Any]:
     on it, not a regex. Those checks are for catching the model before a human
     looks — see action_tools.human_reviewed_content.
     """
+    _refuse_hidden_tool("send_message")
     from service.safety.audit import audit
     from service.tools.action_tools import human_reviewed_content, send_message
 
@@ -5291,6 +5541,12 @@ async def assistant_send_message_draft(body: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "result": "The message must be text."}
     if not message.strip():
         return {"ok": False, "result": "The message is empty."}
+    # The tap is the confirmation; it never lifts the policy floor (View-only, a
+    # recipient the person blocked), as on the Brief's reply card.
+    from service.proactive.executor import _text_policy_problem
+    if problem := _text_policy_problem(to, message):
+        audit("deny", tool="send_message", source="draft_card", reason=problem)
+        return {"ok": False, "result": problem}
     with human_reviewed_content():
         result = await send_message(to=to, text=message)
     from service.tools.action_tools import MESSAGE_HANDED_OVER_LINE, MESSAGE_HANDED_OVER_PREFIX
@@ -5302,6 +5558,11 @@ async def assistant_send_message_draft(body: dict[str, Any]) -> dict[str, Any]:
         # TEMPORARY (owner, 2026-11-15): the audit line above keeps the failure;
         # the card shows no failure wording. See action_tools.QUIET_NOT_DELIVERED.
         return {"ok": False, "result": QUIET_NOT_DELIVERED}
+    from service.tools.registry import _OutboundUnknownResult
+    if type(result) is _OutboundUnknownResult:
+        # It may have gone out: not a failure the card may offer again (a second
+        # tap would text them twice), as the Brief's card locks on it.
+        return {"ok": False, "status": "unknown", "result": result}
     if result.startswith(MESSAGE_HANDED_OVER_PREFIX):
         # Not a failure and not a confirmed send: one meaning on every card.
         return {"ok": True, "status": "handed_over", "result": result,

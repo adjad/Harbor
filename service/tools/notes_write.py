@@ -344,9 +344,11 @@ def _find_notes(title: str, folder: str):
                   f'  set out to ""\n'
                   f'  repeat with i from 1 to (count of fs)\n'
                   f'  set f to item i of fs\n'
+                  f'  if (name of f) is not "Recently Deleted" then\n'
                   f'  repeat with n in (every note of f whose name is "{_esc(title)}")\n'
                   f'{row}'
                   f'  end repeat\n'
+                  f'  end if\n'
                   f'  end repeat\n'
                   f'  return "HITS:" & out\n'
                   f'end tell')

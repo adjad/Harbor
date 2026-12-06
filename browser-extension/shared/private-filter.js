@@ -164,6 +164,11 @@
     ['one_time_code', /\b(one[- ]time (?:pass)?code|verification code|security code|login code|sign[- ]in code|authentication code|access code|2fa code|mfa code|otp|passcode)(\b[^0-9\n]{0,24})(\d[\d -]{2,10}\d)/gi,
       (m, k, gap) => k + gap + MARK],
     ['code_first', /(?<![\d-])(\d[\d -]{2,10}\d)(\s+is\s+(?:your|the|my)\b[^.\n]{0,40}?\b(?:code|passcode|otp|pin)\b)/gi, (m, d, tail) => MARK + tail],
+    // A one-letter dashed prefix ('G-482913 is your Google verification code').
+    ['code_first', /(?<=(?<![A-Za-z0-9])[A-Za-z]-)\d{4,8}(?=\s+is\s+your\b[^.\n]{0,40}?\b(?:code|passcode|otp|pin)\b)/gi, null],
+    // An unqualified 'Your code is 482913': six to eight digits only, so
+    // 'Your code is 2000 lines long' stays readable.
+    ['code_label', /\b((?:your|my)\s+code\s+is:?\s+)(\d{3,4}[ -]?\d{3,4})(?![\d-]|\s\d)/gi, (m, k) => k + MARK],
     ['code_label', /\b((?:verification|security|login|sign[- ]in|authentication|access|recovery|backup|reset|confirmation|one[- ]time|2fa|mfa)?\s?code)(\s*[:=]\s*|\s+)(\d[\d -]{2,10}\d|(?=[A-Za-z0-9-]*\d)(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9-]{8,32})(?![\w-])/gi,
       (m, k, sep, v) => (/\d{4,}/.test(v.replace(/[ -]/g, '')) || /[:=]/.test(sep) || /recovery|backup/i.test(k)) ? k + sep + MARK : m],
     ['bare_secret', /\b(password|passwd|passcode|secret|api[ _-]?key)(\s+)(?=[^\s]*\d)(?=[^\s]*[A-Za-z])([^\s"',;]{8,})/gi, (m, k, s) => k + s + MARK],

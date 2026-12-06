@@ -528,19 +528,50 @@ def build_swift(runner: Runner) -> Path:
     return binary
 
 
+# Purpose strings must be true in every mode a user can turn on (cloud models, Let Harbor act
+# for me, Text me), because macOS shows the same text whatever the settings are. Change one
+# only together with the behaviour it describes.
+CALENDAR_PURPOSE = ("Harbor reads your calendar to plan your day, and adds, moves or cancels events when you ask. "
+                    "If you turn on Let Harbor act for me, it also adds events it finds in your mail and messages, "
+                    "then tells you and lets you undo them.")
+REMINDERS_PURPOSE = ("Harbor reads your reminders to show what is due, and adds, completes or removes ones you ask for. "
+                     "If you turn on Let Harbor act for me, it also adds deadlines it finds in your mail and messages, "
+                     "and reminders to reply to emails still waiting on you, then tells you and lets you undo them.")
+FOLDER_PURPOSE = ("When you ask, Harbor saves attachments and files it makes for you to {folder}, "
+                  "and finds, reads or tidies files there.")
+
+
 def plist(meta: dict) -> dict:
     return {
         "CFBundleName": "Harbor", "CFBundleDisplayName": "Harbor", "CFBundleIdentifier": CONFIG["bundle_identifier"],
         "CFBundleVersion": meta["build_number"], "CFBundleShortVersionString": meta["version"],
         "CFBundleExecutable": "Harbor", "CFBundleIconFile": "AppIcon", "CFBundlePackageType": "APPL",
         "LSMinimumSystemVersion": CONFIG["minimum_macos"], "NSHighResolutionCapable": True,
-        "NSCalendarsFullAccessUsageDescription": "Harbor reads your calendar to plan your day, and adds, moves or cancels events only when you ask.",
-        "NSCalendarsUsageDescription": "Harbor reads your calendar to plan your day, and adds, moves or cancels events only when you ask.",
-        "NSRemindersFullAccessUsageDescription": "Harbor reads your reminders to show what is due, and adds, completes or removes ones you ask for.",
-        "NSRemindersUsageDescription": "Harbor reads your reminders to show what is due, and adds, completes or removes ones you ask for.",
-        "NSAppleEventsUsageDescription": "Harbor reads Mail and Notes to find what needs your attention, and, only when you approve, sends emails and messages. When Study finds course materials, it also closes the browser tabs it opened itself. Scripts you choose to run open in Terminal as a file, so Harbor never needs to control Terminal.",
-        "NSContactsUsageDescription": "Harbor reads your contacts to show names instead of phone numbers in messages.",
-        "NSMicrophoneUsageDescription": "Harbor listens only while you ask by voice (the mic or ⌥⇧Space) or while a meeting you started in Meet is recording. What is said is turned into text on this Mac; Harbor keeps no recording and never sends it off your Mac.",
+        # Required by App Store uploads, harmless elsewhere. No ITSAppUsesNonExemptEncryption here:
+        # only a store build declares its export classification.
+        "LSApplicationCategoryType": "public.app-category.productivity",
+        "NSHumanReadableCopyright": "Copyright © 2026 The Harbor Authors. Apache License 2.0.",
+        "NSCalendarsFullAccessUsageDescription": CALENDAR_PURPOSE,
+        "NSCalendarsUsageDescription": CALENDAR_PURPOSE,
+        "NSRemindersFullAccessUsageDescription": REMINDERS_PURPOSE,
+        "NSRemindersUsageDescription": REMINDERS_PURPOSE,
+        "NSAppleEventsUsageDescription": (
+            "Harbor reads Mail and Notes to find what needs your attention. When you ask, it drafts, archives, "
+            "flags or marks mail as read or unread, adds or changes notes, arranges windows, locks the screen "
+            "and changes settings through System Events and Finder, plays, pauses or skips music in Music or "
+            "Spotify, quits apps you name, and closes browser tabs it opened to find Study materials. It sends "
+            "emails and messages to other people, changes your contacts or runs an AppleScript only after you "
+            "approve each one, and texts your own phone only if you turn on Text me."),
+        "NSContactsUsageDescription": (
+            "Harbor reads your contacts to show names instead of phone numbers in messages, and to know "
+            "who people are, including their birthdays. It adds or changes a contact only when you approve."),
+        "NSMicrophoneUsageDescription": (
+            "Harbor listens only while you ask by voice (the mic or ⌥⇧Space) or while a meeting you started "
+            "in Meet is recording. Speech is turned into text on this Mac, or by the cloud model you "
+            "chose if you set Harbor to use one for everything. Harbor keeps no recording."),
+        "NSDesktopFolderUsageDescription": FOLDER_PURPOSE.format(folder="your Desktop"),
+        "NSDocumentsFolderUsageDescription": FOLDER_PURPOSE.format(folder="Documents"),
+        "NSDownloadsFolderUsageDescription": FOLDER_PURPOSE.format(folder="Downloads"),
         "HarborSourceCommit": meta["commit"], "HarborPreviewBuild": bool(meta["dirty"] or meta.get("preview")),
     }
 
@@ -669,6 +700,125 @@ def source_files() -> list[Path]:
     return result
 
 
+# Bytecode shipped inside the signed bundle, beside the sources it was compiled from.
+#
+# The backend runs with PYTHONDONTWRITEBYTECODE=1 and no cache prefix
+# (BackendManager.backendEnvironment): a .pyc written beside the packaged sources would
+# break the signature, and a cache outside the bundle is a folder any program of this
+# user can write. Without bytecode, though, every start compiled the service, the
+# standard library and every dependency again: about 1 s of the service's ~1.5 s import
+# (docs/PERFORMANCE.md). Compiling here puts the .pyc files under the bundle's seal like
+# the .py files themselves, so nothing new is trusted. They are checked-hash .pyc:
+# Python hashes the source and uses the .pyc only when it matches, so a source that
+# differs is compiled from the source as before, never run from stale bytecode. The
+# names inside them are bundle paths, never this host's.
+BYTECODE_TREES = ("service", ".venv/lib")
+BYTECODE_DISPLAY_ROOT = "Harbor.app/Contents/Resources/backend"
+# Left source-only in the runtime: test suites, tools nothing imports, and the large
+# packages only the cloud Super Model's converter brings in (sympy alone would be
+# 40 MB of bytecode). They compile at first use, exactly as every module did before.
+BYTECODE_SKIP = (r"/(?:tests?|idlelib|tkinter|turtledemo|ensurepip|pydoc_data|lib2to3|pip|setuptools"
+                 r"|sympy|mpmath|coremltools|numpy|huggingface_hub)/")
+_COMPILE_BYTECODE = """
+import compileall, py_compile, re, sys
+root, display, skip = sys.argv[1], sys.argv[2], re.compile(sys.argv[3])
+mode = py_compile.PycInvalidationMode.CHECKED_HASH
+for tree in sys.argv[4:]:
+    ok = compileall.compile_dir(f"{root}/{tree}", ddir=f"{display}/{tree}", quiet=1,
+                                rx=None if tree == "service" else skip,
+                                invalidation_mode=mode, workers=1)
+    # A dependency file the interpreter cannot compile just stays source-only;
+    # every service module must compile.
+    if not ok and tree == "service":
+        sys.exit("service bytecode failed to compile")
+"""
+
+
+def compile_bytecode(runner, python, backend):
+    # -P -s rather than -I: the runner's clean environment is wanted here, for its
+    # PYTHONHASHSEED=0 (set and frozenset constants keep one order from build to build).
+    runner.run("compile-bytecode", [python, "-P", "-s", "-W", "ignore::SyntaxWarning", "-c", _COMPILE_BYTECODE, backend,
+                                    BYTECODE_DISPLAY_ROOT, BYTECODE_SKIP, *BYTECODE_TREES])
+
+
+def bundled_bytecode_problem(path: Path, bundle: Path) -> str | None:
+    """None when `path` (a .pyc or __pycache__ inside the bundle) is bytecode the build
+    put there: under the backend, in a __pycache__ beside its source, and checked-hash.
+    Anything else is a reason to refuse the bundle."""
+    backend = bundle / "Contents/Resources/backend"
+    if not path.is_relative_to(backend):
+        return "bytecode outside the backend"
+    if path.name == "__pycache__":
+        return None if path.is_dir() and not path.is_symlink() else "unexpected __pycache__ entry"
+    if path.parent.name != "__pycache__" or path.is_symlink() or not path.is_file():
+        return "bytecode outside a __pycache__ folder"
+    source = path.parent.parent / (path.name.split(".", 1)[0] + ".py")
+    if not source.is_file():
+        return "bytecode without its source"
+    with path.open("rb") as f:
+        header = f.read(16)
+    # PEP 552: flags 0b11 = hash-based and checked against the source at every import.
+    if len(header) < 16 or int.from_bytes(header[4:8], "little") != 0b11:
+        return "bytecode that is not checked-hash"
+    return None
+
+
+# Harbor's own licence files, copied from the repository root into Contents/Resources/Licenses.
+PROJECT_LICENSE_FILES = ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md")
+
+
+def stage_licences(bundle: Path, meta: dict) -> None:
+    """Ship Harbor's licence files and the service runtime's notice, and record them in build-info.
+
+    A release build fails when a root licence file is missing; a preview or dirty build warns and
+    records what is missing, so validate_structure can still tell the two apart."""
+    release = not (meta["dirty"] or meta.get("preview"))
+    target = bundle / engine_licenses.BUNDLE_LICENSES
+    target.mkdir(parents=True, exist_ok=True)
+    shipped, missing = [], []
+    for name in PROJECT_LICENSE_FILES:
+        source = ROOT / name
+        if source.is_symlink() or not source.is_file():
+            missing.append(name)
+            continue
+        shutil.copyfile(source, target / name)
+        shipped.append(name)
+    if missing:
+        message = ("Missing licence files at the repository root: " + ", ".join(missing)
+                   + f". Every build ships them in {engine_licenses.BUNDLE_LICENSES}.")
+        if release:
+            raise BuildError(message)
+        print("WARNING: " + message + " This preview ships without them; do not distribute it.", file=sys.stderr)
+    try:
+        engine_licenses.write_runtime_notices(bundle, python=(CONFIG["python"], CONFIG["python_build"]))
+    except engine_licenses.LicenseError as exc:
+        raise BuildError(str(exc)) from None
+    meta["licenses"] = {"path": engine_licenses.BUNDLE_LICENSES, "files": shipped, "missing": missing,
+                        "runtime_notice": engine_licenses.RUNTIME_NOTICE_NAME}
+
+
+def validate_licences(bundle: Path, meta: dict) -> None:
+    """The bundle ships the licence files build-info records; a release build ships all of them."""
+    record = meta.get("licenses")
+    if record is None:                # metadata from before the bundled licences has no record
+        return
+    expected = {"path": engine_licenses.BUNDLE_LICENSES, "runtime_notice": engine_licenses.RUNTIME_NOTICE_NAME}
+    if (not isinstance(record, dict) or any(record.get(k) != v for k, v in expected.items())
+            or not isinstance(record.get("files"), list) or not isinstance(record.get("missing"), list)
+            or sorted(record["files"] + record["missing"]) != sorted(PROJECT_LICENSE_FILES)):
+        raise BuildError("Bundled licence record is malformed")
+    if record["missing"] and not (meta["dirty"] or meta.get("preview")):
+        raise BuildError("Release bundle lacks licence files: " + ", ".join(record["missing"]))
+    for name in record["files"]:
+        path = bundle / engine_licenses.BUNDLE_LICENSES / name
+        if path.is_symlink() or not path.is_file():
+            raise BuildError(f"Missing bundled licence file: {engine_licenses.BUNDLE_LICENSES}/{name}")
+    try:
+        engine_licenses.validate_runtime(bundle)
+    except engine_licenses.LicenseError as exc:
+        raise BuildError(str(exc)) from None
+
+
 def assemble(runner, binary, destination, meta, offline=False, engine_app=None, google_client=None,
              uv_archive=None):
     bundle = destination / "Harbor.app"
@@ -719,6 +869,7 @@ def assemble(runner, binary, destination, meta, offline=False, engine_app=None, 
             entry.unlink()
     if not (embedded / "bin/python").exists():
         (embedded / "bin/python").symlink_to("python3")
+    compile_bytecode(runner, python, backend)
     docs = resources / "Documentation"
     docs.mkdir()
     for name in ("CHANGELOG.md", "docs/build-release.md"):
@@ -730,6 +881,7 @@ def assemble(runner, binary, destination, meta, offline=False, engine_app=None, 
         if re.fullmatch(re.escape(meta["version"]) + r"(?:-(?:dev|rc)\d+)?\.md", page.name):
             shutil.copyfile(page, notes / page.name)
     shutil.copyfile(SUPPORT / "requirements-runtime.lock", docs / "requirements-runtime.lock")
+    stage_licences(bundle, meta)
     if engine_app is not None:
         # Release candidates must match engine.lock.json; previews may use an unpinned local oMLX.
         release = not (meta["dirty"] or meta.get("preview"))
@@ -790,12 +942,16 @@ def validate_structure(bundle: Path, meta: dict):
                 raise BuildError(f"Non-relocatable symlink: {path.relative_to(bundle)}")
         elif path.is_file() and (path.stat().st_mode & 0o6000):
             raise BuildError("setuid/setgid file in artifact")
-        if path.name in (".DS_Store", "__pycache__", "pyvenv.cfg", ".env", ".git") or path.suffix in (".db", ".pyc", ".p12", ".p8"):
+        if path.name == "__pycache__" or path.suffix == ".pyc":
+            if (problem := bundled_bytecode_problem(path, bundle)) is not None:
+                raise BuildError(f"Unwanted bundle file ({problem}): {path.relative_to(bundle)}")
+        elif path.name in (".DS_Store", "pyvenv.cfg", ".env", ".git") or path.suffix in (".db", ".p12", ".p8"):
             raise BuildError(f"Unwanted bundle file: {path.relative_to(bundle)}")
     for name in ("Contents/MacOS/Harbor", "Contents/Resources/backend/.venv/bin/python"):
         if not os.access(bundle / name, os.X_OK):
             raise BuildError(f"Bundle program is not executable: {name}")
     validate_google_oauth_client(bundle, meta)
+    validate_licences(bundle, meta)
     if "uv" in meta:                 # metadata from before bundled uv has no record
         try:
             uv_tool.validate(bundle, meta["uv"])
@@ -942,7 +1098,11 @@ def sign_adhoc(runner, bundle):
     verify_bundle_signature(bundle, "ad-hoc", runner, "adhoc-verification")
 
 
-def relocation_smoke(runner, bundle):
+def relocation_smoke(runner, bundle, require_engine_smoke=False):
+    """Import the relocated backend, and start the relocated engine when this host can.
+
+    require_engine_smoke (Developer ID signing): a host that cannot run the engine fails the step
+    instead of skipping it, because only running it proves the hardened-runtime signature works."""
     # Spaces and a changed prefix catch scripts/symlinks that retain a build path.
     with tempfile.TemporaryDirectory(prefix="relocation-", dir=runner.logs) as tmp:
         moved = Path(tmp) / "A Folder With Spaces" / "Harbor.app"
@@ -955,6 +1115,9 @@ def relocation_smoke(runner, bundle):
             plan = engine_build.smoke_plan(moved)
             if plan["mode"] == "run":
                 engine_smoke(runner, moved)
+            elif require_engine_smoke:
+                raise BuildError("A signed release must pass the engine smoke on its own signature, "
+                                 "and this host cannot run it: " + plan["reason"])
             else:
                 (runner.logs / "relocated-engine-smoke.log").write_text(
                     "engine import smoke skipped: " + plan["reason"] + "\n")
@@ -1434,7 +1597,7 @@ def main():
         print("Harbor build driver requires Python 3.9 or newer", file=sys.stderr)
         return 2
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command", nargs="?", default="all", choices=("all", "doctor", "lock", "bootstrap", "test", "swift", "verify", "release", "release-ad-hoc", "qa-assemble", "preview"))
+    p.add_argument("command", nargs="?", default="all", choices=("all", "doctor", "lock", "bootstrap", "test", "swift", "verify", "release", "release-ad-hoc", "notarize-dry-run", "qa-assemble", "preview"))
     p.add_argument("--dry-run", action="store_true", help="Print plan without downloads, writes or external release calls")
     p.add_argument("--offline", action="store_true")
     p.add_argument("--allow-dirty", action="store_true", help="Local preview only; never eligible for publication")
@@ -1516,6 +1679,10 @@ def main():
         if args.command == "release":
             from release import release
             release(runner, args)
+            return 0
+        if args.command == "notarize-dry-run":
+            from release import notarize_dry_run
+            notarize_dry_run(runner, args)
             return 0
         if args.command in ("all", "bootstrap", "preview") or (args.command == "test" and not args.test_python):
             check_locks()

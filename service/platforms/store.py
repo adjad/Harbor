@@ -59,6 +59,11 @@ class ChatMessage:
     message_id: str
     url: str = ""              # permalink or app navigation url, if the platform has one
     unread: bool | None = None  # None: the platform does not say
+    # True when the platform's own mention markup names the owner's account id (Slack
+    # <@owner-id>), False when it names nobody or others; None: the adapter can't tell.
+    # Never inferred from a name in the text. Only acting for the owner reads it
+    # (chat_attention.addressed).
+    mentions_owner: bool | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -80,6 +85,7 @@ class ChatMessage:
         kind = str(raw.get("channel_kind") or "channel")
         direction = str(raw.get("direction") or "in")
         unread = raw.get("unread")
+        mentions_owner = raw.get("mentions_owner")
         url = str(raw.get("url") or "")[:2000]
         if url and not url.startswith(("https://", "whatsapp://", "slack://", "discord://")):
             url = ""
@@ -91,7 +97,8 @@ class ChatMessage:
                    direction="out" if direction == "out" else "in",
                    timestamp=timestamp, text=str(raw.get("text") or "")[:MAX_TEXT_CHARS],
                    message_id=message_id, url=url,
-                   unread=unread if isinstance(unread, bool) else None)
+                   unread=unread if isinstance(unread, bool) else None,
+                   mentions_owner=mentions_owner if isinstance(mentions_owner, bool) else None)
 
 
     def cleaned(self) -> "ChatMessage":
@@ -236,6 +243,10 @@ def add(message: ChatMessage) -> bool:
         return False
     message = message.cleaned()
     with _lock:
+        # Again under the lock: an unpick on another thread erases under it
+        # (drop_channels), so a chat unpicked since the check above is not kept.
+        if not selection.is_selected(message.platform, message.channel_id):
+            return False
         entry = _store(message.platform)
         if message.message_id in entry.messages and entry.messages[message.message_id] == message:
             return False
@@ -425,4 +436,14 @@ def _reset_for_tests() -> None:
         for entry in _stores.values():
             if entry.timer is not None:
                 entry.timer.cancel()
+        _stores.clear()
+    # A save timer that already fired is no longer any entry's timer and may
+    # still be writing. Wait it out, so nothing lands on disk after the caller
+    # has cleaned up, then drop whatever it put back.
+    for thread in threading.enumerate():
+        if (isinstance(thread, threading.Timer) and thread.function is _write
+                and thread is not threading.current_thread()):
+            thread.cancel()
+            thread.join(5)
+    with _lock:
         _stores.clear()

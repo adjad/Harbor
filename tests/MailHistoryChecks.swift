@@ -93,10 +93,67 @@ enum MailHistoryChecks {
         let later = now + 1800
         let cutoff = HistoryMerge.incrementalCutoff(previous: first, currentAccountID: "UUID-W", now: later)
         check(cutoff == now - 100 - day, "Boundary is the newest held row minus the 1-day margin")
-        check(HistoryMerge.appleScriptCutoff(cutoff) == "\(Int64(now - 100 - day)).0",
+        let utc = TimeZone(identifier: "UTC")!
+        check(HistoryMerge.appleScriptCutoff(cutoff, timeZone: utc) == "\(Int64(now - 100 - day)).0",
               "An explicit cutoff is passed to AppleScript as a real epoch literal")
         check(HistoryMerge.appleScriptCutoff(nil).contains("730 * days"),
               "A full walk keeps the fixed 730-day cutoff")
+
+        // Mail's scripts print `(date - refDate) + 978307200` with refDate at local
+        // midnight: AppleScript dates carry no zone, so that is the local wall-clock
+        // time read as if it were UTC. 9:00 in Los Angeles came out as 9:00 UTC, eight
+        // hours early. Each value is converted with the offset on its own date.
+        let losAngeles = TimeZone(identifier: "America/Los_Angeles")!
+        let berlin = TimeZone(identifier: "Europe/Berlin")!
+        let kolkata = TimeZone(identifier: "Asia/Kolkata")!
+        // (zone, true Unix time, what the script prints for it)
+        let clock: [(TimeZone, Double, Double)] = [
+            (losAngeles, 1_783_008_000, 1_782_982_800),  // 2 Jul 2026, 9:00 PDT
+            (losAngeles, 1_768_496_400, 1_768_467_600),  // 15 Jan 2026, 9:00 PST
+            (losAngeles, 1_772_962_200, 1_772_933_400),  // 8 Mar 2026, 1:30 PST, before the change
+            (losAngeles, 1_772_965_800, 1_772_940_600),  // 8 Mar 2026, 3:30 PDT, after it
+            (berlin, 1_774_744_200, 1_774_747_800),      // 29 Mar 2026, 1:30 CET
+            (berlin, 1_774_747_800, 1_774_755_000),      // 29 Mar 2026, 3:30 CEST
+            (kolkata, 1_782_963_000, 1_782_982_800),     // 2 Jul 2026, 9:00 IST
+            (utc, 1_783_008_000, 1_783_008_000),
+        ]
+        for (zone, unix, wall) in clock {
+            check(HistoryMerge.wallClockSeconds(unix: unix, timeZone: zone) == wall,
+                  "\(zone.identifier): \(unix) is printed as wall-clock \(wall)")
+            check(HistoryMerge.unixSeconds(wallClock: wall, timeZone: zone) == unix,
+                  "\(zone.identifier): wall-clock \(wall) is Unix \(unix), by that date's own offset")
+        }
+        let printedRow = ["H2", "1.7829828E+9", "U", "Work", "UUID-W", "Sender", "s@example.test",
+                          "<la@example.test>", "Subject", "mail:la"].joined(separator: "\u{01}")
+        let convertedRow = HistoryMerge.unixEpochLine(printedRow, timeZone: losAngeles)
+        var expectedFields = printedRow.components(separatedBy: "\u{01}")
+        expectedFields[1] = "1783008000"
+        check(convertedRow == expectedFields.joined(separator: "\u{01}"),
+              "An H2 row's epoch moves to Unix time and every other field is kept: \(convertedRow)")
+        check(HistoryMerge.epoch(of: convertedRow) == 1_783_008_000, "The converted row reads as 9:00 PDT")
+        let marker = ["C2", "Work", "UUID-W", "3", "0", "0"].joined(separator: "\u{01}")
+        let printedText: String = [printedRow, marker, ""].joined(separator: "\n")
+        let convertedText: String = [convertedRow, marker, ""].joined(separator: "\n")
+        check(HistoryMerge.unixEpochLines(printedText, timeZone: losAngeles) == convertedText,
+              "Markers and line breaks are kept as the script printed them")
+        let undated = ["H2", "", "U", "Work"].joined(separator: "\u{01}")
+        check(HistoryMerge.unixEpochLine(undated, timeZone: losAngeles) == undated,
+              "A row without a usable epoch is left as it was")
+        let printedRecord = ["1.7829828E+9", "U", "Work", "UUID-W", "a@example.test", "b@example.test",
+                             "Subject", "<la@example.test>", "Body\nsecond line", ""].joined(separator: "\u{01}")
+        var expectedRecord = printedRecord.components(separatedBy: "\u{01}")
+        expectedRecord[0] = "1783008000"
+        check(HistoryMerge.unixEpochRecord(printedRecord, timeZone: losAngeles)
+              == expectedRecord.joined(separator: "\u{01}"),
+              "A body record's leading epoch moves to Unix time, its text untouched")
+        // The walk's state is Unix time; the script compares on its own clock.
+        var laWalk = MailHistoryWalk(label: "Work", accountID: "UUID-W", rows: [], attempted: 0,
+                                     skipped: 0, reachedCap: false, failure: nil, cutoff: nil)
+        HistoryMerge.absorb(HistoryMerge.unixEpochLines(printedRow + "\n", timeZone: losAngeles), into: &laWalk)
+        check(HistoryMerge.newestEpoch(laWalk.rows) == 1_783_008_000,
+              "Absorbed history rows hold Unix time")
+        check(HistoryMerge.appleScriptCutoff(1_783_008_000, timeZone: losAngeles) == "1782982800.0",
+              "An explicit cutoff is written on the script's wall clock, so it compares like with like")
 
         // Merge: fresh rows at/after the boundary replace previous ones, older
         // rows survive, duplicates collapse, and a deleted message disappears.

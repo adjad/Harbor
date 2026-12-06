@@ -40,9 +40,9 @@ from service.platforms.names import register as register_names
 from service.platforms.slack_api import (AUTH_ERRORS, DispatchUnknown, NotDispatched,
                                          RateLimited, SlackError, SlackHTTP)
 from service.platforms.slack_events import (DELETE, EDIT, FloodGuard, SeenSet, channel_kind,
-                                            event_kind, is_noise, message_id, mpim_label,
-                                            neutralise_broadcasts, permalink, plain_text,
-                                            strip_mention, ts_float)
+                                            escape_outbound, event_kind, is_noise, message_id,
+                                            mpim_label, permalink, plain_text, strip_mention,
+                                            ts_float)
 
 PLATFORM = "slack"
 _MENTIONED = re.compile(r"<@([UW][A-Z0-9]+)(?:\|[^>]*)?>")
@@ -63,9 +63,17 @@ _HISTORY_SCOPE = {"channel": "channels:history", "group": "mpim:history", "dm": 
 
 MAX_LIST_PAGES = 40          # per conversation type, 200 per page
 MAX_DM_NAME_LOOKUPS = 400
+# Name lookups (one users.info per DM) in one listing stop after this long: the
+# notch waits 60 s for the whole listing. The rest show the person's id until
+# the next refresh.
+DM_NAME_BUDGET_S = 25.0
 BACKFILL_DAYS = 2
 BACKFILL_LIMIT = 100         # newest messages per picked channel
 MAX_THREADS_PER_CHANNEL = 5  # threads whose new replies a backfill or poll reads
+# conversations.history holds only top-level messages: a new reply to an older
+# thread, or an edit of an older message, shows only on that message. So a
+# chat's whole backfill window is read again this often (else only newer).
+THREAD_RESCAN_S = 600.0
 POLL_S = 120.0               # polling, on AC with the owner present
 QUIET_POLL_S = 600.0         # on battery or while the owner is away
 SOCKET_FAILURES_BEFORE_POLLING = 3
@@ -137,6 +145,9 @@ class _Runtime:
     kinds: dict = field(default_factory=dict)        # channel id -> kind
     bot_dms: dict = field(default_factory=dict)      # channel id -> is the bot's DM
     last_ts: dict = field(default_factory=dict)      # channel id -> newest parent ts read
+    rescanned: dict = field(default_factory=dict)    # channel id -> when its window was read
+    threads: dict = field(default_factory=dict)      # channel id -> {thread ts: reply read to}
+    picks: dict = field(default_factory=dict)        # channel id -> times picked again
     missing: set = field(default_factory=set)        # user scopes Slack said were missing
     bot_missing: set = field(default_factory=set)
     seen: SeenSet = field(default_factory=SeenSet)
@@ -167,7 +178,8 @@ class SlackAdapter(PlatformAdapter):
         CredentialField("slack-app", "App-level token", prefix="xapp-", optional=True,
                         help="Socket Mode token with connections:write. Live messages and the bot."),
     ), steps=(
-        "Create a Slack app for your workspace at api.slack.com/apps (From scratch).",
+        "Create a Slack app for your workspace at api.slack.com/apps (From scratch). Installing it "
+        "may need your workspace admin's permission, and on a work Slack your employer's rules apply.",
         "Add the user scopes, install it to your workspace, and paste the User OAuth Token here.",
         "For live messages and the bot: turn on Socket Mode, add the events, and paste the "
         "app-level and bot tokens.",
@@ -322,7 +334,7 @@ class SlackAdapter(PlatformAdapter):
                              account_label=label)
 
     # -- names ---------------------------------------------------------------
-    async def _user_name(self, user_id: str) -> str:
+    async def _user_name(self, user_id: str, *, retries: int = 1) -> str:
         rt = self._rt
         if not user_id:
             return ""
@@ -335,7 +347,8 @@ class SlackAdapter(PlatformAdapter):
         if conn is None or "users:read" in rt.missing:
             return user_id
         try:
-            info = await self._call("users.info", conn.user_token, {"user": user_id}, retries=1)
+            info = await self._call("users.info", conn.user_token, {"user": user_id},
+                                    retries=retries)
         except SlackError as err:
             if err.code == "missing_scope":
                 rt.missing.add("users:read")
@@ -379,6 +392,7 @@ class SlackAdapter(PlatformAdapter):
         found: list[Channel] = []
         any_ok = False
         complete = True
+        names_until = self._now() + DM_NAME_BUDGET_S
         for kind, scope in _CONVERSATION_TYPES:
             cursor = ""
             try:
@@ -387,7 +401,7 @@ class SlackAdapter(PlatformAdapter):
                                             {"types": kind, "limit": 200, "exclude_archived": "true",
                                              "cursor": cursor or None})
                     for convo in page.data.get("channels") or []:
-                        channel = await self._channel(convo, conn)
+                        channel = await self._channel(convo, conn, names_until)
                         if channel is not None:
                             found.append(channel)
                     cursor = str((page.data.get("response_metadata") or {}).get("next_cursor") or "")
@@ -421,7 +435,8 @@ class SlackAdapter(PlatformAdapter):
         return Discovery(tuple(kept), complete=complete,
                          complete_groups=frozenset({conn.team_id}) if complete else frozenset())
 
-    async def _channel(self, convo: dict, conn: _Conn) -> Channel | None:
+    async def _channel(self, convo: dict, conn: _Conn,
+                       names_until: float = float("inf")) -> Channel | None:
         rt = self._rt
         cid = str(convo.get("id") or "")
         if not cid or convo.get("is_archived") or convo.get("is_user_deleted"):
@@ -432,8 +447,12 @@ class SlackAdapter(PlatformAdapter):
             rt.dm_users[cid] = other
             if other == conn.user_id:
                 name = "You, notes to self"
-            elif len(rt.dm_users) <= MAX_DM_NAME_LOOKUPS or other in rt.names:
-                name = await self._user_name(other)
+            elif other in rt.names or (len(rt.dm_users) <= MAX_DM_NAME_LOOKUPS
+                                       and self._now() < names_until
+                                       and rt.http.wait_left("users.info") <= 0):
+                # A 429 is not waited out here: that name, and the ones after
+                # it while Slack's window lasts, come with the next refresh.
+                name = await self._user_name(other, retries=0)
             else:
                 name = other
             label = clean_name(name) or other
@@ -470,7 +489,8 @@ class SlackAdapter(PlatformAdapter):
             return False
         user = str(raw.get("user") or "")
         name = "You" if user == conn.user_id else await self._user_name(user)
-        for mentioned in list(dict.fromkeys(_MENTIONED.findall(str(raw.get("text") or ""))))[:10]:
+        mentioned_ids = list(dict.fromkeys(_MENTIONED.findall(str(raw.get("text") or ""))))
+        for mentioned in mentioned_ids[:10]:
             await self._user_name(mentioned)   # cached; named in the text and masked
         thread_ts = str(raw.get("thread_ts") or "")
         text = plain_text(raw.get("text") or "", self._cached_name)
@@ -482,7 +502,9 @@ class SlackAdapter(PlatformAdapter):
             channel_kind=self._kind(channel_id, channel_type), sender_id=user, sender_name=name,
             direction="out" if user == conn.user_id else "in", timestamp=when, text=text,
             message_id=message_id(channel_id, ts),
-            url=permalink(conn.url, channel_id, ts, thread_ts))
+            url=permalink(conn.url, channel_id, ts, thread_ts),
+            # By the owner's account id in Slack's own <@id> markup, never by a name.
+            mentions_owner=bool(conn.user_id) and conn.user_id in mentioned_ids)
         if not selection.is_selected(PLATFORM, channel_id):   # deselected while names resolved
             return False
         try:
@@ -504,33 +526,69 @@ class SlackAdapter(PlatformAdapter):
         conn = rt.conn
         if conn is None or not selection.is_selected(PLATFORM, channel_id):
             return 0
-        oldest = rt.last_ts.get(channel_id) or (time.time() - initial_days * 86400)
+        window = time.time() - initial_days * 86400
+        since = rt.last_ts.get(channel_id) or window        # newer than this is new
+        rescan = (channel_id not in rt.last_ts
+                  or self._now() - rt.rescanned.get(channel_id, float("-inf")) >= THREAD_RESCAN_S)
+        oldest = min(since, window) if rescan else since
+        # Taken before any await: a chat picked again meanwhile gets fresh read
+        # state, and this read's cursors, of the erased messages, are not kept.
+        pick = rt.picks.get(channel_id, 0)
+        seen = rt.threads.setdefault(channel_id, {})       # thread ts -> replies read to
         self._spend_history()
         page = await self._call("conversations.history", conn.user_token,
                                 {"channel": channel_id, "oldest": f"{oldest:.6f}",
                                  "limit": BACKFILL_LIMIT, "inclusive": "false"}, retries=1)
         kept = 0
         threads = []
-        newest = oldest
+        newest = since
         for raw in reversed(page.data.get("messages") or []):
             ts = ts_float(raw.get("ts"))
             newest = max(newest, ts)
-            if raw.get("reply_count") and ts_float(raw.get("latest_reply")) > oldest:
-                threads.append(str(raw.get("ts")))
-            kept += await self._emit(channel_id, raw, sink)
-        for thread_ts in threads[-MAX_THREADS_PER_CHANNEL:]:
+            latest = ts_float(raw.get("latest_reply"))
+            if raw.get("reply_count") and latest > seen.get(str(raw.get("ts")), since):
+                threads.append((latest, str(raw.get("ts"))))
+            edited = raw.get("edited")
+            if ts > since or (isinstance(edited, dict) and ts_float(edited.get("ts")) > since):
+                kept += await self._emit(channel_id, raw, sink)
+        for latest, thread_ts in sorted(threads)[-MAX_THREADS_PER_CHANNEL:]:
             if not selection.is_selected(PLATFORM, channel_id):
                 break
             self._spend_history()
             replies = await self._call("conversations.replies", conn.user_token,
                                        {"channel": channel_id, "ts": thread_ts,
-                                        "oldest": f"{oldest:.6f}", "limit": BACKFILL_LIMIT},
+                                        "oldest": f"{seen.get(thread_ts, since):.6f}",
+                                        "limit": BACKFILL_LIMIT},
                                        retries=1)
             for raw in replies.data.get("messages") or []:
                 if str(raw.get("ts")) != thread_ts:
                     kept += await self._emit(channel_id, raw, sink)
+            seen[thread_ts] = latest
+        for thread_ts in [t for t in seen if ts_float(t) < window]:
+            del seen[thread_ts]                              # out of the window: forgotten
+        if rt.picks.get(channel_id, 0) != pick:
+            return kept
+        if rescan:
+            rt.rescanned[channel_id] = self._now()
         rt.last_ts[channel_id] = newest
         return kept
+
+    def on_selection_changed(self, added: list[str]) -> None:
+        """Chats just picked: a chat picked again had its messages erased when
+        it was unpicked, so what was read of it is forgotten and its next read
+        takes its whole window again. While listening, that read starts now
+        (with Socket Mode up, the next one would wait for the next hello)."""
+        rt = self.__dict__.get("_runtime")
+        if rt is None:
+            return
+        for channel_id in added:
+            rt.picks[channel_id] = rt.picks.get(channel_id, 0) + 1
+            rt.last_ts.pop(channel_id, None)
+            rt.rescanned.pop(channel_id, None)
+            rt.threads.pop(channel_id, None)
+        if (added and rt.conn is not None and rt.sink is not None and rt.mode
+                and rt.task is not None and not rt.task.done()):
+            self._request_backfill()
 
     def _spend_history(self) -> None:
         rt = self._rt
@@ -1047,9 +1105,11 @@ class SlackAdapter(PlatformAdapter):
 
 
 def _outbound(channel: str, text: str, *, thread_ts: str = "") -> dict:
-    """A chat.post* body: broadcast pings escaped, Slack's own parsing off, so
-    text copied from someone else's message can't notify a whole channel."""
-    body = {"channel": channel, "text": neutralise_broadcasts(text), "parse": "none",
+    """A chat.post* body: &, < and > escaped (broadcast pings, links with their
+    own label, channel links), Slack's own parsing off, so what posts is the
+    text the card showed and text copied from someone else's message can't
+    notify a whole channel."""
+    body = {"channel": channel, "text": escape_outbound(text), "parse": "none",
             "link_names": False}
     if thread_ts:
         body["thread_ts"] = thread_ts

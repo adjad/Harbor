@@ -7,8 +7,18 @@ struct NotchSettingsTextMe: View {
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool
 
+    /// What the service last confirmed. Starts from the state kept since the last
+    /// read this launch (`kept`), so the rows are in the first frame instead of one
+    /// Check row the read then grows into two or seven.
     @State private var state: HarborClient.TextMeState?
-    @State private var handleDraft = ""
+    @State private var handleDraft: String
+    /// The kept number the field started with. Until the person edits it, the open-time
+    /// read replaces it with the number the service holds now, so the field never keeps
+    /// showing an older number than the rows above it.
+    @State private var seededHandle: String
+    /// Bumped when a save starts: the kept rows show from the first frame, so a save can
+    /// start before the open-time read lands, and that older read must not undo it.
+    @State private var saveGeneration = 0
     @State private var saving = false
     @State private var checking = false
     /// The switch was turned on before a number was saved: it stays on here and the next
@@ -16,6 +26,8 @@ struct NotchSettingsTextMe: View {
     @State private var waitingForNumber = false
     @State private var message: String?
     @State private var messageIsError = false
+    /// The test text Send test is waiting on, by the key the service gave it.
+    @State private var followedTest: String?
 
     static let mainHelp = "Harbor sends a short text to your own phone through Messages on this Mac, "
         + "so a reminder reaches you away from the Mac. Only to the number you save here, never anyone else."
@@ -27,6 +39,35 @@ struct NotchSettingsTextMe: View {
         ("events", "Meetings and events", "Shortly before they start"),
         ("urgent", "Urgent mail and texts", "A fraud check, a new sign-in, a travel change"),
     ]
+
+    @MainActor
+    init(refreshes: Bool) {
+        self.refreshes = refreshes
+        let kept = refreshes ? Self.kept : nil
+        _state = State(initialValue: kept)
+        _handleDraft = State(initialValue: kept?.handle ?? "")
+        _seededHandle = State(initialValue: kept?.handle ?? "")
+    }
+
+    /// The state as last confirmed, in memory for the app's lifetime only; every
+    /// open still reads the service again.
+    @MainActor private static var kept: HarborClient.TextMeState?
+    /// Bumped whenever `kept` is set from a save or an open: a warm-up read that
+    /// started before then is older, and must not put its state back.
+    @MainActor private static var keptGeneration = 0
+
+    @MainActor private static func remember(_ confirmed: HarborClient.TextMeState?) {
+        kept = confirmed
+        keptGeneration &+= 1
+    }
+
+    /// Reads the state before Settings › Brief first opens (SettingsLoader.warmUp).
+    @MainActor static func warmUp() async {
+        guard kept == nil else { return }
+        let generation = keptGeneration
+        guard let read = await HarborClient().textMeState() else { return }
+        if kept == nil, generation == keptGeneration { kept = read }
+    }
 
     var body: some View {
         Group {
@@ -41,6 +82,9 @@ struct NotchSettingsTextMe: View {
                 }
                 note
             }
+        }
+        .onChange(of: state) { _, confirmed in
+            if refreshes { Self.remember(confirmed) }
         }
         .task {
             guard refreshes else { return }
@@ -111,7 +155,7 @@ struct NotchSettingsTextMe: View {
             NotchSettingsChrome.hairline
             NotchSettingsRow("Send a test text", help: "Sends one text to \(shown.handle) within a minute.",
                              detailLines: nil) {
-                Text("\(shown.sentToday) of \(shown.dailyCap) texts sent in the last day")
+                Text(TextMeFlow.countLine(sentToday: shown.sentToday, dailyCap: shown.dailyCap))
             } control: {
                 NotchSettingsChrome.pill("Send test") { sendTest() }
                     .disabled(saving)
@@ -139,11 +183,22 @@ struct NotchSettingsTextMe: View {
 
     private func refresh() async {
         checking = true
+        let generation = saveGeneration
         let confirmed = await HarborClient().textMeState()
         checking = false
-        guard !saving else { return }
-        state = confirmed
-        if let confirmed, handleDraft.isEmpty { handleDraft = confirmed.handle }
+        guard !saving, generation == saveGeneration else { return }
+        // A failed read keeps the rows last confirmed (the kept ones on open), as the
+        // Brief's hours do; a read that got through replaces them, whatever it says.
+        if let confirmed {
+            state = confirmed
+            if handleDraft.isEmpty || handleDraft == seededHandle { handleDraft = confirmed.handle }
+            seededHandle = confirmed.handle
+        }
+        let line = TextMeFlow.lineAfterCheck(message, readOK: confirmed != nil)
+        if line != message {
+            message = line
+            messageIsError = false
+        }
     }
 
     /// One change at a time; the rows show what the service confirmed. A refusal keeps the
@@ -151,6 +206,7 @@ struct NotchSettingsTextMe: View {
     private func save(enabled: Bool, handle: String, kinds: [String: Bool]?) {
         guard !saving else { return }
         saving = true
+        saveGeneration += 1
         message = nil
         Task {
             let reply = await HarborClient().setTextMe(enabled: enabled, handle: handle, kinds: kinds)
@@ -172,11 +228,13 @@ struct NotchSettingsTextMe: View {
                 case .unchanged:
                     // The read got through and shows the old setting: say it didn't save.
                     state = reread
+                    if refreshes { Self.remember(reread) }
                     message = TextMeFlow.lostReplyLine(outcome)
                     messageIsError = true
                 case .unconfirmed:
                     // Neither reply nor read: the rows give way to Check, which reads again.
                     state = nil
+                    if refreshes { Self.remember(nil) }
                     message = TextMeFlow.lostReplyLine(outcome)
                     messageIsError = true
                 }
@@ -189,7 +247,11 @@ struct NotchSettingsTextMe: View {
     /// texts now go, in the stored form, so a half-typed number stands out.
     private func confirm(_ confirmed: HarborClient.TextMeState, kinds: [String: Bool]?) {
         state = confirmed
+        // Kept here as well as by onChange: a save can land after the section has
+        // closed, when onChange no longer runs, and the next open draws from `kept`.
+        if refreshes { Self.remember(confirmed) }
         handleDraft = confirmed.handle
+        seededHandle = confirmed.handle
         if confirmed.enabled { waitingForNumber = false }
         if kinds == nil, confirmed.enabled {
             message = TextMeFlow.savedLine(handle: confirmed.handle)
@@ -201,10 +263,33 @@ struct NotchSettingsTextMe: View {
         guard !saving else { return }
         saving = true
         Task {
-            let queued = await HarborClient().sendTextMeTest()
-            message = queued ? TextMeFlow.testQueuedLine : TextMeFlow.testRefusedLine
-            messageIsError = !queued
+            let key = await HarborClient().sendTextMeTest()
+            message = key == nil ? TextMeFlow.testRefusedLine : TextMeFlow.testQueuedLine
+            messageIsError = key == nil
+            followedTest = key
             saving = false
+            if let key, !key.isEmpty { await followTest(key) }
+        }
+    }
+
+    /// The gates run when the test goes, not when it is queued: read the service for up to 90
+    /// seconds and replace "on its way" with what became of this test (sent, or why not).
+    private func followTest(_ key: String) async {
+        for _ in 0..<18 {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            // A newer test, a save or a refusal is on the card now: leave it.
+            guard followedTest == key, message == TextMeFlow.testQueuedLine else { return }
+            guard let read = await HarborClient().textMeState(), let test = read.lastTest, test.key == key,
+                  let outcome = TextMeFlow.testOutcome(state: test.state, reason: test.reason) else { continue }
+            guard followedTest == key, message == TextMeFlow.testQueuedLine else { return }
+            if !saving { state = read }
+            message = outcome.line
+            messageIsError = outcome.isError
+            return
+        }
+        if followedTest == key, message == TextMeFlow.testQueuedLine {
+            message = TextMeFlow.testWaitingLine
+            messageIsError = false
         }
     }
 }
@@ -218,6 +303,14 @@ extension HarborClient {
         let suggestedHandle: String
         let sentToday: Int
         let dailyCap: Int
+        /// The newest test text and what became of it (service/text_me.py status()).
+        var lastTest: TextMeTest? = nil
+    }
+
+    struct TextMeTest: Equatable {
+        let key: String
+        let state: String
+        let reason: String
     }
 
     enum TextMeReply: Equatable {
@@ -252,14 +345,16 @@ extension HarborClient {
         return .lost
     }
 
-    /// POST /assistant/text-me/test: true when a test text was queued.
-    func sendTextMeTest() async -> Bool {
+    /// POST /assistant/text-me/test: the queued test's key ("" from a service that gives none),
+    /// or nil when nothing was queued.
+    func sendTextMeTest() async -> String? {
         var req = URLRequest(url: Self.baseURL.appendingPathComponent("assistant/text-me/test"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = Data("{}".utf8)
-        guard let (_, response) = try? await URLSession.shared.data(for: req) else { return false }
-        return (response as? HTTPURLResponse)?.statusCode == 200
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["key"] as? String ?? ""
     }
 
     static func textMeState(_ data: Data) -> TextMeState? {
@@ -275,8 +370,13 @@ extension HarborClient {
             guard let number = obj[name] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return 0 }
             return max(0, number.intValue)
         }
+        var lastTest: TextMeTest?
+        if let test = obj["last_test"] as? [String: Any], let key = test["key"] as? String,
+           let state = test["state"] as? String {
+            lastTest = TextMeTest(key: key, state: state, reason: test["reason"] as? String ?? "")
+        }
         return TextMeState(enabled: flag.boolValue, handle: obj["handle"] as? String ?? "", kinds: kinds,
                            suggestedHandle: obj["suggested_handle"] as? String ?? "",
-                           sentToday: count("sent_today"), dailyCap: count("daily_cap"))
+                           sentToday: count("sent_today"), dailyCap: count("daily_cap"), lastTest: lastTest)
     }
 }

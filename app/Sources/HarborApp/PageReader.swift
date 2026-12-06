@@ -276,8 +276,10 @@ enum PageReader {
             }
             return text
         }
-        let plain: Set<String> = ["txt", "md", "markdown", "rtf", "csv", "json",
-                                  "log", "swift", "py", "js", "ts", "html", "xml"]
+        // Not RTF or HTML: loaded as text they are their markup, so those
+        // windows are read through the tree (which also gives anchors).
+        let plain: Set<String> = ["txt", "md", "markdown", "csv", "json",
+                                  "log", "swift", "py", "js", "ts", "xml"]
         guard plain.contains(url.pathExtension.lowercased()) else { return nil }
         // Sized before it is loaded: a log or export of hundreds of megabytes
         // must never be read into memory whole.

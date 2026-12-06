@@ -1,5 +1,9 @@
 # Harbor conversation memory plan
 
+> **Working notes.** This page was written while Harbor was being built. It records plans,
+> measurements or decisions from that time and is not a statement of what Harbor does today.
+> For that, see the [README](../README.md) and the [privacy policy](../PRIVACY.md).
+
 Status: proposed implementation; no memory extraction or migration has run.
 
 ## Intended behavior

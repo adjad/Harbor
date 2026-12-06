@@ -65,6 +65,21 @@ def test_planner_without_a_plan_shows_loading_or_the_failure():
     assert "if !model.error.isEmpty, visiblePlan != nil {" in body
 
 
+def test_working_hours_pickers_keep_the_plans_minutes():
+    """The pickers held whole hours, so a plan of 8:30 to 5:30 showed 8:00 to 5:00 and Replan saved
+    those. Copying the plan in also counted as the person's change, so a later plan never showed.
+    tests/TodayPlanChecks.swift checks TodayHoursDraft itself."""
+    today = _swift("TodayView.swift")
+    body = _between(today, "struct TodayView: View {", "private func refreshForClockChange()")
+    assert "start_minute / 60" not in body and "end_minute / 60" not in body
+    assert ".onAppear { syncHours();" in body
+    hours = _between(today, "private func workingHours(", "private var taskForm")
+    assert "model.replan(start: hours.start, end: hours.end)" in hours and "* 60" not in hours
+    # Only the person's own pick marks the hours as changed, never the copy from the plan.
+    assert "hours.setStart($0)" in hours and "hours.setEnd($0)" in hours
+    assert ".onChange(of:" not in hours
+
+
 def test_task_checkbox_is_labelled_and_remove_can_be_undone():
     tasks = _between(_swift("TodayView.swift"), "private func taskList(", "private struct TodayTaskEditor")
     assert ".frame(width: 24, height: 24)" in tasks and ".contentShape(Rectangle())" in tasks
@@ -80,8 +95,12 @@ def test_task_checkbox_is_labelled_and_remove_can_be_undone():
 def test_memory_review_notice_reads_only_the_count_while_ask_is_shown():
     notice = _between(_swift("MemoryView.swift"), "struct MemoryReviewNotice: View {", "\n}\n")
     assert ".notchPageTask {" in notice and ".task {" not in notice
-    assert "MemoryModel.unreviewedCount()" in notice
-    assert "MemoryModel()" not in notice and ".refresh()" not in notice
+    # The count lives in a shared store so an open draws the last one at once;
+    # the notice still only reads the count, never a whole MemoryModel.
+    assert "MemoryReviewCount.shared" in notice and "await store.refresh()" in notice
+    assert "MemoryModel()" not in notice
+    store = _between(_swift("MemoryView.swift"), "final class MemoryReviewCount: ObservableObject {", "\n}\n")
+    assert "MemoryModel.unreviewedCount()" in store and "MemoryModel()" not in store
 
 
 def test_first_run_ok_ink_and_step_bar_fit():

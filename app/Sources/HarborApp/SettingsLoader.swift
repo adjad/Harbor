@@ -347,6 +347,9 @@ final class SettingsLoader: ObservableObject {
     @PublishedIfChanged var localProviderConnected = false
     @PublishedIfChanged var localProviderActive = false
     @PublishedIfChanged var localProviderSavedAssigned = false
+    /// The local app's roles from its last saved reply, kept while Super Model pauses it.
+    /// Not `localProviderRoles`, which the Local app page's toggles edit before a save.
+    @PublishedIfChanged private(set) var savedLocalProviderRoles: Set<String> = []
     @PublishedIfChanged var localProviderStateUnknown = true
     @PublishedIfChanged var localProviderSaving = false
     @PublishedIfChanged var localProviderToolsQualified = false
@@ -416,16 +419,16 @@ final class SettingsLoader: ObservableObject {
                                keeping: selectedModel(for: group.primary))
     }
 
-    /// The menu's role runs on the connected local app (Agent follows General use).
+    /// The menu's role runs on the connected local app (Agent follows General use), even
+    /// while Super Model pauses it.
     func groupOnLocalApp(_ group: ModelUseGroups.Group) -> Bool {
-        let role = group.primary == "general" ? "agent" : group.primary
-        return localProviderActive && localProviderSavedAssigned && localProviderRoles.contains(role)
+        ModelUseGroups.onLocalApp(group, localAppRoles: savedLocalProviderRoles)
     }
 
     /// One pick moves every role in the menu, in one save. Roles bound to the cloud or to a
-    /// connected app keep that binding.
+    /// connected app keep that binding, also while Super Model pauses the app.
     func setGroup(_ group: ModelUseGroups.Group, _ model: String) {
-        let keep = savedCloudRoles.union(localProviderActive ? localProviderRoles : [])
+        let keep = savedCloudRoles.union(savedLocalProviderRoles)
         let assignments = ModelUseGroups.assignments(group, model: model, keep: keep)
         let previous = assignments.keys.reduce(into: [String: String?]()) { $0[$1] = roles[$1] }
         for (role, value) in assignments { roles[role] = value }
@@ -470,15 +473,23 @@ final class SettingsLoader: ObservableObject {
         return OverlayModel.abbrev(model)
     }
 
+    /// Writes a published value only when it differs. Every write to a @Published
+    /// property, even of the same value, tells each observing view to redraw, and the
+    /// refreshes below run on every settings open and tab switch with mostly unchanged
+    /// answers: unguarded, each of their writes redrew every open section again.
+    private func setIfChanged<T: Equatable>(_ keyPath: ReferenceWritableKeyPath<SettingsLoader, T>, _ value: T) {
+        if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
+    }
+
     func refresh() {
         Task {
             let m = await client.models()
-            self.installed = m.installed
-            self.roles = m.roles
+            self.setIfChanged(\.installed, m.installed)
+            self.setIfChanged(\.roles, m.roles)
             await self.refreshFullAccess()
             // No answer leaves the row as it is, never at a made-up number.
             if let idle = await SettingsLoader.idleTimeoutReply() {
-                self.idleMinutes = idle
+                self.setIfChanged(\.idleMinutes, idle)
                 self.confirmedIdleMinutes = idle
             }
             await self.refreshHumanizer()
@@ -494,8 +505,8 @@ final class SettingsLoader: ObservableObject {
     @discardableResult
     func refreshLocalProvider() async -> Bool {
         guard let object = try? await request("GET", path: "inference/local-provider") else {
-            localProviderStateUnknown = true
-            localProviderStatus = "Harbor could not confirm local inference status. Use Refresh models to retry."
+            setIfChanged(\.localProviderStateUnknown, true)
+            setIfChanged(\.localProviderStatus, "Harbor could not confirm local inference status. Use Refresh models to retry.")
             return false
         }
         applyLocalProviderState(object)
@@ -503,27 +514,29 @@ final class SettingsLoader: ObservableObject {
     }
 
     private func applyLocalProviderState(_ object: [String: Any]) {
-        localProviderConnected = object["enabled"] as? Bool ?? false
-        localProviderActive = object["active"] as? Bool ?? false
-        localProviderBaseURL = object["base_url"] as? String ?? localProviderBaseURL
-        localProviderAPIPrefix = object["api_prefix"] as? String ?? localProviderAPIPrefix
-        localProviderModelID = object["model_id"] as? String ?? localProviderModelID
-        localProviderContextWindow = SettingsResponseValidator.contextValue(object["context_window"], minimum: 512)
-            ?? localProviderContextWindow
+        setIfChanged(\.localProviderConnected, object["enabled"] as? Bool ?? false)
+        setIfChanged(\.localProviderActive, object["active"] as? Bool ?? false)
+        setIfChanged(\.localProviderBaseURL, object["base_url"] as? String ?? localProviderBaseURL)
+        setIfChanged(\.localProviderAPIPrefix, object["api_prefix"] as? String ?? localProviderAPIPrefix)
+        setIfChanged(\.localProviderModelID, object["model_id"] as? String ?? localProviderModelID)
+        setIfChanged(\.localProviderContextWindow,
+            SettingsResponseValidator.contextValue(object["context_window"], minimum: 512) ?? localProviderContextWindow)
         let savedRoles = Set(object["roles"] as? [String] ?? [])
-        localProviderSavedAssigned = localProviderConnected && !savedRoles.isEmpty
+        setIfChanged(\.localProviderSavedAssigned, localProviderConnected && !savedRoles.isEmpty)
+        setIfChanged(\.savedLocalProviderRoles, ModelUseGroups.localAppRoles(connected: localProviderConnected,
+                                                                    saved: savedRoles))
         savedLocalBinding = SettingsResponseValidator.localBinding(object)
-        localProviderToolsQualified = localProviderConnected
-            && SettingsResponseValidator.toolQualificationContext(object) != nil
-        localProviderQualifiedContext = SettingsResponseValidator.contextValue(object["qualified_context"]) ?? 0
-        localProviderStateUnknown = false
-        localProviderRoles = localProviderConnected ? savedRoles : ["reasoning"]
-        localProviderStatus = !localProviderConnected ? "Not connected"
+        setIfChanged(\.localProviderToolsQualified, localProviderConnected
+            && SettingsResponseValidator.toolQualificationContext(object) != nil)
+        setIfChanged(\.localProviderQualifiedContext, SettingsResponseValidator.contextValue(object["qualified_context"]) ?? 0)
+        setIfChanged(\.localProviderStateUnknown, false)
+        setIfChanged(\.localProviderRoles, localProviderConnected ? savedRoles : ["reasoning"])
+        setIfChanged(\.localProviderStatus, !localProviderConnected ? "Not connected"
             : localProviderSavedAssigned
             ? (localProviderToolsQualified
                ? "Tools verified at \(localProviderQualifiedContext.formatted()) tokens"
                : "Configured; use Test & Save to recheck")
-            : "Choose what to use it for, then Test & Save"
+            : "Choose what to use it for, then Test & Save")
     }
 
     private func matchesLocalProviderState(_ object: [String: Any],
@@ -844,57 +857,70 @@ final class SettingsLoader: ObservableObject {
 
     func refreshCloud() async {
         guard let object = try? await request("GET", path: "inference/cloud") else {
-            cloudStateUnknown = true
-            cloudStatus = "Harbor could not confirm cloud settings. Use Refresh models to retry."
+            setIfChanged(\.cloudStateUnknown, true)
+            setIfChanged(\.cloudStatus, "Harbor could not confirm cloud settings. Use Refresh models to retry.")
             return
         }
-        cloudStateUnknown = false
-        cloudConnected = object["enabled"] as? Bool ?? false
-        cloudBaseURL = object["base_url"] as? String ?? cloudBaseURL
-        cloudAPIPrefix = object["api_prefix"] as? String ?? cloudAPIPrefix
-        cloudModelID = object["model_id"] as? String ?? cloudModelID
-        cloudContextWindow = object["context_window"] as? Int ?? cloudContextWindow
-        savedCloudRoles = Set(object["roles"] as? [String] ?? [])
-        cloudRoles = savedCloudRoles
-        superModelEnabled = object["super_model_enabled"] as? Bool ?? false
-        savedCloudBaseURL = cloudConnected ? cloudBaseURL : ""
+        // Built in locals and published once at the end, each only when it changed
+        // (setIfChanged): the status used to be written up to four times per read.
+        var stateUnknown = false
+        let connected = object["enabled"] as? Bool ?? false
+        let baseURL = object["base_url"] as? String ?? cloudBaseURL
+        var apiPrefix = object["api_prefix"] as? String ?? cloudAPIPrefix
+        let modelID = object["model_id"] as? String ?? cloudModelID
+        let contextWindow = object["context_window"] as? Int ?? cloudContextWindow
+        let roles = Set(object["roles"] as? [String] ?? [])
+        let superModel = object["super_model_enabled"] as? Bool ?? false
+        savedCloudBaseURL = connected ? baseURL : ""
         savedCloudCredentialName = object["credential_name"] as? String ?? "cloud"
         let provider = object["provider"] as? String ?? "openrouter"
+        let preset: String
         if provider == "openrouter" {
-            cloudPreset = "openrouter"
+            preset = "openrouter"
         } else if provider == "gemini" {
-            cloudPreset = "gemini"
-        } else if cloudBaseURL == "https://api.openai.com" {
-            cloudPreset = "openai"
-        } else if cloudBaseURL == "https://generativelanguage.googleapis.com" {
+            preset = "gemini"
+        } else if baseURL == "https://api.openai.com" {
+            preset = "openai"
+        } else if baseURL == "https://generativelanguage.googleapis.com" {
             // Saved by an earlier build as OpenAI-compatible: the next save uses the
             // Gemini API provider, which the service pins to this exact prefix.
-            cloudPreset = "gemini"
-            cloudAPIPrefix = "/v1beta/openai"
+            preset = "gemini"
+            apiPrefix = "/v1beta/openai"
         } else {
-            cloudPreset = "custom"
+            preset = "custom"
         }
-        cloudStatus = cloudConnected
+        var status = connected
             ? "Connected to \(object["provider_label"] as? String ?? "cloud provider")"
             : "Local models only"
-        if cloudConnected && cloudTestOutcomeUnknown {
-            cloudStatus = "Provider configuration is present; the last connection test outcome remains unconfirmed. Test & Save again."
+        if connected && cloudTestOutcomeUnknown {
+            status = "Provider configuration is present; the last connection test outcome remains unconfirmed. Test & Save again."
         }
-        if superModelEnabled {
+        if superModel {
             let routerStatus = object["super_model_router"] as? String
             if routerStatus == "unavailable" {
-                cloudStatus += ". Laya is unavailable on this Mac; Super Model requests stay local"
+                status += ". Super Model's privacy check is unavailable on this Mac, so Super Model requests stay local"
             } else if routerStatus != "ready" {
-                cloudStatus += ". Laya is preparing; requests stay local until it is ready"
+                status += ". Super Model's privacy check is getting ready; requests stay local until it is"
             }
         }
         if let warning = reconcilePendingCredential(with: object) {
-            cloudStatus += ". \(warning)"
+            status += ". \(warning)"
         }
         if PendingCloudCredential.load() != nil {
-            cloudStateUnknown = true
-            cloudStatus += ". Keychain cleanup is pending; cloud changes are paused until Refresh models succeeds"
+            stateUnknown = true
+            status += ". Keychain cleanup is pending; cloud changes are paused until Refresh models succeeds"
         }
+        setIfChanged(\.cloudStateUnknown, stateUnknown)
+        setIfChanged(\.cloudConnected, connected)
+        setIfChanged(\.cloudBaseURL, baseURL)
+        setIfChanged(\.cloudAPIPrefix, apiPrefix)
+        setIfChanged(\.cloudModelID, modelID)
+        setIfChanged(\.cloudContextWindow, contextWindow)
+        setIfChanged(\.savedCloudRoles, roles)
+        setIfChanged(\.cloudRoles, roles)
+        setIfChanged(\.superModelEnabled, superModel)
+        setIfChanged(\.cloudPreset, preset)
+        setIfChanged(\.cloudStatus, status)
     }
 
     func connectCloud() {
@@ -1039,7 +1065,7 @@ final class SettingsLoader: ObservableObject {
                     NotificationCenter.default.post(name: .harborRestartBackend, object: nil)
                 }
                 if requestedSuperModel, object["super_model_router"] as? String != "ready" {
-                    cloudStatus += ". Laya is preparing; requests stay local until it is ready"
+                    cloudStatus += ". Super Model's privacy check is getting ready; requests stay local until it is"
                 }
                 if !previousBase.isEmpty
                     && (previousBase != requestedBase || previousCredentialName != requestedCredentialName) {
@@ -1061,6 +1087,51 @@ final class SettingsLoader: ObservableObject {
             cloudSaving = false
             await PendingConfigWrites.shared.end()
         }
+    }
+
+    /// Switches cloud kinds ("super_model" or a cloud role) off in the saved settings and
+    /// changes nothing else. The service's own saved values are sent back with those kinds
+    /// removed, never what is typed on Settings › Models, so the service stores them without
+    /// testing the provider (service/main.py _only_switches_cloud_kinds_off): an outage, a
+    /// rate limit or a half-typed key cannot keep a kind on. The request says it is only a
+    /// switch-off, and the service refuses it if the saved settings changed meanwhile.
+    /// `baseURL` is the provider the person was asked about (nil: whichever is saved).
+    /// True once nothing of those kinds goes to that provider: the saved settings show them
+    /// off, or the cloud was disconnected or pointed elsewhere in the meantime.
+    func switchOffCloudKinds(_ kinds: [String], baseURL: String? = nil) async -> Bool {
+        guard !cloudSaving, PendingCloudCredential.load() == nil,
+              let saved = try? await request("GET", path: "inference/cloud") else { return false }
+        guard saved["enabled"] as? Bool == true, let savedBase = saved["base_url"] as? String else { return true }
+        if let baseURL, CloudCredentialStore.normalizedBaseURL(savedBase)
+            != CloudCredentialStore.normalizedBaseURL(baseURL) { return true }
+        guard let provider = saved["provider"] as? String,
+              let prefix = saved["api_prefix"] as? String,
+              let model = saved["model_id"] as? String,
+              let window = saved["context_window"] as? Int,
+              let credential = saved["credential_name"] as? String,
+              let roles = saved["roles"] as? [String], !roles.contains("everything") else { return false }
+        let off = Set(kinds)
+        let superOn = saved["super_model_enabled"] as? Bool ?? false
+        let keptRoles = roles.filter { !off.contains($0) }
+        let keepSuper = superOn && !off.contains("super_model")
+        if keptRoles.count != roles.count || keepSuper != superOn {
+            // A save may have started on Settings › Models while the GET was in flight.
+            guard !cloudSaving else { return false }
+            cloudSaving = true
+            await PendingConfigWrites.shared.begin()
+            let body: [String: Any] = [
+                "provider": provider, "base_url": savedBase, "api_prefix": prefix, "model_id": model,
+                "context_window": window, "roles": keptRoles, "super_model_enabled": keepSuper,
+                "credential_name": credential, "only_off": true,
+            ]
+            _ = try? await request("POST", path: "inference/cloud", body: body)
+            await PendingConfigWrites.shared.end()
+            cloudSaving = false
+        }
+        // Whatever the POST answered, only the saved settings say whether they are off.
+        await refreshCloud()
+        return !cloudStateUnknown && savedCloudRoles.isDisjoint(with: off)
+            && !(off.contains("super_model") && superModelEnabled)
     }
 
     func disconnectCloud() {
@@ -1139,10 +1210,10 @@ final class SettingsLoader: ObservableObject {
     func refreshGeminiEverything() async {
         guard !geminiEverythingBusy,
               let object = try? await request("GET", path: "inference/cloud/everything") else { return }
-        geminiEverythingAvailable = object["available"] as? Bool == true
-        geminiEverythingEnabled = object["enabled"] as? Bool == true
-        geminiCloudRolesOn = object["cloud_roles_on"] as? Bool == true
-        geminiEverythingKnown = true
+        setIfChanged(\.geminiEverythingAvailable, object["available"] as? Bool == true)
+        setIfChanged(\.geminiEverythingEnabled, object["enabled"] as? Bool == true)
+        setIfChanged(\.geminiCloudRolesOn, object["cloud_roles_on"] as? Bool == true)
+        setIfChanged(\.geminiEverythingKnown, true)
     }
 
     /// Saves the switch, then restarts Harbor's service so every part of Harbor moves to
@@ -1176,8 +1247,8 @@ final class SettingsLoader: ObservableObject {
 
     func refreshUseLog() async {
         guard let state = await client.useLogState() else { return }
-        useLogEnabled = state["enabled"] as? Bool ?? true
-        useLogBytes = state["bytes"] as? Int ?? 0
+        setIfChanged(\.useLogEnabled, state["enabled"] as? Bool ?? true)
+        setIfChanged(\.useLogBytes, state["bytes"] as? Int ?? 0)
     }
 
     func setUseLogEnabled(_ on: Bool) {
@@ -1209,7 +1280,7 @@ final class SettingsLoader: ObservableObject {
         guard !humanizerPending else { return }
         let confirmed = await client.humanizerEnabled()
         guard !humanizerPending else { return }
-        humanizerEnabled = confirmed
+        setIfChanged(\.humanizerEnabled, confirmed)
     }
 
     /// One change at a time, like Save memory; the row shows what the service read back.
@@ -1234,16 +1305,21 @@ final class SettingsLoader: ObservableObject {
         guard let settings, settings["updates_settled"] as? Bool == true,
               let on = settings["enabled"] as? Bool,
               let epoch = settings["control_epoch"] as? String else {
-            behaviorEnabled = nil
+            // Written only when changed, as setIfChanged does; spelled out here
+            // because the native behaviour check compiles this function alone.
+            if behaviorEnabled != nil { behaviorEnabled = nil }
             behaviorControlEpoch = nil
-            behaviorStatus = "Couldn't confirm learning settings. Harbor may still be learning. Check status or try turning it off."
+            let unsure = "Couldn't confirm learning settings. Harbor may still be learning. Check status or try turning it off."
+            if behaviorStatus != unsure { behaviorStatus = unsure }
             return
         }
-        behaviorEnabled = on
+        if behaviorEnabled != on { behaviorEnabled = on }
         behaviorControlEpoch = epoch
-        behaviorRemote = settings["remote_active"] as? Bool ?? false
-        behaviorPhraser = settings["phraser"] as? Bool ?? true
-        behaviorStatus = nil
+        let remote = settings["remote_active"] as? Bool ?? false
+        if behaviorRemote != remote { behaviorRemote = remote }
+        let phraser = settings["phraser"] as? Bool ?? true
+        if behaviorPhraser != phraser { behaviorPhraser = phraser }
+        if behaviorStatus != nil { behaviorStatus = nil }
     }
 
     func setBehaviorEnabled(_ on: Bool) {
@@ -1303,6 +1379,36 @@ final class SettingsLoader: ObservableObject {
         }
     }
 
+    /// Working hours and the Brief's chosen times as the service last confirmed
+    /// them, kept in memory for the app's lifetime only. Settings › Brief starts
+    /// from them so its hour rows are there in the first frame instead of arriving
+    /// with the section's own read (which still runs on every open).
+    private(set) var lastUserHours: UserHours?
+
+    func rememberUserHours(_ hours: UserHours) { lastUserHours = hours }
+
+    /// Reads what Settings opens on before Settings is first opened, so even the
+    /// first open draws rows from confirmed values rather than growing as they
+    /// arrive. Once per launch; every open still reads them again (refreshQuick
+    /// and each section's own reads). Waits a few seconds so it stays off the
+    /// service's start.
+    func warmUp() {
+        guard !warmedUp else { return }
+        warmedUp = true
+        Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            // General's Voice row: macOS's voice list, read off the main thread.
+            ReadAloudVoice.warmForOpening()
+            await self.refreshQuick()
+            // Privacy's "Let Harbor act for me" row and its notes.
+            await ActForMeModel.shared.refresh()
+            // Brief's hour rows and Text me.
+            if let hours = await self.client.userHours(), self.lastUserHours == nil { self.lastUserHours = hours }
+            await NotchSettingsTextMe.warmUp()
+        }
+    }
+    private var warmedUp = false
+
     /// The switches the notch's settings read as they open, without the models and providers.
     func refreshQuick() async {
         await refreshFullAccess()
@@ -1317,8 +1423,8 @@ final class SettingsLoader: ObservableObject {
         let confirmed = await client.saveWhenAwayState()
         let applies = await client.saveWhenAwayApplies()
         guard !saveWhenAwayPending else { return }
-        saveWhenAway = confirmed
-        saveWhenAwayApplies = applies
+        setIfChanged(\.saveWhenAway, confirmed)
+        setIfChanged(\.saveWhenAwayApplies, applies)
     }
 
     /// One change at a time; the row shows what the service confirmed.
@@ -1339,7 +1445,7 @@ final class SettingsLoader: ObservableObject {
         guard !attachmentBackgroundPending else { return }
         let confirmed = await client.attachmentBackgroundState()
         guard !attachmentBackgroundPending else { return }
-        attachmentBackground = confirmed
+        setIfChanged(\.attachmentBackground, confirmed)
     }
 
     /// One change at a time; the row shows what the service confirmed.
@@ -1360,8 +1466,8 @@ final class SettingsLoader: ObservableObject {
         let confirmed = await client.saveMemoryState()
         let reply = await client.saveMemoryReply()
         guard !saveMemoryPending else { return }
-        saveMemory = confirmed
-        saveMemoryDetail = reply.flatMap { SaveMemoryDetail(json: $0) }
+        setIfChanged(\.saveMemory, confirmed)
+        setIfChanged(\.saveMemoryDetail, reply.flatMap { SaveMemoryDetail(json: $0) })
     }
 
     /// One change at a time, like Save power; the row shows what the service confirmed.
@@ -1381,7 +1487,7 @@ final class SettingsLoader: ObservableObject {
         guard !fullAccessPending else { return }
         let confirmed = await client.fullAccessState()
         guard !fullAccessPending else { return }
-        fullAccess = confirmed
+        setIfChanged(\.fullAccess, confirmed)
     }
 
     func setFullAccess(_ on: Bool) {
@@ -1473,7 +1579,8 @@ final class SettingsLoader: ObservableObject {
         guard let on = fullAccess else {
             return "Full access hasn't been confirmed. Harbor may still be acting without asking. Check status or turn it off."
         }
-        let state = on ? "Actions run automatically with no confirmation."
+        let state = on ? "Commands, file changes, drafts and mailbox tidying run without asking. Sending, "
+                           + "calendar and contacts changes, deleting folders, AppleScript, skills and MCP tools still ask."
                        : "Risky actions pause for your confirmation."
         guard let problem = fullAccessSaveProblem else { return state }
         return state + " " + problem
@@ -1483,7 +1590,7 @@ final class SettingsLoader: ObservableObject {
         guard !briefTimesPending else { return }
         let confirmed = await client.briefTimes()
         guard !briefTimesPending else { return }
-        briefTimes = confirmed
+        setIfChanged(\.briefTimes, confirmed)
     }
 
     func setBriefTimes(morning: Int? = nil, evening: Int? = nil) {

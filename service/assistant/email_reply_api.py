@@ -95,6 +95,11 @@ _EARLIER_BODY_CHARS = 800
 _DRAFT_TOKENS = 460
 _DRAFT_TIMEOUT_S = 45.0
 _STYLED_SHARE_S = 25.0      # of _DRAFT_TIMEOUT_S, for a draft in the person's own style
+# The whole draft call: the Mail read, the draft and any second try. The composer
+# stops waiting at 90 s (BriefReplyComposer), so a second try gets only what is
+# left, and none when less than _RETRY_MIN_S is.
+_DRAFT_REPLY_S = 80.0
+_RETRY_MIN_S = 10.0
 
 # Envelope nonces that already reached Mail (sent or unknown) → their expiry,
 # and the ones whose send is in flight right now.
@@ -686,14 +691,24 @@ async def draft_reply(reply_ref: Any) -> dict:
     if row is None:
         return {"ok": False, "error": "not_found",
                 "result": "Harbor no longer has that email. Refresh and try again."}
+    started = time.monotonic()
     row, earlier, calendar = await _thread_for_draft(row)
     system, material = draft_prompt(row, earlier, calendar)
     draft = _fix_greeting(clean_draft(await _model_reply(system, material)), row)
     if draft and _stale_draft(draft, row):
         # "See you at 5 today" about an earlier day's email: asked once more,
         # and if it still says so the person gets an empty box, not a wrong day.
-        again = _fix_greeting(clean_draft(await _model_reply(
-            system, material + "\n\nYour last reply said today, tonight or tomorrow. Name the day instead.")), row)
+        # So does one with no time left to ask before the composer stops waiting.
+        left = _DRAFT_REPLY_S - (time.monotonic() - started)
+        again = None
+        if left >= _RETRY_MIN_S:
+            try:
+                again = await asyncio.wait_for(_model_reply(
+                    system, material + "\n\nYour last reply said today, tonight or tomorrow. Name the day instead."),
+                    left)
+            except asyncio.TimeoutError:
+                pass
+        again = _fix_greeting(clean_draft(again), row)
         draft = "" if _stale_draft(again, row) else again
     out = {**_envelope_view(ref, row), "draft": draft}
     if not draft:

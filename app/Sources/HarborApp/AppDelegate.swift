@@ -123,6 +123,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hoverIntent = HoverIntent()
     // A window refit is already waiting for the next run-loop turn (model.onResize).
     private var resizeQueued = false
+    // Something asked for a refit (model.onResize) since the window was last
+    // measured. A refit made at once (model.onResizeNow) answers every ask
+    // before it, so the waiting one then has nothing left to do.
+    private var resizeAsked = false
     private var hoverDwell: DispatchWorkItem?
     private var hoverMonitors: [Any] = []
     // The menu-bar icon carries the bar's status where no bar is drawn
@@ -405,6 +409,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.model.serviceReachable = true
                 self.model.serviceStarting = false
                 self.considerKnowYouOffer(after: 5)
+                self.askAboutCloudKindsAlreadyOn()
                 // The service keeps each source's last sync in memory only, so a
                 // service that just came up (a relaunch, macOS's Quit & Reopen after
                 // Full Disk Access) has no Calendar or Reminders until the readers
@@ -415,6 +420,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // read only on open, the first open drew Ask empty and the
                 // questions arrived a moment later, pushing the panel taller.
                 Task { await AskSuggestions.shared.refresh() }
+                // The same for the rest of what a first open reads: the starters'
+                // sources, name and goal, the memory-review count under Ask, and
+                // (once per launch, a few seconds on) the switches Settings opens
+                // on. Each is read again on open; this only means the first open
+                // draws them at once instead of a round trip later. The starters
+                // only while the panel is closed: their read briefly drops the
+                // goal starter until the cloud answer is back, which an open Ask
+                // would show as a row leaving and coming back.
+                if self.model.collapsed { self.model.refreshStarters(today: self.todayModel) }
+                Task { await MemoryReviewCount.shared.refresh() }
+                self.settingsLoader.warmUp()
                 StageMode.shared.pushIfOn()    // the service keeps Demo mode in memory only
                 Task { @MainActor [weak self] in
                     guard let self else { return }
@@ -443,8 +459,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                 }
                 guard let self, this == outage, self.backend.lastReachable == false else { return }
-                self.model.serviceStarting = false
+                // Reachable first: starting's didSet sends held prompts while
+                // reachable still reads true, into a service that isn't there.
                 self.model.serviceReachable = false
+                self.model.serviceStarting = false
             }
         }
         model.onRetryService = { [weak self] in
@@ -455,8 +473,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await self?.backend.startIfNeeded()
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
                 guard let self, self.backend.lastReachable != true else { return }
-                self.model.serviceStarting = false
                 self.model.serviceReachable = false
+                self.model.serviceStarting = false
             }
         }
         backend.startReachabilityWatch()
@@ -1435,9 +1453,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         reportAskKeys()
     }
 
+    private var hotKeysPaused = false
+
     private func reportAskKeys() {
         AskShortcutCenter.shared.report(current: askShortcut, askRegistered: hotKey?.registered ?? false,
-                                        voiceRegistered: voiceHotKey?.registered ?? false)
+                                        voiceRegistered: voiceHotKey?.registered ?? false, paused: hotKeysPaused)
     }
 
     /// Settings › General recorded a new Ask key: the old pair goes and the new
@@ -1470,9 +1490,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .taken
     }
 
+    /// Opening the notch while another app held the Ask key: try it again, so the
+    /// notch's "taken" line clears once that app has let it go. Only then; a key
+    /// Harbor holds, or one let go for recording, is left as it is.
+    private func retryAskKeys() {
+        guard AskShortcut.retriesOnOpen(registered: hotKey?.registered ?? true, paused: hotKeysPaused),
+              let hotKey else { return }
+        guard hotKey.register() else { return }
+        if voiceHotKey?.registered == false { _ = voiceHotKey?.register() }
+        reportAskKeys()
+    }
+
     /// While Settings records a key, every Harbor hot key lets go, so the press
     /// reaches the recorder instead of opening Ask (or Look, or Search).
     private func pauseHotKeys(_ paused: Bool) {
+        hotKeysPaused = paused
         for key in [hotKey, voiceHotKey, lookHotKey, searchHotKey].compactMap({ $0 }) {
             if paused { key.unregister() } else { key.register() }
         }
@@ -1568,6 +1600,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // memory unloaded starts loading while the user types. Not while setup holds
         // the app: the model may not be downloaded yet.
         if surface == .chat && !modelGateHolds { client.prewarmModel() }
+        if surface == .chat { retryAskKeys() }
         cancelScheduledCollapse()
         cancelHoverDwell()
         if surface != .search {
@@ -2124,16 +2157,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the whole panel out to measure it, and one state change can ask
         // several times (a streamed flush asks, and so does the height change
         // it causes).
+        //
+        // A tab switch asks both ways: the tab's didSet queues a fit, and the
+        // strip refits at once (OverlayView.selectTab) in the same turn. Each fit
+        // lays the whole panel out and measures it, so the queued one, asked
+        // before that measure, is skipped; anything asked after it (the new
+        // page's height landing) still fits on the queued turn.
         model.onResize = { [weak self] in
-            guard let self, !self.resizeQueued else { return }
+            guard let self else { return }
+            self.resizeAsked = true
+            guard !self.resizeQueued else { return }
             self.resizeQueued = true
             DispatchQueue.main.async { [weak self] in
-                self?.resizeQueued = false
-                self?.panel?.resizeToFit()
+                guard let self else { return }
+                self.resizeQueued = false
+                guard self.resizeAsked else { return }
+                self.resizeAsked = false
+                self.panel?.resizeToFit()
             }
         }
-        model.onResizeNow = { [weak self] in self?.panel?.resizeToFit() }
+        model.onResizeNow = { [weak self] in
+            guard let self, let panel = self.panel else { return }
+            // Only a fit that measures answers the asks before it.
+            if panel.fits { self.resizeAsked = false }
+            panel.resizeToFit()
+        }
         model.requestExpand = { [weak self] in self?.expand() }
+        model.beforeBrief = { [weak self] in
+            guard let today = self?.todayModel else { return }
+            if BriefFollowsToday.pin(today) { Task { await today.refresh() } }
+        }
         model.permissionPage.comeBack = { [weak self] in self?.permissionPageComesBack() }
         model.requestCollapse = { [weak self] in
             // An explicit close (chevron, Esc) while Getting to know you is
@@ -2568,13 +2621,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mailReader?.syncRaw()
             notesReader?.sync()
         case .fullDiskAccess:
-            // Messages, and the on-disk Mail and Notes reads used while those apps are closed.
+            // Messages, WhatsApp, and the on-disk Mail and Notes reads used while those apps are closed.
             messagesReader?.sync()
+            whatsAppReader?.sync()
             mailReader?.sync()
             notesReader?.sync()
         case .contacts:
             contactsReader?.sync()
-        case .messages, .notifications, .screenRecording, .accessibility:
+        case .accessibility:
+            // WhatsApp's read tells the service whether Harbor may press its Send.
+            whatsAppReader?.sync()
+        case .messages, .notifications, .screenRecording:
             // Sending only: nothing here reads with them.
             break
         }
@@ -2641,6 +2698,93 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         debugLogNotice = notice
         notice.show()
+    }
+
+    // MARK: Cloud kinds switched on before Harbor asked
+
+    /// Held while the question, or the notice that a switch-off failed, is up.
+    private var cloudConsentNotice: NonModalAlert?
+    /// Asked at most once per launch, the first time the saved cloud settings are known.
+    private var cloudConsentChecked = false
+    /// One look at the saved cloud settings is under way, waits between tries included.
+    private var cloudConsentLooking = false
+
+    /// A kind of work an earlier version already sends to a cloud provider never had a yes
+    /// (CloudConsent). Harbor asks about it once the service is up, not only when
+    /// Settings › Models is next opened: Keep Sending records the yes, Switch Off switches
+    /// those kinds off in the saved settings. Until one is pressed nothing changes. With
+    /// all of Harbor on a cloud model ("everything") there are no separate kinds to ask about.
+    /// While a cloud save is running, or the saved settings can't be read, there is nothing
+    /// to ask about yet: Harbor looks again a few times (CloudConsent.lookAgainAfter) while
+    /// the service stays up, and after that the next time the service comes up.
+    private func askAboutCloudKindsAlreadyOn() {
+        guard !cloudConsentChecked, cloudConsentNotice == nil, !cloudConsentLooking else { return }
+        cloudConsentLooking = true
+        Task { @MainActor [weak self] in
+            defer { self?.cloudConsentLooking = false }
+            var known = false
+            for wait in [0] + CloudConsent.lookAgainAfter {
+                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+                guard let self, self.model.serviceReachable,
+                      !self.cloudConsentChecked, self.cloudConsentNotice == nil else { return }
+                if self.settingsLoader.cloudSaving { continue }
+                await self.settingsLoader.refreshCloud()
+                if !self.settingsLoader.cloudStateUnknown { known = true; break }
+            }
+            guard known, let self, !self.cloudConsentChecked, self.cloudConsentNotice == nil else { return }
+            let settings = self.settingsLoader
+            self.cloudConsentChecked = true
+            guard settings.cloudConnected, !settings.cloudRoles.contains("everything") else { return }
+            let baseURL = settings.cloudBaseURL
+            let provider = CloudConsent.providerKey(preset: settings.cloudPreset, baseURL: baseURL)
+            let kinds = CloudConsent.missing(roles: settings.cloudRoles, superModel: settings.superModelEnabled,
+                                             provider: provider)
+            guard !kinds.isEmpty else { return }
+            let preset = settings.cloudPresets.first(where: { $0.id == settings.cloudPreset })
+            let name = CloudConsent.providerName(preset: settings.cloudPreset, label: preset?.label,
+                                                 presetBaseURL: preset?.baseURL, baseURL: baseURL)
+            let message = CloudConsent.message(kinds, provider: name, gemini: settings.cloudPreset == "gemini",
+                                               place: "in Settings \u{203A} Models")
+            let notice = NonModalAlert(
+                title: CloudConsent.title(kinds, provider: name),
+                text: CloudConsent.existingMessage(message, count: kinds.count, off: "Switch Off"),
+                style: .informational, buttonTitle: "Keep Sending",
+                other: ("Switch Off", { [weak self] in
+                    self?.switchOffCloudKinds(kinds, baseURL: baseURL, providerName: name)
+                })
+            ) { [weak self] in
+                CloudConsent.record(kinds, provider: provider)
+                self?.cloudConsentAnswered()
+            }
+            self.cloudConsentNotice = notice
+            notice.show()
+        }
+    }
+
+    private func cloudConsentAnswered() {
+        cloudConsentNotice = nil
+        // As after the debug log notice: the question took focus from an open notch.
+        if !model.collapsed, !pointerInPanel() { scheduleCollapse() }
+    }
+
+    /// No to kinds that were already on (SettingsLoader.switchOffCloudKinds). If the saved
+    /// settings don't show them off afterwards, Harbor says so and asks again the next time
+    /// the service comes up; no yes is recorded either way.
+    private func switchOffCloudKinds(_ kinds: [String], baseURL: String, providerName: String) {
+        cloudConsentAnswered()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if await self.settingsLoader.switchOffCloudKinds(kinds, baseURL: baseURL) { return }
+            self.cloudConsentChecked = false
+            guard self.cloudConsentNotice == nil else { return }
+            let notice = NonModalAlert(
+                title: "Harbor couldn't switch that off",
+                text: "It may still be going to \(providerName). Open Settings \u{203A} Models and switch it off "
+                    + "there, or choose Disconnect.",
+                style: .warning) { [weak self] in self?.cloudConsentAnswered() }
+            self.cloudConsentNotice = notice
+            notice.show()
+        }
     }
 
     /// Quit Harbor after the engine and its helpers have stopped. Every quit request
@@ -2748,7 +2892,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 reply = .afterNoAnswer(markerOnDisk: false)
             }
         }
-        guard reply.relaunches else { return reply.detail }
+        guard reply.relaunches else {
+            // Nothing was reset and Harbor carries on: the Day and Brief reads come
+            // back with the launch's cadence and follow-ups (not while quitting).
+            if !shutdownStarted { todayModel.startBackgroundRefresh() }
+            return reply.detail
+        }
         NSLog("%@", "Harbor reset: service committed (\(reply.kind == .erased ? "erased" : "unfinished")); relaunching")
         noteTerminating()
         shutdownStarted = true
@@ -3144,8 +3293,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // It isn't opened unasked: the reachability watch already shows it
             // the next time the notch opens.
             guard let self, self.backend.lastReachable != true else { return }
-            self.model.serviceStarting = false
             self.model.serviceReachable = false
+            self.model.serviceStarting = false
         }
     }
 
@@ -3237,12 +3386,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         knowYouCheck?.cancel()
         knowYouCheck = Task { @MainActor [weak self] in
             if seconds > 0 { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
-            guard !Task.isCancelled, let self, KnowYouOffer.quiet(self.knowYouMoment) else { return }
+            // While setup holds the notch for the model, opening it would bring the
+            // setup window forward and take the keyboard: the offer waits for a later check.
+            guard !Task.isCancelled, let self, KnowYouOffer.quiet(self.knowYouMoment), !self.modelGateHolds else { return }
             guard let envelope = await HarborClient().profile(), !Task.isCancelled else { return }
             // Finished, or both automatic offers spent (two Laters, or an erase,
             // which records the same): stop asking the service on every close.
             if envelope.status.completed || envelope.profile.dismissCount >= 2 { self.knowYouProfileComplete = true }
-            guard KnowYouOffer.shouldOffer(self.knowYouMoment, serviceOffers: envelope.status.offer) else { return }
+            guard !self.modelGateHolds, KnowYouOffer.shouldOffer(self.knowYouMoment, serviceOffers: envelope.status.offer) else { return }
             // After a skip in the window this is the one later offer: whatever the
             // answer, it is the last.
             if FirstRunSetup.aboutYouDecidedInWindow({ UserDefaults.standard.bool(forKey: $0) }) {
@@ -3309,6 +3460,22 @@ extension AppDelegate {
                      "A composed brief frees the prompt queue")
         delegate.model.newChat()
         precondition(delegate.model.brief != nil, "New chat keeps the brief")
+        // New chat (⌘N, the X, Ask about this) while a refresh is composing: the
+        // summary is the Brief's, so it keeps running, keeps its spinner and its
+        // place in front of prompts, and lands with its saved chat.
+        let earlier = delegate.model.brief?.receivedAt
+        delegate.model.runDailySummary()
+        delegate.model.newChat()
+        precondition(delegate.model.briefComposing && delegate.model.willQueuePrompt,
+                     "New chat keeps a summary being composed")
+        for _ in 0..<100 {
+            if !delegate.model.briefComposing { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        precondition(!delegate.model.briefComposing && delegate.model.brief?.receivedAt != earlier
+                     && delegate.model.brief?.sessionId == "fixture",
+                     "A summary composing through New chat still lands, with its saved chat")
+        precondition(!delegate.model.willQueuePrompt, "The landed summary frees the prompt queue")
         delegate.model.reset()
         print("PASS: AppDelegate Daily Summary during dismissal completes")
     }
@@ -3596,6 +3763,21 @@ extension AppDelegate {
         replies.pruneReplies(keeping: ["t-other"])
         precondition(replies.replying == nil && replies.replyModels.isEmpty && !model.holdsOpen,
                      "A reply to a thread that left the Brief is dropped and holds nothing")
+        // Reply on an email's own card (Ready's large card, the Emails board):
+        // no row is opened, and the reply still holds the panel.
+        replies.expanded = []
+        let carded = replies.replyModel(for: thread, transport: transport)
+        replies.openReply(thread.id)
+        precondition(carded.phase == .drafting && model.holdsOpen, "Reply on an email card holds the panel while drafting")
+        replies.showingPage(BriefReady.emailPageID(thread.id))
+        precondition(model.holdsOpen, "The same email still in view keeps its reply")
+        // The board's Close (or a page turn) takes the email out of view.
+        replies.showingPage(nil)
+        precondition(replies.replying == nil && !model.holdsOpen,
+                     "An email card that left view closes its reply and holds nothing")
+        precondition(replies.replyModel(for: thread, transport: transport) === carded,
+                     "The reply is kept for Reply to show again")
+        replies.closeReply(thread.id)
         replies.expanded = []
         print("PASS: AppDelegate a Brief reply holds the panel while unfinished and survives collapse (one draft, one send)")
     }

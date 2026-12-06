@@ -38,6 +38,22 @@ _SEND_VERBS = re.compile(
     # "let my mom know", "ask the whole team if": one to three words between.
     r"|\blet\s+(?:[\w'’]+\s+){1,3}know\b|\bask\s+(?:[\w'’]+\s+){1,3}(?:if|whether|to|for|about)\b",
     re.I)
+# send_chat only: how people ask a chat app for a send without a send verb.
+# "post" as the verb at the head of the request or of a clause, after at most
+# "can you", "please", "and", "then": "post in #design on Slack that…", "can
+# you post it to #general". Never the noun ("summarize the latest post in
+# #design", "post-mortem notes"). The app as the verb is _asks_chat_send below.
+# Matched only where a clause starts (_CLAUSE), so a long prompt stays linear.
+_CLAUSE = re.compile(r"[.!?;:,\n]|\b(?:and|then)\b", re.I)
+_CHAT_LEAD = (r"\s*(?:(?:hey|hi|ok(?:ay)?|so|um+|uh+|harbor|please|pls|just|also|now|"
+              r"(?:can|could|would|will)\s+you|go\s+ahead\s+and)\s+)*")
+_CHAT_POST = re.compile(_CHAT_LEAD + r"post\s+(?:(?:in|to|on|into|it|that|this|them|something|a|an|the|my|our)\b"
+                        r"|[\"“'‘])", re.I)
+_CHAT_APP = r"(?:whats\s?app|slack|discord)"
+# The assistant's own offer of a chat send: "Should I post that to #design?",
+# "Want me to Slack Jo?". "Should I check Slack?" is not one.
+_CHAT_OFFER = re.compile(r"\b(?:i|me\s+to)\s+(?:(?:can|could|should|will|would)\s+)?(?:also\s+)?"
+                         r"(?:post|" + _CHAT_APP + r")\b", re.I)
 # "take the dentist off my calendar" counts; "take friday off" does not.
 _DELETE_VERBS = re.compile(
     r"\b(?:delete|remove|cancel|clear|erase|trash|forget|drop|wipe|purge|kill|stop|end|scrap|"
@@ -155,16 +171,37 @@ def _kind(tool, args: dict) -> str:
     return "write"
 
 
-def _answers_send_offer(prompt: str, last_assistant: str) -> bool:
+def _asks_chat_send(text: str, args: dict) -> bool:
+    """For send_chat: "post" as the verb, or the app as the verb followed by
+    the very chat or person this call sends to and then its message
+    ("whatsapp Sam I'm running late", "Slack Jo that the build is fixed",
+    "…and whatsapp it to Sam"). "whatsapp mom chat history" is not a send."""
+    to = str(args.get("to") or "").strip().lstrip("#@").split()
+    app_verb = to and re.compile(_CHAT_LEAD + _CHAT_APP + r"\s+(?P<it>(?:it|that|this)\s+to\s+)?[#@]?"
+                                 + r"\s+".join(map(re.escape, to)) + r"(?![\w'’])", re.I)
+    for start in [0, *(m.end() for m in _CLAUSE.finditer(text))]:
+        if _CHAT_POST.match(text, start):
+            return True
+        head = app_verb and app_verb.match(text, start)
+        if head and (head.group("it") or _words(text[head.end():]) & _words(str(args.get("text") or ""))):
+            return True
+    return False
+
+
+def _answers_send_offer(prompt: str, last_assistant: str, *, chat: bool = False) -> bool:
     """A short reply to the assistant's own question about a send ("Who should
-    I text it to?" -> "dad"; "Messages or email?" -> "messages")."""
-    from service.router.model_led import continuation_send_exemption
+    I text it to?" -> "dad"; "Messages or email?" -> "messages"). `chat`:
+    for send_chat, an offer to post or to Slack/WhatsApp/Discord counts too
+    ("Should I post that to #design?" -> "yes, in #design"), never a decline."""
+    from service.router.model_led import _DECLINE, continuation_send_exemption
     if continuation_send_exemption(prompt, last_assistant):
         return True
     if not last_assistant or "?" not in last_assistant or len(prompt.split()) > 6:
         return False
     question = last_assistant[last_assistant.rfind(".", 0, last_assistant.rfind("?")) + 1:]
-    return bool(_SEND_VERBS.search(question)) and not _DELETE_VERBS.search(prompt)
+    offered = _SEND_VERBS.search(question) or (chat and _CHAT_OFFER.search(question)
+                                               and not _DECLINE.search(prompt))
+    return bool(offered) and not _DELETE_VERBS.search(prompt)
 
 
 def read_only_question(prompt: str) -> bool:
@@ -256,7 +293,10 @@ def problem(tool, args: dict, prompt: str, *, previous_user: str = "", last_assi
     if name == "remember" and not _REMEMBER_ASK.search(said):
         return stop("the user did not ask Harbor to remember this",
                     "Reply to what they said; offer to remember it only if it seems useful.")
-    if kind == "send" and not (_SEND_VERBS.search(said) or _answers_send_offer(prompt, last_assistant)):
+    chat = tool.category == "chats_send"
+    if kind == "send" and not (_SEND_VERBS.search(said)
+                               or (chat and any(_asks_chat_send(t, args) for t in (prompt, previous_user)))
+                               or _answers_send_offer(prompt, last_assistant, chat=chat)):
         return stop("the user did not ask for anything to be sent", "Ask before sending anything.")
     if kind == "delete" and not (_DELETE_VERBS.search(said)
                                  or (name == "cancel_scheduled_send" and _UNSEND_WORDS.search(said))):

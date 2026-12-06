@@ -135,3 +135,177 @@ def test_the_chat_qa_driver_no_longer_drives_window_settings():
     for shot in ("1-welcome", "2-saved-chat", "3-working", "4-answer-inspector", "5-approval",
                  "6-approval-denied", "7-draft"):
         assert f'shoot("{shot}")' in qa, shot
+
+
+def test_prompts_held_for_start_up_wait_when_the_service_is_found_down():
+    """A prompt typed while Harbor starts is held and sent once the service
+    answers. Every "it is down" hand-off writes reachable false before starting
+    false: the other order ran the send from starting's didSet while the
+    optimistic reachable still read true, into a service that wasn't there."""
+    delegate = swift("AppDelegate.swift")
+    down_first = re.findall(r"self\.model\.serviceReachable = false\n\s*self\.model\.serviceStarting = false", delegate)
+    starting_first = re.findall(r"self\.model\.serviceStarting = false\n\s*self\.model\.serviceReachable = false",
+                                delegate)
+    assert not starting_first
+    # The reachability watch's give-up, Retry's give-up and the setup guide's "never came up".
+    assert len(down_first) == 3
+    model = swift("OverlayModel.swift")
+    held = body(model, "private func sendHeldForStartup() {")
+    assert "guard serviceReachable, !serviceStarting, !heldForStartup.isEmpty else { return }" in held
+    # Coming up still sends them: reachable true first, then starting false.
+    assert re.search(r"self\.model\.serviceReachable = true\n\s*self\.model\.serviceStarting = false", delegate)
+
+
+def test_a_starter_never_replaces_the_box_or_takes_its_attachment():
+    """A starter chip used to overwrite what was typed and send the pending
+    attachment (or cancel a file still being read) with an unrelated question."""
+    model = swift("OverlayModel.swift")
+    pick = body(model, "func pick(_ s: String) {")
+    guard = pick[pick.index("guard input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty"):]
+    guard = guard[:guard.index("return\n")]
+    assert "!hasAttachment" in guard and "attachmentReadTask == nil" in guard
+    assert "showTransientNotice(" in guard
+    assert pick.index("guard !NotchCommand.isReset(s) else { return }") < pick.index("guard input.") \
+        < pick.index("input = s") < pick.index("submit()")
+    # Both rows of starters (the empty Ask grid and Try another) go through pick().
+    view = swift("OverlayView.swift")
+    assert view.count("model.pick(s)") == 2
+
+
+def test_a_dropped_turn_never_takes_the_place_of_an_attachment_added_meanwhile():
+    """Putting a dropped or not-ready question back in the box replaced the
+    attachment added during the reply (or cancelled a file still being read).
+    A box holding an attachment counts as in use, as typed text does."""
+    model = swift("OverlayModel.swift")
+    error = model[model.index('        case "error":'):model.index('        case "done":')]
+    not_ready = error[error.index("if let notReady,"):error.index("let back = submissionState.dropForRetry(dispatchID)")]
+    assert "input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty" in not_ready
+    assert "!hasAttachment" in not_ready and "attachmentReadTask == nil" in not_ready
+    dropped = error[error.index('} else if ev.bool("dropped") && gotNothing {'):]
+    typed = dropped[dropped.index("let typed = "):]
+    typed = typed[:typed.index("let unsent = ")]
+    assert "hasAttachment" in typed and "attachmentReadTask != nil" in typed
+    # Only an unused box takes the question back.
+    restore = dropped[dropped.index("} else if let retry = submissionState.dropForRetry(dispatchID) {"):]
+    assert restore.index("restoreAttachment(from: retry)") < restore.index("syncQueue()")
+    assert dropped.index("if typed && unsent {") < dropped.index("} else if typed {") \
+        < dropped.index("} else if let retry = submissionState.dropForRetry(dispatchID) {")
+
+
+def test_a_screen_capture_that_lands_late_is_dropped_like_a_late_file_read():
+    """A Look capture was applied whenever it returned, so one finishing after New
+    chat, Remove or another attachment came back as the pending attachment. It
+    now belongs to the composer generation it started in, as file reads do, and
+    counts as a read in flight while it runs."""
+    model = swift("OverlayModel.swift")
+    look = body(model, "private func look(accepted: ScreenLook.Verdict? = nil,")
+    assert look.index("cancelAttachmentRead()") < look.index("let id = attachmentReadID") \
+        < look.index("attachmentReadTask = Task {")
+    after = look[look.index("let outcome = await Task.detached("):]
+    assert after.index("guard let self, self.attachmentReadID == id else { return }") \
+        < after.index("self.attachmentReadTask = nil") < after.index("switch outcome {")
+    # Look anyway runs look() again, which takes a fresh generation of its own.
+    assert "self?.look(accepted: .confirm(message), attempt)" in look
+    picker = body(model, "private func lookWithPicker() {")
+    assert picker.index("cancelAttachmentRead()") < picker.index("let id = attachmentReadID") \
+        < picker.index("attachmentReadTask = Task {")
+    after = picker[picker.index("let result = await LookPicker.pickAndCapture()"):]
+    assert after.index("guard let self, self.attachmentReadID == id else { return }") \
+        < after.index("self.attachmentReadTask = nil") < after.index("switch result {")
+    front = body(model, "func lookAtFrontWindow(")
+    legacy = front[front.index("cancelAttachmentRead()"):]
+    assert legacy.index("let id = attachmentReadID") < legacy.index(
+        "guard let self, self.attachmentReadID == id else { return }") < legacy.index("self.look {")
+
+
+def test_new_chat_keeps_a_summary_being_composed():
+    """New chat (⌘N, the X, the switcher, Ask about this) ran the full reset: it
+    gave the summary a new id and cleared its dispatch, so a brief still being
+    composed was thrown away when it landed, its spinner stopped and prompts no
+    longer waited behind it. The summary is the Brief's, not the chat's."""
+    model = swift("OverlayModel.swift")
+    assert "reset(keepingSummary: true)" in body(model, "func newChat() {")
+    reset = body(model, "func reset(keepingSummary: Bool = false) {")
+    assert "let summaryKept = keepingSummary && dailySummaryRunning" in reset
+    kept = reset[reset.index("if summaryKept {"):]
+    # Kept: only the chat's own prompts go. Otherwise the full reset, as before.
+    assert kept.index("submissionState.resetPrompts()") < kept.index("} else {") \
+        < kept.index("dailySummaryID = UUID()") < kept.index("submissionState.reset()")
+    for line in ("dailySummaryRunning = false", "briefComposing = false"):
+        assert kept.index("} else {") < kept.index(line), line
+    # The sync progress is the summary's while it runs.
+    assert "if !summaryKept { stopSyncProgress() }" in reset
+    assert "stopSyncProgress()" not in reset.replace("if !summaryKept { stopSyncProgress() }", "")
+    # Only New chat keeps it: Reset Harbor's and the checks' resets stay full.
+    sources = "".join(path.read_text() for path in SWIFT.rglob("*.swift"))
+    assert sources.count("reset(keepingSummary: true)") == 1
+    queue = swift("PromptQueue.swift")
+    prompts = body(queue, "mutating func resetPrompts() {")
+    assert "if case .prompt = active?.work { active = nil }" in prompts
+    assert "held = false" in prompts and "queued.removeAll(keepingCapacity: false)" in prompts
+    # The native check composes through New chat and sees the brief land.
+    delegate = swift("AppDelegate.swift")
+    check = body(delegate, "static func checkSummaryDuringDismissal() async {")
+    through = check[check.index("let earlier = delegate.model.brief?.receivedAt"):]
+    assert through.index("delegate.model.runDailySummary()") < through.index("delegate.model.newChat()") \
+        < through.index('"New chat keeps a summary being composed"')
+    assert 'delegate.model.brief?.sessionId == "fixture"' in through
+
+
+def test_a_not_ready_retry_never_takes_an_attachment_added_meanwhile():
+    """The one automatic retry after "still starting" checked only the box's
+    text, so a picture, file or capture added during the wait went out with the
+    earlier question, and a file still being read was cancelled by the send."""
+    model = swift("OverlayModel.swift")
+    error = model[model.index('        case "error":'):model.index('        case "done":')]
+    assert "if willRetry { scheduleNotReadyRetry(back) }" in error
+    retry = body(model, "private func scheduleNotReadyRetry(_ back: QueuedPrompt) {")
+    after = retry[retry.index("try? await Task.sleep(nanoseconds: AskNotReady.retryDelay)"):]
+    same = after[after.index("guard self.attachmentReadTask == nil,"):after.index("self.submit()")]
+    # The box still holds the question's own attachment, or none, as it was put back.
+    for field in ("self.attachedImage == back.image", "self.attachedVideo == back.video",
+                  "self.attachedDocument == back.document", "self.attachedSource == back.imageSource"):
+        assert field in same, field
+    # Never silent: Ask says the question was not sent again and still waits in the box.
+    assert same.index("else {") < same.index("self.showTransientNotice(") < same.index("return")
+    assert after.index("self.input == text") < after.index("guard self.attachmentReadTask == nil,") \
+        < after.index("self.submit()")
+
+
+def test_a_reply_on_an_email_card_holds_the_panel_while_its_card_shows():
+    """Mail left NEEDS ATTENTION for the Ready card and the Emails board, whose
+    Reply set only `replying`. The hold still asked for an open row, so the
+    panel tucked away over a reply being written or sent. The card now counts
+    as the open row, and only while it is the one in view."""
+    cards = swift("ProactiveCards.swift")
+    hold = body(cards, "var replyInProgress: Bool {")
+    assert "guard let id = replying, expanded.contains(id) else { return false }" in hold
+    opened = body(cards, "func openReply(_ id: String) {")
+    assert "expanded.insert(id)" in opened and "replying = id" in opened
+    shown = body(cards, "func showingPage(_ page: String?) {")
+    assert "guard let id = replying, page != BriefReady.emailPageID(id) else { return }" in shown
+    # Out of view: the composer closes and holds nothing; the reply itself is
+    # kept (no closeReply), so Reply shows what was typed or how a send went.
+    assert "expanded.remove(id)" in shown and "replying = nil" in shown
+    assert "replyModels" not in shown and "closeReply" not in shown
+    card = body(cards, "private func emailCard(_ thread: ProactiveThread, position: Int, of pages: [String]) -> some View {")
+    assert "actions.openReply(thread.id)" in card
+    assert "actions.replying = thread.id" not in card
+    # Every way the email in view changes says which page shows now.
+    turn = body(cards, "private func turnPage(by step: Int, of pages: [String]) {")
+    assert turn.index("if emails { actions.emailHeroID = next } else { actions.heroID = next }") \
+        < turn.index("actions.showingPage(next)")
+    toggle = body(cards, "private func toggleEmail(_ id: String) {")
+    assert toggle.index("actions.emailHeroID = actions.emailHeroID == id ? nil : id") \
+        < toggle.index("actions.showingPage(actions.emailHeroID)")
+    tab = body(cards, "private func readyTabButton(_ tab: BriefReady.Tab, title: String, count: Int, chosen: BriefReady.Tab) -> some View {")
+    assert "if tab != chosen { actions.showingPage(tab == .emails ? actions.emailHeroID : actions.heroID) }" in tab
+    # The native check replies from a card with no row opened by hand, then
+    # closes the board's email.
+    delegate = swift("AppDelegate.swift")
+    check = body(delegate, "static func checkBriefReplyHoldsAndSurvives() async {")
+    carded = check[check.index("// Reply on an email's own card"):]
+    assert carded.index("replies.expanded = []") < carded.index("replies.openReply(thread.id)") \
+        < carded.index('"Reply on an email card holds the panel while drafting"') \
+        < carded.index("replies.showingPage(nil)") \
+        < carded.index('"An email card that left view closes its reply and holds nothing"')

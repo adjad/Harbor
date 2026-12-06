@@ -166,7 +166,7 @@ async def _daily_reminders(*, now: float, start: float, end: float, account: str
             if view.get("status") != "complete" or len(undated) > 100:
                 out.append(f"Partial undated listing: {min(100, len(undated))} shown; {view.get('stored', 0)} stored of {view.get('total', 0)} total.")
             elif not undated:
-                out.append("No matches in the current undated snapshot.")
+                out.append("No undated reminders in the current snapshot.")
     else:
         out.append("Undated reminders excluded; no due date can place them in this time window.")
     return "\n".join(out)

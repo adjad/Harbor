@@ -169,6 +169,20 @@ def test_settings_change_during_composition_prevents_dispatch(store):
     assert sweep(store, at(hour=8), compose=compose)[1] == []
 
 
+def test_composition_runs_off_the_event_loop(store):
+    """Building the day's workspace is slow, synchronous work: it must not hold the
+    service loop (Ask streaming, approvals and the app's reads stall behind it)."""
+    import threading
+    enable(store)
+    threads = []
+    def compose(*args):
+        threads.append(threading.get_ident())
+        return dict(ready=True, subject="Plan", body="Body")
+    status, calls = sweep(store, at(hour=8), compose=compose)
+    assert status == "submitted" and len(calls) == 1
+    assert threads and threads[0] != threading.get_ident()
+
+
 def test_private_database_and_no_retained_email_body(store):
     enable(store)
     sweep(store, at(hour=8))

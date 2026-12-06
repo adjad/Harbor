@@ -304,3 +304,118 @@ def test_act_for_me_says_its_actions_briefly_and_shows_three_recent():
         assert f'short("{key}", {full})' in model, key
     # An older service without short lines, or a mismatched list, falls back to the full ones.
     assert "return lines.count == full.count ? lines : full" in model
+
+
+def _swift_string(text: str, declaration: str) -> str:
+    """The value of a `static let` built from string literals joined with `+`."""
+    lines = text[text.index(declaration):].splitlines()
+    kept = [lines[0]]
+    for line in lines[1:]:
+        if not line.lstrip().startswith("+ "):
+            break
+        kept.append(line)
+    return "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', "\n".join(kept)))
+
+
+def test_the_free_gemini_key_sentence_is_the_same_in_study_and_settings():
+    # Study.swift is compiled on its own, so it keeps a literal copy: word for word.
+    settings = _swift_string(_section_sources()["CloudConsent.swift"], "static let freeTier =")
+    study = _swift_string(_read("Study.swift"), "static let geminiFreeKey =")
+    assert settings == study
+    assert "outside the EEA, Switzerland and the UK" in settings
+
+
+def test_cloud_kinds_already_on_are_asked_about_when_the_page_opens():
+    cloud = _section_sources()["NotchSettingsModelConnections.swift"]
+    ask = _body(cloud, "private func askAboutExisting()")
+    assert "settings.cloudConnected" in ask and "CloudConsent.missing(" in ask
+    assert ".onAppear(perform: askAboutExisting)" in cloud
+    assert "existing: true" in cloud and "turnOffExisting(kinds)" in cloud
+    off = _body(cloud, "private func turnOffExisting(_ kinds: [String])")
+    assert "settings.switchOffCloudKinds(kinds)" in off and "connectCloud()" not in off
+    consent = _section_sources()["CloudConsent.swift"]
+    assert "Harbor Research also uses it unless " in consent and "Research has its own model" in consent
+
+
+def test_cloud_kinds_already_on_are_asked_about_when_harbor_starts():
+    """Someone upgrading with a cloud kind already on is asked once the service is up, not
+    only when Settings > Models is next opened; no is a plain switch-off of the saved settings."""
+    delegate = _read("AppDelegate.swift")
+    up = delegate[delegate.index("backend.onReachabilityChange = "):][:2000]
+    assert "if up {" in up and up.index("if up {") < up.index("self.askAboutCloudKindsAlreadyOn()")
+    assert up.index("self.askAboutCloudKindsAlreadyOn()") < up.index("self.resyncAllReaders()")   # before the block's return
+    ask = _body(delegate, "private func askAboutCloudKindsAlreadyOn()")
+    assert "await self.settingsLoader.refreshCloud()" in ask and "CloudConsent.missing(" in ask
+    assert "settings.cloudConnected" in ask and "!self.settingsLoader.cloudStateUnknown" in ask
+    # A window like any other, with no default answer; never an app-modal alert.
+    assert "NonModalAlert(" in ask and "runModal(" not in ask and "NSAlert()" not in ask
+    assert 'buttonTitle: "Keep Sending"' in ask and 'off: "Switch Off"' in ask
+    # The yes is recorded by the first button (Keep Sending) only, never by Switch Off.
+    switch_off = ask[ask.index("other: ("):ask.index("\n            ) { [weak self] in")]
+    keep = ask[ask.index("\n            ) { [weak self] in"):]
+    assert "CloudConsent.record(" not in switch_off and ask.count("CloudConsent.record(") == 1
+    assert "CloudConsent.record(kinds, provider: provider)" in keep
+    assert 'place: "in Settings \\u{203A} Models"' in ask
+    assert '!settings.cloudRoles.contains("everything")' in ask
+    off = _body(delegate, "private func switchOffCloudKinds(")
+    assert "await self.settingsLoader.switchOffCloudKinds(kinds, baseURL: baseURL)" in off
+    assert "CloudConsent.record(" not in off and "connectCloud()" not in off
+    # A switch-off that didn't take is said, and asked about again.
+    assert "self.cloudConsentChecked = false" in off and "couldn't switch that off" in off
+    # The saved values go back with the kinds removed: never the page's fields or a typed key.
+    save = _body(_read("SettingsLoader.swift"),
+                 "func switchOffCloudKinds(_ kinds: [String], baseURL: String? = nil) async -> Bool")
+    assert 'request("GET", path: "inference/cloud")' in save and 'request("POST", path: "inference/cloud", body: body)' in save
+    for field in ("cloudAPIKey", "cloudModelID", "cloudContextWindow", "selectedPreset", "CloudCredentialStore.save"):
+        assert field not in save, field
+    assert '!roles.contains("everything")' in save and "PendingCloudCredential.load() == nil" in save
+    assert save.index("await refreshCloud()") > save.index('request("POST"')
+    assert "savedCloudRoles.isDisjoint(with: off)" in save and '"only_off": true' in save
+    # Checked again after the GET, right before the save starts.
+    assert save.count("!cloudSaving") == 2 and save.rindex("!cloudSaving") < save.index("cloudSaving = true")
+    alert = _read("NonModalAlert.swift")
+    assert 'keyEquivalent = ""' in alert and "#selector(closeOther)" in alert
+    consent = _section_sources()["CloudConsent.swift"]
+    assert 'off: String = "Cancel"' in consent and "\\(off) switches it off and saves." in consent
+
+
+def test_the_launch_cloud_question_looks_again_when_it_could_not_be_decided():
+    """A cloud save in flight, or saved settings that couldn't be read, when the service came
+    up used to put the question off until the next service-up, which can be the next launch.
+    Harbor now looks again a few times in the same launch, and only while the service is up."""
+    delegate = _read("AppDelegate.swift")
+    ask = _body(delegate, "private func askAboutCloudKindsAlreadyOn()")
+    loop = ask[ask.index("for wait in [0] + CloudConsent.lookAgainAfter {"):ask.index("guard known, let self")]
+    # Neither case gives up: both go round again, after the wait.
+    assert "if self.settingsLoader.cloudSaving { continue }" in loop
+    assert "if !self.settingsLoader.cloudStateUnknown { known = true; break }" in loop
+    assert loop.index("Task.sleep(") < loop.index("cloudSaving") < loop.index("refreshCloud()")
+    # Each look stops for good once the service is down, the question was asked, or one is up.
+    assert ("guard let self, self.model.serviceReachable,\n"
+            "                      !self.cloudConsentChecked, self.cloudConsentNotice == nil else { return }") in loop
+    # Nothing is asked, and nothing counts as asked, on settings that are still unknown.
+    after = ask[ask.index("guard known, let self"):]
+    assert after.startswith("guard known, let self, !self.cloudConsentChecked, self.cloudConsentNotice == nil else { return }")
+    assert after.index("self.cloudConsentChecked = true") < after.index("NonModalAlert(")
+    assert ask.count("self.cloudConsentChecked = true") == 1 and "cloudConsentChecked = true" not in loop
+    # One look at a time: a second service-up while one is waiting doesn't start another.
+    assert "!cloudConsentLooking else { return }" in ask.split("Task {")[0]
+    assert "cloudConsentLooking = true" in ask.split("Task {")[0]
+    assert "defer { self?.cloudConsentLooking = false }" in ask
+    # A short, bounded schedule: a handful of looks over a couple of minutes at most.
+    consent = _section_sources()["CloudConsent.swift"]
+    schedule = re.search(r"static let lookAgainAfter: \[Double\] = \[([^\]]*)\]", consent)
+    waits = [float(n) for n in schedule.group(1).split(",")]
+    assert 3 <= len(waits) <= 6 and all(w > 0 for w in waits) and waits == sorted(waits)
+    assert 30 <= sum(waits) <= 120
+
+
+def test_full_access_from_the_chat_window_asks_first_in_the_settings_words():
+    views = _read("Chat/ChatViews.swift")
+    composer = _body(views, "struct ChatComposer: View")
+    assert "store.setFullAccess(true)" not in composer.split(".confirmationDialog(")[0]
+    dialog = composer[composer.index(".confirmationDialog(QuickSettingsText.fullAccessConfirmTitle"):][:400]
+    assert 'Button("Turn on") { store.setFullAccess(true) }' in dialog
+    assert "Text(QuickSettingsText.fullAccessConfirm)" in dialog
+    # Turning it off never asks.
+    assert "Button { store.setFullAccess(false) }" in composer

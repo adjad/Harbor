@@ -59,6 +59,8 @@ class FakeNotes:
                 if not any(n["folder"] == folder for n in self.notes):
                     return ok("NOFOLDER\n")
                 pool = [n for n in self.notes if n["folder"] == folder]
+                if 'if (name of f) is not "Recently Deleted"' in script:
+                    pool = [n for n in pool if n["folder"] != "Recently Deleted"]
             elif 'exists folder "' in script:
                 # `folder "<name>"` asked of the app is the first account's.
                 folder = self._quoted(script, 'exists folder "')
@@ -213,6 +215,15 @@ def test_one_title_in_two_same_named_folders_is_refused(fake):
     assert notes_write.delete_note_card({"title": "Trip ideas", "folder": "Notes"}) is None
     out = notes_write.delete_note("Trip ideas", folder="Notes")
     assert type(out).__name__ == "_NotDoneResult" and "nothing was deleted" in out
+    assert not any("delete note id" in s for s in f.scripts)
+
+
+def test_a_note_already_in_recently_deleted_is_never_a_target_by_folder(fake):
+    # Deleting from Recently Deleted would remove the note for good, with no 30 days back.
+    f = fake([{"id": "n1", "fid": "f-trash", "folder": "Recently Deleted", "title": "Old draft"},
+              {"id": "n2", "fid": "f1", "folder": "Notes", "title": "Old draft"}])
+    out = notes_write.delete_note("Old draft", folder="Recently Deleted")
+    assert type(out).__name__ == "_NotDoneResult" and "Nothing was deleted" in out
     assert not any("delete note id" in s for s in f.scripts)
 
 

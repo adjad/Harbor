@@ -83,7 +83,7 @@ LABELS = {
     AROUND_TODAY: "Whether you're around today",
     NOTIFY_FREE: "Tell them when you're free (today only)",
     LEAVE_NOTE: "Leave you a note",
-    REQUEST_MEETING: "Ask for a meeting (you approve each one)",
+    REQUEST_MEETING: "Ask for a meeting (you approve each one unless you let that person book without asking)",
     CANCEL_MEETING: "Cancel or move a meeting they booked through Harbor",
 }
 
@@ -151,7 +151,11 @@ T = {
     "meeting_failed": "I couldn't add that to {name}'s calendar. {name} has been told.",
     "cancel_done": "I've cancelled your meeting with {name} {day} at {time}.",
     "cancel_none": "I don't have a meeting you booked with {name} through me.",
-    "cancel_which": "You have more than one meeting with {name}. Say which day.",
+    "cancel_which": "You have more than one meeting with {name}. Say which day and time, "
+                    "for example “cancel my meeting Friday at 2 PM”.",
+    "move_which": "You have more than one meeting with {name}, so I can't tell which to move. Cancel "
+                  "the one you want to change (for example “cancel my meeting Friday at 2 PM”), then "
+                  "book a new time.",
     "cancel_failed": "I couldn't cancel it. {name} has been told.",
     "move_asked": "I've asked {name} to move your meeting to {day} at {time} ({zone}). I'll let you know.",
     "move_done": "Moved: your meeting with {name} is now {day} at {time} ({zone}).",
@@ -166,17 +170,21 @@ T = {
     "move_need_time": "Say the new day or time, for example “move my meeting to Friday at 2 PM”.",
     # Someone the owner hasn't allowed: this one sentence, the same whatever they asked, whatever
     # is switched on and whether or not the owner was asked, then nothing until they're allowed.
-    # No name, no list of what the bot does.
-    "stranger": "I can only answer people my owner has allowed.",
+    # No name, no list of what the bot does; it does say it is automated.
+    "stranger": "I'm an automated assistant. I can only answer people my owner has allowed.",
     # owner approval
     "approved_now": "{name} said I can answer you. Ask me again any time.",
+    # Once lasts until the end of the owner's day.
+    "approved_once": "{name} said I can answer one question from you today. Ask me again.",
     # limits, bounds and refusals
     "horizon": "I can only help with {horizon}.",
     "kind_off": "{name} hasn't turned that on. I can help with {kinds}.",
     "slow_down": "Please try again in a few minutes.",
     "unknown_calendar": "I can't check {name}'s calendar right now. Try again later.",
-    "help": "I can help with {kinds}. I only share free or busy times, never what's on {name}'s calendar.",
-    "other": "I can only help with {kinds}.",
+    # The help line and the reply to anything else (often a first "hi") say it is automated.
+    "help": ("I'm Harbor, {name}'s automated assistant. I can help with {kinds}. "
+             "I only share free or busy times, never what's on {name}'s calendar."),
+    "other": "I'm Harbor, {name}'s automated assistant. I can only help with {kinds}.",
 }
 
 _FIELDS = frozenset({"name", "day", "time", "times", "minutes", "zone", "level", "days",

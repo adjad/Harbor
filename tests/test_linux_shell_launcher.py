@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import socket
 import socketserver
 import stat
@@ -65,9 +66,11 @@ record, argv = sys.argv[1], sys.argv[2:]
 port = int(argv[argv.index("--port") + 1])
 key_file = argv[argv.index("--api-key-file") + 1]
 info = os.stat(key_file)
+mask = os.umask(0)
+os.umask(mask)
 with open(os.path.join(record, "engine.json"), "w") as out:
     json.dump({"argv": argv, "env": dict(os.environ), "key_mode": stat.S_IMODE(info.st_mode),
-               "key": open(key_file).read()}, out)
+               "key": open(key_file).read(), "umask": mask}, out)
 calls = [0]
 class Health(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -109,9 +112,12 @@ engine = os.environ["HARBOR_ENGINE_URL"].rsplit(":", 1)[1]
 conn = http.client.HTTPConnection("127.0.0.1", int(engine), timeout=5)
 conn.request("GET", "/health")
 engine_status = conn.getresponse().status
+mask = os.umask(0)
+os.umask(mask)
 with open(os.path.join(record, "service.json"), "w") as out:
     json.dump({"values": values, "generation": generation, "required": required, "key": key,
-               "env": dict(os.environ), "cwd": os.getcwd(), "engine_status": engine_status}, out)
+               "env": dict(os.environ), "cwd": os.getcwd(), "engine_status": engine_status,
+               "umask": mask}, out)
 class Api(BaseHTTPRequestHandler):
     def do_GET(self):
         body = {"service": "harbor-backend", "pid": os.getpid()} if self.path == "/identity" else {"status": "ok"}
@@ -206,7 +212,7 @@ def test_start_hands_over_keys_and_environment_then_stops_in_order(setup):
                         ("--api-key-file", str(key_file)), ("--alias", "invented-model-id"),
                         ("--ctx-size", "16384"), ("--parallel", "1"), ("--threads", "2")):
         assert argv[argv.index(flag) + 1] == value
-    assert "--no-webui" in argv
+    assert "--no-webui" in argv and "--temp" not in argv
     assert engine["key_mode"] == 0o600 and len(engine["key"].strip()) == 64
     assert not any(name.startswith("LLAMA") for name in engine["env"])
     # macOS adds __CF_USER_TEXT_ENCODING to every process it starts.
@@ -415,6 +421,250 @@ def test_data_root_and_service_port_choice(tmp_path):
     assert paths.model_dir(home) == tmp_path / ".moe" / "engine" / "models"
 
 
+def _engine_command(**extra):
+    return launcher.engine_command(Path("/invented/llama-server"), Path("/invented/model.gguf"),
+                                   port=5555, key_file=Path("/invented/engine.key"), model_id="m",
+                                   context=4096, threads=2, **extra)
+
+
+def test_engine_keeps_its_own_temperature_unless_one_is_set():
+    assert "--temp" not in _engine_command() and "--temp" not in _engine_command(temperature=None)
+    for environ in ({}, {"HARBOR_ENGINE_TEMPERATURE": ""}, {"HARBOR_ENGINE_TEMPERATURE": "  "}):
+        assert launcher.engine_temperature(environ) is None
+
+
+@pytest.mark.parametrize("raw,argument", [("0", "0"), ("0.0", "0"), ("-0", "0"), ("0.7", "0.7"),
+                                          (" 2 ", "2"), ("1e-1", "0.1")])
+def test_engine_temperature_reaches_the_engine_command(raw, argument):
+    value = launcher.engine_temperature({"HARBOR_ENGINE_TEMPERATURE": raw})
+    command = _engine_command(temperature=value)
+    assert command[command.index("--temp") + 1] == argument
+    assert command.count("--temp") == 1
+
+
+@pytest.mark.parametrize("raw", ["-0.1", "2.1", "warm", "nan", "inf", "-inf", "0,5", "1 2", "--port"])
+def test_a_temperature_that_is_not_0_to_2_is_refused_by_name(raw):
+    with pytest.raises(LaunchError, match="HARBOR_ENGINE_TEMPERATURE must be a number from 0 to 2") as caught:
+        launcher.engine_temperature({"HARBOR_ENGINE_TEMPERATURE": raw})
+    assert repr(raw) in str(caught.value)
+
+
+def test_settings_take_the_temperature_from_the_environment(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(launcher, "Settings", lambda **values: seen.update(values) or values)
+
+    class _Lock:
+        model_id, model_context = "m", 4096
+
+    class _Layout:
+        engine_server = python = backend_root = tmp_path
+        site_packages = None
+
+        def lock(self):
+            return _Lock()
+
+    monkeypatch.setattr(paths, "model_path", lambda lock, environ: tmp_path / "model.gguf")
+    environ = {"HOME": str(tmp_path), "HARBOR_HOME": str(tmp_path / "data"),
+               "XDG_RUNTIME_DIR": "", "HARBOR_ENGINE_TEMPERATURE": "0"}
+    launcher.settings_from_layout(_Layout(), environ)
+    assert seen["temperature"] == 0.0 and seen["service_umask"] is None
+    launcher.settings_from_layout(_Layout(), environ, service_umask=0o002)
+    assert seen["service_umask"] == 0o002
+    launcher.settings_from_layout(_Layout(), {**environ, "HARBOR_ENGINE_TEMPERATURE": ""})
+    assert seen["temperature"] is None
+    with pytest.raises(LaunchError):
+        launcher.settings_from_layout(_Layout(), {**environ, "HARBOR_ENGINE_TEMPERATURE": "hot"})
+
+
+def test_start_passes_a_set_temperature_to_the_engine(setup):
+    make, record, _ = setup
+    with Launcher(make(temperature=0.0)):
+        argv = _json(record / "engine.json")["argv"]
+    assert argv[argv.index("--temp") + 1] == "0"
+
+
+def test_service_gets_the_umask_harbor_was_started_with_and_the_engine_stays_private(setup):
+    """`harbor` runs under 077 for its own files. A file the service saves for the user
+    must get the permissions the user's other programs give, not come out owner-only."""
+    make, record, _ = setup
+    old = os.umask(0o077)                      # as the entry point leaves the launcher
+    try:
+        with Launcher(make(service_umask=0o002)):
+            engine, service = _json(record / "engine.json"), _json(record / "service.json")
+        assert os.umask(0o077) == 0o077        # the launcher's own mask was not touched
+    finally:
+        os.umask(old)
+    assert service["umask"] == 0o002
+    assert engine["umask"] == 0o077
+
+
+def test_without_a_service_umask_the_service_keeps_the_launchers_and_the_engine_is_private(setup):
+    make, record, _ = setup
+    old = os.umask(0o027)
+    try:
+        with Launcher(make()):
+            engine, service = _json(record / "engine.json"), _json(record / "service.json")
+    finally:
+        os.umask(old)
+    assert service["umask"] == 0o027
+    assert engine["umask"] == 0o077
+
+
+def test_both_ways_of_starting_the_service_pass_its_umask(setup, monkeypatch):
+    make, _, _ = setup
+    for delivery in ("pipe", "file"):
+        seen = []
+
+        def spawn(self, command, **kw):
+            seen.append(kw.get("umask"))
+            if len(seen) == 2:                 # the engine came first; this is the service
+                raise LaunchError("stop here")
+            return original(self, command, **kw)
+
+        original = Launcher._spawn
+        monkeypatch.setattr(Launcher, "_spawn", spawn)
+        with pytest.raises(LaunchError, match="stop here"):
+            Launcher(make(service_umask=0o022, app_key_delivery=delivery)).start()
+        monkeypatch.setattr(Launcher, "_spawn", original)
+        assert seen == [0o077, 0o022], delivery
+
+
+def test_start_closes_a_data_folder_that_was_open_to_other_accounts(setup):
+    """The service's files are only as private as the folder they are in, and one the
+    user made beforehand is 0755 or 0775."""
+    make, _, tmp = setup
+    data = tmp / "data"
+    data.mkdir()
+    for mode in (0o755, 0o775):
+        data.chmod(mode)
+        with Launcher(make(service_umask=0o022)):
+            assert stat.S_IMODE(data.stat().st_mode) == 0o700
+
+
+def test_start_refuses_a_home_folder_others_can_write_and_does_not_repair_it(setup):
+    make, record, tmp = setup
+    settings = make()
+    settings.environ = {name: value for name, value in settings.environ.items() if name != "HARBOR_HOME"}
+    moe = tmp / "home" / ".moe"
+    moe.mkdir()
+    moe.chmod(0o775)
+    with pytest.raises(LaunchError, match="only this user can write"):
+        Launcher(settings).start()
+    assert stat.S_IMODE(moe.stat().st_mode) == 0o775
+    assert not (record / "service.json").exists()
+    moe.chmod(0o755)                           # readable by others, not writable: closed, then used
+    with Launcher(settings):
+        assert stat.S_IMODE(moe.stat().st_mode) == 0o700
+
+
+def test_a_data_folder_that_cannot_be_closed_keeps_the_service_private(setup, monkeypatch):
+    """Another user's folder, or a disk that keeps no permissions: the start goes on as
+    it did before, with the service under the private umask, and says so."""
+    make, record, tmp = setup
+    monkeypatch.setattr(paths, "close_data_root", lambda environ: False)
+    said = []
+    old = os.umask(0o077)
+    try:
+        with Launcher(make(service_umask=0o022), say=said.append):
+            service = _json(record / "service.json")
+    finally:
+        os.umask(old)
+    assert service["umask"] == 0o077
+    assert [line for line in said if "cannot be closed to other accounts" in line] == [
+        f"{tmp / 'data'} cannot be closed to other accounts, so every file Harbor writes is "
+        "readable by you alone, the ones it saves for you too."]
+    said.clear()                               # started under 077 already: nothing to tell
+    with Launcher(make(service_umask=0o077), say=said.append):
+        assert _json(record / "service.json")["umask"] == 0o077
+    assert not [line for line in said if "cannot be closed" in line]
+
+
+def test_close_data_root(tmp_path, monkeypatch):
+    env = {"HOME": str(tmp_path), "HARBOR_HOME": str(tmp_path / "new" / "data")}
+    root = tmp_path / "new" / "data"
+
+    def mode() -> int:
+        return stat.S_IMODE(root.stat().st_mode)
+
+    old = os.umask(0o022)
+    try:
+        assert paths.close_data_root(env) is True and mode() == 0o700     # missing: made, closed
+        for before, after in ((0o755, 0o700), (0o775, 0o700), (0o777, 0o700), (0o750, 0o700),
+                              (0o555, 0o500), (0o500, 0o500), (0o700, 0o700)):
+            root.chmod(before)
+            assert paths.close_data_root(env) is True, oct(before)
+            assert mode() == after, oct(before)                           # the owner's bits are kept
+        root.chmod(0o755)
+
+        link = tmp_path / "link"                                          # a link to another disk, say
+        link.symlink_to(root)
+        assert paths.close_data_root({**env, "HARBOR_HOME": str(link)}) is True
+        assert mode() == 0o700 and link.is_symlink()
+
+        (tmp_path / "file").write_text("not a folder")
+        assert paths.close_data_root({**env, "HARBOR_HOME": str(tmp_path / "file")}) is False
+        (tmp_path / "dangling").symlink_to(tmp_path / "nowhere")
+        assert paths.close_data_root({**env, "HARBOR_HOME": str(tmp_path / "dangling")}) is False
+        assert not (tmp_path / "nowhere").exists()
+
+        # A disk that refuses the change, and one that accepts it and keeps the old mode.
+        root.chmod(0o755)
+        real = os.fchmod
+        monkeypatch.setattr(os, "fchmod", lambda fd, mode: (_ for _ in ()).throw(PermissionError("refused")))
+        assert paths.close_data_root(env) is False and mode() == 0o755
+        monkeypatch.setattr(os, "fchmod", lambda fd, mode: None)
+        assert paths.close_data_root(env) is False and mode() == 0o755
+        monkeypatch.setattr(os, "fchmod", real)
+
+        owner = root.stat().st_uid
+        monkeypatch.setattr(os, "getuid", lambda: owner + 1)
+        assert paths.close_data_root(env) is False
+        assert mode() == 0o755                                            # another user's: not touched
+    finally:
+        os.umask(old)
+
+
+def _child_umask(hook) -> int:
+    code = "import os; mask = os.umask(0); print(mask)"
+    done = subprocess.run([sys.executable, "-c", code], preexec_fn=hook, capture_output=True,
+                          text=True, timeout=60, check=True)
+    return int(done.stdout)
+
+
+def test_child_hook_sets_the_childs_umask_and_leaves_the_launchers():
+    old = os.umask(0o077)
+    try:
+        assert _child_umask(launcher._child_hook(0o022)) == 0o022
+        assert _child_umask(launcher._child_hook(0)) == 0          # 0 is a mask, not "unset"
+        assert _child_umask(launcher._child_hook(None)) == 0o077   # None: the launcher's own
+        assert os.umask(0o077) == 0o077
+    finally:
+        os.umask(old)
+    if not sys.platform.startswith("linux"):
+        assert launcher._child_hook(None) is None                  # nothing to do off Linux
+
+
+def _service_env(environ):
+    return launcher.service_environment(engine_port=5555, key_file=Path("/invented/engine.key"),
+                                        model_id="m", context=4096, generation="absent",
+                                        site_packages=None, environ=environ)
+
+
+def test_service_gets_the_same_absolute_data_root_as_the_launcher(tmp_path, monkeypatch):
+    # The service starts in the backend folder, so a relative HARBOR_HOME must not reach it.
+    monkeypatch.chdir(tmp_path)
+    home = {"HOME": str(tmp_path / "home")}
+    relative = {**home, "HARBOR_HOME": "harbor-test"}
+    env = _service_env(relative)
+    assert Path(env["HARBOR_HOME"]).is_absolute()
+    assert env["HARBOR_HOME"] == str(paths.data_root(relative)) == str(tmp_path / "harbor-test")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    tilde = {**home, "HARBOR_HOME": "~/x"}
+    assert _service_env(tilde)["HARBOR_HOME"] == str(paths.data_root(tilde)) == str(tmp_path / "home" / "x")
+    assert "HARBOR_HOME" not in _service_env(home)
+    assert _service_env({**home, "HARBOR_HOME": ""}).get("HARBOR_HOME", "") == ""
+
+
 def test_free_port_skips_reserved_ports():
     reason = _loopback_refusal()
     if reason:
@@ -443,6 +693,42 @@ def test_service_on_the_port_must_be_our_childs_listener(tmp_path, monkeypatch):
     # Unknown (no /proc) is accepted, as for the engine.
     monkeypatch.setattr(launcher, "listener_pid_matches", lambda pid, port: None)
     assert launcher_obj._service_ready(77) is True
+
+
+def test_exited_names_the_child_that_stopped_with_its_code_and_log(tmp_path, monkeypatch):
+    (tmp_path / "service.log").write_text("first\nthe last invented line\n")
+    monkeypatch.setattr(Launcher, "service_log", tmp_path / "service.log")
+    monkeypatch.setattr(Launcher, "engine_log", tmp_path / "engine.log")
+    launcher_obj = Launcher.__new__(Launcher)
+    launcher_obj.service = launcher_obj.engine = None
+    assert launcher_obj.exited() is None                   # nothing started yet
+    engine = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    service = subprocess.Popen([sys.executable, "-c", "raise SystemExit(7)"])
+    try:
+        launcher_obj.engine, launcher_obj.service = engine, service
+        service.wait(10)
+        error = launcher_obj.exited()
+        assert str(error) == "Harbor's service stopped (exit code 7)"
+        assert error.tail().endswith("the last invented line\n")
+        launcher_obj.service = None
+        assert launcher_obj.exited(wait=0.2) is None       # the engine still runs
+        engine.kill()
+        engine.wait(10)
+        assert str(launcher_obj.exited()) == ("Harbor's engine stopped "
+                                              "(killed by signal SIGKILL, possibly out of memory)")
+    finally:
+        for child in (engine, service):
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+
+
+def test_exit_status_names_the_signal_rather_than_a_negative_code():
+    assert launcher._how(0) == "exit code 0"
+    assert launcher._how(137) == "exit code 137"
+    assert launcher._how(-signal.SIGTERM) == "killed by signal SIGTERM"
+    assert launcher._how(-signal.SIGKILL) == "killed by signal SIGKILL, possibly out of memory"
+    assert launcher._how(-200) == "killed by signal 200"
 
 
 def test_launcher_entry_makes_a_fresh_data_root_private_under_umask_002(tmp_path, monkeypatch):

@@ -60,6 +60,28 @@ def is_gone(record: dict, gone: set[str], suppressed: set[str]) -> bool:
     return any(a in suppressed for a in record.get("asks") or [])
 
 
+def done_covers(entry, asks) -> bool:
+    """Whether a done mark (the store's decisions["done"][to-do id]) covers a
+    to-do or card about `asks`. A to-do is named by its conversation, so the
+    mark covers only the asks it was made for: someone writing again is a new
+    ask, still open. A mark with no asks (an older build's) or a record with
+    none (a rule-built to-do) is covered by its id alone. An Add to Day mark
+    (decisions["added_to_day"][to-do id]) is read the same way: its asks sit
+    beside its time rather than in a stored to-do."""
+    todo = entry.get("todo") if isinstance(entry, dict) else None
+    marked = todo.get("asks") if isinstance(todo, dict) else entry.get("asks") if isinstance(entry, dict) else None
+    marked = {a for a in marked if isinstance(a, str) and a} if isinstance(marked, list) else set()
+    asks = {a for a in asks if isinstance(a, str) and a} if isinstance(asks, list) else set()
+    return not marked or not asks or bool(marked & asks)
+
+
+def _done_for(record: dict, done_todos) -> bool:
+    todo_id = record.get("todo_id")
+    if not todo_id or todo_id not in done_todos:
+        return False
+    return done_covers(done_todos.get(todo_id) if isinstance(done_todos, dict) else None, record.get("asks"))
+
+
 def reusable_drafts(previous: list[dict]) -> dict[tuple, str]:
     """{(item ref, ask, method): draft} for the reply cards already shown, so a
     cycle that finds the same ask again keeps the words the model wrote. A
@@ -98,7 +120,7 @@ def _stale_reply(card: dict, item: dict | None, now: float, tz: str | None) -> b
 
 
 def carry(previous: list[dict], fresh: list[dict], *, items: dict[str, dict], withheld: set[str],
-          gone: set[str], suppressed: set[str], done_todos: set[str], now: float, since: float,
+          gone: set[str], suppressed: set[str], done_todos: dict[str, dict] | set[str], now: float, since: float,
           limit: int, tz: str | None = None, new_since: float | None = None) -> list[dict]:
     """The cards to show: every earlier card whose ask still stands (refreshed
     from this cycle's card for the same item when there is one), then this
@@ -108,7 +130,8 @@ def carry(previous: list[dict], fresh: list[dict], *, items: dict[str, dict], wi
     withheld    item ids that must never surface (sensitive or withheld).
     gone        card ids the user dismissed or fired.
     suppressed  fingerprints and asks the user handled.
-    done_todos  to-do ids marked done.
+    done_todos  the done marks by to-do id (or the ids alone): a card goes
+                when its to-do's mark covers its ask (done_covers).
     since       when the earlier cards were last known good (for a source that
                 is missing now, the grace runs from here).
     new_since   when the cards were last built: an ask that arrived after it is
@@ -125,7 +148,7 @@ def carry(previous: list[dict], fresh: list[dict], *, items: dict[str, dict], wi
         method = action.get("method")
         if method in _REBUILT_METHODS or old.get("auto_added") or old.get("auto_add_tap"):
             continue
-        if is_gone(old, gone, suppressed) or old.get("todo_id") in done_todos:
+        if is_gone(old, gone, suppressed) or _done_for(old, done_todos):
             continue
         ref = card_ref(old)
         item = items.get(ref)

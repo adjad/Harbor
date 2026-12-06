@@ -85,6 +85,29 @@ public enum OnDeviceModelKind: String, Codable, CaseIterable, Sendable, Identifi
         }
     }
 
+    /// Every Gemma 4 (E2B, E4B, 26B, 31B) says `model_type` "gemma4", but the iPhone runs only
+    /// E2B: `displayName`, `fits` and `OnDeviceMemory.gemmaRequired` are all worked out for it.
+    /// So a Gemma bundle counts only when what the phone would download is at most the pinned
+    /// E2B's files plus a quarter (about 4.7 GB); E4B at 4 bits is well over that.
+    public static let gemmaMaxDownloadBytes: Int64 = PinnedModel.gemma4E2B.totalBytes / 4 * 5
+
+    /// Whether the phone can run `bundle` as this kind: its `model_type` is this kind's, and a
+    /// Gemma bundle is no larger than E2B.
+    public func canRun(_ bundle: ModelBundle) -> Bool {
+        guard OnDeviceModelKind(modelType: bundle.modelType) == self else { return false }
+        switch self {
+        case .ling:
+            return true
+        case .gemma:
+            // Saturating, so absurd listed sizes count as too large instead of trapping.
+            let bytes = filesToDownload(from: bundle).reduce(Int64(0)) { sum, file in
+                let (next, overflow) = sum.addingReportingOverflow(file.size)
+                return overflow ? .max : next
+            }
+            return bytes <= Self.gemmaMaxDownloadBytes
+        }
+    }
+
     /// The iPhone memory this kind needs, for "Needs an iPhone with … of memory".
     public var minimumMemoryName: String {
         switch self {
@@ -121,6 +144,21 @@ public enum OnDeviceModelKind: String, Codable, CaseIterable, Sendable, Identifi
     }
 }
 
+extension ModelBundle {
+    /// The bytes still to fetch when `sizesOnDisk` maps the names already in the model folder
+    /// to their sizes. A file already there at its listed size is kept once its SHA-256 checks
+    /// out, so it needs no room; a stopped download then resumes without asking for the whole
+    /// model's space again. Saturating, so absurd listed sizes fail the space check instead of
+    /// trapping.
+    public static func bytesStillNeeded(for files: [File], sizesOnDisk: [String: Int64]) -> Int64 {
+        files.reduce(Int64(0)) { sum, file in
+            if sizesOnDisk[file.name] == file.size { return sum }
+            let (next, overflow) = sum.addingReportingOverflow(file.size)
+            return overflow ? .max : next
+        }
+    }
+}
+
 /// What "Copy from my Mac" takes from the bundles the Mac offers.
 public enum MacCopyChoice: Equatable, Sendable {
     case copy(ModelBundle, OnDeviceModelKind)
@@ -130,9 +168,12 @@ public enum MacCopyChoice: Equatable, Sendable {
     case cantRun
     /// Everything runnable the Mac offered needs more memory than this phone has; the smallest of them.
     case tooLarge(OnDeviceModelKind)
+    /// The Mac offered a Gemma 4 larger than E2B (the one Gemma 4 the iPhone runs) and nothing
+    /// else this phone can take.
+    case gemmaNotE2B
 
     /// The recommended kind if the Mac offers it, else any other runnable kind that fits this
-    /// phone. A kind that doesn't fit is never taken.
+    /// phone. A kind that doesn't fit is never taken, nor a Gemma 4 larger than E2B.
     public static func choose(from bundles: [ModelBundle], physicalMemory: UInt64) -> MacCopyChoice {
         if bundles.isEmpty { return .nothingOffered }
         let offered = bundles.filter(\.isSafe)
@@ -142,10 +183,12 @@ public enum MacCopyChoice: Equatable, Sendable {
         }
         if runnable.isEmpty { return .cantRun }
         let fitting = runnable.filter { $0.1.fits(physicalMemory: physicalMemory) }
+        let takeable = fitting.filter { $0.1.canRun($0.0) }
         let preferred = OnDeviceModelKind.recommended(physicalMemory: physicalMemory)
-        if let pick = fitting.first(where: { $0.1 == preferred }) ?? fitting.first {
+        if let pick = takeable.first(where: { $0.1 == preferred }) ?? takeable.first {
             return .copy(pick.0, pick.1)
         }
+        if fitting.contains(where: { $0.1 == .gemma }) { return .gemmaNotE2B }
         let kinds = Set(runnable.map(\.1))
         return .tooLarge(kinds.contains(.gemma) ? .gemma : .ling)
     }
@@ -210,6 +253,20 @@ public struct PinnedModel: Equatable, Sendable {
     /// Hosts a pinned download may be redirected to: Hugging Face and its CDNs
     /// (cdn-lfs.huggingface.co, cdn-lfs-us-1.hf.co, cas-bridge.xethub.hf.co).
     public static let downloadHosts = ["huggingface.co", "hf.co"]
+
+    /// The repository's page on Hugging Face, shown before a download so people can see the source.
+    public var pageURL: URL? {
+        guard isValid else { return nil }
+        return URL(string: "https://huggingface.co/\(repository)")
+    }
+
+    /// The licence the model weights come under, shown before a download.
+    public var licenseURL: URL? {
+        switch kind {
+        case .gemma: URL(string: "https://gemma.ai/resources/apache-2/")
+        case .ling: nil
+        }
+    }
 
     /// `https://huggingface.co/<repo>/resolve/<commit>/<file>`, or nil for a name not in the list.
     public func url(for name: String) -> URL? {

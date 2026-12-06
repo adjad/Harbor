@@ -93,7 +93,8 @@ final class ScriptedBackend: ChatBackend {
     func approve(sessionId: String, actionId: String, approved: Bool, scope: String, requestId: String) async {
         approvals.append((actionId, approved, scope, requestId, sessionId))
     }
-    func sendDraft(to: String, text: String) async -> (ok: Bool, result: String) { draftSends += 1; return (true, "Sent") }
+    var draftOutcome: (ok: Bool, result: String) = (true, "Sent")
+    func sendDraft(to: String, text: String) async -> (ok: Bool, result: String) { draftSends += 1; return draftOutcome }
     func fullAccess() async -> Bool? { fullAccessValue }
     func setFullAccess(_ on: Bool) async -> Bool? { fullAccessValue = on; return on }
 }
@@ -144,6 +145,16 @@ struct ChatStoreChecks {
             let store = ChatStore(backend: ScriptedBackend())
             check(store.sections.isEmpty, "no chats, no sections")
         }
+        // A release build has no corpus runner: "/corpus" is not a command there.
+        do {
+            AssistantTaskCorpusCommand.availableInThisBuild = false
+            let store = ChatStore(backend: ScriptedBackend())
+            var refused = false
+            do { _ = try await store.submitCorpusCommand("/corpus list") } catch { refused = true }
+            check(refused, "a release build does not run /corpus")
+            // The rest of these checks exercise the runner, as a QA or preview build has it.
+            AssistantTaskCorpusCommand.availableInThisBuild = true
+        }
         for number in 1...10 {
             if case .live(let selector)? = try! AssistantTaskCorpusCommand.resolve("/corpus batch-\(number)") {
                 check(selector == "batch-\(number)", "batch command reaches the live backend")
@@ -158,7 +169,7 @@ struct ChatStoreChecks {
             let backend = ScriptedBackend()
             let data = Data(#"{"id":"LIVE-001","split":"live","mode":"live","category":"messages","difficulty":"basic","target":"Example Person","token":"t1","conversation":[{"role":"user","content":"Read my recent messages with Example Person."}],"setup":"local","expected":{"tools":["view_messages"],"behavior":["Verify the source quote."]},"risk":"read_only"}"#.utf8)
             backend.liveCases = [try! JSONDecoder().decode(AssistantTaskCorpusCase.self, from: data)]
-            let catalogStore = ChatStore(backend: backend)
+            let catalogStore = ChatStore(backend: backend, debug: { true })
             catalogStore.submit("/corpus list")
             await settle(200)
             check(catalogStore.selected?.messages.count == 3, "catalog uses separate header, case and command entries")
@@ -171,7 +182,7 @@ struct ChatStoreChecks {
                 ev("tool_result", ["id": "read1", "result": "Example Person: source quotation"]),
                 ev("text", ["text": "An answer grounded in the source."]), ev("done")
             ] }
-            let store = ChatStore(backend: backend)
+            let store = ChatStore(backend: backend, debug: { true })
             store.submit("/corpus smoke")
             await settle(500)
             let conversation = store.selected!
@@ -183,6 +194,23 @@ struct ChatStoreChecks {
             check(reply.tools.first?.result.contains("source quotation") == true, "real source output stays inspectable")
             check(conversation.sessionId.isEmpty, "corpus does not reuse a saved session")
             check(conversation.messages.last!.text.contains("1/1"), "summary counts verified model completions")
+        }
+        // With Debug Mode off the window's composer runs no corpus: /corpus … is an
+        // ordinary prompt there, as it is in the notch.
+        do {
+            let backend = ScriptedBackend()
+            let data = Data(#"{"id":"LIVE-001","split":"live","mode":"live","category":"messages","difficulty":"basic","target":"Example Person","token":"t1","conversation":[{"role":"user","content":"Read my recent messages with Example Person."}],"setup":"local","expected":{"tools":["view_messages"],"behavior":["Verify the source quote."]},"risk":"read_only"}"#.utf8)
+            backend.liveCases = [try! JSONDecoder().decode(AssistantTaskCorpusCase.self, from: data)]
+            backend.script = { _ in [ev("delta", ["text": "An ordinary answer."]), ev("done")] }
+            let store = ChatStore(backend: backend)
+            for command in ["/corpus smoke", "/corpus all normal", "/corpus list"] {
+                store.submit(command)
+                await settle(300)
+            }
+            check(backend.liveRuns.isEmpty && backend.normalRuns.isEmpty
+                    && backend.runs.map(\.prompt) == ["/corpus smoke", "/corpus all normal", "/corpus list"]
+                    && !store.conversations.contains { $0.corpusRunning || $0.corpusTotal > 0 },
+                  "without Debug Mode the window starts no corpus run: \(backend.runs.map(\.prompt))")
         }
         // /corpus export: parsing, help, and the files it writes.
         do {
@@ -202,7 +230,7 @@ struct ChatStoreChecks {
                 ev("tool_result", ["id": "read1", "result": "Example Person: source quotation"]),
                 ev("text", ["text": "Line one\nLine two, \"quoted\""]), ev("done")
             ] }
-            let store = ChatStore(backend: backend)
+            let store = ChatStore(backend: backend, debug: { true })
             // TMPDIR, not FileManager's temporaryDirectory: Foundation ignores TMPDIR, and
             // the runner's per-gate directory is the one place a fixture may write.
             let scratch = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(),
@@ -294,7 +322,7 @@ struct ChatStoreChecks {
             backend.promptsStatuses = [running, running, finished]
             backend.promptResults = [result]
             backend.promptsExport = ("# prompts run", "case_id\r\n")
-            let store = ChatStore(backend: backend)
+            let store = ChatStore(backend: backend, debug: { true })
             let scratch = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(),
                               isDirectory: true).appendingPathComponent("prompts-export-\(UUID().uuidString)")
             store.exportDirectory = { scratch }
@@ -343,7 +371,7 @@ struct ChatStoreChecks {
                 ev("tool_result", ["id": "w", "result": "User denied add_reminder."]),
                 ev("text", ["text": "The full answer, as Harbor says it."]), ev("done")
             ] }
-            let store = ChatStore(backend: backend)
+            let store = ChatStore(backend: backend, debug: { true })
             store.submit("/corpus smoke normal")
             await settle(500)
             let run = store.selected!
@@ -365,6 +393,7 @@ struct ChatStoreChecks {
             let data = Data(#"{"id":"LIVE-001","split":"live","mode":"live","category":"mail","difficulty":"basic","target":"example@sender.invalid","token":"t1","conversation":[{"role":"user","content":"Read my recent mail."}],"setup":"local","expected":{"tools":["view_emails"],"behavior":["Verify the source."]},"risk":"read_only"}"#.utf8)
             backend.liveCases = [try! JSONDecoder().decode(AssistantTaskCorpusCase.self, from: data)]
             backend.script = { _ in [
+                ev("session", ["id": "corpus-case-1"]),
                 ev("corpus_model", ["model": "local", "started": 1, "completed": 1]),
                 ev("tool_call", ["id": "read", "name": "view_emails", "decision": "allow"]),
                 ev("tool_result", ["id": "read", "result": "synthetic mail source"]),
@@ -393,6 +422,9 @@ struct ChatStoreChecks {
             check(run.messages.contains { $0.tools.first?.result == "synthetic mail source" }, "notch retains source evidence")
             check(run.messages.allSatisfy { $0.draft == nil }, "corpus never renders an actionable draft")
             check(backend.approvals.count == 1 && !backend.approvals[0].approved, "corpus confirmation is denied automatically")
+            check(backend.approvals[0].session == "corpus-case-1" && backend.approvals[0].requestId == "request"
+                    && run.sessionId.isEmpty,
+                  "the denial goes to the case's own session, which the chat does not adopt: \(backend.approvals[0].session)")
             if let i = run.messages.firstIndex(where: { $0.corpusEvaluation != nil }) {
                 run.messages[i].draft = ChatDraft(to: "Example Person", text: "must not send")
                 store.sendDraft(run, messageID: run.messages[i].id)
@@ -759,7 +791,7 @@ struct ChatStoreChecks {
                 ev("delta", ["text": "You have "]), ev("delta", ["text": "**4** "]), ev("delta", ["text": "messages."]),
                 ev("done"),
             ] }
-            let store = ChatStore(backend: backend)
+            let store = ChatStore(backend: backend, debug: { true })
             let heard = SpokenLines()
             store.announce = { heard.lines.append($0) }
             store.spokenText = { $0.replacingOccurrences(of: "**", with: "") }
@@ -824,6 +856,46 @@ struct ChatStoreChecks {
             check(chat.messages.last?.draft?.status == "Sent", "a sent draft is not sent again")
         }
 
+        // A send that may have gone out says to check Messages and is never sent
+        // again; one that provably sent nothing can be tried again.
+        do {
+            let backend = ScriptedBackend()
+            backend.script = { _ in [ev("routed", ["model": "m", "role": "agent"]), ev("message_draft", ["to": "Priya", "text": "Count me in"]), ev("done")] }
+            backend.draftOutcome = (false, "Messages didn't confirm the text. " + ChatDraft.mayHaveSentLine)
+            let store = ChatStore(backend: backend)
+            store.send("tell Priya I'm in")
+            await settle()
+            let chat = store.selected!
+            let id = chat.messages.last!.id
+            store.sendDraft(chat, messageID: id)
+            await settle()
+            let unconfirmed = chat.messages.last?.draft
+            check(backend.draftSends == 1 && unconfirmed?.sent == false && unconfirmed?.mayHaveSent == true
+                  && unconfirmed?.status == backend.draftOutcome.result, "an unconfirmed send says to check Messages")
+            store.updateDraft(chat, messageID: id) { $0.text = "Count me in!" }
+            store.sendDraft(chat, messageID: id)
+            await settle()
+            check(backend.draftSends == 1 && chat.messages.last?.draft?.isSending == false,
+                  "a send that may have gone out is never sent a second time")
+        }
+        do {
+            let backend = ScriptedBackend()
+            backend.script = { _ in [ev("routed", ["model": "m", "role": "agent"]), ev("message_draft", ["to": "Priya", "text": "Count me in"]), ev("done")] }
+            backend.draftOutcome = (false, "Harbor could not reach the message service. Nothing was sent.")
+            let store = ChatStore(backend: backend)
+            store.send("tell Priya I'm in")
+            await settle()
+            let chat = store.selected!
+            let id = chat.messages.last!.id
+            store.sendDraft(chat, messageID: id)
+            await settle()
+            check(backend.draftSends == 1 && chat.messages.last?.draft?.mayHaveSent == false, "nothing sent: not locked")
+            backend.draftOutcome = (true, "Sent")
+            store.sendDraft(chat, messageID: id)
+            await settle()
+            check(backend.draftSends == 2 && chat.messages.last?.draft?.sent == true, "a provably unsent draft can be sent")
+        }
+
         // List merging, sections, search, selection, history, deletion.
         do {
             let backend = ScriptedBackend()
@@ -872,6 +944,33 @@ struct ChatStoreChecks {
             // Opening by session id (the notch's hand-off), listed or not.
             await store.open(sessionId: "b")
             check(store.selected?.sessionId == "b", "open selects a listed chat")
+            // Turns added in the notch after the window showed a chat appear when it is
+            // opened again, by the hand-off or from the sidebar. The window's own turns
+            // are not mistaken for them.
+            backend.history["b"]! += [ChatMessage(role: .user, text: "Notice period?"),
+                                      ChatMessage(role: .assistant, text: "Thirty days.")]
+            backend.chats?[1].turnCount = 4
+            await store.open(sessionId: "b")
+            await settle()
+            check(beta.loaded && Array(beta.messages.map(\.text).suffix(2)) == ["Notice period?", "Thirty days."],
+                  "opening it again from the notch shows the turns added there: \(beta.messages.map(\.text))")
+            _ = store.newChat()
+            backend.history["b"]! += [ChatMessage(role: .user, text: "Deposit?"),
+                                      ChatMessage(role: .assistant, text: "Two months.")]
+            backend.chats?[1].turnCount = 6
+            store.select(beta)
+            await settle()
+            check(beta.loaded && beta.messages.count == 6 && beta.messages.last?.text == "Two months.",
+                  "picking it in the sidebar shows them too: \(beta.messages.map(\.text))")
+            backend.script = { _ in [ev("delta", ["text": "Yes, in writing."]), ev("done")] }
+            store.send("Can I give notice early?")
+            backend.chats?[1].turnCount = 8   // the service keeps the window's own exchange
+            await settle()
+            await store.open(sessionId: "b")
+            await settle()
+            check(beta.loaded && beta.messages.count == 8 && beta.messages.last?.text == "Yes, in writing.",
+                  "the window's own turn is kept, not reloaded away: \(beta.messages.map(\.text))")
+            backend.script = { _ in [] }
             backend.history["zz"] = [ChatMessage(role: .user, text: "From the notch"), ChatMessage(role: .assistant, text: "Hi")]
             await store.open(sessionId: "zz")
             await settle()
@@ -891,6 +990,33 @@ struct ChatStoreChecks {
             backend.chats = nil
             await store.refresh()
             check(!store.reachable, "an unreachable service is flagged")
+        }
+
+        // A saved chat whose messages fail to load says so, and a send into it waits
+        // for them instead of hiding them behind the new exchange.
+        do {
+            let backend = ScriptedBackend()
+            backend.chats = [ChatSummary(id: "d", title: "Delta budget", preview: "under", lastUsed: Date(), turnCount: 2)]
+            let store = ChatStore(backend: backend)
+            await store.refresh()
+            let delta = store.conversations.first { $0.sessionId == "d" }!
+            store.select(delta)
+            await settle()
+            check(!delta.loaded && delta.messages.isEmpty && delta.notice == ChatStore.historyFailedNotice,
+                  "a failed load is said, not shown as a blank new chat: \(delta.notice ?? "nil")")
+            backend.history["d"] = [ChatMessage(role: .user, text: "Budget?"), ChatMessage(role: .assistant, text: "Under by ten.")]
+            backend.script = { _ in [ev("delta", ["text": "Yes."]), ev("done")] }
+            store.send("Still under?")
+            check(delta.messages.isEmpty && !delta.busy && delta.restoredInput == "Still under?"
+                    && delta.notice == ChatStore.notLoadedSendNotice,
+                  "a send before the history is in hands the words back: \(delta.notice ?? "nil")")
+            await settle()
+            check(delta.loaded && delta.messages.map(\.text) == ["Budget?", "Under by ten."] && backend.runs.isEmpty,
+                  "the send loads the history again: \(delta.messages.map(\.text))")
+            store.send("Still under?")
+            await settle()
+            check(delta.messages.map(\.text) == ["Budget?", "Under by ten.", "Still under?", "Yes."] && delta.notice == nil,
+                  "the next send follows the history: \(delta.messages.map(\.text))")
         }
 
         // What is typed but not sent stays with its chat while the reader looks at

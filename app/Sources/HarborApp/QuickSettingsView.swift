@@ -27,7 +27,31 @@ struct QuickSettingsView: View {
     /// State a render fixture starts a section in (an open time list, a pressed chip).
     var preset = NotchSettingsPreset()
     /// The title and switcher's laid-out height, which grows with Text size.
-    @State private var fixedHeight: CGFloat = 0
+    /// Starts at the height measured the last time settings were open (or an
+    /// estimate before the first), not 0: it is learned a pass after the first
+    /// layout, and from 0 the scroll's first cap was too tall and a long section
+    /// drew the panel taller for one frame, then shrank.
+    @State private var fixedHeight: CGFloat = QuickSettingsView.startingFixedHeight
+
+    /// The title and switcher's height as last measured without a notice under
+    /// the title, kept for the app's lifetime so the next open starts right.
+    private static var lastFixedHeight: CGFloat?
+
+    /// The kept height, or the estimate. The QA build's render fixtures always
+    /// start from the estimate, so a fixture never depends on the ones drawn before it.
+    private static var startingFixedHeight: CGFloat {
+        #if HARBOR_NOTCH_QA
+        return estimatedFixedHeight
+        #else
+        return lastFixedHeight ?? estimatedFixedHeight
+        #endif
+    }
+
+    /// Before anything was measured: the title row and one row of section
+    /// buttons, each about a capsule button tall, and the gap between them.
+    private static var estimatedFixedHeight: CGFloat {
+        2 * (Theme.iconButtonSize + 4) * Theme.textScale + spacing
+    }
 
     typealias BriefSlot = NotchBriefSlot
 
@@ -40,8 +64,8 @@ struct QuickSettingsView: View {
                 sectionSwitcher
             }
             .background(GeometryReader { geo in
-                Color.clear.onAppear { fixedHeight = geo.size.height }
-                    .onChange(of: geo.size.height) { fixedHeight = geo.size.height }
+                Color.clear.onAppear { measuredFixed(geo.size.height) }
+                    .onChange(of: geo.size.height) { measuredFixed(geo.size.height) }
             })
             // One section is built at a time: a section owns its own state and its
             // own reads, and the ones not showing cost nothing. The scroll keeps a
@@ -67,6 +91,14 @@ struct QuickSettingsView: View {
     }
 
     // MARK: Layout
+
+    /// A notice under the title comes and goes on its own, so the height kept
+    /// for the next open is the one without it.
+    private func measuredFixed(_ height: CGFloat) {
+        if fixedHeight != height { fixedHeight = height }
+        // Only a live panel keeps it; the fixtures (refreshes off) never do.
+        if refreshes, model.transientNotice == nil { Self.lastFixedHeight = height }
+    }
 
     /// What's left under the title and switcher.
     private func scrollCap(_ cap: CGFloat) -> CGFloat {

@@ -38,7 +38,8 @@ MODEL_PAGES = 3             # pages per import the Study model may read; the res
 IMPORT_POSTS = 6            # paid POSTs per import, across those pages and their retries
 IMPORT_MODEL_S = 75.0       # all of one import's model work
 GENERATE_S = 100.0          # one /study/generate (its POSTs are capped by generate.MAX_POSTS)
-STOP_READING = ("missing", "rejected", "busy", "unreachable")   # no more pages go to the model
+STOP_READING = ("missing", "rejected", "busy", "unreachable",   # no more pages go to the model
+                "no_private_provider")
 # Long context (connector.long_context: the active Study model is Gemini). Same 120 s app
 # timeout; the model reads every school page it could not parse, 4 at a time.
 LONG_MODEL_PAGES = MAX_PAGES
@@ -494,7 +495,10 @@ async def make_material(request: Request):
             raise Refusal(404, "not_found", NOT_FOUND)
     course_id = body.course_id or (assignment or {}).get("course_id")
     course = courses.get(course_id) if course_id else None
-    if body.course_id and course is None:
+    # The assignment's own course id may have no course row (a model-read page); naming it
+    # again is not a stale pick.
+    own_course = assignment is not None and body.course_id == assignment.get("course_id")
+    if body.course_id and course is None and not own_course:
         raise Refusal(404, "not_found", NOT_FOUND)
     topic = (body.topic or "").strip() or None
     if body.whole_course and not body.course_id:

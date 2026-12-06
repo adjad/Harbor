@@ -277,8 +277,8 @@ def test_day_words() -> None:
           when("monday morning")[0] == datetime(2026, 8, 24, 9, 0))
     check("'monday at 9am' -> next Monday 9am",
           when("monday at 9am")[0] == datetime(2026, 8, 24, 9, 0))
-    check("'next monday' skips the immediate Monday -> Aug 31",
-          when("next monday")[0] == datetime(2026, 8, 31, 9, 0))
+    check("'next monday' is the coming Monday, as every other path reads it -> Aug 24",
+          when("next monday")[0] == datetime(2026, 8, 24, 9, 0))
     check("'friday evening' -> this Friday 18:00",
           when("friday evening")[0] == datetime(2026, 8, 21, 18, 0))
     # A named weekday whose computed time has already passed rolls a week.

@@ -94,6 +94,62 @@ def test_offers_questions_negations_and_narration_are_not_claims(text):
     assert mo.claimed_effect(text) is None
 
 
+# What the claim says was sent or set can itself be negative. Only a negation
+# before the verb, right after it ("I've sent nothing") or a question takes
+# the claim back.
+@pytest.mark.parametrize("text", [
+    "I've texted Dana that you can't make it tonight.",
+    "I've set a reminder for 9 PM tomorrow so you won't forget to call Mom.",
+    "I've emailed your landlord to say the rent isn't ready yet.",
+    "Okay — I've texted Sam that you're not coming.",
+    "I've sent Dana a message that you can't make it tonight.",
+    "I texted Jake: don't wait up.",
+    "I've added the dentist to your calendar so it doesn't slip.",
+    "I've messaged Mom that you won't be home for dinner.",
+    "I've forwarded the invoice to Sam so he doesn't miss it.",
+    "I turned on Do Not Disturb so you won't be bothered.",
+    "I've sent it, not scheduled it.",
+])
+def test_a_claim_with_negative_content_is_still_a_claim(text):
+    claim = mo.claimed_effect(text)
+    assert claim is not None and claim.first_person
+    assert mo.claimed_write(text)
+
+
+@pytest.mark.parametrize("text", [
+    "I haven't texted Dana yet.",
+    "I never sent that text.",
+    "I've sent nothing yet.",
+    "I've set nothing up.",
+    "I've sent no message, since you didn't confirm.",
+    "I sent it? Not yet.",
+    "I've texted Dana? No, nothing went out.",
+    "I can't set a reminder for that.",
+    "I won't send it until you confirm.",
+    "When you're ready, I've set it to go, but nothing is sent.",
+    "Set a reminder so you don't forget.",
+    "You don't have anything at 5. I've set nothing.",
+])
+def test_a_negated_or_questioned_claim_stays_none(text):
+    assert mo.claimed_effect(text) is None
+    assert not mo.claimed_write(text)
+
+
+def test_an_unbacked_send_with_negative_content_is_nudged_then_corrected(synthetic):
+    effects, register = synthetic
+    register("send_message", "messages_tools", "messages_send", parameters={
+        "type": "object", "properties": {"to": {"type": "string"}, "text": {"type": "string"}},
+        "required": ["to", "text"], "additionalProperties": False})
+    claim = "I've texted Dana that you can't make it tonight."
+    client, events, answer = run([claim, claim, "never reached"],
+                                 prompt="Text Dana I can't make it tonight", ask_quality=True,
+                                 model_led_preload=["send_message"])
+    assert len(client.requests) == 2 and nudged(client.requests[1])
+    assert not effects
+    assert answer == mo.ASK_CLAIM_NOT_DONE
+    assert claim not in [e.get("text") for e in events if e["type"] == "text"]
+
+
 def test_a_back_reference_is_marked():
     assert mo.claimed_effect("I set that reminder earlier today.").backref
     assert not mo.claimed_effect("I set that reminder.").backref
@@ -109,10 +165,46 @@ def test_a_back_reference_is_marked():
     ("ok", "Should I start a 20 minute timer?", {"set_timer"}),
     ("yes please", "Do you want me to add it to your calendar?", {"add_calendar_event"}),
     ("yep", "Shall I save that as a note?", {"create_note"}),
+    # An abbreviation's period inside the closing offer does not end it.
+    ("yes", "Your dentist visit is Friday. Want me to set a reminder for 9 a.m. tomorrow?", {"add_reminder"}),
+    ("yes", "Want me to set a reminder for your appointment with Dr. Lee?", {"add_reminder"}),
+    ("yes", "Should I add it to your calendar for 3 p.m. on Friday?", {"add_calendar_event"}),
+    ("yes", "Want me to set a reminder for 9 A.M. tomorrow?", {"add_reminder"}),
+    ("sure", "Want me to set a reminder for 9a.m. tomorrow?", {"add_reminder"}),
+    ("yes", "Should I add your appointment with Dr. Patel to your calendar?", {"add_calendar_event"}),
+    ("yes", "Want me to remind you about Dr. Lee at 9 a.m. tomorrow?", {"add_reminder"}),
+    ("ok", "Should I start a timer, e.g. for 20 minutes?", {"set_timer"}),
+    ("yes", "Want me to set a reminder to call Mrs. Chen?", {"add_reminder"}),
+    ("yep", "Shall I save that as a note for Ms. Rivera?", {"create_note"}),
+    ("yes", "Should I set a reminder for the 9 a.m. meeting with Mr. Ito?", {"add_reminder"}),
+    # ... and one that does end a sentence before the offer still does.
+    ("yes", "Want me to set a reminder for 9 AM tomorrow?", {"add_reminder"}),
+    ("yes", "Your meeting is at 9 a.m. Want me to set a reminder?", {"add_reminder"}),
+    ("yes", "Your reminder is at 9 a.m. Want me to set it anyway?", {"add_reminder"}),
+    ("yes", "The clinic is at 12 Oak Dr. Want me to add it to your calendar?", {"add_calendar_event"}),
+    ("yes", "The reminder is for the office on Oak Dr. Want me to set it anyway?", {"add_reminder"}),
+    ("yes", "I can text Dr. Lee. Should I set a reminder?", {"add_reminder"}),
+    ("yes", "Mr. Kim emailed. Should I add it to your calendar?", {"add_calendar_event"}),
+    ("yes", "Your appointment with Dr. Lee is at 3 p.m. Should I add it to your calendar?",
+     {"add_calendar_event"}),
+    ("yes", "Lunch is at noon, i.e. 12 p.m. Should I add it to your calendar?", {"add_calendar_event"}),
 ])
 def test_assent_to_a_create_offer_reaches_only_that_creation(prompt, last, expected):
     assert ml.continuation_create_exemption(prompt, last) == expected
     assert ml.answers_offer(prompt, last)
+
+
+@pytest.mark.parametrize("last", [
+    "I can also set reminders for 9 a.m. What time works for the group?",
+    "I can add the clinic at 12 Oak Dr. Which day works?",
+    "I can set reminders, e.g. daily ones. What time works?",
+    "I can add it for Dr. Lee. What time works?",
+    "I set the reminder for 9 a.m. tomorrow. Anything else?",
+    "Want me to set a reminder at 9 a.m.? Or 10?",
+])
+def test_an_aside_before_an_abbreviation_is_still_not_the_closing_offer(last):
+    assert not ml.answers_offer("yes", last)
+    assert ml.continuation_create_exemption("yes", last) == frozenset()
 
 
 @pytest.mark.parametrize("prompt,last", [
@@ -125,6 +217,14 @@ def test_assent_to_a_create_offer_reaches_only_that_creation(prompt, last, expec
     ("set one for 9 pm", OFFER),                                       # not a bare assent: normal menu
     ("thanks", OFFER),                                                 # closes, accepts nothing
     ("ok", 'The email says: "Want me to set a timer?" Anyway, your day is open.'),  # quoted, not closing
+    ("yes", "Want me to move the reminder to 9 a.m. tomorrow?"),         # not a creation
+    ("yes", "Should I delete the reminder for 9 a.m. tomorrow?"),
+    ("yes", "Want me to set a reminder for 9 a.m. tomorrow, or should I wait?"),  # the offer is "should I wait"
+    ("yes", "Dr. Lee's office called about Friday. Want me to set it anyway?"),  # no noun for "it"
+    ("no", "Want me to set a reminder for 9 a.m. tomorrow?"),
+    ("thanks", "Want me to set a reminder for your appointment with Dr. Lee?"),
+    ("set one for 9 pm", "Want me to set a reminder for 9 a.m. tomorrow?"),
+    ("ok", 'The email says: "Want me to set a timer for 9 a.m. tomorrow?" Anyway, your day is open.'),
 ])
 def test_no_create_exemption_without_an_assent_to_a_create_offer(prompt, last):
     assert ml.continuation_create_exemption(prompt, last) == frozenset()
@@ -175,6 +275,8 @@ def test_a_first_person_claim_with_no_change_asked_is_corrected_not_nudged(synth
     "I've saved you a trip: the store closes at 5.",
     "I've updated my summary based on your calendar reads.",
     "I removed the duplicates from the list above.",
+    "I've saved you a trip: the store doesn't open until 10.",
+    "I removed the duplicates from the list above, which don't matter.",
 ])
 def test_first_person_phrasing_on_a_read_only_turn_with_no_item_stands(synthetic, reply):
     _, register = synthetic
@@ -318,3 +420,53 @@ def test_the_notch_keeps_a_transcript_line_for_a_draft_turn():
     done = done[:done.index("default: break")]
     assert "} else if let draft = messageDraft {" in done
     assert "Drafted a text to" in done and "turns.append(t)" in done
+
+
+def test_a_draft_send_whose_card_went_away_mid_send_still_says_what_happened():
+    # A new question or New chat clears the card while the send is in flight; the
+    # text still goes (or doesn't), so its result must never be dropped silently.
+    source = (Path(__file__).resolve().parents[1]
+              / "app/Sources/HarborApp/OverlayModel.swift").read_text()
+    sender = source[source.index("    func sendMessageDraft() {"):]
+    sender = sender[:sender.index("\n    }\n")]
+    task = sender[sender.index("let outcome = await client.sendMessageDraft("):]
+    assert "guard self.messageDraft?.id == draftID else { return }" not in task
+    gone = task[task.index("guard shown else {"):]
+    gone = gone[:gone.index("return\n")]
+    assert "self.showTransientNotice(" in gone and "status" in gone
+    # The draft's turn in the transcript ("It goes only when you tap Send") is
+    # brought up to date with the outcome, card or no card, by its own id.
+    assert task.index("self.turns[i].text =") < task.index("guard shown else {")
+    # The line carries the draft's id, which the send knows from the tap: a tap
+    # before the turn ended, then a new question that cleared the card, still
+    # finds the draft's own line (a turn id copied at the tap would be nil then).
+    assert "let i = self.turns.firstIndex(where: { $0.draftID == draftID })" in task
+    assert "messageDraft?.turnID" not in source and "draft.turnID" not in source
+    turn = source[source.index("    struct Turn: Identifiable, Sendable {"):]
+    turn = turn[:turn.index("\n    }\n")]
+    assert "var draftID: UUID? = nil" in turn
+    done = source[source.index('case "done":'):]
+    done = done[:done.index("default: break")]
+    record = done[done.index("} else if let draft = messageDraft {"):]
+    assert record.index("t.draftID = draft.id") < record.index("turns.append(t)")
+
+
+def test_the_chat_window_draft_card_never_offers_a_text_that_may_have_gone_out_again():
+    # As on the notch's card: when Messages couldn't confirm the text, Edit and Send
+    # are closed (the store refuses a second send; a button that looked usable did
+    # nothing and said nothing) and the status shows in the warning colour.
+    source = (Path(__file__).resolve().parents[1]
+              / "app/Sources/HarborApp/Chat/ChatViews.swift").read_text()
+    card = source[source.index("struct ChatDraftCard: View {"):]
+    card = card[:card.index("\n}\n")]
+    edit = card[card.index('ChatCardButton(title: draft.isEditing ? "Done" : "Edit"'):]
+    assert "!draft.mayHaveSent" in edit[:edit.index(") {\n")]
+    send = card[card.index('ChatCardButton(title: draft.isSending ? "Sending…" : "Send"'):]
+    assert "!draft.mayHaveSent" in send[:send.index(") {\n")]
+    status = card[card.index("Text(draft.status)"):card.index("if !draft.sent && !draft.discarded {")]
+    assert "draft.mayHaveSent && !draft.sent && !draft.isSending ? ChatTheme.amber" in status
+    # Sent or sending still reads quiet; any other failure still reads red.
+    assert "draft.sent || draft.isSending ? ChatTheme.text2 : ChatTheme.danger)" in status
+    # Discard stays open, as on the notch.
+    discard = card[card.index('ChatCardButton(title: "Discard"'):]
+    assert "mayHaveSent" not in discard[:discard.index(") {\n")]

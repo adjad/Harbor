@@ -37,6 +37,19 @@ struct NotchTabChecks {
         check(NotchTab.allCases.filter { !NotchTab.strip.contains($0) }.allSatisfy { $0.shortcutDigit == nil },
               "a tab outside the strip has no ⌘ digit")
         check(!NotchTab.strip.contains(.research) && NotchTab.research.shortcutDigit == nil, "Research is out of the strip")
+        // A tooltip names the shortcut the tab has: its place in the strip, not a fixed ⌘5.
+        check(NotchTab.study.shortcutHint(in: NotchTab.strip(wildcards: [.study])) == " (⌘4)",
+              "Study as the only wildcard is ⌘4")
+        check(NotchTab.study.shortcutHint(in: NotchTab.strip(wildcards: [.meet, .study])) == " (⌘5)",
+              "Study after Meet is ⌘5")
+        check(NotchTab.study.shortcutHint(in: NotchTab.strip(wildcards: [.study, .meet])) == " (⌘4)",
+              "Study before Meet is ⌘4")
+        check(NotchTab.study.shortcutHint(in: NotchTab.strip(wildcards: [.meet, .ideate])) == "",
+              "Study out of the strip names no shortcut")
+        check(NotchTab.allCases.allSatisfy { tab in
+            tab.shortcutHint() == (tab.shortcutDigit.map { " (⌘" + String($0) + ")" } ?? "")
+        }, "the hint follows the live strip's ⌘ digit")
+        check(NotchTab.research.shortcutHint() == "", "Research names no shortcut")
         check(NotchTab.research.stripTab == .ask && NotchTab.day.stripTab == .day, "Research shows as Ask in the strip")
         check(NotchTab.brief.showsDay && NotchTab.day.showsDay && !NotchTab.ask.showsDay && !NotchTab.research.showsDay,
               "Brief and Day show the day; Ask and Research take a prompt")

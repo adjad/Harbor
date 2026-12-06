@@ -938,15 +938,19 @@ struct StudyFindAddResult: Equatable, Sendable {
 enum StudyFindText {
     static let button = "Find materials"
     static let help = "Opens this course's Canvas pages in your browser and finds its slides, docs and readings"
-    static let consentKey = "study.findMaterials.consented.v4"  // v4: Harbor closes the tabs it opens
+    static let consentKey = "study.findMaterials.consented.v5"  // v5: says what goes to the Study model, and that school rules apply
     static let consent = "Harbor will open this course's Modules page and its sections (Home, Announcements, Syllabus, "
         + "Assignments, Pages, Discussions, Files, Grades) in your browser, read the links on them and on up "
         + "to 100 of the course's own pages, and show you what it found. Each page opens as a tab, and Harbor closes it once "
         + "it has read it (macOS asks once to let Harbor control your browser; Harbor only ever closes tabs it opened). "
         + "Nothing is added until you choose. "
+        + "The course name, the links' titles and addresses, and the start of each item you add go to your "
+        + "Study model's provider, to check the links and label what you add. "
         + "Linked Google files are read with your Drive sign-in; public articles are fetched without your cookies. "
         + "Opening an item may count as viewing it in Canvas. Course pages may load tools embedded in them, such as "
-        + "video players. Harbor never opens quizzes, assignments or outside tools."
+        + "video players. Harbor never opens quizzes, assignments or outside tools. "
+        + "Your school's rules on AI tools and on sharing course material and classmates' posts apply; "
+        + "check them before using Study."
     static let noCanvasLink = "Harbor doesn't have a Canvas link for this course yet. Read your school tabs first."
     static let needsAddress = "Find materials: open this course in Canvas and press Read again so Harbor knows its address."
     static let openingModules = "Opening the Modules page in your browser"
@@ -2019,6 +2023,9 @@ private struct StudyFindCard: View {
     let course: StudyCourse
     let onFinished: () async -> Void
     let onResize: () -> Void
+    /// Study's live state, so the result stops saying "Reading slides…" once
+    /// no deck is still being read.
+    @ObservedObject private var study = StudyModel.shared
 
     @State private var expanded: Set<String> = []
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
@@ -2253,10 +2260,19 @@ private struct StudyFindCard: View {
         }
     }
 
+    /// The result line; "Reading slides…" only while Study still shows a deck reading.
+    private func resultLine(_ result: StudyFindAddResult) -> String {
+        var shown = result
+        if shown.reading, study.state?.sources.contains(where: { $0.deckState == .reading }) != true {
+            shown.reading = false
+        }
+        return StudyFindText.result(shown)
+    }
+
     private var done: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let result = run.result {
-                Text(StudyFindText.result(result))
+                Text(resultLine(result))
                     .font(.harbor(.footnote, weight: .medium)).monospacedDigit().foregroundStyle(Theme.textPrimary)
                 if result.stopped {
                     Text(StudyFindText.addStopped).font(.harbor(.caption)).foregroundStyle(Theme.textSecondary)

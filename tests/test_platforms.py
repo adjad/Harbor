@@ -263,6 +263,24 @@ def test_a_late_selection_retry_never_undoes_a_newer_choice(monkeypatch):
     assert again["current"] is True and again["selected"] == ["C100"]
 
 
+def test_a_new_pick_tells_the_adapter_which_chats_to_read_now(monkeypatch):
+    fake = connect_fake(monkeypatch)
+    told = []
+    fake.on_selection_changed = lambda added: told.append(list(added))
+    c = client()
+    c.post("/platforms/slack/channels", json={"selected": ["C100"], "revision": 1})
+    c.post("/platforms/slack/channels", json={"selected": ["C100", "D300"], "revision": 2})
+    c.post("/platforms/slack/channels", json={"selected": ["D300"], "revision": 3})   # only removed
+    c.post("/platforms/slack/channels", json={"selected": ["C200"], "revision": 2})   # a late retry
+    assert told == [["C100"], ["D300"]]
+
+    def broken(_added):
+        raise RuntimeError("adapter trouble")
+    fake.on_selection_changed = broken            # advisory: never fails the pick
+    reply = c.post("/platforms/slack/channels", json={"selected": ["C100", "D300"], "revision": 4})
+    assert reply.status_code == 200 and reply.json()["selected"] == ["C100", "D300"]
+
+
 def test_the_app_adopts_the_service_revision_instead_of_retrying_forever():
     # The app side is checked by tests/PlatformSelectionSyncChecks.swift (Simulation QA
     # native/platform-selection-contract); here, that the model uses it and is registered.
@@ -755,6 +773,24 @@ def test_source_check_whatsapp_hooks_and_the_order_of_checks_before_return():
     assert WhatsAppAdapter.result_of({"ok": True, "delivery": "delivered"}).status == "unknown"
 
 
+def test_a_saved_token_can_be_connected_again_from_settings():
+    """A failed connect or start-up reconnect leaves the token saved and the platform not
+    connected, and the service's text says to connect again. Settings offers Connect for
+    that saved token, so nobody has to reset and re-paste it or restart Harbor."""
+    view = _swift("NotchSettings/NotchSettingsApps.swift")
+    status = view[view.index("private func statusRow("):view.index("/// One token: typed into a secure field")]
+    assert "await apps.connect(platform.id)" in status
+    assert 'accessibilityLabel("Connect \\(platform.label)")' in status
+    assert ".disabled(apps.busy.contains(platform.id))" in status
+    ready = view[view.index("static func canConnectSaved("):]
+    ready = ready[:ready.index("\n    }\n")]
+    assert '!platform.connected, platform.setupKind != "full_disk_access"' in ready
+    assert "let required = platform.fields.filter { !$0.optional }" in ready
+    assert "!required.isEmpty" in ready
+    assert "required.allSatisfy { platform.saved[$0.account] ?? false }" in ready
+    assert "Self.canConnectSaved(platform)" in status
+
+
 def test_apps_section_is_in_the_switcher_with_a_slot_for_the_delegate_card():
     text = _swift("QuickSettingsText.swift")
     assert "case .apps: return \"Apps\"" in text
@@ -822,6 +858,26 @@ def test_settings_asks_for_a_native_read_after_turning_on_or_picking_chats():
     assert "await readNow(id, untilChats: false)" in confirmed
     reader = _swift("WhatsAppReader.swift")
     assert "if force { forceAgain = true }" in reader and "if again { run(force: true) }" in reader
+
+
+def test_source_check_whatsapp_reads_again_once_a_permission_is_granted():
+    """Source check only. check_send refuses on the reader's last word about
+    Accessibility and Full Disk Access, so a grant must reach the service without
+    waiting for WhatsApp's files to change or the 5-minute full read."""
+    reader = _swift("WhatsAppReader.swift")
+    run_pass = reader[reader.index("private func pass(force: Bool) async {"):reader.index("// MARK: local service")]
+    signature = run_pass[run_pass.index("let signature = "):run_pass.index("if !force && signature == lastSignature")]
+    # The 60 s tick reads again when Accessibility changed, setup window or not.
+    assert "AXIsProcessTrusted()" in signature and "WhatsAppStore.fileSignature(dbPath)" in signature
+    delegate = _swift("AppDelegate.swift")
+    resync = delegate[delegate.index("private func resyncReaders(after item: FirstRunPermissions.Item) {"):]
+    resync = resync[:resync.index("\n    }\n")]
+    cases = {chunk.split(":", 1)[0]: chunk for chunk in resync.split("\n        case ")[1:]}
+    # A grant seen by the setup window or by AccessProbe reads WhatsApp at once.
+    assert "whatsAppReader?.sync()" in cases[".fullDiskAccess"]
+    assert "whatsAppReader?.sync()" in cases[".accessibility"]
+    # Only WhatsApp's read uses Accessibility; the others still do nothing.
+    assert "sync()" not in cases[".messages, .notifications, .screenRecording"]
 
 
 
@@ -1212,6 +1268,57 @@ def test_a_late_writer_never_puts_back_what_an_erase_removed(monkeypatch):
     assert not (store.ROOT / "slack" / "messages.json").exists()
 
 
+def test_a_message_checked_just_before_its_chat_is_unpicked_is_not_kept(monkeypatch):
+    # POST /platforms/<id>/channels unpicks on a worker thread while a listener's
+    # add runs on the loop: an unpick landing between the add's selection check
+    # and its write must not leave the message behind its erase.
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    real = selection.is_selected
+    unpicked = []
+
+    def unpicked_right_after(platform, channel_id):
+        answer = real(platform, channel_id)
+        if answer and not unpicked:
+            unpicked.append(selection.set_selected("slack", []))   # erases C100
+        return answer
+    monkeypatch.setattr(selection, "is_selected", unpicked_right_after)
+    store.add(msg(mid="late", text="the gate code changed"))
+    assert unpicked and store.messages("slack") == []
+    store.flush()
+    path = store.ROOT / "slack" / "messages.json"
+    assert not path.exists() or "gate code" not in path.read_text()
+
+
+def test_a_reset_waits_for_a_save_that_already_started(monkeypatch):
+    """A save running on its timer thread must be over when the reset returns, or
+    it writes into a folder the test has already cleaned up."""
+    import threading
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    store.add(msg(mid="a"))
+    store.add(msg(mid="b"))
+    store.flush()
+    started, release = threading.Event(), threading.Event()
+    real = store.private_write_bytes
+
+    def slow(path, data):
+        started.set()
+        release.wait(2)
+        return real(path, data)
+    monkeypatch.setattr(store, "private_write_bytes", slow)
+
+    async def on_loop():
+        assert store.remove("slack", ["a"]) == 1    # on the loop: written by a timer thread
+    asyncio.run(on_loop())
+    assert started.wait(2)
+    threading.Timer(0.1, release.set).start()
+    store._reset_for_tests()
+    assert release.is_set()                         # the reset waited for the write
+    assert not [t for t in threading.enumerate()
+                if isinstance(t, threading.Timer) and t.function is store._write]
+
+
 # Every name an adapter resolves reaches cloud masking.
 
 def test_registered_names_reach_cloud_masking_and_go_with_the_platform(monkeypatch):
@@ -1233,19 +1340,25 @@ def test_registered_names_reach_cloud_masking_and_go_with_the_platform(monkeypat
 
 def test_chat_tool_descriptions_keep_the_routing_words_and_retrieval_text():
     """The model-facing text is trimmed for the schema budget; it still names
-    the three apps, requires `app`, points iMessage/SMS at the right tool and
-    says a send is confirmed. Retrieval keeps its validated text, so ranks
-    don't move with the trim."""
+    the three apps, points iMessage/SMS at the right tool and says a send is
+    confirmed. A send requires `app`; a read without one searches every picked
+    chat. Retrieval keeps its validated text, so ranks don't move with the trim."""
     import service.tools  # noqa: F401
     from service.tools.registry import REGISTRY
     view, send = REGISTRY["view_chats"], REGISTRY["send_chat"]
+    assert "`app` required" in send.description and send.parameters["required"][0] == "app"
+    assert "Leave out `app` to search every picked chat" in view.description
+    assert "app" not in view.parameters.get("required", [])
     for tool, other in ((view, "view_messages"), (send, "send_message")):
         text = tool.description
         assert all(app in text for app in ("WhatsApp", "Slack", "Discord"))
-        assert "`app` required" in text and f"iMessage/SMS: {other}" in text
+        assert f"iMessage/SMS: {other}" in text
         assert tool.effective_retrieval_description != text
         assert f"iMessage/SMS is {other}, not this" in tool.effective_retrieval_description
     assert "always confirmed first" in send.description
+    # Whose choice a chat is, and that a read quotes rather than summarises.
+    assert "chats the user picked: exact text" in view.description
+    assert "to a chat the user picked" in send.description
     assert send.parameters["properties"]["text"]["description"] == "the full message, written once"
 
 

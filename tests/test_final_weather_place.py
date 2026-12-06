@@ -55,3 +55,12 @@ def test_chicago_picks_most_populous_exact_match(monkeypatch):
         assert "Chicago, Illinois" in out, out
         assert any("41.85%2C-87.65" in u for u in calls), calls
         assert not any("wttr.in/Chicago" in u for u in calls)
+        # CC BY 4.0: the place came from Open-Meteo's geocoder, so its result says so.
+        assert out.endswith("\n  Place lookup by Open-Meteo.com (CC BY 4.0)."), out
+
+
+def test_no_open_meteo_credit_without_its_place_lookup(monkeypatch):
+    calls = _install(monkeypatch, [])                    # no match: wttr.in's own lookup
+    out = asyncio.run(web_tools.get_weather("Chicago, IL"))
+    assert any("geocoding-api" in u for u in calls)
+    assert "Open-Meteo" not in out, out

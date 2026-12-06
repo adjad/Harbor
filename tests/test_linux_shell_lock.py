@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import copy
+import fcntl
 import hashlib
 import io
 import json
 import os
 import sys
+import threading
 import urllib.error
 from pathlib import Path
 
@@ -191,3 +193,68 @@ def test_redirects_to_plain_http_are_refused():
     handler = fetch._HttpsOnlyRedirects()
     with pytest.raises(fetch.FetchError):
         handler.redirect_request(None, None, 302, "Found", {}, "http://cdn.example/m.gguf")
+
+
+class _SlowResponse(_Response):
+    """Holds back the body until `release` is set, so a second fetch overlaps this one."""
+
+    def __init__(self, body: bytes, release, **kw):
+        super().__init__(body, **kw)
+        self.release = release
+
+    def read(self, *args):
+        self.release.wait(30)       # only a guard against a hang; the waiter normally sets it
+        return super().read(*args)
+
+
+class _SlowServer(_Server):
+    def __init__(self, body: bytes, release):
+        super().__init__(body)
+        self.release, self.served = release, 0
+        self.started = threading.Event()
+
+    def __call__(self, request, timeout):
+        response = super().__call__(request, timeout)
+        self.started.set()
+        self.served += len(response.getvalue())
+        return _SlowResponse(response.getvalue(), self.release, status=response.status,
+                             headers=response.headers)
+
+
+def test_two_fetches_of_one_file_download_it_once(tmp_path):
+    dest = tmp_path / "models" / "m.gguf"
+    release = threading.Event()
+    server = _SlowServer(PAYLOAD, release)
+    results, errors, waits = {}, [], []
+
+    def run(name, waiting=None):
+        try:
+            results[name] = fetch.fetch(_asset(), dest, allowed={URL}, urlopen=server, waiting=waiting)
+        except Exception as error:      # noqa: BLE001  (reported by the assertions below)
+            errors.append(error)
+
+    first = threading.Thread(target=run, args=("first",))
+    first.start()
+    assert server.started.wait(5)
+    # The second fetch starts while the first is mid-download; the body is released
+    # only once the second says it is waiting (or after 30 s, so a broken lock cannot hang).
+    second = threading.Thread(target=run, args=("second", lambda: (waits.append(1), release.set())))
+    second.start()
+    first.join(60)
+    second.join(60)
+    assert not errors
+    assert results == {"first": dest, "second": dest}
+    assert waits == [1]
+    assert dest.read_bytes() == PAYLOAD and fetch.verified(dest, _asset(), full=True)
+    assert not (tmp_path / "models" / "m.gguf.partial").exists()
+    assert len(server.requests) == 1 and server.served == len(PAYLOAD)
+
+
+def test_a_lock_left_by_a_finished_or_crashed_run_does_not_block(tmp_path):
+    dest = tmp_path / "m.gguf"
+    fd = os.open(tmp_path / "m.gguf.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    os.close(fd)            # what the kernel does when the holder exits
+    waits = []
+    fetch.fetch(_asset(), dest, allowed={URL}, urlopen=_Server(PAYLOAD), waiting=lambda: waits.append(1))
+    assert dest.read_bytes() == PAYLOAD and waits == []

@@ -1053,8 +1053,12 @@ def _agenda(now: float) -> dict:
         "events": [item for item in items if not _is_reminder(item)],
         "reminders": [item for item in items if _is_reminder(item)],
         "states": states,
+        # A Google task names its account only when several accounts have Tasks on
+        # (google_tasks_source's account_label), so one Google account adds no label.
         "show_account": len({item.get("account") for item in items
-                             if item.get("account")}) > 1,
+                             if item.get("source") != "google_tasks" and item.get("account")}
+                            | {item.get("account_label") for item in items
+                               if item.get("source") == "google_tasks" and item.get("account_label")}) > 1,
     }
 
 
@@ -1103,8 +1107,9 @@ def _agenda_row(item: dict, now: float, *, show_account: bool,
         extras.append(f"with {_clean(item['organizer'], 40)}")
     if item.get("location"):
         extras.append(f"at {_clean(item['location'], 40)}")
-    if show_account and item.get("account"):
-        extras.append(_clean(item["account"], 24))
+    account = item.get("account_label") if item.get("source") == "google_tasks" else item.get("account")
+    if show_account and account:
+        extras.append(_clean(account, 24))
     tail = f" ({', '.join(extras)})" if extras else ""
     title = (_reminder_title(item, 90) if _is_reminder(item)
              else _clean(item["title"], 90))

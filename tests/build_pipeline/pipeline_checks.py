@@ -186,6 +186,100 @@ class PipelineTests(unittest.TestCase):
                     p.validate_structure(bundle, self.meta)
                 path.unlink()
 
+    # --- bytecode shipped in the bundle (pipeline.compile_bytecode) ---------------------
+
+    @staticmethod
+    def pyc_for(source: Path) -> Path:
+        # Spelled out, not cache_from_source: a PYTHONPYCACHEPREFIX in the test's own
+        # environment must not move where these bundle files go.
+        return source.parent / "__pycache__" / f"{source.stem}.{sys.implementation.cache_tag}.pyc"
+
+    def compiled(self, source: Path, mode):
+        import py_compile
+        return Path(py_compile.compile(str(source), cfile=str(self.pyc_for(source)),
+                                       invalidation_mode=mode, doraise=True))
+
+    def test_checked_hash_bytecode_beside_its_source_is_accepted(self):
+        import py_compile
+        bundle = self.fixture()
+        self.compiled(bundle / "Contents/Resources/backend/service/main.py",
+                      py_compile.PycInvalidationMode.CHECKED_HASH)
+        p.validate_structure(bundle, self.meta)
+
+    def test_bytecode_that_could_go_stale_or_stray_is_rejected(self):
+        import py_compile
+        for case in ("timestamp", "unchecked", "orphan", "outside backend", "loose"):
+            with self.subTest(case=case):
+                self.temp.cleanup()
+                self.temp = tempfile.TemporaryDirectory()
+                self.root = Path(self.temp.name)
+                bundle = self.fixture()
+                main = bundle / "Contents/Resources/backend/service/main.py"
+                if case in ("timestamp", "unchecked"):
+                    self.compiled(main, py_compile.PycInvalidationMode.TIMESTAMP if case == "timestamp"
+                                  else py_compile.PycInvalidationMode.UNCHECKED_HASH)
+                elif case == "orphan":
+                    self.compiled(main, py_compile.PycInvalidationMode.CHECKED_HASH).rename(
+                        main.parent / "__pycache__" / "gone.cpython-313.pyc")
+                elif case == "outside backend":
+                    other = bundle / "Contents/Resources/extra.py"
+                    other.write_text("x = 1\n")
+                    self.compiled(other, py_compile.PycInvalidationMode.CHECKED_HASH)
+                else:
+                    (main.parent / "main.pyc").write_bytes(b"\0" * 16)
+                with self.assertRaisesRegex(p.BuildError, "Unwanted bundle file"):
+                    p.validate_structure(bundle, self.meta)
+
+    def test_compile_bytecode_ships_checked_hash_bytecode_without_host_paths(self):
+        import marshal
+        backend = self.root / "Harbor.app/Contents/Resources/backend"
+        files = {"service/__init__.py": "", "service/mod.py": "VALUE = 'first'\n",
+                 ".venv/lib/python3.x/site-packages/dep/__init__.py": "X = 1\n",
+                 ".venv/lib/python3.x/site-packages/dep/tests/test_dep.py": "Y = 1\n",
+                 ".venv/lib/python3.x/site-packages/sympy/__init__.py": "Z = 1\n"}
+        for rel, text in files.items():
+            (backend / rel).parent.mkdir(parents=True, exist_ok=True)
+            (backend / rel).write_text(text)
+
+        class Runner:
+            def run(self, label, command, **_kw):
+                subprocess.run([str(c) for c in command], env=p.clean_env(), check=True,
+                               capture_output=True)
+        p.compile_bytecode(Runner(), Path(sys.executable), backend)
+
+        def pyc(rel):
+            return self.pyc_for(backend / rel)
+        for rel in ("service/mod.py", ".venv/lib/python3.x/site-packages/dep/__init__.py"):
+            data = pyc(rel).read_bytes()
+            self.assertEqual(int.from_bytes(data[4:8], "little"), 0b11, rel)      # checked-hash
+            filename = marshal.loads(data[16:]).co_filename
+            self.assertTrue(filename.startswith(p.BYTECODE_DISPLAY_ROOT + "/"), filename)
+            self.assertNotIn(str(self.root), filename)
+            self.assertIsNone(p.bundled_bytecode_problem(pyc(rel), self.root / "Harbor.app"))
+        for rel in (".venv/lib/python3.x/site-packages/dep/tests/test_dep.py",
+                    ".venv/lib/python3.x/site-packages/sympy/__init__.py"):
+            self.assertFalse(pyc(rel).exists(), rel)
+        # Loaded from that bytecode, a module reports its real path (the import system
+        # rewrites the bundle-relative name), so a traceback still shows the source line.
+        (backend / "service/boom.py").write_text("def boom():\n    raise ValueError('from boom')\n")
+        p.compile_bytecode(Runner(), Path(sys.executable), backend)
+        trace = subprocess.run(
+            [sys.executable, "-c", "import os, traceback, service.boom as m\n"
+             "assert os.path.exists(m.__spec__.cached), m.__spec__.cached\n"
+             "print(m.boom.__code__.co_filename)\n"
+             "try: m.boom()\n"
+             "except ValueError: traceback.print_exc()"],
+            cwd=backend, env={**p.clean_env(), "PYTHONDONTWRITEBYTECODE": "1"},
+            capture_output=True, text=True, check=True)
+        self.assertEqual(Path(trace.stdout.strip()).resolve(), (backend / "service/boom.py").resolve())
+        self.assertIn("raise ValueError('from boom')", trace.stderr)
+        # A source that changed after the build runs as written, not from the old bytecode.
+        (backend / "service/mod.py").write_text("VALUE = 'second'\n")
+        out = subprocess.run([sys.executable, "-c", "import service.mod as m; print(m.VALUE)"], cwd=backend,
+                             env={**p.clean_env(), "PYTHONDONTWRITEBYTECODE": "1"},
+                             capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(out, "second")
+
     def test_version_mismatch(self):
         bundle = self.fixture()
         with self.assertRaisesRegex(p.BuildError, "Info.plist mismatch"):
@@ -1316,6 +1410,97 @@ print('external venv readable; private home and writes denied')
                 if not expect_run:
                     self.assertIn("older than the engine's minimum 26.2",
                                   (self.root / "relocated-engine-smoke.log").read_text())
+
+    def test_signed_builds_never_skip_the_engine_smoke(self):
+        bundle = self.fixture()
+        self.engine_fixture(bundle)
+
+        class Runner:
+            logs = self.root
+
+        with patch.object(p, "guarded", return_value=0), \
+                patch.object(p.engine_build, "_host_macos", return_value="15.5"), \
+                patch.object(p, "engine_smoke") as smoke, patch("builtins.print"):
+            with self.assertRaisesRegex(p.BuildError, "signed release must pass the engine smoke"):
+                p.relocation_smoke(Runner(), bundle, require_engine_smoke=True)
+            with self.assertRaisesRegex(p.BuildError, "must start the signed engine"):
+                release.require_engine_smoke_host(bundle)
+            smoke.assert_not_called()
+        with patch.object(p.engine_build, "_host_macos", return_value="26.2"):
+            release.require_engine_smoke_host(bundle)
+
+    def test_first_launch_note_matches_the_signature(self):
+        digest = "c" * 64
+        ad_hoc = release.first_launch_note(notarized=False, sha256=digest, repository="adjad/Harbor")
+        self.assertIn("ad-hoc signed and not notarized", ad_hoc)
+        self.assertIn(digest, ad_hoc)
+        self.assertIn("gh attestation verify <path to the ZIP> -R adjad/Harbor", ad_hoc)
+        self.assertIn("Open Anyway", ad_hoc)
+        self.assertIn("xattr -dr com.apple.quarantine", ad_hoc)
+        notarized = release.first_launch_note(notarized=True, sha256="", repository="adjad/Harbor")
+        self.assertIn("notarized by Apple", notarized)
+        self.assertIn("again when macOS asks", notarized)
+        self.assertIn("turn Harbor off and on again under Full Disk Access", notarized)
+        self.assertNotIn("asks once more for Calendar, Reminders, Contacts, Full Disk Access", notarized)
+        for text in ("Open Anyway", "quarantine", "will block it"):
+            self.assertNotIn(text, notarized)
+        with self.assertRaisesRegex(p.BuildError, "SHA-256"):
+            release.first_launch_note(notarized=False, sha256="not-a-digest", repository="adjad/Harbor")
+
+    def test_dry_run_preflight_needs_signing_credentials_but_no_github(self):
+        args = Namespace(allow_dirty=False, test_python=None, offline=False, output=self.root)
+        env = {name: "x" for name in release.DRY_RUN_SECRETS}
+        env["HARBOR_SIGNING_IDENTITY"] = "Developer ID Application: Example (TEAMID1234)"
+        self.assertNotIn("GH_TOKEN", release.DRY_RUN_SECRETS)
+        release.dry_run_preflight(args, env)
+        with self.assertRaisesRegex(p.BuildError, "HARBOR_APPLE_KEY_ID"):
+            release.dry_run_preflight(args, {k: v for k, v in env.items() if k != "HARBOR_APPLE_KEY_ID"})
+        with self.assertRaisesRegex(p.BuildError, "Developer ID Application"):
+            release.dry_run_preflight(args, dict(env, HARBOR_SIGNING_IDENTITY="Apple Development: x"))
+        with self.assertRaisesRegex(p.BuildError, "preview"):
+            release.dry_run_preflight(Namespace(**dict(vars(args), allow_dirty=True)), env)
+
+    def test_plist_purpose_strings_and_store_keys(self):
+        info = p.plist(dict(self.meta, preview=False))
+        self.assertEqual(info["LSApplicationCategoryType"], "public.app-category.productivity")
+        self.assertEqual(info["NSHumanReadableCopyright"], "Copyright © 2026 The Harbor Authors. Apache License 2.0.")
+        self.assertNotIn("ITSAppUsesNonExemptEncryption", info)     # a store build declares it, not this one
+        microphone = info["NSMicrophoneUsageDescription"]
+        self.assertNotIn("never sends", microphone)
+        self.assertIn("cloud model you chose", microphone)
+        self.assertIn("Harbor keeps no recording.", microphone)
+        for key in ("NSDesktopFolderUsageDescription", "NSDocumentsFolderUsageDescription",
+                    "NSDownloadsFolderUsageDescription"):
+            self.assertTrue(info[key])
+        self.assertIn("Let Harbor act for me", info["NSCalendarsFullAccessUsageDescription"])
+        self.assertIn("Contacts", info["NSAppleEventsUsageDescription"].replace("contacts", "Contacts"))
+        self.assertIn("reminders to reply to emails", info["NSRemindersUsageDescription"])
+        self.assertIn("files it makes for you", info["NSDesktopFolderUsageDescription"])
+        for action in ("flags or marks mail as read or unread", "locks the screen", "skips music"):
+            self.assertIn(action, info["NSAppleEventsUsageDescription"])
+
+    def test_licence_files_are_required_in_release_and_recorded_in_previews(self):
+        bundle = self.fixture()
+        root = self.root / "repository"
+        root.mkdir()
+        (root / "LICENSE").write_text("Apache License")
+        with patch.object(p, "ROOT", root), patch.object(p.engine_licenses, "write_runtime_notices") as runtime, \
+                patch("sys.stderr"):
+            with self.assertRaisesRegex(p.BuildError, "NOTICE, THIRD_PARTY_NOTICES.md"):
+                p.stage_licences(bundle, dict(self.meta))
+            preview = dict(self.meta, preview=True)
+            p.stage_licences(bundle, preview)
+        runtime.assert_called()
+        self.assertEqual(preview["licenses"]["files"], ["LICENSE"])
+        self.assertEqual(preview["licenses"]["missing"], ["NOTICE", "THIRD_PARTY_NOTICES.md"])
+        self.assertTrue((bundle / "Contents/Resources/Licenses/LICENSE").is_file())
+        with patch.object(p.engine_licenses, "validate_runtime"):
+            p.validate_licences(bundle, preview)
+            with self.assertRaisesRegex(p.BuildError, "Release bundle lacks licence files"):
+                p.validate_licences(bundle, dict(preview, preview=False))
+            (bundle / "Contents/Resources/Licenses/LICENSE").unlink()
+            with self.assertRaisesRegex(p.BuildError, "Missing bundled licence file"):
+                p.validate_licences(bundle, preview)
 
     def test_release_notes_say_when_the_engine_smoke_was_skipped(self):
         meta = dict(self.meta, preview=False, engine={"minimum_macos": "26.2"})
@@ -2467,6 +2652,13 @@ print('external venv readable; private home and writes denied')
         self.assertNotIn("*.zip", diagnostics)
         # Each publishing job waits on its own environment's reviewers.
         self.assertEqual(workflow.count("environment: release\n"), 1)
+        # The signed job needs macOS 26.2 for the engine smoke: it stops first, before any
+        # rebuild or secret, on an older runner.
+        host = self.workflow_step(signed, "Require macOS 26.2 or later for the engine smoke")
+        self.assertIn("sw_vers -productVersion", host)
+        self.assertNotIn("secrets.", host)
+        first_step = signed.index("      - ")
+        self.assertEqual(signed.index("      - name: Require macOS 26.2 or later for the engine smoke"), first_step)
         self.assertEqual(workflow.count("environment: release-ad-hoc\n"), 1)
         self.assertIn("    environment: release-ad-hoc\n", adhoc)
         # GitHub runs a job at once when its environment names no reviewers, so each
@@ -2708,7 +2900,13 @@ print('external venv readable; private home and writes denied')
         self.assertIn("release-ad-hoc --output dist/candidate", job)
         self.assertIn("HARBOR_AD_HOC_RELEASE_APPROVED: 'true'", job)
         self.assertNotIn("gh release create", job)
-        self.assertNotIn("*.zip", job)
+        # The only ZIP the job names is the one it attests before release-ad-hoc publishes it.
+        self.assertEqual(job.count("*.zip"), 1)
+        attest = self.workflow_step(job, "Attest the app ZIP before it is published")
+        self.assertIn("subject-path: dist/candidate/*.zip", attest)
+        self.assertRegex(attest, r"uses: actions/attest@[0-9a-f]{40} # v")
+        self.assertLess(job.index("Attest the app ZIP before it is published"),
+                        job.index("- name: Publish verified ad-hoc assets"))
 
 
     def workflow_job(self, workflow, job):

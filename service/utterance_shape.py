@@ -76,7 +76,13 @@ _PERSONAL_OR_OPEN_TERM = re.compile(
     r"from|to|with|by|in|on|at|where|when|who|whose|which|why|how|"
     r"and|then|but|also|without|except|excluding|after|before|about|"
     r"sent|received|said|says|saying|wrote|written|got|happened|"
-    r"did|does|do|has|have|had|was|were|is|are|can|could|would|will)\b|['’]s\b", re.I)
+    r"did|does|do|has|have|had|was|were|is|are|can|could|would|will)\b|['’]s\b"
+    # "the event I added", "the reminder we set": the user's own item, named by
+    # what they did to it. "World War I" and "a type I error" have no such verb,
+    # and after a capitalised word I is a numeral: "Act I set design", "Phase I
+    # planned trial", "Title I set-aside".
+    r"|(?-i:\b[a-z0-9][a-z0-9'’-]*)\s+(?:i|we)(?:['’](?:ve|d))?\s+(?:just\s+|already\s+)?"
+    r"(?:added|set|created|made|saved|scheduled|booked|put|planned)\b(?!-)", re.I)
 
 
 def explanation_terms(text: str) -> tuple[str, ...] | None:

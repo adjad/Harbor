@@ -29,6 +29,11 @@ final class OverlayModel: ObservableObject {
         // and this is the moment the user authorizes it — so the card shows
         // the real thing rather than asking them to trust a summary.
         var preview: String = ""
+        /// An Allow for this card went out and got no reply (`.noReply`), so the
+        /// service may have taken it since and run the action. A later "no pending
+        /// action" for the card then says the action may have run, never that
+        /// nothing was done (HarborClient.approvalDelivery(_:earlierAllowUnanswered:)).
+        var allowMayHaveLanded = false
     }
 
     struct MessageDraft: Identifiable {
@@ -39,6 +44,9 @@ final class OverlayModel: ObservableObject {
         var isSending = false
         var sent = false
         var status = ""
+        /// Messages didn't confirm the send, or the service never answered: it may
+        /// have gone out, so the card never offers it again.
+        var mayHaveSent = false
     }
 
     // One tool invocation within an assistant turn — the structured record
@@ -101,6 +109,10 @@ final class OverlayModel: ObservableObject {
         /// publishing it, so it never streams) rolls in from this moment
         /// (RollingMarkdown). Nil for a streamed reply and for errors.
         var rollsInFrom: Date? = nil
+        /// The draft card this turn records ("It goes only when you tap Send"), so
+        /// the send's outcome lands on this line even when the tap came before the
+        /// turn ended or the card was cleared mid-send.
+        var draftID: UUID? = nil
 
         // Debug metadata — populated on assistant turns only (see handle()'s
         // "done"/"error" cases). Everything a debug-mode export needs to
@@ -181,7 +193,14 @@ final class OverlayModel: ObservableObject {
     /// and the reading. Nil for a whole-screen capture or any other attachment.
     @Published private(set) var attachedScreenLabel: String?
     // The panel's tab. App-scoped, so it survives collapse.
+    /// Set by AppDelegate: pins the shared day to today before the Brief shows.
+    var beforeBrief: (() -> Void)?
     @Published var tab: NotchTab = .ask {
+        // Before the switch lands, whatever made it (the strip, ⌘ digits, a
+        // notice, Day's Brief row, Refresh brief): the Brief moves the shared day
+        // back to today here, so the window's fit and the Brief's first frame both
+        // see today's plan instead of fitting narrow and widening a turn later.
+        willSet { if newValue == .brief, tab != .brief { beforeBrief?() } }
         didSet {
             guard tab != oldValue else { return }
             client.postBehaviorUsage(event: "tab_opened", detail: tab.title.lowercased())
@@ -680,13 +699,16 @@ final class OverlayModel: ObservableObject {
         return "New chat"
     }
 
+    /// The developer corpus runner: Debug Mode, in a build that has it (QA or preview).
+    private var corpusAvailable: Bool { debugMode && AssistantTaskCorpusCommand.availableInThisBuild }
+
     /// Slash commands the Ask field's text could still become. /corpus only in Debug Mode.
     var commandSuggestions: [NotchCommand] {
         // Nothing typed starts with "/" on almost every update: answer that
         // without asking macOS about Screen Recording (screenCommandAvailable),
         // a privacy-service call the panel made on every redraw.
         guard input.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") else { return [] }
-        return NotchCommand.suggestions(for: input, includeCorpus: debugMode, includeScreen: screenCommandAvailable)
+        return NotchCommand.suggestions(for: input, includeCorpus: corpusAvailable, includeScreen: screenCommandAvailable)
     }
 
     /// Sources Harbor can't read right now ("calendar", "email"), refreshed each
@@ -697,6 +719,26 @@ final class OverlayModel: ObservableObject {
     @Published private(set) var starterPersonal = AskStarters.Personal()
     /// The name from Getting to know you, for the greeting over the starters.
     @Published private(set) var starterName = ""
+    /// Whether the last profile read had a name for the greeting, kept across
+    /// launches (a yes/no only, never the name), so the first open after launch
+    /// keeps the greeting's line while the name is read rather than pushing the
+    /// starters down when it arrives.
+    /// QA renders start without it, so a fixture never depends on an earlier run.
+    @Published private(set) var expectsGreeting = OverlayModel.rememberedGreeting {
+        didSet {
+            #if !HARBOR_NOTCH_QA
+            if expectsGreeting != oldValue { UserDefaults.standard.set(expectsGreeting, forKey: Self.greetingKey) }
+            #endif
+        }
+    }
+    private nonisolated static var rememberedGreeting: Bool {
+        #if HARBOR_NOTCH_QA
+        return false
+        #else
+        return UserDefaults.standard.bool(forKey: greetingKey)
+        #endif
+    }
+    nonisolated static let greetingKey = "harbor.askGreetingExpected"
     /// The profile's first goal, kept between opens so a reopened panel shows
     /// its starter at once while the profile is read again.
     private var profileGoal = ""
@@ -735,6 +777,9 @@ final class OverlayModel: ObservableObject {
         // on the old answer while /inference/cloud is read again.
         let cloudRequest = cloudUse.opened()
         updatePersonalStarters(today: today)
+        // What the chat window or an earlier open already learned, at once: the
+        // starters don't gain a source row a round trip after the panel opened.
+        if unreadableSources == nil, let known = StarterAccess.shared.unreadable { unreadableSources = known }
         Task { [weak self] in
             await StarterAccess.shared.refresh()
             guard let self, let unreadable = StarterAccess.shared.unreadable else { return }
@@ -743,6 +788,8 @@ final class OverlayModel: ObservableObject {
         Task { [weak self] in
             guard let self, let envelope = await self.client.profile() else { return }
             self.profileGoal = envelope.profile.goals.first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? ""
+            let named = AskStarters.greeting(name: envelope.profile.name) != nil
+            if self.expectsGreeting != named { self.expectsGreeting = named }
             if self.starterName != envelope.profile.name { self.starterName = envelope.profile.name }
             let personal = Self.withGoal(self.starterPersonal, self.profileGoal, cloudInUse: self.cloudUse.inUse)
             if personal != self.starterPersonal { self.starterPersonal = personal }
@@ -993,18 +1040,18 @@ final class OverlayModel: ObservableObject {
             return
         }
         cancelAttachmentRead()
-        if debugMode, NotchCommand.isCorpusRequest(prompt) {
+        if corpusAvailable, NotchCommand.isCorpusRequest(prompt) {
             startCorpusCommand(prompt)
             return
         }
-        if let command = NotchCommand.match(prompt, includeCorpus: debugMode, includeScreen: screenCommandAvailable) {
+        if let command = NotchCommand.match(prompt, includeCorpus: corpusAvailable, includeScreen: screenCommandAvailable) {
             input = ""
             run(command)
             return
         }
         // Part of a command that could still be one of several ("/re"): keep the
         // list showing rather than sending a fragment to the model.
-        if !NotchCommand.suggestions(for: prompt, includeCorpus: debugMode, includeScreen: screenCommandAvailable).isEmpty { return }
+        if !NotchCommand.suggestions(for: prompt, includeCorpus: corpusAvailable, includeScreen: screenCommandAvailable).isEmpty { return }
         // A creative ask ("brainstorm …", "sketch out …", "give me ideas for …") goes to
         // Ideate when it is in the strip; a question, a coding request or anything with an
         // attachment stays here. Pure and instant (IdeateRouting.swift); `/ideate x` forces
@@ -1185,7 +1232,7 @@ final class OverlayModel: ObservableObject {
         }
         archiveCurrentChat()
         sessionId = ""
-        reset()
+        reset(keepingSummary: true)
         // The chat just left belongs in the switcher now.
         refreshRecentChats()
     }
@@ -1438,10 +1485,17 @@ final class OverlayModel: ObservableObject {
         }
     }
 
-    /// A starter question was tapped: ask it, exactly as if typed.
+    /// A starter question was tapped: ask it, exactly as if typed. Whatever is
+    /// already in the box (text, an attachment, a file still being read) is the
+    /// person's: it is never replaced or sent along with the starter.
     func pick(_ s: String) {
         // A starter comes from the service, not the person's typing: never the reset.
         guard !NotchCommand.isReset(s) else { return }
+        guard input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !hasAttachment,
+              attachmentReadTask == nil else {
+            showTransientNotice("Send or clear what's in the box first, then pick a starter.")
+            return
+        }
         input = s
         submit()
     }
@@ -1453,14 +1507,44 @@ final class OverlayModel: ObservableObject {
         pending = nil
         phase = .working
         Task { [weak self] in
-            let delivered = await client.approve(sessionId: p.sessionId, actionId: p.actionId,
-                                                 approved: approved, scope: scope, requestId: p.requestId)
+            let reply = await client.approve(sessionId: p.sessionId, actionId: p.actionId,
+                                             approved: approved, scope: scope, requestId: p.requestId)
+            // An earlier Allow for this card that got no reply may have reached the
+            // service since and run the action: "no pending action" now is no proof
+            // nothing ran, whichever answer this tap gave.
+            let delivery = HarborClient.approvalDelivery(reply, earlierAllowUnanswered: p.allowMayHaveLanded)
+            guard delivery != .delivered, let self, self.pending == nil, self.phase == .working else { return }
+            if let said = HarborClient.approvalGoneNotice(delivery, approved: approved || p.allowMayHaveLanded) {
+                // A Deny on a card whose earlier Allow went unanswered: say which
+                // answer may have been taken.
+                let gone = delivery == .unconfirmed && p.allowMayHaveLanded && !approved
+                    ? HarborClient.approvalEarlierAllowMayHaveRun : said
+                // No running request is waiting on this card any more, so another
+                // answer can't reach it and the card stays down. `.ended`: the
+                // service said so with no earlier try of this tap that could have
+                // reached it (the first try answered, or never connected) and no
+                // Allow for the card ever went unanswered, so the action never
+                // ran. `.unconfirmed`: a reply was lost before the service
+                // said so (this tap's first try, or an earlier Allow for the card),
+                // so that answer most likely got there and, if it allowed the
+                // action, the action may already have run; Ask says to check, never
+                // that nothing was done. A turn still streaming settles Ask itself.
+                if !self.submissionState.isActive { self.phase = .idle }
+                self.showTransientNotice(gone, duration: delivery == .unconfirmed ? 10 : 8)
+                return
+            }
             // Not delivered: the card comes back so the answer can be given again,
-            // unless something else has taken its place meanwhile.
-            guard !delivered, let self, self.pending == nil, self.phase == .working else { return }
-            self.pending = p
+            // unless something else has taken its place meanwhile. An Allow that got
+            // no reply at all may still reach the service and run, so the card keeps
+            // that (a refusal the service answered never took it); a mark is never
+            // dropped by a later tap.
+            var again = p
+            again.allowMayHaveLanded = HarborClient.allowMayHaveLanded(before: p.allowMayHaveLanded,
+                                                                       approved: approved, after: delivery)
+            self.pending = again
             self.phase = .confirming
-            self.showTransientNotice("Harbor didn't get that answer. Try again.", duration: 6)
+            self.showTransientNotice(HarborClient.approvalBackNotice(delivery, allowMayHaveLanded: again.allowMayHaveLanded),
+                                     duration: delivery == .noReply ? 10 : 6)
         }
     }
 
@@ -1469,7 +1553,8 @@ final class OverlayModel: ObservableObject {
     }
 
     func toggleDraftEditing() {
-        guard messageDraft?.sent != true, messageDraft?.isSending != true else { return }
+        guard messageDraft?.sent != true, messageDraft?.isSending != true,
+              messageDraft?.mayHaveSent != true else { return }
         messageDraft?.isEditing.toggle()
     }
 
@@ -1480,7 +1565,7 @@ final class OverlayModel: ObservableObject {
     }
 
     func sendMessageDraft() {
-        guard var draft = messageDraft, !draft.isSending, !draft.sent else { return }
+        guard var draft = messageDraft, !draft.isSending, !draft.sent, !draft.mayHaveSent else { return }
         guard !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             messageDraft?.status = "The message is empty."
             return
@@ -1493,13 +1578,31 @@ final class OverlayModel: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             let outcome = await client.sendMessageDraft(to: draft.to, text: draft.text)
-            guard self.messageDraft?.id == draftID else { return }
-            self.messageDraft?.isSending = false
-            self.messageDraft?.sent = outcome.ok
             // Messages took it without saying whether it arrived: not "Sent".
             let handedOver = outcome.ok && outcome.result.hasPrefix("Handed to Messages")
-            self.messageDraft?.status = handedOver ? "Handed to Messages; delivery isn't confirmed yet."
+            let status = handedOver ? "Handed to Messages; delivery isn't confirmed yet."
                 : outcome.ok ? "Sent" : outcome.result
+            let who = draft.to.isEmpty ? "the recipient" : draft.to
+            let shown = self.messageDraft?.id == draftID
+            // The draft's turn ("It goes only when you tap Send") says what became
+            // of it, card or no card. It is found by the draft's own id, which the
+            // tap already knew: the turn may have been added after the tap, and the
+            // card cleared since.
+            if let i = self.turns.firstIndex(where: { $0.draftID == draftID }) {
+                self.turns[i].text = "Text to \(who): \(status)"
+            }
+            guard shown else {
+                // A new question or New chat took the card away mid-send. The text
+                // went (or didn't) all the same, so say which.
+                self.showTransientNotice("Text to \(who): \(status)", duration: 10, info: outcome.ok)
+                return
+            }
+            self.messageDraft?.isSending = false
+            self.messageDraft?.sent = outcome.ok
+            // It may have gone out: the status says to check Messages, and the
+            // card never sends it again (a second tap would text them twice).
+            self.messageDraft?.mayHaveSent = !outcome.ok && ChatDraft.mayHaveSent(outcome.result)
+            self.messageDraft?.status = status
             self.onResize()
         }
     }
@@ -1753,9 +1856,14 @@ final class OverlayModel: ObservableObject {
     private func look(accepted: ScreenLook.Verdict? = nil,
                       _ attempt: @escaping @Sendable (ScreenLook.Verdict?) -> ScreenLook.Outcome) {
         lookWarning = nil; lookWarningAction = nil
-        Task { [weak self] in
+        // A capture belongs to this composer generation, as a file read does: New
+        // chat, Remove or another attachment while it runs leaves it unused.
+        cancelAttachmentRead()
+        let id = attachmentReadID
+        attachmentReadTask = Task { [weak self] in
             let outcome = await Task.detached(priority: .userInitiated) { attempt(accepted) }.value
-            guard let self else { return }
+            guard let self, self.attachmentReadID == id else { return }
+            self.attachmentReadTask = nil
             switch outcome {
             case .captured(let jpeg, let label, let leftOut):
                 self.setAttachment(.image(jpeg: jpeg, source: .screen), name: "Screen", screenLabel: label)
@@ -1812,11 +1920,12 @@ final class OverlayModel: ObservableObject {
             break
         }
         cancelAttachmentRead()
+        let id = attachmentReadID
         Task { [weak self] in
             let number = await Task.detached(priority: .userInitiated) {
                 ScreenSnapshot.frontWindow(frontPID: frontPID)?.number
             }.value
-            guard let self else { return }
+            guard let self, self.attachmentReadID == id else { return }
             guard let number else {
                 self.showTransientNotice("Harbor couldn't find a window to look at.")
                 return
@@ -1831,9 +1940,11 @@ final class OverlayModel: ObservableObject {
     private func lookWithPicker() {
         cancelAttachmentRead()
         lookWarning = nil; lookWarningAction = nil
-        Task { [weak self] in
+        let id = attachmentReadID
+        attachmentReadTask = Task { [weak self] in
             let result = await LookPicker.pickAndCapture()
-            guard let self else { return }
+            guard let self, self.attachmentReadID == id else { return }
+            self.attachmentReadTask = nil
             switch result {
             case .captured(let jpeg, let label):
                 self.setAttachment(.image(jpeg: jpeg, source: .screen), name: "Screen", screenLabel: label)
@@ -1871,7 +1982,11 @@ final class OverlayModel: ObservableObject {
         attachedLabel = "Image"
     }
 
-    func reset() {
+    /// `keepingSummary`: New chat. A daily summary being composed is the Brief's,
+    /// not the chat's: it keeps running, with its spinner, its sync progress and
+    /// its place in front of prompts sent after it. Every other reset is full.
+    func reset(keepingSummary: Bool = false) {
+        let summaryKept = keepingSummary && dailySummaryRunning
         removeAttachment()
         onResetCorpus()
         // A report belongs to the conversation being left.
@@ -1879,16 +1994,20 @@ final class OverlayModel: ObservableObject {
         streamTask?.cancel()
         streamTask = nil
         pending = nil
-        dailySummaryID = UUID()
-        dailySummaryRunning = false
-        briefComposing = false
-        submissionState.reset()
+        if summaryKept {
+            submissionState.resetPrompts()
+        } else {
+            dailySummaryID = UUID()
+            dailySummaryRunning = false
+            briefComposing = false
+            submissionState.reset()
+        }
         setAside.reset()
         heldForStartup = []
         notReadyRetry?.cancel(); notReadyRetry = nil
         researchDispatchID = nil
         syncQueue()
-        stopSyncProgress()
+        if !summaryKept { stopSyncProgress() }
         input = ""; answer = ""; answerRollStart = nil; reasoning = ""; activity = []
         routeSource = ""; statusText = ""
         clearAttachmentState(); messageDraft = nil; phase = .idle
@@ -2344,10 +2463,16 @@ final class OverlayModel: ObservableObject {
             // never ran ("unsent"); a tool command ("delete …") may already have
             // run when the stream had begun.
             flushPendingDelta()
+            // The request that raised a confirmation card is over, so no answer can
+            // reach it; a card left up would put Ask back to working for good.
+            pending = nil
             let gotNothing = answer.isEmpty && activity.isEmpty && role.isEmpty
             let notReady = AskNotReady.classify(code: ev.str("code"), message: ev.str("message"))
+            // A box in use (typed text, an attachment, a file still being read)
+            // is the person's next question: it is never replaced.
             if let notReady, answer.isEmpty, activity.isEmpty,
-               input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !hasAttachment,
+               attachmentReadTask == nil,
                let back = submissionState.dropForRetry(dispatchID) {
                 // The model isn't ready and nothing ran: not an error. The question
                 // goes back in the box, the user bubble goes, and Ask says plainly
@@ -2361,17 +2486,20 @@ final class OverlayModel: ObservableObject {
                 syncQueue()
                 let willRetry = notReady == .starting && !notReadyRetried.contains(back.text)
                 if notReady == .setup { setupCard = .open }
-                if willRetry { scheduleNotReadyRetry(back.text) }
+                if willRetry { scheduleNotReadyRetry(back) }
                 showTransientNotice(notReady.notice(willRetry: willRetry), duration: 10, info: true)
             } else if ev.bool("dropped") && gotNothing {
                 lastDroppedReport = ["surface": "chat", "client_outcome": "connection_dropped", "journal_available": false]
                 if let id = turnTraceID { lastDroppedReport?["trace_id"] = id }
                 // One key per dropped turn, so reopening its report keeps the note.
                 lastDroppedReportKey = "chat:dropped:" + (turnTraceID ?? UUID().uuidString)
-                // Text typed meanwhile stays in the box. A prompt the server never
-                // ran then waits first in line; one whose stream had begun (a tool
-                // may have run) is only set aside, never queued to send again.
-                let typed = !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                // Text typed meanwhile stays in the box, and so does an attachment
+                // added (or still being read) for the next question. A prompt the
+                // server never ran then waits first in line; one whose stream had
+                // begun (a tool may have run) is only set aside, never queued to
+                // send again.
+                let typed = !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAttachment
+                    || attachmentReadTask != nil
                 let unsent = ev.bool("unsent")
                 var place = AgentSend.Place.box
                 if typed && unsent {
@@ -2440,6 +2568,8 @@ final class OverlayModel: ObservableObject {
                              text: "Drafted a text to \(who). It goes only when you tap Send.",
                              activity: activity)
                 applyDebugFields(to: &t)
+                // A send says on this turn what became of the text.
+                t.draftID = draft.id
                 turns.append(t)
             }
             activity = []
@@ -2457,16 +2587,27 @@ final class OverlayModel: ObservableObject {
     private var notReadyRetried: Set<String> = []
     private var notReadyRetry: Task<Void, Never>?
 
-    /// Send `text` again once, after a short wait, if it is still the only thing
-    /// in the box and nothing else is running. Typing or sending anything first
-    /// cancels it.
-    private func scheduleNotReadyRetry(_ text: String) {
+    /// Send the question put back in the box again once, after a short wait, if
+    /// the box still holds just it (its text and its own attachment, or none) and
+    /// nothing else is running. Typing or sending anything first cancels it. An
+    /// attachment added, removed or still being read meanwhile is the person's:
+    /// it is never sent with this question, which stays in the box, and Ask says so.
+    private func scheduleNotReadyRetry(_ back: QueuedPrompt) {
+        let text = back.text
         notReadyRetried.insert(text)
         notReadyRetry?.cancel()
         notReadyRetry = Task { [weak self] in
             try? await Task.sleep(nanoseconds: AskNotReady.retryDelay)
             guard !Task.isCancelled, let self, self.input == text, self.conversationSettled,
                   !self.submissionState.isActive, !self.serviceDown else { return }
+            guard self.attachmentReadTask == nil, self.attachedImage == back.image,
+                  self.attachedVideo == back.video, self.attachedDocument == back.document,
+                  self.attachedSource == back.imageSource else {
+                self.showTransientNotice("The attachment changed, so your question wasn't sent again. "
+                                         + "It's still in the box: press Return when you're ready.",
+                                         duration: 10, info: true)
+                return
+            }
             self.submit()
         }
     }
@@ -3351,11 +3492,13 @@ enum NotchWide {
         }
     }
 
-    /// The same for the live panel.
+    /// The same for the live panel. Brief's half asks the page itself
+    /// (NotchBriefView.drawsEngineBrief: the plan it draws, the held one
+    /// included), so the width matches what the page lays out on its first frame.
     @MainActor static func canShow(model: OverlayModel, today: TodayModel, canWiden: Bool) -> Bool {
         canShow(tab: model.tab,
                 covered: model.resetCard != nil || model.knowYou != nil || model.showingQuickSettings,
-                engineBrief: today.isShowingCurrentDay && today.currentPlan?.workspace?.proactive != nil,
+                engineBrief: NotchBriefView.drawsEngineBrief(today),
                 canWiden: canWiden)
     }
 

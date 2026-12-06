@@ -151,6 +151,7 @@ PROFILE_TESTS = {
         "tests/test_message_attribution.py",
         "tests/test_message_content.py",
         "tests/test_message_digest.py",
+        "tests/test_mail_attention_reuse.py",
         "tests/test_message_reason_memo.py",
         "tests/test_multi_source_fallback.py",
         "tests/test_privacy_sync.py",
@@ -400,7 +401,6 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_notch_settings_complete.py",
     "tests/test_notch_ui_hit_targets_and_states.py",
     "tests/test_script_runner_html_policy.py",
-    "tests/test_skins.py",
     "tests/test_sync_persist_and_proactive_races.py",
     "tests/test_window_planner_memory_ui.py",
     "tests/test_final_weather_place.py",
@@ -508,6 +508,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_day_remove_suggestion.py",
     # Messages read-failure reasons over module state and an inert ASGI app; no native reader.
     "tests/test_messages_read_failure.py",
+    # Unchanged-sync replays (POST /assistant/sync/unchanged) over invented Messages and Mail
+    # payloads in module state and an inert ASGI app; temp HARBOR_HOME, no native reader.
+    "tests/test_sync_unchanged.py",
     # Real ASGI modes over disposable pending owners and fully inert capabilities.
     "tests/test_conversation_authority_contract.py",
     "tests/test_calendar_literal_entrypoint.py",
@@ -612,6 +615,8 @@ ADDITIONAL_FULL_TESTS = {
     # fake model client, stubbed tools, private HARBOR_HOME.
     "tests/test_ask_eval_tool_wording.py",
     "tests/test_ask_text_tool_calls.py",
+    "tests/test_loop_announced_tool_call.py",
+    "tests/test_calculator_required.py",
     "tests/test_timeranges_spoken_days.py",
     # Ask chat routing: the personal-data guard and stalls (pure regex checks),
     # and standing answer styles saved to an isolated profile file.
@@ -929,6 +934,10 @@ ADDITIONAL_FULL_TESTS = {
     # Picked chats on the Brief, Day, Needs you and cross-app reads (chat_attention):
     # scratch store and selection, fake connected adapters; no network or model.
     "tests/test_platform_consumers.py",
+    # Picked chats in Ask's search (view_chats without an app) and in auto-add (add_chats):
+    # scratch store and selection, fake adapters and fake writers; no network, model or EventKit.
+    "tests/test_chats_act_and_search.py",
+    "tests/test_chats_quote_scrub.py",
     "tests/test_delegate.py",  # People can ask Harbor: synthetic calendar, recorders, no model or network
     "tests/test_study_generate.py",
     "tests/test_study_canvas_parse.py",
@@ -1079,10 +1088,17 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_llama_server_engine.py",
     "tests/test_linux_shell_client.py",
     "tests/test_linux_shell_lock.py",
+    "tests/test_linux_shell_cli.py",
     "tests/test_linux_shell_launcher.py",
     "tests/test_linux_packaging.py",
     "tests/test_linux_locks.py",
     "tests/test_linux_skips.py",
+    # Linux: routes that do a hidden Mac-only tool's work refuse before anything runs.
+    "tests/test_linux_hidden_routes.py",
+    # Linux: the agent loop's and the service start's Linux-only branches; platform
+    # flags patched, a scripted model, no sockets.
+    "tests/test_linux_agent_branches.py",
+    "tests/test_linux_secret_stores.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",

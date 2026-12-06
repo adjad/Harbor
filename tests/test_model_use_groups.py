@@ -96,3 +96,22 @@ def test_the_runtime_engine_gets_the_user_folders_and_never_reads_omlx_settings(
     source = (ROOT / "service/engine/manager.py").read_text()
     dirs = source[source.index("USER_MODEL_DIRS = "):source.index("def engine_settings(")]
     assert "settings.json\"" not in dirs and "read_settings" not in dirs and "open(" not in dirs
+
+
+def _swift_func(source: str, signature: str) -> str:
+    start = source.index(signature)
+    return source[start:source.index("\n    }\n", start)]
+
+
+def test_a_local_app_paused_by_super_model_keeps_its_roles():
+    """Super Model only pauses a connected local app (active=false, roles still saved). The
+    Models menus read its saved roles, never the draft toggles or the active flag, so a
+    General or Coding pick cannot rebind them to a model on this Mac."""
+    loader = (ROOT / "app/Sources/HarborApp/SettingsLoader.swift").read_text()
+    on_local = _swift_func(loader, "    func groupOnLocalApp(_ group: ModelUseGroups.Group) -> Bool {")
+    set_group = _swift_func(loader, "    func setGroup(_ group: ModelUseGroups.Group, _ model: String) {")
+    assert "localProviderActive" not in on_local and "localProviderActive" not in set_group
+    assert "ModelUseGroups.onLocalApp(group, localAppRoles: savedLocalProviderRoles)" in on_local
+    assert "let keep = savedCloudRoles.union(savedLocalProviderRoles)" in set_group
+    apply = _swift_func(loader, "    private func applyLocalProviderState(_ object: [String: Any]) {")
+    assert "setIfChanged(\\.savedLocalProviderRoles, ModelUseGroups.localAppRoles(connected: localProviderConnected," in apply

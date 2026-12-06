@@ -2,8 +2,41 @@
 
 Harbor uses WhatsApp, Slack and Discord the way it uses Messages. It can read,
 search and summarize them, and it sends only after a confirmed card. The owner
-picks which chats Harbor listens to. Later, people on Slack and Discord will be
-able to ask Harbor questions through a bot (the delegate).
+picks which chats Harbor listens to. People the owner allows on Slack and
+Discord can also ask a bot when the owner is free ("People can ask Harbor", the
+delegate, off by default).
+
+What each app sends and keeps, for users: [PRIVACY.md](../PRIVACY.md). In short:
+
+- Messages Harbor kept are in `~/.moe/platforms/` (90 days, at most 5,000 per
+  app), the list of chats to pick from in `~/.moe/platforms/selection.json`,
+  the delegate's record in `~/.moe/delegate/`, and tokens in the Keychain
+  (`com.harbor.platforms`).
+- **Disconnect & erase** removes that app's tokens, kept messages, chat list,
+  chat choices and learned names. It does not remove chats in Harbor that quoted
+  those messages, the "Learn from my use" log (which can hold messages read to
+  answer the owner), memory facts, the action log, or the delegate's record.
+- **The delegate's record** is not touched by Disconnect & erase. In Settings ›
+  Apps, Clear all under Recent questions empties the question log (the last 300
+  questions, each kept for 30 days); notes have their own Clear all and expire
+  after 30 days; Remove on a person deletes them and what was waiting for or
+  from them. The list of people stays until the owner removes each one.
+  `/resetharbor` removes all of it.
+- When a cloud model handles a task, messages Harbor read from these apps to
+  answer it go to that provider with the other tool results. Known names, email
+  addresses, phone numbers and card-like numbers are masked, and keys are removed;
+  the rest of the message text is sent as written.
+- Slack and Discord also hold their own copies on their servers.
+
+**Platform terms.** WhatsApp has no official API for a person's own account:
+Harbor reads the WhatsApp app's private store and sends by opening the chat with
+WhatsApp's own link and pressing Return, which WhatsApp's [terms](https://www.whatsapp.com/legal/terms-of-service) may not
+permit, and WhatsApp could restrict the account. Connecting Slack may need the
+workspace admin's permission (many workspaces require it), and the employer's
+rules apply in a work workspace ([Slack API Terms](https://slack.com/terms-of-service/api)). On
+Discord the owner creates the bot, so the owner is its developer under
+Discord's [Developer Terms of Service](https://discord.com/developers/docs/policies-and-agreements/developer-terms-of-service)
+and [Developer Policy](https://discord.com/developers/docs/policies-and-agreements/developer-policy).
 
 This page describes the shared foundation. Each platform's real network or
 database code lives in its own adapter file, so a platform builder edits only
@@ -60,6 +93,13 @@ class PlatformAdapter:
   to an adapter that defines it. Only string keys with flat values (bool,
   number, short string or null) get through. Treat them as status only, never
   as a credential or an instruction.
+- `on_selection_changed(added: list[str])`: after `POST /platforms/{id}/channels`
+  picks new chats, the API passes their ids to an adapter that isn't a native
+  reader, connected or not. A chat picked again had its messages erased when
+  it was unpicked, so the adapter forgets what it had read of it, and if it is
+  listening starts reading its recent history now, in a task, instead of at its
+  next reconnect. The default does nothing, and a failure there never changes
+  the selection.
 - The default `resolve_target` matches a selected channel by its id or label.
   The default `send` refuses and sends nothing.
 
@@ -242,9 +282,9 @@ token never crosses the local HTTP API.
 **What the Keychain does and doesn't protect.** Like the Study keys, these
 items list `/usr/bin/security` as a trusted app, because that is how the
 service reads them. So any process running as this macOS user can read every
-token with `security find-generic-password -w` without a prompt: the Keychain
-keeps them off disk, out of backups and off other Macs, not away from other
-software you run. These tokens act as you: the Slack user token reads and
+token with `security find-generic-password -w` without a prompt. They are kept
+encrypted in the login keychain (which Time Machine backs up) and never synced
+to iCloud, but they are not kept away from other software you run. These tokens act as you: the Slack user token reads and
 posts as you in your workspaces, and the Discord bot token acts as your bot.
 Disconnect & erase and /resetharbor delete them; revoking them on Slack or
 Discord is what makes a copied token useless. The API refuses any credential-shaped
@@ -270,6 +310,13 @@ returns no message text. Anything with an effect is a native-only POST.
 
 - `view_chats(app, channel, query, period, day, count, unread)`
   - Category `chats_read`, treated as untrusted content.
+  - `app` is optional. Without it, one call reads every connected app's picked chats
+    and lists them together, newest last. Each line names its app and chat ("Slack DM
+    with Jo Park", "WhatsApp group Family"). An app that can't be read now (syncing,
+    no Full Disk Access) is said in a note, and the other apps still answer.
+  - Ask's system prompt (`agent/loop.py`) tells the model to check `view_chats` too
+    when the owner names no channel ("what did Jo say about the launch?"), and to
+    say which app and chat an answer came from.
 - `send_chat(app, to, text)`
   - Category `chats_send`: always confirmed, never grantable, and never a target
     of act-for-me.
@@ -283,8 +330,9 @@ returns no message text. Anything with an effect is a native-only POST.
     never matched again, so the message can't land in a different chat.
   - `resolve_target` must therefore return a picked chat's id.
 
-Both tools stay hidden until a platform connects. Chat apps are reached only
-when the person names one. `send_chat` is offered only when
+Both tools stay hidden until a platform connects. Reading searches the picked
+chats whenever a question could be answered there; sending goes to a chat app
+only when the person names one. `send_chat` is offered only when
 (`model_only.chat_send_allowed`):
 
 - the owner's own current or previous prompt names WhatsApp, Slack or Discord; or
@@ -338,7 +386,17 @@ chat, belongs in the adapter's `send` or `resolve_target`. Return
 ## WhatsApp
 
 WhatsApp has no API for a person's own account, so Harbor reads the WhatsApp
-Mac app's own store and sends through the app. Nothing goes to a network.
+Mac app's own store and sends through the app. Harbor itself makes no network
+call for WhatsApp, but messages it reads go to a cloud model when one handles
+the task (see the top of this page).
+
+**This is unofficial access.** WhatsApp's
+[terms](https://www.whatsapp.com/legal/terms-of-service) restrict automated
+access, reverse engineering and automated messaging. Reading the private store
+and pressing Return in the app may not be permitted, and WhatsApp could
+restrict or ban the account. Every send still waits for the
+owner's confirmed card. Whether WhatsApp ships at all is an open owner decision
+(NEW-01, NEW-07 in [docs/store/OWNER_CHECKLIST.md](store/OWNER_CHECKLIST.md)).
 
 **Turning it on.** No token: `POST /platforms/whatsapp/connect` writes a flag
 file (`~/.moe/platforms/whatsapp/enabled`, 0600). Disconnect & erase removes it.
@@ -489,9 +547,9 @@ own approval: allowing someone in a server doesn't allow their DMs. The display 
 identity; the owner sees it only in quotes after the user id and the workspace or server (its
 name when Harbor knows it, else its id).
 
-Someone not allowed yet gets exactly one sentence, privately, the first time:
+Someone not allowed yet gets exactly one reply, privately, the first time:
 
-> I can only answer people my owner has allowed.
+> I'm an automated assistant. I can only answer people my owner has allowed.
 
 It is the same whatever they asked, whatever is switched on, in quiet hours or not, and whether
 or not the owner was asked; it names nobody. Then silence until the owner allows them. If their
@@ -534,8 +592,11 @@ off drops what was waiting for it.
 | Ask for a meeting | **off** | "I've asked Sam about 30 minutes tomorrow at 12:00 PM (EST). I'll let you know." then "Sam accepted: …" or "Sam can't make …". Without a time: "Sam is free tomorrow at 12:00 PM (EST). To ask for it, say “book 30 minutes tomorrow at 12:00 PM”." or "Say a day and a time, for example “book 30 minutes on Friday at 2 PM”." Past the caps: "You can't ask Sam for more meetings right now." |
 | Cancel or move a meeting they booked | **off** | First "To cancel your meeting with Sam tomorrow at 12:15 PM, reply “yes cancel” within 5 minutes." then, only on exactly "yes cancel" from the same asker within 5 minutes, "I've cancelled your meeting with Sam tomorrow at 12:15 PM." Moving: "I've asked Sam to move your meeting to …" (owner approves), or, for someone who books without asking, "To move your meeting with Sam to Friday, Dec 11 at 4:00 PM (EST), reply “yes move” within 5 minutes." then "Moved: …". Any other next message drops the offer. |
 | Booking mentioned, not in the form | with meetings | "To book, say: book 30 minutes Thursday at 2pm. To cancel or move a meeting you booked, say: cancel my meeting, or: move my meeting to Friday at 2pm." Nothing is done. |
-| Help | always | "I can help with … I only share free or busy times, never what's on Sam's calendar." |
-| Anything else | | "I can only help with …" |
+| Help | always | "I'm Harbor, Sam's automated assistant. I can help with … I only share free or busy times, never what's on Sam's calendar." |
+| Anything else | | "I'm Harbor, Sam's automated assistant. I can only help with …" |
+
+The first reply to someone not allowed, the help reply and the fallback reply say that Harbor is an
+automated assistant, so nobody takes it for the owner (see `docs/ai-act.md`).
 
 Every template is in `service/delegate/kinds.py`. `kinds.fill()` accepts only times, days,
 durations, the zone abbreviation, the fixed level words, the horizon and the help list, built
@@ -611,8 +672,9 @@ by code. No model writes reply text.
   is answered from the same computation.
 - **Record.** `~/.moe/delegate/` (0600, inside the vault): `settings.json`, `state.json` (people,
   waiting questions and requests, bookings, notes, "tell me when free", later replies) and
-  `log.json` (the last 300 questions: when, app, user id and name, type, what was shared or why
-  not; the asker's text only for a note). Waiting rows expire: questions to the owner after 7
+  `log.json` (the last 300 questions, each kept for 30 days: when, app, user id and name, type,
+  what was shared or why not; the asker's text only for a note). People, allowed or blocked, stay
+  until the owner removes them (at most 500). Waiting rows expire: questions to the owner after 7
   days (50 at most), meeting requests when their time comes (20 at most), notes after 30 days
   (100 at most), queued replies after 2 days, bookings a day after they start. If `state.json`
   can't be read, the delegate fails closed: it answers and delivers nothing, writes nothing over
@@ -666,13 +728,26 @@ no Discord library.
 
 ### Owner setup
 
+The bot is your own Discord application, so you are its developer under
+Discord's [Developer Terms of Service](https://discord.com/developers/docs/policies-and-agreements/developer-terms-of-service)
+and [Developer Policy](https://discord.com/developers/docs/policies-and-agreements/developer-policy).
+Among other things they expect you to tell the people whose messages the bot
+reads what it does with them and how to ask for removal. Tell each server's
+members that the bot reads the channels you picked, keeps their messages on
+your Mac for up to 90 days, and that they can ask you to remove them
+(deselecting the channel removes the messages Harbor kept from it; the top of
+this page lists the copies that stay elsewhere).
+
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications)
    and create an application. It needs no Interactions Endpoint URL, because
    Harbor receives interactions over the Gateway.
-2. On the application's **Bot** page, turn on **Message Content Intent** under
-   Privileged Gateway Intents and save. A bot in fewer than 100 servers needs
-   only the toggle. The other privileged intents (Presence, Server Members) are
-   not needed.
+2. On the application's **Bot** page, turn **Public Bot** off and leave
+   **Requires OAuth2 Code Grant** off, so only you can add the bot to a server
+   (with Public Bot on, anyone who has the application id can add it to their
+   own server and use up the bot's shared limits). Turn on **Message Content
+   Intent** under Privileged Gateway Intents and save. A bot in fewer than 100
+   servers needs only the toggle. The other privileged intents (Presence,
+   Server Members) are not needed.
 3. On the **Bot** page, choose **Reset Token** and copy the token.
 4. Under **OAuth2 › URL Generator**:
    - Choose the scopes `bot` and `applications.commands`.
@@ -719,16 +794,33 @@ no Discord library.
     - A server the bot has left, seen in a complete listing, keeps its picked
       channels and their messages, marked not found, and nothing is sent to
       them.
+    - A picked channel missing from its server's listing is looked up
+      (`GET /channels/{id}`). A thread Discord archived because it went quiet
+      is left out of the active list but still exists, so it stays listed,
+      not marked not found. Harbor doesn't post to an archived thread, and
+      the refusal says it is archived. Only a 403 or 404 counts as gone; any
+      other failure leaves that server out of `complete_groups`.
 - **Reading**: Gateway intents `GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES |
   MESSAGE_CONTENT`. Only messages in picked channels are stored, and only
   picked channels' history is fetched.
   - Backfill (50 messages, or everything after the newest held message)
     runs after every new session: at connect, and when a session could not
     be resumed. A resumed session is replayed by Discord, so it needs no
-    backfill.
+    backfill. It also runs when channels are picked while connected
+    (`on_selection_changed`). One runs at a time; a request during a running
+    one asks for one more pass after it.
+    - After a gap it reads forward 100 messages at a time, up to 5 pages. A
+      longer gap also gets the newest 50, so what is missing then lies in
+      the middle, never at the end.
+    - A channel whose history request fails (a 5xx, a timeout, a long rate
+      limit) is skipped and the others are still read. The Gateway is live,
+      so Discord stays readable, and the status says some recent history
+      couldn't be fetched. Only a rejected token stops the backfill.
   - Edits replace the held text, and deletes remove the message.
   - Other bots, webhooks and system messages (joins, pins, boosts) are noise.
-    The bot's own posts are kept and labelled "(your bot)".
+    The bot's own posts are kept and labelled "(your bot)". A post that
+    `send_chat` made for the owner is stored as the owner's
+    (`direction="out"`); the bot's answers to people who ask it are not.
 - **Connection**: The token goes only to a checked Gateway URL: `wss://`, a
   `discord.gg` or `discord.com` host, port 443, no credentials, path or
   query. An unchecked URL from `GET /gateway/bot` is replaced by
@@ -795,9 +887,33 @@ no Discord library.
   logged, returned or chained into an error. Message text is never logged.
   - An interaction's token sits in the callback and follow-up URL paths
     (`/interactions/{id}/{token}/…`, `/webhooks/{app}/{token}/…`).
-    `discord_rest.redact_path` is the one place a path is shown: a filter on
-    the `httpx` and `httpcore` loggers rewrites it to `[token]`, and rate-limit
-    bucket keys use a hash of it.
+    `discord_rest.redact_path` is the one place a path is shown, and
+    rate-limit bucket keys use a hash of the token.
+  - Log lines: `service/platforms/log_redaction.py` wraps Python's log record
+    factory, chaining to whichever factory was there. It is installed when the
+    `service.platforms` package is imported, which the service does at start,
+    so a Slack-only session is covered too. It rewrites every record made by
+    `httpx`, `httpcore` or any child of either (`httpcore.connection`,
+    `httpcore.http11`, `httpcore.http2`, …); it works on the record because a
+    filter on a parent logger never sees a child logger's records. Scrubbed:
+    - the token in an interaction or webhook URL path (`[token]`);
+    - the whole value of an `Authorization` or `Proxy-Authorization` header,
+      in any written form, including a header dump at TRACE;
+    - `Bot <token>` and `Bearer <token>` wherever they appear;
+    - query-string secrets: `token`, `*_token`, `ticket` (Slack Socket Mode),
+      `*secret`, `*key`, `code`, `sig`, `signature`, `password`;
+    - every shape `service/safety/redaction.py` knows, among them Slack
+      `xox?-` and `xapp-` tokens and Discord bot tokens.
+
+    The message and its arguments are joined and scrubbed as one line. A
+    traceback is formatted at that moment into `exc_text`, scrubbed, and that
+    text is what a standard formatter writes; `stack_info` is scrubbed too. A
+    record that cannot be checked is replaced by a fixed "withheld" line.
+    Limits: only those two libraries' loggers are covered; `record.exc_info`
+    still refers to the exception object, so a handler that formats
+    tracebacks its own way bypasses this; a secret in a shape not listed
+    above is not recognised; and code that later sets its own record factory
+    must chain to the existing one.
   - A failed request raises a fixed-text `DiscordError` built outside the
     `except` block, so not even `__context__` refers to httpx's request (its
     URL and Authorization header). Slack's client (`slack_api`) does the same.
@@ -810,6 +926,13 @@ the Mac: HTTPS to `slack.com/api` and, with an app-level token, one outbound
 Socket Mode websocket. There is no inbound port, relay or Slack SDK.
 
 ### Owner setup
+
+Before you start: many workspaces let only an admin approve or install apps,
+and the user token below can read every conversation you can see (Harbor keeps
+only the chats you pick). Get your
+workspace admin's permission first. In a work workspace your employer's rules
+on copying work messages and using AI tools apply. The app you create is
+covered by Slack's [API Terms of Service](https://slack.com/terms-of-service/api).
 
 1. Go to api.slack.com/apps, choose **Create New App › From scratch**, and pick
    your workspace. Keep the app in your own workspace. Don't distribute it.
@@ -863,6 +986,10 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
   - Every name resolved through `users.info` is handed to
     `names.register("slack", …)` for cloud masking. That covers DM partners,
     message senders, and people `<@…>`-mentioned in a picked chat.
+  - A DM's name takes one `users.info` call. In one listing those calls stop
+    after 25 seconds (the notch waits 60 for the whole listing), and a 429
+    there is not waited out. A DM left unnamed shows the person's id until
+    the next refresh; names already found are kept.
   - Archived chats and deleted users are left out.
   - `list_channels` returns a `Discovery`.
     - It is `complete`, with the workspace in `complete_groups`, only when
@@ -890,6 +1017,8 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
     by a backfill of the picked chats. It covers 2 days or the time since the
     last read, up to 100 messages a chat, plus the new replies in up to 5
     threads.
+  - Chats picked while the listener runs are read at once the same way
+    (`on_selection_changed`), not at the next `hello` or poll.
   - Only one read of the picked chats runs at a time. A `hello` during a
     backfill asks for one more pass afterwards, not a second one alongside.
   - History reads (`conversations.history` and `conversations.replies`) are
@@ -904,8 +1033,16 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
     instead and tries Socket Mode again every 15 minutes.
   - Polling reads the picked chats every 2 minutes, or every 10 minutes on
     battery or while you're away. Those are only known while Save power is on.
+  - A read asks only for messages newer than the last one. Every 10 minutes
+    (and at the first read) it reads the chat's whole 2-day window again, the
+    newest 100 top-level messages: `conversations.history` holds no replies,
+    so that is how a new reply in an older thread, or an edit of an older
+    message, is found. A chat unpicked and picked again (unpicking erased its
+    messages) is read afresh over its whole window.
   - Thread replies count as messages in their channel. Edits replace the
-    stored text. Deletes remove the message (`store.remove`).
+    stored text. Deletes that arrive over Socket Mode remove the message
+    (`store.remove`). Polling can't see a delete, so a message deleted while
+    Harbor polls stays held.
   - Bot messages and system subtypes (joins, topics, pins and so on) are
     skipped.
   - Redelivered events are dropped by `event_id`.
@@ -941,11 +1078,14 @@ Socket Mode websocket. There is no inbound port, relay or Slack SDK.
   - Every other `ok: false` is `unknown`, because Slack says it may have
     posted. That includes `fatal_error`, `internal_error`, `request_timeout`,
     `service_unavailable` and codes Harbor doesn't know.
-  - Outbound text can't ping a whole channel or group. Everything Harbor
-    posts, both your sends and the bot's replies, has `<!here>`, `<!channel>`,
-    `<!everyone>` and `<!subteam^…>` escaped. It is sent with `parse: "none"`
-    and `link_names: false`, so those post as plain text. Mentions of one
-    person (`<@U…>`) are left as typed.
+  - Outbound text posts as the card showed it and can't ping a whole channel
+    or group. Everything Harbor posts, both your sends and the bot's replies,
+    has `&`, `<` and `>` escaped as Slack requires
+    (`slack_events.escape_outbound`), so `<!here>`, `<!channel>`,
+    `<!everyone>`, `<!subteam^…>`, a link with its own label
+    (`<https://…|…>`), a channel link, a date and an entity such as `&lt;`
+    post as plain text. It is sent with `parse: "none"` and
+    `link_names: false`. Mentions of one person (`<@U…>`) are left as typed.
 - **The bot**
   - An `app_mention`, or a `message.im` in a DM with the bot (checked with the
     bot token's `conversations.info`), becomes a `DelegateRequest`. The bot's
@@ -995,6 +1135,9 @@ never waits for it.
   (not `@here`, `@channel` or `@everyone`) or replies in a Slack thread the owner
   started or wrote in.
 - It is gone once the owner writes in that chat afterwards, or after a week.
+  On Discord Harbor can't tell which account is the owner's (it has only a bot
+  token), so there only a reply the owner sent through Harbor (`send_chat`)
+  counts.
 - Bodies go through `filter_summary_message_rows`, so redaction matches texts.
 - The Brief labels each one with its app and chat ("Slack · #design"). Needs you
   shows "a Slack message from Jo" with a button that opens the chat. Only a
@@ -1008,8 +1151,72 @@ never waits for it.
   once and the card and the full section share that read (`_RENDER_CHATS`).
 - `get_recent_activity`, `collect_task_evidence` and `search_coverage` include
   connected chat apps.
-- Act for me (auto-add, holds, follow-ups) never reads them:
-  `proactive.sources.collect` does not include them.
+- `proactive.sources.collect` does not include them, so triage, cards,
+  follow-ups, holds and drafts never read them.
+
+## Acting for the owner (auto-add from picked chats)
+
+Auto-add (`service/proactive/autoadd.py`) can put an event or deadline from a
+picked chat on Calendar or Reminders, the same way it does from a text.
+
+- **What it reads.** `sources.chat_items` builds one item per picked chat
+  (`source="chats"`, id `chats:<digest>`). It holds only the lines
+  `chat_attention.addressed` allows, which is stricter than what Needs you shows:
+  - a Slack or WhatsApp DM: every incoming line from a person;
+  - a Slack group or channel: only a line whose own mention markup names the
+    owner's account id (`ChatMessage.mentions_owner`, set by the Slack adapter
+    from `<@id>`, never from a name in the text, so a typed name or a lookalike
+    display name counts for nothing), or a reply in a thread the owner started
+    or wrote in;
+  - never a Discord channel (Harbor reads Discord as a bot and does not know the
+    owner's Discord id) and never a WhatsApp group (its mentions carry no
+    account id);
+  - never an app or a bot: Slack and Discord drop bot, app and webhook messages
+    as they read them, and Slackbot and Harbor's own Discord bot are left out
+    here too.
+  Other people's chatter is never read. The owner's own lines are kept too, so a
+  plain "yes" after a date still counts as handled.
+- **Who wrote it.** The platform's own sender field (`line_who`), never a name
+  in the text. A group plan is named for that sender ("Lee Fox in #design").
+- **Its own yes.** A chat plan needs the action `add_chats`
+  (`acting.ACTIONS`). A yes given before it existed does not cover it, and the
+  one-kind yes after an add card ("add things like this on its own?",
+  `acting.KIND_KEYS["add"]`) never grants it, because that question does not
+  name chats. Only a yes whose words list it grants it: the Settings switch, or
+  "Yes, these too" on the card that lists new actions. Without it nothing is
+  added and no card is made.
+- **Never a card, a summary or a reply.** The cycle passes chat items to
+  auto-add only (`cycle._chat_candidates`), each `add_only` with the neutral
+  reading. They are never triaged, so no model reads them for this. Every other
+  rule of `plan_for` applies unchanged: an explicit date in the sender's own
+  words, at least 30 minutes ahead, not withheld, secret or sensitive, missed,
+  not on Calendar yet, and only a line that arrived after the yes.
+- **Undo** removes exactly what was added, as for texts. The "Harbor did this"
+  card says where the date came from ("From Jo's Slack message today: …").
+- Unpicking a chat erases its messages, so it is gone from `chat_items` at once.
+- **What the record keeps.** Each add is recorded in the proactive store
+  (`$HARBOR_HOME/proactive/decisions.json`, `auto_added`) for Undo and so it is never added twice: the
+  event's title, the dated sentence as a quote of at most 160 characters, the
+  sender and chat name ("Lee Fox in #design"), the app, and the times. It is kept
+  90 days (`autoadd.KEEP_S`), like a text's. The item's other lines (at most
+  300 characters each) live only in memory for the cycle and are never written.
+- **Unpicking or erasing scrubs it.** Unpicking a chat (`selection.set_selected`)
+  removes the quote, the sender and chat name, and the app from that chat's records
+  (`ProactiveStore.forget_chat_quotes`, matched by `sources.chat_item_id`); Disconnect
+  & erase (`selection.clear`) does the same for every record from that app, including
+  chats the picker no longer lists. What Undo and "never add it twice" need stays:
+  the kind, the event's title (it is on your calendar anyway), the times, the
+  Calendar or Reminders identifier and the fingerprints. The chat's cards leave the
+  Brief; a "Harbor did this" card comes back at the next cycle as "From a chat
+  message", with its Undo. A scrub that fails is logged and never blocks unpicking.
+- **A cycle that races the unpick.** A cycle reads the chats minutes before it
+  writes, so auto-add reads the selection again right before each Calendar or
+  Reminders write (a chat unpicked by then is never added) and again before it
+  records the outcome (a chat unpicked during the write keeps its outcome, not its
+  words). Undo re-reads the record after its await, so it never puts the words
+  back. As a backstop, every cycle scrubs any record or card whose chat is not
+  picked now (`cycle.sweep_unpicked_chats`), at its start and after it saves its
+  cards; a selection that can't be read scrubs nothing.
 
 ## Tests
 

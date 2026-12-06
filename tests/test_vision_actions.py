@@ -428,6 +428,68 @@ def test_a_text_only_turn_never_touches_vision(agent_env, monkeypatch):
     assert agent_env.agent_calls[0]["picture_reading"] is None
 
 
+# "send this to Robin" with a picture: "this" is the picture, never Harbor's earlier answer.
+EARLIER_PLAN = ("Tomorrow you have the essay draft for HIST 2 at 9:00 and problem set 4 "
+                "for MATH 3 at 10:30.")
+
+
+def _with_earlier_plan(env, *more):
+    sid = env.store.create_session()
+    for role, text in (("user", "what is up for tomorrow"), ("assistant", EARLIER_PLAN), *more):
+        env.store.add_turn(sid, role, text)
+    return sid
+
+
+def _sends_an_earlier_answer(call_):
+    """The send text is bound to an earlier answer, or the model is told it is."""
+    bound = [value for fields in (call_["tool_argument_bindings"] or {}).values()
+             for value in fields.values()]
+    said = any("earlier answer" in str(m.get("content")) for m in call_["messages"]
+               if m.get("role") == "system")
+    return any("essay draft for HIST 2" in str(value) for value in bound) or said
+
+
+def test_send_this_without_a_picture_sends_the_earlier_answer(agent_env):
+    agent_env.request("send this to Robin", _with_earlier_plan(agent_env))
+    call_ = agent_env.agent_calls[0]
+    assert call_["picture_reading"] is None
+    assert call_["tool_argument_bindings"]["send_message"]["text"] == EARLIER_PLAN
+    assert _sends_an_earlier_answer(call_)
+
+
+@pytest.mark.parametrize("prompt", ["send this to Robin", "forward this to Robin",
+                                    "email this to Robin", "send Robin this"])
+def test_send_this_with_a_picture_never_sends_the_earlier_answer(agent_env, prompt):
+    agent_env.request(prompt, _with_earlier_plan(agent_env), image=url(), image_source="screen")
+    call_ = agent_env.agent_calls[0]
+    assert call_["picture_reading"].startswith("TEXT:\nLunch Fri 12:30")
+    assert not _sends_an_earlier_answer(call_)
+
+
+def test_naming_the_recipient_after_a_picture_send_never_sends_the_earlier_answer(agent_env):
+    sid = _with_earlier_plan(agent_env, ("user", "send this to Robin\n[screen capture attached]"),
+                             ("assistant", "Do you mean Robin or the Group of 3 (Mom, Dad, Robin)?"))
+    agent_env.request("just Robin", sid)
+    assert agent_env.agent_calls[0]["picture_reading"] is None
+    assert not _sends_an_earlier_answer(agent_env.agent_calls[0])
+
+
+def test_naming_the_recipient_after_a_plain_send_this_still_sends_the_plan(agent_env):
+    sid = _with_earlier_plan(agent_env, ("user", "send this to Robin"),
+                             ("assistant", "Do you mean Robin or the Group of 3 (Mom, Dad, Robin)?"))
+    agent_env.request("just Robin", sid)
+    assert agent_env.agent_calls[0]["tool_argument_bindings"]["send_message"]["text"] == EARLIER_PLAN
+
+
+def test_after_a_picture_question_send_this_sends_that_answer(agent_env):
+    """A picture answered by the one-call reading is Harbor's answer like any other."""
+    answer = "The error means the disk named Backup Fixture is full and needs space."
+    sid = _with_earlier_plan(agent_env, ("user", "what does this error mean\n[image attached]"),
+                             ("assistant", answer))
+    agent_env.request("send this to Robin", sid)
+    assert agent_env.agent_calls[0]["tool_argument_bindings"]["send_message"]["text"] == answer
+
+
 def test_in_cloud_everything_mode_the_cloud_models_reading_reaches_its_own_turn(agent_env, monkeypatch):
     """Cloud-everything mode with a model that reads pictures: the same chosen cloud
     model made the reading, so the turn carries it instead of the local-only notice."""
