@@ -356,6 +356,33 @@ async def test_automatic_enable_does_not_replay_existing_exam_but_explicit_add_c
     assert status['recent'][0]['undoable'] is False  # no paired deletion by fuzzy identity
 
 
+async def _text_preview_with_legacy_row(w, state):
+    """One text previewed by event capture while the reminder path also decided it."""
+    w.sources['rows'] = []
+    w.sources['records'] = [message('Hi', ts=MON-HOUR, direction='outgoing', guid='contact'),
+                            message('Chem exam tomorrow at 3pm', ts=MON+2, guid='plan-a')]
+    await w.wiring.run_capture_tick(w.clock.value, TZ, Settings())
+    ledger = w.wiring.get_ledger()
+    ledger.claim('msg:plan-a', title='Chem exam', due_ts=MON+HOUR, now=MON+5)
+    ledger.finish('msg:plan-a', state, {'result': {'created': {'source': 'reminders',
+                                                                'source_id': 'fake-reminder'}}}, MON+5)
+    return w.client.get('/assistant/attention').json()['recent']
+
+
+@pytest.mark.parametrize('state', ['created', 'capped', 'unknown', 'failed', 'undone', 'partial'])
+async def test_a_decided_reminder_row_is_not_hidden_behind_its_preview(wired, state):
+    recent = await _text_preview_with_legacy_row(wired, state)
+    assert [(r['source_id'], r['state']) for r in recent] == [('msg:plan-a', state)]
+    assert recent[0]['undoable'] is (state == 'created')
+    assert not any(r['captureable'] for r in recent)
+
+
+async def test_a_preview_still_stands_in_for_its_shadow_reminder_row(wired):
+    recent = await _text_preview_with_legacy_row(wired, 'shadow')
+    assert [(r['source_id'], r['state']) for r in recent] == [('preview:msg:plan-a', 'shadow')]
+    assert recent[0]['captureable'] is True
+
+
 async def test_explicit_add_refuses_source_changed_after_review(wired):
     w = wired
     await w.wiring.run_capture_tick(w.clock.value, TZ, Settings())
