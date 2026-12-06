@@ -1063,7 +1063,10 @@ _Q_LEAD = (r"^\W*(?:(?:so|and|ok(?:ay)?|hey\s+harbor|harbor|hey)[,\s]+)*(?:how\s
 _OWN_ALONE = (r"(?:on\s+(?:your|its)\s+own|by\s+(?:yourself|itself)|without\s+(?:me\s+)?(?:asking|being\s+asked)"
               r"|without\s+asking\s+me|automatically|unprompted|act(?:ing|s)?\s+for\s+me)")
 _ACTING_Q = re.compile(rf"{_Q_LEAD}[^\n]*\b{_OWN_ALONE}\b", re.I)
-_ABOUT_HARBOR = re.compile(r"\b(?:you|u|harbor|yourself)\b|\bact(?:ing|s)?\s+for\s+me\b", re.I)
+_ACTING_ABOUT_HARBOR = re.compile(r"\b(?:you|u|harbor|yourself)\b|\bact(?:ing|s)?\s+for\s+me\b", re.I)
+# "Does my Gmail archive old mail automatically?", "When does my account renew
+# automatically?": the person's own account or device does it, not Harbor.
+_ACTING_MY_SUBJECT = re.compile(rf"{_Q_LEAD}\s+(?:(?:do|does|is|are|will|would|can|could)\s+)?my\b", re.I)
 _REPLIES_Q = re.compile(
     r"^\W*(?:(?:so|and|hey\s+harbor|harbor)[,\s]+)*(?:will|do|does|can|could|would)\s+(?:you|u|harbor)\s+"
     r"(?:ever\s+|automatically\s+|just\s+|also\s+)*(?:reply|respond|answer|write\s+back)\s+(?:to\s+)?"
@@ -1092,7 +1095,9 @@ def own_question(prompt: str) -> str:
         return "replies"
     if _LEAVES_Q.search(text) and (text.endswith("?") or re.search(_Q_LEAD, text, re.I)):
         return "leaves"
-    if _ACTING_Q.search(text) and _ABOUT_HARBOR.search(text):
+    # _ABOUT_HARBOR (below) also takes the setup words: "account", "Gmail", "connect".
+    if _ACTING_Q.search(text) and (_ACTING_ABOUT_HARBOR.search(text) or (
+            _ABOUT_HARBOR.search(text) and not _ACTING_MY_SUBJECT.search(text))):
         return "acting"
     return ""
 

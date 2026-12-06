@@ -203,6 +203,8 @@ QUESTIONS = {
     "How much do you do on your own?": "acting",
     "Do you do anything about my deadlines on your own?": "acting",
     "What does Let Harbor act for me do?": "acting",
+    "What does act for me do?": "acting",
+    "do u do anything automatically?": "acting",
     "Will you reply to my emails for me?": "replies",
     "Does anything I type leave this Mac?": "leaves",
     "What's new in Harbor?": "whats_new",
@@ -229,6 +231,37 @@ def test_questions_about_harbor_acting_are_answered_by_its_own_report(synthetic,
 ])
 def test_requests_and_other_questions_are_not_taken(prompt):
     assert mo.own_question(prompt) == ""
+
+
+# What the person's own account, service or device does by itself is not a
+# question about Harbor acting. Every other wording keeps the reading it had.
+@pytest.mark.parametrize("prompt,kind", [
+    ("Does my Gmail archive old emails automatically?", ""),
+    ("Is my Google Drive syncing automatically?", ""),
+    ("When does my Netflix account renew automatically?", ""),
+    ("Do my bills get paid automatically from my account?", ""),
+    ("Does my phone connect to Wi-Fi automatically?", ""),
+    ("Will my Google Photos back up automatically?", ""),
+    ("Is my account connected automatically when I log in?", ""),
+    ("Do my Google Docs save automatically?", ""),
+    ("Can it act for me?", "acting"), ("Is acting for me on?", "acting"),
+    ("How much do you do on your own?", "acting"), ("do u do anything on your own?", "acting"),
+    ("Do you send emails automatically?", "acting"), ("Does Harbor do anything automatically?", "acting"),
+    ("Will you add reminders by yourself?", "acting"), ("What do you do without asking me?", "acting"),
+    ("What happens automatically once I connect Gmail?", "acting"),
+    ("Does your app do anything automatically?", "acting"),
+    ("Will it reply automatically after I sign in with Google?", "acting"),
+    ("Does connecting Gmail make you act on your own?", "acting"),
+    ("Does my Google calendar sync automatically with you?", "acting"),
+    ("What do you do automatically with my Gmail?", "acting"),
+    ("Does Harbor read my Gmail automatically?", "acting"),
+    ("Do my emails get answered by you automatically?", "acting"),
+    ("Is anything sent automatically?", ""), ("Does my Mac update automatically?", ""),
+    ("Once I grant permissions, does it work automatically?", ""),
+    ("Is my integration with Slack automatic?", ""), ("How do I make my Gmail sort automatically?", ""),
+])
+def test_an_own_account_doing_something_automatically_is_not_harbor_acting(prompt, kind):
+    assert mo.own_question(prompt) == kind
 
 
 def test_acting_answer_while_off_names_the_switch_no_daily_limit_and_never_sends(monkeypatch):
