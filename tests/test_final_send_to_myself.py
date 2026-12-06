@@ -127,6 +127,76 @@ def test_my_own_handle_sent_to_someone_else(text, names_self):
     assert self_send.user_names_self(text) is names_self
 
 
+@pytest.mark.parametrize("text, names_self", [
+    # Someone else written in lowercase right after "my number"/"to me": a
+    # family word, "my"/"the"/"a" and a person, or a possessive. These were all
+    # read as a send to the person, who then got the card addressed to themselves.
+    ("Text my number to mom", False),
+    ("Text my number to my wife", False),
+    ("Send my phone number to the plumber", False),
+    ("Text my number to my mom please", False),
+    ("Send my email address to my boss", False),
+    ("Text my cell number to a friend", False),
+    ("Send my number to the group", False),
+    ("Text my number to grandma", False),
+    ("Email my email address to the landlord", False),
+    ("Text my number to mom's phone", False),
+    ("text my number to dana's phone", False),
+    ("Send my number to everyone", False),
+    ("Text my number to my wife's phone", False),
+    ("Forward my email to our team", False),
+    ("Send my number to my coworkers", False),
+    ("Forward the invoice to my email to my wife", False),
+    ("Forward this to me to the team", False),
+    # A name typed in lowercase, alone after "my number to".
+    ("text my number to dana", False),
+    ("Send my email address to sarah", False),
+    ("Text my number to dana please", False),
+    ("text my cell number to jo for me", False),
+    ("Can you send my number to alex?", False),
+    # A lone word that says where or why is still the person.
+    ("Text my number to test", True),
+    ("Email my inbox to check", True),
+    ("Text my cell to confirm", True),
+    ("Forward my email to home", True),
+    ("Forward my email to gmail", True),
+    ("Email my inbox to review", True),
+    ("Send my email address to myself", True),
+    ("Text my number to me please", True),
+    # Unchanged: the person's own handles, a "to" that starts what the message
+    # is for, a later "to …" that is not right after it, and verbs that are also
+    # people words.
+    ("Text my number to Dana", False),
+    ("Text mom my number", False),
+    ("Text my number", True),
+    ("Text my number to remind me", True),
+    ("Text my cell to say I'm running late", True),
+    ("Forward my email to my inbox", True),
+    ("Send my email address to me", True),
+    ("Send my email address to my phone", True),
+    ("Forward my email to my work email", True),
+    ("Forward my email to work", True),
+    ("Send my email address to my iPad", True),
+    ("Send my email address to my other phone", True),
+    ("Text my number to my own phone", True),
+    ("Send my number to the same phone", True),
+    ("Text my number to test it", True),
+    ("Text my number to check it works", True),
+    ("Email my inbox to coach myself", True),
+    ("Text my number to man the booth", True),
+    ("Text my cell to partner up later", True),
+    ("Text my cell directions to the station", True),
+    ("Email my inbox the summary to the team", True),
+    ("Send me the notes to give to the team", True),
+    ("Send the notes to me to share with my wife", True),
+    ("Send the notes to me to give to the team", True),
+    ("Email myself the list for mom", True),
+    ("Text me the address to mom's party", True),
+])
+def test_someone_else_in_lowercase_is_not_me(text, names_self):
+    assert self_send.user_names_self(text) is names_self
+
+
 @pytest.fixture
 def world(monkeypatch):
     monkeypatch.setattr(imessage_tools, "_name_handles", {"dana": [DANA]})
