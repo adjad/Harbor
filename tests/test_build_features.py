@@ -21,16 +21,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def mac_bundle(tmp_path: Path, info: object = None, *, plist: bool = True) -> Path:
-    """A scratch Harbor.app layout; returns its Contents/Resources/backend/service."""
+    """A scratch Harbor.app layout; returns its Contents/Resources/backend/service.
+    `info` is what the build wrote in build_features.json beside the service's modules."""
     contents = tmp_path / "Harbor.app" / "Contents"
     service = contents / "Resources" / "backend" / "service"
     service.mkdir(parents=True)
     if plist:
         (contents / "Info.plist").write_bytes(b"<plist/>")
     if isinstance(info, str):
-        (contents / "Resources" / "build-info.json").write_text(info)
+        (service / build_features.FEATURES_FILE).write_text(info)
     elif info is not None:
-        (contents / "Resources" / "build-info.json").write_text(json.dumps(info))
+        (service / build_features.FEATURES_FILE).write_text(json.dumps(info))
     return service
 
 
@@ -57,8 +58,8 @@ def test_this_checkout_runs_with_whatsapp_on():
 
 
 @pytest.mark.parametrize("info, expected", [
-    (None, False),                                   # no build-info.json at all
-    ({"version": "0.0.0"}, False),                    # built without the flag (older builds too)
+    (None, False),                                   # no build_features.json at all (older builds too)
+    ({"version": "0.0.0"}, False),                    # built without the flag
     ({"whatsapp": False}, False),
     ({"whatsapp": "true"}, False),                    # only a real true counts
     ({"whatsapp": 1}, False),
@@ -66,7 +67,7 @@ def test_this_checkout_runs_with_whatsapp_on():
     (["whatsapp"], False),
     ({"whatsapp": True}, True),
 ])
-def test_a_packaged_mac_build_reads_only_its_build_info(tmp_path, info, expected):
+def test_a_packaged_mac_build_reads_only_its_own_features_file(tmp_path, info, expected):
     service = mac_bundle(tmp_path, info)
     assert build_features.packaged(service) is True
     assert build_features.decide_whatsapp(service, {}) is expected
@@ -75,12 +76,54 @@ def test_a_packaged_mac_build_reads_only_its_build_info(tmp_path, info, expected
     assert build_features.decide_whatsapp(service, {"HARBOR_WHATSAPP": "0"}) is expected
 
 
-def test_an_unreadable_build_info_is_off(tmp_path):
+def test_an_unreadable_features_file_is_off(tmp_path):
     service = mac_bundle(tmp_path, {"whatsapp": True})
-    info = service.parents[1] / "build-info.json"
+    info = service / build_features.FEATURES_FILE
     info.unlink()
     info.mkdir()                                      # a folder where the file should be
     assert build_features.decide_whatsapp(service, {"HARBOR_WHATSAPP": "1"}) is False
+
+
+def test_build_info_outside_the_backend_is_not_what_decides(tmp_path):
+    # The app's build-info.json says the same thing, but the service never reads it for this.
+    service = mac_bundle(tmp_path, {"whatsapp": False})
+    (service.parents[1] / "build-info.json").write_text(json.dumps({"whatsapp": True}))
+    assert build_features.decide_whatsapp(service, {}) is False
+    other = mac_bundle(tmp_path / "second", None)
+    (other.parents[1] / "build-info.json").write_text(json.dumps({"whatsapp": True}))
+    assert build_features.decide_whatsapp(other, {}) is False
+
+
+def test_a_packaged_build_opens_nothing_outside_its_backend_to_decide(tmp_path):
+    # The build's relocated smoke fails when the packaged backend opens a file of the bundle
+    # outside its own folder while it is imported, and this is read at import.
+    service = mac_bundle(tmp_path, {"whatsapp": True})
+    (service.parents[1] / "build-info.json").write_text(json.dumps({"whatsapp": True}))
+    child = textwrap.dedent("""
+        import json, os, sys
+        from pathlib import Path
+        from service import build_features
+        opened = []
+        watching = [False]
+        def audit(event, args):
+            if watching[0] and event in ("open", "os.listdir", "os.scandir") and isinstance(args[0], (str, bytes, os.PathLike)):
+                opened.append(os.fsdecode(args[0]))
+        sys.addaudithook(audit)
+        watching[0] = True
+        answer = build_features.decide_whatsapp(Path(sys.argv[1]), {})
+        watching[0] = False
+        print(json.dumps({"answer": answer, "opened": opened}))
+    """)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HARBOR_", "MOE_"))}
+    env.update({"PYTHONPATH": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1", "HARBOR_HOME": str(tmp_path / "home")})
+    done = subprocess.run([sys.executable, "-B", "-c", child, str(service)], env=env, text=True,
+                          capture_output=True, timeout=60)
+    assert done.returncode == 0, done.stderr[-2000:]
+    result = json.loads(done.stdout.strip().splitlines()[-1])
+    backend = service.parent.resolve()
+    assert result["answer"] is True
+    assert result["opened"], "the features file was never opened"
+    assert all(Path(path).resolve().is_relative_to(backend) for path in result["opened"]), result["opened"]
 
 
 def test_a_packaged_linux_build_has_no_key_so_it_is_off(tmp_path):

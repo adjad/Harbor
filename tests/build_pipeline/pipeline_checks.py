@@ -72,6 +72,7 @@ class PipelineTests(unittest.TestCase):
         (bundle / "Contents/Resources/backend/.venv/bin/python").symlink_to("python3")
         (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(p.plist(self.meta)))
         p.json_write(bundle / "Contents/Resources/build-info.json", self.meta)
+        p.write_build_features(bundle, self.meta)
         return bundle
 
     def engine_fixture(self, bundle):
@@ -2418,6 +2419,7 @@ print('external venv readable; private home and writes denied')
         info = json.loads((bundle / "Contents/Resources/build-info.json").read_text())
         shipped = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
         self.assertIs(info["whatsapp"], shipped["HarborWhatsAppEnabled"])
+        self.assertEqual(json.loads((bundle / p.BUILD_FEATURES_BUNDLE).read_text()), {"whatsapp": False})
 
     def test_with_whatsapp_turns_it_on_for_a_preview_only(self):
         for dirty, preview, allow_dirty in ((False, True, False), (True, True, False), (True, False, True)):
@@ -2487,6 +2489,20 @@ print('external venv readable; private home and writes denied')
                 with self.assertRaisesRegex(p.BuildError, message):
                     p.validate_structure(bundle, self.meta)
         p.json_write(info, self.meta)
+        # The service's own copy inside the backend must say the same.
+        features = bundle / p.BUILD_FEATURES_BUNDLE
+        self.assertEqual(json.loads(features.read_text()), {"whatsapp": True})
+        self.assertTrue(features.resolve().is_relative_to((bundle / "Contents/Resources/backend").resolve()))
+        for record in ({"whatsapp": False}, {}, {"whatsapp": "true"}, ["whatsapp"]):
+            with self.subTest(features=record):
+                p.json_write(features, record)
+                with self.assertRaisesRegex(p.BuildError, "build_features.json whatsapp"):
+                    p.validate_structure(bundle, self.meta)
+        features.unlink()
+        with self.assertRaisesRegex(p.BuildError, "Unreadable build_features.json"):
+            p.validate_structure(bundle, self.meta)
+        p.write_build_features(bundle, self.meta)
+        p.validate_structure(bundle, self.meta)
         plist_path.write_bytes(plistlib.dumps(p.plist(dict(self.meta, whatsapp=False))))
         with self.assertRaisesRegex(p.BuildError, "HarborWhatsAppEnabled"):
             p.validate_structure(bundle, self.meta)

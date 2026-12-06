@@ -673,10 +673,20 @@ def validate_google_oauth_client(bundle: Path, meta: dict) -> None:
         raise BuildError("Bundled Google OAuth client is not in canonical form")
 
 
+# The service's own copy of the switch, inside the backend (service/build_features.py reads it
+# when the service starts): a packaged backend reads nothing of the bundle outside its own folder
+# at import, which the relocated smoke enforces.
+BUILD_FEATURES_BUNDLE = "Contents/Resources/backend/service/build_features.json"
+
+
+def write_build_features(bundle: Path, meta: dict) -> None:
+    json_write(bundle / BUILD_FEATURES_BUNDLE, {"whatsapp": meta.get("whatsapp") is True})
+
+
 def validate_build_features(bundle: Path, meta: dict) -> None:
-    """build-info.json records "whatsapp" as a boolean that matches the build and Info.plist
-    (whose HarborWhatsAppEnabled validate_structure checks against plist(meta)); a build that is
-    not a preview or dirty never has it on."""
+    """build-info.json and the backend's build_features.json record "whatsapp" as a boolean that
+    matches the build and Info.plist (whose HarborWhatsAppEnabled validate_structure checks
+    against plist(meta)); a build that is not a preview or dirty never has it on."""
     if "whatsapp" not in meta:        # metadata from before the WhatsApp switch
         return
     expected = meta["whatsapp"]
@@ -690,6 +700,12 @@ def validate_build_features(bundle: Path, meta: dict) -> None:
         raise BuildError("Unreadable build-info.json") from None
     if not isinstance(info, dict) or info.get("whatsapp") is not expected:
         raise BuildError("build-info.json whatsapp does not match the build")
+    try:
+        features = json.loads((bundle / BUILD_FEATURES_BUNDLE).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise BuildError("Unreadable build_features.json in the backend") from None
+    if not isinstance(features, dict) or features.get("whatsapp") is not expected:
+        raise BuildError("The backend's build_features.json whatsapp does not match the build")
     shipped = plistlib.loads((bundle / "Contents/Info.plist").read_bytes()).get("HarborWhatsAppEnabled")
     if shipped is not expected:
         raise BuildError("Info.plist HarborWhatsAppEnabled does not match build-info.json")
@@ -933,6 +949,7 @@ def assemble(runner, binary, destination, meta, offline=False, engine_app=None, 
         except engine_licenses.LicenseError as exc:
             raise BuildError(str(exc)) from None
     json_write(resources / "build-info.json", meta)
+    write_build_features(bundle, meta)
     # Normalize modes before signing so umask does not change candidate archives.
     for path in bundle.rglob("*"):
         if not path.is_symlink():

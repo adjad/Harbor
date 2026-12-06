@@ -387,22 +387,28 @@ WhatsApp as off; rebuild without --with-whatsapp"). A builder who turns it on
 does so against the reading above and at the risk of the WhatsApp account it is
 used with.
 
-**What the build records.** Every Mac bundle has both keys, false unless the
+**What the build records.** Every Mac bundle has all three, false unless the
 flag was given, and structure validation checks that they agree:
 
 - `Contents/Info.plist` › `HarborWhatsAppEnabled` (Boolean), read by the app
   (`BuildFeatures.whatsApp` in `app/Sources/HarborApp/BuildFeatures.swift`).
-- `Contents/Resources/build-info.json` › `"whatsapp"` (true or false), read by
-  the service (`service/build_features.py`, `whatsapp_enabled()`).
+- `Contents/Resources/backend/service/build_features.json` › `"whatsapp"`
+  (true or false), read by the service (`service/build_features.py`,
+  `whatsapp_enabled()`). It sits inside the backend's own folder because the
+  service reads it while it is being imported, and a packaged backend opens
+  nothing else of the bundle then (the build's relocated smoke fails on any
+  such read).
+- `Contents/Resources/build-info.json` › `"whatsapp"` (true or false), the
+  build's record, which the release checks read.
 
 **How the service decides** (`service/build_features.py`):
 
-- In a packaged build, WhatsApp is on only if `build-info.json` has
-  `"whatsapp": true` (a JSON true; `"true"` or `1` do not count). A missing or
+- In a packaged build, WhatsApp is on only if `build_features.json` beside
+  the service's modules has `"whatsapp": true` (a JSON true; `"true"` or `1` do not count). A missing or
   unreadable file, or a missing key, means off, and `HARBOR_WHATSAPP` is
-  ignored. A packaged Linux build writes no such key, so it is off. If the
+  ignored. A packaged Linux build writes no such file, so it is off. If the
   layout cannot be probed (an error reading the folder), the build counts as
-  packaged with an unreadable `build-info.json`, so off; only a folder too
+  packaged with an unreadable file, so off; only a folder too
   shallow to be a bundle counts as a source checkout.
 - From a source checkout and in tests, WhatsApp is on unless the environment
   has `HARBOR_WHATSAPP=0`.
