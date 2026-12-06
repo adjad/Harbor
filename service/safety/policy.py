@@ -1166,8 +1166,16 @@ _SHELL_SECRET = [
     r"(?<![\w-])\.(?:docker/config\.json|kube/config)\b", r"\.omlx/settings\.json\b",
     r"\bengine/base/settings\.json\b",
     # The Linux secret stores _credential_roots lists.
-    r"(?<![\w-])\.(?:mozilla|password-store)(?![\w-])", r"\.config/(?:google-chrome|chromium)(?![\w-])",
-    r"\.local/share/keyrings(?![\w-])",
+    r"(?<![\w-])\.(?:mozilla|password-store|thunderbird)(?![\w-])",
+    r"\.config/(?:google-chrome|chromium|BraveSoftware|microsoft-edge)(?![\w-])",
+    r"\.local/share/(?:keyrings|kwalletd)(?![\w-])",
+    r"(?:~|\$HOME|\$\{HOME\}|/Users/[^/\s]+|/home/[^/\s]+)/snap/(?:firefox|chromium)(?![\w-])",
+    r"\.var/app/(?:org\.mozilla\.(?:firefox|Thunderbird)|com\.google\.Chrome|org\.chromium\.Chromium"
+    r"|com\.brave\.Browser|com\.microsoft\.Edge)(?![\w.-])",
+    # git's credential store, and another agent's sign-in in home (a project's own .claude
+    # folder is not one).
+    r"\.config/git/credentials(?![\w-])",
+    r"(?:~|\$HOME|\$\{HOME\}|/Users/[^/\s]+|/home/[^/\s]+)/\.claude(?:\.json)?(?![\w.-])",
 ]
 # The ~/.moe folder itself (not a file in it): moving or replacing it swaps
 # grants.json and access_mode.json without naming them (#409 audit). Any run
@@ -1661,6 +1669,72 @@ def _moe_glob_pass(form: str, dotglob: bool) -> str | None:
     return None
 
 
+# What _SHELL_SECRET and _SHELL_CODE_RUN name in home, segment by segment below it (casefolded),
+# for _home_glob_hit.
+_HOME_SECRET_GLOBS = tuple(tuple(place.split("/")) for place in (
+    ".ssh", ".aws", ".gnupg", ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".bash_history",
+    ".zsh_history", ".mozilla", ".thunderbird", ".password-store", ".claude", ".claude.json",
+    ".config/gh", ".config/gcloud", ".config/git/credentials", ".config/google-chrome", ".config/chromium",
+    ".config/bravesoftware", ".config/microsoft-edge", ".local/share/keyrings", ".local/share/kwalletd",
+    ".docker/config.json", ".kube/config", ".omlx/settings.json", "library/keychains",
+    "snap/firefox", "snap/chromium"))
+_HOME_CODE_RUN_GLOBS = tuple(tuple(place.split("/")) for place in (
+    *_SHELL_STARTUP_FILES, ".gitconfig", ".vimrc", ".gvimrc", ".exrc", ".emacs", ".emacs.d", ".vim", ".nanorc",
+    "library/launchagents", "library/launchdaemons", "library/services", ".config/fish", ".config/git",
+    ".config/nvim", ".config/helix", ".local/bin", "bin"))
+_HOME_WORD = re.compile(r"(?:~|\$home|\$\{home\}|/users/[^/]+|/home/[^/]+)/")
+
+
+def _glob_keeps_a_name(segment: str) -> bool:
+    """Whether a path segment keeps a letter or digit of the name it spells (`.s?h`, `.a*`,
+    `.ssh`); `.*`, `.?*` or `[!.]*` keep none and could be any name."""
+    return any(char.isalnum() for char in re.sub(r"[*?]", "", _glob_brackets(segment)))
+
+
+def _home_glob_hit(form: str, places: tuple[tuple[str, ...], ...]) -> str | None:
+    """A wildcard path in home that the shell can expand to one of `places` (_HOME_SECRET_GLOBS,
+    _HOME_CODE_RUN_GLOBS): `~/.s?h/id_rsa`, `$HOME/.{ssh,aws}`, `~/.zsh_hist*`,
+    `~/Library/LaunchAg?nts/`. The literal patterns read names only as written.
+
+    Narrow on purpose: only a path that starts at home (`~`, `$HOME`, /Users/<name>,
+    /home/<name>), and every wildcard segment that matches must keep part of the name, so
+    `~/.*`, `~/.config/*` and relative wildcards are left to the rules that read them already.
+    shell_secret_hit skips it for a command that only lists (_only_lists), as it does the
+    folder rule: `ls ~/.m*` reads names, not a key. Case does not matter, braces are expanded,
+    `[...]` is any one character and `*`/`?` do not match a leading dot unless dotglob is on,
+    as in _moe_glob_hit."""
+    import posixpath
+    dotglob = bool(_SHELL_DOTGLOB.search(form))
+    budget = _GLOB_BUDGET
+    for word in _SHELL_WORD_BREAK.split(form.casefold()):
+        if not any(mark in word for mark in "*?[{}"):
+            continue
+        word = _glob_unbalanced(word)
+        expanded = _brace_options(word, budget) if budget > 0 and len(word) <= _GLOB_WORD_CHARS else None
+        if expanded is None:
+            # Too big to expand: each brace group may be any text.
+            for _ in range(8):
+                word, found = _GLOB_BRACE.subn(_GLOB_ANY, word)
+                if not found:
+                    break
+            options = [word]
+        else:
+            options, spent = expanded
+            budget -= spent
+        for option in options:
+            for spelling in dict.fromkeys((option, posixpath.normpath(option))):
+                if not (home := _HOME_WORD.match(spelling)):
+                    continue
+                parts = [part for part in spelling[home.end():].split("/")[:3] if part not in ("", ".")]
+                keeps = [_glob_keeps_a_name(part) for part in parts]
+                for place in places:
+                    if len(parts) >= len(place) and all(
+                            keep and _glob_segment_matches(name, part, dotglob)
+                            for name, part, keep in zip(place, parts, keeps)):
+                        return word.replace(_GLOB_ANY, "…")[:60]
+    return None
+
+
 def shell_secret_hit(args: dict) -> str | None:
     """The credential location a shell-category call names, or None."""
     cmd = str(args.get("cmd") or "")
@@ -1668,7 +1742,7 @@ def shell_secret_hit(args: dict) -> str | None:
 
     def hit_in(form: str) -> str | None:
         return (_first_match(_SHELL_SECRET, form) or _moe_glob_hit(form)
-                or (_moe_folder_hit(form) if folder else None))
+                or ((_moe_folder_hit(form) or _home_glob_hit(form, _HOME_SECRET_GLOBS)) if folder else None))
 
     if not args.get("script") and len(cmd) <= SHELL_TEXT_LIMIT:
         if read_only_shell_argv(cmd) is not None:
@@ -1720,6 +1794,8 @@ def shell_code_exec_hit(args: dict) -> str | None:
         for pattern in _SHELL_CODE_RUN:
             if (m := pattern.search(form)):
                 return m.group(0).strip(" >\"'")
+        if (hit := _home_glob_hit(form, _HOME_CODE_RUN_GLOBS)):
+            return hit
     return None
 
 
