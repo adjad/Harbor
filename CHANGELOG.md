@@ -12,6 +12,8 @@ All notable changes to Harbor are documented here.
 - **Privacy policy, terms and third-party notices**: [PRIVACY.md](PRIVACY.md), [TERMS.md](TERMS.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), plus a NOTICE file, [SUPPORT.md](SUPPORT.md) and a code of conduct. Records of where Harbor stands under the EU AI Act and export rules are in [docs/ai-act.md](docs/ai-act.md) and [docs/export-compliance.md](docs/export-compliance.md).
 
 ### Fixed
+- After a turn that only read your mail or messages, Ask now checks a few more ways of saying Harbor sent something in this chat, such as "It was sent just now", "sent a moment ago", "sent by Mail" or "sent earlier in this chat", and still keeps what the read showed, such as "sent to Sam 5 minutes ago" or "sent by Dana on March 3".
+- To-dos from Notes that you finished or cleared before this update stay finished as long as your notes have not changed since. To-dos you had added to Day from a note may show once more.
 - **Encrypted vault: Turn On now works on the builds Harbor ships.** The vault key could not be saved, so turning the vault on always failed. The key is now kept in your login keychain, trusted only for Harbor.
 - Encrypted vault: Turn On no longer fails with "you don't have permission to view .Spotlight-V100". Harbor now leaves alone the folders macOS keeps for itself on the new vault volume, and says what went wrong in plain words.
 - With the encrypted vault on, the built-in engine's log, prompt cache, settings and key are now kept inside the vault; only the downloaded models stay outside. A vault turned on by an older build is brought in line the next time Harbor starts.
@@ -523,9 +525,6 @@ All notable changes to Harbor are documented here.
 
 ### Removed
 - **Skins and the water decal** are gone, and Settings › General no longer has a Look card. Harbor has one look again, the black and white it had before 0.1.9. A skin or decal you had chosen is ignored.
-- To-dos from Notes that you had finished or cleared before this update stay finished: their marks are carried over to the new way Harbor names them. To-dos you had added to Day from a note may show once more.
-- A Calendar add that an older Harbor left unsure whether it saved is no longer tried again, so the event can't be added twice.
-- After only reading, Ask no longer lets "It was sent just now" or "sent a moment ago by Mail" stand as if Harbor had sent something in this chat.
 
 ## [0.1.10] - 2026-12-04
 
