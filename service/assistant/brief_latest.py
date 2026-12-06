@@ -14,11 +14,15 @@ Rules:
   syncing" hold-back, so the app never shows a hold-back as the day's summary.
 - Days are the local date the run belongs to, as the scheduler names them.
 - Recording is best-effort: a failed write never fails the brief.
+- IMPORTANT: a brief composed across a "Disconnect & erase" is not kept. A
+  composer takes generation() before it reads its sources and passes it to
+  record(); clear() moves the generation, so that record() writes nothing.
 """
 from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import traceback
 from datetime import date, datetime
@@ -27,6 +31,14 @@ from service.paths import MOE_DIR
 
 _PATH = MOE_DIR / "cache" / "daily_brief_latest.json"
 _KEEP_DAYS = 2
+# Moved by every clear(); a record() for an older one writes nothing.
+_generation = 0
+_lock = threading.Lock()
+
+
+def generation() -> int:
+    """Take this before reading a brief's sources; pass it to record()."""
+    return _generation
 
 
 def today() -> str:
@@ -54,27 +66,32 @@ def _load() -> dict[str, dict]:
 
 
 def record(text: str, part_of_day: str, *, trace_id: str | None = None,
-           day: str | None = None, now: float | None = None) -> None:
-    """Keep `text` as `day`'s latest composed brief."""
+           day: str | None = None, now: float | None = None,
+           generation: int | None = None) -> None:
+    """Keep `text` as `day`'s latest composed brief. With `generation` (taken before
+    its sources were read), nothing is written if an erase has happened since."""
     if not text.strip():
         return
     day = day or today()
     if not _valid_day(day):
         return
-    entries = _load()
-    entries[day] = {"text": text, "part_of_day": part_of_day if part_of_day in ("morning", "evening") else "",
-                    "trace_id": trace_id or "", "composed_at": time.time() if now is None else now}
-    kept = dict(sorted(entries.items(), reverse=True)[:_KEEP_DAYS])
-    try:
-        _PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        tmp = _PATH.with_suffix(".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as handle:
-            handle.write(json.dumps(kept))
-        os.chmod(tmp, 0o600)
-        tmp.replace(_PATH)
-    except OSError:
-        traceback.print_exc()
+    with _lock:
+        if generation is not None and generation != _generation:
+            return
+        entries = _load()
+        entries[day] = {"text": text, "part_of_day": part_of_day if part_of_day in ("morning", "evening") else "",
+                        "trace_id": trace_id or "", "composed_at": time.time() if now is None else now}
+        kept = dict(sorted(entries.items(), reverse=True)[:_KEEP_DAYS])
+        try:
+            _PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            tmp = _PATH.with_suffix(".tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as handle:
+                handle.write(json.dumps(kept))
+            os.chmod(tmp, 0o600)
+            tmp.replace(_PATH)
+        except OSError:
+            traceback.print_exc()
 
 
 def latest(day: str) -> dict | None:
@@ -89,8 +106,12 @@ def clear() -> bool:
     """Delete every saved brief (both days, and a half-written copy). A brief is
     composed from the combined inbox and cannot be attributed to one account, so
     "Disconnect & erase" withdraws all of them. True when a file was removed;
-    an OSError propagates so the caller can report the erase as incomplete."""
-    had = _PATH.exists()
-    _PATH.unlink(missing_ok=True)
-    _PATH.with_suffix(".tmp").unlink(missing_ok=True)
+    an OSError propagates so the caller can report the erase as incomplete.
+    A brief still being composed from before this is not kept (generation())."""
+    global _generation
+    with _lock:
+        _generation += 1
+        had = _PATH.exists()
+        _PATH.unlink(missing_ok=True)
+        _PATH.with_suffix(".tmp").unlink(missing_ok=True)
     return had

@@ -2364,16 +2364,20 @@ async def run_scheduled_brief(part_of_day: str, day: str | None = None,
     key = f"daily_brief:{day}:{part_of_day}" + (f":{revision}" if revision else "")
     if assistant_store.event_by_key(key):
         return True
+    from service.assistant import brief_latest
+    started = brief_latest.generation()
     sections = await _sections(part_of_day)
     if not sections.get("READY") or not sections.get("FULL", "").strip():
         return False
+    if brief_latest.generation() != started:
+        return False   # an account was erased while this read its mail: compose again
     if abort is not None and abort():
         return None
     from service.assistant.hub import hub
     from service import diagnostics
     try:
-        from service.assistant import brief_latest
-        brief_latest.record(sections["FULL"], part_of_day, trace_id=diagnostics.current_id(), day=day)
+        brief_latest.record(sections["FULL"], part_of_day, trace_id=diagnostics.current_id(), day=day,
+                            generation=started)
     except Exception:  # noqa: BLE001 — keeping a copy never stops the brief
         traceback.print_exc()
     event = {

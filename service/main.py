@@ -5057,8 +5057,10 @@ async def assistant_daily_summary(body: dict[str, Any] | None = None) -> dict[st
     """
     from service.assistant.brief import _SOURCE_WAIT_S, _sections
     from service.assistant.sync_status import ensure_daily_sources
+    from service.assistant import brief_latest
     from datetime import datetime as _dt
     part = "morning" if _dt.now().hour < 12 else "evening"
+    started = brief_latest.generation()   # an erase from here on keeps this brief off disk
     # The user is waiting on this, so a scheduled Daily Summary run (and other
     # background work) stands aside instead of reading the same sources at once.
     idle.begin_foreground()
@@ -5080,8 +5082,7 @@ async def assistant_daily_summary(body: dict[str, Any] | None = None) -> dict[st
         store.add_turn(sid, "user", "Daily summary")
         store.add_turn(sid, "assistant", text)
         try:
-            from service.assistant import brief_latest
-            brief_latest.record(text, part)
+            brief_latest.record(text, part, generation=started)
         except Exception:  # noqa: BLE001 — keeping a copy never fails the button
             import traceback
             traceback.print_exc()
