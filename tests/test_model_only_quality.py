@@ -18,6 +18,7 @@ from service.agent import loop
 from service.router.model_led import DISCOVERY_TOOL, fresh_personal_obligation
 from tests.test_model_led_integration import Approval, ScriptedClient, call, run  # noqa: F401
 from tests.test_model_led_integration import synthetic  # noqa: F401  (fixture)
+from tests.test_model_led_entrypoint import endpoint  # noqa: F401  (fixture)
 
 
 @pytest.fixture(autouse=True)
@@ -877,6 +878,23 @@ def test_a_bare_follow_up_to_a_tool_answer_keeps_its_tools(prompt):
                                     "Why is the sky blue?", "How many ounces are in a cup?"])
 def test_a_full_question_after_a_tool_answer_is_still_knowledge(prompt):
     assert mo.knowledge_question(prompt, last_tools="get_upcoming")
+
+
+# The same at /agent: the chat's last answer came from get_upcoming, so "What is
+# the address?" keeps its tools instead of one tool-free knowledge step.
+@pytest.mark.parametrize("digest, prompt, direct", [
+    ("get_upcoming", "What is the address?", False), ("get_upcoming", "What are the dates?", False),
+    (None, "What is the address?", True), ("get_upcoming", "What is the speed of light?", True),
+])
+def test_the_agent_turn_reads_the_last_answers_tools(endpoint, monkeypatch, digest, prompt, direct):  # noqa: F811
+    monkeypatch.delenv("HARBOR_MODEL_ONLY", raising=False)
+    sid = endpoint.store.create_session()
+    endpoint.store.add_turn(sid, "user", "What's on my calendar Friday?")
+    endpoint.store.add_turn(sid, "assistant", "Friday: Workshop at 14:00 at the Harbor Street Hall.",
+                            tool_digest=digest)
+    endpoint.request(prompt, sid)
+    sent = endpoint.agent_calls[-1]
+    assert sent["ask_quality"] and sent["ask_direct"] is direct
 
 
 def test_google_connect_how_to_is_a_capability_answer():
