@@ -793,6 +793,79 @@ def test_other_list_and_to_do_lookups_keep_their_matches(q, found, missing):
         assert body not in out, (q, body)
 
 
+# Accents: a word typed without them ("cafe", "resume") got a confident miss for a
+# note titled "Café ideas" or "Résumé", and a query typed with one missed the same
+# word stored decomposed (NFD). Latin accents are now ignored on both sides.
+ACCENT_NOTES = ((NOW, "Café ideas", "Home", "flat white"),
+                (NOW - 5, "Résumé", "Work", "update experience"),
+                (NOW - 10, "José birthday", "Home", "gift"),
+                (NOW - 15, "Naïve plan", "Home", "steps"),
+                (NOW - 20, "Groceries", "Home", "milk eggs rice"))
+
+
+@pytest.mark.parametrize("q,title", [
+    ("cafe", "Café ideas"), ("Cafe ideas", "Café ideas"), ("cafes", "Café ideas"),
+    ("resume", "Résumé"), ("update resume", "Résumé"), ("resumé", "Résumé"),
+    ("jose", "José birthday"), ("jose birthday gift", "José birthday"), ("naive", "Naïve plan"),
+    # Unchanged: a query typed with the accent, and words without one.
+    ("café", "Café ideas"), ("résumé", "Résumé"), ("résumés", "Résumé"),
+    ("josé", "José birthday"), ("naïve", "Naïve plan"), ("ideas", "Café ideas"),
+    ("Café list", "Café ideas"),
+])
+def test_accents_do_not_decide_a_strict_match(q, title):
+    load(*ACCENT_NOTES)
+    out = search(query=q, strict=True)
+    assert f"Title: {title}" in out and "Groceries" not in out
+
+
+@pytest.mark.parametrize("q", ["cafeteria", "caf", "border", "order", "milks"])
+def test_accent_folding_does_not_widen_a_word(q):
+    load(*ACCENT_NOTES, (NOW - 25, "Errands", "Home", "post the order form"))
+    out = search(query=q, strict=True)
+    assert "flat white" not in out and "update experience" not in out
+    assert ("post the order form" in out) == (q == "order")
+
+
+def test_a_composed_accent_meets_a_decomposed_one():
+    decomposed = "Cafe\u0301 list"
+    assert notes_tools.all_terms_match(["café"], "x", "", decomposed)
+    assert notes_tools.all_terms_match(["cafe"], "x", "", decomposed)
+    assert notes_tools.all_terms_match(["cafe\u0301"], "x", "", "Café list")
+    assert not notes_tools.all_terms_match(["cafe"], "x", "", "cafeteria")
+
+
+def test_memory_strict_lookup_ignores_accents_too():
+    from service.memory.retrieval import all_terms_match
+    assert all_terms_match("cafe", "Meet at the Café on Main")
+    assert all_terms_match("café", "Meet at the cafe on Main")
+    assert not all_terms_match("cafe", "Meet at the cafeteria")
+
+
+# A capital dotted I ("İ") casefolds to "i" plus a combining dot, so the query side
+# reads "İstanbul" as the word "stanbul". The text must still offer that reading,
+# or folding the text alone turns a match into a confident miss.
+DOTTED_I_NOTES = ((NOW, "İstanbul trip", "Travel", "ferry times"),
+                  (NOW - 5, "İzmir", "Travel", "trip hotel list"),
+                  (NOW - 10, "Groceries", "Home", "milk eggs rice"))
+
+
+@pytest.mark.parametrize("q,title", [
+    ("İstanbul", "İstanbul trip"), ("İstanbul trip", "İstanbul trip"), ("istanbul", "İstanbul trip"),
+    ("İzmir", "İzmir"), ("İzmir trip", "İzmir"), ("izmir hotel", "İzmir"),
+])
+def test_a_dotted_capital_i_still_matches(q, title):
+    load(*DOTTED_I_NOTES)
+    out = search(query=q, strict=True)
+    assert f"Title: {title}" in out and "Groceries" not in out
+
+
+def test_memory_strict_lookup_keeps_a_dotted_capital_i():
+    from service.memory.retrieval import all_terms_match
+    assert all_terms_match("İzmir", "Flight to İzmir on Friday")
+    assert all_terms_match("İzmir trip", "Trip to İzmir in May")
+    assert not all_terms_match("İzmir", "Flight to Ankara on Friday")
+
+
 def test_cjk_terms_keep_substring_matching():
     load((NOW, "订单", "", "我的订单号 12345"), RECENT_GROCERY)
     assert "我的订单号" in search(query="订单", strict=True)

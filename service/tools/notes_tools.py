@@ -13,6 +13,7 @@ import hashlib
 import re
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
 from types import MappingProxyType
@@ -544,29 +545,50 @@ def stem_keys(word: str) -> frozenset[str]:
     return frozenset(_end(k) for k in out)
 
 
+# A Latin letter with an accent, mapped to the letter without it ("é" -> "e"). Only
+# Latin: a Japanese voiced mark or a Hangul syllable is part of the letter itself.
+_LATIN_FOLD = {i: unicodedata.normalize("NFD", chr(i))[0]
+               for i in (*range(0xC0, 0x250), *range(0x1E00, 0x1F00))
+               if unicodedata.normalize("NFD", chr(i))[0] != chr(i)}
+
+
+def _fold(text: str) -> str:
+    """Casefolded without Latin accents, so "cafe" meets "Café" and a composed "é"
+    meets a decomposed one (e + U+0301)."""
+    return unicodedata.normalize("NFC", text).translate(_LATIN_FOLD).casefold()
+
+
+def _term_in(term: str, keys: set[str]) -> bool:
+    parts = re.split(r"[-\u2010\u2011]", term)
+    if len(parts) > 1:
+        # A hyphenated query word: its joined spelling, or every part.
+        return bool(stem_keys("".join(parts)) & keys or all(stem_keys(p) & keys for p in parts if p))
+    return bool(stem_keys(term) & keys)
+
+
 def all_terms_match(terms: list[str], *texts: str) -> bool:
-    hay = " ".join(texts).casefold()
+    # The text as casefolded and as folded: a term matches either. Folding only adds
+    # matches ("cafe" meets "Caf\u00e9"); the casefolded reading keeps the ones the query
+    # tokenizer relies on ("\u0130zmir" reads as "zmir" on both sides).
+    text = " ".join(texts)
+    hays = tuple(dict.fromkeys((text.casefold(), _fold(text))))
     keys: set[str] | None = None
     for term in terms:
-        if _has_cjk(term):
+        forms = tuple(dict.fromkeys((term, _fold(term))))
+        if any(_has_cjk(f) for f in forms):
             # No word boundaries in CJK: the old substring behaviour is the right one.
-            if term not in hay:
+            if not any(f in hay for f in forms for hay in hays):
                 return False
             continue
         if keys is None:
             keys = set()
-            for w in re.findall(r"\w+", hay):
-                keys |= stem_keys(w)
-            # "Wi-Fi" in a note is also the word "wifi".
-            for m in re.finditer(r"\w+(?:[-\u2010\u2011]\w+)+", hay):
-                keys |= stem_keys(re.sub(r"[-\u2010\u2011]", "", m.group()))
-        parts = re.split(r"[-\u2010\u2011]", term)
-        if len(parts) > 1:
-            # A hyphenated query word: its joined spelling, or every part.
-            if not (stem_keys("".join(parts)) & keys
-                    or all(stem_keys(p) & keys for p in parts if p)):
-                return False
-        elif not (stem_keys(term) & keys):
+            for hay in hays:
+                for w in re.findall(r"\w+", hay):
+                    keys |= stem_keys(w)
+                # "Wi-Fi" in a note is also the word "wifi".
+                for m in re.finditer(r"\w+(?:[-\u2010\u2011]\w+)+", hay):
+                    keys |= stem_keys(re.sub(r"[-\u2010\u2011]", "", m.group()))
+        if not any(_term_in(f, keys) for f in forms):
             return False
     return True
 
