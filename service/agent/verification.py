@@ -13,6 +13,15 @@ import re
 # you by Dana.", "…was delivered at 9:02 PM"), not that Harbor sent one.
 _REPORTED_FACT = (r"\*{0,2}\s+(?:to\s+(?:you|us)\s+)?"
                   r"(?:(?:by(?!\s+(?:me|harbor)\b)|from|on|at|in|last|yesterday|earlier|today|around|about)\b|\d)")
+# After a read and no send, a passive "was sent/delivered" that dates it or says
+# what someone did next reports what the read found: "Your email was sent to the
+# landlord yesterday.", "…was delivered and Dana read it at 9:14 PM."
+_READ_REPORT = re.compile(
+    r"\b(?:yesterday|ago|earlier|last\s+(?:night|week|month|year|\w+day)"
+    r"|on\s+(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|january|february|march|april|may|june|july"
+    r"|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec))\b"
+    r"|(?:(?-i:\b[A-Z])\w+|\b(?:she|he|they|who))\s+(?:replied|responded|answered|wrote\s+back|read\s+it|opened\s+it)\b"
+    r"|\bby\s+(?:(?!harbor\b)(?-i:[A-Z])\w+|(?:your|his|her|their)\s+\w+)", re.I)
 # "I've scheduled it for noon" after one of these is the booking itself.
 _CALENDAR_WRITES = frozenset({"add_calendar_event", "update_event", "commit_private_meeting"})
 _MESSAGE_NOUN = r"\b(?:message|email|text|report|summary)\b"
@@ -27,6 +36,8 @@ def verify_delivery_claims(text: str, outcomes: list) -> str:
     }
     claims = set()
     scheduled_message = False
+    read_only = (any(outcome.effect == "read" and outcome.status == "succeeded" for _, outcome in outcomes)
+                 and not any(outcome.effect in {"sent", "scheduled", "drafted"} for _, outcome in outcomes))
     for line in text.splitlines():
         if line.lstrip().startswith(('>', '"', '`')):
             continue
@@ -44,11 +55,14 @@ def verify_delivery_claims(text: str, outcomes: list) -> str:
                 # "Scheduled at 9 PM" is how a scheduling claim reads, so only a
                 # sent/delivered sentence can be a report about someone else's mail.
                 reported = rf"(?!{_REPORTED_FACT})" if effect == "sent" else ""
-                if re.search(
-                    rf"^\s*(?:\*\*)?(?:(?:I(?:'ve| have)?\s+(?:successfully\s+)?{verb})|"
+                if claim := re.search(
+                    rf"^\s*(?:\*\*)?(?:(?P<i>I(?:'ve| have)?\s+(?:successfully\s+)?{verb})|"
                     rf"(?:(?:the|your|a)\s+)?(?:message|email|text|report|summary|draft)\s+"
                     rf"(?:(?:has been|was|is)\s+)?(?:successfully\s+)?{verb}\b{reported})\b",
                     sentence, re.I):
+                    if (effect == "sent" and read_only and not claim.group("i")
+                            and _READ_REPORT.search(sentence, claim.end())):
+                        continue
                     claims.add(effect)
                     if effect == "scheduled" and re.search(_MESSAGE_NOUN + r"|\bqueued\b", sentence, re.I):
                         scheduled_message = True

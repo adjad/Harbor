@@ -177,6 +177,51 @@ def test_a_scheduled_send_claim_without_its_receipt_is_still_replaced(text, outc
     assert 'haven\'t sent' in verify_delivery_claims(text, outcomes)
 
 
+# "Did my email to the landlord go through?": what a read of the mail found
+# about an earlier send, dated or with what someone did next, on a turn that
+# tried no send. With nothing read, or with a send tried, it is checked as before.
+_READ_REPORTS = [
+    'Your email was sent to the landlord yesterday.',
+    'It did. Your email was sent successfully to the landlord yesterday at 4:12 PM.',
+    'Your message was delivered and Dana read it at 9:14 PM.',
+    'The report was sent to your manager by Alex.',
+    'Your email was sent, and Dana replied an hour later.',
+    'Your email was sent to the landlord 2 days ago.', 'Your email was sent to Dana last Tuesday.',
+    'Your email was sent to the landlord on Monday.', 'Your message was delivered to Sam on November 3.',
+    'The email was forwarded to your team by your manager.', 'Your email was sent to Dana earlier this week.',
+    'Your text was delivered and Sam responded right away.', 'Your email was sent to Dana and she replied.',
+    'Your email was sent to the landlord, who opened it this morning.',
+]
+
+
+@pytest.mark.parametrize('text', _READ_REPORTS)
+def test_a_read_reporting_an_earlier_send_is_kept(text):
+    assert verify_delivery_claims(text, [_outcome('view_emails', 'read')]) == text
+    assert verify_delivery_claims(text, [_outcome('view_messages', 'read')]) == text
+
+
+@pytest.mark.parametrize('text', _READ_REPORTS)
+def test_the_same_report_without_a_read_or_beside_a_send_is_checked(text):
+    assert 'haven\'t sent' in verify_delivery_claims(text, [])
+    assert 'haven\'t sent' in verify_delivery_claims(text, [_outcome('view_emails', 'read', 'failed')])
+    assert 'haven\'t sent' in verify_delivery_claims(
+        text, [_outcome('view_emails', 'read'), _outcome('send_email', 'sent', 'failed')])
+    assert 'haven\'t sent' in verify_delivery_claims(
+        text, [_outcome('view_emails', 'read'), _outcome('schedule_send', 'scheduled', 'denied')])
+
+
+# A claim of this turn's send is checked after a read too.
+@pytest.mark.parametrize('text', [
+    'Your email was sent to Dana.', 'Your email has been sent to Dana.', 'Your message was sent to Sam at 3:15 PM.',
+    'The email was sent successfully.', 'Your email was sent to Dana by me.', 'Your email was sent to Dana by Harbor.',
+    'I sent your email to the landlord yesterday.', "I've sent the email to Dana.",
+    'Done — your message was sent to Sam.', 'Message delivered to Dad.', 'Your email was sent to Morgan at 3 PM.',
+    'Your message is scheduled at 9 PM.',
+])
+def test_a_send_claim_after_a_read_is_still_replaced(text):
+    assert 'haven\'t sent' in verify_delivery_claims(text, [_outcome('view_emails', 'read')])
+
+
 @pytest.mark.parametrize("tool_name,result", [
     ("get_upcoming", "Today is Monday. Nothing scheduled in tomorrow."),
     ("get_upcoming", "Today is Monday. Nothing scheduled in this week."),
