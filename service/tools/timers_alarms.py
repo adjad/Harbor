@@ -262,17 +262,23 @@ def _reset_started() -> bool:
     return bool(getattr(state, "sealed", False))
 
 
-def _next_daily(deadline: float, now: float) -> float:
+def _next_daily(deadline: float, now: float, hm: object = None) -> float:
     """The next moment after `now` when the clock reads what it read at `deadline`.
 
     Built from local wall-clock time, not deadline + 86400, so a 7:00 alarm is
-    still a 7:00 alarm the morning after the clocks change.
+    still a 7:00 alarm the morning after the clocks change. `hm` is the [hour,
+    minute] the alarm was set for: a 2:30 alarm rings at 3:30 on the night 2:30
+    does not exist, and read back from that deadline it would stay at 3:30.
     """
     import datetime as _dt
 
     at = _dt.datetime.fromtimestamp(deadline)
+    hour, minute = at.hour, at.minute
+    if (isinstance(hm, list) and len(hm) == 2 and all(type(v) is int for v in hm)
+            and 0 <= hm[0] <= 23 and 0 <= hm[1] <= 59):
+        hour, minute = hm
     nxt = _dt.datetime.fromtimestamp(now).replace(
-        hour=at.hour, minute=at.minute, second=0, microsecond=0)
+        hour=hour, minute=minute, second=0, microsecond=0)
     while nxt.timestamp() <= now:
         nxt += _dt.timedelta(days=1)
     return nxt.timestamp()
@@ -304,7 +310,7 @@ async def _fire(tid: str) -> None:
     if kind == "alarm" and entry.get("repeat"):
         # A daily alarm goes straight back in for tomorrow. Cancelling pops the
         # entry, so a cancelled one cannot come back through here.
-        _TIMERS[tid] = {**entry, "deadline": _next_daily(deadline, now)}
+        _TIMERS[tid] = {**entry, "deadline": _next_daily(deadline, now, entry.get("hm"))}
         _save()
         _arm(tid)
     else:
@@ -377,7 +383,7 @@ def rearm_all() -> None:
                 del _TIMERS[tid]
                 changed = True
                 continue
-            entry["deadline"] = _next_daily(deadline, now)
+            entry["deadline"] = _next_daily(deadline, now, entry.get("hm"))
             changed = True
         _arm(tid)
     if changed:
@@ -501,7 +507,7 @@ def _set_alarm(time: str, label: str = "", repeat_daily: bool = False) -> str:  
     tid = uuid.uuid4().hex[:8]
     _TIMERS[tid] = {"kind": "alarm", "label": label.strip(),
                     "deadline": when.timestamp(), "created": _clock.time(),
-                    "repeat": bool(repeat_daily)}
+                    "repeat": bool(repeat_daily), "hm": [hour, minute]}
     _save()
     _arm(tid)
     when_txt = when.strftime("%-I:%M %p on %A")

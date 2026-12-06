@@ -10,6 +10,7 @@ import asyncio
 import datetime as dt
 import inspect
 import json
+import os
 import time
 from types import SimpleNamespace
 
@@ -233,6 +234,64 @@ def test_next_daily_keeps_the_clock_time():
     for day in (dt.datetime(2026, 3, 7, 7, 0), dt.datetime(2026, 10, 31, 7, 0)):
         nxt = dt.datetime.fromtimestamp(ta._next_daily(day.timestamp(), day.timestamp() + 1))
         assert (nxt.date(), nxt.hour, nxt.minute) == (day.date() + dt.timedelta(days=1), 7, 0)
+
+
+@pytest.fixture
+def new_york():
+    previous = os.environ.get("TZ")
+    os.environ["TZ"] = "America/New_York"
+    time.tzset()
+    yield
+    if previous is None:
+        os.environ.pop("TZ", None)
+    else:
+        os.environ["TZ"] = previous
+    time.tzset()
+
+
+# 2:30 does not exist on 14 March 2027 in New York, so that day's ring is at 3:30. Read
+# back from that deadline the alarm stayed at 3:30 for good; the time it was set for
+# brings it back to 2:30 the next day.
+def test_a_daily_alarm_in_the_spring_forward_hour_comes_back_to_it(new_york):
+    deadline = dt.datetime(2027, 3, 13, 2, 30).timestamp()
+    rings = []
+    for _ in range(3):
+        deadline = ta._next_daily(deadline, deadline + 1, [2, 30])
+        rings.append(dt.datetime.fromtimestamp(deadline))
+    assert [(r.month, r.day, r.hour, r.minute) for r in rings] == [
+        (3, 14, 3, 30), (3, 15, 2, 30), (3, 16, 2, 30)]
+    # An entry saved before the time was kept still rolls on from its deadline.
+    seven = dt.datetime(2027, 3, 20, 7, 0).timestamp()
+    for hm in (None, [25, 0], ["7", "0"], [7]):
+        nxt = dt.datetime.fromtimestamp(ta._next_daily(seven, seven + 1, hm))
+        assert (nxt.day, nxt.hour, nxt.minute) == (21, 7, 0), hm
+
+
+def test_a_daily_alarm_keeps_the_time_it_was_set_for(fired):
+    out = ta._set_alarm("7:15am", "Shift", True)
+    assert out.startswith("Alarm set for 7:15 AM")
+    (tid,) = ta._TIMERS
+    assert ta._TIMERS[tid]["hm"] == [7, 15] and _saved()[tid]["hm"] == [7, 15]
+
+    async def go():
+        # A ring rolls on to the time it was set for, not its deadline's clock.
+        first = time.time() + 0.2
+        at = dt.datetime.fromtimestamp(first)
+        hm = [(at.hour + 2) % 24, (at.minute + 7) % 60]
+        ta._TIMERS["a1"] = {"kind": "alarm", "label": "Up", "deadline": first,
+                            "created": time.time(), "repeat": True, "hm": hm}
+        ta._arm("a1")
+        assert await _until(lambda: fired)
+        await _settle()
+        nxt = dt.datetime.fromtimestamp(ta._TIMERS["a1"]["deadline"])
+        assert [nxt.hour, nxt.minute] == hm and _saved()["a1"]["hm"] == hm
+        # So does one rolled forward at startup.
+        ta._TIMERS["a2"] = _entry("alarm", 7200, label="Late", repeat=True, hm=hm)
+        ta.rearm_all()
+        nxt = dt.datetime.fromtimestamp(ta._TIMERS["a2"]["deadline"])
+        assert [nxt.hour, nxt.minute] == hm and _saved()["a2"]["hm"] == hm
+        await _run("manage_timers", action="cancel_all")
+    asyncio.run(go())
 
 
 def test_startup_arms_what_is_still_due_and_drops_the_rest_silently(fired):
