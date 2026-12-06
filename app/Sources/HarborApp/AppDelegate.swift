@@ -123,6 +123,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hoverIntent = HoverIntent()
     // A window refit is already waiting for the next run-loop turn (model.onResize).
     private var resizeQueued = false
+    // Something asked for a refit (model.onResize) since the window was last
+    // measured. A refit made at once (model.onResizeNow) answers every ask
+    // before it, so the waiting one then has nothing left to do.
+    private var resizeAsked = false
     private var hoverDwell: DispatchWorkItem?
     private var hoverMonitors: [Any] = []
     // The menu-bar icon carries the bar's status where no bar is drawn
@@ -416,6 +420,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // read only on open, the first open drew Ask empty and the
                 // questions arrived a moment later, pushing the panel taller.
                 Task { await AskSuggestions.shared.refresh() }
+                // The same for the rest of what a first open reads: the starters'
+                // sources, name and goal, the memory-review count under Ask, and
+                // (once per launch, a few seconds on) the switches Settings opens
+                // on. Each is read again on open; this only means the first open
+                // draws them at once instead of a round trip later. The starters
+                // only while the panel is closed: their read briefly drops the
+                // goal starter until the cloud answer is back, which an open Ask
+                // would show as a row leaving and coming back.
+                if self.model.collapsed { self.model.refreshStarters(today: self.todayModel) }
+                Task { await MemoryReviewCount.shared.refresh() }
+                self.settingsLoader.warmUp()
                 StageMode.shared.pushIfOn()    // the service keeps Demo mode in memory only
                 Task { @MainActor [weak self] in
                     guard let self else { return }
@@ -2127,15 +2142,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the whole panel out to measure it, and one state change can ask
         // several times (a streamed flush asks, and so does the height change
         // it causes).
+        //
+        // A tab switch asks both ways: the tab's didSet queues a fit, and the
+        // strip refits at once (OverlayView.selectTab) in the same turn. Each fit
+        // lays the whole panel out and measures it, so the queued one, asked
+        // before that measure, is skipped; anything asked after it (the new
+        // page's height landing) still fits on the queued turn.
         model.onResize = { [weak self] in
-            guard let self, !self.resizeQueued else { return }
+            guard let self else { return }
+            self.resizeAsked = true
+            guard !self.resizeQueued else { return }
             self.resizeQueued = true
             DispatchQueue.main.async { [weak self] in
-                self?.resizeQueued = false
-                self?.panel?.resizeToFit()
+                guard let self else { return }
+                self.resizeQueued = false
+                guard self.resizeAsked else { return }
+                self.resizeAsked = false
+                self.panel?.resizeToFit()
             }
         }
-        model.onResizeNow = { [weak self] in self?.panel?.resizeToFit() }
+        model.onResizeNow = { [weak self] in
+            guard let self, let panel = self.panel else { return }
+            // Only a fit that measures answers the asks before it.
+            if panel.fits { self.resizeAsked = false }
+            panel.resizeToFit()
+        }
         model.requestExpand = { [weak self] in self?.expand() }
         model.permissionPage.comeBack = { [weak self] in self?.permissionPageComesBack() }
         model.requestCollapse = { [weak self] in

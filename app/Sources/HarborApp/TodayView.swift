@@ -919,7 +919,8 @@ final class TodayModel: ObservableObject {
         let started = nextRead()
         do {
             let data = try await request(components.string!)
-            let fingerprint = capturing ? nil : TodayPlanFingerprint.of(data)
+            var fingerprint: Data?
+            if !capturing { fingerprint = await Self.fingerprintOffMain(data) }
             // Nothing new since the plan on screen (for this day and zone, read by
             // this launch, published a moment ago): keep it, say nothing, redraw nothing.
             if !afterMutation, let fingerprint, fingerprint == planFingerprint, let shown = plan,
@@ -932,7 +933,7 @@ final class TodayModel: ObservableObject {
                 settleSuccess()
                 return
             }
-            let next = try JSONDecoder().decode(TodayPlan.self, from: data)
+            let next = try await Self.decodeOffMain(data)
             guard ticket == generation, selected == currentKey, !Task.isCancelled else { return }
             plan = next
             planFingerprint = fingerprint
@@ -987,6 +988,21 @@ final class TodayModel: ObservableObject {
         }
     }
 
+    /// A plan reply decoded off the main actor. A day's reply is large (the
+    /// workspace rides along), and the week prefetch decoding up to six of them
+    /// on the main actor, right as the Day page slid in, stalled the switch.
+    /// Throws what the decoder threw, so a reply that doesn't decode still
+    /// reads as a DecodingError.
+    nonisolated static func decodeOffMain(_ data: Data, priority: TaskPriority = .userInitiated) async throws -> TodayPlan {
+        try await Task.detached(priority: priority) { try JSONDecoder().decode(TodayPlan.self, from: data) }.value
+    }
+
+    /// TodayPlanFingerprint.of(data), worked out off the main actor for the same
+    /// reason: it parses the whole reply and writes it out again.
+    nonisolated static func fingerprintOffMain(_ data: Data, priority: TaskPriority = .userInitiated) async -> Data? {
+        await Task.detached(priority: priority) { TodayPlanFingerprint.of(data) }.value
+    }
+
     private func keep(_ plan: TodayPlan, fingerprint: Data?, for key: DayKey, started: Int) {
         guard plan.day == key.day, plan.timezone == key.zone else { return }
         if let kept = keptDays[key], kept.started > started { return }   // a newer read is kept already
@@ -1033,13 +1049,14 @@ final class TodayModel: ObservableObject {
             let epoch = keptEpoch
             let started = nextRead()
             guard let data = try? await request(components.string!),
-                  let read = try? JSONDecoder().decode(TodayPlan.self, from: data),
+                  let read = try? await Self.decodeOffMain(data, priority: .utility),
                   !Task.isCancelled, zone == timezone.identifier else { continue }
+            let fingerprint = await Self.fingerprintOffMain(data, priority: .utility)
             // A change the person made since the read began, or one still being
             // written, leaves it unkept; a read of that day begun later (the day
-            // was shown meanwhile) wins (`keep`).
-            guard epoch == keptEpoch, !busy else { continue }
-            keep(read, fingerprint: TodayPlanFingerprint.of(data), for: key, started: started)
+            // was shown meanwhile) wins (`keep`). Checked after the last wait.
+            guard !Task.isCancelled, zone == timezone.identifier, epoch == keptEpoch, !busy else { continue }
+            keep(read, fingerprint: fingerprint, for: key, started: started)
         }
     }
 
@@ -1055,11 +1072,13 @@ final class TodayModel: ObservableObject {
         let epoch = keptEpoch
         let started = nextRead()
         guard let data = try? await request(components.string!),
-              let read = try? JSONDecoder().decode(TodayPlan.self, from: data),
+              let read = try? await Self.decodeOffMain(data, priority: .utility),
               !Task.isCancelled, zone == timezone.identifier else { return }
+        let fingerprint = await Self.fingerprintOffMain(data, priority: .utility)
+        guard !Task.isCancelled, zone == timezone.identifier else { return }
         let before = dueTodayCount
         noteDueCount(read)
-        if epoch == keptEpoch, !busy { keep(read, fingerprint: TodayPlanFingerprint.of(data), for: key, started: started) }
+        if epoch == keptEpoch, !busy { keep(read, fingerprint: fingerprint, for: key, started: started) }
         if dueTodayCount != before { objectWillChange.send() }
     }
 

@@ -4,8 +4,9 @@ import Foundation
 // Ask's empty-state prompts built from the person's own data: the service's
 // /assistant/ask/suggestions answers with up to four questions, each offered only
 // when the cache behind it is recent enough to answer it (service/assistant/
-// ask_suggestions.py). Nothing is shown until the service has answered; an answer
-// with none leaves Ask's general starters (AskStarters) in place.
+// ask_suggestions.py). Nothing is shown until the service has answered (Ask keeps
+// the room for it meanwhile); an answer with none leaves Ask's general starters
+// (AskStarters) in place.
 
 enum AskSuggestionPrompts {
     static let limit = 4
@@ -40,6 +41,14 @@ enum AskSuggestionPrompts {
     static func shown(personal: [String]?, general: [String]) -> [String] {
         guard let personal else { return [] }
         return personal.isEmpty ? general : personal
+    }
+
+    /// What Ask lays out, unseen, while the service hasn't answered: the general
+    /// starters, so the grid already holds about the room its answer takes (two
+    /// rows of two) and the panel doesn't grow when the answer lands. Nothing once
+    /// it has answered.
+    static func placeholder(personal: [String]?, general: [String]) -> [String] {
+        personal == nil ? general : []
     }
 }
 

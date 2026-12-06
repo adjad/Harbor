@@ -712,6 +712,26 @@ final class OverlayModel: ObservableObject {
     @Published private(set) var starterPersonal = AskStarters.Personal()
     /// The name from Getting to know you, for the greeting over the starters.
     @Published private(set) var starterName = ""
+    /// Whether the last profile read had a name for the greeting, kept across
+    /// launches (a yes/no only, never the name), so the first open after launch
+    /// keeps the greeting's line while the name is read rather than pushing the
+    /// starters down when it arrives.
+    /// QA renders start without it, so a fixture never depends on an earlier run.
+    @Published private(set) var expectsGreeting = OverlayModel.rememberedGreeting {
+        didSet {
+            #if !HARBOR_NOTCH_QA
+            if expectsGreeting != oldValue { UserDefaults.standard.set(expectsGreeting, forKey: Self.greetingKey) }
+            #endif
+        }
+    }
+    private nonisolated static var rememberedGreeting: Bool {
+        #if HARBOR_NOTCH_QA
+        return false
+        #else
+        return UserDefaults.standard.bool(forKey: greetingKey)
+        #endif
+    }
+    nonisolated static let greetingKey = "harbor.askGreetingExpected"
     /// The profile's first goal, kept between opens so a reopened panel shows
     /// its starter at once while the profile is read again.
     private var profileGoal = ""
@@ -750,6 +770,9 @@ final class OverlayModel: ObservableObject {
         // on the old answer while /inference/cloud is read again.
         let cloudRequest = cloudUse.opened()
         updatePersonalStarters(today: today)
+        // What the chat window or an earlier open already learned, at once: the
+        // starters don't gain a source row a round trip after the panel opened.
+        if unreadableSources == nil, let known = StarterAccess.shared.unreadable { unreadableSources = known }
         Task { [weak self] in
             await StarterAccess.shared.refresh()
             guard let self, let unreadable = StarterAccess.shared.unreadable else { return }
@@ -758,6 +781,8 @@ final class OverlayModel: ObservableObject {
         Task { [weak self] in
             guard let self, let envelope = await self.client.profile() else { return }
             self.profileGoal = envelope.profile.goals.first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? ""
+            let named = AskStarters.greeting(name: envelope.profile.name) != nil
+            if self.expectsGreeting != named { self.expectsGreeting = named }
             if self.starterName != envelope.profile.name { self.starterName = envelope.profile.name }
             let personal = Self.withGoal(self.starterPersonal, self.profileGoal, cloudInUse: self.cloudUse.inUse)
             if personal != self.starterPersonal { self.starterPersonal = personal }
@@ -3460,11 +3485,13 @@ enum NotchWide {
         }
     }
 
-    /// The same for the live panel.
+    /// The same for the live panel. Brief's half asks the page itself
+    /// (NotchBriefView.drawsEngineBrief: the plan it draws, the held one
+    /// included), so the width matches what the page lays out on its first frame.
     @MainActor static func canShow(model: OverlayModel, today: TodayModel, canWiden: Bool) -> Bool {
         canShow(tab: model.tab,
                 covered: model.resetCard != nil || model.knowYou != nil || model.showingQuickSettings,
-                engineBrief: today.isShowingCurrentDay && today.currentPlan?.workspace?.proactive != nil,
+                engineBrief: NotchBriefView.drawsEngineBrief(today),
                 canWiden: canWiden)
     }
 
