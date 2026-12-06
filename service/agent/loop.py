@@ -2043,6 +2043,8 @@ def _merge_results(results: list[tuple[str, str]]) -> str:
     # queries) would otherwise get two identically-labelled sections. Every
     # distinct result goes in its block, and a retry that found something
     # replaces the empty first try ("No notes found.") rather than hiding behind it.
+    # An empty answer that names its own lookup ("No messages matching 'Sam'…"),
+    # or came after a find, is a separate lookup and stays.
     grouped: dict[str, list[str]] = {}
     for name, result in results:
         texts = grouped.setdefault(name, [])
@@ -2050,9 +2052,11 @@ def _merge_results(results: list[tuple[str, str]]) -> str:
             texts.append(text)
     blocks: list[str] = []
     for name, texts in grouped.items():
-        found = [text for text in texts if not _empty_read(name, text)]
+        found = [i for i, text in enumerate(texts) if not _empty_read(name, text)]
+        shown = [text for i, text in enumerate(texts)
+                 if not found or i in found or i > found[-1] or _NAMED_LOOKUP.search(text)]
         label = _SOURCE_LABELS.get(name, name)
-        blocks.append(f"**{label}:**\n" + "\n\n".join(found or texts))
+        blocks.append(f"**{label}:**\n" + "\n\n".join(shown))
     return "\n\n".join(blocks)
 
 
@@ -2061,6 +2065,8 @@ def _merge_results(results: list[tuple[str, str]]) -> str:
 # ("No meetings on Fridays.", "None of the results mention a date.") is not one.
 _EMPTY_READ_NOTICE = re.compile(
     r"\(?(?:no|nothing)\b[^\n]*\b(?:found|match\w*|results?)\b", re.I)
+# A quoted query in a notice: "No messages matching 'Sam'", "matching “Dana”".
+_NAMED_LOOKUP = re.compile(r"(?<!\w)['\"“‘]\w")
 
 
 def _empty_read(name: str, text: str) -> bool:

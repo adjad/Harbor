@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import pytest
+
 from service.agent.loop import _fit_tool_result
 from service.agent.result_filter import intent_for, shape_result
 from service.tools.email_tools import _email_body_block, _mail_line
@@ -426,3 +428,31 @@ def test_merged_fallback_keeps_a_read_that_only_starts_with_no():
                           ("web_search", "Example Gazette: the fair opens Saturday.")])
     assert "None of the results mention a date." in out
     assert "Example Gazette: the fair opens Saturday." in out
+
+
+_DANA_TEXTS = "Dana: Lunch at noon?\nDana: See you there."
+_NO_SAM = "No messages matching 'Sam' were found in the last 30 days."
+
+
+@pytest.mark.parametrize("results, expected", [
+    # Two people checked with one tool: the one with nothing still says so.
+    ([("view_messages", _DANA_TEXTS), ("view_messages", _NO_SAM)],
+     f"**From your messages:**\n{_DANA_TEXTS}\n\n{_NO_SAM}"),
+    ([("view_messages", _NO_SAM), ("view_messages", _DANA_TEXTS)],
+     f"**From your messages:**\n{_NO_SAM}\n\n{_DANA_TEXTS}"),
+    ([("view_emails", "No emails matching “Priya” were found in the recent mail."),
+      ("view_emails", "From: Dana\nSubject: Budget\nThe numbers are in.")],
+     "**From your email:**\nNo emails matching “Priya” were found in the recent mail.\n\n"
+     "From: Dana\nSubject: Budget\nThe numbers are in."),
+    # A second search after a find that came back empty is its own lookup.
+    ([("search_notes", "Title: Dentist\nTue 3 PM at the Elm Street office"), ("search_notes", "No notes found.")],
+     "**From your notes:**\nTitle: Dentist\nTue 3 PM at the Elm Street office\n\nNo notes found."),
+    # As before: a retry's empty first try goes, and a possessive is not a quoted query.
+    ([("search_notes", "No notes found."), ("search_notes", "Title: Dentist\nTue 3 PM at the Elm Street office")],
+     "**From your notes:**\nTitle: Dentist\nTue 3 PM at the Elm Street office"),
+    ([("search_notes", "No notes found in Sam's folder."), ("search_notes", "Title: Dentist\nTue 3 PM")],
+     "**From your notes:**\nTitle: Dentist\nTue 3 PM"),
+])
+def test_merged_fallback_keeps_a_separate_lookup_that_found_nothing(results, expected):
+    from service.agent.loop import _merge_results
+    assert _merge_results(results) == expected
