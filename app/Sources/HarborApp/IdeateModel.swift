@@ -94,10 +94,10 @@ final class IdeateModel: ObservableObject {
     /// A line to show under the tab's content (the service refused or did not answer).
     @Published private(set) var message: String?
 
-    /// The mode the next message is sent in; saved under `harbor.ideate.kind`.
-    @Published var kind: IdeateKind {
-        didSet { if persistsKind { UserDefaults.standard.set(kind.rawValue, forKey: IdeateKind.defaultsKey) } }
-    }
+    /// The mode the next message is sent in. In memory only: `harbor.ideate.kind` is the
+    /// "Ideate starts in" setting, which only Settings and setup write, so opening an idea or
+    /// an Ask hand-off never changes it. A new idea starts from the saved mode.
+    @Published var kind: IdeateKind
 
     private var events: [IdeateEvent] = []
     private var draft = ""
@@ -109,15 +109,13 @@ final class IdeateModel: ObservableObject {
     private var pollGeneration = 0
     private var pollFailures = 0
     private let networking: Bool
-    private let persistsKind: Bool
 
     /// How often a turn is polled, in nanoseconds: often enough that the reply grows smoothly.
     static let pollInterval: UInt64 = 330_000_000
 
     init() {
         networking = true
-        persistsKind = true
-        kind = IdeateKind(rawValue: UserDefaults.standard.string(forKey: IdeateKind.defaultsKey) ?? "") ?? .defaultKind
+        kind = QuaysidePersonaStore.ideateKind()
         // Settings or the Customize step chose a starting mode: the empty tab follows it.
         NotificationCenter.default.addObserver(forName: .harborWildcardTabsChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -131,7 +129,6 @@ final class IdeateModel: ObservableObject {
 
     private init(fixtureKind: IdeateKind) {
         networking = false
-        persistsKind = false
         kind = fixtureKind
     }
 
@@ -175,6 +172,7 @@ final class IdeateModel: ObservableObject {
     func newIdea() {
         guard !status.isActive else { return }
         reset(to: nil)
+        kind = QuaysidePersonaStore.ideateKind()
     }
 
     // MARK: Actions

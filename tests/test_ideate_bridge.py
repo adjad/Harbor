@@ -537,3 +537,20 @@ def test_ask_routes_with_its_conversation_in_mind():
     from pathlib import Path
     checks = (Path(__file__).resolve().parent / "IdeateRoutingChecks.swift").read_text()
     assert 'IdeateRoute.classify(text, askHasContext: true) == .ask, "in a conversation, stays in Ask' in checks
+
+
+# ------------------------------------------------- the starting mode and Recent ----
+
+def test_only_settings_write_the_ideate_starting_mode():
+    """"Ideate starts in" is the saved mode. The tab's working mode is in memory only, so
+    opening a Recent idea, a follow-up chip or an Ask hand-off never rewrites that setting;
+    a new idea starts from the saved mode again."""
+    ideate = _swift("IdeateModel.swift")
+    assert "UserDefaults.standard.set(" not in ideate
+    assert "persistsKind" not in ideate
+    new_idea = _swift_body(ideate, "func newIdea()")
+    assert "kind = QuaysidePersonaStore.ideateKind()" in new_idea
+    # Starting from the saved mode when the model is built.
+    init = _swift_body(ideate, "    init() {\n        networking = true")
+    assert "kind = QuaysidePersonaStore.ideateKind()" in init
+
