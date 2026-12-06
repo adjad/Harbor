@@ -19,6 +19,9 @@ import Foundation
 //   for. Without it nothing is written and the Settings row says so; it never asks on
 //   its own, only when the person turns the sync on.
 // - IMPORTANT: one run at a time. A plan that arrives meanwhile is run right after.
+// - IMPORTANT: a block whose event the person deleted in Calendar is not written again while that
+//   event's time lasts. Each run that goes through records this Mac's events (DayCalendarSync.written);
+//   the record is cleared with the one removal when the sync goes off.
 // - IMPORTANT: a run's new event store that has loaded fewer calendars than the long-lived one
 //   (just after wake) writes and removes nothing. It is tried again after Calendar announces a change
 //   on the long-lived store (NativeSyncPace: 2 s after the first change, at least 60 s between
@@ -130,7 +133,10 @@ final class DayCalendarWriter {
             noteHold(result, changesAtRead: seen)
             // Cleared only once the removal went through: with Calendar access gone it fails at
             // once (no EventKit work), and the next plan tries again (Auditor, b37a4421).
-            if result.problem == nil { DayCalendarSyncSettings.setWroteEvents(false) }
+            if result.problem == nil {
+                DayCalendarSyncSettings.setWroteEvents(false)
+                DayCalendarSyncSettings.setWritten([:])
+            }
             if result.changed { didWrite?() }
             return
         }
@@ -262,6 +268,14 @@ final class DayCalendarWriter {
         } else {
             target = nil
         }
+        /// After a sync that went through: what this Mac now has in the calendar, so a block whose
+        /// event the person deletes is not written again (DayCalendarSync.removedByPerson).
+        func record(created: [DayCalendarSync.Block], updated: [DayCalendarSync.Update], removed: [String]) {
+            guard case .sync = job else { return }
+            DayCalendarSyncSettings.setWritten(DayCalendarSync.written(
+                DayCalendarSyncSettings.written(), existing: existing, installID: install, now: now,
+                created: created, updated: updated, removed: removed))
+        }
         let plan: DayCalendarSync.Plan
         switch job {
         case .removeAll:
@@ -270,13 +284,23 @@ final class DayCalendarWriter {
             guard let target else {
                 return Result(problem: "The calendar you chose can't be changed. Pick another one in Settings.")
             }
+            let removedByPerson = DayCalendarSync.removedByPerson(
+                written: DayCalendarSyncSettings.written(), existing: existing, installID: install, now: now)
             plan = DayCalendarSync.plan(wanted: wanted, existing: existing, scope: scope, canRemove: canRemove,
-                                        calendarID: target.calendarIdentifier, now: now, installID: install)
+                                        calendarID: target.calendarIdentifier, now: now, installID: install,
+                                        removedByPerson: removedByPerson)
         }
-        guard !plan.isEmpty else { return Result() }
+        guard !plan.isEmpty else {
+            record(created: [], updated: [], removed: [])
+            return Result()
+        }
 
         var result = Result()
         var failures = 0
+        // Only what was saved, and recorded only once the commit went through.
+        var created: [DayCalendarSync.Block] = []
+        var updated: [DayCalendarSync.Update] = []
+        var removed: [String] = []
         func isOwn(_ event: EKEvent) -> Bool {
             DayCalendarMarker.parse(url: event.url?.absoluteString, notes: event.notes)?.install == install
         }
@@ -287,6 +311,7 @@ final class DayCalendarWriter {
             do {
                 try store.save(event, span: .thisEvent, commit: false)
                 result.changed = true
+                created.append(block)
                 DayCalendarSyncSettings.setWroteEvents(true)
             } catch { failures += 1 }
         }
@@ -294,13 +319,24 @@ final class DayCalendarWriter {
             // Looked up again and checked for the marker: never an event that isn't Harbor's.
             guard let event = store.event(withIdentifier: update.eventID), isOwn(event) else { continue }
             fill(event, from: update.block, calendar: update.moveCalendar ? target : nil, install: install)
-            do { try store.save(event, span: .thisEvent, commit: false); result.changed = true } catch { failures += 1 }
+            do {
+                try store.save(event, span: .thisEvent, commit: false)
+                result.changed = true
+                updated.append(update)
+            } catch { failures += 1 }
         }
         for eventID in plan.deletes {
             guard let event = store.event(withIdentifier: eventID), isOwn(event) else { continue }
-            do { try store.remove(event, span: .thisEvent, commit: false); result.changed = true } catch { failures += 1 }
+            do {
+                try store.remove(event, span: .thisEvent, commit: false)
+                result.changed = true
+                removed.append(eventID)
+            } catch { failures += 1 }
         }
-        do { try store.commit() } catch { failures += 1; store.reset() }
+        do {
+            try store.commit()
+            record(created: created, updated: updated, removed: removed)
+        } catch { failures += 1; store.reset() }
         if failures > 0 { result.problem = "Some of Harbor's blocks could not be added to your calendar." }
         return result
     }

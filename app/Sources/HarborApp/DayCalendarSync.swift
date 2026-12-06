@@ -21,6 +21,8 @@ import Foundation
 //   already under way is never removed: only one that starts after now is.
 // - IMPORTANT: a block Harbor keeps re-planning around the clock ("floating") does not
 //   move its event for a small shift, and is not written while it starts within minutes.
+// - IMPORTANT: an event of Harbor's the person deleted in Calendar stays deleted: its block is not
+//   written again until the time that event had is over (`written`, `removedByPerson`).
 
 enum DayCalendarSync {
     /// A block as Day's plan hands it over.
@@ -127,8 +129,10 @@ enum DayCalendarSync {
     ///     plan is removed only when its event lies in the scope, and only with `canRemove`.
     ///   - canRemove: false while the plan can't be trusted to be whole (Calendar not current).
     ///   - calendarID: the calendar the person chose.
+    ///   - removedByPerson: blocks whose event the person deleted in Calendar (`removedByPerson(...)`):
+    ///     none is written again.
     static func plan(wanted: [Block], existing all: [Existing], scope: ClosedRange<Double>?, canRemove: Bool,
-                     calendarID: String, now: Double, installID: String,
+                     calendarID: String, now: Double, installID: String, removedByPerson: Set<String> = [],
                      sameDay: (Double, Double) -> Bool = { Calendar.current.isDate(Date(timeIntervalSince1970: $0),
                                                                                  inSameDayAs: Date(timeIntervalSince1970: $1)) })
         -> Plan {
@@ -150,6 +154,7 @@ enum DayCalendarSync {
             guard let keep = events.first else {
                 if block.end <= now { continue }
                 if block.floating && block.start < now + floatingLead { continue }
+                if removedByPerson.contains(block.id) { continue }
                 plan.creates.append(block)
                 continue
             }
@@ -160,7 +165,7 @@ enum DayCalendarSync {
                 // and so does a pinned block the person moved to a new start.
                 let carried = !sameDay(keep.start, block.start)
                     || (!block.floating && abs(keep.start - block.start) >= exactTolerance)
-                if block.end > now && carried
+                if block.end > now && carried && !removedByPerson.contains(block.id)
                     && !(block.floating && block.start < now + floatingLead) {
                     plan.creates.append(block)
                 }
@@ -191,6 +196,45 @@ enum DayCalendarSync {
             plan.deletes.append(event.eventID)
         }
         return plan
+    }
+
+    /// The blocks whose event this Mac wrote and the person has since deleted in Calendar: an entry of
+    /// `written` still running whose block has no event of this Mac's that isn't over yet.
+    static func removedByPerson(written: [String: Double], existing: [Existing], installID: String,
+                                now: Double) -> Set<String> {
+        let live = Set(existing.filter { $0.installID == installID && $0.end > now }.map(\.blockID))
+        return Set(written.filter { $0.value > now && !live.contains($0.key) }.keys)
+    }
+
+    /// `written` after a run that went through: each block this Mac has an event for, with the latest
+    /// end its events have after the run, kept until then, so one the person deletes is known for deleted.
+    /// The entry comes from the run's own events alone, at the end each has once the run moved it: an
+    /// event moved earlier stops holding its block back once its new time is over. A block with no event
+    /// of this Mac's still to come keeps the entry it had, since its event may be one the person deleted.
+    /// A block whose event Harbor removed itself is forgotten, so it is written again if it comes back.
+    /// - Parameters:
+    ///   - existing: the events the run read, before it changed anything.
+    ///   - created: the blocks the run saved anew; `updated`: the events it moved, with their new
+    ///     times; `removed`: the event ids it removed.
+    static func written(_ before: [String: Double], existing: [Existing], installID: String, now: Double,
+                        created: [Block], updated: [Update], removed: [String]) -> [String: Double] {
+        let gone = Set(removed)
+        var movedEnd: [String: Double] = [:]
+        for update in updated { movedEnd[update.eventID] = update.block.end }
+        let mine = existing.filter { $0.installID == installID && !$0.blockID.isEmpty }
+        var out = before
+        for event in mine where gone.contains(event.eventID) { out[event.blockID] = nil }
+        // The run's ends by block: each event not over yet or just moved, and each event just written.
+        // An event that was already over and stays put says nothing about a later one the person deleted.
+        var ran: [String: Double] = [:]
+        for event in mine where !gone.contains(event.eventID) {
+            let end = movedEnd[event.eventID] ?? event.end
+            guard end > now || movedEnd[event.eventID] != nil else { continue }
+            ran[event.blockID] = max(ran[event.blockID] ?? end, end)
+        }
+        for block in created { ran[block.id] = max(ran[block.id] ?? block.end, block.end) }
+        for (blockID, end) in ran { out[blockID] = end }
+        return out.filter { $0.value > now }
     }
 
     /// This Mac's events still ahead (starting after now), to remove once, when the person turns the sync off.
@@ -230,6 +274,7 @@ enum DayCalendarSyncSettings {
     static let calendarKey = "dayCalendarSync.calendarID"
     static let installKey = "dayCalendarSync.installID"
     static let wroteKey = "dayCalendarSync.wroteEvents"
+    static let writtenKey = "dayCalendarSync.written"
     static let changed = Notification.Name("harborDayCalendarSyncSettingsChanged")
 
     static func isEnabled(_ defaults: UserDefaults = .standard) -> Bool { defaults.bool(forKey: enabledKey) }
@@ -252,6 +297,14 @@ enum DayCalendarSyncSettings {
     /// Whether this Mac has written any event, so turning the sync off has something to remove.
     static func wroteEvents(_ defaults: UserDefaults = .standard) -> Bool { defaults.bool(forKey: wroteKey) }
     static func setWroteEvents(_ value: Bool, _ defaults: UserDefaults = .standard) { defaults.set(value, forKey: wroteKey) }
+
+    /// The blocks this Mac has an event for, by block id, with when each ends (DayCalendarSync.written).
+    static func written(_ defaults: UserDefaults = .standard) -> [String: Double] {
+        (defaults.dictionary(forKey: writtenKey) as? [String: Double]) ?? [:]
+    }
+    static func setWritten(_ value: [String: Double], _ defaults: UserDefaults = .standard) {
+        defaults.set(value, forKey: writtenKey)
+    }
 
     /// What a plan update does about the person's choice: with the sync off, nothing at all, and
     /// the one removal happens only when something was written and the choice just went off.

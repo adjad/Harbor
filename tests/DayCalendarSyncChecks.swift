@@ -18,6 +18,7 @@ import Foundation
         removalChecks()
         floatingChecks()
         settleChecks()
+        deletedChecks()
         installChecks()
         loadChecks()
         settingsAndPickerChecks()
@@ -241,6 +242,89 @@ import Foundation
         let twins = [event("a-far", block: "task:pa", "PA 6", start: now + 50 * hour, end: now + 51 * hour),
                      event("z-near", block: "task:pa", "PA 6", start: now + 26 * hour, end: now + 27 * hour)]
         check(plan([carried], twins).deletes == ["a-far"], "the nearer duplicate stays: \(plan([carried], twins))")
+    }
+
+    // The person deleted Harbor's event in Calendar: it is not written again while its block lasts.
+    static func deletedChecks() {
+        let lab = block("study-block:lab", "Study: Lab 5")
+        let mine = event("e1", block: "study-block:lab", "Study: Lab 5")
+        // A run that went through records this Mac's events, each until it ends.
+        let written = S.written([:], existing: [mine], installID: me, now: now, created: [], updated: [], removed: [])
+        check(written == ["study-block:lab": now + 3 * hour], "this Mac's event is recorded until it ends: \(written)")
+        check(S.removedByPerson(written: written, existing: [mine], installID: me, now: now).isEmpty,
+              "still in the calendar: nothing was removed")
+        // Deleted in Calendar: not written again.
+        let gone = S.removedByPerson(written: written, existing: [], installID: me, now: now)
+        check(gone == ["study-block:lab"], "deleted in Calendar: \(gone)")
+        let again = S.plan(wanted: [lab], existing: [], scope: nil, canRemove: true, calendarID: "cal-1", now: now,
+                           installID: me, removedByPerson: gone)
+        check(again.isEmpty, "a block the person deleted is not written again: \(again)")
+        check(S.plan(wanted: [lab], existing: [], scope: nil, canRemove: true, calendarID: "cal-1", now: now,
+                     installID: me).creates == [lab], "control: without the record it is")
+        check(S.written(written, existing: [], installID: me, now: now, created: [], updated: [], removed: []) == written,
+              "the record keeps it while it lasts")
+        let homework = block("task:t1", "Homework 3", start: now + 4 * hour, end: now + 5 * hour)
+        check(S.plan(wanted: [lab, homework], existing: [], scope: nil, canRemove: true, calendarID: "cal-1", now: now,
+                     installID: me, removedByPerson: gone).creates == [homework], "a block not deleted is still written")
+        // Once its time is over the entry holds nothing back, and goes.
+        check(S.removedByPerson(written: written, existing: [], installID: me, now: now + 3 * hour).isEmpty,
+              "an ended entry holds nothing back")
+        check(S.written(written, existing: [], installID: me, now: now + 3 * hour, created: [], updated: [], removed: []).isEmpty,
+              "and is dropped")
+        // Another Mac's event for the block is not this Mac's.
+        check(S.removedByPerson(written: written, existing: [event("o1", block: "study-block:lab", install: other)],
+                                installID: me, now: now) == ["study-block:lab"], "another Mac's event doesn't count")
+        // Created this run: recorded. Removed by Harbor itself: forgotten, so it is written if it comes back.
+        let made = S.written([:], existing: [], installID: me, now: now, created: [homework], updated: [], removed: [])
+        check(made == ["task:t1": now + 5 * hour], "a created event is recorded: \(made)")
+        let dropped = S.written(written, existing: [mine], installID: me, now: now, created: [], updated: [], removed: ["e1"])
+        check(dropped.isEmpty, "an event Harbor removed itself is forgotten: \(dropped)")
+        check(S.plan(wanted: [lab], existing: [], scope: nil, canRemove: true, calendarID: "cal-1", now: now, installID: me,
+                     removedByPerson: S.removedByPerson(written: dropped, existing: [], installID: me, now: now)).creates == [lab],
+              "and is written again when its block comes back")
+        let twin = event("e2", block: "study-block:lab", "Study: Lab 5", calendar: "cal-2")
+        check(S.written([:], existing: [mine, twin], installID: me, now: now, created: [], updated: [], removed: ["e2"]) == written,
+              "removing a duplicate keeps the block's record")
+        // A pinned block moved later the same day: its new event, once deleted, is not written a third time.
+        let over = event("e3", block: "task:pa", "PA 6", start: now - 3 * hour, end: now - 2 * hour)
+        let repinned = block("task:pa", "PA 6", start: now + hour, end: now + 2 * hour)
+        let moved = S.written([:], existing: [over], installID: me, now: now, created: [repinned], updated: [], removed: [])
+        check(moved == ["task:pa": now + 2 * hour], "the new time is recorded, the past one is over: \(moved)")
+        let deletedNew = S.removedByPerson(written: moved, existing: [over], installID: me, now: now)
+        check(deletedNew == ["task:pa"], "a past event doesn't count as still there")
+        check(S.plan(wanted: [repinned], existing: [over], scope: nil, canRemove: true, calendarID: "cal-1", now: now,
+                     installID: me, removedByPerson: deletedNew).isEmpty, "the deleted new time is not written again")
+        check(S.written(moved, existing: [over], installID: me, now: now, created: [], updated: [], removed: []) == moved,
+              "a past event that stays put doesn't replace the record of a later one the person deleted")
+        // A pinned block whose event Harbor moved earlier: the record follows the event, so once the
+        // earlier time is over, the block re-pinned later the same day is written again.
+        let late = event("e4", block: "task:gym", "Gym", start: now + 6 * hour, end: now + 7 * hour)
+        let early = block("task:gym", "Gym", start: now + hour, end: now + 2 * hour)
+        let first = S.written([:], existing: [late], installID: me, now: now, created: [], updated: [], removed: [])
+        check(first == ["task:gym": now + 7 * hour], "recorded at its first time: \(first)")
+        let pulled = S.plan(wanted: [early], existing: [late], scope: nil, canRemove: true, calendarID: "cal-1",
+                            now: now, installID: me)
+        check(pulled.updates.map(\.eventID) == ["e4"] && pulled.creates.isEmpty, "the event is moved earlier: \(pulled)")
+        let followed = S.written(first, existing: [late], installID: me, now: now, created: [],
+                                 updated: pulled.updates, removed: [])
+        check(followed == ["task:gym": now + 2 * hour], "the record takes the moved event's earlier end: \(followed)")
+        let afterEarly = now + 2.5 * hour
+        let pulledEvent = event("e4", block: "task:gym", "Gym", start: now + hour, end: now + 2 * hour)
+        let pushed = block("task:gym", "Gym", start: now + 3 * hour, end: now + 4 * hour)
+        let held = S.removedByPerson(written: followed, existing: [pulledEvent], installID: me, now: afterEarly)
+        check(held.isEmpty, "an event moved earlier and now over holds nothing back: \(held)")
+        check(S.plan(wanted: [pushed], existing: [pulledEvent], scope: nil, canRemove: true, calendarID: "cal-1",
+                     now: afterEarly, installID: me, removedByPerson: held).creates == [pushed],
+              "re-pinned later the same day, the block is written again")
+        check(S.written(followed, existing: [pulledEvent], installID: me, now: afterEarly, created: [], updated: [],
+                        removed: []).isEmpty, "a run after the earlier time keeps no entry for it")
+        // The record lives in defaults and is cleared with the sync.
+        let suite = UserDefaults(suiteName: "day-calendar-written-checks-" + UUID().uuidString)!
+        check(DayCalendarSyncSettings.written(suite).isEmpty, "nothing recorded yet")
+        DayCalendarSyncSettings.setWritten(written, suite)
+        check(DayCalendarSyncSettings.written(suite) == written, "the record is kept")
+        DayCalendarSyncSettings.setWritten([:], suite)
+        check(DayCalendarSyncSettings.written(suite).isEmpty, "and cleared")
     }
 
     // Two Macs on one calendar never touch each other's events; an ongoing block is never removed.
