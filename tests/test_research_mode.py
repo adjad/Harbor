@@ -1232,6 +1232,72 @@ class DomainEditTests(unittest.IsolatedAsyncioTestCase):
         finally:
             tmp.cleanup()
 
+    # What a person types in a domain field, and the host it is kept as.
+    TYPED_DOMAINS = {
+        "www.nature.com": "nature.com",
+        "WWW.Nature.com": "nature.com",
+        "https://nature.com": "nature.com",
+        "https://www.nature.com/articles": "nature.com",
+        "http://nature.com:8080": "nature.com",
+        "nature.com/": "nature.com",
+        "nature.com/path?q=1": "nature.com",
+        "nature.com:443": "nature.com",
+        "nature.com.": "nature.com",
+        " nature.com ": "nature.com",
+        "user@nature.com": "nature.com",
+        "*.gov": "gov",
+        ".gov": "gov",
+        # Unchanged from before.
+        "nature.com": "nature.com",
+        "Nature.COM": "nature.com",
+        "news.nature.com": "news.nature.com",
+        "gov": "gov",
+        "ac.uk": "ac.uk",
+        "www2.example.com": "www2.example.com",
+        "wwwexample.com": "wwwexample.com",
+        "nature": "nature",
+    }
+
+    def test_a_typed_domain_is_kept_as_its_host(self):
+        typed = list(self.TYPED_DOMAINS)
+        expected = list(dict.fromkeys(self.TYPED_DOMAINS.values()))
+        raw = {"subquestions": ["First real question here?", "Second real question here?"],
+               "allowed_domains": typed + ["", "https://", "www."],
+               "blocked_domains": ["www.pinterest.com", "https://pinterest.com/pin/1"]}
+        plan = _normalize_plan(raw, "topic", "standard")
+        self.assertEqual(plan["allowed_domains"], expected)
+        self.assertEqual(plan["blocked_domains"], ["pinterest.com"])
+        for entry, host in self.TYPED_DOMAINS.items():
+            with self.subTest(entry=entry):
+                self.assertTrue(ResearchManager._domain_allowed(host, {"allowed_domains": [entry]}))
+                self.assertFalse(ResearchManager._domain_allowed(host, {"blocked_domains": [entry]}))
+                self.assertTrue(ResearchManager._domain_allowed(
+                    "elsewhere.example", {"blocked_domains": [entry]}))
+
+    async def test_an_edited_domain_with_www_or_a_scheme_still_matches(self):
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            store = ResearchStore(Path(tmp.name) / "research.db")
+            manager = ResearchManager(store)
+            created = await manager.create(_FakeResearchClient(), "Some topic", depth="quick")
+            updated = manager.update_domains(created["id"],
+                allowed=["www.nih.gov", "https://www.NIH.gov/x", "NIH.gov:443", "nature.com"],
+                blocked=["www.pinterest.com", ""])
+            self.assertEqual(updated["plan"]["allowed_domains"], ["nih.gov", "nature.com"])
+            self.assertEqual(updated["plan"]["blocked_domains"], ["pinterest.com"])
+            plan = updated["plan"]
+            self.assertTrue(manager._domain_allowed("nih.gov", plan))
+            self.assertTrue(manager._domain_allowed("pubmed.ncbi.nih.gov", plan))
+            self.assertFalse(manager._domain_allowed("example.org", plan))
+            store.close()
+        finally:
+            tmp.cleanup()
+        # A plan saved before entries were cleaned up still matches.
+        saved = {"allowed_domains": ["www.nature.com"], "blocked_domains": ["https://www.pinterest.com/"]}
+        self.assertTrue(ResearchManager._domain_allowed("nature.com", saved))
+        self.assertFalse(ResearchManager._domain_allowed("pinterest.com",
+                                                         {"blocked_domains": ["www.pinterest.com"]}))
+
 
 class WaybackFallbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_403_falls_back_to_an_available_snapshot(self):

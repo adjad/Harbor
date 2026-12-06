@@ -25,6 +25,7 @@ import sqlite3
 import time
 from collections import Counter, defaultdict
 from typing import Any
+from urllib.parse import urlparse
 
 from pydantic import ValidationError
 
@@ -230,14 +231,34 @@ def _normalize_plan(raw: Any, prompt: str, depth: str) -> dict:
         # `raw.get(key, [])` only falls back when the key is ABSENT — a small
         # model emitting `"allowed_domains": null` (a common quirk) leaves the
         # default unused and hands `None` to the for-loop, so use `or []`.
-        "allowed_domains": [str(x).lower() for x in (raw.get("allowed_domains") or [])
-                            if isinstance(x, str)][:20],
-        "blocked_domains": [str(x).lower() for x in (raw.get("blocked_domains") or [])
-                            if isinstance(x, str)][:20],
+        "allowed_domains": _normalize_domains(
+            x for x in (raw.get("allowed_domains") or []) if isinstance(x, str)),
+        "blocked_domains": _normalize_domains(
+            x for x in (raw.get("blocked_domains") or []) if isinstance(x, str)),
         "max_queries": budget["max_queries"],
         "max_sources": budget["max_sources"],
         "max_model_calls": budget["max_model_calls"],
     }
+
+
+def _normalize_domain(entry: object) -> str:
+    """The host a typed domain entry names, as search hits store it.
+
+    A hit's domain has no "www.", scheme, path or port, so an entry typed as
+    "www.nature.com" or "https://nature.com/" never matched: an allow list
+    then dropped every hit and a block list blocked nothing.
+    """
+    text = str(entry).strip().lower()
+    try:
+        host = urlparse(text if "://" in text else "//" + text).hostname or ""
+    except ValueError:
+        return ""
+    return host.lstrip("*.").removeprefix("www.").rstrip(".")
+
+
+def _normalize_domains(entries) -> list[str]:
+    return list(dict.fromkeys(
+        host for host in (_normalize_domain(x) for x in entries) if host))[:20]
 
 
 def _passage_terms(questions: list[dict]) -> set[str]:
@@ -673,9 +694,9 @@ class ResearchManager:
             raise KeyError(job_id)
         plan = dict(job["plan"])
         if allowed is not None:
-            plan["allowed_domains"] = [str(x).lower() for x in allowed][:20]
+            plan["allowed_domains"] = _normalize_domains(allowed)
         if blocked is not None:
-            plan["blocked_domains"] = [str(x).lower() for x in blocked][:20]
+            plan["blocked_domains"] = _normalize_domains(blocked)
         self.store.update_job(job_id, plan=plan)
         self.store.event(job_id, "plan", {"plan": plan, "domains_edited": True})
         return self.detail(job_id)
@@ -833,8 +854,9 @@ class ResearchManager:
     @staticmethod
     def _domain_allowed(domain: str, plan: dict) -> bool:
         domain = domain.lower().removeprefix("www.")
-        blocked = plan.get("blocked_domains") or []
-        allowed = plan.get("allowed_domains") or []
+        # Normalized again for plans saved before entries were cleaned up.
+        blocked = _normalize_domains(plan.get("blocked_domains") or [])
+        allowed = _normalize_domains(plan.get("allowed_domains") or [])
         if any(domain == d or domain.endswith("." + d) for d in blocked):
             return False
         return not allowed or any(domain == d or domain.endswith("." + d) for d in allowed)
