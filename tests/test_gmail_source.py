@@ -3232,6 +3232,38 @@ class GoogleConnectAndErase(unittest.TestCase):
         self.assertEqual(len(cached[-1].split("\x02")), 3)
         self.assertIn("raw", G._last[ME])
 
+    def test_a_raw_sync_cut_short_by_its_timeout_keeps_the_bodies_it_fetched(self):
+        ids = [f"m{n}" for n in range(8)]
+        stalled, fetched, cached = {"m5", "m6", "m7"}, [], []
+
+        async def fake_get(http, path, params=()):
+            if path == "messages":
+                return {"messages": [{"id": i} for i in ids]}
+            mid = path.split("/")[-1]
+            if mid in stalled:
+                await asyncio.sleep(10)
+            fetched.append(mid)
+            return msg(mid)
+
+        async def cut_short():
+            with self.assertRaises(asyncio.TimeoutError):
+                await asyncio.wait_for(G._sync_raw(None, ME), 0.3)
+
+        with patch.object(G, "_get", fake_get), patch.object(G, "_still_connected", lambda: True), \
+             patch.object(G, "_cloud", lambda: False), \
+             patch.object(E, "cache_external_emails", lambda **kw: cached.append(kw["raw"])):
+            asyncio.run(cut_short())
+            self.assertEqual(sorted(fetched), ["m0", "m1", "m2", "m3", "m4"])
+            self.assertEqual(cached, [], "nothing is published from a pass cut short")
+            self.assertNotIn("raw", G._last.get(ME, {}))
+            stalled.clear()
+            fetched.clear()
+            asyncio.run(G._sync_raw(None, ME))
+        self.assertEqual(sorted(fetched), ["m5", "m6", "m7"], "the next pass fetches only the rest")
+        self.assertEqual(set(G._raw[ME]), set(ids))
+        self.assertEqual(len(cached[-1].split("\x02")), 8)
+        self.assertIn("raw", G._last[ME])
+
     def test_raw_sync_stores_nothing_for_an_account_disconnected_meanwhile(self):
         async def fake_get(http, path, params=()):
             return {"messages": [{"id": "a"}]} if path == "messages" else msg("a")

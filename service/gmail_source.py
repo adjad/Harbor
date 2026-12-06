@@ -1759,21 +1759,24 @@ async def _sync_raw(http, account: str) -> None:
         await _sync_raw_pass(http, account, ids, known, missing, unread)
         return
     gate = asyncio.Semaphore(FETCH_CONCURRENCY)
+    fetched: dict[str, str] = {}
 
-    async def one(message_id: str) -> dict | None:
+    async def one(message_id: str) -> None:
         async with gate:
             try:
-                return await _get(http, f"messages/{message_id}", [("format", "full")])
+                message = await _get(http, f"messages/{message_id}", [("format", "full")])
             except GmailMessageGone:
-                return None
+                return
+        if _still_connected():
+            # Kept in `_raw` the moment it lands, as the cloud pass does: a pass its
+            # timeout cuts short keeps what it fetched, and the next fetches the rest.
+            record = raw_record(message, account)
+            fetched[message_id] = _raw.setdefault(account, {})[message_id] = record
+            _remember_auth(account, message_id, parse_metadata(message))
 
-    messages = await asyncio.gather(*(one(i) for i in missing))
+    await asyncio.gather(*(one(i) for i in missing))
     if not _still_connected():
         return
-    fetched = {i: raw_record(m, account) for i, m in zip(missing, messages) if m is not None}
-    for i, m in zip(missing, messages):
-        if m is not None:
-            _remember_auth(account, i, parse_metadata(m))
     # A message deleted since the listing has no record: leave it out.
     records = {i: fetched[i] if i in fetched else _with_read_state(known[i], i in unread)
                for i in ids if i in fetched or i in known}
