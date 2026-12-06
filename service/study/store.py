@@ -1036,7 +1036,7 @@ def _from_drive(kind, url) -> bool:
 
 
 def _note_google_read() -> None:
-    """"Learn from my use": mark the Ask conversation this Drive text enters
+    """Drive text was read: set "Learn from my use"'s Google latch
     (service/inference/use_log.py). Never raises."""
     try:
         from service.inference import use_log

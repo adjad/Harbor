@@ -43,6 +43,9 @@ struct NotchSettingsPrivacy: View {
         + "It can't be undone."
 
     static let useLogExplanation = UseLogCopy.explanation
+    static let useLogPausedLabel = "On · paused on this Mac"
+    static let useLogPausedExplanation = "Paused: a Google account has been linked on this Mac, so nothing is "
+        + "kept here, and disconnecting does not start it again. Nothing from Google is ever written to this log."
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -350,10 +353,18 @@ struct NotchSettingsPrivacy: View {
         let size = ByteCountFormatter.string(fromByteCount: Int64(settings.useLogBytes), countStyle: .file)
         NotchSettingsRow("Learn from my use", help: Self.useLogExplanation, detailLines: nil) {
             VStack(alignment: .leading, spacing: 2) {
-                // Whether it is recording right now, said in words beside the switch.
-                Label(settings.useLogEnabled ? "On · recording on this Mac" : "Off · nothing is recorded",
-                      systemImage: settings.useLogEnabled ? "record.circle" : "circle")
-                    .foregroundStyle(settings.useLogEnabled ? Theme.textPrimary : Theme.textSecondary)
+                // Whether it is recording right now, said in words beside the switch. Once a
+                // Google account has been linked the service keeps no content (use_log.py), so
+                // the row must not say "recording".
+                if settings.useLogEnabled && settings.useLogGooglePaused {
+                    Label(Self.useLogPausedLabel, systemImage: "pause.circle")
+                        .foregroundStyle(Theme.textSecondary)
+                    Text(Self.useLogPausedExplanation)
+                } else {
+                    Label(settings.useLogEnabled ? "On · recording on this Mac" : "Off · nothing is recorded",
+                          systemImage: settings.useLogEnabled ? "record.circle" : "circle")
+                        .foregroundStyle(settings.useLogEnabled ? Theme.textPrimary : Theme.textSecondary)
+                }
                 Text(Self.useLogExplanation)
             }
         } control: {

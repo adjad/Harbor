@@ -265,6 +265,8 @@ final class SettingsLoader: ObservableObject {
     @Published private(set) var humanizerPending = false
     @Published var useLogEnabled = true
     @Published var useLogBytes = 0
+    /// True once a Google account is linked: the log then keeps only a count (older services omit it).
+    @Published var useLogGooglePaused = false
     @Published var useLogStatus: String?
     /// "Gemini handles everything" (Advanced): a Gemini API connection exists to run
     /// it on, whether it is saved on, and a switch in flight or its last problem.
@@ -1190,6 +1192,7 @@ final class SettingsLoader: ObservableObject {
         guard let state = await client.useLogState() else { return }
         useLogEnabled = state["enabled"] as? Bool ?? true
         useLogBytes = state["bytes"] as? Int ?? 0
+        useLogGooglePaused = state["google_paused"] as? Bool ?? false
     }
 
     func setUseLogEnabled(_ on: Bool) {
@@ -1198,6 +1201,7 @@ final class SettingsLoader: ObservableObject {
             if let state = await client.setUseLogEnabled(on) {
                 self.useLogEnabled = state["enabled"] as? Bool ?? on
                 self.useLogBytes = state["bytes"] as? Int ?? self.useLogBytes
+                self.useLogGooglePaused = state["google_paused"] as? Bool ?? self.useLogGooglePaused
             } else {
                 await self.refreshUseLog()
             }

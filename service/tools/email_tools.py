@@ -1648,13 +1648,13 @@ def _purge_raw_if_expired(*, persist: bool = True) -> None:
 
 def _note_google_rows(rows) -> None:
     """"Learn from my use" (service/inference/use_log.py): when a row of a linked Google
-    account's mail is among `rows` read out of these caches, mark the Ask conversation
-    bound now. Gmail's rows name the linked address as their account (gmail_source.
-    raw_record, header_line) and header rows carry a bare Gmail id; Apple Mail's ids
-    have a "mail:"-style prefix (_source_kind).
-    Cheap with no conversation or one already marked; never raises."""
+    account's mail is among `rows` read out of these caches, set the log's Google latch.
+    Gmail's rows name the linked address as their account (gmail_source.raw_record,
+    header_line) and header rows carry a bare Gmail id; Apple Mail's ids have a
+    "mail:"-style prefix (_source_kind). Nothing is checked while no Google account is
+    linked, so an Apple-only Mac never sets it here. Cheap once latched; never raises."""
     try:
-        if not rows:
+        if not rows or not _external_accounts:
             return
         import sys
         use_log = sys.modules.get("service.inference.use_log")   # imported only when needed

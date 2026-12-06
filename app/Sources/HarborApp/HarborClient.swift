@@ -1276,7 +1276,8 @@ final class HarborClient {
     }
 
 
-    // GET /use_log -> "Learn from my use": ["enabled": Bool, "bytes": Int, "files": Int].
+    // GET /use_log -> "Learn from my use": ["enabled": Bool, "bytes": Int, "files": Int,
+    // "google_paused": Bool (absent from an older service)].
     func useLogState() async -> [String: Any]? {
         guard let (data, _) = try? await URLSession.shared.data(from: Self.baseURL.appendingPathComponent("use_log"))
         else { return nil }

@@ -2,7 +2,9 @@
 
 IMPORTANT rules:
 - Writes are the app's own JSON request, never a browser page's, like "Save memory".
-- Nothing here returns recorded content: only the switch, a size and a count.
+- Nothing here returns recorded content: only the switch, a size, a count and
+  "google_paused" (the Google latch: while it is set the log keeps no content).
+- Every route works off the event loop: reading the state takes the log's files.
 """
 from __future__ import annotations
 
@@ -26,12 +28,15 @@ def _state() -> dict:
     return {"enabled": use_log.enabled(), **use_log.usage()}
 
 
+def _pruned_state() -> dict:
+    # Days past the age cap go even when nothing is written.
+    use_log.prune_now()
+    return _state()
+
+
 @router.get("/use_log")
 async def get_use_log() -> dict:
-    # Days past the age cap go even when nothing is written. Off the event loop: it
-    # takes the log's file lock and deletes files.
-    await asyncio.to_thread(use_log.prune_now)
-    return _state()
+    return await asyncio.to_thread(_pruned_state)
 
 
 @router.post("/use_log", dependencies=[Depends(native_only)])
@@ -39,9 +44,10 @@ async def set_use_log(body: LearnFromUse) -> dict:
     # Off the event loop: switching prunes and may run the one-time scrub, which
     # rewrites day files under the log's file lock.
     await asyncio.to_thread(use_log.set_enabled, body.enabled)
-    return _state()
+    return await asyncio.to_thread(_state)
 
 
 @router.post("/use_log/delete", dependencies=[Depends(native_only)])
 async def delete_use_log() -> dict:
-    return {"deleted_bytes": await asyncio.to_thread(use_log.delete_all), **_state()}
+    freed = await asyncio.to_thread(use_log.delete_all)
+    return {"deleted_bytes": freed, **await asyncio.to_thread(_state)}

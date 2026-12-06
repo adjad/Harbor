@@ -1230,7 +1230,7 @@ def search_checked(
 
 
 def _note_google_read() -> None:
-    """"Learn from my use": mark the Ask conversation this Gmail-sourced text enters
+    """Gmail-sourced text was read: set "Learn from my use"'s Google latch
     (service/inference/use_log.py). Never raises."""
     try:
         from service.inference import use_log

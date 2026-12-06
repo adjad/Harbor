@@ -1389,15 +1389,21 @@ def _search_word(term: str) -> str:
 
 
 def _noted(found):
-    """Mark the Ask conversation this Google data is entering ("Learn from my use",
-    service/inference/use_log.py) when there is any; returns `found` unchanged."""
+    """Set "Learn from my use"'s Google latch (service/inference/use_log.py) when
+    Google data was read; returns `found` unchanged."""
     if found:
-        try:
-            from service.inference import use_log
-            use_log.note_google_read()
-        except Exception:  # noqa: BLE001 - provenance never breaks a read
-            pass
+        _set_use_log_latch()
     return found
+
+
+def _set_use_log_latch() -> None:
+    """Set "Learn from my use"'s Google latch: an account is being linked or its data
+    read. Memory only on the event loop; never raises."""
+    try:
+        from service.inference import use_log
+        use_log.note_google_read()
+    except Exception:  # noqa: BLE001 - provenance never breaks a read
+        pass
 
 
 def _attachment_message(account: str, message: dict) -> dict | None:
@@ -2157,6 +2163,9 @@ async def _finish(client_id, client_secret, code, verifier, redirect, *,
     if generation != _flow_generation:
         return
     email = email.strip().lower()
+    # "Learn from my use" keeps no content from now on (its Google latch,
+    # service/inference/use_log.py): set before the account is saved and fetched.
+    _set_use_log_latch()
     with _config_transaction():
         cfg = load_config()
         accounts = connected_accounts(cfg)

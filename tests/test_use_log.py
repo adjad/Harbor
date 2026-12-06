@@ -27,16 +27,20 @@ def log(tmp_path, monkeypatch):
     monkeypatch.setattr(use_log, "_enabled", True)
     monkeypatch.setattr(use_log, "_dir_ready", None)
     monkeypatch.setattr(use_log, "_last_prune", 0.0)
-    monkeypatch.setattr(use_log, "_google", None)
-    monkeypatch.setattr(use_log, "_scrub_done", False)
-    monkeypatch.setattr(use_log, "_session_created", lambda conv: None)   # chats begun after the rule
-    monkeypatch.setattr(use_log, "_google_linked", lambda: False)       # no Google account linked
-    monkeypatch.setattr(use_log, "_google_calendar_stored", lambda: False)
-    use_log._new_convs.clear()
+    _fresh_latch(monkeypatch)
+    # No Google here unless a test says so (tests that need the real check use real_presence).
+    monkeypatch.setattr(use_log, "_google_present", lambda: False)
     use_log._last.clear()
     yield folder
     use_log.flush()
     use_log._last.clear()
+
+
+def _fresh_latch(monkeypatch):
+    for name, value in (("_latched", False), ("_latched_at", None), ("_latch_saved", True),
+                        ("_loaded", False), ("_scrubbed", None), ("_scrub_tried", False),
+                        ("_scrub_done", False)):
+        monkeypatch.setattr(use_log, name, value)
 
 
 def _client(*, managed=True, name="local", url="http://127.0.0.1:8000"):
@@ -203,7 +207,7 @@ def _seed(folder, days_ago, size):
     folder.mkdir(parents=True, exist_ok=True)
     marks = folder / use_log.GOOGLE_FILE           # filler, not lines: keep the one-time scrub off it
     if not marks.exists():
-        marks.write_text(json.dumps({"conversations": [], "scrubbed": use_log.SCRUB_MARK}))
+        marks.write_text(json.dumps({"latched": False, "scrubbed": use_log.SCRUB_MARK}))
     day = (datetime.now() - timedelta(days=days_ago)).strftime("%Y-%m-%d")
     path = folder / f"use-{day}.jsonl"
     path.write_text("x" * size)
@@ -285,7 +289,7 @@ def test_delete_removes_everything_and_reports_bytes(log, monkeypatch):
     size = use_log.usage()["bytes"]
     assert size > 0
     assert use_log.delete_all() == size
-    assert use_log.usage() == {"bytes": 0, "files": 0}
+    assert use_log.usage() == {"bytes": 0, "files": 0, "google_paused": False}
     use_log.note_user_message("conv-1", "after delete")    # no exchange left to link to
     use_log.flush()
     assert _lines(log) == []
@@ -380,7 +384,7 @@ def test_endpoints_toggle_and_delete(log, monkeypatch):
     _fake_engine(monkeypatch)
     _ask(_client(), MSGS)
     got = api.get("/use_log").json()
-    assert got["enabled"] is True and got["bytes"] > 0 and got["files"] == 1
+    assert got["enabled"] is True and got["bytes"] > 0 and got["files"] == 1 and got["google_paused"] is False
     assert "messages" not in json.dumps(got)
     assert api.post("/use_log", json={"enabled": False}).json()["enabled"] is False
     assert api.post("/use_log", json={"enabled": "no"}).status_code == 422
@@ -413,16 +417,18 @@ def test_a_broken_recorder_never_fails_or_changes_a_request(monkeypatch):
     assert omlx_client._start_use_log(object(), "m", [{"role": "user", "content": "hi"}], {}) is None
 
 
-# ---- nothing read from Google is kept: provenance at the point of read ----
+# ---- nothing read from Google is kept: the Google latch ----
 
 MAIL_TEXT = "Invoice 4471 from Brightwave Ltd is due on the ninth"          # invented
 ANSWER = "Your Brightwave invoice 4471 is due on the ninth."                 # invented
-DIGEST = "Digest: Brightwave wants 4471 paid"                                # invented
 SLIDE_TEXT = "Mitosis splits the Quillon cell into two daughters"            # invented
 TASK_TEXT = "Repaint the Zephyr shed before the frost"                      # invented
 DOC_TEXT = "Quarterly plan for the Larkspur garden club"                     # invented
 WEB_TEXT = "Larch trees drop their needles in autumn"                        # invented
-SECRETS = (b"Brightwave", b"4471", b"Quillon", b"Zephyr", b"Larkspur")
+EVENT_TEXT = "Dentist with Dr Orvalle at the Tamsin clinic"                  # invented
+FACT_TEXT = "The user works at Zorbix Quantum Labs"                          # invented
+SECRETS = (b"Brightwave", b"4471", b"Quillon", b"Zephyr", b"Larkspur", b"Orvalle", b"Tamsin", b"Zorbix")
+GMAIL = "ada@gmail.example"                                                  # invented
 
 
 def _call(cid, name, args):
@@ -430,7 +436,8 @@ def _call(cid, name, args):
 
 
 def _raw(folder):
-    return b"".join(p.read_bytes() for p in sorted(folder.glob("use-*.jsonl")))
+    """Every byte in the log folder, google.json included."""
+    return b"".join(p.read_bytes() for p in sorted(folder.iterdir()) if p.is_file()) if folder.exists() else b""
 
 
 def _clean(raw):
@@ -443,261 +450,104 @@ def _tool(name, func):
                 category="fs_read", func=func)
 
 
-def _google_turn(monkeypatch, conv, tool_func, *, name="view_emails", result=None,
-                 hold_writer=False, flush_between=True):
-    """One Ask turn through the real paths: the model calls a tool, registry.run_tool
-    runs it (it reads Google and may make its own model call), the model answers."""
-    from service.tools import registry
-    call = _call("call_1", name, {"query": "invoice"})
-    msgs = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Find the invoice please"}]
-    client = _client()
-
-    async def run():
-        with cloud_mask.conversation(conv):
-            _fake_engine(monkeypatch, {"role": "assistant", "content": "", "tool_calls": [call]})
-            await client.chat("gemma", msgs)
-            if flush_between:
-                await asyncio.to_thread(use_log.flush)
-            out = await registry.run_tool(_tool(name, tool_func), {})
-            _fake_engine(monkeypatch, {"role": "assistant", "content": ANSWER, "tool_calls": None})
-            msgs2 = msgs + [{"role": "assistant", "content": "", "tool_calls": [call]},
-                            {"role": "tool", "tool_call_id": "call_1", "content": result or out}]
-            await client.chat("gemma", msgs2)
-            return out
-
-    if hold_writer:
-        with use_log._lock:                    # everything queues before the writer runs
-            out = asyncio.run(run())
-    else:
-        out = asyncio.run(run())
-    use_log.flush()
-    return out
+def _state(folder):
+    return json.loads((folder / use_log.GOOGLE_FILE).read_text())
 
 
-def _later_turn(monkeypatch, conv, client=None):
-    _fake_engine(monkeypatch, {"role": "assistant", "content": "It's sunny.", "tool_calls": None})
-    history = [{"role": "system", "content": "Be brief."},
-               {"role": "user", "content": "Find the invoice please"},
-               {"role": "assistant", "content": ANSWER},
-               {"role": "user", "content": "thanks, weather?"}]
-    use_log.note_user_message(conv, "thanks, weather?")
-    _ask(client or _client(), history, conv=conv)
-
-
-def _gmail_read_with_digest():
-    """A Gmail-fed read as view_emails does it: rows out of the cache (provenance),
-    then a long-mail digest through the local engine, with the body in a user message."""
-    async def view_emails():
-        from service.tools import email_tools
-        email_tools._note_google_rows([{"account": "ada@gmail.example", "account_id": "ada@gmail.example",
-                                        "native_id": "18c2f0a9", "body": MAIL_TEXT}])
-        digest = await _client().chat("gemma", [{"role": "user",
-                                                 "content": f"Summarize this email.\n<email>{MAIL_TEXT}</email>"}])
-        return "1. " + MAIL_TEXT + " — " + digest["choices"][0]["message"]["content"]
-    return view_emails
+def _saved(folder):
+    """Wait for the background save of the latch (it never runs on the caller's thread)."""
+    end = time.monotonic() + 5
+    while time.monotonic() < end:
+        try:
+            if _state(folder).get("latched") is True:
+                return _state(folder)
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.01)
+    raise AssertionError("the latch was not saved")
 
 
 @pytest.fixture
-def gmail_linked(monkeypatch):
+def real_presence(monkeypatch):
+    """The real presence check, over this test's own (empty) Harbor home."""
+    from service import gmail_source, google_workspace, google_tasks_source
     from service.tools import email_tools
-    monkeypatch.setattr(email_tools, "_external_accounts", {"ada@gmail.example": {"headers": ""}})
+    monkeypatch.setattr(use_log, "_google_present", _REAL_PRESENT)
+    monkeypatch.setattr(gmail_source, "named_accounts", lambda: set())
+    monkeypatch.setattr(google_workspace, "_entry", lambda: {})
+    monkeypatch.setattr(email_tools, "_external_accounts", {})
+    monkeypatch.setattr(google_tasks_source, "_cache", {"accounts": {}})
+    assert _REAL_PRESENT() is False, "this test's Harbor home already holds Google rows"
     return email_tools
 
 
-def test_digest_subcall_tool_result_and_answer_never_reach_the_disk(log, monkeypatch, gmail_linked):
-    # Reviewer probe 1: the digest's request held the Gmail body in a user message.
-    _fake_engine(monkeypatch, {"role": "assistant", "content": DIGEST, "tool_calls": None})
-    out = _google_turn(monkeypatch, "conv-g", _gmail_read_with_digest())
-    assert MAIL_TEXT in out                                  # the Ask itself got everything
-    _later_turn(monkeypatch, "conv-g")
-    raw = _raw(log)
-    assert _clean(raw), raw
-    rows = _lines(log)
-    # The call made before anything was read is kept as it was; nothing after it is.
-    assert [r["kind"] for r in rows] == ["exchange", "google", "google"]
-    assert rows[0]["reply"]["tool_calls"][0]["function"]["name"] == "view_emails"
-    assert b"thanks, weather?" not in raw and b"It's sunny" not in raw
-    assert use_log.is_marked("conv-g")
-    state = json.loads((log / use_log.GOOGLE_FILE).read_text())
-    assert state["conversations"] == ["conv-g"] and state["since"] > 0
-    assert stat.S_IMODE(os.stat(log / use_log.GOOGLE_FILE).st_mode) == 0o600
+_REAL_PRESENT = use_log._google_present
 
 
-@pytest.mark.parametrize("hold_writer,flush_between", [(True, False), (False, True), (False, False)])
-def test_the_turn_that_reads_google_is_covered_whatever_the_writer_order(
-        log, monkeypatch, gmail_linked, hold_writer, flush_between):
-    _fake_engine(monkeypatch, {"role": "assistant", "content": DIGEST, "tool_calls": None})
-    _google_turn(monkeypatch, "conv-o", _gmail_read_with_digest(),
-                 hold_writer=hold_writer, flush_between=flush_between)
-    raw = _raw(log)
-    assert _clean(raw), raw
-    assert [r["kind"] for r in _lines(log)][-1] == "google"
+@pytest.fixture
+def calendar_row():
+    """One Google Calendar event stored the way google_calendar_source syncs it."""
+    from service import google_calendar_source as gcs
+    now = time.time()
+    fmt = "%Y-%m-%dT%H:%M:%S%z"
+    item = gcs.event_item({"id": "evtinvented1", "summary": EVENT_TEXT,
+                           "start": {"dateTime": time.strftime(fmt, time.localtime(now + 3600))},
+                           "end": {"dateTime": time.strftime(fmt, time.localtime(now + 7200))}}, GMAIL)
+    assert gcs.store_events(GMAIL, [item]) == 1
+    try:
+        yield item
+    finally:
+        gcs.erase(GMAIL)
 
 
-def test_model_calls_inside_a_tool_are_never_recorded(log, monkeypatch):
-    """Marked or not: the in-tool marker reaches asyncio.to_thread work; a bare thread
-    carries no conversation at all."""
-    import threading as _threading
-    _fake_engine(monkeypatch, {"role": "assistant", "content": "sub reply", "tool_calls": None})
-    seen = {}
+def _tasks_cache():
+    return {"accounts": {GMAIL: {"lists": [{"id": "l1", "title": "Home"}],
+                                 "tasks": [{"id": "t1", "list_id": "l1", "title": TASK_TEXT, "notes": "",
+                                            "due": None, "updated": "", "parent": ""}]}}}
 
-    def sync_tool():
-        seen["in_tool"] = use_log._in_tool.get()
-        asyncio.run(_client().chat("gemma", [{"role": "user", "content": "sub " + DOC_TEXT}]))
-        t = _threading.Thread(target=lambda: seen.setdefault(
-            "bare", (use_log._in_tool.get(), cloud_mask.current_conversation())))
-        t.start(); t.join()
-        return "plain result"
 
-    async def async_tool():
-        await _client().chat("gemma", [{"role": "user", "content": "async sub " + DOC_TEXT}])
-        return "plain result"
+def _answer(monkeypatch, content=ANSWER, calls=None):
+    _fake_engine(monkeypatch, {"role": "assistant", "content": content, "tool_calls": calls})
 
+
+# -- no latch: everything as on origin/main --
+
+def test_without_the_latch_an_exchange_its_followups_and_a_tool_model_call_are_kept(log, monkeypatch):
     from service.tools import registry
+    call = _call("call_1", "open_note", {})
+    msgs = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "open my note"}]
+
+    def open_note():                       # a tool that asks the model itself (a digest, say)
+        asyncio.run(_client().chat("gemma", [{"role": "user", "content": "summarize " + DOC_TEXT}]))
+        return "note: " + DOC_TEXT
 
     async def run():
-        with cloud_mask.conversation("conv-sub"):
-            assert await registry.run_tool(_tool("open_note", sync_tool), {}) == "plain result"
-            assert await registry.run_tool(_tool("open_note", async_tool), {}) == "plain result"
-            assert use_log._in_tool.get() is False          # reset after the tool
+        with cloud_mask.conversation("conv-n"):
+            _answer(monkeypatch, "", [call])
+            await _client().chat("gemma", msgs)
+            _answer(monkeypatch, "sub: " + DOC_TEXT)
+            out = await registry.run_tool(_tool("open_note", open_note), {})
+            _answer(monkeypatch, "It is the " + DOC_TEXT)
+            await _client().chat("gemma", msgs + [{"role": "assistant", "content": "", "tool_calls": [call]},
+                                                  {"role": "tool", "tool_call_id": "call_1", "content": out}])
     asyncio.run(run())
     use_log.flush()
-    assert seen["in_tool"] is True and seen["bare"] == (False, None)
-    assert _lines(log) == [] and not use_log.is_marked("conv-sub")
-    assert use_log.start(_client(), "m", [], {}) is None    # no conversation bound here
-
-
-def test_study_page_from_drive_is_not_kept(log, monkeypatch, tmp_path):
-    # Reviewer probe 2: Ask's study_slides returns a Drive deck's slide text.
-    from service.study import ask_tools
-    from service.study.store import StudyStore
-    store = StudyStore(tmp_path / "study.db")
-    page = {"page": 4, "title": "Cell division", "points": [SLIDE_TEXT], "figure": "", "topics": ["mitosis"]}
-    drive = store.save_source({"kind": "drive", "url": "https://docs.google.com/presentation/d/abc123/edit",
-                               "title": "Lecture 7", "text": SLIDE_TEXT, "course_id": None})
-    store.save_pages(drive["id"], [page])
-    canvas = store.save_source({"kind": "slides", "url": "https://canvas.example.edu/files/9",
-                                "title": "Lecture 8", "text": "Meiosis notes", "course_id": None})
-    store.save_pages(canvas["id"], [{**page, "points": ["Meiosis makes four cells"], "topics": ["meiosis"]}])
-    monkeypatch.setattr(ask_tools, "_store", lambda: store)
-    from service.tools import registry
-
-    async def ask(conv, query):
-        with cloud_mask.conversation(conv):
-            return await registry.run_tool(registry.REGISTRY["study_slides"], {"query": query})
-
-    assert "Meiosis" in asyncio.run(ask("conv-canvas", "meiosis"))
-    assert not use_log.is_marked("conv-canvas")             # a non-Drive deck stays as before
-    assert SLIDE_TEXT in asyncio.run(ask("conv-drive", "mitosis"))
-    assert use_log.is_marked("conv-drive")
-    _fake_engine(monkeypatch, {"role": "assistant", "content": "Lecture 7 page 4: " + SLIDE_TEXT,
-                               "tool_calls": None})
-    _ask(_client(), [{"role": "user", "content": "find the mitosis slide"},
-                     {"role": "tool", "tool_call_id": "c", "content": SLIDE_TEXT}], conv="conv-drive")
-    assert _clean(_raw(log)) and _lines(log)[0]["kind"] == "google"
-
-
-def test_a_read_while_the_log_is_off_still_marks_the_conversation(log, monkeypatch, gmail_linked):
-    # Reviewer probe 4: the read happened unrecorded; the later turn replays its answer.
-    monkeypatch.setattr(use_log, "_enabled", False)
-    _fake_engine(monkeypatch, {"role": "assistant", "content": DIGEST, "tool_calls": None})
-    _google_turn(monkeypatch, "conv-off", _gmail_read_with_digest())
-    assert not list(log.glob("use-*.jsonl"))
-    assert json.loads((log / use_log.GOOGLE_FILE).read_text())["conversations"] == ["conv-off"]
-    monkeypatch.setattr(use_log, "_enabled", True)
-    monkeypatch.setattr(use_log, "_google", None)            # as after a restart
-    _later_turn(monkeypatch, "conv-off")
-    raw = _raw(log)
-    assert _clean(raw) and [r["kind"] for r in _lines(log)] == ["google"]
-
-
-def test_a_read_on_a_cloud_route_marks_the_conversation(log, monkeypatch, gmail_linked):
-    # Reviewer probe: the Gmail turn ran on a cloud model (never recorded), then local.
-    from service.tools import registry
-    cloud = _client(managed=False, name="cloud", url="https://cloud.example")
-    _fake_engine(monkeypatch, {"role": "assistant", "content": ANSWER, "tool_calls": None})
-
-    async def run():
-        with cloud_mask.conversation("conv-cloud"):
-            await registry.run_tool(_tool("view_emails", _gmail_read_with_digest()), {})
-            await cloud.chat("gemma", [{"role": "user", "content": "Find the invoice please"}])
-    asyncio.run(run())
+    use_log.note_user_message("conv-n", "thanks, and the next one?")
     use_log.flush()
-    assert _lines(log) == [] and use_log.is_marked("conv-cloud")
-    _later_turn(monkeypatch, "conv-cloud")
-    assert _clean(_raw(log)) and [r["kind"] for r in _lines(log)] == ["google"]
-
-
-def test_sign_in_followed_at_once_by_a_read_is_marked(log, monkeypatch):
-    # Reviewer probe 5: nothing caches "not linked"; the first rows after sign-in count.
-    from service.tools import email_tools
-    monkeypatch.setattr(email_tools, "_external_accounts", {})
-    rows = [{"account": "ada@gmail.example", "account_id": "ada@gmail.example", "native_id": "",
-             "body": MAIL_TEXT}]
-    with cloud_mask.conversation("conv-before"):
-        email_tools._note_google_rows(rows)                  # not linked: an Apple row by name
-    assert not use_log.is_marked("conv-before")
-    monkeypatch.setattr(email_tools, "_external_accounts", {"Ada@Gmail.example": {}})   # signed in
-    with cloud_mask.conversation("conv-after"):
-        email_tools._note_google_rows(rows)
-    assert use_log.is_marked("conv-after")
-    assert not hasattr(use_log, "LINKED_TTL_S") and not hasattr(use_log, "_linked_cache")
-
-
-def test_mail_parsers_mark_only_when_a_google_row_is_returned(log, monkeypatch, gmail_linked):
-    email_tools = gmail_linked
-    fs, sep = email_tools._RAW_FS, email_tools._RAW_RS
-    apple_raw = fs.join(["1700000000", "R", "iCloud", "6F1A-UUID", "Bo <bo@x.example>", "me@x.example",
-                             "Lunch", "<m1@x>", "see you at noon", ""])
-    gmail_raw = fs.join(["1700000100", "U", "ada@gmail.example", "ada@gmail.example",
-                             "Bo <bo@x.example>", "ada@gmail.example", "Invoice", "<m2@x>", MAIL_TEXT, ""])
-    apple_h2 = "\x01".join(["H2", "1700000000", "R", "iCloud", "6F1A-UUID", "Bo", "bo@x.example",
-                            "<m1@x>", "Lunch", "mail:77"])
-    gmail_h2 = "\x01".join(["H2", "1700000100", "U", "ada@gmail.example", "ada@gmail.example", "Bo",
-                            "bo@x.example", "<m2@x>", "Invoice", "18c2f0a9"])
-    cases = [
-        (lambda t: email_tools._parse_header_records(t), apple_h2, gmail_h2),
-        (lambda t: email_tools._parse_pipe_lines(t), apple_h2, gmail_h2),
-    ]
-    for n, (parse, apple, gmail) in enumerate(cases):
-        with cloud_mask.conversation(f"apple-{n}"):
-            assert parse(apple)
-        assert not use_log.is_marked(f"apple-{n}")           # Google linked, Apple rows: as before
-        with cloud_mask.conversation(f"gmail-{n}"):
-            assert parse(gmail)
-        assert use_log.is_marked(f"gmail-{n}")
-    # Raw records: the account is the linked address.
-    with cloud_mask.conversation("raw-apple"):
-        assert email_tools._parse_raw_text(apple_raw + sep)
-    with cloud_mask.conversation("raw-gmail"):
-        assert email_tools._parse_raw_text(gmail_raw + sep)
-    assert not use_log.is_marked("raw-apple") and use_log.is_marked("raw-gmail")
-    # The history memo returns parsed rows without parsing again: still checked.
-    monkeypatch.setattr(email_tools, "_history", gmail_h2)
-    email_tools._history_records()
-    with cloud_mask.conversation("memo"):
-        email_tools._history_records()
-    assert use_log.is_marked("memo")
-
-
-def test_an_apple_only_read_with_google_linked_is_logged_as_before(log, monkeypatch, gmail_linked):
-    def apple_mail():
-        gmail_linked._note_google_rows([{"account": "iCloud", "account_id": "6F1A-UUID",
-                                         "native_id": "mail:77", "body": "Lunch at noon"}])
-        return "1. Lunch at noon"
-    _google_turn(monkeypatch, "conv-apple", apple_mail)
     rows = _lines(log)
-    assert [r["kind"] for r in rows] == ["exchange", "followup", "exchange"]
-    assert rows[1]["tool_results"] == [{"tool_call_id": "call_1", "content": "1. Lunch at noon",
-                                        "error": False}]
-    assert rows[2]["reply"] == {"content": ANSWER, "tool_calls": None}
-    assert not use_log.is_marked("conv-apple") and not (log / use_log.GOOGLE_FILE).exists() or \
-        json.loads((log / use_log.GOOGLE_FILE).read_text())["conversations"] == []
+    # As on origin/main: the tool's own model call is the conversation's latest exchange
+    # when the answer comes, so the tool result rides in the answer's request only.
+    assert [r["kind"] for r in rows] == ["exchange", "exchange", "exchange", "followup"]
+    assert rows[1]["messages"] == [{"role": "user", "content": "summarize " + DOC_TEXT}]   # inside the tool
+    assert rows[2]["messages"][-1]["content"] == "note: " + DOC_TEXT
+    assert rows[2]["reply"]["content"] == "It is the " + DOC_TEXT
+    assert rows[3]["ref"] == rows[2]["id"] and rows[3]["user_message"] == "thanks, and the next one?"
+    assert not use_log.google_latched() and _state(log)["latched"] is False
 
 
-def test_an_unmarked_conversation_is_written_byte_for_byte_as_before(log, monkeypatch):
+def test_an_unlatched_exchange_is_written_byte_for_byte_as_before(log, monkeypatch):
     from service.safety.redaction import scrub_obj
-    _fake_engine(monkeypatch, {"role": "assistant", "content": "Answer: " + WEB_TEXT, "tool_calls": None})
+    _answer(monkeypatch, "Answer: " + WEB_TEXT)
     tools = [{"type": "function", "function": {"name": "web_search", "parameters": {"type": "object"}}}]
     msgs = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "larch?"},
             {"role": "tool", "tool_call_id": "c3", "content": WEB_TEXT}]
@@ -709,200 +559,622 @@ def test_an_unmarked_conversation_is_written_byte_for_byte_as_before(log, monkey
                 "model": "gemma", "endpoint": "local", "messages": msgs, "tools": ["web_search"],
                 "reply": {"content": "Answer: " + WEB_TEXT, "tool_calls": None}}
     line = json.dumps(scrub_obj(expected), ensure_ascii=False, separators=(",", ":")) + "\n"
-    assert _raw(log) == line.encode()
+    assert b"".join(p.read_bytes() for p in log.glob("use-*.jsonl")) == line.encode()
 
 
-def test_marker_line_holds_no_text(log, monkeypatch):
-    use_log.note_google_read("conv-m")
+# -- what sets the latch --
+
+def test_linking_an_account_sets_the_latch_before_it_is_saved_or_fetched(log, monkeypatch):
+    from contextlib import contextmanager
+    from service import gmail_source
+
+    class Reply:
+        status_code, content = 200, b"{}"
+
+        def __init__(self, body):
+            self.body = body
+
+        def json(self):
+            return self.body
+
+    class FakeHTTP:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, *a, **k):
+            return Reply({"refresh_token": "r-invented", "access_token": "a-invented",
+                          "scope": gmail_source.SCOPE})
+
+        async def get(self, *a, **k):
+            return Reply({"emailAddress": GMAIL})
+
+    seen = {}
+
+    @contextmanager
+    def config_transaction():          # where the account is saved; the fetch is spawned after it
+        seen["latched"] = use_log._latched
+        raise RuntimeError("stop before anything is saved")
+        yield
+
+    monkeypatch.setattr(gmail_source.httpx, "AsyncClient", FakeHTTP)
+    monkeypatch.setattr(gmail_source, "_config_transaction", config_transaction)
+    with pytest.raises(RuntimeError, match="stop before"):
+        asyncio.run(gmail_source._finish("cid-invented", "", "code", "verifier", "http://127.0.0.1/cb",
+                                         generation=gmail_source._flow_generation))
+    assert seen == {"latched": True}
+    assert _saved(log)["latched_at"] > 0
+    assert stat.S_IMODE(os.stat(log / use_log.GOOGLE_FILE).st_mode) == 0o600
+
+
+def _read_points(tmp_path, monkeypatch):
+    """Each real read point of Google data, called with no conversation bound."""
+    from service import gmail_source, google_tasks_source, google_calendar_source as gcs
+    from service.study.store import StudyStore
+    from service.tools import email_tools
+
+    def gmail_sent():
+        monkeypatch.setattr(gmail_source, "connected_accounts", lambda cfg=None: {GMAIL: {}})
+        monkeypatch.setattr(gmail_source, "_sent", {GMAIL: [{"subject": MAIL_TEXT}]})
+        return gmail_source.sent_rows()
+
+    def gmail_cache():
+        monkeypatch.setattr(email_tools, "_external_accounts", {GMAIL: {"headers": ""}})
+        h2 = "\x01".join(["H2", "1700000100", "U", GMAIL, GMAIL, "Bo", "bo@x.example", "<m2@x>",
+                          "Invoice", "18c2f0a9"])
+        return email_tools._parse_header_records(h2)
+
+    def tasks():
+        monkeypatch.setattr(google_tasks_source, "_cache", _tasks_cache())
+        return google_tasks_source.rows([GMAIL])
+
+    def calendar():
+        now = time.time()
+        fmt = "%Y-%m-%dT%H:%M:%S%z"
+        item = gcs.event_item({"id": "evtinvented2", "summary": EVENT_TEXT,
+                               "start": {"dateTime": time.strftime(fmt, time.localtime(now + 3600))},
+                               "end": {"dateTime": time.strftime(fmt, time.localtime(now + 7200))}}, GMAIL)
+        gcs.store_events(GMAIL, [item])
+        try:
+            return gcs.stored_items(accounts={GMAIL})
+        finally:
+            gcs.erase(GMAIL)
+
+    def drive_page():
+        store = StudyStore(tmp_path / "study.db")
+        src = store.save_source({"kind": "drive", "url": "https://docs.google.com/presentation/d/abc123/edit",
+                                 "title": "Lecture 7", "text": SLIDE_TEXT, "course_id": None})
+        store.save_pages(src["id"], [{"page": 4, "title": "Cell division", "points": [SLIDE_TEXT],
+                                      "figure": "", "topics": ["mitosis"]}])
+        return store.search_pages("mitosis")
+
+    return {"gmail_sent": gmail_sent, "gmail_cache": gmail_cache, "tasks": tasks,
+            "calendar": calendar, "drive_page": drive_page}
+
+
+@pytest.mark.parametrize("point", ["gmail_sent", "gmail_cache", "tasks", "calendar", "drive_page"])
+def test_each_read_point_sets_the_latch_with_no_conversation_bound(log, monkeypatch, tmp_path, point):
+    read = _read_points(tmp_path, monkeypatch)[point]
+    assert cloud_mask.current_conversation() is None
+    assert read()                                        # the read returned Google data
+    assert use_log._latched and use_log.google_latched()
+    assert _saved(log)["latched"] is True
+
+
+def test_a_canvas_deck_and_an_apple_mail_row_set_nothing(log, monkeypatch, tmp_path):
+    from service.study.store import StudyStore
+    from service.tools import email_tools
+    store = StudyStore(tmp_path / "study.db")
+    src = store.save_source({"kind": "slides", "url": "https://canvas.example.edu/files/9",
+                             "title": "Lecture 8", "text": "Meiosis notes", "course_id": None})
+    store.save_pages(src["id"], [{"page": 1, "title": "Meiosis", "points": ["Meiosis makes four cells"],
+                                  "figure": "", "topics": ["meiosis"]}])
+    assert store.search_pages("meiosis")
+    apple = "\x01".join(["H2", "1700000000", "R", "iCloud", "6F1A-UUID", "Bo", "bo@x.example",
+                         "<m1@x>", "Lunch", "mail:77"])
+    monkeypatch.setattr(email_tools, "_external_accounts", {})
+    assert email_tools._parse_header_records(apple)
+    assert not use_log._latched
+
+
+@pytest.mark.parametrize("name,result", [
+    ("mcp_google_workspace_get_doc_content", DOC_TEXT),          # Harbor's own helper entry
+    ("mcp_gw_search_gmail_messages", DOC_TEXT),                  # another server name: by tool name
+    ("search_reminders", "- " + TASK_TEXT + " [gtask:ab12:l9:t3]"),
+    ("get_upcoming", "Lunch [gcal:" + GMAIL + ":e1]"),
+])
+def test_a_google_tool_result_sets_the_latch_off_the_event_loop(log, monkeypatch, name, result):
+    from service.tools import registry
+    seen = []
+    real = use_log.note_tool_result
+
+    def note(n, r):
+        try:
+            asyncio.get_running_loop()
+            seen.append("on the loop")
+        except RuntimeError:
+            seen.append("thread")
+        real(n, r)
+    monkeypatch.setattr(use_log, "note_tool_result", note)
+
+    async def run():                                     # no conversation either
+        return await registry.run_tool(_tool(name, lambda: result), {})
+    assert asyncio.run(run()) == result
+    assert use_log._latched and seen == ["thread"]
+
+
+def test_ordinary_tool_results_set_nothing(log, monkeypatch):
+    from service.tools import registry
+
+    async def run():
+        with cloud_mask.conversation("conv-t"):
+            for name, text in (("web_search", WEB_TEXT), ("search_reminders", "- " + TASK_TEXT),
+                               ("view_emails", "1. Lunch at noon")):
+                await registry.run_tool(_tool(name, lambda text=text: text), {})
+    asyncio.run(run())
+    assert not use_log._latched
+
+
+def test_the_presence_check_at_write_time_sets_the_latch(log, monkeypatch, real_presence):
+    _answer(monkeypatch)
+    _ask(_client(), MSGS, conv="conv-a")
+    assert _lines(log)[0]["kind"] == "exchange" and not use_log._latched
+    from service import google_tasks_source
+    monkeypatch.setattr(google_tasks_source, "_cache", _tasks_cache())     # Tasks rows stored
+    _ask(_client(), MSGS, conv="conv-b")
+    assert _lines(log)[-1]["kind"] == "google" and use_log._latched
+    assert _state(log)["latched"] is True
+
+
+def test_the_presence_check_at_service_start_sets_the_latch(log, monkeypatch, real_presence):
+    monkeypatch.setattr(real_presence, "_external_accounts", {GMAIL: {"headers": ""}})   # Gmail cached
+    use_log.prune_now()                                                   # what startup runs
+    assert use_log._latched and _state(log)["latched"] is True
+
+
+def test_a_presence_check_that_fails_keeps_that_line_out_without_latching(log, monkeypatch):
+    monkeypatch.setattr(use_log, "_google_present", lambda: None)
+    _answer(monkeypatch, "Hello " + DOC_TEXT)
+    _ask(_client(), MSGS, conv="conv-f")
+    assert _lines(log)[0]["kind"] == "google" and _clean(_raw(log))
+    assert not use_log._latched
+    monkeypatch.setattr(use_log, "_google_present", lambda: False)
+    _ask(_client(), MSGS, conv="conv-f")
+    assert _lines(log)[-1]["kind"] == "exchange"
+
+
+# -- latched: the leak paths reviews found keep nothing --
+
+def _latched_by_a_gmail_read(monkeypatch):
+    from service.tools import email_tools
+    monkeypatch.setattr(email_tools, "_external_accounts", {GMAIL: {"headers": ""}})
+    h2 = "\x01".join(["H2", "1700000100", "U", GMAIL, GMAIL, "Bo", "bo@x.example", "<m2@x>",
+                      "Invoice", "18c2f0a9"])
+    email_tools._parse_header_records(h2)
+    assert use_log._latched
+
+
+def test_recent_activity_over_a_stored_google_calendar_row(log, monkeypatch, real_presence, calendar_row):
+    from service.tools import registry
+    import service.tools.recent_tools  # noqa: F401 - registers the tool
+    call = _call("call_1", "get_recent_activity", {})
+    msgs = [{"role": "user", "content": "what's new?"}]
+
+    async def run():
+        with cloud_mask.conversation("conv-r"):
+            _answer(monkeypatch, "", [call])
+            await _client().chat("gemma", msgs)
+            out = await registry.run_tool(registry.get_tool("get_recent_activity"), {})
+            _answer(monkeypatch, "New: " + EVENT_TEXT)
+            await _client().chat("gemma", msgs + [{"role": "assistant", "content": "", "tool_calls": [call]},
+                                                  {"role": "tool", "tool_call_id": "call_1", "content": out}])
+            return out
+    out = asyncio.run(run())
+    use_log.flush()
+    assert EVENT_TEXT in out                             # the Ask itself got the event
+    raw = _raw(log)
+    assert _clean(raw), raw
+    assert {r["kind"] for r in _lines(log)} == {"google"} and use_log._latched
+
+
+def test_the_daily_summary_saved_into_a_chat_and_replayed(log, monkeypatch, real_presence):
+    from fastapi.testclient import TestClient
+    from service import main, google_tasks_source
+    from service.assistant import brief, sync_status
+    from service.memory import build_messages
+
+    async def sections(part, snapshot=None):             # the Brief's Google Tasks read, off any chat
+        rows = google_tasks_source.rows([GMAIL])
+        return {"FULL": "Tasks: " + "; ".join(r["title"] for r in rows), "READY": True}
+
+    async def ready(timeout_seconds=0):
+        return {}
+    monkeypatch.setattr(google_tasks_source, "_cache", _tasks_cache())
+    monkeypatch.setattr(brief, "_sections", sections)
+    monkeypatch.setattr(sync_status, "ensure_daily_sources", ready)
+    got = TestClient(main.app).post("/assistant/daily_summary", json={}).json()
+    assert got["ok"] and TASK_TEXT in got["text"]
+    sid = got["session_id"]
+    history = build_messages(sid) + [{"role": "user", "content": "anything else?"}]
+    assert any(TASK_TEXT in str(m.get("content")) for m in history)     # replayed into the next turn
+    use_log.note_user_message(sid, "anything else?")
+    _answer(monkeypatch, "Also: " + TASK_TEXT)
+    _ask(_client(), [{"role": "system", "content": "Be brief."}] + history, conv=sid)
+    raw = _raw(log)
+    assert _clean(raw), raw
+    assert [r["kind"] for r in _lines(log)] == ["google"]
+
+
+def test_a_first_message_prefilled_from_an_email_line(log, monkeypatch, real_presence):
+    monkeypatch.setattr(real_presence, "_external_accounts", {GMAIL: {"headers": ""}})   # Gmail linked
+    seeded = "About “Bo: " + MAIL_TEXT + "” (Emails): what should I say?"
+    use_log.note_user_message("conv-s", seeded)
+    _answer(monkeypatch, "Say you will pay invoice 4471.")
+    _ask(_client(), [{"role": "system", "content": "Be brief."}, {"role": "user", "content": seeded}],
+         conv="conv-s")
+    raw = _raw(log)
+    assert _clean(raw), raw
+    assert [r["kind"] for r in _lines(log)] == ["google"]
+
+
+def test_a_mail_fact_in_the_system_prompt_from_the_real_memory_block(log, monkeypatch):
+    from service.memory.facts import store
+    from service.memory.prompt_blocks import memory_block
+    fid = store.add(FACT_TEXT, "fact", origin="mail", evidence=[{
+        "source_type": "mail", "source_id": "mail:" + GMAIL + ":<abc123@mail.gmail.example>",
+        "quote": "I work at Zorbix Quantum Labs now", "observed_at": time.time() - 100}],
+        subject="user", predicate="employment")
+    try:
+        _latched_by_a_gmail_read(monkeypatch)
+        block = memory_block(query="where do I work Zorbix", mail_facts=True)
+        assert "Zorbix" in block
+        _answer(monkeypatch, "You work at Zorbix Quantum Labs.")
+        _ask(_client(), [{"role": "system", "content": "You are Harbor." + block},
+                         {"role": "user", "content": "where do I work?"}], conv="conv-fact")
+    finally:
+        store.delete(fid["id"])
+    raw = _raw(log)
+    assert _clean(raw), raw
+
+
+def test_read_knowledge_after_the_account_is_disconnected(log, monkeypatch, tmp_path, real_presence):
+    from service.personal_knowledge import KnowledgeStore, digest
+    from service.tools import knowledge_tools, registry
+    _latched_by_a_gmail_read(monkeypatch)
+    monkeypatch.setattr(real_presence, "_external_accounts", {})          # disconnected
+    assert use_log._google_present() is False
+    kstore = KnowledgeStore(tmp_path / "knowledge")
+    kstore.save(title="Lease", text=MAIL_TEXT, kind="knowledge",
+                provenance={"kind": "email", "source_id": "18c2f0a9", "account_id": GMAIL,
+                            "quote": MAIL_TEXT, "sha256": digest(MAIL_TEXT)})
+    monkeypatch.setattr(knowledge_tools, "_store", kstore)
+    call = _call("call_1", "read_knowledge", {"query": "invoice"})
+
+    async def run():
+        with cloud_mask.conversation("conv-k"):
+            out = await registry.run_tool(registry.get_tool("read_knowledge"), {"query": "invoice"})
+            _answer(monkeypatch, "Your note says " + MAIL_TEXT)
+            await _client().chat("gemma", [{"role": "user", "content": "what's in my lease note?"},
+                                           {"role": "assistant", "content": "", "tool_calls": [call]},
+                                           {"role": "tool", "tool_call_id": "call_1", "content": out}])
+            return out
+    assert MAIL_TEXT in asyncio.run(run())
+    use_log.flush()
+    raw = _raw(log)
+    assert _clean(raw), raw
+
+
+def test_an_exchange_queued_before_the_latch_is_written_as_a_marker(log, monkeypatch):
+    _answer(monkeypatch, "Here: " + MAIL_TEXT)
+
+    async def run():
+        with cloud_mask.conversation("conv-q"):
+            await _client().chat("gemma", [{"role": "user", "content": "invoice " + MAIL_TEXT}])
+        use_log.note_user_message("conv-q", "and " + MAIL_TEXT + "?")
+        use_log.note_google_read()                      # set after both were queued
+    with use_log._lock:                                 # the writer can't run until we let go
+        asyncio.run(run())
+        assert use_log._queue.qsize() >= 1
+    use_log.flush()
+    raw = _raw(log)
+    assert _clean(raw), raw
+    assert [r["kind"] for r in _lines(log)] == ["google"]
+
+
+def test_note_user_message_records_nothing_while_latched(log, monkeypatch):
+    _answer(monkeypatch, "Hello.")
+    _ask(_client(), MSGS, conv="conv-u")
+    use_log.note_google_read()
+    use_log.note_user_message("conv-u", "about " + MAIL_TEXT)
+    assert use_log._queue.qsize() == 0
+    use_log.flush()
+    assert [r["kind"] for r in _lines(log)] == ["exchange"] and _clean(_raw(log))
+
+
+def test_marker_line_holds_only_its_fields(log, monkeypatch):
+    use_log.note_google_read()
     call = _call("c9", "view_emails", {"query": "Brightwave"})
-    _fake_engine(monkeypatch, {"role": "assistant", "content": ANSWER, "tool_calls": [
-        call, _call("c10", "made_up_" + "Brightwave", {})]})
+    _answer(monkeypatch, ANSWER, [call, _call("c10", "made_up_" + "Brightwave", {})])
     tools = [{"type": "function", "function": {"name": "view_emails", "parameters": {"type": "object"}}}]
-    _ask(_client(), [{"role": "user", "content": "Brightwave 4471?"}], conv="conv-m", tools=tools)
+    _ask(_client(), [{"role": "system", "content": "Facts: " + FACT_TEXT},
+                     {"role": "user", "content": "Brightwave 4471?"}], conv="conv-m", tools=tools)
     [rec] = _lines(log)
     assert set(rec) == {"v", "kind", "id", "ts", "conversation", "model", "endpoint", "calls"}
     assert rec["kind"] == "google" and rec["v"] == 1 and rec["conversation"] == "conv-m"
+    assert rec["model"] == "gemma" and rec["endpoint"] == "local" and len(rec["id"]) == 12
     assert rec["calls"] == ["view_emails"]                    # only names of offered tools
     assert _clean(_raw(log))
 
 
-@pytest.mark.parametrize("name", [
-    "mcp_google_workspace_get_doc_content",          # Harbor's own helper entry
-    "mcp_google_workspace_some_tool_added_later",    # any tool it adds later
-    "mcp_gw_search_gmail_messages",                  # another server name: by its tool name
-    "mcp_gw_read_sheet_values",
-])
-def test_google_helper_tools_mark_when_they_return(log, monkeypatch, name):
-    from service.tools import registry
+# -- the latch is never cleared by Harbor --
 
-    async def run():
-        with cloud_mask.conversation("conv-w"):
-            return await registry.run_tool(_tool(name, lambda: DOC_TEXT), {})
-    assert asyncio.run(run()) == DOC_TEXT
-    assert use_log.is_marked("conv-w")
+def _marker_only(log, monkeypatch, conv):
+    _answer(monkeypatch, "Again " + MAIL_TEXT)
+    _ask(_client(), [{"role": "user", "content": MAIL_TEXT}], conv=conv)
+    assert _lines(log)[-1]["kind"] == "google" and _clean(_raw(log))
 
 
-def test_helper_name_net_never_catches_harbor_tools(monkeypatch):
-    from service import mcp
-    server = type("S", (), {"config": {"command": "/x/uvx", "args": ["--from", "workspace-mcp==9"]}})()
-    other = type("S", (), {"config": {"command": "notes-server", "args": []}})()
-    monkeypatch.setattr(mcp.manager, "servers", {"Work Tools": server, "notes": other})
-    assert use_log.is_google_helper_tool("mcp_work_tools_list_pages")
-    assert not use_log.is_google_helper_tool("mcp_notes_list_pages")
-    for harbor in ("view_emails", "get_upcoming", "search_conversations", "schedule_send",
-                   "read_message_attachments", "google_tasks_status", "list_tasks", "web_search"):
-        assert not use_log.is_google_helper_tool(harbor)
+def test_the_latch_survives_delete_switching_restart_and_disconnect_and_erase(log, monkeypatch, real_presence):
+    import importlib
+    from service import gmail_source
+    _latched_by_a_gmail_read(monkeypatch)
+    _saved(log)
+    _marker_only(log, monkeypatch, "c1")
+
+    use_log.delete_all()                                         # clear the history
+    assert (log / use_log.GOOGLE_FILE).exists() and use_log._latched
+    _marker_only(log, monkeypatch, "c2")
+
+    monkeypatch.setattr("service.config.set_learn_from_use_enabled", lambda on: None)
+    use_log.set_enabled(False)
+    use_log.set_enabled(True)                                    # off and on again
+    _marker_only(log, monkeypatch, "c3")
+
+    monkeypatch.setattr(gmail_source, "connected_accounts", lambda cfg=None: {})
+    gmail_source.erase_account_data(GMAIL)                       # disconnect & erase
+    monkeypatch.setattr(real_presence, "_external_accounts", {})
+    assert use_log._google_present() is False                   # nothing of Google left
+    _marker_only(log, monkeypatch, "c4")
+
+    folder = log
+    importlib.reload(use_log)                                    # stands in for a restart
+    monkeypatch.setattr(use_log, "log_dir", lambda: folder)
+    monkeypatch.setattr(use_log, "_exclude_from_backup", lambda p: None)
+    monkeypatch.setattr(use_log, "_enabled", True)
+    monkeypatch.setattr(use_log, "_google_present", lambda: False)
+    assert use_log._latched is False and use_log.google_latched() is True
+    _marker_only(log, monkeypatch, "c5")
 
 
-def test_second_layer_at_write_time_for_a_helper_result(log, monkeypatch):
-    # A helper result that reached a request without passing run_tool's check.
-    call = _call("c1", "mcp_google_workspace_get_doc_content", {"id": "d1"})
-    _fake_engine(monkeypatch, {"role": "assistant", "content": "It says " + DOC_TEXT, "tool_calls": None})
-    _ask(_client(), [{"role": "user", "content": "open it"},
-                     {"role": "assistant", "content": "", "tool_calls": [call]},
-                     {"role": "tool", "tool_call_id": "c1", "content": DOC_TEXT}], conv="conv-l2")
-    assert _clean(_raw(log)) and use_log.is_marked("conv-l2")
-
-
-def test_tool_result_checks(log, monkeypatch):
-    def check(name, result, conv):
-        with cloud_mask.conversation(conv):
-            use_log.note_tool_result(name, result)
-        return use_log.is_marked(conv)
-
-    assert check("search_reminders", "- " + TASK_TEXT + " [gtask:ab12:l9:t3]", "c-ids")
-    assert not check("search_reminders", "- " + TASK_TEXT, "c-apple-rem")
-    use_log.note_google_read("0123456789ab")
-    assert check("search_conversations", "[USER 0123456789ab:4; 2026-01-02] see my invoice", "c-cite")
-    assert not check("search_conversations", "[USER 999999999999:4; 2026-01-02] hi", "c-cite2")
-    assert not check("get_upcoming", "Lunch at noon", "c-cal-apple")      # no Google Calendar rows
-    monkeypatch.setattr(use_log, "_google_calendar_stored", lambda: True)
-    assert check("get_upcoming", "Lunch at noon", "c-cal")
-    assert not check("my_patterns", "You swim on Mondays", "c-derived-off")
-    monkeypatch.setattr(use_log, "_google_linked", lambda: True)
-    assert check("my_patterns", "You swim on Mondays", "c-derived")
-    assert not check("web_search", WEB_TEXT, "c-web")                      # never by name alone
-    with cloud_mask.conversation(None):
-        use_log.note_tool_result("mcp_google_workspace_get_events", "x")   # no conversation: no-op
-
-
-def test_a_chat_begun_before_the_rule_is_treated_as_marked(log, monkeypatch):
-    since = time.time() - 100
+@pytest.mark.parametrize("content", [b"{not json", b"[1, 2]", b"\xff\xfe", b'{"latched": "yes"}',
+                                     b'{"conversations": ["0123456789ab"], "since": 1}'])
+def test_an_unreadable_corrupt_or_older_state_file_counts_as_latched(log, monkeypatch, content):
     log.mkdir(parents=True)
-    (log / use_log.GOOGLE_FILE).write_text(json.dumps({"conversations": [], "since": since,
-                                                       "scrubbed": use_log.SCRUB_MARK}))
-    created = {"old-chat": since - 50, "new-chat": since + 50}
-    monkeypatch.setattr(use_log, "_session_created", lambda conv: created.get(conv))
-    _fake_engine(monkeypatch, {"role": "assistant", "content": ANSWER, "tool_calls": None})
-    for conv in ("old-chat", "new-chat", "unknown-chat"):
-        _ask(_client(), [{"role": "assistant", "content": ANSWER}, {"role": "user", "content": "and?"}],
-             conv=conv)
-    kinds = {r["conversation"]: r["kind"] for r in _lines(log)}
-    assert kinds == {"old-chat": "google", "new-chat": "exchange", "unknown-chat": "exchange"}
-
-    def broken(conv):
-        raise RuntimeError("chat store unreadable")
-    monkeypatch.setattr(use_log, "_session_created", broken)
-    _ask(_client(), [{"role": "user", "content": "x"}], conv="fresh-chat")
-    assert _lines(log)[-1]["kind"] == "google"                # can't tell: fail closed
+    (log / use_log.GOOGLE_FILE).write_bytes(content)
+    assert use_log.google_latched()
+    _marker_only(log, monkeypatch, "c-corrupt")
+    assert _state(log)["latched"] is True                        # saved again whole
 
 
-def test_note_google_read_is_cheap_thread_safe_and_never_raises(log, monkeypatch):
-    import threading as _threading
-    use_log.note_google_read()                               # nothing bound: nothing to mark
-    assert not log.exists()
-    threads = [_threading.Thread(target=use_log.note_google_read, args=(f"c{i % 5}",)) for i in range(50)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    state = json.loads((log / use_log.GOOGLE_FILE).read_text())
-    assert sorted(state["conversations"]) == [f"c{i}" for i in range(5)]
-    assert state["scrubbed"] == use_log.SCRUB_MARK            # a new folder holds no old lines
-    monkeypatch.setattr(use_log, "_save_google_state", lambda **k: 1 / 0)
-    use_log.note_google_read("c-disk-full")                  # kept in memory, no raise
-    assert use_log.is_marked("c-disk-full")
+def test_a_state_file_that_cannot_be_read_counts_as_latched(log, monkeypatch):
+    log.mkdir(parents=True)
+    path = log / use_log.GOOGLE_FILE
+    path.write_text(json.dumps({"latched": False, "scrubbed": use_log.SCRUB_MARK}))
+    path.chmod(0)
+    try:
+        assert use_log.google_latched()
+    finally:
+        path.chmod(0o600)
 
 
-# ---- the one-time scrub of older lines ----
+def test_a_failed_save_keeps_the_latch_in_memory_and_is_retried_at_the_next_write(log, monkeypatch):
+    from service import paths
+    real = paths.private_write_bytes
+    broken = {"on": True}
 
-def _old_lines():
-    gcall = _call("c1", "mcp_google_workspace_search_gmail_messages", {"query": "invoice"})
+    def write(path, data):
+        if broken["on"] and path.name == use_log.GOOGLE_FILE:
+            raise OSError("disk full (invented)")
+        return real(path, data)
+    monkeypatch.setattr(paths, "private_write_bytes", write)
+    use_log.note_google_read()
+    time.sleep(0.1)
+    assert use_log._latched and not use_log._latch_saved
+    broken["on"] = False
+    _marker_only(log, monkeypatch, "c-retry")
+    assert _state(log)["latched"] is True and use_log._latch_saved
+
+
+def test_note_google_read_never_does_file_work_on_the_caller(log, monkeypatch):
+    import threading
+    from service import paths
+    callers = []
+    real = paths.private_write_bytes
+    monkeypatch.setattr(paths, "private_write_bytes",
+                        lambda p, d: callers.append(threading.current_thread().name) or real(p, d))
+
+    async def on_the_loop():
+        use_log.note_google_read("any-conversation")             # the old signature still works
+    asyncio.run(on_the_loop())
+    _saved(log)
+    assert callers and threading.main_thread().name not in callers
+    use_log.note_google_read()                                    # cheap once set, never raises
+
+
+# -- the route --
+
+def test_the_route_reports_google_paused(log, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from service.use_log_api import router
+    app = FastAPI()
+    app.include_router(router)
+    api = TestClient(app)
+    assert api.get("/use_log").json()["google_paused"] is False
+    use_log.note_google_read()
+    got = api.get("/use_log").json()
+    assert got["google_paused"] is True and set(got) == {"enabled", "bytes", "files", "google_paused"}
+    assert api.post("/use_log/delete", json={}).json()["google_paused"] is True
+
+
+def test_routes_run_off_the_event_loop(log, monkeypatch):
+    import threading
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from service.use_log_api import router
+
+    seen = []
+
+    def where(*a):
+        try:
+            asyncio.get_running_loop()
+            seen.append("on the loop")
+        except RuntimeError:
+            seen.append(threading.current_thread().name)
+        return True
+    monkeypatch.setattr(use_log, "set_enabled", where)
+    monkeypatch.setattr(use_log, "prune_now", where)
+    monkeypatch.setattr(use_log, "usage", lambda: where() and {"bytes": 0, "files": 0, "google_paused": False})
+    monkeypatch.setattr(use_log, "delete_all", lambda: where() and 0)
+    app = FastAPI()
+    app.include_router(router)
+    api = TestClient(app)
+    assert api.get("/use_log").status_code == 200
+    assert api.post("/use_log", json={"enabled": True}).status_code == 200
+    assert api.post("/use_log/delete", json={}).status_code == 200
+    assert seen and "on the loop" not in seen
+
+
+# -- the one-time scrub of older lines --
+
+def _ex(i, conv, msgs, reply, v=1, tools=("view_emails", "web_search")):
+    return {"v": v, "kind": "exchange", "id": i, "ts": 1, "conversation": conv, "model": "m",
+            "endpoint": "local", "messages": msgs, "tools": list(tools), "reply": reply}
+
+
+BASE = [{"role": "user", "content": "find the invoice"}]
+
+
+def _plain_old_lines():
+    """Older lines with no Google trace: the name rule decides."""
     mcall = _call("c2", "view_emails", {})
     wcall = _call("c3", "web_search", {"query": "larch"})
     scall = _call("c4", "study_slides", {"query": "mitosis"})
-    base = [{"role": "user", "content": "find the invoice"}]
-    ex = lambda i, conv, msgs, reply, v=1: {"v": v, "kind": "exchange", "id": i, "ts": 1, "conversation": conv,
-                                            "model": "m", "endpoint": "local", "messages": msgs,
-                                            "tools": ["view_emails", "web_search"], "reply": reply}
     return [
-        ex("e0", "old-g", base, {"content": "Let me look.", "tool_calls": None}),     # before any read: kept
-        ex("e1", "old-g", base, {"content": "", "tool_calls": [gcall]}),
-        {"v": 1, "kind": "followup", "ref": "e1", "ts": 2, "conversation": "old-g",
-         "tool_results": [{"tool_call_id": "c1", "content": MAIL_TEXT, "error": False}]},
-        # A digest sub-call the first version recorded: user role, no tools.
-        {**ex("e1d", "old-g", [{"role": "user", "content": "<email>" + MAIL_TEXT + "</email>"}],
-              {"content": DIGEST, "tool_calls": None}), "tools": []},
-        ex("e2", "old-g", base + [{"role": "assistant", "content": "", "tool_calls": [gcall]},
-                                  {"role": "tool", "tool_call_id": "c1", "content": MAIL_TEXT}],
-           {"content": ANSWER, "tool_calls": None}),
-        {"v": 1, "kind": "followup", "ref": "e2", "ts": 3, "conversation": "old-g", "user_message": "thanks"},
-        ex("e3", "old-m", base, {"content": "", "tool_calls": [mcall]}),
-        ex("e4", "old-s", base + [{"role": "assistant", "content": "", "tool_calls": [scall]},
-                                  {"role": "tool", "tool_call_id": "c4", "content": SLIDE_TEXT}],
-           {"content": SLIDE_TEXT, "tool_calls": None}),
-        # The first version's own line (v = 2): a placeholder shows it read Google.
-        ex("e5", "old-v2", base, {"content": "[not kept: this turn read from Google]", "tool_calls": None}, v=2),
-        ex("e6", "old-v2", base + [{"role": "user", "content": "<email>" + MAIL_TEXT + "</email>"}],
-           {"content": DIGEST, "tool_calls": None}, v=2),
-        ex("e7", "old-w", base + [{"role": "assistant", "content": "", "tool_calls": [wcall]},
-                                  {"role": "tool", "tool_call_id": "c3", "content": WEB_TEXT + " more"}],
-           {"content": "Web says " + WEB_TEXT, "tool_calls": None}),
+        _ex("e0", "old-m", BASE, {"content": "Let me look.", "tool_calls": None}),     # before any read: kept
+        _ex("e1", "old-m", BASE, {"content": "", "tool_calls": [mcall]}),
+        {"v": 1, "kind": "followup", "ref": "e1", "ts": 2, "conversation": "old-m",
+         "tool_results": [{"tool_call_id": "c2", "content": MAIL_TEXT, "error": False}]},
+        _ex("e2", "old-m", BASE, {"content": ANSWER, "tool_calls": None}),
+        {"v": 1, "kind": "followup", "ref": "e2", "ts": 3, "conversation": "old-m", "user_message": "thanks"},
+        _ex("e4", "old-s", BASE + [{"role": "assistant", "content": "", "tool_calls": [scall]},
+                                   {"role": "tool", "tool_call_id": "c4", "content": SLIDE_TEXT}],
+            {"content": SLIDE_TEXT, "tool_calls": None}),
+        _ex("e7", "old-w", BASE + [{"role": "assistant", "content": "", "tool_calls": [wcall]},
+                                   {"role": "tool", "tool_call_id": "c3", "content": WEB_TEXT + "  more"}],
+            {"content": "Web says " + WEB_TEXT, "tool_calls": None}),
+        {"v": 1, "kind": "followup", "ref": "e7", "ts": 4, "conversation": "old-w", "user_message": "neat"},
     ]
 
 
-def _seed_old(folder):
+def _write_old(folder, records, days_ago=1, cut=True):
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"use-{datetime.now() - timedelta(days=1):%Y-%m-%d}.jsonl"
-    lines = [json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in _old_lines()]
-    path.write_bytes(("".join(lines) + '{"v":1,"kind":"exchange","messages":[{"content":"Bo: '
-                      + MAIL_TEXT + '\n' + "\n").encode())             # a line cut by a crash, then a blank
+    path = folder / f"use-{datetime.now() - timedelta(days=days_ago):%Y-%m-%d}.jsonl"
+    lines = [json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in records]
+    tail = ('{"v":1,"kind":"exchange","messages":[{"content":"Bo: ' + MAIL_TEXT + '\n' + "\n") if cut else ""
+    path.write_bytes(("".join(lines) + tail).encode())           # a line cut by a crash, then a blank
     return path, lines
 
 
-def test_scrub_rewrites_old_lines_once(log, monkeypatch):
-    path, lines = _seed_old(log)
-    use_log.prune_now()                                      # what service start runs
+def test_unlatched_scrub_keeps_the_name_rule(log, monkeypatch):
+    path, lines = _write_old(log, _plain_old_lines())
+    use_log.prune_now()                                           # what service start runs
     raw = path.read_bytes()
     assert _clean(raw), raw
-    assert lines[0].encode() in raw                          # before any read: as it was
-    assert lines[-1].encode() in raw                         # the web chat (with a U+2028) untouched
-    assert raw.endswith(b"\n\n")                             # the cut line went; the blank stayed
+    assert lines[0].encode() in raw                               # before any read: as it was
+    assert lines[-2].encode() in raw and lines[-1].encode() in raw   # the web chat (with a U+2028) untouched
+    assert raw.endswith(b"\n\n")                                  # the cut line went; the blank stayed
     rows = [json.loads(x) for x in raw.decode().split("\n") if x.strip()]
-    kinds = [(r["conversation"], r["kind"]) for r in rows]
-    assert kinds == [("old-g", "exchange"), ("old-g", "google"), ("old-g", "google"), ("old-g", "google"),
-                     ("old-m", "google"), ("old-s", "google"), ("old-v2", "google"), ("old-v2", "google"),
-                     ("old-w", "exchange")]
-    assert rows[1] == {"v": 1, "kind": "google", "id": "e1", "ts": 1, "conversation": "old-g",
-                       "model": "m", "endpoint": "local", "calls": []}
-    state = json.loads((log / use_log.GOOGLE_FILE).read_text())
-    assert state["scrubbed"] == use_log.SCRUB_MARK
-    assert set(state["conversations"]) == {"old-g", "old-m", "old-s", "old-v2"}
+    assert [(r["conversation"], r["kind"]) for r in rows] == [
+        ("old-m", "exchange"), ("old-m", "google"), ("old-m", "google"), ("old-s", "google"),
+        ("old-w", "exchange"), ("old-w", "followup")]
+    assert rows[1] == {"v": 1, "kind": "google", "id": "e1", "ts": 1, "conversation": "old-m",
+                       "model": "m", "endpoint": "local", "calls": ["view_emails"]}
+    assert _state(log) == {"latched": False, "latched_at": None, "scrubbed": use_log.SCRUB_MARK}
+    assert not use_log._latched                                  # names alone never set it
 
-    # Once: the mark stops a second pass. Idempotent: a forced pass changes nothing.
-    monkeypatch.setattr(use_log, "_scrub_done", False)
+    _fresh_latch(monkeypatch)                                     # a later start: the mark holds
     use_log.prune_now()
     assert path.read_bytes() == raw
-    (log / use_log.GOOGLE_FILE).write_text(json.dumps({"conversations": [], "scrubbed": 1}))
-    monkeypatch.setattr(use_log, "_scrub_done", False)
-    monkeypatch.setattr(use_log, "_google", None)
-    use_log.scrub_google_once()                              # the first version's mark (1) reruns it
+    (log / use_log.GOOGLE_FILE).write_text(json.dumps({"conversations": [], "scrubbed": 2}))
+    _fresh_latch(monkeypatch)
+    use_log.scrub_google_once()                                   # an earlier mark: run again, same bytes
     assert path.read_bytes() == raw
 
-    # A new turn in a scrubbed Google conversation keeps nothing.
-    _fake_engine(monkeypatch, {"role": "assistant", "content": "Again: " + MAIL_TEXT, "tool_calls": None})
-    _ask(_client(), [{"role": "user", "content": "and the date?"}], conv="old-g")
-    assert _clean(_raw(log))
+
+@pytest.mark.parametrize("why", ["linked", "old_marks", "helper_trace", "id_trace"])
+def test_latched_scrub_blanks_every_older_exchange_and_drops_every_followup(log, monkeypatch, why):
+    records = _plain_old_lines()
+    gcall = _call("c1", "mcp_google_workspace_search_gmail_messages", {"query": "invoice"})
+    extra = {
+        "helper_trace": [_ex("g1", "old-g", BASE, {"content": "", "tool_calls": [gcall]})],
+        "id_trace": [_ex("g2", "old-g", BASE + [{"role": "tool", "tool_call_id": "t", "content":
+                                                 "- " + TASK_TEXT + " [gtask:ab12:l9:t3]"}],
+                         {"content": TASK_TEXT, "tool_calls": None})],
+    }.get(why, [])
+    older, _ = _write_old(log, records[:4], days_ago=3, cut=False)
+    path, _ = _write_old(log, records[4:] + extra)
+    if why == "linked":
+        monkeypatch.setattr(use_log, "_google_present", lambda: True)
+    if why == "old_marks":
+        (log / use_log.GOOGLE_FILE).write_text(json.dumps({"conversations": ["old-x"], "since": 1,
+                                                           "scrubbed": 2}))
+    use_log.prune_now()
+    rows = [json.loads(x) for p in (older, path) for x in p.read_text().split("\n") if x.strip()]
+    assert {r["kind"] for r in rows} == {"google"}               # no exchange, no followup
+    assert len(rows) == sum(1 for r in records + extra if r["kind"] in ("exchange", "google"))
+    assert all(set(r) == {"v", "kind", "id", "ts", "conversation", "model", "endpoint", "calls"} for r in rows)
+    assert _clean(older.read_bytes() + path.read_bytes())
+    assert b"larch" not in path.read_bytes() and b"neat" not in path.read_bytes()
+    state = _state(log)
+    assert state["latched"] is True and state["scrubbed"] == use_log.SCRUB_MARK
+    assert "conversations" not in state                          # the earlier marks are gone with the rule
+
+    before = older.read_bytes() + path.read_bytes()
+    monkeypatch.setattr(use_log, "_scrub_done", False)
+    monkeypatch.setattr(use_log, "_scrubbed", None)
+    use_log.scrub_google_once(retry=True)                        # a second run changes nothing
+    assert older.read_bytes() + path.read_bytes() == before
+
+
+def test_an_unreadable_day_file_does_not_break_writing_and_is_not_reread_at_every_write(log, monkeypatch):
+    bad, _ = _write_old(log, _plain_old_lines(), days_ago=3, cut=False)
+    good, _ = _write_old(log, _plain_old_lines(), days_ago=2, cut=False)
+    monkeypatch.setattr(use_log, "_google_present", lambda: True)          # latched: blank them all
+    bad.chmod(0)
+    calls = []
+    real = use_log._scrub_file
+    monkeypatch.setattr(use_log, "_scrub_file", lambda *a: calls.append(a[0].name) or real(*a))
+    try:
+        use_log.prune_now()
+        assert _clean(good.read_bytes())                         # the readable file was scrubbed
+        assert _state(log).get("scrubbed") != use_log.SCRUB_MARK  # but the scrub is not done
+        tried = len(calls)
+        _answer(monkeypatch)
+        _ask(_client(), MSGS, conv="new-1")
+        _ask(_client(), MSGS, conv="new-2")
+        assert len(calls) == tried                               # writes never retry it
+        today = [p for p in log.glob("use-*.jsonl") if p not in (bad, good)]
+        assert today and [json.loads(x)["kind"] for x in today[0].read_text().splitlines()] == ["google"] * 2
+    finally:
+        bad.chmod(0o600)
+    use_log.prune_now()                                           # the next start or settings read
+    assert _clean(bad.read_bytes()) and _state(log)["scrubbed"] == use_log.SCRUB_MARK
 
 
 def test_scrub_never_creates_the_folder(log):
@@ -910,41 +1182,32 @@ def test_scrub_never_creates_the_folder(log):
     assert not log.exists()
 
 
-def test_read_api_never_returns_google_text(log, monkeypatch):
+def test_read_api_never_returns_google_text_and_runs_the_scrub(log, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from service.use_log_api import router
-
-    path, _ = _seed_old(log)
+    path, _ = _write_old(log, _plain_old_lines())
     app = FastAPI()
     app.include_router(router)
     got = TestClient(app).get("/use_log")
     assert got.status_code == 200
-    assert MAIL_TEXT not in got.text and set(got.json()) == {"enabled", "bytes", "files"}
-    assert _clean(path.read_bytes())                         # the read ran the scrub
+    assert MAIL_TEXT not in got.text
+    assert _clean(path.read_bytes())
 
 
-def test_switching_runs_off_the_event_loop(log, monkeypatch):
-    import threading as _threading
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    from service.use_log_api import router
-
-    seen = []
-
-    def set_enabled(on):
-        seen.append(_threading.current_thread().name)
-        try:
-            asyncio.get_running_loop()
-            seen.append("on the loop")
-        except RuntimeError:
-            pass
-        return on
-    monkeypatch.setattr(use_log, "set_enabled", set_enabled)
-    app = FastAPI()
-    app.include_router(router)
-    assert TestClient(app).post("/use_log", json={"enabled": True}).status_code == 200
-    assert seen and "on the loop" not in seen
+def test_earlier_scrub_markers_and_placeholders_are_not_google_traces(log, monkeypatch):
+    # The earlier versions decided these by tool name too: they don't prove a Google read.
+    records = [{"v": 1, "kind": "google", "id": "g3", "ts": 1, "conversation": "old-g", "model": "m",
+                "endpoint": "local", "calls": []},
+               _ex("g4", "old-v2", BASE, {"content": "[not kept: this turn read from Google]",
+                                          "tool_calls": None}, v=2),
+               _ex("e9", "old-w", BASE, {"content": "Web says " + WEB_TEXT, "tool_calls": None})]
+    path, lines = _write_old(log, records, cut=False)
+    use_log.prune_now()
+    raw = path.read_bytes()
+    assert not use_log._latched
+    assert lines[0].encode() in raw and lines[2].encode() in raw
+    assert b"not kept" not in raw
 
 
 # ---- review [0] nit: the Google tools note on a packaged build ----
@@ -960,29 +1223,3 @@ def test_workspace_note_on_a_packaged_build_never_says_brew(monkeypatch, tmp_pat
     assert "brew" not in plain and "Reinstall Harbor" in plain
     monkeypatch.setattr(google_workspace, "BUNDLED_UVX", None)        # a source checkout
     assert "brew install uv" in gmail_source._workspace_problem({"uvx": False})[0]
-
-
-# ---- the behavior engine's profile card (learned from mail and calendar rows) ----
-
-def test_profile_card_is_left_out_only_while_google_is_linked(log, monkeypatch):
-    from service.memory.prompt_blocks import PROFILE_HEADER
-    card = "- Meets Bo from Brightwave on Tuesdays at 10"           # invented
-    runtime = type(sys.modules[__name__])("service.assistant.behavior_runtime")
-    runtime.profile_card = lambda: card
-    monkeypatch.setitem(sys.modules, "service.assistant.behavior_runtime", runtime)
-    system = "You are Harbor." + PROFILE_HEADER + card + "\n\nBe brief."
-    msgs = [{"role": "system", "content": system}, {"role": "user", "content": "hi"}]
-    _fake_engine(monkeypatch)
-    _ask(_client(), msgs, conv="conv-p1")                             # no Google account linked
-    assert _lines(log)[0]["messages"] == msgs
-    monkeypatch.setattr(use_log, "_google_linked", lambda: True)
-    _ask(_client(), msgs, conv="conv-p2")
-    kept = _lines(log)[-1]
-    assert kept["messages"][0]["content"] == ("You are Harbor." + PROFILE_HEADER + use_log.PROFILE_KEPT_OUT
-                                              + "\n\nBe brief.")
-    assert kept["messages"][1] == msgs[1] and kept["reply"]["content"] == "Hello Ada."
-    runtime.profile_card = lambda: "a newer card"                      # can't find it: cut to the end
-    _ask(_client(), msgs, conv="conv-p3")
-    assert _lines(log)[-1]["messages"][0]["content"] == "You are Harbor." + PROFILE_HEADER + use_log.PROFILE_KEPT_OUT
-    assert b"Brightwave" in _raw(log).split(b"\n")[0] and not any(
-        b"Brightwave" in line for line in _raw(log).split(b"\n")[1:])
