@@ -26,6 +26,10 @@ _require_vault()
 if _reset_os.environ.get("HARBOR_LAUNCH_NONCE"):
     from service.harbor_reset import resume_or_exit as _resume_or_exit
     _resume_or_exit()
+    # A vault an older Harbor turned on left the engine's log and prompt cache outside it.
+    # They move in here, before any import resolves the engine's folder (service/vault.py).
+    from service.vault import move_engine_state_in as _move_engine_state_in
+    _move_engine_state_in()
 
 # Launch timing ([lifecycle] lines): from here, right after the reset pass, through
 # every other import.
@@ -1980,8 +1984,8 @@ def _omlx_model_dir() -> str | None:
         pass
     from pathlib import Path
     if is_bundled():
-        from service.engine.mode import engine_data_dir
-        return str(engine_data_dir() / "models")
+        from service.engine.mode import engine_models_dir
+        return str(engine_models_dir())
     return str(Path.home() / ".omlx" / "models")     # oMLX's documented default
 
 
@@ -1998,10 +2002,10 @@ def _models_on_disk() -> list[str]:
     """
     if not is_bundled():
         return []
-    from service.engine.mode import engine_data_dir
+    from service.engine.mode import engine_model_dirs
     from service.setup.local_models import catalogue_models_on_disk
     try:
-        return catalogue_models_on_disk([engine_data_dir() / "models"])
+        return catalogue_models_on_disk(engine_model_dirs())
     except Exception:  # noqa: BLE001 — a folder Harbor can't read just isn't evidence
         return []
 

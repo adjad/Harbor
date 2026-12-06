@@ -11,7 +11,9 @@ import SwiftUI
 /// shown as done. The panel is non-activating, so nothing here opens a sheet, an
 /// alert or a popup menu: a question is asked in its row and a choice is chips.
 struct QuickSettingsView: View {
-    @ObservedObject var model: OverlayModel
+    /// Held, not observed: only the header follows it (QuickSettingsHeader), so a
+    /// streamed token or a sync tick no longer redraws the open section.
+    let model: OverlayModel
     @ObservedObject var settings: SettingsLoader
     /// The app's one setup guide, for Models › Setup guide. Without one (the render
     /// fixtures) the Models section has no such page.
@@ -58,18 +60,7 @@ struct QuickSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Self.spacing) {
             VStack(alignment: .leading, spacing: Self.spacing) {
-                HStack {
-                    Text("Settings").font(.harbor(.headline, weight: .semibold)).foregroundStyle(Theme.textPrimary)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    NotchSettingsChrome.doneButton { model.showingQuickSettings = false }
-                        .keyboardShortcut(.cancelAction)
-                        .help("Close settings and go back to \(model.tab.stripTab.title)")
-                }
-                if let notice = model.transientNotice {
-                    Text(notice).font(.harbor(.footnote)).foregroundStyle(Theme.bad)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                QuickSettingsHeader(model: model)
                 sectionSwitcher
             }
             .background(GeometryReader { geo in
@@ -172,6 +163,27 @@ struct QuickSettingsView: View {
             NotchSettingsPrivacy(model: model, settings: settings, refreshes: refreshes, preset: preset)
         case .advanced:
             NotchSettingsAdvanced(model: model, settings: settings, refreshes: refreshes, preset: preset)
+        }
+    }
+}
+
+/// Settings' title, Done and any passing notice: the part of the page that
+/// follows the notch model.
+private struct QuickSettingsHeader: View {
+    @ObservedObject var model: OverlayModel
+
+    var body: some View {
+        HStack {
+            Text("Settings").font(.harbor(.headline, weight: .semibold)).foregroundStyle(Theme.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            NotchSettingsChrome.doneButton { model.showingQuickSettings = false }
+                .keyboardShortcut(.cancelAction)
+                .help("Close settings and go back to \(model.tab.stripTab.title)")
+        }
+        if let notice = model.transientNotice {
+            Text(notice).font(.harbor(.footnote)).foregroundStyle(Theme.bad)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

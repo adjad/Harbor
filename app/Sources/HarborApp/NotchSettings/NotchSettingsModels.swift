@@ -6,7 +6,9 @@ import SwiftUI
 /// page opens in place of the overview with a way back, and the page last shown
 /// is saved, so a Text size change or a deep link lands where it should.
 struct NotchSettingsModels: View {
-    @ObservedObject var model: OverlayModel
+    /// Held, not observed: nothing here reads the notch model's changing state, so a
+    /// streamed token or a sync tick no longer redraws this section.
+    let model: OverlayModel
     @ObservedObject var settings: SettingsLoader
     /// The app's one setup guide. Without one (the render fixtures) there is no
     /// Setup guide page.
@@ -38,7 +40,7 @@ struct NotchSettingsModels: View {
 
     init(model: OverlayModel, settings: SettingsLoader, setup: SetupGuideModel?, refreshes: Bool,
          preset: NotchSettingsPreset) {
-        _model = ObservedObject(wrappedValue: model)
+        self.model = model
         _settings = ObservedObject(wrappedValue: settings)
         self.setup = setup
         self.refreshes = refreshes

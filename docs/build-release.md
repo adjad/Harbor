@@ -770,6 +770,17 @@ Anyone can check a download with `gh attestation verify <zip> -R adjad/Harbor`.
 - `harbor-build.yml`: **Full verified artifact** fails on HIGH or CRITICAL advisories in
   the built app's service runtime and engine packages, so no release ships past them;
   **Preview build (PR)** reports them without failing.
+- `linux-licence-sources.yml`: **Linux Python licence sources**
+  (`linux/packaging/check_python_licences.py`) checks what `linux/packaging/build_tarball.py`
+  records about the Linux package's Python licences against the upstream files: the two full
+  python-build-standalone archives still have their recorded SHA-256, the licence files their
+  `PYTHON.json` names are exactly the recorded set with the recorded texts, and each source
+  address the package's notices give still answers (the Berkeley DB and CPython source archives
+  with their recorded SHA-256). It runs when a pull request changes one of those records, weekly
+  and by hand, downloads about 260 MB and installs nothing. Run it by hand with
+  `python3 -I -B linux/packaging/check_python_licences.py`; it needs Python 3.14 or the `zstd`
+  command. It is not a required check. If a source address is gone for good, record another
+  address that serves the same file in `PYTHON_SOURCES`.
 
 ### Info.plist purpose strings
 

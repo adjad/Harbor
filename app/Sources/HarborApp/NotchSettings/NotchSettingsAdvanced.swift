@@ -12,7 +12,8 @@ enum DebugLogCopy {
 /// learns, the vault), Replies, Background activity, Setup and Memory, and
 /// Troubleshooting (the debug log, and the ways to report a problem or start over).
 struct NotchSettingsAdvanced: View {
-    @ObservedObject var model: OverlayModel
+    /// Held, not observed: only Reply details follows it (NotchReplyDetailsSwitch).
+    let model: OverlayModel
     @ObservedObject var settings: SettingsLoader
     /// Live sync progress, updated by MailReader's history scan in this process.
     @ObservedObject private var sync = SyncProgress.shared
@@ -109,7 +110,7 @@ struct NotchSettingsAdvanced: View {
         NotchSettingsRow("Reply details", help: "Open each reply's model, route, timing and tool calls by default (Debug Mode).") {
             Text("Model, timing and tools under each reply")
         } control: {
-            Toggle("Reply details", isOn: $model.debugMode).toggleStyle(NotchSwitch())
+            NotchReplyDetailsSwitch(model: model)
         }
     }
 
@@ -232,5 +233,14 @@ struct NotchSettingsAdvanced: View {
             NotchSettingsChrome.dangerPill("Reset…") { model.run(.resetharbor) }
                 .accessibilityLabel("Reset Harbor")
         }
+    }
+}
+
+/// Reply details' switch: the one part of Advanced that follows the notch model.
+private struct NotchReplyDetailsSwitch: View {
+    @ObservedObject var model: OverlayModel
+
+    var body: some View {
+        Toggle("Reply details", isOn: $model.debugMode).toggleStyle(NotchSwitch())
     }
 }

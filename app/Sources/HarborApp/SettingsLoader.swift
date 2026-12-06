@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CryptoKit
 import Security
 import ServiceManagement
@@ -195,8 +196,50 @@ private enum SettingsResponseError: LocalizedError {
     }
 }
 
+/// `@Published` that stays quiet when a write leaves the value as it was.
+/// Settings re-reads every row from the service as it opens and as each section
+/// appears; nearly all of those answers match what is shown, and with plain
+/// `@Published` each one still redrew the open section and the notch around it.
+@propertyWrapper
+struct PublishedIfChanged<Value: Equatable> {
+    private var value: Value
+    /// `$name`: the value now, then each change, as `@Published`'s does.
+    private let subject: CurrentValueSubject<Value, Never>
+
+    init(wrappedValue: Value) {
+        value = wrappedValue
+        subject = CurrentValueSubject(wrappedValue)
+    }
+
+    var projectedValue: AnyPublisher<Value, Never> { subject.eraseToAnyPublisher() }
+
+    @available(*, unavailable, message: "Only for properties of an ObservableObject class")
+    var wrappedValue: Value {
+        get { fatalError() }
+        set { fatalError() }
+    }
+
+    static subscript<Owner: ObservableObject>(
+        _enclosingInstance owner: Owner,
+        wrapped wrappedKeyPath: ReferenceWritableKeyPath<Owner, Value>,
+        storage storageKeyPath: ReferenceWritableKeyPath<Owner, Self>
+    ) -> Value where Owner.ObjectWillChangePublisher == ObservableObjectPublisher {
+        get { owner[keyPath: storageKeyPath].value }
+        set {
+            guard owner[keyPath: storageKeyPath].value != newValue else { return }
+            owner.objectWillChange.send()
+            owner[keyPath: storageKeyPath].value = newValue
+            owner[keyPath: storageKeyPath].subject.send(newValue)
+        }
+    }
+}
+
 @MainActor
 final class SettingsLoader: ObservableObject {
+    /// Declared, not synthesized: with no `@Published` left, the synthesized one
+    /// is not guaranteed to be the same publisher from one read to the next.
+    let objectWillChange = ObservableObjectPublisher()
+
     private typealias LocalSavedBinding = SettingsResponseValidator.LocalBinding
 
     struct LocalQualificationCheck: Identifiable, Equatable {
@@ -214,112 +257,112 @@ final class SettingsLoader: ObservableObject {
         let checks: [LocalQualificationCheck]
     }
 
-    @Published var installed: [String] = []
-    @Published var roles: [String: String] = [:]
-    @Published var saving = false
+    @PublishedIfChanged var installed: [String] = []
+    @PublishedIfChanged var roles: [String: String] = [:]
+    @PublishedIfChanged var saving = false
     /// Set when the service didn't save the last model pick, so its menu went back.
-    @Published private(set) var roleSaveProblem: String?
+    @PublishedIfChanged private(set) var roleSaveProblem: String?
     // Full access as the service last confirmed it; nil until confirmed or
     // when a read or write couldn't be confirmed. Never shown as "off" while nil.
     // This is Harbor's one Full access source: the notch's settings and the
     // Harbor window's composer both read and write it through this loader.
-    @Published private(set) var fullAccess: Bool?
-    @Published private(set) var fullAccessPending = false
+    @PublishedIfChanged private(set) var fullAccess: Bool?
+    @PublishedIfChanged private(set) var fullAccessPending = false
     /// Set when the service applied the last change but couldn't save it, so it
     /// will go back at the next restart (#409 audit: the 500 was never shown).
-    @Published private(set) var fullAccessSaveProblem: String?
+    @PublishedIfChanged private(set) var fullAccessSaveProblem: String?
     /// The standing Always allow / Always block rules (GET /permissions). Nil
     /// until read and when a read failed: never shown as "no rules" then.
-    @Published private(set) var standingRules: [StandingRule]?
-    @Published private(set) var standingRulesAsked = false
-    @Published private(set) var standingRulesBusy = false
-    @Published private(set) var standingRulesStatus: String?
-    @Published private(set) var saveWhenAway: Bool?
-    @Published private(set) var saveWhenAwayPending = false
+    @PublishedIfChanged private(set) var standingRules: [StandingRule]?
+    @PublishedIfChanged private(set) var standingRulesAsked = false
+    @PublishedIfChanged private(set) var standingRulesBusy = false
+    @PublishedIfChanged private(set) var standingRulesStatus: String?
+    @PublishedIfChanged private(set) var saveWhenAway: Bool?
+    @PublishedIfChanged private(set) var saveWhenAwayPending = false
     /// "Read new attachments in the background" as the service last confirmed it; nil
     /// until confirmed, never shown as off while nil.
-    @Published private(set) var attachmentBackground: HarborClient.AttachmentBackground?
-    @Published private(set) var attachmentBackgroundPending = false
+    @PublishedIfChanged private(set) var attachmentBackground: HarborClient.AttachmentBackground?
+    @PublishedIfChanged private(set) var attachmentBackgroundPending = false
     /// "Mark mail drafted by Harbor" as the service last confirmed it; nil until confirmed,
     /// never shown as off while nil.
-    @Published private(set) var mailDraftedLine: Bool?
-    @Published private(set) var mailDraftedLinePending = false
+    @PublishedIfChanged private(set) var mailDraftedLine: Bool?
+    @PublishedIfChanged private(set) var mailDraftedLinePending = false
     /// False when the service says Save power caps nothing on this engine (the
     /// person's own oMLX app, or a remote-only setup). Nil when it didn't say.
-    @Published private(set) var saveWhenAwayApplies: Bool?
-    @Published private(set) var saveMemory: Bool?
-    @Published private(set) var saveMemoryPending = false
-    @Published private(set) var saveMemoryDetail: SaveMemoryDetail?
+    @PublishedIfChanged private(set) var saveWhenAwayApplies: Bool?
+    @PublishedIfChanged private(set) var saveMemory: Bool?
+    @PublishedIfChanged private(set) var saveMemoryPending = false
+    @PublishedIfChanged private(set) var saveMemoryDetail: SaveMemoryDetail?
     // The Daily Summary's morning and evening hours, as the service confirmed them.
-    @Published private(set) var briefTimes: HarborClient.BriefTimes?
-    @Published private(set) var briefTimesPending = false
-    @Published var idleMinutes: Double = 5
+    @PublishedIfChanged private(set) var briefTimes: HarborClient.BriefTimes?
+    @PublishedIfChanged private(set) var briefTimesPending = false
+    @PublishedIfChanged var idleMinutes: Double = 5
     /// Set when the service didn't confirm the last Auto-unload change, so the
     /// row went back to what the service last confirmed.
-    @Published private(set) var idleSaveProblem: String?
+    @PublishedIfChanged private(set) var idleSaveProblem: String?
     private var confirmedIdleMinutes: Double = 5
     private var idleSaveGeneration = 0
     /// "Human-sounding replies" as the service last confirmed it; nil until confirmed
     /// and when a read or write couldn't be, never shown as off while nil.
-    @Published private(set) var humanizerEnabled: Bool?
-    @Published private(set) var humanizerPending = false
-    @Published var useLogEnabled = true
-    @Published var useLogBytes = 0
-    /// True once a Google account is linked: the log then keeps only a count (older services omit it).
-    @Published var useLogGooglePaused = false
-    @Published var useLogStatus: String?
+    @PublishedIfChanged private(set) var humanizerEnabled: Bool?
+    @PublishedIfChanged private(set) var humanizerPending = false
+    @PublishedIfChanged var useLogEnabled = true
+    @PublishedIfChanged var useLogBytes = 0
+    /// True once Google is linked or set up: the log then keeps only a count (older services omit it).
+    @PublishedIfChanged var useLogGooglePaused = false
+    @PublishedIfChanged var useLogStatus: String?
     /// "Gemini handles everything" (Advanced): a Gemini API connection exists to run
     /// it on, whether it is saved on, and a switch in flight or its last problem.
-    @Published var geminiEverythingAvailable = false
-    @Published var geminiEverythingEnabled = false
+    @PublishedIfChanged var geminiEverythingAvailable = false
+    @PublishedIfChanged var geminiEverythingEnabled = false
     /// The service has answered at least once; until then the switch is not shown as off.
-    @Published private(set) var geminiEverythingKnown = false
-    @Published var geminiEverythingBusy = false
-    @Published var geminiEverythingProblem: String?
+    @PublishedIfChanged private(set) var geminiEverythingKnown = false
+    @PublishedIfChanged var geminiEverythingBusy = false
+    @PublishedIfChanged var geminiEverythingProblem: String?
     /// A cloud role or Super Model is on: those requests use the cloud provider even
     /// while the switch is off, so the Off caption must not say everything stays here.
-    @Published var geminiCloudRolesOn = false
-    @Published var behaviorEnabled: Bool? = nil
-    @Published var behaviorChanging = false
-    @Published var behaviorStatus: String?
-    @Published var behaviorRemote = false
-    @Published var behaviorPhraser = true
+    @PublishedIfChanged var geminiCloudRolesOn = false
+    @PublishedIfChanged var behaviorEnabled: Bool? = nil
+    @PublishedIfChanged var behaviorChanging = false
+    @PublishedIfChanged var behaviorStatus: String?
+    @PublishedIfChanged var behaviorRemote = false
+    @PublishedIfChanged var behaviorPhraser = true
     private var behaviorControlEpoch: String?
     private var behaviorRequestGeneration: UInt64 = 0
-    @Published var behaviorForgetStatus: String?
-    @Published var cloudPreset = "openrouter"
-    @Published var cloudBaseURL = "https://openrouter.ai"
-    @Published var cloudAPIPrefix = "/api/v1"
-    @Published var cloudModelID = ""
-    @Published var cloudContextWindow = 16_384
-    @Published var cloudAPIKey = ""
-    @Published var cloudRoles: Set<String> = []
-    @Published var savedCloudRoles: Set<String> = []
-    @Published var cloudStateUnknown = true
-    @Published var cloudTestOutcomeUnknown = false
-    @Published var superModelEnabled = false
-    @Published var cloudConnected = false
-    @Published var cloudSaving = false
-    @Published var cloudStatus = "Checking cloud settings…"
-    @Published var localProviderBaseURL = "http://127.0.0.1:8767"
-    @Published var localProviderAPIPrefix = "/v1"
-    @Published var localProviderModelID = ""
-    @Published var localProviderContextWindow = 8_192
-    @Published var localProviderModels: [String] = []
-    @Published var localProviderRoles: Set<String> = ["reasoning"]
-    @Published var localProviderConnected = false
-    @Published var localProviderActive = false
-    @Published var localProviderSavedAssigned = false
+    @PublishedIfChanged var behaviorForgetStatus: String?
+    @PublishedIfChanged var cloudPreset = "openrouter"
+    @PublishedIfChanged var cloudBaseURL = "https://openrouter.ai"
+    @PublishedIfChanged var cloudAPIPrefix = "/api/v1"
+    @PublishedIfChanged var cloudModelID = ""
+    @PublishedIfChanged var cloudContextWindow = 16_384
+    @PublishedIfChanged var cloudAPIKey = ""
+    @PublishedIfChanged var cloudRoles: Set<String> = []
+    @PublishedIfChanged var savedCloudRoles: Set<String> = []
+    @PublishedIfChanged var cloudStateUnknown = true
+    @PublishedIfChanged var cloudTestOutcomeUnknown = false
+    @PublishedIfChanged var superModelEnabled = false
+    @PublishedIfChanged var cloudConnected = false
+    @PublishedIfChanged var cloudSaving = false
+    @PublishedIfChanged var cloudStatus = "Checking cloud settings…"
+    @PublishedIfChanged var localProviderBaseURL = "http://127.0.0.1:8767"
+    @PublishedIfChanged var localProviderAPIPrefix = "/v1"
+    @PublishedIfChanged var localProviderModelID = ""
+    @PublishedIfChanged var localProviderContextWindow = 8_192
+    @PublishedIfChanged var localProviderModels: [String] = []
+    @PublishedIfChanged var localProviderRoles: Set<String> = ["reasoning"]
+    @PublishedIfChanged var localProviderConnected = false
+    @PublishedIfChanged var localProviderActive = false
+    @PublishedIfChanged var localProviderSavedAssigned = false
     /// The local app's roles from its last saved reply, kept while Super Model pauses it.
     /// Not `localProviderRoles`, which the Local app page's toggles edit before a save.
-    @Published private(set) var savedLocalProviderRoles: Set<String> = []
-    @Published var localProviderStateUnknown = true
-    @Published var localProviderSaving = false
-    @Published var localProviderToolsQualified = false
-    @Published var localProviderQualifiedContext = 0
-    @Published var localProviderTesting = false
-    @Published var localProviderQualification: LocalQualification?
-    @Published var localProviderStatus = "Checking local connection…"
+    @PublishedIfChanged private(set) var savedLocalProviderRoles: Set<String> = []
+    @PublishedIfChanged var localProviderStateUnknown = true
+    @PublishedIfChanged var localProviderSaving = false
+    @PublishedIfChanged var localProviderToolsQualified = false
+    @PublishedIfChanged var localProviderQualifiedContext = 0
+    @PublishedIfChanged var localProviderTesting = false
+    @PublishedIfChanged var localProviderQualification: LocalQualification?
+    @PublishedIfChanged var localProviderStatus = "Checking local connection…"
     private var savedLocalBinding: LocalSavedBinding?
     var localProviderDisplayStatus: String {
         if localProviderStateUnknown {
