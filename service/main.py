@@ -1861,16 +1861,21 @@ async def connect_local_provider_inference(body: dict[str, Any]) -> dict[str, An
                     completed = False
                     content_parts: list[str] = []
                     final_content = ""
+                    # A thinking model (reasoning_content, reasoning, an inline
+                    # <think>) may spend the whole budget thinking and end with no
+                    # answer text: its reasoning is a working reply too.
                     async for event in probe.stream_events(
                             model_id, [{"role": "user", "content": "Reply with OK."}],
                             max_tokens=min(64, context_window)):
-                        if event.get("kind") == "content" and isinstance(event.get("text"), str):
+                        if event.get("kind") in ("content", "reasoning") and isinstance(event.get("text"), str):
                             content_parts.append(event["text"])
                         elif event.get("kind") == "final":
                             completed = True
                             message = event.get("message")
-                            if isinstance(message, dict) and isinstance(message.get("content"), str):
-                                final_content = message["content"]
+                            if isinstance(message, dict):
+                                final_content = "".join(
+                                    part for part in (message.get("content"), message.get("reasoning_content"))
+                                    if isinstance(part, str))
                 finally:
                     await probe.aclose()
             if deadline.expired():
