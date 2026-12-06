@@ -204,7 +204,9 @@ the same texts, and each is pinned by SHA-256 in `linux/packaging/build_tarball.
 files that build's `PYTHON.json` names: Berkeley DB, bzip2, Expat, libX11, libXau, libxcb, libedit,
 libffi, XZ Utils (liblzma), libuuid, mpdecimal, ncurses, OpenSSL 3, SQLite, Tcl/Tk, zlib and
 zlib-ng. A different Python version or release in `linux/engine.lock.json` stops the build until
-the texts are taken again.
+the texts are taken again. `linux/packaging/check_python_licences.py` checks those archives, the
+files they name and the source addresses below against these records again; it runs weekly and
+when a record changes.
 
 Berkeley DB 6.0.19 (built into CPython's `_dbm` module, which Harbor's own code does not import)
 is under the Sleepycat licence. It asks that a copy come with information on how to get the

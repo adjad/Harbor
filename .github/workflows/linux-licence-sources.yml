@@ -1,0 +1,61 @@
+name: Linux licence sources
+
+# What linux/packaging/build_tarball.py records about the Linux package's Python licences,
+# checked again against the upstream files (linux/packaging/check_python_licences.py): the two
+# full python-build-standalone archives the texts came from, what those archives name, and the
+# source addresses the package's notices give. Runs when a pull request changes one of those
+# records, weekly (an address can stop answering for an unchanged record), and by hand.
+# Downloads about 260 MB, installs nothing, uses no secrets, and is not a required check.
+
+on:
+  pull_request:
+    paths:
+      - linux/engine.lock.json
+      - linux/harbor_shell/fetch.py
+      - linux/harbor_shell/lock.py
+      - linux/packaging/build_tarball.py
+      - linux/packaging/check_python_licences.py
+      - linux/packaging/python-licenses/**
+      - .github/workflows/linux-licence-sources.yml
+  schedule:
+    - cron: '43 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-licence-sources-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  licence-sources:
+    name: Linux Python licence sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the other workflows
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact candidate checkout
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      # Standard library only. The archives are read with the runner image's zstd command.
+      - name: Check the recorded archives, licences and source addresses
+        run: |
+          python3 -I -B linux/packaging/check_python_licences.py --archive-dir "$RUNNER_TEMP/python-full-archives" 2>&1 | tee "$RUNNER_TEMP/licence-sources.out"
+      - name: Summarize
+        if: always()
+        run: |
+          {
+            echo '### Linux Python licence sources'
+            echo '```'
+            cat "$RUNNER_TEMP/licence-sources.out" 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
