@@ -192,6 +192,12 @@ def test_a_message_noun_in_another_action_keeps_the_booking(text, name, effect):
     ("I've scheduled it and queued the text for 9.", [_outcome('add_calendar_event', 'created')]),
     ("I've scheduled the email and the call for 9.", [_outcome('add_calendar_event', 'created')]),
     ("I've scheduled a text and added the call to your calendar.", [_outcome('add_calendar_event', 'created')]),
+    # A send joined by "and" still claims a message went out.
+    ("I've scheduled the meeting and forwarded the email to Sam.", [_outcome('add_calendar_event', 'created')]),
+    ("I've scheduled the meeting and emailed the summary to Sam.", [_outcome('add_calendar_event', 'created')]),
+    ("I've scheduled it and mailed the report.", [_outcome('add_calendar_event', 'created')]),
+    ("I've scheduled it and texted the summary to Sam.", [_outcome('add_reminder', 'created')]),
+    ("I've scheduled the call and replied to the email from Sam.", [_outcome('add_calendar_event', 'created')]),
     ("I've queued it for 9 AM.", [_outcome('add_calendar_event', 'created')]),
     # A message noun is a scheduled send, whatever else ran.
     ("I've scheduled the text for 9 AM.", [_outcome('add_calendar_event', 'created')]),

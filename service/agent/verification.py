@@ -28,8 +28,11 @@ _BOOKING_WRITES = frozenset({"add_calendar_event", "update_event", "commit_priva
 _MESSAGE_NOUN = r"\b(?:message|email|text|report|summary)\b"
 # A clause joined by "and" with another past-tense verb is another action: in
 # "I've scheduled the call and added the email thread to its notes" the email
-# is not what was scheduled.
-_ANOTHER_ACTION = re.compile(r"\band\s+(?:also\s+)?(?!scheduled\b|queued\b)\w+ed\b", re.I)
+# is not what was scheduled. A send verb is no split: "…and forwarded the
+# email to Sam" still claims a message went out.
+_ANOTHER_ACTION = re.compile(
+    r"\band\s+(?:also\s+)?(?!(?:scheduled|queued|sent|forwarded|delivered|emailed|mailed|texted|messaged"
+    r"|replied|responded|answered|shared|posted)\b)\w+ed\b", re.I)
 
 
 def verify_delivery_claims(text: str, outcomes: list) -> str:
