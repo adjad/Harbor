@@ -2903,19 +2903,22 @@ def _draft_turn_note(to: str, text: str) -> str:
 
 
 def _earlier_effects(sid: str) -> bool:
-    """An earlier assistant turn of this chat called a change tool (its stored
-    tool digest names one). Host-only input to run_agent's unbacked-claim
-    guard: "I set that earlier" may stand after a real earlier write. Any
-    failure counts as no earlier write, which only keeps the guard strict."""
+    """An earlier turn of this chat really changed something: a model-led
+    effect settled with a verified receipt (or a typed task completed). Host-only
+    input to run_agent's unbacked-claim guard: "I set that earlier" may stand
+    after a real earlier write. The turn's tool digest names every tool the
+    model called, including a send the user denied or one that came back not
+    sent, so it is not evidence. A prepared draft sent nothing. Any failure
+    counts as no earlier write, which only keeps the guard strict."""
     try:
         from service.tools.registry import REGISTRY
-        for turn in store.turns_from(sid, 0):
-            if turn.get("role") != "assistant" or not turn.get("tool_digest"):
-                continue
-            for name in str(turn["tool_digest"]).split(","):
-                tool = REGISTRY.get(name.strip())
-                if tool is not None and needs_effect_owner(tool.category):
-                    return True
+        for name in store.verified_effects(sid):
+            if name.startswith("task."):
+                return True
+            tool = REGISTRY.get(name.strip())
+            if (tool is not None and name != "draft_message"
+                    and needs_effect_owner(tool.category)):
+                return True
     except Exception:  # noqa: BLE001
         return False
     return False

@@ -932,6 +932,30 @@ class SessionStore:
                 raise
         return int(changed)
 
+    def verified_effects(self, sid: str) -> list[str]:
+        """What this session really changed: the tool of every model-led effect
+        that settled with a verified receipt, and the kind of every completed
+        typed task. A denied, failed, unproven or not-sent attempt is not here
+        (a refusal also settles the row as completed, but its state status is
+        not_sent/not_done/not_delivered, and an expired or resolved hold was
+        never proven)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT kind, state_json FROM workflows WHERE session_id=? AND status='completed' "
+                "AND (kind LIKE 'task.%' OR (kind='model_led_effect' "
+                "AND json_extract(state_json,'$.status')='completed'))",
+                (sid,)).fetchall()
+        done: list[str] = []
+        for row in rows:
+            if row["kind"] != "model_led_effect":
+                done.append(str(row["kind"]))
+                continue
+            try:
+                done.append(str(json.loads(row["state_json"]).get("tool") or ""))
+            except (TypeError, ValueError, AttributeError):
+                continue
+        return done
+
     def pending_model_effects(self, sid: str) -> list[dict]:
         """Bounded factual recovery context, never replay instructions/arguments."""
         with self._lock:
