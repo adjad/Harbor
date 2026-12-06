@@ -397,6 +397,48 @@ def _erase_engine(root: Path, user_home: Path, doomed: list[str], trash_id: str 
             _erase_names(folder, [name], device, trash_id, "engine/" + (folder_rel + "/" if folder_rel else ""), out)
 
 
+# How the folder below is named when it can't be deleted.
+KEPT_SHOWN = "kept-from-an-older-harbor (in the engine folder outside ~/.moe)"
+
+
+def _erase_kept(user_home: Path, out: dict) -> None:
+    """Delete what the vault kept aside from an older Harbor (service/vault.KEPT): engine
+    settings and state that build wrote outside the vault, its key possibly among them. It
+    lives in the engine folder outside the vault, where it stays after the vault is turned
+    off too. Deleted for good, never moved to the trash (nothing reads it, so nothing can
+    pick it up again); said when it stays. Only in the app's own engine folder, a real folder
+    of this account's (never through a link); in a folder outside that a record names
+    elsewhere it is said, never reached."""
+    from service.vault import KEPT, outside_engine_dir, support_dir
+    places: list[Path | None] = []
+    with contextlib.suppress(OSError):
+        places.append(support_dir(Path(user_home)).parent / "engine")
+    try:
+        outside = outside_engine_dir(user_home)
+    except OSError:
+        outside = None
+    if outside is not None and outside not in places:
+        places.append(None if os.path.lexists(outside / KEPT) else outside)
+    for engine in places:
+        if engine is None:
+            out["failed"].append(KEPT_SHOWN)
+            out["stuck"].append(KEPT_SHOWN)
+            continue
+        try:
+            info = engine.lstat()
+            if not stat.S_ISDIR(info.st_mode) or not os.path.lexists(engine / KEPT):
+                continue
+            if info.st_uid != os.getuid():
+                raise PermissionError(errno.EPERM, "not this account's folder")
+            _remove(engine / KEPT, info.st_dev)
+            out["removed"].append(KEPT_SHOWN)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            out["failed"].append(KEPT_SHOWN)
+            out["stuck"].append(KEPT_SHOWN)
+
+
 def _engine_trash(root: Path, user_home: Path, trash_id: str) -> list[str]:
     """This reset's trash entries in engine/ and engine/base/ (as paths inside engine/),
     in any of the engine's folders."""
@@ -544,6 +586,7 @@ def erase_home(home: Path, user_home: Path, *, engine_caches: bool = False,
         # Trash an earlier, interrupted pass of this reset left inside the engine.
         doomed += _engine_trash(root, user_home, trash_id)
     _erase_engine(root, user_home, doomed, trash_id, out)
+    _erase_kept(user_home, out)
     try:
         if _rewrite_config(root) == "removed":
             out["removed"].append("config.yaml")
@@ -562,6 +605,11 @@ CONFIG_NOT_TRIMMED = "Couldn't trim config.yaml."
 PLAIN_COPY_LEFT = ("A plain, unencrypted copy of Harbor's data from before the vault was turned on is "
                    "still in ~/.moe-vault-migrating. Harbor tries to erase it at every launch; you can "
                    "also delete that folder yourself.")
+# The same for the plain copy a turn-off of the vault that was undone left
+# (service/vault.PLAIN_COPY_RETURNING).
+PLAIN_COPY_RETURNING_LEFT = ("A plain, unencrypted copy of Harbor's data from turning the vault off is still in "
+                             "~/.moe-vault-returning. Harbor tries to erase it at every launch; you can also "
+                             "delete that folder yourself.")
 
 
 def cant_delete_lines(names) -> list[str]:
@@ -1120,10 +1168,11 @@ def resume_pending(home: Path | None = None, user_home: Path | None = None) -> d
                 note(line)
             if doc["full_pass"] and not doc["engine_cache"]:
                 note("The engine's prompt cache was kept because the engine was still running.")
-            from service.vault import plain_copy_left
-            if plain_copy_left(user_home) is not None:
-                # The app erases it at every launch, before this pass; it couldn't.
-                note(PLAIN_COPY_LEFT)
+            from service.vault import PLAIN_COPY_RETURNING, plain_copy_left
+            plain = plain_copy_left(user_home)
+            if plain is not None:
+                # The app erases it at every launch, before this pass; it couldn't. Named as found.
+                note(PLAIN_COPY_RETURNING_LEFT if plain.name == PLAIN_COPY_RETURNING else PLAIN_COPY_LEFT)
             doc["phase"] = "erased"
             doc["in_progress"] = False
         else:

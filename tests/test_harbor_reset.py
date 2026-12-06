@@ -399,6 +399,76 @@ def test_a_plain_copy_left_from_turning_the_vault_on_is_said(world, vault_models
     assert "~/.moe-vault-migrating" in R.PLAIN_COPY_LEFT
 
 
+def test_a_plain_copy_left_from_an_undone_turn_off_is_said_by_its_own_name(world, vault_models_outside):
+    """A turn-off undone part way leaves ~/.moe-vault-returning beside the vault, not
+    ~/.moe-vault-migrating: the restart pass names the folder it found."""
+    from service import vault
+    home, user = world["home"], world["user"]
+    plain = user / ".moe-vault-returning"
+    _write(plain / "sessions.db", "chats copied out of the vault")
+    assert vault.plain_copy_left(user) == plain
+    _marker(home, phase="first-pass")
+    doc = R.resume_pending(home, user)
+    assert doc["phase"] == "erased" and doc["problems"] == [R.PLAIN_COPY_RETURNING_LEFT]
+    assert "~/.moe-vault-returning" in R.PLAIN_COPY_RETURNING_LEFT
+    assert "~/.moe-vault-migrating" not in R.PLAIN_COPY_RETURNING_LEFT
+
+
+def _kept_from_an_older_harbor(user: Path) -> Path:
+    kept = user / "Library" / "Application Support" / "Harbor" / "engine" / "kept-from-an-older-harbor"
+    _write(kept / "2026-01-02-030405" / "base" / "settings.json", '{"api_key": "invented-old-key"}')
+    _write(kept / "2026-01-02-030405" / "home" / "state.json", "{}")
+    return kept
+
+
+@pytest.mark.parametrize("vault_on", [True, False])
+def test_reset_erases_what_the_vault_kept_from_an_older_harbor(world, monkeypatch, vault_on, request):
+    """What an older Harbor wrote outside the vault and the vault kept aside (vault.KEPT)
+    holds that build's engine settings and key: a reset deletes it, with the vault on
+    (it is in the engine folder outside) and after the vault was turned off (it stays
+    there). The models beside it are never touched."""
+    home, user = world["home"], world["user"]
+    if vault_on:
+        request.getfixturevalue("vault_models_outside")
+    else:
+        monkeypatch.delenv("HARBOR_HOME", raising=False)
+    kept = _kept_from_an_older_harbor(user)
+    _write(kept.parent / "models" / "Jundot" / "invented-model" / "model.safetensors", "weights")
+    result = R.erase_home(home, user)
+    assert not kept.exists()
+    assert R.KEPT_SHOWN in result["removed"] and R.KEPT_SHOWN not in result["failed"]
+    assert (kept.parent / "models" / "Jundot" / "invented-model" / "model.safetensors").read_text() == "weights"
+
+
+def test_kept_from_an_older_harbor_that_cant_be_deleted_is_said_never_trashed(world, vault_models_outside):
+    home, user = world["home"], world["user"]
+    kept = _kept_from_an_older_harbor(user)
+    held = kept / "2026-01-02-030405" / "base"
+    held.chmod(0o500)
+    try:
+        result = R.erase_home(home, user, trash_id="c0ffee12")
+    finally:
+        held.chmod(0o700)
+    assert (kept / "2026-01-02-030405" / "base" / "settings.json").exists()
+    assert R.KEPT_SHOWN in result["failed"] and R.KEPT_SHOWN in result["stuck"]
+    assert not any("kept-from" in t for t in result["trashed"]), "never moved to the trash"
+    assert [n for n in kept.parent.iterdir() if n.name.startswith(R.TRASH_PREFIX)] == []
+    assert any(R.KEPT_SHOWN in line for line in R.cant_delete_lines(result["stuck"]))
+
+
+def test_a_kept_folder_reached_through_a_link_is_never_followed(world, monkeypatch, tmp_path):
+    monkeypatch.delenv("HARBOR_HOME", raising=False)
+    home, user = world["home"], world["user"]
+    elsewhere = tmp_path / "elsewhere"
+    _write(elsewhere / "kept-from-an-older-harbor" / "keep-me.txt", "not Harbor's")
+    support = user / "Library" / "Application Support" / "Harbor"
+    support.mkdir(parents=True)
+    (support / "engine").symlink_to(elsewhere, target_is_directory=True)
+    result = R.erase_home(home, user)
+    assert (elsewhere / "kept-from-an-older-harbor" / "keep-me.txt").read_text() == "not Harbor's"
+    assert R.KEPT_SHOWN not in result["removed"]
+
+
 def test_without_the_vault_a_folder_of_that_name_is_never_called_a_plain_copy(world, monkeypatch):
     from service import vault
     monkeypatch.delenv("HARBOR_HOME", raising=False)

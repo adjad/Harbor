@@ -46,7 +46,11 @@ SCHEMA_VERSION = 1
 # service/harbor_reset.REFUSED_EXIT is 75; BackendManager.swift maps this one.
 LOCKED_EXIT = 76
 MARKER = ".harbor-vault"
-_STATES = {"migrating", "active", "disabling"}
+# "off": the vault was turned off and ~/.moe is plain again; the app still has to delete the
+# old image (HarborVault.cleanUpAfterTurnOff). Read as off everywhere here.
+_STATES = {"migrating", "active", "disabling", "off"}
+# The service refuses to start while the vault is part way through being turned off.
+TURNING_OFF_EXIT = 77
 
 
 def support_dir(user_home: Path | None = None) -> Path:
@@ -105,7 +109,7 @@ def locked_reason(user_home: Path | None = None) -> str | None:
     if not applies():
         return None
     state = read_state(user_home)
-    if state is None:
+    if state is None or state["state"] == "off":
         return None
     if state["state"] == "unreadable":
         return "Harbor's vault record can't be read"
@@ -119,29 +123,44 @@ def locked_reason(user_home: Path | None = None) -> str | None:
 
 
 PLAIN_COPY = ".moe-vault-migrating"
+# The plain copy a turn-off makes (HarborVault.Layout.returning); one an undone turn-off left
+# is erased by the app at every launch, as the one above.
+PLAIN_COPY_RETURNING = ".moe-vault-returning"
 
 
 def plain_copy_left(user_home: Path | None = None) -> Path | None:
-    """The plain copy of ~/.moe that turning the vault on left beside it
-    (HarborVault.Layout.staging), while the vault is on and it is still there, else None.
-    The app erases it at every launch (eraseLeftoverPlainCopy); with the vault off or
-    still moving in, a folder of that name is never called one."""
+    """A plain copy of ~/.moe left beside it while the vault is on: the one turning the
+    vault on moved in (HarborVault.Layout.staging), or the one a turn-off that was undone
+    had made (Layout.returning), whichever is there first; else None. The app erases both
+    at every launch (eraseLeftoverPlainCopy); with the vault off or moving, a folder of
+    either name is never called one."""
     if not applies():
         return None
     state = read_state(user_home)
     if not state or state.get("state") != "active":
         return None
-    plain = (user_home or Path.home()) / PLAIN_COPY
-    return plain if os.path.lexists(plain) else None
+    for name in (PLAIN_COPY, PLAIN_COPY_RETURNING):
+        plain = (user_home or Path.home()) / name
+        if os.path.lexists(plain):
+            return plain
+    return None
 
 
 def require_unlocked_or_exit(user_home: Path | None = None) -> None:
-    """service/main.py's first check: never write user data outside an unlocked vault."""
+    """service/main.py's first check: never write user data outside an unlocked vault.
+    A vault part way through being turned off has its own sentence and exit status
+    (TURNING_OFF_EXIT), which the app tells apart (BackendManager.vaultTurningOffStatus)."""
     reason = locked_reason(user_home)
-    if reason:
-        print(f"Harbor's service is not starting: {reason}. Quit and reopen Harbor to unlock it.",
-              file=sys.stderr, flush=True)
-        raise SystemExit(LOCKED_EXIT)
+    if not reason:
+        return
+    state = read_state(user_home) or {}
+    if state.get("state") == "disabling":
+        print(f"Harbor's service is not starting: {reason}. Quit and reopen Harbor to finish turning the "
+              "vault off.", file=sys.stderr, flush=True)
+        raise SystemExit(TURNING_OFF_EXIT)
+    print(f"Harbor's service is not starting: {reason}. Quit and reopen Harbor to unlock it.",
+          file=sys.stderr, flush=True)
+    raise SystemExit(LOCKED_EXIT)
 
 
 # What the bundled engine keeps beside its models (service/engine/manager.EngineLayout).
@@ -648,15 +667,27 @@ def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
                 (inside / MOVED_MARK).unlink()
     if running:
         return _MAY_STILL_RUN
-    left, kept, folder = [], [], None
+    unerased, unkept, kept, appeared, folder = [], [], [], [], None
     for name in ENGINE_STATE:
         path = outside / name
+        if name not in present:
+            # Written outside while the rest was compared: never compared, so never erased or
+            # kept now; the next start compares it.
+            if os.path.lexists(path):
+                appeared.append(name)
+            continue
         try:
             if not os.path.lexists(path):
                 continue
             if name not in keep:
                 _remove(path)
                 continue
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unerased.append(name)
+            continue
+        try:
             if name == "base" and stat.S_ISDIR(path.lstat().st_mode):
                 for sub in _DISPOSABLE_IN_BASE:
                     if os.path.lexists(path / sub):
@@ -667,13 +698,19 @@ def _erase_stale_outside(outside: Path, inside: Path, engine_running) -> str:
         except FileNotFoundError:
             continue
         except OSError:
-            left.append(name)
-    still = "; still to clear from the folder outside: " + ", ".join(left) if left else ""
+            unkept.append(name)
+    if folder is not None and not kept:
+        with contextlib.suppress(OSError):
+            folder.rmdir()      # nothing moved in: no empty dated folder is left at each start
+    still = "".join(f"; still to {verb} from the folder outside: " + ", ".join(names)
+                    for verb, names in (("erase", unerased), ("clear", unkept)) if names)
+    if appeared:
+        still += "; " + ", ".join(appeared) + " appeared outside while it was compared, so it is compared at the next start"
     if kept:
         return (f"kept what differs from ~/.moe/engine in the folder outside's {KEPT}/{folder.name}: "
                 + ", ".join(kept) + "; the rest was erased" + still)
-    if left:
-        return "~/.moe/engine was already in the vault; still to erase from the folder outside: " + ", ".join(left)
+    if still:
+        return "~/.moe/engine was already in the vault" + still
     return "erased from the folder outside: ~/.moe/engine was already in the vault"
 
 
