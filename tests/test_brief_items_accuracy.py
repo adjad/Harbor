@@ -150,6 +150,52 @@ def test_one_conversation_stays_one_thread():
     assert item["replied"] is False and item["who"] == "Sam Placeholder"
 
 
+def _question_from(who, address, mid, ago_h):
+    return mail(mid, who, address, "Question", "Can you look at this by Friday?", ago_h)
+
+
+def test_a_conversation_keeps_its_id_when_an_older_one_under_its_subject_leaves_the_window():
+    ana = _question_from("Ana Placeholder", "ana@example.org", "<ana1@example.org>", 6.5 * 24)
+    ben = _question_from("Ben Placeholder", "ben@example.org", "<ben1@example.org>", 24)
+    today = {i["who"]: i for i in items([ana, ben])}
+    assert today["Ana Placeholder"]["id"] != today["Ben Placeholder"]["id"]
+    # A day later Ana's mail is out of the 7-day window: only Ben's is read.
+    later = sources.mail_items([ben], mine={ME, ALIAS}, now=NOW + 86400, tz=TZ, linked=set(), own="me",
+                               known_ids={i["id"] for i in today.values()})
+    [ben_later] = later
+    assert ben_later["id"] == today["Ben Placeholder"]["id"], "a dismissal of Ben's card must still match"
+    # And it keeps that id on the cycle after.
+    [again] = sources.mail_items([ben], mine={ME, ALIAS}, now=NOW + 2 * 86400, tz=TZ, linked=set(), own="me",
+                                 known_ids={ben_later["id"]})
+    assert again["id"] == ben_later["id"]
+
+
+def test_ids_are_unchanged_without_a_conversation_told_apart_before():
+    ana = _question_from("Ana Placeholder", "ana@example.org", "<ana1@example.org>", 6.5 * 24)
+    ben = _question_from("Ben Placeholder", "ben@example.org", "<ben1@example.org>", 24)
+    [alone] = items([ben])
+    [first, second] = sorted(items([ana, ben]), key=lambda i: i["received_ts"])
+    # The oldest conversation under a subject keeps the subject's id, as before; a known id of
+    # its own, or of another conversation, changes nothing.
+    assert first["id"] == items([ana])[0]["id"]
+    assert items([ana, ben], known_ids={first["id"], second["id"], alone["id"]}) == items([ana, ben])
+    assert items([ben], known_ids={alone["id"]})[0]["id"] == alone["id"]
+    assert items([ben], known_ids={first["id"]})[0]["id"] == alone["id"]
+    assert items([ben], known_ids=set())[0]["id"] == alone["id"]
+
+
+def test_known_item_ids_come_from_the_last_saved_cycle(tmp_path, monkeypatch):
+    from service.proactive import store as store_mod
+    s = store_mod.ProactiveStore(tmp_path / "proactive")
+    monkeypatch.setattr(store_mod, "_store", s)
+    assert sources.known_item_ids() == set()
+    s.save_state(seen={"mail:aaa": {"source": "mail"}},
+                 threads=[{"id": "thread:mail:bbb"}, {"id": "thread:messages:ccc"}, "junk", {"id": None}])
+    assert sources.known_item_ids() == {"mail:aaa", "mail:bbb", "messages:ccc"}
+    monkeypatch.setattr(store_mod, "_store", type("Broken", (), {"state": lambda self: 1 / 0})())
+    assert sources.known_item_ids() == set()
+
+
 def test_subject_match_alone_never_answers_another_sender():
     sent = [dict(ts=NOW - 3600, account=ME, subject="Re: Question", to="dana@example.org",
                  message_id="<me2@example.edu>", in_reply_to="")]
