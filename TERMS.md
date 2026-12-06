@@ -26,9 +26,11 @@ or older); you must meet the age of any provider you connect.
 
 Harbor's answers, summaries, drafts and suggestions are written by an AI model. They can be
 wrong, incomplete or out of date, and they can misread what someone wrote. Check anything
-important before you rely on it. Mail Harbor's model writes for you carries the line "Drafted with
+important before you rely on it. Mail Harbor's model writes for you in Ask (including a note on a
+forward), in the Brief's reply box and on "Reply drafted" cards carries the line "Drafted with
 Harbor, an AI assistant." under it unless you turn that off (Settings › Advanced › Replies › Mark
-mail drafted by Harbor); you can also delete it before you send. See
+mail drafted by Harbor); in the Brief's reply box, on a card or in a Mail draft you can also
+delete it before you send. Which mail gets it is listed in
 [PRIVACY.md](PRIVACY.md#mail-harbor-drafts).
 
 ## You are responsible for what you approve
@@ -89,8 +91,9 @@ person.
 
 How Harbor handles data is described in the [privacy policy](PRIVACY.md). **"Learn from my use"
 is on by default**, and setup says so: Harbor keeps a private log on your Mac of what you ask and
-what it read to answer, for 90 days, and leaves out anything it read from Google. Turn it off in
-Settings › Advanced › Privacy and data.
+what it read to answer, for 90 days. From the moment a conversation reads from Google it keeps
+only the time and tool names of its answers, within the limits the privacy policy lists. Turn it
+off in Settings › Advanced › Privacy and data.
 
 ## Changes
 

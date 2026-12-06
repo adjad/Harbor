@@ -107,13 +107,17 @@ marked **counsel** need a lawyer's answer.
   results (the Gmail source, Google Tasks and the Google tools helper's tools) from the log in
   `service/inference/use_log.py` before applying for Google verification, or ship the log off by
   default (FLOW-05). Next: choose, then have the service owner make the change and update the
-  Limited Use paragraph in PRIVACY.md. **Done 2026-12-05:** the log stays on by default and keeps
-  nothing read from Google. `service/inference/use_log.py` writes every Google result (Harbor's
-  Gmail, Google Calendar and Google Tasks sources, every tool of the Google tools helper) as
-  `[not kept: read from Google]`, and the model's answer and later turns of a conversation that
-  read one as `[not kept: this turn read from Google]`; while a Google account is signed in, every
-  mail, calendar and reminder result counts as Google's. Older lines were scrubbed once at service
-  start. PRIVACY.md (Learn from my use, Limited Use), the README and SECURITY.md say so.
+  Limited Use paragraph in PRIVACY.md. **Done 2026-12-05:** the log stays on by default.
+  `service/inference/use_log.py` marks an Ask conversation where Google data enters it (Harbor's
+  Gmail and Google Tasks reads, Gmail attachment text, Study pages from Drive, every Google tools
+  helper tool, Google row ids in a result, the calendar tools while Google Calendar events are
+  stored, and derived day-plan, pattern and knowledge tools while an account is linked), whether
+  the log is on or off and on any model. From then on each answer leaves only its time, ids, model
+  and tool names. Model calls inside tools are never kept. Older lines were scrubbed once, by tool
+  names. Limits (a background read reaches the log only through those points; old conversations
+  continued locally after a Google read on a cloud model or with the log off; rewritten files on
+  disk; 20,000 marks) are stated in PRIVACY.md (Learn from my use, Limited Use), which the README,
+  SECURITY.md and the verification kit follow.
 - [ ] **The Google tools helper** (FLOW-07). Why: connecting Google downloads and runs workspace-mcp
   from PyPI and gives it a temporary copy of the Google sign-in. The README and PRIVACY.md now say
   so. Next: decide whether to keep it, pin it by hash, bundle it, or replace it with Harbor's own
@@ -157,8 +161,8 @@ marked **counsel** need a lawyer's answer.
 - [x] **"Learn from my use" on by default** (FLOW-05). Why: it keeps a 90-day log of requests and
   what Harbor read to answer, including other people's mail and messages, for future tuning. The
   README and PRIVACY.md describe it. Next: decide the default; if it stays on, say so in setup.
-  **Decided 2026-12-05:** it stays on by default, and nothing read from Google is kept in it
-  (section 3). Setup's How to use step already said it starts on, what it keeps, for how long and
+  **Decided 2026-12-05:** it stays on by default, and what Harbor reads from Google is kept out
+  of it (section 3, LAW-01, with its limits). Setup's How to use step already said it starts on, what it keeps, for how long and
   where to turn it off; README, PRIVACY.md, SECURITY.md and TERMS.md say the same.
 - [ ] **Codex task monitor** (REL-15). Why: it ships, and is now described in SECURITY.md. Next:
   decide whether the public build keeps it, and whether off by default.
@@ -217,8 +221,8 @@ marked **counsel** need a lawyer's answer.
   metadata, files, exports), block or record the Google helper's Gmail send, add a visible
   "Drafted with Harbor" line. **Counsel:** whether free distribution is "placing on the market",
   and whether approved, edited drafts fall under the assistive-editing exception. **Decided
-  2026-12-05:** the visible line. Mail Harbor's model writes (Ask sends, replies and drafts, the
-  Brief reply composer, "Reply drafted" cards) ends with "Drafted with Harbor, an AI assistant.",
+  2026-12-05:** the visible line. Mail Harbor's model writes (Ask sends, replies, drafts and forward
+  notes, the Brief reply composer, "Reply drafted" cards) ends with "Drafted with Harbor, an AI assistant.",
   on by default, switch in Settings › Advanced › Replies › Mark mail drafted by Harbor. Left: the
   two counsel questions; whether to block the Google tools helper's Gmail send or keep it recorded
   as unmarked; machine-readable marking where feasible. The unmarked paths are listed in
@@ -270,10 +274,12 @@ marked **counsel** need a lawyer's answer.
   gate" checks, blocking force-push and deletion; a tag ruleset limiting `v*` to the maintainer.
 - [ ] **Create the `release` and `release-ad-hoc` environments with reviewers** (REL-09). Next: see
   [mac-distribution.md](mac-distribution.md), step 4.
-- [x] **Fix the latest release page** (REL-01). Why: v0.1.10's page is titled "Harbor 0.1.0" with
+- [ ] **Fix the latest release page** (REL-01). Why: v0.1.10's page was titled "Harbor 0.1.0" with
   wrong headings. Next: edit the title and body to match `docs/releases/0.1.10.md`; before each
-  release, compare the page with its notes file. **Done 2026-12-05:** the page was retitled.
-  Before each release, still compare the page with its notes file.
+  release, compare the page with its notes file. **2026-12-05:** at the owner's request the page
+  was retitled "Harbor 0.2.0", while the tag is still `v0.1.10` and the app still says 0.1.10.
+  Left: the owner compares the page's title and body with `docs/releases/0.1.10.md` and decides
+  which version the page should name.
 - [ ] **Tidy older release pages** (REL-17). Next: mark `v0.1.8-dev.93` as a pre-release (or delete
   it); remove the stray 0.1.6 Intel ZIP from the 0.1.5 release.
 - [ ] **Immutable releases** (GAP-14). Why: tags and assets can still be replaced. Next: after
@@ -371,8 +377,8 @@ the service or app owners, listed here so they are not lost.
   change**). Why: when the log is on, what Harbor read from a connected app to answer a question is
   kept in that day's log for up to 90 days, and Disconnect & erase does not touch it. PRIVACY.md and
   the Disconnect question say so. Next: leave chat-read results out of the log, or erase them on
-  Disconnect. **2026-12-05:** Google results are now left out of the log (section 3); Slack and
-  Discord results are still kept.
+  Disconnect. **2026-12-05:** a conversation that read from Google is no longer kept from that point
+  (section 3); Slack and Discord results are still kept.
 - [ ] **One erase for everything the bot kept** (NEW-06, **repo change**). Why: "People can ask
   Harbor" keeps its people list, its 30-day question log, notes and bookings in its own folder,
   and Disconnect & erase leaves them (the Disconnect question says so). Next: offer one "Erase

@@ -125,23 +125,53 @@ Mac, nothing in it is sent anywhere, and it is not used to train any model share
 else. It is kept for 90 days (at most 200 MB) and is left out of Time Machine. Turn it off, or
 delete the log, in Settings › Advanced › Privacy and data.
 
-**Nothing Harbor reads from Google is kept in it.** The log leaves out every result that came from
-Google's APIs: Harbor's Gmail, Google Calendar and Google Tasks sources, and every tool of the
-Google tools helper (Gmail, Drive, Docs, Sheets, Slides, Calendar, Tasks, Chat, Contacts and any
-other). In their place it writes a short marker, `[not kept: read from Google]`, keeping only the
-tool's name. From the moment a conversation reads from Google, Harbor's answers in it, and
-everything else Harbor worked from in it, are written as `[not kept: this turn read from Google]`;
-only what you typed yourself is kept.
+Only Ask conversations answered by Harbor's own model on your Mac are kept. Nothing is kept when
+a cloud model or another app's model answers, and a model call Harbor makes inside a tool (a long email's digest, reading an
+attachment or a picture, Study) is never kept.
 
-- Harbor's mail, calendar and reminder results do not say which account each row came from. So
-  while a Google account is signed in to Harbor, every result of its mail, calendar, reminder,
-  Brief, Day and memory-recall tools is left out this way, Apple Mail, Calendar and Reminders rows
-  included. With no Google account signed in, those results are kept as before.
-- Lines written by earlier versions, before this rule, are cleaned once, when Harbor starts: every
-  such result in them is replaced with the marker, whether or not an account is signed in now, and
-  so are the answers and later turns of the conversations that read them.
-- Delete the log clears everything except a small file of conversation ids (no content), so that
-  later turns of a conversation that read from Google still keep nothing from it.
+**What Harbor reads from Google is kept out of it.** When Google data comes into an Ask
+conversation, Harbor marks that conversation, whether the log is on or off and whichever model
+answers. From then on the log keeps nothing of it: no question, answer or result. Each later
+answer leaves one short line with its time, the model and the names of the tools it used. What
+came before the mark stays, since it held nothing from Google. A conversation counts as having read
+from Google when it gets:
+
+- mail from a Google account linked to Harbor, a Gmail search, sent mail or attachment, text
+  Harbor kept from a Gmail attachment, Google Tasks, or Study pages imported from Google Drive;
+- anything from the Google tools helper (Gmail, Drive, Docs, Sheets, Slides, Calendar, Tasks, Chat,
+  Contacts or any other of its tools);
+- a result holding a Google Tasks or Google Calendar item, or a search of past chats that brings
+  up a conversation that read from Google;
+- a calendar result while Google Calendar events are stored on the Mac (Harbor keeps them beside
+  Apple Calendar's and cannot tell which a result came from), or the day plan, your patterns or
+  what Harbor knows about you while a Google account is linked.
+
+While a Google account is linked, the summary of what Harbor learned about you from your mail and
+calendar is left out of every line. A conversation that began before this rule existed is treated
+as having read from Google.
+
+**Older lines.** Lines written by earlier versions are cleaned once, when Harbor starts. They do not
+say where their data came from, so Harbor goes by the tools used: from the first line of a
+conversation that used any mail, calendar, reminder, task, Brief, Day, pattern, chat-recall,
+attachment, Study, knowledge or Google tool, only the short line is kept, whether or not a Google
+account is linked now. Lines Harbor cannot read are dropped.
+
+**Delete** clears the log except a small file of conversation ids (no content), so that later
+turns of a conversation that read from Google still keep nothing.
+
+**Limits.**
+
+- Harbor also reads from Google in the background, outside any conversation. That is caught only
+  when it reaches a conversation in one of the ways above.
+- The one-time clean-up cannot tell that an older conversation read from Google while the log was
+  off or a cloud model answered; if you later went on with it on your Mac's model, Harbor's earlier
+  answers in it can stay in those older lines.
+- The clean-up writes new files in place of the old ones; the old text can stay in free space on
+  the disk until it is overwritten.
+- Harbor remembers at most 20,000 conversations that read from Google; past that the oldest are
+  forgotten.
+- After you disconnect your last Google account, the summary of what Harbor learned about you is
+  kept in the log again, and it can still reflect what it learned while Google was linked.
 
 ## Mail Harbor drafts
 
@@ -149,11 +179,12 @@ Mail that Harbor's model wrote ends with this line, after one blank line:
 
 > Drafted with Harbor, an AI assistant.
 
-It goes under mail Harbor sends, replies or drafts for you in Ask, the reply Harbor drafts in the
-Brief's reply box, and the "Reply drafted" cards Harbor prepares by itself. It is never added to
-words you dictated to Harbor word for word, to fixed template replies, to texts (iMessage or SMS)
-or chat messages, and never twice. It is not added either to a note Harbor writes above a mail it
-forwards, to the report mails of a workflow, to Harbor's daily plan mail to yourself, or to mail
+It goes under mail Harbor sends, replies or drafts for you in Ask, under a note Harbor writes above
+a mail it forwards (never under the forwarded mail itself), under the reply Harbor drafts in the
+Brief's reply box, and under the "Reply drafted" cards Harbor prepares by itself. It is never added
+to words you dictated to Harbor word for word in any of your messages in the conversation, to
+fixed template replies, to texts (iMessage or SMS) or chat messages, and never twice. It is not
+added either to the report mails of a workflow, to Harbor's daily plan mail to yourself, or to mail
 sent through the Google tools helper's own Gmail tools.
 
 In the Brief's reply box and on a "Reply drafted" card you can delete the line before you send,
@@ -269,9 +300,9 @@ including the Limited Use requirements. Harbor uses Google data only to provide 
 use, keeps it on your device, never sells it, never uses it for advertising, and does not use it
 to train AI models. It goes to another service only when you send it there yourself, such as to a
 cloud model you connected, and a cloud model gets it only if you turn one on. Harbor keeps it on
-your Mac, in `~/.moe`. Nothing Harbor reads from Google is written to the "Learn from my use" log:
-a short marker takes its place, and so does Harbor's answer in a conversation that read it (see
-[Learn from my use](#learn-from-my-use)).
+your Mac, in `~/.moe`. The "Learn from my use" log keeps nothing of a conversation from the moment it
+reads from Google, only the time, model and tool names of its answers, within the limits listed
+under [Learn from my use](#learn-from-my-use).
 
 ### Other features you turn on
 
@@ -299,7 +330,9 @@ a short marker takes its place, and so does Harbor's answer in a conversation th
     information about users or reaching WhatsApp through automated means in ways WhatsApp has not
     authorised. That is the project's reading, not legal advice. So every packaged build leaves
     WhatsApp out unless the person building it turns it on, and a release build refuses to. A
-    build without WhatsApp never reads WhatsApp's store or opens WhatsApp. When it starts, it
+    build without WhatsApp never reads WhatsApp's store or opens WhatsApp; if you ask it to use
+    WhatsApp, it says WhatsApp isn't part of this build and sends nothing through another app
+    unless you name that app. When it starts, it
     erases what an earlier build with WhatsApp kept: the messages in `~/.moe/platforms/whatsapp`,
     WhatsApp's chat list and your chat choices, the names Harbor learned from it and the quotes
     kept for dates it added from WhatsApp chats. As with Disconnect & erase, chats in Harbor that

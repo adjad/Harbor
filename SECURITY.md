@@ -38,9 +38,11 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   Mac's IP address. There is no switch for them.
 - **"Learn from my use" is on by default**, and first-run setup says so. It keeps a private log on
   the Mac of your requests and of the mail, messages and files Harbor read to answer them, for 90
-  days (at most 200 MB), left out of Time Machine. Results from Google's APIs are never written to
-  it: a marker replaces them, and the model's answer in a conversation that read them
-  (`service/inference/use_log.py`). Nothing is trained on it or sent anywhere. Settings › Advanced
+  days (at most 200 MB), left out of Time Machine. From the moment Google data enters a
+  conversation, the log keeps only the time, model and tool names of its answers; model calls made
+  inside a tool are never kept; older lines were cleaned once at start
+  (`service/inference/use_log.py`; limits in [PRIVACY.md](PRIVACY.md#learn-from-my-use)). Nothing
+  is trained on it or sent anywhere. Settings › Advanced
   › Privacy and data turns it off or deletes it.
 - **Approval for risky actions.** Full access is on by default (`service/config/policy.yaml`), and
   first-run setup says so and where to turn it off (Settings › Privacy › What Harbor may do). Under
@@ -84,8 +86,10 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   this keeps within WhatsApp's terms (see `docs/platforms.md`, Build switch), so it is off in every
   packaged build unless the builder passes `--with-whatsapp` to a preview or uncommitted local
   build, and a release build refuses that flag (`build-support/pipeline.py`,
-  `service/build_features.py`). A build without it never starts the reader or the sender, and
-  erases Harbor's copy of WhatsApp chats an earlier build kept.
+  `service/build_features.py`; a packaged layout it cannot read counts as off). A build without it
+  never starts the reader or the sender, erases Harbor's copy of WhatsApp chats an earlier build
+  kept, and refuses a send when the person asked for WhatsApp without naming another app
+  (`service/safety/intent_guard.py`), so the request is not quietly sent another way.
 - **Study never acts on school sites.** It reads pages, and never submits, posts, clicks or types a
   password.
 - **People who ask Harbor see free or busy only.** The Slack and Discord bot (the delegate,

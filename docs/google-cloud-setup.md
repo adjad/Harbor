@@ -230,9 +230,12 @@ confirmed. Anything else is listed as "Not confirmed erased".
 **Not erased:**
 - **Chat history.** If anyone asked Ask about the tester's mail or calendar, those turns stay in the chat
   history. Delete those chats separately.
-- **The "Learn from my use" log** (`~/.moe/use-log`). While it is on, it keeps each request and the tool
-  results Harbor read to answer it, which can quote the account's mail, for up to 90 days. Turn it off
-  or delete it in Settings ▸ Advanced ▸ Privacy and data.
+- **The "Learn from my use" log** (`~/.moe/use-log`). While it is on, it keeps Ask requests and what
+  Harbor read to answer them, for up to 90 days, but nothing of a conversation from the moment it read
+  from Google: each later answer leaves only its time, the model and the names of the tools it used.
+  Lines from older versions were cleaned once, when Harbor started. What it can still hold, and its
+  limits, are in [PRIVACY.md](../PRIVACY.md#learn-from-my-use). Turn it off or delete it in
+  Settings ▸ Advanced ▸ Privacy and data.
 - **The action log** (`~/.moe/audit.jsonl`), which records each action Harbor took, such as a Google Task
   it added.
 - **Saved research** (`~/.moe/research.db`), if a research run quoted the account's mail or files.

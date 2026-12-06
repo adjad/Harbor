@@ -55,8 +55,8 @@ the Data Access panel, which groups them itself.
 
 | Scope | Class | Feature that uses it | Why a narrower scope will not do |
 | --- | --- | --- | --- |
-| `gmail.readonly` | Restricted | Brief, Day and Ask read the person's mail on the Mac: who wrote, what they asked, deadlines and bills, and attachments the person asks about (`service/gmail_source.py`). | Harbor needs message bodies and attachments to summarise mail and find what needs a reply. `gmail.metadata` gives headers only, with no body or attachment. Harbor never sends through the Gmail API, so no send or modify scope is asked. |
-| `calendar.readonly` | Sensitive | Brief and Day show the next 7 days of events from every calendar the person can see (`service/google_calendar_source.py`: `calendarList`, then each calendar's `events`). | Harbor lists the person's calendars, then reads events from each. Reading only, no change; Harbor adds Day blocks through Apple Calendar, not this scope. **Check:** whether `calendar.events.readonly` plus `calendar.calendarlist.readonly` would cover the same reads; if so, Google may ask why they were not used. |
+| `gmail.readonly` | Restricted | Brief, Day and Ask read the person's mail on the Mac: who wrote, what they asked, deadlines and bills, and attachments the person asks about (`service/gmail_source.py`). | Harbor needs message bodies and attachments to summarise mail and find what needs a reply. `gmail.metadata` gives headers only, with no body or attachment. Harbor's own code never sends through the Gmail API, so its sign-in asks for no send or modify scope. The Google tools helper can ask for one on demand (see "Scopes the Google tools helper may add" below). |
+| `calendar.readonly` | Sensitive | Brief and Day show the past 7 and next 7 days of events from the person's primary calendar and the other calendars they have selected in Google Calendar; hidden and deleted calendars are skipped (`service/google_calendar_source.py`: `calendarList`, then each of those calendars' `events`). | Harbor lists the person's calendars, then reads events from the primary and selected ones. Reading only, no change; Harbor adds Day blocks through Apple Calendar, not this scope. **Check:** whether `calendar.events.readonly` plus `calendar.calendarlist.readonly` would cover the same reads; if so, Google may ask why they were not used. |
 | `drive.readonly` | Restricted | Study imports Google Docs, Slides and PDFs the person picks from a list of their Drive files, and Ask reads a Drive file the person names (`service/study/drive.py`, the Google tools helper). | The person chooses from files already in their Drive, which Harbor did not create. `drive.file` reaches only files the app created or that were opened through Google's Picker, which a desktop app like Harbor does not have. Reading only. |
 | `documents.readonly` | Sensitive | Ask reads a Google Doc the person asks about, through the Google tools helper's Docs tools. | Reading only; the Docs API's read scope is the narrowest that returns a document's content. |
 | `spreadsheets.readonly` | Sensitive | Ask reads a Google Sheet the person asks about (helper's Sheets tools). | Reading only, as above. |
@@ -72,9 +72,17 @@ Wording for the form's "How will the scopes be used?" box (adjust to the form's 
 > Harbor is a personal assistant that runs on the user's Mac. With the user's sign-in it reads
 > their Gmail, Google Calendar and Google Tasks to show what needs them today (the Brief and Day
 > views), answers their questions about their own mail, files, chats and contacts (Ask), and
-> imports Docs, Slides and PDFs they pick into self-study material (Study). It changes nothing in
-> Google except Google Tasks, and only when the user asks and confirms. All Google data is kept on
-> the user's Mac. Harbor's developer runs no server and receives none of it.
+> imports Docs, Slides and PDFs they pick into self-study material (Study). Harbor's own code
+> changes nothing in Google except Google Tasks, and only when the user asks and confirms. An
+> optional Google tools helper can ask the user, on Google's own consent screen, for more access
+> when a request needs it, for example to send a Gmail message or edit a Drive file, and Harbor
+> shows its approval card before that action. Google data is kept on the user's Mac; if the user
+> connects their own cloud AI model, the data a request needs goes from the Mac to that provider.
+> Harbor's developer runs no server and receives none of it.
+
+The sentence about the helper must stay unless the helper's write tools are refused in builds with
+the built-in client (see the paragraph below and (g)); then drop it, and change "Harbor's own code
+changes" to "Harbor changes".
 
 **Scopes the Google tools helper may add.** The helper (workspace-mcp, `service/google_workspace.py`)
 can open its own Google consent screen with the same OAuth client to ask for write scopes when a
@@ -102,13 +110,35 @@ What to tell the reviewer, all true of the code today:
   If the person connects a cloud model with their own key, the Google data a task needs goes from
   the Mac to that provider to answer the person's request, which is a user-facing feature the
   person chose; PRIVACY.md names each provider and what is sent.
-- **Not used to train models.** Nothing is trained on Google data. The "Learn from my use" log,
-  which keeps a private record of requests on the Mac for a possible future version, never holds
-  Google data: every result from Google's APIs (Harbor's Gmail, Google Calendar and Google Tasks
-  sources and every tool of the Google tools helper) is written as `[not kept: read from Google]`,
-  and the model's answer and later turns in a conversation that read it as
-  `[not kept: this turn read from Google]` (`service/inference/use_log.py`). Lines written before
-  this rule were scrubbed the same way once, at service start.
+- **Not used to train models.** Nothing is trained on Google data. The "Learn from my use" log
+  keeps a private record, on the Mac, of Ask requests answered by the Mac's own model, for a
+  possible future version. It is built to keep nothing read from Google
+  (`service/inference/use_log.py`):
+  - Where Google data enters an Ask conversation, the conversation is marked, whether the log is
+    on or off and whichever model answers: mail of a linked Google account, Gmail searches, sent
+    mail and attachments, Google Tasks, text kept from a Gmail attachment, Study pages imported
+    from Google Drive, every tool of the Google tools helper, a result holding a Google Tasks or
+    Calendar row id, a past-chat search that quotes a marked conversation, the calendar tools while
+    Google Calendar events are stored, and the day plan, patterns and knowledge tools while a
+    Google account is linked.
+  - From then on, each answer in that conversation leaves one line with its time, ids, the model
+    and the names of the tools it called: no request, answer, argument or result. Lines from before
+    the mark stay; they hold nothing from Google. A conversation begun before this rule counts as
+    marked.
+  - Model calls a tool makes itself (a long email's digest, reading an attachment, Study) are never
+    recorded. While a Google account is linked, the summary of what Harbor learned about the person
+    is left out of every line.
+  - Older lines were cleaned once, when the service started: they do not say where their data came
+    from, so from the first line of a conversation that used any mail, calendar, reminder, task,
+    Brief, Day, pattern, chat-recall, attachment, Study, knowledge or Google tool, everything but
+    that short line was dropped.
+  - Limits, also stated in PRIVACY.md: a read made outside a conversation (a background refresh) is
+    caught only when it reaches a conversation in one of the ways above; the one-time clean-up
+    cannot catch an older conversation that read Google while the log was off or on a cloud model
+    and was later continued on the Mac's model; the clean-up rewrites files, so old text can stay
+    in free disk space until it is overwritten; at most 20,000 marks are kept, the oldest going
+    first; and what Harbor learned about the person while Google was linked can appear in the log
+    again after the account is disconnected.
 - **Not sold, not used for ads**, and not shared except as above.
 - **Deletion.** Settings › Privacy › Disconnect & erase revokes Harbor's access with Google and
   deletes the account's sign-in and everything Harbor cached from it; PRIVACY.md lists what it does
@@ -118,9 +148,11 @@ What to tell the reviewer, all true of the code today:
 
 Google asks for an unlisted YouTube video, in English, that shows the OAuth flow and how each scope
 is used. Record on a Mac with invented data only: a test Google account with made-up mail, events,
-tasks, files, chats and contacts. No real names or addresses.
+tasks, files, chats and contacts. No real names or addresses. **Check:** as far as the project
+knows, the Google Chat API serves Google Workspace accounts only, not free Gmail accounts, so step
+10 most likely needs a Workspace test account; confirm before recording.
 
-1. **The app.** Open Harbor from Applications; show the notch and Settings › About with the version.
+1. **The app.** Open Harbor from Applications; show the notch and Settings › General › About Harbor with the version.
    Say what Harbor is in one sentence.
 2. **Start the sign-in.** Settings › Privacy (or setup's Connect Google step), then **Sign in with
    Google**. The browser opens Google's sign-in.
@@ -145,7 +177,8 @@ tasks, files, chats and contacts. No real names or addresses.
 12. **Where the data stays.** Show Settings › Models with the local model selected and no cloud
     model connected; say the data is read and kept on this Mac. Optionally show `~/.moe` in Finder.
 13. **The use log.** Settings › Advanced › Privacy and data › Learn from my use: say it is on, and
-    that nothing read from Google is kept in it.
+    that from the moment a conversation reads from Google, the log keeps only the time and tool
+    names of its answers.
 14. **Removing access.** Settings › Privacy › Disconnect & erase on the account; show the account
     gone, then show Harbor no longer listed at <https://myaccount.google.com/permissions>.
 
@@ -203,7 +236,9 @@ Record the answer here and in [OWNER_CHECKLIST.md](OWNER_CHECKLIST.md) (section 
 - [ ] **Check:** whether `calendar.events.readonly` with `calendar.calendarlist.readonly` should
       replace `calendar.readonly` (b).
 - [ ] **Check:** the class of each scope in the Data Access panel, especially the two Chat scopes.
+- [ ] **Check:** whether the Chat scenes (d, step 10) need a Google Workspace test account.
 - [ ] The demo video (d), on a test account with invented data.
 - [ ] The security-assessment answer (e).
 - [x] The Limited Use statement in PRIVACY.md (c).
-- [x] Google data kept out of the "Learn from my use" log, with old lines scrubbed (c).
+- [x] Google data kept out of the "Learn from my use" log, with old lines scrubbed once, within the
+      limits listed in (c).

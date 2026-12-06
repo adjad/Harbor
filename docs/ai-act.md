@@ -92,12 +92,12 @@ substantially alter what the person wrote. Feasibility record, path by path:
 
 | Output that leaves Harbor | How it is sent | Machine-readable marking feasible? | Today |
 | --- | --- | --- | --- |
-| Mail the model wrote in Ask (`send_email`, `reply_to_email`, `draft_email`, `schedule_send` to email) | AppleScript `outgoing message` (`OutboundSender.swift`, `MailReplyScript.swift`) | No. Mail's scripting sets subject and content only; it cannot add headers. | Visible line "Drafted with Harbor, an AI assistant." under the body, added before the approval card (`service/agent/loop.py`, `service/mail_mark.py`); on by default |
+| Mail the model wrote in Ask (`send_email`, `reply_to_email`, `draft_email`, `schedule_send` to email), and the note the model writes above a forwarded mail (`forward_email`'s `note`) | AppleScript `outgoing message` (`OutboundSender.swift`, `MailReplyScript.swift`) | No. Mail's scripting sets subject and content only; it cannot add headers. | Visible line "Drafted with Harbor, an AI assistant." under the body or forward note, added before the approval card (`service/agent/loop.py`, `service/mail_mark.py`); the forwarded original is never changed; on by default |
 | The Brief reply composer's draft | Same as above, after the person edits it | No, as above | Visible line, added to the model's draft (`service/assistant/email_reply_api.py`); the person can delete it before Send. For a Gmail-only account the draft, with the line, is copied for the person to paste into Gmail |
 | Proactive "Reply drafted" cards | Same as above, after the person edits it | No, as above | Visible line on model-written drafts only, never on template drafts (`service/proactive/prepare.py`); the person can delete it |
-| Mail whose body is the person's own words: dictated word for word in Ask, or sent by the typed task engine | Same as above | No, as above | Not marked, on purpose: the text is the person's |
-| A note Harbor writes above a forwarded mail (`forward_email`) | Same as above | No, as above | Not marked |
+| Mail whose body or forward note is the person's own words: dictated word for word in any of the person's messages in the Ask conversation, or sent by the typed task engine | Same as above | No, as above | Not marked, on purpose: the text is the person's |
 | Report mails from workflows ("Harbor report") | Same as above | No, as above | Not marked (the body is built by code or is an earlier Harbor answer) |
+| The daily plan mail Harbor sends to the person themselves (`service/assistant/day_plan_email.py`) | Same as above | No, as above | Not marked |
 | Gmail sent by the Google tools helper | workspace-mcp builds the message (third-party code) | Not without changing or replacing the helper. It needs a separate Google consent. | Not marked |
 | iMessage and SMS (`send_message`) | Messages app | No. Neither carries metadata. | Not marked |
 | Slack (`send_chat`) | `chat.postMessage` with the user's token | Yes: the API accepts a message `metadata` object. | Not marked |
@@ -116,17 +116,18 @@ may fall under the assistive-editing exception. That is not settled.
 line, "Drafted with Harbor, an AI assistant.", after one blank line under the body. It is on by
 default; the person turns it off in Settings › Advanced › Replies › Mark mail drafted by Harbor
 (`mark_mail_drafts` in `~/.moe/mail/settings.json`; `GET`/`PUT /assistant/mail/drafted-line`).
-It is never added to words the person dictated word for word, to templates, to texts or chat
-messages, or twice. The line is visible, not machine-readable, because Mail's scripting cannot add
-headers. The Ask approval card cannot be edited, so for Ask sends the line can only be removed by
+It also goes under a note the model writes above a forwarded mail, never under the forwarded
+original. It is never added to words the person dictated word for word in any of their messages
+in the conversation, to templates, to texts or chat messages, or twice. The line is visible,
+not machine-readable, because Mail's scripting cannot add headers. The Ask approval card cannot be edited, so for Ask sends the line can only be removed by
 turning the setting off; in the Brief composer, on "Reply drafted" cards and in a Mail draft
 window the person can delete it. Harbor strips the line before it learns the person's writing
 style from their sent mail.
 
 Still unmarked, as the table records: the Google tools helper's own Gmail send (option (b), to
-block those tools or keep them recorded as unmarked, is still **Open**), forwarded-mail notes,
-workflow report mails, iMessage and SMS, Slack, Discord, and files, notes and exports Harbor
-writes. Option (a), machine-readable marking where feasible (Slack `metadata`, file front matter,
+block those tools or keep them recorded as unmarked, is still **Open**), the forwarded original
+under a forward note, workflow report mails, Harbor's daily plan mail to the person, iMessage
+and SMS, Slack, Discord, and files, notes and exports Harbor writes. Option (a), machine-readable marking where feasible (Slack `metadata`, file front matter,
 Ideate and meeting-note exports), is not done and stays **Open**.
 
 **50(4).** A person who publishes AI-written text on matters of public interest has their own

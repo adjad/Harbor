@@ -82,9 +82,11 @@ adds events and reminders by itself from trusted sources (off until you say yes,
 each action). See [CHANGELOG.md](CHANGELOG.md).
 
 Harbor is an AI assistant: its answers, summaries and drafts are written by an AI model and can be
-wrong. Check anything important. Mail Harbor's model writes for you ends with the line "Drafted
-with Harbor, an AI assistant." unless you turn that off in Settings › Advanced › Replies › Mark
-mail drafted by Harbor (details in [PRIVACY.md](PRIVACY.md#mail-harbor-drafts)). Harbor is for
+wrong. Check anything important. Mail Harbor's model writes for you in Ask (including a note on a
+forward), in the Brief's reply box and on "Reply drafted" cards ends with the line "Drafted with
+Harbor, an AI assistant." unless you turn that off in Settings › Advanced › Replies › Mark mail
+drafted by Harbor. Which mail gets it and which does not is listed in
+[PRIVACY.md](PRIVACY.md#mail-harbor-drafts). Harbor is for
 people 18 and over. It is not for emergencies or for medical, legal or financial advice.
 
 ## What's new in 0.1.10
@@ -161,8 +163,9 @@ where you connect it.
 
 Harbor's use and transfer of information received from Google APIs adheres to the
 [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy),
-including the Limited Use requirements. Google data stays on the Mac, goes to a cloud model only if
-you turn one on, and is never written to the "Learn from my use" log.
+including the Limited Use requirements. Google data stays on the Mac and goes to a cloud model only
+if you turn one on. The "Learn from my use" log keeps nothing of a conversation from the moment it
+reads from Google, within the limits listed in [PRIVACY.md](PRIVACY.md#learn-from-my-use).
 
 ## Privacy
 
@@ -173,12 +176,14 @@ The full policy is [PRIVACY.md](PRIVACY.md). In short:
   you turn on the encrypted vault (Settings › Advanced › Privacy and data); otherwise FileVault, if
   it is on, protects it. `~/.moe` is included in Time Machine backups.
 - **Learn from my use is on by default**, and setup says so. Harbor keeps a private log on the Mac
-  of your requests and of what it read to answer them, which can include other people's mail and
-  messages, for 90 days. Anything read from Google is left out, with a short marker in its place,
-  and so is Harbor's answer in a conversation that read it; while a Google account is signed in,
-  that covers all mail, calendar and reminder results. Nothing is trained on it, nothing in it is
-  sent anywhere, and it is not used to train any model shared with anyone else. Turn it off in
-  Settings › Advanced › Privacy and data.
+  of your Ask requests answered by its own model and of what it read to answer them, which can
+  include other people's mail and messages, for 90 days. From the moment a conversation reads from
+  Google, the log keeps only the time, model and tool names of its answers; while Google Calendar
+  events are stored, using the calendar counts as reading from Google. Model calls Harbor makes
+  inside a tool are never kept. Lines from older versions were cleaned once, when Harbor started.
+  The limits are in [PRIVACY.md](PRIVACY.md#learn-from-my-use). Nothing is trained on the log,
+  nothing in it is sent anywhere, and it is not used to train any model shared with anyone else.
+  Turn it off in Settings › Advanced › Privacy and data.
 - **Every action** Harbor takes is appended to `~/.moe/audit.jsonl`.
 - **"Report a Problem"** builds a file you save yourself. Nothing is uploaded.
 

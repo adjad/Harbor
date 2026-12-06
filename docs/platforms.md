@@ -360,9 +360,8 @@ stays the safety net.
 WhatsApp is off in every packaged build, previews included, unless the builder
 turns it on.
 
-**Why.** Two separate reads of WhatsApp's
-[Terms of Service](https://www.whatsapp.com/legal/terms-of-service) reached the
-same verdict. Under "Acceptable Use Of Our Services" the terms bar
+**Why.** Under "Acceptable Use Of Our Services", WhatsApp's
+[Terms of Service](https://www.whatsapp.com/legal/terms-of-service) bar
 "auto-messaging" among impermissible communications, and they bar collecting
 information about users, and reaching WhatsApp through automated means, in ways
 WhatsApp has not authorised. Harbor's send opens WhatsApp's own link with the
@@ -401,7 +400,10 @@ flag was given, and structure validation checks that they agree:
 - In a packaged build, WhatsApp is on only if `build-info.json` has
   `"whatsapp": true` (a JSON true; `"true"` or `1` do not count). A missing or
   unreadable file, or a missing key, means off, and `HARBOR_WHATSAPP` is
-  ignored. A packaged Linux build writes no such key, so it is off.
+  ignored. A packaged Linux build writes no such key, so it is off. If the
+  layout cannot be probed (an error reading the folder), the build counts as
+  packaged with an unreadable `build-info.json`, so off; only a folder too
+  shallow to be a bundle counts as a source checkout.
 - From a source checkout and in tests, WhatsApp is on unless the environment
   has `HARBOR_WHATSAPP=0`.
 - The answer is read once, when `service.platforms.base` is first imported:
@@ -425,6 +427,18 @@ environment for it.
   person-facing list reads "Slack or Discord" (`chat_app_names()` in
   `service/platforms/base.py`); with the switch on, every string is
   byte-identical to before.
+- **When someone asks for WhatsApp,** Harbor says "WhatsApp isn't part of this
+  build of Harbor." and sends nothing through another app. The word "WhatsApp"
+  no longer offers `send_chat` (`names_chat_app` matches only this build's
+  apps). The system prompt's chat paragraph gains one sentence telling the
+  model to say exactly that (`left_out_apps_note()`; empty with the switch on).
+  `service/safety/intent_guard.py` refuses every send (`send_chat`,
+  `send_message`, email, `schedule_send`) when the request names WhatsApp and
+  not also the app the send goes out on ("send it on Slack", "or text him"
+  still work); a bare "yes" is read with the message before it. The tool
+  result says nothing was sent. The guard runs on the model-led Ask path, the
+  normal one; the reply's final wording is the model's, steered by that
+  result. `view_chats` answers that WhatsApp isn't part of this build.
 - The app never creates `WhatsAppReader` (no 60-second poll, no read of
   WhatsApp's store) and ignores a `send_whatsapp` event, so it never opens
   WhatsApp. Settings › Apps has no WhatsApp card, terms note or Full Disk Access
@@ -433,11 +447,14 @@ environment for it.
 **Data from an earlier build.** When an off build's service starts
 (`registry.start_all`), `whatsapp.erase_left_over()` erases what a build with
 WhatsApp kept: the flag and stored messages in `~/.moe/platforms/whatsapp`
-(then the folder, if empty), the `"whatsapp"` entry in
+and their temp files (then the folder, if empty), the `"whatsapp"` entry in
 `~/.moe/platforms/selection.json` (Slack and Discord picks stay), the names
 learned from it, and the chat quotes auto-add kept for dates it added from
 WhatsApp chats. It prints one line to the service log: "[platforms] WhatsApp
-isn't part of this build: erased Harbor's copy of its chats." As with
+isn't part of this build: erased Harbor's copy of its chats." It does so only
+when it removed something or the selection still listed WhatsApp; a file
+Harbor never wrote that keeps the folder is left alone, with no log line on
+each start. As with
 Disconnect & erase, chats in Harbor that quoted those messages, the "Learn from
 my use" log and memory facts are not touched, and nothing in WhatsApp itself is.
 
