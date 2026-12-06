@@ -447,6 +447,8 @@ def test_a_use_log_switch_goes_back_when_nothing_was_saved_and_nothing_answers()
     body = _body(loader, "func setUseLogEnabled(")
     assert "let previous = useLogEnabled" in body
     assert body.index("let previous = useLogEnabled") < body.index("useLogEnabled = on")
+    # A stale "couldn't change this" must not outlive a later toggle.
+    assert body.index("useLogStatus = nil") < body.index("Task {")
     failure = body.split("} else", 1)[1]
     assert "client.useLogState()" in failure
     assert "self.useLogEnabled = previous" in failure

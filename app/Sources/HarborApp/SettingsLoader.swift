@@ -1194,6 +1194,7 @@ final class SettingsLoader: ObservableObject {
 
     func setUseLogEnabled(_ on: Bool) {
         let previous = useLogEnabled
+        useLogStatus = nil
         useLogEnabled = on
         Task {
             if let state = await client.setUseLogEnabled(on) {
