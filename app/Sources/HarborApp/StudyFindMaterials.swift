@@ -1129,6 +1129,9 @@ final class StudyFindRun: ObservableObject {
     }
 
     @Published var visible = false
+    /// The course's section is on screen (set by its host view). A found card
+    /// the student can't see or reach must not hold the notch open.
+    var onScreen = false
     @Published private(set) var phase: Phase = .idle {
         // [notch hold] Tells the notch a walk started or ended (AppDelegate.watchForStudyJobEnding).
         didSet { if phase != oldValue { NotificationCenter.default.post(name: Self.phaseChanged, object: self) } }
@@ -1188,8 +1191,8 @@ final class StudyFindRun: ObservableObject {
     static let phaseChanged = Notification.Name("HarborStudyFindRunPhaseChanged")
     /// A walk or an add is under way for some course.
     static var anyRunning: Bool { runs.values.contains { $0.running } }
-    /// Some course's found card is waiting for Add or Done.
-    static var anyAwaitingChoice: Bool { runs.values.contains { $0.visible && $0.phase == .found } }
+    /// Some course's found card is on screen, waiting for Add or Done.
+    static var anyAwaitingChoice: Bool { runs.values.contains { $0.visible && $0.onScreen && $0.phase == .found } }
 
     /// The run for this course (one per course and Canvas site).
     static func shared(for target: StudyFindTarget) -> StudyFindRun {
@@ -1969,6 +1972,8 @@ private struct StudyFindMaterialsHost: View {
         }
         .studyReportsHeight(onResize)
         .onChange(of: run.visible) { _, _ in onResize() }
+        .onAppear { run.onScreen = true }
+        .onDisappear { run.onScreen = false }
     }
 }
 
