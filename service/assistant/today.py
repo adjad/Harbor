@@ -417,7 +417,8 @@ def build_plan(day, timezone, tasks, commitments, preferences, status, *, now):
                                     required_minutes=t["duration_minutes"], largest_gap_minutes=largest_gap))
         else:
             blocks.append(dict(id="task:" + t["id"], task_id=t["id"], title=t["title"], kind=t["kind"],
-                               start=cursor, end=cursor + t["duration_minutes"] * 60, warnings=[]))
+                               start=cursor, end=cursor + t["duration_minutes"] * 60, warnings=[],
+                               **({"harbor_hold": True} if t.get("harbor_hold") is True else {})))
     return dict(day=day, timezone=timezone, generated_at=now, preferences=preferences, sources=sources,
                 provisional=bool(warnings), warnings=warnings, tasks=tasks,
                 blocks=sorted(blocks, key=lambda b: (b["start"], b["id"])),
