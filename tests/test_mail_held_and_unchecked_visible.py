@@ -40,8 +40,8 @@ def test_model_decodes_the_new_fields_leniently():
     refresh = _body(model, "    func refresh() async")
     assert 'MailSuggestion.count(reply, "held_recent")' in refresh
     assert 'MailSuggestion.count(reply, "unchecked")' in refresh
-    assert "fetchFailed = true" in refresh and "fetchFailed = false" in refresh
-    assert "mailReadFailed = MailSuggestion.readFailed(reply)" in refresh
+    assert "update(\\.fetchFailed, true)" in refresh and "update(\\.fetchFailed, false)" in refresh
+    assert "update(\\.mailReadFailed, MailSuggestion.readFailed(reply))" in refresh
     # Held rows keep their Add failure across a refresh.
     assert "held.contains { $0.id == id }" in refresh
 

@@ -1498,8 +1498,17 @@ final class FirstRunPermissions: ObservableObject {
 /// switches it on. Harbor never adds itself to Login Items: only the toggle calls set(_:).
 @MainActor
 final class LaunchAtLogin: ObservableObject {
-    @Published private(set) var status: SMAppService.Status = .notRegistered
+    @Published private(set) var status: SMAppService.Status
     @Published private(set) var problem: String?
+
+    /// `readNow` reads macOS as the object is made, so a row's first frame is
+    /// already right (Settings › General): read later, a pending approval swapped
+    /// the one-line subtitle for the longer note and flipped the switch a frame
+    /// after the page laid out. Without it the status waits for read(), as the
+    /// first-run window's fixtures need.
+    init(readNow: Bool = false) {
+        status = readNow ? SMAppService.mainApp.status : .notRegistered
+    }
 
     func read() { status = SMAppService.mainApp.status }
 

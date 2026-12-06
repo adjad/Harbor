@@ -9,7 +9,10 @@ struct OverlayView: View {
     // Shared with the Harbor window's planner, so both show the same day.
     @ObservedObject var todayModel: TodayModel
     // The app's one SettingsLoader, shared with the Harbor window's Full access pill.
-    @ObservedObject var settings: SettingsLoader
+    // Only handed down: the settings views that read it observe it themselves.
+    // Observed here, each of its writes (about ten as settings open) rebuilt the
+    // whole panel and measured it again, whichever tab was in front.
+    let settings: SettingsLoader
     // The person's own starter questions, read from the service each time Ask opens empty.
     @ObservedObject private var askSuggestions = AskSuggestions.shared
     // The app's one setup model: the setup card on Ask and Settings › Models › Setup guide.
@@ -275,7 +278,7 @@ struct OverlayView: View {
         // them on each frame of the close.
         // Must match the width OverlayPanel sizes its window to — both widen
         // SurfaceLayout.expandedWidth from the same state (AppDelegate's layout
-        // provider asks NotchBriefView.showsWide), so they cannot disagree.
+        // provider and `panelIsWide` both ask NotchWide), so they cannot disagree.
         .frame(width: surfaceWidth)
         .background(Theme.surface)
         .clipShape(layout.panelShape)
@@ -769,6 +772,8 @@ struct OverlayView: View {
     /// widening edges cut off at the old width until it caught up. The height
     /// follows in its own turn (followHeight), with the window ahead of it.
     private func selectTab(_ tab: NotchTab) {
+        // A switch to the Brief pins the day to today first (OverlayModel.tab's
+        // willSet), so this refit already sees the Brief's real width.
         model.tab = tab
         model.onResizeNow()
     }
@@ -1423,36 +1428,54 @@ struct OverlayView: View {
     }
 
     // The person's own questions (AskSuggestionsStore: built from their calendar, mail and
-    // notes), two to a row under a greeting once they have told Harbor their name. Nothing
-    // shows until the service answers; when it has none the general starters stay, so a
-    // fresh install still has questions it can answer.
+    // notes), two to a row under a greeting once they have told Harbor their name. The
+    // last answer is kept on disk (AskSuggestionsDiskCache), so an open draws it at once
+    // while the service is asked again; with nothing kept, nothing shows until the service
+    // answers. When it has none the general starters stay, so a fresh install still has
+    // questions it can answer.
+    //
+    // Laid out at its final size on the first pass, so the panel doesn't grow as
+    // the answers land: before the service has answered, the general starters hold
+    // the grid's room unseen (AskSuggestionPrompts.placeholder), and the greeting's
+    // line is kept while the name is read again if the last read had one.
     private var suggestionsRow: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let personal = askSuggestions.prompts
+        let unseen = AskSuggestionPrompts.placeholder(personal: personal, general: model.suggestions)
+        return VStack(alignment: .leading, spacing: 6) {
             if let greeting = AskStarters.greeting(name: model.starterName) {
                 Text(greeting).font(.harbor(.footnote)).foregroundStyle(Theme.textMuted)
+            } else if model.expectsGreeting {
+                Text("Hi.").font(.harbor(.footnote)).hidden().accessibilityHidden(true)
             }
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
-                      alignment: .leading, spacing: 8) {
-                ForEach(AskSuggestionPrompts.shown(personal: askSuggestions.prompts, general: model.suggestions),
-                        id: \.self) { s in
-                    Button { model.pick(s) } label: {
-                        Text(s).lineLimit(2).multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.chipFill))
-                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .stroke(Theme.chipStroke, lineWidth: 1))
-                            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .font(.harbor(.body)).foregroundStyle(Theme.textSecondary)
-                    .help("Ask \u{201C}\(s)\u{201D}")
-                }
+            if !unseen.isEmpty {
+                suggestionsGrid(unseen).hidden().allowsHitTesting(false).accessibilityHidden(true)
+            } else {
+                suggestionsGrid(AskSuggestionPrompts.shown(personal: personal, general: model.suggestions))
             }
         }
         // Each time Ask opens empty (or a new chat empties it): read what is cached now.
         .notchPageTask { await askSuggestions.refresh() }
+    }
+
+    private func suggestionsGrid(_ prompts: [String]) -> some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                  alignment: .leading, spacing: 8) {
+            ForEach(prompts, id: \.self) { s in
+                Button { model.pick(s) } label: {
+                    Text(s).lineLimit(2).multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.chipFill))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Theme.chipStroke, lineWidth: 1))
+                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .font(.harbor(.body)).foregroundStyle(Theme.textSecondary)
+                .help("Ask \u{201C}\(s)\u{201D}")
+            }
+        }
     }
 
     // A light row of the starters not yet asked in this chat, under the last reply.

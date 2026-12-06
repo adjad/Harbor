@@ -134,8 +134,10 @@ def test_layout_and_metadata(inputs, tmp_path):
 def test_notices_ship_every_bundled_licence_in_full(inputs, tmp_path):
     tarball, _ = _build(inputs, tmp_path / "dist")
     top = "harbor-linux-9.8.7-x86_64/share/doc/harbor"
-    components = [name for name in build_tarball.engine_licenses.PYTHON_LICENSES if name != "LICENSE.cpython.txt"]
-    assert "LICENSE.openssl-3.txt" in components and "LICENSE.sqlite.txt" in components
+    components = list(build_tarball.PYTHON_COMPONENT_LICENSES[("3.13.18", "20261201")])
+    for name in ("LICENSE.openssl-3.txt", "LICENSE.sqlite.txt", "LICENSE.bdb.txt", "LICENSE.libX11.txt",
+                 "LICENSE.libXau.txt", "LICENSE.libxcb.txt", "LICENSE.zlib-ng.txt"):
+        assert name in components
     with tarfile.open(tarball) as tar:
         names = set(tar.getnames())
         notices = tar.extractfile(f"{top}/THIRD-PARTY-NOTICES.md").read().decode()
@@ -148,9 +150,16 @@ def test_notices_ship_every_bundled_licence_in_full(inputs, tmp_path):
         # The licences of the libraries python-build-standalone links into CPython, unchanged.
         for name in components:
             shipped = tar.extractfile(f"{top}/python-licenses/{name}").read()
-            assert shipped == (build_tarball.engine_licenses.PYTHON_LICENSE_SOURCE / name).read_bytes(), name
+            assert shipped == (build_tarball.PYTHON_LICENSE_SOURCE / name).read_bytes(), name
             assert f"python-licenses/{name}" in notices
         assert f"{top}/python-licenses/LICENSE.cpython.txt" not in names
+        assert sorted(n for n in names if n.startswith(f"{top}/python-licenses/")) == sorted(
+            f"{top}/python-licenses/{name}" for name in components)
+        # Berkeley DB's licence asks for the way to its source and to its users' source.
+        assert "db-6.0.19.tar.gz" in notices and "Python-3.13.18.tar.xz" in notices
+        assert "https://github.com/astral-sh/python-build-standalone/tree/20261201" in notices
+        assert "https://github.com/adjad/Harbor/tree/" + "a" * 40 in notices
+        assert "macOS build ships" not in notices and "that set lacks" not in notices
 
 
 def test_a_missing_or_changed_licence_stops_the_build(inputs, tmp_path):
@@ -160,8 +169,21 @@ def test_a_missing_or_changed_licence_stops_the_build(inputs, tmp_path):
     (inputs["llama_licenses"] / "LICENSE-jsonhpp").write_bytes(JSON_LICENSE)
     with pytest.raises(build_tarball.BuildError, match="pins b99999"):
         build_tarball.llama_vendored_licences("b99999", inputs["llama_licenses"])
-    with pytest.raises(build_tarball.BuildError, match="LICENSE.bzip2.txt"):
-        build_tarball.python_component_licences(tmp_path / "empty")
+    pin = ("3.13.18", "20261201")
+    with pytest.raises(build_tarball.BuildError, match="LICENSE.bdb.txt is missing or changed"):
+        build_tarball.python_component_licences(pin, tmp_path / "empty")
+    copied = tmp_path / "python-licenses"
+    shutil.copytree(build_tarball.PYTHON_LICENSE_SOURCE, copied)
+    assert len(build_tarball.python_component_licences(pin, copied)) == 17
+    with open(copied / "LICENSE.zlib.txt", "ab") as changed:
+        changed.write(b"\n")
+    with pytest.raises(build_tarball.BuildError, match="LICENSE.zlib.txt is missing or changed"):
+        _build(inputs, tmp_path / "changed-python", python_licenses=copied)
+    shutil.copy(build_tarball.PYTHON_LICENSE_SOURCE / "LICENSE.zlib.txt", copied / "LICENSE.zlib.txt")
+    (copied / "LICENSE.tcl.txt").rename(copied / "kept.txt")
+    (copied / "LICENSE.tcl.txt").symlink_to("kept.txt")       # the right text behind a link
+    with pytest.raises(build_tarball.BuildError, match="LICENSE.tcl.txt is missing or changed"):
+        build_tarball.python_component_licences(pin, copied)
     engine = _tar(tmp_path / "engine-no-licence.tar.gz", [
         ("llama-b12977/llama-server", b"\x7fELF invented\n", 0o755)])
     doc = copy.deepcopy(inputs["doc"])
@@ -186,6 +208,78 @@ def test_the_pinned_engine_has_its_licence_pins_and_every_vendored_file_is_here_
         assert text.strip() in notices
         assert build_tarball.llama_licence_url(tag, name) not in notices
     assert "not carried in this package" not in notices
+
+
+def test_the_pinned_python_has_its_licence_set_and_the_folder_holds_exactly_that_set():
+    """The real pins, for the Python engine.lock.json pins: every pinned text is in the
+    repository and matches, nothing else is in the folder, and both full archives are named."""
+    python = json.loads((ROOT / "linux" / "engine.lock.json").read_text())["python"]
+    pin = (python["version"], python["release"])
+    found = build_tarball.python_component_licences(pin)
+    pinned = build_tarball.PYTHON_COMPONENT_LICENSES[pin]
+    assert [name for _, name, _ in found] == list(pinned) and len(pinned) == 17
+    assert sorted(path.name for path in build_tarball.PYTHON_LICENSE_SOURCE.iterdir()) == sorted(pinned)
+    for label, name, path in found:
+        assert label and hashlib.sha256(path.read_bytes()).hexdigest() == pinned[name][1]
+    # The texts came from these archives of the same release, one per packaged architecture.
+    archives = build_tarball.PYTHON_LICENSE_ARCHIVES[pin]
+    assert set(archives) == set(python["assets"]) == {"x86_64", "aarch64"}
+    for arch, (name, sha256) in archives.items():
+        assert name == f"cpython-{pin[0]}+{pin[1]}-{arch}-unknown-linux-gnu-pgo+lto-full.tar.zst"
+        assert len(sha256) == 64 and sha256 != python["assets"][arch]["sha256"]
+    # CPython's own licence is the interpreter's file, not a second copy here.
+    assert "LICENSE.cpython.txt" not in pinned
+    notes = "\n".join(build_tarball.python_source_notes(pin, "c" * 40))
+    for part in ("Berkeley DB 6.0.19", "db-6.0.19.tar.gz", "Python-3.13.18.tar.xz",
+                 f"python-build-standalone/tree/{pin[1]}", "https://github.com/adjad/Harbor/tree/" + "c" * 40):
+        assert part in notes
+    assert build_tarball.python_source_notes(("3.99.0", "20990101"), "c" * 40) == []
+
+
+def test_another_python_in_the_lock_stops_the_build_until_its_licences_are_taken(inputs, tmp_path):
+    doc = json.loads(json.dumps(inputs["doc"]).replace("3.13.18", "3.13.19").replace("20261201", "20270101"))
+    assert (doc["python"]["version"], doc["python"]["release"]) == ("3.13.19", "20270101")
+    with pytest.raises(build_tarball.BuildError) as stopped:
+        _build(inputs, tmp_path / "other-python", lock=shell_lock.validate(doc))
+    message = str(stopped.value)
+    assert "holds the licences of Python 3.13.18 build 20261201" in message
+    assert "pins Python 3.13.19 build 20270101" in message and "pgo+lto-full" in message
+
+
+def _imports_dbm(source: str) -> bool:
+    """`import dbm`, `from dbm import ...`, `import os, dbm`, or a module named in a call to
+    __import__ or import_module. `shelve` counts: it opens its files through `dbm`."""
+    import ast
+
+    def named(module: str | None) -> bool:
+        return (module or "").split(".")[0] in ("dbm", "shelve")
+
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import) and any(named(alias.name) for alias in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and named(node.module):
+            return True
+        if isinstance(node, ast.Call) and node.args:
+            called = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            first = node.args[0]
+            if (called in ("__import__", "import_module") and isinstance(first, ast.Constant)
+                    and isinstance(first.value, str) and named(first.value)):
+                return True
+    return False
+
+
+def test_harbor_does_not_import_the_module_that_uses_berkeley_db():
+    """The package's notices say so."""
+    for source in ("import dbm", "import os, dbm.gnu", "from dbm import ndbm", "import shelve as s",
+                   "import importlib\nimportlib.import_module('dbm')", "__import__('shelve')",
+                   "def f():\n    from dbm.sqlite3 import open"):
+        assert _imports_dbm(source), source
+    for source in ("import os", "from . import dbm", "text = 'import dbm'", "import dbmx", "import_module(name)"):
+        assert not _imports_dbm(source), source
+    found = [str(path.relative_to(ROOT)) for folder in ("service", "linux")
+             for path in sorted((ROOT / folder).rglob("*.py"))
+             if _imports_dbm(path.read_text(encoding="utf-8", errors="replace"))]
+    assert found == []
 
 
 def test_a_pinned_licence_that_is_not_vendored_is_named_with_its_address(inputs, tmp_path, capsys):

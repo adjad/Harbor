@@ -514,6 +514,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_day_remove_suggestion.py",
     # Messages read-failure reasons over module state and an inert ASGI app; no native reader.
     "tests/test_messages_read_failure.py",
+    # Unchanged-sync replays (POST /assistant/sync/unchanged) over invented Messages and Mail
+    # payloads in module state and an inert ASGI app; temp HARBOR_HOME, no native reader.
+    "tests/test_sync_unchanged.py",
     # Real ASGI modes over disposable pending owners and fully inert capabilities.
     "tests/test_conversation_authority_contract.py",
     "tests/test_calendar_literal_entrypoint.py",

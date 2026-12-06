@@ -187,13 +187,33 @@ SOFTWARE.
 
 The Linux package includes **llama.cpp** release `b12977` (MIT, <https://github.com/ggml-org/llama.cpp>),
 CPython from python-build-standalone (PSF-2.0) and the service's Python packages pinned in
-`build-support/requirements-linux-runtime.lock` (each package's licence is in its dist-info; certifi
-is MPL-2.0). `harbor setup` downloads the Gemma 4 E2B model below. The package's own notice ships as
+`build-support/requirements-linux-runtime.lock` (each package's dist-info folder is kept, with the
+licence files its wheel carries; certifi is MPL-2.0). `harbor setup` downloads the Gemma 4 E2B model below. The package's own notice ships as
 `share/doc/harbor/THIRD-PARTY-NOTICES.md`; the same folder also carries `llama.cpp/LICENSE`
 and `python-licenses/`. llama.cpp builds in JSON for Modern C++ (nlohmann/json, MIT, copyright
 Niels Lohmann); that licence file (`licenses/LICENSE-jsonhpp` in llama.cpp's source at the same
 tag) is kept unchanged in `linux/packaging/llama.cpp-licenses/` and ships in the package as
 `llama.cpp/LICENSE-jsonhpp`, with its text in the package's notices.
+
+**Python on Linux:** CPython 3.13.18 from python-build-standalone (release 20261201). Its own
+licence ships inside the interpreter (`lib/harbor/python/lib/python3.13/LICENSE.txt`) and in full
+in the package's notices. The licences of the libraries built into it ship in `python-licenses/`,
+copied unchanged from `linux/packaging/python-licenses/`. Those 17 texts were taken from
+`python/licenses/` in that release's `pgo+lto-full` archives for x86_64 and aarch64, which hold
+the same texts, and each is pinned by SHA-256 in `linux/packaging/build_tarball.py`. They are the
+files that build's `PYTHON.json` names: Berkeley DB, bzip2, Expat, libX11, libXau, libxcb, libedit,
+libffi, XZ Utils (liblzma), libuuid, mpdecimal, ncurses, OpenSSL 3, SQLite, Tcl/Tk, zlib and
+zlib-ng. A different Python version or release in `linux/engine.lock.json` stops the build until
+the texts are taken again.
+
+Berkeley DB 6.0.19 (built into CPython's `_dbm` module, which Harbor's own code does not import)
+is under the Sleepycat licence. It asks that a copy come with information on how to get the
+complete source of Berkeley DB and of the software that uses it, so the package's notices give
+the address of each: Berkeley DB 6.0.19
+(<https://ftp.osuosl.org/pub/blfs/conglomeration/db/db-6.0.19.tar.gz>), CPython 3.13.18
+(<https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz>), python-build-standalone
+(<https://github.com/astral-sh/python-build-standalone/tree/20261201>) and Harbor
+(<https://github.com/adjad/Harbor>, at the commit the package was built from).
 
 ## AI models
 

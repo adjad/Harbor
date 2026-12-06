@@ -81,6 +81,8 @@ struct NotchDayView: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.reduceMotionOverride) private var reduceMotionOverride
     private var reduceMotion: Bool { reduceMotionOverride ?? systemReduceMotion }
+    /// Whether this page is the one in front (NotchPageDeck); always true outside the deck.
+    @Environment(\.notchPageShown) private var pageShown
 
     /// Which optional pieces of the tab are showing. Only these flags drive the
     /// fade, never the plan's data, so a routine refresh doesn't animate.
@@ -189,8 +191,13 @@ struct NotchDayView: View {
         .onNotchPageShown { if BriefFollowsToday.restore(today) { Task { await today.refresh() } } }
         // A change anywhere (a sync, an answer from another place) refreshes the
         // stale-reminder questions now instead of at the next minute.
+        // Hidden (kept behind the page in front), the cards are still read, so
+        // the Day is current when it comes back, but the panel isn't laid out
+        // again for a page nobody sees: that pass, landing during a switch, was
+        // a stall in it. Coming back, the page's new height resizes the panel.
         .onReceive(NotificationCenter.default.publisher(for: .harborAssistantChanged)) { _ in
-            Task { await DayCards.refresh(force: true); model.onResize() }
+            let shown = pageShown
+            Task { await DayCards.refresh(force: true); if shown { model.onResize() } }
         }
         .onChange(of: model.checkInDue) { _, due in
             guard due, today.isShowingCurrentDay else { return }
@@ -310,7 +317,9 @@ struct NotchDayView: View {
                                                   rowAllowance: Double(44 * Theme.textScale))
         laterTrim = (key, trimmed)
         DayLaterTrimMemory.last = (key, trimmed)
-        if trimmed { model.onResize() }
+        // A row taken away resizes the panel; a page already laid out trimmed
+        // (from the last decision, on its first frame) has nothing to resize for.
+        if trimmed, current?.trimmed != true { model.onResize() }
     }
 
     /// The exact occurrence when Calendar still has it; else Calendar itself.
@@ -2374,13 +2383,18 @@ struct DayHalfHeights: PreferenceKey {
 
 /// Data refresh belongs to the app. These views only size the panel when the
 /// shared plan changes; their disappearance never cancels a network request.
+/// Only the page in front asks: a kept, hidden Brief or Day laid the whole
+/// panel out again on every plan publish, and one landing during a tab switch
+/// was a stall in the switch. A page coming back needs no catch-up here: its
+/// height changing as it is shown resizes the panel (OverlayView's measure).
 struct DayRefreshLoop: ViewModifier {
     let model: OverlayModel
     @ObservedObject var today: TodayModel
+    @Environment(\.notchPageShown) private var shown
 
     func body(content: Content) -> some View {
         content.onReceive(today.$plan) { _ in
-            model.onResize()
+            if shown { model.onResize() }
         }
     }
 }
