@@ -974,6 +974,9 @@ def set_role(role: str, model: str) -> None:
 
 
 CLOUD_ASSIGNABLE_ROLES = ("reasoning", "coding", "research")
+# The largest window Connect accepts for single cloud roles (main._cloud_window_limit) and
+# the app's settings check allows in any reply but an "everything" one.
+CLOUD_ROLE_WINDOW_LIMIT = 262144
 
 
 LOCAL_PROVIDER_ROLES = ("reasoning", "agent", "coding")
@@ -1123,6 +1126,13 @@ def cloud_provider_settings() -> dict:
     credential_ref = str(endpoint_cfg.get("credential_ref", "keychain:cloud"))
     credential_name = (credential_ref.removeprefix("keychain:")
                        if credential_ref.startswith("keychain:") else "cloud")
+    window = int((first.get("context_window") if everything else None)
+                 or super_cfg.get("context_window")
+                 or first.get("context_window", 16384))
+    if not everything:
+        # Only "everything" runs on the cloud model's own larger window; one an earlier
+        # disconnect left behind must not make every reply invalid.
+        window = min(window, CLOUD_ROLE_WINDOW_LIMIT)
     return {
         "enabled": bool(endpoint_cfg) and endpoint_cfg.get("enabled", True) is True,
         "provider": provider_name,
@@ -1132,9 +1142,7 @@ def cloud_provider_settings() -> dict:
         "api_prefix": str(endpoint_cfg.get("api_prefix", "/api/v1")),
         "model_id": str((first.get("model_id") if everything else None)
                          or super_cfg.get("model_id") or first.get("model_id", "")),
-        "context_window": int((first.get("context_window") if everything else None)
-                              or super_cfg.get("context_window")
-                              or first.get("context_window", 16384)),
+        "context_window": window,
         "credential_name": credential_name,
         "roles": roles,
         "super_model_enabled": bool(super_cfg.get("enabled", False)),
@@ -1344,15 +1352,8 @@ def disable_gemini_everything() -> None:
 def disable_cloud_provider() -> None:
     from service.config.provider_credentials import forget_reused_keys
     forget_reused_keys()                      # a removed connection's key is not sent again
-    if cloud_everything_enabled():
-        # Back to local models at the next backend restart. The Gemini switch (if it
-        # turned this on) is off with it, and keeps no Super Model setting to restore.
-        _save_overlay({"remote_parity": False, "inference": {
-            "remote_only": {"enabled": False}, "endpoints": {"cloud": {"enabled": False}},
-            "super_model": {"enabled": False}},
-            "gemini_everything": {"switch": False, "prior_super_model": {}}})
-        return
-    current = models_config().get("inference", {}).get("bindings", {})
+    cfg = models_config()
+    current = cfg.get("inference", {}).get("bindings", {})
     bindings = {}
     for role in CLOUD_ASSIGNABLE_ROLES:
         if isinstance(current.get(role), dict) and current[role].get("endpoint") == "cloud":
@@ -1361,6 +1362,25 @@ def disable_cloud_provider() -> None:
                 "profile": "", "context_window": None,
                 "qualified_capabilities": [], "dimensions": 0,
             }
+    if cloud_everything_enabled():
+        # Back to local models at the next backend restart, cloud roles included. The
+        # Gemini switch (if it turned this on) is off with it and keeps nothing to restore:
+        # the Super Model setting it replaced comes back now, switched off. No window is
+        # left above what single cloud roles accept (the everything window is up to 1M).
+        saved = cfg.get("gemini_everything")
+        prior = (saved.get("prior_super_model")
+                 if isinstance(saved, dict) and saved.get("switch") is True else None)
+        super_model = {**(prior if isinstance(prior, dict) else {}), "enabled": False}
+        current_super = cfg.get("inference", {}).get("super_model")
+        window = super_model.get("context_window",
+                                 current_super.get("context_window") if isinstance(current_super, dict) else None)
+        if type(window) is int and window > CLOUD_ROLE_WINDOW_LIMIT:
+            super_model["context_window"] = CLOUD_ROLE_WINDOW_LIMIT
+        _save_overlay({"remote_parity": False, "inference": {
+            "remote_only": {"enabled": False}, "endpoints": {"cloud": {"enabled": False}},
+            "bindings": bindings, "super_model": super_model},
+            "gemini_everything": {"switch": False, "prior_super_model": {}}})
+        return
     _save_overlay({"inference": {"endpoints": {"cloud": {"enabled": False}},
                                   "bindings": bindings,
                                   "super_model": {"enabled": False}}})
