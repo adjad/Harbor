@@ -27,12 +27,12 @@ from service.build_features import whatsapp_enabled
 
 # WhatsApp is listed only in a build that includes it (service/build_features.py).
 PLATFORM_IDS = ("whatsapp", "slack", "discord") if whatsapp_enabled() else ("slack", "discord")
-_APP_LABELS = {"whatsapp": "WhatsApp", "slack": "Slack", "discord": "Discord"}
+APP_LABELS = {"whatsapp": "WhatsApp", "slack": "Slack", "discord": "Discord"}
 
 
 def chat_app_labels() -> tuple[str, ...]:
     """The chat apps of this build, as the person names them."""
-    return tuple(_APP_LABELS[pid] for pid in PLATFORM_IDS)
+    return tuple(APP_LABELS[pid] for pid in PLATFORM_IDS)
 
 
 def chat_app_names(conjunction: str = "or") -> str:
@@ -46,22 +46,12 @@ def chat_app_names(conjunction: str = "or") -> str:
 
 # The chat apps Harbor knows but this build leaves out (WhatsApp in a release
 # build), and how the person names them. Empty in a build that has them all.
-LEFT_OUT_APPS = tuple(pid for pid in _APP_LABELS if pid not in PLATFORM_IDS)
+LEFT_OUT_APPS = tuple(pid for pid in APP_LABELS if pid not in PLATFORM_IDS)
 _APP_WORDS = {"whatsapp": r"whats\s?app", "slack": "slack", "discord": "discord"}
 
 
-def _app_pattern(ids) -> str:
+def app_pattern(ids) -> str:
     return r"\b(?:" + "|".join(_APP_WORDS[pid] for pid in ids) + r")\b"
-
-
-def left_out_app_named(text: str) -> str:
-    """The label of a chat app this build leaves out that `text` names
-    ("WhatsApp"), or ""."""
-    import re
-    for pid in LEFT_OUT_APPS:
-        if re.search(_app_pattern((pid,)), str(text or ""), re.I):
-            return _APP_LABELS[pid]
-    return ""
 
 
 def not_in_build(label: str) -> str:
@@ -74,7 +64,7 @@ def left_out_apps_note() -> str:
     answer that plainly and never send through another app instead."""
     if not LEFT_OUT_APPS:
         return ""
-    label = " or ".join(_APP_LABELS[pid] for pid in LEFT_OUT_APPS)
+    label = " or ".join(APP_LABELS[pid] for pid in LEFT_OUT_APPS)
     return (f" {not_in_build(label)} When the user asks to read or send on {label}, "
             f"say exactly that and send nothing through another app.")
 
@@ -206,7 +196,7 @@ def names_chat_app(text: str) -> bool:
     global _CHAT_APP_WORDS
     if _CHAT_APP_WORDS is None:
         import re
-        _CHAT_APP_WORDS = re.compile(_app_pattern(PLATFORM_IDS), re.I)
+        _CHAT_APP_WORDS = re.compile(app_pattern(PLATFORM_IDS), re.I)
     return bool(_CHAT_APP_WORDS.search(str(text or "")))
 
 

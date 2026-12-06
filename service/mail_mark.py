@@ -113,20 +113,29 @@ def mark_drafted_body(body: str) -> str:
     return f"{kept}\n\n{MAIL_DRAFT_MARK}"
 
 
-def _plain(text: str) -> str:
-    return " ".join(str(text or "").translate(_QUOTES).split()).casefold()
+# A body this short ("OK", "Thanks!", "See you then") is too likely to sit inside the
+# person's wording by chance, so it always gets the line.
+_MIN_DICTATED_WORDS = 4
+
+
+def _tokens(text: str) -> str:
+    """The whole words of `text`, lower case, one space apart and padded, so a run of
+    words can be looked for without matching inside a longer word."""
+    words = re.findall(r"\w+(?:'\w+)*", str(text or "").translate(_QUOTES).casefold())
+    return f" {' '.join(words)} "
 
 
 def is_dictated(body: str, said: str | Iterable[str] | None) -> bool:
-    """The whole body (whitespace and quote marks evened out, a closing full stop or
-    exclamation ignored) appears in what the person typed: their wording, not the model's."""
+    """The body's words, in order, appear as one unbroken run of whole words in one thing
+    the person typed: their wording, not the model's. Case, punctuation, quote marks and
+    line breaks are ignored; a body under four words never counts."""
     if not said:
         return False
     words = [said] if isinstance(said, str) else [s for s in said if isinstance(s, str)]
-    want = _plain(strip_mark(body)).strip(" '\"").rstrip(".!").strip(" '\"")
-    if not want:
+    want = _tokens(strip_mark(body))
+    if len(want.split()) < _MIN_DICTATED_WORDS:
         return False
-    return any(want in _plain(w) for w in words)
+    return any(want in _tokens(w) for w in words)
 
 
 def _body_field(tool: str, args: dict) -> str | None:

@@ -215,6 +215,34 @@ OFF_CHILD = textwrap.dedent('''
         "slack_only": guard(chat, to_slack, "slack Sam I'm running late"),
         "text_only": guard(message, to_messages, "text Sam I'm running late"),
     }
+    # WhatsApp asked for as the way to send, in each place a request can put it.
+    out["channel"] = {prompt: guard(tool, args, prompt) for tool, args, prompt in (
+        (message, to_messages, "ok, whatsapp Sam I'm running late"),
+        (message, to_messages, "email Jo the address and whatsapp Sam I'm running late"),
+        (message, to_messages, "message Sam on WhatsApp that I'm running late"),
+        (message, to_messages, "tell Sam on WhatsApp I'm running late"),
+        (message, to_messages, "send it to Sam via whatsapp"),
+        (message, to_messages, "send Sam a note over WhatsApp saying I'm running late"),
+        (message, to_messages, "send it through WhatsApp"),
+        (message, to_messages, "let Sam know by WhatsApp that I'm running late"),
+        (chat, to_slack, "post it in the team WhatsApp group"),
+        (message, to_messages, "send a WhatsApp to Sam saying I'm running late"),
+        (message, to_messages, "send Sam a WhatsApp message: running late"),
+    )}
+    # WhatsApp only mentioned in what the message says: sent on the app the call names.
+    out["content"] = {prompt: guard(tool, args, prompt) for tool, args, prompt in (
+        (message, {"to": "Mom", "text": "I'll call you tonight"}, "let mom know I'll call her on WhatsApp tonight"),
+        (message, {"to": "Mom", "text": "I'll call you tonight"}, "tell mom I'll call her on WhatsApp tonight"),
+        (message, {"to": "Sam", "text": "Are you around?"}, "send Sam a message asking if he's on WhatsApp"),
+        (message, {"to": "Sam", "text": "Use my other number"}, "tell Sam my WhatsApp is broken so use this number"),
+        (email, {"to": "dana@example.test", "subject": "Group", "body": "I made a group for us."},
+         "send Dana a note that I made a WhatsApp group"),
+        (chat, {"app": "slack", "to": "#ops", "text": "It is down right now"}, "post in #ops that whatsapp is down"),
+        (message, to_messages, 'tell Sam "see you on WhatsApp"'),
+        # The message itself names the app, whatever the request's shape.
+        (message, {"to": "Sam", "text": "Can you send the photos on WhatsApp?"},
+         "message Sam on WhatsApp to send the photos"),
+    )}
     out["gate"] = [model_only.chat_send_allowed(asked), model_only.chat_send_allowed("slack Sam I'm running late")]
     out["system_note"] = "WhatsApp isn't part of this build of Harbor." in loop.SYSTEM
     print("RESULT " + json.dumps(out))
@@ -293,6 +321,10 @@ def test_off_a_whatsapp_request_is_never_sent_another_way(off):
     # The person named the other app too, or never named WhatsApp: untouched.
     for key in ("on_slack_after", "both_named", "text_too", "slack_only", "text_only"):
         assert guard[key] is None, (key, guard[key])
+    for prompt, why in out["channel"].items():
+        assert why and "WhatsApp isn't part of this build of Harbor." in why, prompt
+    for prompt, why in out["content"].items():
+        assert why is None, (prompt, why)
     # "whatsapp" alone no longer offers send_chat; "slack" still does.
     assert out["gate"] == [False, True]
     assert out["system_note"] is True

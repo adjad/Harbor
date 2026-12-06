@@ -60,8 +60,12 @@ _URL = re.compile(r"(?:https?://|www\.)\S+", re.I)
 _EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63})+")
 _PHONE_LINE = re.compile(r"^[\s\d()+.\-x]{7,}$")
 # The line Harbor adds under mail its model wrote (service/mail_mark.py MAIL_DRAFT_MARK),
-# matched here so this module keeps importing nothing outside service.behavior.
-_HARBOR_MARK = re.compile(r"^\s*drafted with harbor, an ai assistant\.?\s*$", re.I)
+# matched here so this module keeps importing nothing outside service.behavior. Any run of
+# spaces, no-break and zero-width ones included, may sit between the words, as
+# mail_mark.is_mark_line accepts.
+_MARK_SPACE = r"[\s​﻿]"
+_HARBOR_MARK = re.compile(r"^" + _MARK_SPACE + r"*" + (_MARK_SPACE + "+").join(
+    ["drafted", "with", "harbor,", "an", "ai", r"assistant\.?"]) + _MARK_SPACE + r"*$", re.I)
 
 
 def strip_quoted(text: str) -> str:

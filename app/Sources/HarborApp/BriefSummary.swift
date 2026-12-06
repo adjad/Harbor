@@ -1178,9 +1178,14 @@ enum BriefReady {
     }
 
     /// A whole line that is the mail mark: any case, spaces around it, its full stop optional.
+    /// Every run of spaces (no-break, narrow, figure, thin, zero-width) counts as one, as in
+    /// service/mail_mark.py, so a copy pasted with odd spaces is still left out.
     static func isMailDraftMark(_ line: String) -> Bool {
-        var folded = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if folded.hasSuffix(".") { folded.removeLast() }
+        let spaced = String(line.map { ch -> Character in
+            ch == "\u{200B}" || ch == "\u{FEFF}" ? " " : ch
+        })
+        var folded = spaced.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").lowercased()
+        while folded.hasSuffix(".") { folded.removeLast() }
         return folded == "drafted with harbor, an ai assistant"
     }
 }

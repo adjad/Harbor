@@ -132,8 +132,12 @@ def test_a_forward_note_the_model_wrote_gets_the_line_and_the_original_is_not_to
     assert out["note"] == "Sam, I'm in, see below." + LINE and out is not args
     assert {k: v for k, v in out.items() if k != "note"} == {"message_id": "<a@fixture>", "to": ADDRESS}
     # The person's own words for the note stay theirs.
+    said = "forward Dana's email to Sam and say \"I'm in, see you there\""
+    note = "I'm in, see you there"
+    assert mark_drafted_mail("forward_email", {**args, "note": note}, said=said)["note"] == note
+    # Too short to tell their words from the model's: it gets the line.
     said = "forward Dana's email to Sam and say \"I'm in\""
-    assert mark_drafted_mail("forward_email", {**args, "note": "I'm in"}, said=said)["note"] == "I'm in"
+    assert mark_drafted_mail("forward_email", {**args, "note": "I'm in"}, said=said)["note"] == "I'm in" + LINE
 
 
 def test_crlf_is_evened_out_before_the_line_is_added():
@@ -153,6 +157,33 @@ def test_words_the_person_gave_in_an_earlier_message_get_no_line():
     said = ['email phone only, subject My week, saying "Thursday at 10 works."', ADDRESS]
     out = mark_drafted_mail("send_email", {"to": ADDRESS, "body": "Thursday at 10 works."}, said=said)
     assert out["body"] == "Thursday at 10 works."
+
+
+@pytest.mark.parametrize("body, said", [
+    ("OK", "book a table and email Sam"),                      # "ok" sits inside "book"
+    ("Thanks!", "email Sam to say thanks for the lunch"),      # a whole word, but one word
+    ("See you there", "email Sam I'll see you there tomorrow"),  # three words is still too short
+    ("Thanks for the lunch", "email Sam to say thanks for the lunchbox"),  # "lunch" is not "lunchbox"
+    ("Thanks for lunch today", "email Sam to say thanks for the lunch today"),  # not one unbroken run
+])
+def test_a_short_or_partial_match_in_the_persons_words_still_gets_the_line(body, said):
+    out = mark_drafted_mail("send_email", {"to": ADDRESS, "body": body}, said=[said])
+    assert out["body"] == body + LINE
+
+
+def test_four_dictated_words_get_no_line():
+    said = ["email Sam to say the room is booked"]
+    out = mark_drafted_mail("send_email", {"to": ADDRESS, "body": "The room is booked."}, said=said)
+    assert out["body"] == "The room is booked."
+
+
+def test_a_long_dictated_body_counts_whatever_its_case_punctuation_and_line_breaks():
+    said = ["hi", "Email Sam: Running late today — please start the review without me, "
+                  "I'll join by the second half and catch up on notes."]
+    body = ("running late today. Please start the review\nwithout me; I’ll join by the second half\n\n"
+            "and catch up on notes!")
+    out = mark_drafted_mail("send_email", {"to": ADDRESS, "body": body}, said=said)
+    assert out["body"] == body
 
 
 def test_unmarked_mail_gives_the_models_own_words_back():
@@ -350,6 +381,15 @@ def test_writing_samples_drop_the_line():
     without = writing.measure("email", "Hi Sam,\n\nSee you at the review.\n\nThanks,\nJordan Example")
     assert with_line == without and with_line["signoff"] == "Thanks"
     assert writing.strip_quoted("Sure, noon works." + LINE + "\n\nOn Mon, Sam wrote:\n> lunch?") == "Sure, noon works."
+
+
+@pytest.mark.parametrize("copy", ["Drafted\u00a0with Harbor, an AI assistant.",
+                                  " Drafted with\u202fHarbor,\u2009an AI  assistant",
+                                  "\ufeffDrafted with Harbor,\u200ban AI assistant.\u00a0"])
+def test_writing_samples_drop_a_copy_of_the_line_with_odd_spaces(copy):
+    from service.behavior import writing
+    assert mail_mark.is_mark_line(copy)
+    assert writing.strip_quoted("Sure, noon works.\n\n" + copy) == "Sure, noon works."
 
 
 def test_style_training_samples_drop_the_line(monkeypatch):
