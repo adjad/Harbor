@@ -635,6 +635,32 @@ class ResearchPipelineTests(unittest.IsolatedAsyncioTestCase):
     def _dup_rows(self, jid: str) -> dict[str, dict]:
         return {row["source_id"]: row for row in self.store.sources(jid)}
 
+    async def test_a_found_source_on_a_domain_left_out_mid_run_is_not_read(self):
+        for n, edit in enumerate(({"blocked": ["www.pins.example"]}, {"allowed": ["example.com"]})):
+            with self.subTest(edit=edit):
+                jid, _ = self._dup_job()
+                left_out = self.store.add_source(jid, url=f"https://pins.example/board/{n}",
+                    canonical_url=canonicalize_url(f"https://pins.example/board/{n}"),
+                    title=self._TITLE, snippet="Vaccine powder storage.", query=self._QUERY,
+                    domain="pins.example", score=5)
+                kept = self._dup_source(jid, f"http://example.com/vaccine-powder-{n}")
+                plan = self.manager.update_domains(jid, **edit)["plan"]
+                fetched: list[str] = []
+
+                async def fake_fetch(url: str):
+                    fetched.append(url)
+                    return Page(url=url, canonical_url=url, title=self._TITLE, text=self._BODY,
+                                content_type="text/html", published_at="2026-08-25")
+
+                with patch("service.research.orchestrator.fetch_page", fake_fetch):
+                    await self.manager._fetch(jid, 5, plan)
+                self.assertEqual(fetched, [f"http://example.com/vaccine-powder-{n}"])
+                rows = self._dup_rows(jid)
+                self.assertEqual(rows[left_out]["status"], "rejected")
+                self.assertEqual(rows[kept]["status"], "read")
+                skipped = self.store.event_payloads(jid, "source_skipped")
+                self.assertEqual([row["source_id"] for row in skipped], [left_out])
+
     async def test_two_hits_converging_on_one_canonical_url_keep_one_source(self):
         jid, plan = self._dup_job()
         final = "https://www.example.com/vaccine-powder"

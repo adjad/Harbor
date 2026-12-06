@@ -906,7 +906,17 @@ class ResearchManager:
     async def _fetch(self, job_id: str, max_new: int, plan: dict) -> None:
         if max_new <= 0:
             return
-        candidates_all = self.store.sources(job_id, statuses={"found"})
+        candidates_all = []
+        for row in self.store.sources(job_id, statuses={"found"}):
+            # Found before the source domains were edited: the new lists apply.
+            if self._domain_allowed(row["domain"], plan):
+                candidates_all.append(row)
+                continue
+            self.store.update_source(job_id, row["source_id"], status="rejected",
+                error="Domain left out of the source domains")
+            self.store.event(job_id, "source_skipped", {"source_id": row["source_id"],
+                "title": row["title"], "url": row["url"], "domain": row["domain"],
+                "text": "Domain left out of the source domains"})
         # This is a per-batch diversity cap. Counting every source accepted in
         # prior rounds accidentally made four OpenAlex works a permanent global
         # ceiling and stranded good pending results forever.
