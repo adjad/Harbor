@@ -1898,6 +1898,7 @@ async def _sync_account(account: str, parts: tuple[str, ...]) -> bool:
             return False
         token = _context.set((account, dict(cfg), _epochs.get(account, 0)))
         part = parts[0]
+        started = time.time()
         try:
             async with httpx.AsyncClient(timeout=10) as http:
                 for part in parts:
@@ -1909,7 +1910,12 @@ async def _sync_account(account: str, parts: tuple[str, ...]) -> bool:
                 _errors.pop(account, None)
             return True
         except asyncio.CancelledError:
-            if _still_connected():
+            if _still_connected() and _last.get(account, {}).get(part, 0) >= started:
+                # Published before the cut (headers, then their Folders/Junk extras
+                # ran over): the part is fresh, so nothing timed out for it.
+                if part == "headers":
+                    _errors.pop(account, None)
+            elif _still_connected():
                 reason = "Google refresh timed out; showing the last available cache"
                 if part == "headers":
                     _errors[account] = reason
@@ -1961,7 +1967,10 @@ async def refresh_if_stale(max_age: float = 60.0, timeout: float = 12.0,
         try:
             await asyncio.wait_for(_sync_account(account, (part,)), timeout)
         except asyncio.TimeoutError:
-            E.external_email_error(account, part, "Google refresh timed out; showing the last available cache")
+            # A part published meanwhile (by this refresh before its extras ran over,
+            # or by a background sync it waited on) is fresh, not timed out.
+            if not 0 <= time.time() - _last.get(account, {}).get(part, 0) <= max_age:
+                E.external_email_error(account, part, "Google refresh timed out; showing the last available cache")
 
     await asyncio.gather(*(refresh(account) for account in accounts))
 

@@ -466,6 +466,53 @@ class GmailSource(unittest.TestCase):
         self.assertTrue(headers["fresh"])
         self.assertIn("timed out", E.email_source_details(part="raw")[0]["error"])
 
+    def test_slow_folder_and_junk_extras_do_not_mark_just_published_headers_timed_out(self):
+        async def ids(http, limit, **kwargs):
+            await asyncio.sleep(0.02)
+            return ["m1"]
+
+        async def meta(http, wanted):
+            G._meta[(ME, "m1")] = G.parse_metadata(msg("m1", "Just fetched"))
+            return []
+
+        async def slow_folders(http, account):
+            await asyncio.sleep(10)
+
+        async def background():
+            # The minute loop's part, cut short by its own timeout during the extras.
+            with self.assertRaises(asyncio.TimeoutError):
+                await asyncio.wait_for(G._sync_account(ME, ("headers",)), 0.2)
+
+        with patch.object(G, "_list_ids", ids), patch.object(G, "_ensure_meta", meta), \
+             patch.object(G, "_sync_folders", slow_folders), patch.object(G, "_still_connected", lambda: True):
+            # Ask's bounded refresh.
+            asyncio.run(G.refresh_if_stale(timeout=0.2))
+            headers = E.email_source_details(part="headers")[0]
+            self.assertEqual(headers["error"], "")
+            self.assertTrue(headers["fresh"])
+            self.assertIn("Just fetched", E._headers)
+            self.assertNotIn(ME, G._errors)
+            # An earlier failure is over once headers arrive, as when the pass finishes.
+            G._errors[ME] = "Google could not be reached; try again when online"
+            asyncio.run(background())
+            self.assertNotIn(ME, G._errors)
+            self.assertEqual(E.email_source_details(part="headers")[0]["error"], "")
+
+            # Ask waits on the lock of a background sync that publishes and then runs
+            # over in its extras: Ask's own timeout fires at the lock, after the publish.
+            async def waits_on_the_lock():
+                G._last[ME]["headers"] = 0
+                syncing = asyncio.ensure_future(G._sync_account(ME, ("headers",)))
+                await asyncio.sleep(0)
+                self.assertTrue(G._locks[(ME, "headers")].locked(), "the background sync holds the lock")
+                await G.refresh_if_stale(timeout=0.2)
+                syncing.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await syncing
+            asyncio.run(waits_on_the_lock())
+            self.assertEqual(E.email_source_details(part="headers")[0]["error"], "")
+            self.assertNotIn(ME, G._errors)
+
     def test_fresh_empty_provider_is_distinct_from_stale_empty(self):
         self.publish(headers="")
         E._headers_sync_generation = 1
