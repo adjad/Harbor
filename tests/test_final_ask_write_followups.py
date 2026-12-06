@@ -191,7 +191,7 @@ def test_only_registered_tool_names_with_call_brackets_are_removed():
 
 
 _CODE_NAMES = ["get_my_day_plan", "get_upcoming", "web_search", "read_file", "write_file", "send_email",
-               "get_weather", "set_timer", "list_dir"]
+               "get_weather", "set_timer", "list_dir", "add_reminder"]
 _READ_FILE_ANSWER = ('Here is a function:\n\n```python\ndef read_file(path):\n    with open(path) as f:\n'
                      '        return f.read()\n\ntext = read_file("notes.txt")\nprint(len(text))\n```\n\n'
                      'Call `read_file("notes.txt")` to load it.')
@@ -242,6 +242,17 @@ def test_code_that_names_a_tool_is_kept(code):
     ("Let me search for that.\nweb_search('best pizza near me')", "Let me search for that."),
     ("Done.`get_upcoming(period='today')`", "Done."),
     ("`get_upcoming(period='tomorrow')`\nYou're free tomorrow.", "You're free tomorrow."),
+    # A call with a value in it is a call, even when a sentence goes on after.
+    ('get_weather("Paris") It is sunny in Paris.', "It is sunny in Paris."),
+    ('Let me check. web_search("best pizza nyc") Here are some spots.', "Let me check. Here are some spots."),
+    ('Sure! add_reminder("Call Sam", "5pm") Reminder set for 5.', "Sure! Reminder set for 5."),
+    ('I will run get_weather("Paris") now.', "I will run now."),
+    ("Sure!\nget_upcoming(period='today')\nYou're free.", "Sure!\nYou're free."),
+    # default_api.<tool>(...) is the tool call, not a method in code.
+    ('```tool_code\nprint(default_api.get_weather(city="Paris"))\n```', ""),
+    ('```tool_code\nprint(default_api.get_weather(city="Paris"))\n```\nIt will be sunny.', "It will be sunny."),
+    ('```python\nprint(default_api.web_search(query="cats"))\n```', ""),
+    ('print(default_api.get_weather(city="Paris"))', ""),
 ])
 def test_a_call_written_as_text_is_still_removed(leak, plain):
     assert mo.strip_call_text(leak, _CODE_NAMES) == plain

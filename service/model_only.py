@@ -909,18 +909,22 @@ def email_reply_hint(sender: str) -> str:
 # "What's on my calendar tomorrow?" ended with `get_my_day_plan(day='tomorrow')`
 # printed in the reply. Only a registered tool's name followed by a call's
 # brackets is removed, with its backticks.
-_CALL_TEXT = re.compile(r"`{0,3}\s*(?:print\s*\(\s*)?\b([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+)\s*"
+_CALL_TEXT = re.compile(r"`{0,3}\s*(?:print\s*\(\s*)?(?:default_api\.)?"
+                        r"\b([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+)\s*"
                         r"\(((?:[^()\n`]|\([^()\n`]*\)){0,300})\)\s*\)?\s*`{0,3}")
 _CALL_FENCE = re.compile(r"```(?:tool_code|tool_call|python|json)?\s*```", re.I)
 # Code the reply writes for the user is not a call: a name it defines ("def
 # read_file(path):"), a code block with more in it than calls, a call that is
 # assigned, a method or after def/return/await ("text = read_file(p)"), and a
-# call with positional arguments that a sentence goes on after ("`write_file(path,
-# data)` would overwrite it").
+# call whose arguments are all names that a sentence goes on after
+# ("`write_file(path, data)` would overwrite it"). A call with a value in it
+# ('get_weather("Paris") It is sunny') and default_api.<tool>(...) are calls.
 _DEFINED_NAME = re.compile(r"\bdef\s+([A-Za-z_]\w*)\s*\(|\bfunction\s+([A-Za-z_]\w*)\s*\([^()\n]*\)\s*\{"
                            r"|\b(?:const|let|var)\s+([A-Za-z_]\w*)\s*=")
 _CODE_BLOCK = re.compile(r"^[ \t]*```([\w-]*)[^\n`]*\n(.*?)(?:^[ \t]*```|\Z)", re.S | re.M)
-_CODE_BEFORE = re.compile(r"(?:=[ \t]*|\w\.|\b(?:def|return|await)[ \t]+)\Z")
+_CODE_BEFORE = re.compile(r"(?:=[ \t]*|(?<!\bdefault_api)(?<=\w)\.|\b(?:def|return|await)[ \t]+)\Z")
+_NAME_ARG = re.compile(r"\*{0,2}(?!(?:True|False|None|true|false|null|undefined|nil)\b)"
+                       r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
 _CALL_DEBRIS = re.compile(r"\s*(?:[-*•]\s*)?(?:(?:calling|tool\s+call|call)\s*:?)?\s*[.:]?\s*", re.I)
 
 
@@ -948,9 +952,14 @@ def strip_call_text(text: str, tool_names) -> str:
             return m.group(0)
         call_end = m.start() + len(m.group(0).rstrip())
         after = prose[call_end:].split("\n", 1)[0]
-        if (m.group(2).strip() and not re.search(r"\w\s*=", m.group(2))
+        if (m.group(2).strip() and all(_NAME_ARG.fullmatch(arg.strip()) for arg in m.group(2).split(","))
                 and not _CALL_DEBRIS.fullmatch(after)):
             return m.group(0)
+        # A call between two words leaves a space, or the line break it took:
+        # "Sure! Reminder set for 5."
+        before, rest = prose[:m.start()].rsplit("\n", 1)[-1], prose[m.end():].split("\n", 1)[0]
+        if before[-1:].strip() and rest[:1].strip():
+            return "\n" if "\n" in m.group(0) else " "
         return ""
 
     out = _CALL_TEXT.sub(drop, prose)
