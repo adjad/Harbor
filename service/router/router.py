@@ -4416,6 +4416,51 @@ def _without_message_body(text: str) -> str:
     return text[:match.end()] if match else text
 
 
+# "Tell Sam I don't text while driving", "Let Sam know we never email on
+# weekends", "Reply to Dana: don't send the contract yet": a negation that
+# opens the dictated words is what the message says, not the user forbidding
+# the send. Only that opening negation is hidden from the send prohibitions,
+# and only in two shapes: a habit someone states ("I/we/he/she/they never
+# text ...") that is not about the message itself, or an order with a named
+# object that is not the message ("don't email the client", "don't forward
+# the slides"). Anything else ("don't send out the reply", "don't send so
+# fast"), a later clause or a further request still forbids the send.
+_TELL_RECIPIENT = r"(?:my\s+\w+|him|her|them|everyone|(?!(?:me|myself|us)\b)[A-Za-z][\w'-]*)"
+_TELL_BODY_RE = re.compile(
+    r"^(?P<lead>\s*(?:(?:please|pls|ok|okay|can\s+you|could\s+you|just)[,\s]+)*"
+    r"(?:tell\s+" + _TELL_RECIPIENT + r"|let\s+" + _TELL_RECIPIENT + r"\s+know))"
+    r"(?:\s*:\s*|\s+)(?:that\s+)?(?=\S)", re.I)
+_NO_SEND = r"(?:do\s+not|don'?t|never)\s+"
+_SENT_ITEM = (r"(?:repl(?:y|ies)|responses?|answers?|messages?|texts?|e-?mails?|drafts?|notes?|"
+              r"versions?|ones?|cop(?:y|ies)|things?)")
+_BODY_OPENING_NO_SEND_RE = re.compile(
+    r"(?:(?:i|we|he|she|they)\s+(?P<habit>" + _NO_SEND +
+    r"(?:send|e-?mail|text|message|forward|reply|respond|write\s+back))\b"
+    r"(?!\s+(?:(?:out|off|over|back)\s+)?(?:it|this|that|these|those|them|him|her|anything|yet|now|"
+    r"until|till|unless|before|(?:the|my|your|our)\s+" + _SENT_ITEM + r")\b)"
+    r"(?!\s*[.!?]*\s*$)"
+    r"|(?:(?:please|pls|kindly)[,\s]+)?(?:you\s+)?(?P<order>" + _NO_SEND +
+    r"(?:send|e-?mail|text|message|forward|(?:reply|respond|write\s+back)\s+to))"
+    r"\s+(?:the|a|an|any|your)\s+(?!(?:[\w'-]+\s+){0,2}" + _SENT_ITEM + r"\b)[a-z])", re.I)
+
+
+def _dictated_send_guard_text(text: str) -> str:
+    match = _REPLY_BODY_RE.match(text)
+    if match is not None:
+        body = match.end() - 1
+    elif (match := _TELL_BODY_RE.match(text)) is not None:
+        body = match.end()
+    else:
+        return text
+    if _AFTER_BODY_ACTION_RE.search(text, match.end("lead")):
+        return text
+    opening = _BODY_OPENING_NO_SEND_RE.match(text, body)
+    if opening is None:
+        return text
+    start, end = opening.span("habit") if opening.group("habit") else opening.span("order")
+    return text[:start] + " " * (end - start) + text[end:]
+
+
 def _domain_subset(t: str, pre_claims: list[_Claim] | None = None) -> RouteDecision | None:
     """Messages/email/calendar/notes requests -> a toolset scoped to the
     domains the request actually names.
@@ -6936,11 +6981,12 @@ def routing_guard_contract(text: str, *, model_led: bool = False) -> tuple[froze
         return frozenset(set(REGISTRY) - allowed), bindings
     if re.search(r"\bwithout\s+(?:opening|checking|reading)\s+(?:my\s+|the\s+)?inbox\b", t, re.I):
         forbidden.update(_INBOX_READ_TOOLS)
-    if re.search(r"\b(?:do\s+not|don'?t|never)\s+(?:send|email|e-mail|text|message|forward)\b", t, re.I):
+    send_t = _dictated_send_guard_text(t)
+    if re.search(r"\b(?:do\s+not|don'?t|never)\s+(?:send|email|e-mail|text|message|forward)\b", send_t, re.I):
         forbidden.update(_SEND_TOOLS)
-    if re.search(r"\b(?:do\s+not|don'?t|never)\s+(?:reply|respond|write\s+back)\b", t, re.I):
+    if re.search(r"\b(?:do\s+not|don'?t|never)\s+(?:reply|respond|write\s+back)\b", send_t, re.I):
         forbidden.add("reply_to_email")
-    if _DRAFT_INTENT_RE.search(t):
+    if _DRAFT_INTENT_RE.search(send_t):
         forbidden.update(_SEND_TOOLS)
     positive = _positive_clause_remainder(t)
     if (re.search(r"\b(?:do\s+not|don'?t|never)\s+(?:add|set|create|change|modify)\b|\bread\s+only\b", t, re.I)
