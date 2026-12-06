@@ -493,6 +493,71 @@ def test_the_unloader_loop_runs_a_saver_tick(monkeypatch):
     assert seen == [c]
 
 
+class _RePinned(FakeClient):
+    """Keep-warm still names the model the roles pointed at when it was last set."""
+
+    def __init__(self, pinned):
+        super().__init__()
+        self.pinned = set(pinned)
+
+    def keep_warm(self):
+        return set(self.pinned)
+
+    def set_keep_warm(self, models):
+        self.pinned = set(models)
+
+
+def _roles_now_name(monkeypatch, client, model):
+    # The roles moved (a download finished) without /config or /setup/apply re-pinning.
+    from types import SimpleNamespace
+    import service.main as main
+    monkeypatch.setattr(main, "client", client, raising=False)
+    monkeypatch.setattr(main, "remote_only_profile", lambda: None)
+    monkeypatch.setattr(main, "role_target", lambda role: SimpleNamespace(
+        model=model, endpoint=SimpleNamespace(managed=True)))
+    return main._sync_keep_warm
+
+
+@pytest.mark.parametrize("saver_on", [True, False])
+def test_each_poll_re_pins_the_chat_model_the_roles_moved_to(monkeypatch, saver_on):
+    c = _RePinned({"base-model"})
+    resync = _roles_now_name(monkeypatch, c, MODEL)
+    M.set_save_memory(saver_on)
+    monkeypatch.setattr(idle, "get_idle_minutes", lambda: 5.0)
+    idle._last_turn = -60 * MIN                # last used an hour ago
+    idle._last_used[MODEL] = -60 * MIN
+    asyncio.run(idle_unloader._pass(c, resync=resync))
+    assert c.keep_warm() == {MODEL}
+    if saver_on:
+        # Save memory parks it, so its windows bring it back for background work.
+        assert c.calls == [("unload", MODEL)] and M._state.parked
+    else:
+        # Off means resident: the plain idle timer leaves a kept-warm model alone.
+        assert c.calls == [] and MODEL in c.loaded
+
+
+def test_a_failing_re_pin_still_runs_the_poll(monkeypatch):
+    seen = []
+
+    async def fake_tick(client):
+        seen.append(client)
+        return M.LEAVE
+
+    def broken():
+        raise ValueError("no fast role")
+
+    monkeypatch.setattr(M, "tick", fake_tick)
+    c = FakeClient()
+    asyncio.run(idle_unloader._pass(c, resync=broken))
+    assert seen == [c]
+
+
+def test_the_service_hands_the_unloader_its_keep_warm_re_pin():
+    import inspect
+    import service.main as main
+    assert "idle_unloader.run(client, resync=_sync_keep_warm)" in inspect.getsource(main)
+
+
 def test_pressure_level_reads_a_known_level_and_never_raises():
     # The real sysctl on macOS (normal on an idle CI runner); unknown elsewhere.
     assert REAL_PRESSURE() in (M.NORMAL, M.WARN, M.CRITICAL, M.UNKNOWN)

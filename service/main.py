@@ -562,7 +562,7 @@ async def lifespan(app: FastAPI):
         if cloud_super_model_enabled():
             start_laya_warmup()
         if not hostplatform.IS_LINUX:
-            started_tasks.append(asyncio.create_task(idle_unloader.run(client)))
+            started_tasks.append(asyncio.create_task(idle_unloader.run(client, resync=_sync_keep_warm)))
         started_tasks.append(asyncio.create_task(assistant_scheduler.run()))
         # Direct Gmail read (idle unless connected). Local profile only: the
         # remote-inference profile runs exactly the scheduler (see the comment below).
