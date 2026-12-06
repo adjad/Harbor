@@ -146,7 +146,8 @@ that holds only a public key. See `docs/post-quantum-crypto.md`.
    and Harbor quits normally and reopens.
 2. The next launch unlocks the vault as usual and then, before the service starts, checks
    everything first and changes nothing if any check fails. A launch opened with the
-   recovery key runs a pending turn-off the same way. Settings then says why, with "Your
+   recovery key runs a pending turn-off the same way; if that throws, launch goes back to its
+   usual alert (recovery key or Try Again) instead of starting the service. Settings then says why, with "Your
    data is still in the vault":
    - the vault must be open. A locked vault whose key can't be read shows the usual alert
      with Enter Recovery Key…, and the request waits for a launch that opens it;
@@ -195,15 +196,25 @@ that holds only a public key. See `docs/post-quantum-crypto.md`.
    the Keychain key (in the login keychain and the place an earlier build kept it) are
    deleted, the folder outside removed if nothing is left in it, and then the record. What
    can't be deleted yet is retried at every launch and said in Settings, never a reason a
-   launch fails. If the key can't be removed from either place, Harbor writes
+   launch fails; Turn On… is hidden until it is done, since a launch only turns the vault on
+   with no record and no image. A disk too full for even the `off` record: the image is
+   deleted first to make room (the copy in `~/.moe` was checked against it) and the record
+   tried again; if that fails too, the record stays at `detached`, never removed, so the
+   service waits (status 77) and every launch finishes from it, and Settings asks for free
+   space. If the key can't be removed from either place, Harbor writes
    `~/Library/Application Support/Harbor/Vault/new-key-required`, so the next turn-on makes
-   a new key instead of reusing it; that file goes once the new key is saved. The engine's
+   a new key instead of reusing it; that file goes only once that turn-on has recorded the
+   vault on, so a turn-on that is rolled back (and may not remove its own new key either)
+   leaves it for the next. The old data-protection keychain place refusing a build without
+   the keychain entitlement counts as no key there. The engine's
    state and models are in `~/.moe/engine`, where a Harbor without the vault keeps them
    (`service/vault.engine_dir` and `models_dir` give the default again). Turning it on
    later makes a new image.
 
 A crash or failure part way: before `detached`, the vault is the copy that counts. The
-next launch (or the failure at once) moves the models back outside if they had moved, then
+next launch (or the failure at once) moves the models back outside if they had begun to move
+(`models-moving` or `models-back`; before that, `engine/models` in the copy is the vault's
+own and goes with the copy), then
 erases the plain copy, then records the vault on again and opens it; in that order a disk
 too full for the record still loses no copy. Models that appeared outside meanwhile are
 never merged with or erased along with the copy: the ones in the copy are moved aside to
@@ -224,6 +235,10 @@ kept from it) stays there; nothing reads it, it stays a credential root in the t
 and Reset Harbor deletes what was kept (see Limits). An older Harbor never erases
 `~/.moe-vault-returning`: a turn-off undone part way and then opened by an older build
 leaves that plain copy beside the vault until a Harbor with this change opens it.
+
+Older builds: a Harbor without Turn Off that finds an `off` or `disabling` record can't read
+it, so its service refuses to start until a build with Turn Off has opened once and finished
+(or undone) the turn-off. Older builds ignore `new-key-required`.
 
 ## Macs whose vault an older Harbor turned on
 
