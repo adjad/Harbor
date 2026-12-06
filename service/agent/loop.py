@@ -780,20 +780,43 @@ _WEB_LOOKUP_TOOLS = frozenset({"web_search", "web_fetch", "http_request", "wikip
 # A direct writing answer that dodged: a refusal of the task, or only an
 # announcement (a question back is _ask_write_dodged's). "Sorry I ate your
 # leftovers" and "I can't wait for our trip" are the requested text itself.
+_DODGE_SORRY = r"sorry[\s,.!:;—–-]*(?:but\s+)?"
+# What the writing needs: "your job title", "the company name".
+_DODGE_INFO = (r"(?:[\w'’-]+\s+){0,2}?(?:details|info|information|context|specifics|title|role|name|"
+               r"company)")
+# "I can't", "I won't", "I'm unable to"; after "Sorry" the "I" may be left
+# out ("sorry, can't do that").
+_DODGE_NOT = r"(?:can(?:'|’)?t|cannot|won(?:'|’)?t|will\s+not)"
+_DODGE_REFUSER = (r"(?:(?:" + _DODGE_SORRY + r"(?:as\s+an\s+ai[\w\s-]{0,30}?,?\s+)?)?"
+                  r"(?:i\s+(?:" + _DODGE_NOT + r"|am\s+(?:unable|not\s+able)\s+to)"
+                  r"|i(?:'|’)m\s+(?:unable|not\s+able)\s+to)"
+                  r"|" + _DODGE_SORRY + r"(?:as\s+an\s+ai[\w\s-]{0,30}?,?\s+)?"
+                  r"(?:" + _DODGE_NOT + r"|(?:unable|not\s+able)\s+to))")
+# The task it refuses. "Do it" and "answer" only end the refusal: "I can't do
+# it tonight" and "I can't answer the phone" are texts; "again" makes a promise.
+_DODGE_TASK = (
+    r"(?:really\s+)?(?:(?:write|draft|compose|create|generate|produce|assist|access|provide|complete|"
+    r"fulfill|comply)\b|do\s+(?:that|this)\b(?!\s+(?:again|anymore|ever)\b)"
+    r"|do\s+(?:it|so)(?=\s*(?:[.!,;:]|$|for\s+you\b|without\b|unless\b|right\s+now\b))"
+    r"|answer(?:\s+(?:that|this|it)(?:\s+question)?)?(?=\s*(?:[.!,;:]|$|for\s+you\b|without\b))"
+    r"|help(?:\s+you)?(?:\s+(?:write|draft|compose|create|with\s+(?:that|this|"
+    r"it|writing|drafting|creating|requests?))\b|\s*[.!,]|\s*$))")
 _ASK_WRITE_DODGE = re.compile(
     r"^\s*(?:sorry\W*$"
-    r"|sorry[\s,.!:;—–-]*(?:but\s+)?(?:(?:i\s+(?:need|would\s+need)|i(?:'|’)d\s+need)\s+"
-    r"(?:a\s+(?:few|bit|little)\s+)?(?:more|some(?:\s+more)?)\s+(?:details|info|information|context)"
+    r"|" + _DODGE_SORRY + r"(?:(?:i\s+(?:need|would\s+need)|i(?:'|’)d\s+need)\s+"
+    r"(?:(?:a\s+(?:few|bit|little)\s+)?(?:more|some(?:\s+more)?)\s+(?:details|info|information|context)"
+    r"|to\s+know\s+more|(?:to\s+know\s+)?(?:your|the|a|some)\s+" + _DODGE_INFO + r")"
+    r"|i\s+don(?:'|’)t\s+know\s+(?:enough|(?:any|the|that|this|your|those|these|more|specific)\s+"
+    + _DODGE_INFO + r")"
     r"|(?:that|this|it)(?:'|’)?s\s+not\s+something\s+i\s+can|i(?:'|’)m\s+not\s+sure\s+what)\b"
-    r"|(?:sorry[\s,.!:;—–-]*(?:but\s+)?(?:as\s+an\s+ai[\w\s-]{0,30}?,?\s+)?)?(?:"
-    r"(?:i\s+(?:can(?:'|’)?t|cannot|am\s+(?:unable|not\s+able)\s+to)|i(?:'|’)m\s+(?:unable|not\s+able)\s+to)"
-    r"\s+(?:really\s+)?(?:(?:write|draft|compose|create|generate|produce|assist|access|provide|complete|"
-    r"fulfill|do\s+(?:that|this))\b|help(?:\s+you)?(?:\s+(?:write|draft|compose|create|with\s+(?:that|this|"
-    r"it|writing|drafting|creating|requests?))\b|\s*[.!,]|\s*$))"
-    r"|i\s+(?:can(?:'|’)?t|cannot)\s*[.!]?\s*$"
-    r"|i\s+don(?:'|’)t\s+have\s+(?:enough|access|(?:any|the|that|this|your|those|these|more|specific)\s+"
-    r"(?:[\w'’-]+\s+){0,2}?(?:details|info|information|context|specifics|title|role|name|company)|"
-    r"details|info|information|context)\b))"
+    r"|" + _DODGE_REFUSER + r"\s+" + _DODGE_TASK +
+    # A bare refusal: "I can't.", "Sorry, I'm unable to."
+    r"|(?:(?:" + _DODGE_SORRY + r")?(?:i\s+(?:" + _DODGE_NOT + r"|am\s+(?:unable|not\s+able)(?:\s+to)?)"
+    r"|i(?:'|’)m\s+(?:unable|not\s+able)(?:\s+to)?)"
+    r"|" + _DODGE_SORRY + r"(?:" + _DODGE_NOT + r"|(?:unable|not\s+able)(?:\s+to)?))\s*[.!]?\s*$"
+    r"|(?:" + _DODGE_SORRY + r"(?:as\s+an\s+ai[\w\s-]{0,30}?,?\s+)?)?"
+    r"i\s+don(?:'|’)t\s+have\s+(?:enough|access|(?:any|the|that|this|your|those|these|more|specific)\s+"
+    + _DODGE_INFO + r"|details|info|information|context)\b)"
     # An announcement with no text after it: "Got it. I'll write a brief note…"
     r"|^\s*(?:(?:got it|sure|okay|ok|alright)[.,!]?\s*)?(?:i(?:'|’)ll|i will|let me)\s+"
     r"(?:write|draft|compose|check|look|put)\b[^\n]{0,160}$", re.I)
