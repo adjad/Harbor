@@ -223,6 +223,21 @@ struct AskShortcut: Equatable, Hashable {
         return "Harbor \u{2014} hover to open (\(ask.compact))"
     }
 
+    /// The line in Ask when pressing the Ask key would do nothing because another
+    /// app owns it. Nil while Harbor holds the key, and while Settings is
+    /// recording a new one (every Harbor key is let go then, on purpose).
+    static func takenNotice(current: AskShortcut, registered: Bool, paused: Bool = false) -> String? {
+        guard !registered, !paused else { return nil }
+        return "\(current.compact) is taken by another app."
+    }
+
+    /// The button beside that line: it opens Settings \u{203A} General, where the key is changed.
+    static let takenNoticeAction = "Pick another"
+
+    /// Whether opening the notch tries the Ask key again: only while another app
+    /// held it and Settings isn't recording a new one.
+    static func retriesOnOpen(registered: Bool, paused: Bool) -> Bool { !registered && !paused }
+
     /// The Brief and Day mic's tooltip; the voice key only when Harbor holds one.
     static func voiceHelp(voice: AskShortcut?) -> String {
         guard let voice else { return "Ask about your day by voice" }
