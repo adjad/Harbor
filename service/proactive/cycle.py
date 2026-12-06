@@ -2215,8 +2215,10 @@ def honest(view: dict, coverage, google_mail=(), google_unread=(), unread_reason
 
 
 def attach(workspace: dict, now: float | None = None) -> None:
-    """Add workspace["proactive"] to the Today workspace. Never fatal."""
+    """Add workspace["proactive"] to the Today workspace. Never fatal. The Brief and
+    Day rows read it, so a to-do answered elsewhere says "you replied <Day>" here."""
     try:
-        workspace["proactive"] = honest(snapshot(now=now), workspace.get("source_coverage"), *google_mail_status())
+        workspace["proactive"] = honest(handled.with_replied_labels(snapshot(now=now), now=now),
+                                        workspace.get("source_coverage"), *google_mail_status())
     except Exception:  # noqa: BLE001
         traceback.print_exc()

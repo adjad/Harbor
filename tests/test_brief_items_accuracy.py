@@ -594,6 +594,26 @@ def test_replied_label_rides_in_the_due_text_the_rows_already_show(tmp_path):
     assert again["todos"][0]["due_label"] == by_id["t-form"]["due_label"]
 
 
+def test_the_today_workspace_carries_the_replied_label(tmp_path, monkeypatch):
+    # The app reads the Brief and Day rows from /assistant/today (cycle.attach), not GET /assistant/proactive.
+    from service.proactive import cycle, handled
+    from service.proactive import store as store_mod
+    s, now, ref = _task_store(tmp_path)
+    handled.retire(s, answered={ref}, now=now)
+    monkeypatch.setattr(store_mod, "_store", s)
+    snap = {"todos": [{"id": "t-form", "title": "Send Dana the signed form", "due_label": "Fri", "done": False},
+                      {"id": "t-other", "title": "Pack for the trip", "due_label": "", "done": False}],
+            "cards": [], "summary": "One thing today."}
+    monkeypatch.setattr(cycle, "snapshot", lambda **kw: dict(snap, todos=[dict(t) for t in snap["todos"]]))
+    monkeypatch.setattr(cycle, "google_mail_status", lambda: ([], [], {}))
+    workspace = {"source_coverage": [{"source": "email", "ready": True}]}
+    cycle.attach(workspace, now=now)
+    by_id = {t["id"]: t for t in workspace["proactive"]["todos"]}
+    assert by_id["t-form"]["due_label"] == "Fri · " + handled.replied_label(now)
+    assert by_id["t-other"]["due_label"] == ""
+    assert workspace["proactive"]["unread"] == [] and workspace["proactive"]["summary"] == "One thing today."
+
+
 def test_replied_marks_are_pruned_by_age(tmp_path):
     from service.proactive import handled
     s, now, _ref = _task_store(tmp_path)
