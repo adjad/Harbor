@@ -766,6 +766,53 @@ def test_other_requests_with_a_negation_or_question_read_as_before(prompt, sends
     assert got == (sr.for_text(PLAN) if sends else None)
 
 
+# ---- "send this to Sam and text Robin I'm late": a second, dictated message --
+# Every send of the turn would carry the answer, Robin's included, so the
+# model writes the turn's messages.
+WITH_A_DICTATED_MESSAGE = [
+    "send this to Sam and text Robin I'm late", "Send this to Sam. Text Robin I'm running late.",
+    "forward this to Sam and email Priya I'm out sick", "text mom that I'm late and send this to dad",
+    "send this to Sam then text Robin I'll be late", "send this to mom and message dad we're on our way",
+    "share this with Sam and email Robin Park I'm out today",
+    "send this to the group. Text my sister I'm running late",
+    "text Robin I'm on my way and forward this to Sam", "send this to Sam and remind Robin I'll be late",
+    "send this to Sam; text Robin that I'm late", "send this to Sam and then text Robin I'm late",
+    "send this to Robin and text her I'm sorry",
+]
+
+
+@pytest.mark.parametrize("prompt", WITH_A_DICTATED_MESSAGE)
+def test_a_second_dictated_message_leaves_the_turn_to_the_model(prompt):
+    assert not sr.points_at_answer(prompt)
+    assert sr.referent([("what's tomorrow", PLAN)], prompt) is None
+
+
+# More recipients for the same answer, a time, or a message the user will send
+# themselves read as before.
+SAME_ANSWER_AS_BEFORE = [
+    ("send this to Sam and Robin", True), ("send this to Sam and text Robin too", True),
+    ("send this to Sam and text it to Robin", True), ("send this to Sam and text Robin this", True),
+    ("send this to mom and share that with dad", True), ("send this to mom and text me when I'm home", True),
+    ("send this to dad and text mom when we land", True), ("send this to Sam and email Robin as well", True),
+    ("send this to Sam and Robin I'm late", True), ("send this to Sam. I'm late", True),
+    ("send this to Sam please", True), ("forward that to mom.", True), ("send this to Sam and email Robin", True),
+    ("text this to mom and dad", True), ("send this to Sam then text Robin", True),
+    ("send this to Sam and text Robin at 9", True), ("email this to Robin and I'll call her", True),
+    ("send this to my mom I'm at work", True), ("send this to Sam and tell Robin I'm late", False),
+    ("remind me to send this to Sam", True), ("send this to Sam and text Robin that", True),
+    ("text Robin this. I'm running late", False), ("send this to Sam. I'll text Robin I'm late", True),
+    ("send this to Sam and text Robin later", True), ("send this to mom and send dad that too", True),
+    ("send this to Sam and send it to Robin when I'm back", True), ("text Robin that I'm late", False),
+]
+
+
+@pytest.mark.parametrize("prompt, sends", SAME_ANSWER_AS_BEFORE)
+def test_other_requests_with_a_second_clause_read_as_before(prompt, sends):
+    assert sr.points_at_answer(prompt) is sends
+    got = sr.referent([("what's tomorrow", PLAN)], prompt)
+    assert got == (sr.for_text(PLAN) if sends else None)
+
+
 # ---- End to end: real /agent turns, real send tool, scripted model ----------
 from tests.test_send_recipient_preflight import REAL_TOOLS, chat  # noqa: E402,F401
 from tests.test_model_led_entrypoint import endpoint, tool_call  # noqa: E402,F401

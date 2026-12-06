@@ -88,6 +88,17 @@ _NOT_ASKED = re.compile(
 _OWN_BODY = re.compile(
     r"[:\"“”]|,\s*(?!please\b)\w|\b(?:saying|that\s+says|and\s+(?:say|tell|add|ask|write|mention|let))\b|"
     r"\bwith\s+(?:a|an|the|my|this|some)?\s*(?:note|message|subject|comment|line|caption|title|intro)\b", re.I)
+# A second message the user dictates beside the pointer: "send this to Sam and
+# text Robin I'm late", "Text mom that I'm late and send this to dad". A clause
+# opens on a message verb, names someone (one word, "my sister", "Robin Park")
+# and goes on with what to say as "I ..." or "we ...". Not "and text Robin
+# too", "and text it to Robin" or "and text mom when we land".
+_DICTATED = re.compile(
+    r"(?:^|[.;!?]\s*|\b(?:and|then|also|plus)\s+)(?:(?:then|also|please)\s+)?"
+    r"(?:text|message|msg|imessage|email|e-mail|mail|dm|tell|ask|remind)\s+"
+    r"(?!(?:this|that|these|those|it|me|all|what)\b)"
+    r"(?:(?:my|the|our)\s+(?:[\w'’-]+\s+)?)?(?!(?:to|with)\b)[\w'’-]+(?:\s+(?-i:[A-Z])[\w'’-]*)?"
+    r"\s+(?:that\s+)?(?:i|i['’]m|im|i['’]ll|i['’]ve|i['’]d|we|we['’]re|we['’]ll)\b", re.I)
 # A short reply that is not a recipient: it declines, moves on, or dictates.
 _NOT_A_RECIPIENT = re.compile(
     r"\b(?:no|nope|nah|cancel|stop|don['’]?t|do\s+not|never\s*mind|nvm|forget|actually|instead|"
@@ -223,7 +234,8 @@ _CLOSING_OFFER = re.compile(
 def points_at_answer(prompt: str) -> bool:
     """True when the prompt sends "this" (Harbor's answer) somewhere."""
     text = (prompt or "").strip()
-    if not text or _OWN_BODY.search(text) or len(text.split()) > _MAX_POINTER_WORDS:
+    if (not text or _OWN_BODY.search(text) or _DICTATED.search(text)
+            or len(text.split()) > _MAX_POINTER_WORDS):
         return False
     # A decline after a send request ("Send this to Sam. I'll pass on that.")
     # turns down something else, so the send stands.
