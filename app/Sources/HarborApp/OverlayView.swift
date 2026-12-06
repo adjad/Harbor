@@ -1417,9 +1417,11 @@ struct OverlayView: View {
     }
 
     // The person's own questions (AskSuggestionsStore: built from their calendar, mail and
-    // notes), two to a row under a greeting once they have told Harbor their name. Nothing
-    // shows until the service answers; when it has none the general starters stay, so a
-    // fresh install still has questions it can answer.
+    // notes), two to a row under a greeting once they have told Harbor their name. The
+    // last answer is kept on disk (AskSuggestionsDiskCache), so an open draws it at once
+    // while the service is asked again; with nothing kept, nothing shows until the service
+    // answers. When it has none the general starters stay, so a fresh install still has
+    // questions it can answer.
     //
     // Laid out at its final size on the first pass, so the panel doesn't grow as
     // the answers land: before the service has answered, the general starters hold
