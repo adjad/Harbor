@@ -93,7 +93,6 @@ All notable changes to Harbor are documented here.
 - Cloud settings no longer show Status unknown while the Gemini model handles everything.
 - Choosing a General or Coding model while Super Model pauses your local app no longer takes that app's roles away.
 - Settings › Apps now has a Connect button to retry Slack or Discord with the token you already saved.
-- The water decal no longer jumps sideways once an hour.
 - A WhatsApp chat you picked no longer shows as "Not found" or loses its messages when you have more than 2,000 chats.
 - If WhatsApp's chat store is busy during a read, Harbor retries and keeps your WhatsApp messages instead of briefly showing none.
 - On a Mac set up for the Mac mini, Harbor's service no longer fails to start with "stopped while starting" after the Mac has been on for a while.
@@ -259,6 +258,9 @@ All notable changes to Harbor are documented here.
 - A reply that went out without its calendar hold now shows a warning mark instead of a success checkmark.
 - When Harbor's service is too slow to reply to an Allow or Deny, Ask never says "nothing was done" for an action that may have run, even if you answer the card again after it comes back; it says nothing was done only when Harbor can be sure, such as when the answer never reached the service.
 - A text sent from a draft card now updates its own line in Ask's transcript even when Send was tapped before the reply finished and a new question cleared the card.
+
+### Removed
+- **Skins and the water decal** are gone, and Settings › General no longer has a Look card. Harbor has one look again, the black and white it had before 0.1.9. A skin or decal you had chosen is ignored.
 
 ## [0.1.10] - 2026-12-04
 
