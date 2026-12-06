@@ -122,13 +122,17 @@ async def _email_reply(card: dict, draft: str, store=None) -> dict:
     return {**result, "ok": result.get("status") == "sent"}
 
 
-def _text_policy_problem(to: str, draft: str) -> str | None:
+def _text_policy_problem(to: str, draft: str, *, confirmed_self_send: bool = False) -> str | None:
     """The safety policy floor for a text. DENY (view-only mode, a grant that
     forbids it) refuses; CONFIRM is satisfied by the user's tap on Send, which
-    sits inside this card's open draft, next to the recipient and the words."""
+    sits inside this card's open draft, next to the recipient and the words.
+    `confirmed_self_send`: the card showed the user's own address and they sent it."""
     try:
         from service.safety import Tier, decide
-        decision = decide("messages_send", {"to": to, "text": draft}, tool="send_message")
+        args = {"to": to, "text": draft}
+        if confirmed_self_send:
+            args["confirmed_self_send"] = True
+        decision = decide("messages_send", args, tool="send_message")
     except Exception as exc:  # noqa: BLE001 — a policy that can't be read refuses
         return f"safety policy unavailable ({type(exc).__name__})"
     if decision.tier is Tier.DENY:

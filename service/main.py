@@ -5514,13 +5514,18 @@ async def assistant_send_message_draft(body: dict[str, Any]) -> dict[str, Any]:
     if not message.strip():
         return {"ok": False, "result": "The message is empty."}
     # The tap is the confirmation; it never lifts the policy floor (View-only, a
-    # recipient the person blocked), as on the Brief's reply card.
+    # recipient the person blocked), as on the Brief's reply card. The card shows
+    # the literal recipient, so the tap also confirms a text to the user's own
+    # address, which no turn is running to confirm.
     from service.proactive.executor import _text_policy_problem
-    if problem := _text_policy_problem(to, message):
+    from service.tools.action_tools import _own_address_guard
+    self_send = bool(_own_address_guard(to, "send_message"))
+    if problem := _text_policy_problem(to, message, confirmed_self_send=self_send):
         audit("deny", tool="send_message", source="draft_card", reason=problem)
         return {"ok": False, "result": problem}
     with human_reviewed_content():
-        result = await send_message(to=to, text=message)
+        result = await send_message(to=to, text=message,
+                                    **({"confirmed_self_send": True} if self_send else {}))
     from service.tools.action_tools import MESSAGE_HANDED_OVER_LINE, MESSAGE_HANDED_OVER_PREFIX
     ok = result.startswith(("Message sent to ", MESSAGE_HANDED_OVER_PREFIX))
     audit("draft_card_send", tool="send_message",
