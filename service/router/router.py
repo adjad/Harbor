@@ -1024,8 +1024,12 @@ def _private_read_policy(text: str) -> tuple[str, frozenset[str]]:
             continue
         if _PRIVATE_SOURCE_DENIAL_CLAUSE_RE.fullmatch(probe):
             targets = re.findall(
-                r"\b(notes?|messages?|texts?|imessages?|e-?mails?|mail|inbox|calendar|schedule|agenda|reminders?)\b",
+                r"\b(notes?|messages?|texts?|imessages?|e-?mails?|mail|inbox|calendar|schedule|agenda|reminders?"
+                r"|whatsapp|slack|discord)\b",
                 probe, re.I)
+            if any(re.fullmatch(r"whatsapp|slack|discord", target, re.I) for target in targets):
+                # One read covers every picked chat app, so excluding one closes it.
+                forbidden.add("view_chats")
             if any(target.lower().startswith("note") for target in targets):
                 forbidden.add("search_notes")
             if any(re.fullmatch(r"messages?|texts?|imessages?", target, re.I)
@@ -6978,6 +6982,11 @@ def routing_guard_contract(text: str, *, model_led: bool = False) -> tuple[froze
         source_families.add("notes")
     if "get_upcoming" in forbidden:
         source_families.add("calendar")
+    if "view_chats" in forbidden:
+        # Chat apps share the Messages family; closing that family would also
+        # close iMessage, which the owner did not exclude. Only the escape
+        # paths below are closed for them.
+        source_families.add("chats")
     if source_families or bindings:
         forbidden.update({"daily_brief", "get_recent_activity", "search_browser_history",
                           "run_shell", "run_applescript", "http_request", "create_tool", "use_skill"})
@@ -7860,6 +7869,9 @@ def _priority_read(text: str) -> RouteDecision | None:
     for name, tool in excluded.items():
         if tool in policy_forbidden:
             args[f"include_{name}"] = False
+    if "view_chats" in policy_forbidden:
+        # It reads the picked chat apps with Messages, under the same flag.
+        args["include_messages"] = False
     bindings = {"collect_task_evidence": args}
     decision = _mk_scoped(tools, "source-grounded personal priorities",
                           multi=True, after=frozenset(tools), light=False)
@@ -8484,6 +8496,8 @@ def _priority_context_claim(text: str) -> RouteDecision | None:
                        'notes':'search_notes'}.items():
         if tool in policy_forbidden:
             args[f'include_{name}'] = False
+    if 'view_chats' in policy_forbidden:
+        args['include_messages'] = False
     private_request = replace(_classify_web_request(source), provenance=_WebProvenance.PRIVATE,
                               current=False, query=None, public_reference=False,
                               inherited=False, clarification=None)

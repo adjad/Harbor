@@ -388,6 +388,67 @@ def test_a_view_chats_result_is_masked_for_a_cloud_model_like_a_text(monkeypatch
     assert masker.unmask(masked) == out
 
 
+CHAT_APP_DENIALS = [
+    "What did Sam say about the trip? Don't check my WhatsApp.",
+    "Summarize what the team said today without checking Discord",
+    "Don't check my Slack, what did my boss say?",
+    "Never read my Discord",
+    "Avoid checking my slack and whatsapp",
+    "What did Pat say about dinner, without reading my WhatsApp",
+    "Don't check Slack.",
+    "Tell Sam I'll be late and don't check Slack",
+]
+
+
+@pytest.mark.parametrize("prompt", CHAT_APP_DENIALS)
+def test_a_chat_app_the_owner_excludes_is_not_read_and_messages_stay_open(prompt):
+    # "Don't check my WhatsApp" was dropped as a policy clause yet forbade nothing, so
+    # view_chats still read the app the owner had just excluded. It closes view_chats and
+    # the aggregate and opaque reads around it, and leaves iMessage reads open.
+    from service.router.router import _private_read_policy, routing_guard_contract
+    assert "view_chats" in _private_read_policy(prompt)[1]
+    for model_led in (False, True):
+        forbidden, _ = routing_guard_contract(prompt, model_led=model_led)
+        assert {"view_chats", "daily_brief", "get_recent_activity", "collect_task_evidence",
+                "run_shell", "run_applescript", "http_request", "use_skill"} <= forbidden, model_led
+        assert not {"view_messages", "summarize_messages"} & forbidden, model_led
+
+
+@pytest.mark.parametrize("prompt", [
+    "What needs my attention today? Don't check my Slack.",
+    "What should I do tomorrow? Don't read my WhatsApp.",
+    'What should I do tomorrow? My email says "project-alpha". Search the web for events. '
+    "Do not read Discord.",
+])
+def test_a_priority_read_leaves_out_chats_the_owner_excluded(monkeypatch, prompt):
+    # collect_task_evidence reads the picked chat apps with Messages and has no flag of its
+    # own for them, so excluding a chat app also leaves Messages out of that one read.
+    from unittest.mock import AsyncMock
+    from service.router import router
+    monkeypatch.setattr(router, "_semantic_core", AsyncMock(return_value=[]))
+    decision = asyncio.run(router.route(prompt))
+    args = decision.tool_argument_bindings["collect_task_evidence"]
+    assert args["include_messages"] is False and args["include_email"] is True
+    assert ("collect_task_evidence", args) in decision.direct_calls
+
+
+@pytest.mark.parametrize("prompt,chats,messages", [
+    ("What did Sam say? Don't check my messages.", True, True),
+    ("What did Sam say? Don't read my messages or WhatsApp", True, True),
+    ("What did my boss say? Don't check my email.", False, False),
+    ("What did Jo say on Slack?", False, False),
+    ("Text Sam: don't check Slack during the meeting", False, False),
+    ("Send Sam a WhatsApp saying don't check Discord", False, False),
+    ("Remind me to check Slack at 5", False, False),
+    ("I never check Slack on weekends, what did Jo say?", False, False),
+])
+def test_other_source_rules_and_dictated_words_keep_their_chat_result(prompt, chats, messages):
+    from service.router.router import routing_guard_contract
+    for model_led in (False, True):
+        forbidden, _ = routing_guard_contract(prompt, model_led=model_led)
+        assert ("view_chats" in forbidden, "view_messages" in forbidden) == (chats, messages), model_led
+
+
 def test_view_chats_is_an_own_source_read_only_while_a_chat_app_is_connected():
     from service.agent.loop import _ASK_OWN_SOURCE_READS
     from service.platforms import registry as platforms
