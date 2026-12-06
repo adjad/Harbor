@@ -132,7 +132,10 @@ class FakeSlack:
         return {"ok": True, "messages": sorted(msgs, key=lambda m: -float(m["ts"])), "has_more": False}
 
     def r_conversations_replies(self, params, kind, request):
-        return {"ok": True, "messages": self.replies.get((params["channel"], params["ts"]), [])}
+        # As Slack does: the parent, and only the replies newer than `oldest`.
+        oldest = float(params.get("oldest") or 0)
+        return {"ok": True, "messages": [m for m in self.replies.get((params["channel"], params["ts"]), [])
+                                         if m["ts"] == params["ts"] or float(m["ts"]) > oldest]}
 
     def r_apps_connections_open(self, params, kind, request):
         if kind != "app":
@@ -554,6 +557,89 @@ def test_polling_reads_new_replies_and_edits_in_older_threads(tokens):
     asyncio.run(run())
     assert sorted(m.text for m in store.messages("slack")) == [
         "first reply", "late reply", "thread start (edited)"]
+
+
+def test_a_first_reply_or_edit_is_found_after_a_newer_message_was_polled(tokens):
+    # Polls move the read cursor to the newest top-level message. A first reply
+    # (or an edit) that landed before that newer message must still be found
+    # by the next whole-window pass, at every pass, not lost behind the cursor.
+    from service.platforms import slack as slack_module
+    fake = FakeSlack()
+    first = msg("C0GEN", 3600, "who can cover Friday?")
+    second = msg("C0GEN", 3500, "lunch order?")
+    fake.history = {"C0GEN": [first, second]}
+    adapter, _ = make(fake)
+    clock = [1000.0]
+    adapter.clock = lambda: clock[0]
+
+    async def poll_then_rescan():
+        clock[0] += 120
+        await adapter._read_channel("C0GEN", store.add)          # only newer
+        clock[0] += slack_module.THREAD_RESCAN_S
+        await adapter._read_channel("C0GEN", store.add)          # the window again
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN"])
+        await adapter._read_channel("C0GEN", store.add)
+        # A first reply and an edit, then a newer top-level message.
+        first.update(reply_count=1, latest_reply=ts(3000))
+        fake.replies[("C0GEN", ts(3600))] = [first, msg("C0GEN", 3000, "I can", user="U0ALEX",
+                                                        thread_ts=ts(3600))]
+        second.update(text="lunch order? (edited)", edited={"user": "U0SAM1", "ts": ts(2990)})
+        fake.history["C0GEN"].append(msg("C0GEN", 2900, "standup in 5"))
+        await poll_then_rescan()
+        assert sorted(m.text for m in store.messages("slack")) == [
+            "I can", "lunch order? (edited)", "standup in 5", "who can cover Friday?"]
+        # Again, one pass later: the cursor kept moving meanwhile.
+        second.update(reply_count=1, latest_reply=ts(2000))
+        fake.replies[("C0GEN", ts(3500))] = [second, msg("C0GEN", 2000, "pizza", user="U0ALEX",
+                                                         thread_ts=ts(3500))]
+        first.update(text="who can cover Friday? (edited)", edited={"user": "U0SAM1",
+                                                                     "ts": ts(1990)})
+        fake.history["C0GEN"].append(msg("C0GEN", 1900, "standup done"))
+        await poll_then_rescan()
+    asyncio.run(run())
+    assert sorted(m.text for m in store.messages("slack")) == [
+        "I can", "lunch order? (edited)", "pizza", "standup done", "standup in 5",
+        "who can cover Friday? (edited)"]
+
+
+def test_a_thread_left_out_by_the_per_pass_cap_is_read_by_a_later_pass(tokens):
+    # Only MAX_THREADS_PER_CHANNEL threads are read in one pass. One left out
+    # is read by a later pass, even after newer messages moved the cursor.
+    from service.platforms import slack as slack_module
+    fake = FakeSlack()
+    count = slack_module.MAX_THREADS_PER_CHANNEL + 1
+    parents = [msg("C0GEN", 7200 - 60 * n, f"question {n}", reply_count=1,
+                   latest_reply=ts(5000 - 60 * n)) for n in range(count)]
+    fake.history = {"C0GEN": list(parents)}
+    fake.replies = {("C0GEN", p["ts"]): [p, msg("C0GEN", 5000 - 60 * n, f"answer {n}",
+                                                user="U0ALEX", thread_ts=p["ts"])]
+                    for n, p in enumerate(parents)}
+    adapter, _ = make(fake)
+    clock = [1000.0]
+    adapter.clock = lambda: clock[0]
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN"])
+        await adapter._read_channel("C0GEN", store.add)
+        assert "answer 0" not in {m.text for m in store.messages("slack")}   # the oldest, cut
+        fake.history["C0GEN"].append(msg("C0GEN", 4000, "later"))
+        clock[0] += 120
+        await adapter._read_channel("C0GEN", store.add)          # only newer
+        # Five newer replies keep the cut thread out of the next pass too.
+        for k, p in enumerate(parents[1:], start=1):
+            p.update(reply_count=2, latest_reply=ts(3000 - 60 * k))
+            fake.replies[("C0GEN", p["ts"])].append(
+                msg("C0GEN", 3000 - 60 * k, f"more {k}", user="U0ALEX", thread_ts=p["ts"]))
+        clock[0] += slack_module.THREAD_RESCAN_S
+        await adapter._read_channel("C0GEN", store.add)
+        assert "answer 0" not in {m.text for m in store.messages("slack")}
+        clock[0] += slack_module.THREAD_RESCAN_S
+        await adapter._read_channel("C0GEN", store.add)
+    asyncio.run(run())
+    texts = {m.text for m in store.messages("slack")}
+    assert {"answer 0", "more 1", "more 5"} <= texts
 
 
 @pytest.mark.parametrize("while_connected", [True, False])

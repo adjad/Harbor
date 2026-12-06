@@ -146,6 +146,7 @@ class _Runtime:
     bot_dms: dict = field(default_factory=dict)      # channel id -> is the bot's DM
     last_ts: dict = field(default_factory=dict)      # channel id -> newest parent ts read
     rescanned: dict = field(default_factory=dict)    # channel id -> when its window was read
+    rescan_since: dict = field(default_factory=dict)  # channel id -> last_ts as that read began
     threads: dict = field(default_factory=dict)      # channel id -> {thread ts: reply read to}
     picks: dict = field(default_factory=dict)        # channel id -> times picked again
     missing: set = field(default_factory=set)        # user scopes Slack said were missing
@@ -531,6 +532,9 @@ class SlackAdapter(PlatformAdapter):
         rescan = (channel_id not in rt.last_ts
                   or self._now() - rt.rescanned.get(channel_id, float("-inf")) >= THREAD_RESCAN_S)
         oldest = min(since, window) if rescan else since
+        # A reply or an edit is new when the last whole-window read could not
+        # have seen it: polls since then have moved `since` past it.
+        changed = min(since, rt.rescan_since.get(channel_id, window)) if rescan else since
         # Taken before any await: a chat picked again meanwhile gets fresh read
         # state, and this read's cursors, of the erased messages, are not kept.
         pick = rt.picks.get(channel_id, 0)
@@ -546,18 +550,21 @@ class SlackAdapter(PlatformAdapter):
             ts = ts_float(raw.get("ts"))
             newest = max(newest, ts)
             latest = ts_float(raw.get("latest_reply"))
-            if raw.get("reply_count") and latest > seen.get(str(raw.get("ts")), since):
+            if raw.get("reply_count") and latest > seen.get(str(raw.get("ts")), changed):
                 threads.append((latest, str(raw.get("ts"))))
             edited = raw.get("edited")
-            if ts > since or (isinstance(edited, dict) and ts_float(edited.get("ts")) > since):
+            if ts > since or (isinstance(edited, dict) and ts_float(edited.get("ts")) > changed):
                 kept += await self._emit(channel_id, raw, sink)
-        for latest, thread_ts in sorted(threads)[-MAX_THREADS_PER_CHANNEL:]:
+        threads.sort()
+        for _latest, thread_ts in threads[:-MAX_THREADS_PER_CHANNEL]:
+            seen.setdefault(thread_ts, changed)              # left for a later read
+        for latest, thread_ts in threads[-MAX_THREADS_PER_CHANNEL:]:
             if not selection.is_selected(PLATFORM, channel_id):
                 break
             self._spend_history()
             replies = await self._call("conversations.replies", conn.user_token,
                                        {"channel": channel_id, "ts": thread_ts,
-                                        "oldest": f"{seen.get(thread_ts, since):.6f}",
+                                        "oldest": f"{seen.get(thread_ts, changed):.6f}",
                                         "limit": BACKFILL_LIMIT},
                                        retries=1)
             for raw in replies.data.get("messages") or []:
@@ -570,6 +577,7 @@ class SlackAdapter(PlatformAdapter):
             return kept
         if rescan:
             rt.rescanned[channel_id] = self._now()
+            rt.rescan_since[channel_id] = since
         rt.last_ts[channel_id] = newest
         return kept
 
@@ -585,6 +593,7 @@ class SlackAdapter(PlatformAdapter):
             rt.picks[channel_id] = rt.picks.get(channel_id, 0) + 1
             rt.last_ts.pop(channel_id, None)
             rt.rescanned.pop(channel_id, None)
+            rt.rescan_since.pop(channel_id, None)
             rt.threads.pop(channel_id, None)
         if (added and rt.conn is not None and rt.sink is not None and rt.mode
                 and rt.task is not None and not rt.task.done()):

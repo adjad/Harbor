@@ -1013,8 +1013,12 @@ covered by Slack's [API Terms of Service](https://slack.com/terms-of-service/api
     (and at the first read) it reads the chat's whole 2-day window again, the
     newest 100 top-level messages: `conversations.history` holds no replies,
     so that is how a new reply in an older thread, or an edit of an older
-    message, is found. A chat unpicked and picked again (unpicking erased its
-    messages) is read afresh over its whole window.
+    message, is found. That pass looks for replies and edits made since the
+    previous whole-window read began, not only since the newest message, so
+    one that landed before a newer message was polled is still found. A
+    thread left out by the 5-thread limit is read by a later pass. A chat
+    unpicked and picked again (unpicking erased its messages) is read afresh
+    over its whole window.
   - Thread replies count as messages in their channel. Edits replace the
     stored text. Deletes that arrive over Socket Mode remove the message
     (`store.remove`). Polling can't see a delete, so a message deleted while
