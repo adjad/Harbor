@@ -878,6 +878,19 @@ def test_a_removed_person_who_asked_before_shows_up_again(world, decision):
     assert ask("is Sam free now?") is None                    # told again: then silence, as before
 
 
+def test_an_ended_once_no_longer_shows_as_allowed_today(world):
+    from service.delegate import api
+    turn_on()
+    key = approve(status="once", once_until=at(10, 0), used=False)
+    assert [p["status"] for p in api.state()["people"]] == ["once"]
+    world.now = at(12, 9)                     # days later: the bot treats them as not allowed
+    assert engine._status(store.load_state(), key, world.now) is None
+    assert [p["status"] for p in api.state()["people"]] == ["once_expired"]
+    card = (Path(__file__).resolve().parents[1] / "app" / "Sources" / "HarborApp" / "NotchSettings"
+            / "NotchAppsDelegateSlot.swift").read_text()
+    assert 'person.status == "once_expired" ? "Was allowed once"' in card
+
+
 def test_settings_card_uses_the_notch_kit_and_native_requests():
     app = Path(__file__).resolve().parents[1] / "app" / "Sources" / "HarborApp"
     card = (app / "NotchSettings" / "NotchAppsDelegateSlot.swift").read_text()

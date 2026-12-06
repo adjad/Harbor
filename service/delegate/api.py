@@ -81,11 +81,15 @@ def state() -> dict[str, Any]:
     except store.StateDamaged:
         data, problem = store._empty_state(), DAMAGED
     today = datetime.now().date().isoformat()
+    now = store.clock()
     people = [{"key": key, "platform": p.get("platform", ""), "app": _app(p.get("platform", "")),
                "workspace_id": p.get("workspace_id", ""),
                "where": _where(p.get("platform", ""), p.get("workspace_id", "")),
                "asker_id": p.get("asker_id", ""),
-               "name": p.get("name", ""), "status": p.get("status", ""),
+               "name": p.get("name", ""),
+               # A Once whose day has ended: the bot treats them as not allowed again.
+               "status": "once_expired" if p.get("status") == "once" and engine._status(data, key, now) is None
+               else p.get("status", ""),
                "auto_accept": bool(p.get("auto_accept"))}
               for key, p in sorted(data["people"].items(), key=lambda kv: str(kv[1].get("name", "")).lower())
               if isinstance(p, dict)]
