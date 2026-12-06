@@ -768,7 +768,8 @@ def test_real_manifest_runs_unrestricted_engine_socket_branches_on_pull_requests
                 "tests/test_cache_restore_recorded_install.py", "tests/test_rc3_cache_fixture_scripts.py",
                 "tests/test_runtime_attestation_t0.py"}
     assert gate.UNSANDBOXED_SOCKET_TESTS == expected
-    assert selected == expected
+    # The Air node's tests sit outside tests/, so Simulation QA never lists them.
+    assert selected == expected | {"air/tests/test_air.py"}
     assert expected <= set(simqa.SAFE_FULL_TESTS)
 
 
