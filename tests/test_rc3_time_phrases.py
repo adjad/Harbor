@@ -174,6 +174,63 @@ def test_a_part_of_day_with_its_own_clock_is_that_clock(text, expected):
 
 
 @pytest.mark.parametrize("text, expected", [
+    # "at <clock> at night" and "at <clock> tonight" keep the said clock.
+    ("remind me at 10 at night to lock the door", datetime(2026, 11, 10, 22, 0)),
+    ("remind me at 11 at night", datetime(2026, 11, 10, 23, 0)),
+    ("remind me at 9 at night", datetime(2026, 11, 10, 21, 0)),
+    ("remind me at 10pm at night", datetime(2026, 11, 10, 22, 0)),
+    ("remind me at 10:30 at night", datetime(2026, 11, 10, 22, 30)),
+    ("remind me at 12 at night", datetime(2026, 11, 11, 0, 0)),
+    ("remind me at 1 at night", datetime(2026, 11, 11, 1, 0)),
+    ("remind me at 10 tonight", datetime(2026, 11, 10, 22, 0)),
+    ("remind me at 10pm tonight", datetime(2026, 11, 10, 22, 0)),
+    ("remind me 10pm tonight", datetime(2026, 11, 10, 22, 0)),
+    ("remind me at 9 tonight to call", datetime(2026, 11, 10, 21, 0)),
+    ("remind me at 12 tonight", datetime(2026, 11, 11, 0, 0)),
+    # Unchanged neighbours.
+    ("remind me at 9 in the evening", datetime(2026, 11, 10, 21, 0)),
+    ("remind me at 7 in the morning", datetime(2026, 11, 11, 7, 0)),
+    ("remind me at 3 in the afternoon", datetime(2026, 11, 10, 15, 0)),
+    ("remind me at night", datetime(2026, 11, 10, 20, 0)),
+    ("remind me at night to lock the door", datetime(2026, 11, 10, 20, 0)),
+    ("remind me later at night", datetime(2026, 11, 10, 20, 0)),
+    ("remind me tonight at 10", datetime(2026, 11, 10, 22, 0)),
+    ("remind me at 10pm today", datetime(2026, 11, 10, 22, 0)),
+    ("remind me at 7pm tomorrow", datetime(2026, 11, 11, 19, 0)),
+    ("remind me to buy 3 tonight", datetime(2026, 11, 10, 20, 0)),
+    ("remind me at 8 at the night market", datetime(2026, 11, 10, 20, 0)),
+    ("remind me tonight at 9 about the 10 tonight show", datetime(2026, 11, 10, 21, 0)),
+    ("remind me to look at 3 at night", None),
+    # A tonight in the title does not beat the day and clock the user said.
+    ("remind me tomorrow at 9am to review the show at 10 tonight",
+     datetime(2026, 11, 11, 9, 0)),
+    ("remind me friday at 5pm about the game at 7 tonight", datetime(2026, 11, 13, 17, 0)),
+    ("remind me at 9am tomorrow that the meeting at 6 tonight moved",
+     datetime(2026, 11, 11, 9, 0)),
+    ("remind me today at 5pm about the show at 10 tonight", datetime(2026, 11, 10, 17, 0)),
+    ("remind me about the show at 10 tonight, 9am tomorrow", datetime(2026, 11, 11, 9, 0)),
+    ("remind me tonight at 9 about the show at 10 tonight", datetime(2026, 11, 10, 21, 0)),
+    ("remind me at 9 tonight about the show at 10 tonight", datetime(2026, 11, 10, 21, 0)),
+])
+def test_a_clock_said_before_night_is_that_clock(text, expected):
+    assert resolve_alert_datetime(text, now=NOW) == expected
+
+
+@pytest.mark.parametrize("text, clock", [
+    ("remind me at 10 at night to lock the door", "T22:00"),
+    ("remind me at 10 tonight to lock the door", "T22:00"),
+    ("remind me tomorrow at 9am to review the show at 10 tonight", "T09:00"),
+    ("remind me friday at 5pm about the game at 7 tonight", "T17:00"),
+])
+def test_the_route_binds_the_clock_said_before_night(text, clock):
+    import asyncio
+    from service.router.router import route
+    decision = asyncio.run(route(text, test_mode=True))
+    assert decision.force_first_tool == "add_reminder"
+    assert decision.tool_argument_bindings["add_reminder"]["when_iso"].endswith(clock)
+
+
+@pytest.mark.parametrize("text, expected", [
     ("remind me on September 15 at 3pm to renew the permit", datetime(2027, 9, 15, 15, 0)),
     ("yes remind me on September 15 at 3pm", datetime(2027, 9, 15, 15, 0)),
     ("remind me nov 28 at 7pm to call", datetime(2026, 11, 28, 19, 0)),

@@ -367,6 +367,17 @@ def resolve_alert_datetime(text: str, *, now: datetime | None = None) -> datetim
             r"\b(?P<clock>\d{1,2}(?::\d{2})?\s*(?:am|pm))\s+"
             rf"(?P<day>today|tomorrow|{_WEEKDAY})\b", lowered, re.I):
         candidates.insert(0, f"{m.group('day')} at {m.group('clock')}")
+    # "at 10 tonight" is "tonight at 10". An am clock is left out: "tonight
+    # at 1am" would resolve to this morning. It is the alert only when no
+    # other day is said and no day or clock comes before it: in "tomorrow at
+    # 9am to review the show at 10 tonight" that tonight is the title's.
+    if (m := re.search(
+            r"(?:\bat\s+(?P<bare>\d{1,2}(?::\d{2})?)|\b(?P<pm>\d{1,2}(?::\d{2})?\s*pm))"
+            r"\s+tonight\b", lowered, re.I)) and not (
+            re.search(rf"\b(?:today|tomorrow|{_WEEKDAY})\b", lowered)
+            or re.search(r"\btonight\b|\bat\s+\d", lowered[:m.start()])
+            or _CLOCK.search(lowered[:m.start()])):
+        candidates.insert(0, f"tonight at {m.group('bare') or m.group('pm')}")
     if m := re.search(
             rf"\b(?P<word>noon|midnight)\s+(?P<day>today|tomorrow|{_WEEKDAY})\b",
             lowered, re.I):
@@ -381,9 +392,9 @@ def resolve_alert_datetime(text: str, *, now: datetime | None = None) -> datetim
                        r"(?:\s+at\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?))?", lowered, re.I)
             ) and m.span(2) != day_part:
         modifier, word, said = m.group(1), m.group(2), m.group(3)
-        # "at 8pm this evening": the clock comes before the word.
+        # "at 8pm this evening", "at 10 at night": the clock comes before the word.
         if not said and not _SAID_DAY.search(lowered) and (before := re.search(
-                r"\bat\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s+(?:in\s+the\s+)?$",
+                r"\bat\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s+(?:in\s+the\s+|at\s+)?$",
                 lowered[:m.start()])):
             said = before.group(1)
         day = now.replace(hour=STANDARD_PART_OF_DAY_HOURS[word], minute=0,
