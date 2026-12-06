@@ -1,8 +1,9 @@
 """The periodic run: summarize a window, extract to-dos, queue reminders.
 
-One model call per source per run (so at most two), each carrying that whole
-window and asking for both outputs at once — every extra call is another full
-prefill on an SSD-bandwidth-bound runtime.
+One model call per source per run, each carrying that whole window and asking
+for both outputs at once — every extra call is another full prefill on an
+SSD-bandwidth-bound runtime. Only a backlog past one call's item cap takes more,
+up to MAX_CALLS_PER_SOURCE.
 
 The response format is **delimited, not JSON**. Small models are unreliable
 JSON emitters and a single parse failure would lose the entire run's work; a
@@ -199,8 +200,37 @@ def _parse_when(when: str) -> float | None:
 # The run
 # --------------------------------------------------------------------------
 
+# Calls one source may make in one run. One call takes max_items_per_call (60)
+# items and there are seven runs a day, so with one call a busy texter's
+# backlog grew without end and each summary covered older and older days.
+MAX_CALLS_PER_SOURCE = 3
+
+
 async def run_source(cfg: dict[str, Any], source: str, force: bool = False) -> dict[str, Any]:
-    """Summarize one source's pending window. Returns a per-source result dict."""
+    """Summarize one source's pending items, oldest first, one call's worth at
+    a time, until they are done or MAX_CALLS_PER_SOURCE calls are made; what
+    is left waits for the next run. Returns a per-source result dict."""
+    total: dict[str, Any] | None = None
+    for _ in range(MAX_CALLS_PER_SOURCE):
+        res = await _run_batch(cfg, source, force)
+        if res["status"] != "summarized":
+            if total is None:
+                return res
+            if res["status"] in {"model_error", "empty_summary"}:
+                # Report the failure: its items stay pending for the next run.
+                total["status"] = res["status"]
+                total["error"] = res.get("error", "")
+            break
+        if total is None:
+            total = res
+        else:
+            for key in ("items", "todos_found", "reminders_queued"):
+                total[key] += res[key]
+    return total if total is not None else {"source": source, "status": "empty", "items": 0}
+
+
+async def _run_batch(cfg: dict[str, Any], source: str, force: bool) -> dict[str, Any]:
+    """One model call over the oldest pending items of one source."""
     items = store.pending_items(source, cfg["max_items_per_call"])
     if not items:
         return {"source": source, "status": "empty", "items": 0}

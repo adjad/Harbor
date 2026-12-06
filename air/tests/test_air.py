@@ -511,6 +511,66 @@ def test_stale_rollover_forced() -> None:
         jobs.model.complete = real
 
 
+def test_backlog_drains_in_batches() -> None:
+    print("\nrun: a backlog past one call's cap drains in several calls")
+    cfg = dict(config.DEFAULTS)          # 60 items a call
+    calls: list[str] = []
+
+    async def fake(_cfg, _s, user):
+        calls.append(user)
+        return "SUMMARY:\nA busy group chat.\n"
+
+    real = jobs.model.complete
+    jobs.model.complete = fake
+    try:
+        now = time.time()
+        store.add_items("messages", [
+            {"ts": now - 7200 + i, "dedupe_key": f"backlog-{i}", "payload": f"[Group] Bo: line {i}"}
+            for i in range(150)
+        ])
+        res = asyncio.run(jobs.run_source(cfg, "messages"))
+        left = store.pending_items("messages", 1000)
+        check("150 pending items all summarized in one run",
+              res["status"] == "summarized" and res["items"] == 150 and not left,
+              f"{res} left={len(left)}")
+        check("in calls of at most 60 items, oldest first",
+              [u.count("Bo: line ") for u in calls] == [60, 60, 30]
+              and "Bo: line 0\n" in calls[0] and "Bo: line 149" in calls[2], str(len(calls)))
+
+        calls.clear()
+        store.add_items("messages", [
+            {"ts": now - 3600 + i, "dedupe_key": f"backlog2-{i}", "payload": f"[Group] Bo: line {i}"}
+            for i in range(250)
+        ])
+        res = asyncio.run(jobs.run_source(cfg, "messages"))
+        left = store.pending_items("messages", 1000)
+        check("a run makes at most three calls a source; the rest waits for the next",
+              len(calls) == 3 and res["items"] == 180 and len(left) == 70,
+              f"{len(calls)} {res} left={len(left)}")
+        store.mark_summarized([int(r["id"]) for r in left])
+
+        async def flaky(_cfg, _s, user):
+            calls.append(user)
+            if len(calls) > 1:
+                raise model.ModelError("connection refused")
+            return "SUMMARY:\nA busy group chat.\n"
+
+        calls.clear()
+        jobs.model.complete = flaky
+        store.add_items("messages", [
+            {"ts": now - 1800 + i, "dedupe_key": f"backlog3-{i}", "payload": f"[Group] Bo: line {i}"}
+            for i in range(90)
+        ])
+        res = asyncio.run(jobs.run_source(cfg, "messages"))
+        left = store.pending_items("messages", 1000)
+        check("a later call's failure is reported and its items wait",
+              res["status"] == "model_error" and res["items"] == 60 and len(left) == 30,
+              f"{res} left={len(left)}")
+        store.mark_summarized([int(r["id"]) for r in left])
+    finally:
+        jobs.model.complete = real
+
+
 def test_bind_hosts() -> None:
     real = config.tailscale_ipv4
     try:
@@ -635,6 +695,7 @@ def main() -> int:
     test_run_rollover_and_summarize()
     test_model_error_keeps_items()
     test_stale_rollover_forced()
+    test_backlog_drains_in_batches()
     test_bind_hosts()
     test_key_and_errors_stay_private()
     test_mail_reader_scans_each_account()
