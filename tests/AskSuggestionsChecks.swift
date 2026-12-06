@@ -73,15 +73,58 @@ struct AskSuggestionsChecks {
 
         // A newer refresh wins over one still waiting to ask again.
         urls = []
-        store.settleDelay = 150_000_000
+        // The first refresh's wait to ask again is far longer than anything a loaded runner
+        // takes to start the second, and the second starts once the first has asked (not
+        // after a fixed sleep), so the order never depends on timing.
+        store.settleDelay = 2_000_000_000
         replies = [(200, ["prompts": ["old"], "nudged": ["email"]]),
                    (200, ["prompts": ["new"], "nudged": []]),
                    (200, ["prompts": ["stale"], "nudged": []])]
         async let first: Void = store.refresh()
-        try? await Task.sleep(nanoseconds: 30_000_000)
+        while store.prompts != ["old"] { try? await Task.sleep(nanoseconds: 1_000_000) }
         await store.refresh()
         await first
         check(store.prompts == ["new"] && urls.count == 2, "the superseded refresh does not ask again: \(urls.count) \(store.prompts ?? [])")
+
+        // The last answer is kept on disk, so the next launch draws it before the service answers.
+        let base = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? FileManager.default.temporaryDirectory
+        let folder = base.appendingPathComponent("ask-suggestions-checks-\(UUID().uuidString)")
+        try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let disk = AskSuggestionsDiskCache(url: folder.appendingPathComponent(AskSuggestionsDiskCache.fileName))
+        check(AskSuggestions(cache: disk).prompts == nil, "nothing kept: unknown at first")
+        let keeper = AskSuggestions(cache: disk)
+        keeper.load = { _ in (json(["prompts": ["What's due this week?", "When am I free tomorrow for two hours?"],
+                                    "nudged": []]), 200) }
+        await keeper.refresh()
+        AskSuggestionsDiskCache.drain()
+        let mode = (try? FileManager.default.attributesOfItem(atPath: disk.url.path))?[.posixPermissions] as? Int
+        check(mode == 0o600, "kept owner-only: \(String(describing: mode))")
+        let next = AskSuggestions(cache: disk)
+        check(next.prompts == ["What's due this week?", "When am I free tomorrow for two hours?"],
+              "a new launch shows the kept prompts at once: \(next.prompts ?? [])")
+        next.load = { _ in nil }
+        await next.refresh()
+        check(next.prompts == ["What's due this week?", "When am I free tomorrow for two hours?"],
+              "a failed read keeps the kept prompts")
+        AskSuggestionsDiskCache.drain()
+        check(AskSuggestions(cache: disk).prompts?.count == 2, "the fallback is never written over the kept answer")
+        check(disk.load(now: Date().addingTimeInterval(AskSuggestionsDiskCache.maxAge + 60)) == nil,
+              "an answer older than a week isn't shown")
+        let none = AskSuggestions(cache: disk)
+        none.load = { _ in (json(["prompts": [], "nudged": []]), 200) }
+        await none.refresh()
+        AskSuggestionsDiskCache.drain()
+        check(AskSuggestions(cache: disk).prompts == [], "an answer with none is kept too (the general starters at once)")
+        try! Data("not json".utf8).write(to: disk.url)
+        check(AskSuggestions(cache: disk).prompts == nil, "an unreadable file is ignored")
+        let gone = AskSuggestionsDiskCache(url: folder.appendingPathComponent("absent")
+            .appendingPathComponent(AskSuggestionsDiskCache.fileName))
+        gone.save(["x"])
+        AskSuggestionsDiskCache.drain()
+        check(!FileManager.default.fileExists(atPath: gone.url.deletingLastPathComponent().path),
+              "a missing home is never created")
         print("AskSuggestionsChecks passed")
     }
 

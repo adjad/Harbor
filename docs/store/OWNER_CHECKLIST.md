@@ -395,16 +395,25 @@ the service or app owners, listed here so they are not lost.
   Harbor" keeps its people list, its 30-day question log, notes and bookings in its own folder,
   and Disconnect & erase leaves them (the Disconnect question says so). Next: offer one "Erase
   everything the bot kept" action when the bot is turned off or its app is disconnected.
-- [ ] **Licences inside the Linux package** (NEW-08, **repo change**, partly done). Why: the Linux
-  package now carries llama.cpp's own licence and the licences of the libraries built into CPython,
-  and one gap remains. Done: llama.cpp builds in nlohmann/json (MIT), and its licence file,
-  `licenses/LICENSE-jsonhpp` at the pinned tag, is now in `linux/packaging/llama.cpp-licenses/`,
-  checked against its pinned hash by the build and by a test, and carried in the package. A new
-  engine tag needs the file taken from that tag again. Still open: the CPython library licences
-  are the set from the macOS build (python-build-standalone 3.13.14, 20260728); the Linux
-  interpreter is 3.13.18 (20261201) and also builds in libX11, libXau and libxcb, whose licences
-  that set lacks. Next: add a Linux licence set taken from the 20261201 archives, before any
-  Linux release.
+- [ ] **Berkeley DB comes with the Linux package's Python** (from NEW-08, your decision). Why:
+  NEW-08's two gaps are closed. The package carries llama.cpp's JSON library licence, and a Linux
+  set of the CPython library licences: the 17 texts the Linux interpreter (CPython 3.13.18,
+  python-build-standalone 20261201) names, in `linux/packaging/python-licenses/`, taken unchanged
+  from that release's `pgo+lto-full` archives for both architectures and pinned by SHA-256. A new
+  engine tag or Python release stops the build until its files are taken again. That set shows
+  that the interpreter's `_dbm` module is built with Berkeley DB 6.0.19, under the Sleepycat
+  licence, which asks that every copy come with information on how to get the complete source of
+  Berkeley DB and of the software that uses it. The package's notices carry the licence and give
+  the address of each source (Berkeley DB, CPython, python-build-standalone and Harbor at the
+  built commit). Harbor's own code does not import `dbm`, and a test keeps it so. Next: decide
+  whether that notice is enough for you, or whether the Linux package should leave `_dbm` out
+  (Python then falls back to its other database modules), before any Linux release.
+- [ ] **No licence check for the Python packages in the Linux package** (from NEW-08, **repo
+  change**). Why: the package keeps every installed package's dist-info folder, where a wheel's
+  licence files are, but no build step checks that each one has a licence file or reviews
+  copyleft ones, as the Mac build's licence gate does for its runtime. Some of these wheels
+  bundle compiled libraries. Next: run the same gate over
+  `build-support/requirements-linux-runtime.lock` in the Linux build before any Linux release.
 
 ## 14. Pointers for reviewers
 

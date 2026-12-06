@@ -33,20 +33,86 @@ LINUX = REPO / "linux"
 sys.path.insert(0, str(LINUX))
 from harbor_shell import fetch  # noqa: E402
 from harbor_shell.lock import ARCHES, Asset, Lock, host_arch, load  # noqa: E402
-sys.path.append(str(REPO / "build-support"))
-import engine_licenses  # noqa: E402  (stdlib only; the pinned CPython component licence texts)
 
 RUNTIME_LOCK = REPO / "build-support" / "requirements-linux-runtime.lock"
 # llama.cpp's release archive carries only its root LICENSE. The licences of third-party code
 # built into llama-server are in the licenses/ directory of the source at the same tag, so they
 # are kept here, each pinned by its git blob id at that tag (`git hash-object <file>`). A new
-# engine tag needs them taken from that tag's licenses/ again. A pinned file that is not here yet
-# is named in the package's notices with its upstream address, and the build says so; a file that
-# is here but differs from its pin stops the build.
+# engine tag needs them taken from that tag's licenses/ again. At b12977 that directory holds one
+# file, LICENSE-jsonhpp. A pinned file that is not here yet is named in the package's notices with
+# its upstream address, and the build says so; a file that is here but differs from its pin stops
+# the build.
 LLAMA_LICENSE_SOURCE = LINUX / "packaging" / "llama.cpp-licenses"
 LLAMA_VENDORED_LICENSES = {
     "b12977": {"LICENSE-jsonhpp": "b5a10275c1cdff6d2d1b4d84f51922d42499dec5"},
 }
+# python-build-standalone's install_only archive keeps CPython's own LICENSE.txt beside the
+# standard library, but not the licences of the libraries built into the interpreter. Those texts
+# are kept here, taken unchanged from python/licenses/ in the same release's "pgo+lto-full"
+# archives (PYTHON_LICENSE_ARCHIVES) and pinned by SHA-256. The list follows PYTHON.json in those
+# archives: every licence file an extension module of the build names. The two architectures name
+# the same files with the same texts. Another Python version or build date in engine.lock.json
+# stops the build until the texts are taken from that release again.
+PYTHON_LICENSE_SOURCE = LINUX / "packaging" / "python-licenses"
+PYTHON_LICENSE_ARCHIVES = {
+    ("3.13.18", "20261201"): {
+        "x86_64": ("cpython-3.13.18+20261201-x86_64-unknown-linux-gnu-pgo+lto-full.tar.zst",
+                   "8c200ab9c362f1644fbe385b64dff5f77afb73626c3e549071dd7e9d4d956c75"),
+        "aarch64": ("cpython-3.13.18+20261201-aarch64-unknown-linux-gnu-pgo+lto-full.tar.zst",
+                    "5985b636f75bb1901faaba2bf31642df79590bdd1054c6eaaccdaa4a64dec0b5"),
+    },
+}
+PYTHON_COMPONENT_LICENSES = {
+    ("3.13.18", "20261201"): {
+        "LICENSE.bdb.txt": ("Berkeley DB (_dbm)",
+                            "3bdff06e69991c94664f2ef5c5f8096f60b7dbec071756ea6cc26b445e06ec5b"),
+        "LICENSE.bzip2.txt": ("bzip2 (_bz2)",
+                              "1f38bbc7caacafd65169276d759c0d88c991b753b643ce35d0e45ea1971dd441"),
+        "LICENSE.expat.txt": ("Expat (pyexpat)",
+                              "122f2c27000472a201d337b9b31f7eb2b52d091b02857061a8880371612d9534"),
+        "LICENSE.libX11.txt": ("libX11 (_tkinter)",
+                               "2daec087a88e7c9b8082557cdeebad5bbb8155a4137472f0b22e269cd99d0c1e"),
+        "LICENSE.libXau.txt": ("libXau (_tkinter)",
+                               "56abe29bb1d9806a9e04fa9f80fed2c0f18027594df3f098148d814aef6bddfa"),
+        "LICENSE.libedit.txt": ("libedit (readline)",
+                                "29cea33c32bbc9785142386377915612a2fa786482c46843383384aded2e09b1"),
+        "LICENSE.libffi.txt": ("libffi (_ctypes)",
+                               "deaf3a42effb551a5b140fa9afefed183a27f1341c6d1bf430d106a5e6931fc0"),
+        "LICENSE.liblzma.txt": ("XZ Utils liblzma (_lzma)",
+                                "9a4062de0a2c388a98cf35a35d348b62fa97c838a71c3c28ee1a2d7d0a565b02"),
+        "LICENSE.libuuid.txt": ("libuuid (_uuid)",
+                                "122ee1f7e258f2c3c0e538a75c037684f420454bf3850ddc74ce750bbf5fe86b"),
+        "LICENSE.libxcb.txt": ("libxcb (_tkinter)",
+                               "c5ffbfeaa501071ceeb97b7de2c0d703fdaa35de01c0fb6cbac1c28453a3e9fd"),
+        "LICENSE.mpdecimal.txt": ("mpdecimal (_decimal)",
+                                  "669512af7219f58be03a398766d7c9da11a3b3df9d3f05cb74c5ceca25c8da3b"),
+        "LICENSE.ncurses.txt": ("ncurses (_curses, _curses_panel, readline)",
+                                "87a4c4442337b8968ef956031c406b74f9cb7149b7ba87311bdaba534816201c"),
+        "LICENSE.openssl-3.txt": ("OpenSSL 3 (_ssl, _hashlib)",
+                                  "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"),
+        "LICENSE.sqlite.txt": ("SQLite (_sqlite3)",
+                               "38bef3d28b24f145ea293bd3b6eb4b20396982abc8303128fb493986ea5bc719"),
+        "LICENSE.tcl.txt": ("Tcl/Tk (_tkinter)",
+                            "c0a69a2bfd757361ec7e6143973b103c90409316b49e9c88db26ad6388e79f16"),
+        "LICENSE.zlib-ng.txt": ("zlib-ng (zlib, binascii, _tkinter)",
+                                "6c9f0d975b41afaa34d22f55bb8986ce69e5cb7ad327cb2b28820cd425edf5ee"),
+        "LICENSE.zlib.txt": ("zlib (zlib, binascii, _tkinter)",
+                             "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2"),
+    },
+}
+# Berkeley DB's licence asks that a copy come with information on how to get the source of
+# Berkeley DB and of the software that uses it. These are the sources python-build-standalone
+# names for that release (pythonbuild/downloads.json at the release tag).
+PYTHON_SOURCES = {
+    ("3.13.18", "20261201"): {
+        "berkeley_db": ("6.0.19", "https://ftp.osuosl.org/pub/blfs/conglomeration/db/db-6.0.19.tar.gz",
+                        "2917c28f60903908c2ca4587ded1363b812c4e830a5326aaa77c9879d13ae18e"),
+        "cpython": ("3.13.18", "https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz",
+                    "abb0102e6d4ae027509bcb82327d9dd85515b44a3ba8ad538cfc5e9847029f68"),
+        "build": "https://github.com/astral-sh/python-build-standalone/tree/20261201",
+    },
+}
+HARBOR_SOURCE = "https://github.com/adjad/Harbor"
 ICON = REPO / "docs" / "assets" / "harbor-icon.png"
 # Imported by the bundled interpreter after a native install: a wrong or missing
 # wheel fails the build here rather than on someone's machine.
@@ -191,25 +257,57 @@ def llama_vendored_licences(tag: str, source: Path = LLAMA_LICENSE_SOURCE) -> di
     return texts
 
 
-def python_component_licences(source: Path | None = None) -> list[tuple[str, str, Path]]:
-    """(label, file name, path) of the licences of the libraries python-build-standalone builds into
-    CPython, from build-support/python-licenses (the texts the macOS build ships), hash-checked.
-    CPython's own licence comes from the packaged interpreter instead."""
-    source = engine_licenses.PYTHON_LICENSE_SOURCE if source is None else source
+def python_component_licences(python: tuple[str, str],
+                              source: Path = PYTHON_LICENSE_SOURCE) -> list[tuple[str, str, Path]]:
+    """(label, file name, path) of the licences of the libraries python-build-standalone builds
+    into the CPython that engine.lock.json pins (`python` is its version and release), from
+    linux/packaging/python-licenses, each checked against its pinned SHA-256. CPython's own
+    licence comes from the packaged interpreter instead."""
+    pinned = PYTHON_COMPONENT_LICENSES.get(tuple(python))
+    if pinned is None:
+        held = ", ".join(f"Python {version} build {release}" for version, release in sorted(PYTHON_COMPONENT_LICENSES))
+        raise BuildError(f"linux/packaging/python-licenses holds the licences of {held}, but "
+                         f"engine.lock.json pins Python {python[0]} build {python[1]}. Take python/licenses/ "
+                         "from that release's pgo+lto-full archives again and update "
+                         "PYTHON_COMPONENT_LICENSES, PYTHON_LICENSE_ARCHIVES and PYTHON_SOURCES.")
     found = []
-    for name, (label, sha256) in engine_licenses.PYTHON_LICENSES.items():
-        if name == "LICENSE.cpython.txt":
-            continue
+    for name, (label, sha256) in pinned.items():
         path = source / name
-        if not engine_licenses._python_licence_ok(path, sha256):
-            raise BuildError(f"build-support/python-licenses/{name} is missing or changed")
+        if path.is_symlink() or not path.is_file() or fetch.sha256_file(path) != sha256:
+            raise BuildError(f"linux/packaging/python-licenses/{name} is missing or changed")
         found.append((label, name, path))
     return found
 
 
+def python_source_notes(python: tuple[str, str], commit: str) -> list[str]:
+    """Where the source of Berkeley DB and of the software that uses it can be had, as its
+    licence asks; nothing when the pinned Python does not build it in. `commit` is the Harbor
+    commit the package is built from."""
+    if "LICENSE.bdb.txt" not in PYTHON_COMPONENT_LICENSES.get(tuple(python), {}):
+        return []
+    sources = PYTHON_SOURCES[tuple(python)]
+    db_version, db_url, db_sha256 = sources["berkeley_db"]
+    python_version, python_url, python_sha256 = sources["cpython"]
+    return [
+        f"Berkeley DB {db_version} is built into CPython's `_dbm` module. Its licence,",
+        "python-licenses/LICENSE.bdb.txt, asks that a copy come with information on how to get the",
+        "complete source of Berkeley DB and of the software that uses it. Harbor's own code does not",
+        "import `dbm`. The sources:",
+        "",
+        f"- Berkeley DB {db_version}: {db_url}",
+        f"  (SHA-256 {db_sha256})",
+        f"- CPython {python_version}, whose `_dbm` module uses it: {python_url}",
+        f"  (SHA-256 {python_sha256})",
+        f"- python-build-standalone, which builds both: {sources['build']}",
+        f"- Harbor, at the commit this package was built from: {HARBOR_SOURCE}/tree/{commit}",
+        "",
+    ]
+
+
 def third_party_notices(lock: Lock, engine_license: str, python_license: str,
                         llama_licences: dict[str, str | None] | None = None,
-                        python_components: list[tuple[str, str, Path]] | None = None) -> str:
+                        python_components: list[tuple[str, str, Path]] | None = None,
+                        python_sources: list[str] | None = None) -> str:
     doc = lock.doc
     model = doc["model"]
     llama_licences = llama_licences or {}
@@ -260,13 +358,14 @@ def third_party_notices(lock: Lock, engine_license: str, python_license: str,
     ]
     if python_components:
         lines += [
-            "python-build-standalone also builds third-party libraries into CPython. The licence texts",
-            "in python-licenses/ beside this file are the set Harbor's macOS build ships; a Linux build",
-            "of CPython can also build in libX11, libXau and libxcb (MIT/X11), which that set lacks:",
+            "python-build-standalone also builds third-party libraries into CPython. The licence of each",
+            "is in python-licenses/ beside this file, unchanged from python/licenses/ in the full archives",
+            f"of the same release ({doc['python']['release']}). The modules that use a library follow its name:",
             "",
         ]
         lines += [f"- {label}: python-licenses/{name}" for label, name, _ in python_components]
         lines.append("")
+        lines += python_sources or []
     lines += [
         f"## Model: {model['repo']} ({model['license']})",
         "",
@@ -278,8 +377,8 @@ def third_party_notices(lock: Lock, engine_license: str, python_license: str,
         "## Python packages",
         "",
         "The service's dependencies are in lib/harbor/site-packages/, installed from",
-        "requirements-linux-runtime.lock (beside this file). Each package's licence is",
-        "in its *.dist-info directory there.",
+        "requirements-linux-runtime.lock (beside this file). Each package's *.dist-info",
+        "directory is kept there, with the licence files its wheel carries.",
         "",
     ]
     return "\n".join(lines)
@@ -338,11 +437,14 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
           repo: Path = REPO, requirements: Path = RUNTIME_LOCK,
           wheel_installer: Callable[..., None] = install_wheels, wheel_dir: Path | None = None,
           icon: Path | None = ICON, llama_licenses: Path = LLAMA_LICENSE_SOURCE,
-          python_licenses: Path | None = None) -> tuple[Path, str]:
+          python_licenses: Path = PYTHON_LICENSE_SOURCE) -> tuple[Path, str]:
     if arch not in ARCHES:
         raise BuildError(f"unsupported architecture {arch}")
     check_archive(python_archive, lock.python_asset(arch))
     check_archive(engine_archive, lock.engine_asset(arch))
+    # Before anything is unpacked: a Python whose licence set is not in the repository stops here.
+    python_pin = (lock.doc["python"]["version"], lock.doc["python"]["release"])
+    python_components = python_component_licences(python_pin, python_licenses)
     if not requirements.is_file():
         raise BuildError(f"missing {requirements}")
     out.mkdir(parents=True, exist_ok=True)
@@ -393,7 +495,6 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
             raise BuildError("the Python archive has no lib/python3.13/LICENSE.txt")
         python_license = python_license_path.read_text(encoding="utf-8", errors="replace")
         llama_licences = llama_vendored_licences(lock.doc["engine"]["tag"], llama_licenses)
-        python_components = python_component_licences(python_licenses)
         _copy(engine_license_path, doc / "llama.cpp" / "LICENSE")
         for name, text in llama_licences.items():
             if text is None:
@@ -405,7 +506,8 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
         for _, name, path in python_components:
             _copy(path, doc / "python-licenses" / name)
         _write(doc / "THIRD-PARTY-NOTICES.md", third_party_notices(
-            lock, engine_license, python_license, llama_licences, python_components))
+            lock, engine_license, python_license, llama_licences, python_components,
+            python_source_notes(python_pin, commit)))
         _copy(LINUX / "packaging" / "install.sh", stage / "install.sh", 0o755)
 
         digest = make_tarball(stage, tarball, int(build_time.timestamp()))

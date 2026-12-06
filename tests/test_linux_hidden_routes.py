@@ -699,6 +699,7 @@ UNGATED_CHANGES = {
     "POST /assistant/scheduled_send/{sid}/ack", "POST /assistant/summary_schedule",
     "POST /assistant/sync/browser_history", "POST /assistant/sync/calendar",
     "POST /assistant/sync/emails", "POST /assistant/sync/messages", "POST /assistant/sync/notes",
+    "POST /assistant/sync/unchanged",
     "POST /chat", "POST /config", "POST /encoders/prewarm", "POST /idle_timeout",
     "DELETE /inference/cloud", "POST /inference/cloud", "POST /inference/cloud/everything",
     "DELETE /inference/local-provider", "POST /inference/local-provider",
