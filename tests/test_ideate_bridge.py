@@ -554,3 +554,9 @@ def test_only_settings_write_the_ideate_starting_mode():
     init = _swift_body(ideate, "    init() {\n        networking = true")
     assert "kind = QuaysidePersonaStore.ideateKind()" in init
 
+
+def test_a_new_idea_reloads_the_recent_list():
+    """Recent is loaded by refresh(); going back to the empty tab reloads it so the idea
+    just finished is listed, and a first idea leaves a Recent section."""
+    new_idea = _swift_body(_swift("IdeateModel.swift"), "func newIdea()")
+    assert new_idea.index("reset(to: nil)") < new_idea.index("await refresh()")

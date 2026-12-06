@@ -173,6 +173,8 @@ final class IdeateModel: ObservableObject {
         guard !status.isActive else { return }
         reset(to: nil)
         kind = QuaysidePersonaStore.ideateKind()
+        // So Recent lists the idea just finished (a first idea leaves a Recent section).
+        Task { await refresh() }
     }
 
     // MARK: Actions
