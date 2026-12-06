@@ -389,7 +389,196 @@ struct MarkdownChecks {
         }
     }
 
+    // MARK: - Streaming parse
+
+    /// Byte-for-byte equality of two block lists, every field.
+    static func identical(_ a: [MarkdownView.Block], _ b: [MarkdownView.Block]) -> Bool {
+        func bytes(_ s: String) -> [UInt8] { Array(s.utf8) }
+        guard a.count == b.count else { return false }
+        for (x, y) in zip(a, b) {
+            guard x.kind == y.kind, bytes(x.body) == bytes(y.body), bytes(x.codeLang) == bytes(y.codeLang),
+                  bytes(x.lang) == bytes(y.lang),
+                  x.tableRows.map({ $0.map(bytes) }) == y.tableRows.map({ $0.map(bytes) }),
+                  x.listItems.map({ bytes($0.marker) }) == y.listItems.map({ bytes($0.marker) }),
+                  x.listItems.map({ bytes($0.text) }) == y.listItems.map({ bytes($0.text) })
+            else { return false }
+        }
+        return true
+    }
+
+    /// A fixed-seed generator, so a failure reproduces.
+    struct SplitMix64: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+    }
+
+    static func scalarPrefix(_ scalars: [Unicode.Scalar], _ n: Int) -> String {
+        var view = String.UnicodeScalarView()
+        view.append(contentsOf: scalars[0..<n])
+        return String(view)
+    }
+
+    /// Streams `doc` through the remembered-prefix parse and checks every step
+    /// against a whole parse of the same text.
+    static func streamCheck(_ doc: String, _ label: String, rng: inout SplitMix64, everyScalar: Bool = true) {
+        let scalars = Array(doc.unicodeScalars)
+        func step(_ text: String, _ how: String) {
+            let got = MarkdownView.streamingBlocks(text)
+            let want = parse(text)
+            check(identical(got, want), "streamed parse equals a whole parse (\(label), \(how)): \(text.debugDescription)")
+        }
+        if everyScalar {
+            for n in 0...scalars.count { step(scalarPrefix(scalars, n), "prefix \(n)") }
+            // What a streamed answer actually shows: an unpaired ** dropped.
+            for n in 0...scalars.count {
+                step(StreamingMarkdown.withoutOpenBold(scalarPrefix(scalars, n)), "bold-trimmed prefix \(n)")
+            }
+        }
+        var n = 0
+        while n < scalars.count {
+            n = min(scalars.count, n + Int.random(in: 1...48, using: &rng))
+            step(scalarPrefix(scalars, n), "chunked to \(n)")
+        }
+    }
+
+    static func streamingChecks() {
+        var rng = SplitMix64(state: 0x5EED_2026_1205)
+        let docs: [(String, String)] = [
+            ("paragraphs", "First paragraph line.\nSecond line.\n\nAnother paragraph.\n\n\nAnd a third."),
+            ("list then paragraph", "Intro.\n\n- one\n- two\n\nAfter the list.\n\n- three\n\nEnd."),
+            ("numbered lists", "Steps:\n\n1. first\n2) second\n10. tenth\n\nThen:\n\n3. again\n\nDone."),
+            ("lists across blank lines", "- a\n\n- b\n\n\n- c\n  \n\t\n- d\nplain\n\n- e"),
+            ("tables", "Before\n\n| Task | Time |\n| --- | --- |\n| Review | 10:00 |\n| Lunch | 12:00 |\n\nAfter\n\n| x | y |\n|---|---|\n| 1 | 2 |"),
+            ("table still being written", "Text\n\n| A | B |\n| -- | --- |\n| partial"),
+            ("invalid tables", "| only | one |\n\n| a | b |\n| c | d |\n\n- item\n\n| x |\n| --x |\n\nend"),
+            ("fences", "Code:\n\n```swift\nlet a = 1\n\n\nlet b = 2\n```\n\nText ``` inline fence\n\n```\nno lang\n```\n```python\nopen fence\n\n- not a list"),
+            ("four backticks", "a````b\n\n- x\n\n````\ncode````\n\nz``"),
+            ("display math", "So:\n\n$$\nE = mc^2\n$$\n\n- item $x$\n\n$$a = b\n\n- next\n\n\\[x^2\n\n- after"),
+            ("inline math and prices", "- costs $5\n\nIt is $5 and $x^2$ later\n\n- \\(\\beta\\) term\n\nPaid \\$5\n\n- done"),
+            ("backslash before a blank line", "- a\\\n\n- b $$x\\\n\ny$$\n\n- c\n\n\\\n\n- d"),
+            ("inline code across blank lines", "- a\n\n`code starts\n\n- b\n\nends` here\n\n- c\n\n``x\n\n- y``\n\n- z\n\n`never closed\n\n- w"),
+            // Inside inline code nothing converts, so a span that closes later
+            // must keep the exponents after a blank line as written.
+            ("inline code holding exponents", "- a\n\n`x^2\n\n- b y^2\n\n| t^2 | u |\n|---|---|\n\n- c` x^2\n\n- d z^2"),
+            ("double-tick code over a list", "- a\n\n``open\n\n- n^2\n\n- m^3``\n\n- k^2\n\n`one\n\n- q^2"),
+            ("code and math together", "- `$x$` and $y$\n\n- `a`\n\n$b$ `c`\n\n- d\n\n- e"),
+            ("br tags", "- line<br>break\n\n| a<br/>b | c |\n|---|---|\n| d | e<BR>f |\n\npara<br>two"),
+            ("blank-line runs", "\n\n\n- a\n\n\n\n\n- b\n\n\n\npara\n\n\n\n- c\n\n\n"),
+            ("crlf", "Intro\r\n\r\n- a\r\n- b\r\n\r\nText\r\n\r\n| a | b |\r\n|---|---|\r\n\r\n- c"),
+            ("emoji and combining", "- caf\u{65}\u{301}\n\n\u{301}combining after a cut\n\n- 👩‍👩‍👧 family\n\n🇫🇷🇩🇪\n\n- e\u{301}\n\n```\u{301}\ncode\n```\u{301}after\n\n- z\u{200D}\n\n\u{0600}- prepend"),
+            ("bold", "**Note** start\n\n- **open bold\n\n- closed** now\n\n2 ** 3 is **8\n\n- end"),
+            ("superscripts", "- x^2\n\n^2. odd\n\n- 3^-2\n\nx^{12}\n\n1. a^n\n\n- done"),
+        ]
+        for (label, doc) in docs {
+            MarkdownView.resetStreamingMemo()
+            streamCheck(doc, label, rng: &rng)
+        }
+        // The same documents again without a reset, so cuts from one text are
+        // offered to the next.
+        for (label, doc) in docs { streamCheck(doc, label + " (shared memo)", rng: &rng, everyScalar: false) }
+
+        // Random documents built from the pieces the parser cares about.
+        let pieces = ["\n", "\n", "\n\n", "\n\n", "\n\n\n", "  \n", "\t\n", "- ", "- ", "* ", "• ", "1. ", "2) ",
+                      "| a | b |", "|---|---|", "| 1 | 2 |", "|", "```", "```swift\n", "`", "``", "$", "$$", "$5",
+                      "\\", "\\[", "\\]", "\\(", "\\)", "x^2", "^", "{", "}", "=", "**", "<br>", "word", "Some text",
+                      " ", "\t", "é", "e\u{301}", "\u{301}", "👩‍👩‍👧", "🇫🇷", "\r\n", "\r", "\\frac{a}{b}", "β",
+                      "\u{0600}", "\u{200D}", "item"]
+        for doc in 0..<220 {
+            var text = ""
+            for _ in 0..<Int.random(in: 8...60, using: &rng) { text += pieces.randomElement(using: &rng)! }
+            if doc % 4 == 0 { MarkdownView.resetStreamingMemo() }
+            streamCheck(text, "random document \(doc)", rng: &rng, everyScalar: doc % 2 == 0)
+        }
+
+        // The remembered cut is really used: a long answer reuses most of itself.
+        MarkdownView.resetStreamingMemo()
+        let answer = longAnswer()
+        var shown = ""
+        for ch in answer {
+            shown.append(ch)
+            if shown.count % 40 == 0 { _ = MarkdownView.streamingBlocks(shown) }
+        }
+        let reused = MarkdownView.streamingReusableBytes(answer)
+        check(reused > answer.utf8.count / 2, "a long streamed answer reuses its stable prefix (\(reused) of \(answer.utf8.count) bytes)")
+        check(identical(MarkdownView.streamingBlocks(answer), parse(answer)), "the finished long answer parses the same")
+    }
+
+    /// An invented answer of about 12,000 characters: paragraphs, lists, tables
+    /// and two code blocks.
+    static func longAnswer() -> String {
+        var out = "Here is a plan for the week, with the details for each part below.\n\n"
+        var section = 0
+        while out.count < 11_600 {
+            section += 1
+            out += "Part \(section) covers the main idea in a few sentences. It explains why the step matters, "
+                + "what to prepare beforehand and how long it usually takes, so the reader can plan around it.\n"
+                + "A second line keeps the same paragraph going with a little more detail about the order.\n\n"
+            out += (1...4).map { "- Point \($0) of part \(section): keep the notes short and check them twice" }
+                .joined(separator: "\n") + "\n\n"
+            if section % 3 == 0 {
+                out += "| Step | Time | Owner |\n| --- | --- | --- |\n"
+                out += (1...4).map { "| Item \($0) | \($0 * 15) min | Team \(section) |" }.joined(separator: "\n") + "\n\n"
+            }
+            if section == 4 {
+                out += "```python\ndef total(values):\n    result = 0\n    for v in values:\n        result += v\n    return result\n```\n\n"
+            }
+            if section == 9 {
+                out += "```\nstep one\nstep two\n\nstep three\n```\n\n"
+            }
+            out += "1. Review part \(section)\n2. Share it\n\n"
+        }
+        return out + "That is everything for this week."
+    }
+
+    /// `--timing`: an answer streamed in 40-character appends, parsed whole on
+    /// every flush and through the remembered prefix. Never launches anything.
+    static func timing() {
+        let answer = longAnswer()
+        var flushes: [String] = []
+        var shown = ""
+        for ch in answer {
+            shown.append(ch)
+            if shown.count % 40 == 0 { flushes.append(shown) }
+        }
+        flushes.append(answer)
+        func run(_ name: String, _ parse: (String) -> [MarkdownView.Block]) {
+            var total: UInt64 = 0, worst: UInt64 = 0
+            for text in flushes {
+                let t0 = DispatchTime.now().uptimeNanoseconds
+                let blocks = parse(text)
+                let dt = DispatchTime.now().uptimeNanoseconds - t0
+                total += dt
+                worst = max(worst, dt)
+                if blocks.isEmpty { print("unexpected empty parse") }
+            }
+            print(String(format: "%@: %d flushes, total %.1f ms, slowest %.3f ms, mean %.3f ms", name, flushes.count,
+                         Double(total) / 1e6, Double(worst) / 1e6, Double(total) / 1e6 / Double(flushes.count)))
+        }
+        print("answer: \(answer.count) characters, \(parse(answer).count) blocks")
+        for round in 1...3 {
+            print("round \(round)")
+            run("  whole parse every flush ") { MarkdownView(text: $0).blocks() }
+            MarkdownView.resetStreamingMemo()
+            run("  remembered stable prefix") { MarkdownView.streamingBlocks($0) }
+        }
+        var mismatches = 0
+        MarkdownView.resetStreamingMemo()
+        for text in flushes where !identical(MarkdownView.streamingBlocks(text), parse(text)) { mismatches += 1 }
+        print("mismatches: \(mismatches)")
+    }
+
     static func main() {
+        if CommandLine.arguments.contains("--timing") {
+            timing()
+            return
+        }
+        streamingChecks()
         linkChecks()
         mathChecks()
         solitaryPipeAndOrderingChecks()
