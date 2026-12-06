@@ -1290,6 +1290,66 @@ def test_a_message_checked_just_before_its_chat_is_unpicked_is_not_kept(monkeypa
     assert not path.exists() or "gate code" not in path.read_text()
 
 
+def test_a_chat_unpicked_while_a_sync_is_read_is_not_kept(monkeypatch):
+    # A native sync reads its records on a worker thread before it takes the
+    # store's lock; an unpick landing in that window must not put the chat back.
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100", "C200"])
+    real = ChatMessage.from_dict
+    unpicked = []
+
+    def unpick_mid_read(raw):
+        if not unpicked:
+            unpicked.append(None)
+            unpicked[0] = selection.set_selected("slack", ["C100"])   # erases C200
+        return real(raw)
+    monkeypatch.setattr(ChatMessage, "from_dict", staticmethod(unpick_mid_read))
+    kept = store.replace("slack", [msg(channel="C100", mid="a").to_dict(),
+                                   msg(channel="C200", mid="b", text="the gate code changed").to_dict()])
+    assert unpicked[0]["removed"] == ["C200"]
+    assert kept == 1 and [m.message_id for m in store.messages("slack")] == ["a"]
+    assert "gate code" not in (store.ROOT / "slack" / "messages.json").read_text()
+
+
+def test_a_disconnect_while_a_sync_is_read_leaves_nothing_behind(monkeypatch):
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    monkeypatch.setattr(credentials, "delete", lambda account: True)
+    real = ChatMessage.from_dict
+    replies = []
+
+    def disconnect_mid_read(raw):
+        if not replies:
+            replies.append(None)
+            replies[0] = client().post("/platforms/slack/disconnect", json={}).status_code
+        return real(raw)
+    monkeypatch.setattr(ChatMessage, "from_dict", staticmethod(disconnect_mid_read))
+    store.replace("slack", [msg(mid="a", text="the gate code changed").to_dict()])
+    assert replies == [200] and store.messages("slack") == []
+    path = store.ROOT / "slack" / "messages.json"
+    assert not path.exists() or "gate code" not in path.read_text()
+
+
+@pytest.mark.parametrize("step", ["store.erase", "selection.clear"])
+def test_a_sync_landing_between_the_steps_of_a_disconnect_keeps_nothing(monkeypatch, step):
+    # Disconnect & erase forgets the selection and erases the store on a worker
+    # thread; a native sync can take the store's lock right after either step.
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    monkeypatch.setattr(credentials, "delete", lambda account: True)
+    module, name = (store, "erase") if step == "store.erase" else (selection, "clear")
+    real = getattr(module, name)
+
+    def then_a_sync(platform):
+        real(platform)
+        store.replace(platform, [msg(mid="a", text="the gate code changed").to_dict()])
+    monkeypatch.setattr(module, name, then_a_sync)
+    assert client().post("/platforms/slack/disconnect", json={}).status_code == 200
+    assert store.messages("slack") == []
+    path = store.ROOT / "slack" / "messages.json"
+    assert not path.exists() or "gate code" not in path.read_text()
+
+
 def test_a_reset_waits_for_a_save_that_already_started(monkeypatch):
     """A save running on its timer thread must be over when the reset returns, or
     it writes into a folder the test has already cleaned up."""
