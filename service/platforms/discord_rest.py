@@ -25,6 +25,8 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
+from service.platforms import log_redaction
+
 API_BASE = "https://discord.com/api/v10"
 USER_AGENT = "DiscordBot (https://discord.com/developers, 1.0) Harbor"
 # Longest wait for a rate limit before giving up (the caller is a person waiting
@@ -39,63 +41,15 @@ _MAJOR = ("channels", "guilds", "webhooks")
 # An interaction token sits in the URL PATH of the interaction callback and its
 # follow-ups (/interactions/{id}/{token}/callback, /webhooks/{app}/{token}/...).
 # The one place a path is shown anywhere (a log line, a bucket key) goes through
-# redact_path; DiscordError texts are fixed and never carry the path.
-_TOKEN_PATH = re.compile(r"(/(?:webhooks|interactions)/[^/?#\s\"']+/)[^/?#\s\"']+")
-
-
-def redact_path(text: Any) -> str:
-    """`text` with the token of any interaction or webhook path replaced."""
-    return _TOKEN_PATH.sub(r"\1[token]", str(text))
+# redact_path; DiscordError texts are fixed and never carry the path. What httpx
+# and httpcore log is scrubbed by log_redaction, installed with the package.
+redact_path = log_redaction.redact_path
+install_log_redaction = log_redaction.install
 
 
 def _token_tag(token: str) -> str:
     """A stand-in for a token in in-memory keys: equal tokens, equal tags."""
     return hashlib.sha256(token.encode("utf-8", "replace")).hexdigest()[:16]
-
-
-def _redact_record(record: logging.LogRecord) -> None:
-    if isinstance(record.msg, str):
-        record.msg = redact_path(record.msg)
-    if isinstance(record.args, tuple):
-        record.args = tuple(redact_path(a) if isinstance(a, (str, httpx.URL)) else a
-                            for a in record.args)
-    elif isinstance(record.args, dict):
-        record.args = {k: redact_path(a) if isinstance(a, (str, httpx.URL)) else a
-                       for k, a in record.args.items()}
-
-
-def _http_logger(name: str) -> bool:
-    return name in ("httpx", "httpcore") or name.startswith(("httpx.", "httpcore."))
-
-
-def install_log_redaction() -> None:
-    """Rewrite token paths in every record httpx or httpcore logs.
-
-    httpx's "HTTP Request: POST <url>" line would otherwise carry an
-    interaction token whenever its logger is turned up (a debug session, a
-    future logging setup). httpcore logs from child loggers
-    (httpcore.connection, httpcore.http11, ...), and a filter on a parent
-    logger never sees a child's records, so this wraps the record factory:
-    it covers both libraries and any logger they add later. Safe to call
-    again; a factory set afterwards by other code must chain to this one."""
-    current = logging.getLogRecordFactory()
-    if getattr(current, "_harbor_redacts_token_paths", False):
-        return
-
-    def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
-        record = current(*args, **kwargs)
-        try:
-            if _http_logger(record.name):
-                _redact_record(record)
-        except Exception:  # noqa: BLE001 - never lose a record over redaction
-            pass
-        return record
-
-    factory._harbor_redacts_token_paths = True  # type: ignore[attr-defined]
-    logging.setLogRecordFactory(factory)
-
-
-install_log_redaction()
 
 
 class DiscordError(Exception):

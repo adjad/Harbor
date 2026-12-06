@@ -889,14 +889,31 @@ this page lists the copies that stay elsewhere).
     (`/interactions/{id}/{token}/…`, `/webhooks/{app}/{token}/…`).
     `discord_rest.redact_path` is the one place a path is shown, and
     rate-limit bucket keys use a hash of the token.
-  - Log lines: `discord_rest.install_log_redaction` wraps Python's log record
-    factory and rewrites the path to `[token]` in every record made by `httpx`,
-    `httpcore` or any child of either (`httpcore.connection`,
-    `httpcore.http11`, …). It works on the record, not on one logger, because a
-    filter on a parent logger never sees a child logger's records. Today only
-    `httpx`'s own "HTTP Request" line carries a URL; `httpcore`'s lines carry
-    the method. Limits: it covers those two libraries only, and code that
-    later sets its own record factory must chain to the existing one.
+  - Log lines: `service/platforms/log_redaction.py` wraps Python's log record
+    factory, chaining to whichever factory was there. It is installed when the
+    `service.platforms` package is imported, which the service does at start,
+    so a Slack-only session is covered too. It rewrites every record made by
+    `httpx`, `httpcore` or any child of either (`httpcore.connection`,
+    `httpcore.http11`, `httpcore.http2`, …); it works on the record because a
+    filter on a parent logger never sees a child logger's records. Scrubbed:
+    - the token in an interaction or webhook URL path (`[token]`);
+    - the whole value of an `Authorization` or `Proxy-Authorization` header,
+      in any written form, including a header dump at TRACE;
+    - `Bot <token>` and `Bearer <token>` wherever they appear;
+    - query-string secrets: `token`, `*_token`, `ticket` (Slack Socket Mode),
+      `*secret`, `*key`, `code`, `sig`, `signature`, `password`;
+    - every shape `service/safety/redaction.py` knows, among them Slack
+      `xox?-` and `xapp-` tokens and Discord bot tokens.
+
+    The message and its arguments are joined and scrubbed as one line. A
+    traceback is formatted at that moment into `exc_text`, scrubbed, and that
+    text is what a standard formatter writes; `stack_info` is scrubbed too. A
+    record that cannot be checked is replaced by a fixed "withheld" line.
+    Limits: only those two libraries' loggers are covered; `record.exc_info`
+    still refers to the exception object, so a handler that formats
+    tracebacks its own way bypasses this; a secret in a shape not listed
+    above is not recognised; and code that later sets its own record factory
+    must chain to the existing one.
   - A failed request raises a fixed-text `DiscordError` built outside the
     `except` block, so not even `__context__` refers to httpx's request (its
     URL and Authorization header). Slack's client (`slack_api`) does the same.
