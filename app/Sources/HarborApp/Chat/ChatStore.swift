@@ -365,6 +365,11 @@ final class ChatStore: ObservableObject {
     static let historyFailedNotice = "Couldn't load this chat's messages. Click it in the list to try again."
     static let notLoadedSendNotice = "This chat's earlier messages haven't loaded, so it wasn't sent. Your message is back in the box. Press Return to send it again."
 
+    /// Why a message came back with nothing, as ChatSendNotice words it.
+    static func droppedReason(message: String, unsent: Bool) -> String {
+        unsent && !message.isEmpty ? message : "Harbor didn't answer."
+    }
+
     func loadHistoryIfNeeded(_ conversation: ChatConversation) async {
         guard !conversation.loaded, !conversation.loading, !conversation.sessionId.isEmpty else { return }
         conversation.loading = true
@@ -855,13 +860,26 @@ final class ChatStore: ObservableObject {
                 message.phase = .failed
                 conversation.messages[i] = message
             } else {
+                // Words typed while it waited stay in the box: the message then stays
+                // in the chat, marked unanswered, instead of being put back over them.
+                var kept = false
                 if i > 0, conversation.messages[i - 1].role == .user {
-                    conversation.restoredInput = conversation.messages[i - 1].text
-                    conversation.messages.removeSubrange((i - 1)...i)
+                    if conversation.composerDraft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        conversation.restoredInput = conversation.messages[i - 1].text
+                        conversation.messages.removeSubrange((i - 1)...i)
+                    } else {
+                        kept = true
+                        message.isError = true
+                        message.text = Self.droppedReason(message: event.str("message"), unsent: event.bool("unsent"))
+                        message.phase = .failed
+                        conversation.messages[i] = message
+                    }
                 }
                 // Never silent: say why above the composer, as the notch does.
-                let notice = ChatSendNotice.text(message: event.str("message"),
-                                                 unsent: event.bool("unsent"))
+                let notice = kept
+                    ? Self.droppedReason(message: event.str("message"), unsent: event.bool("unsent"))
+                        + " Your message stays in the chat above, and what you typed is still in the box."
+                    : ChatSendNotice.text(message: event.str("message"), unsent: event.bool("unsent"))
                 conversation.notice = notice
                 announce(notice)
                 conversation.ownTurnsSinceSync = true   // the service may have kept the prompt
