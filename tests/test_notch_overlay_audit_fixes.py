@@ -332,3 +332,22 @@ def test_closing_a_reply_whose_send_is_unconfirmed_keeps_it():
     assert unknown.index('apply(send: ["ok": false, "status": "unknown"])') \
         < unknown.index("replies.closeReply(thread.id)") \
         < unknown.index('"A reply whose send is unconfirmed is kept, with no live Send"')
+
+
+def test_a_cancelled_read_that_attaches_nothing_clears_its_reading_chip():
+    """Look, the picker or a command cancels a read in flight through
+    cancelAttachmentRead(); the "Reading clip…" chip it left was never cleared
+    when nothing was attached after it."""
+    model = swift("OverlayModel.swift")
+    cancel = body(model, "func cancelAttachmentRead() {")
+    assert 'attachedLabel == "Reading clip…"' in cancel and 'attachedLabel == "Reading document…"' in cancel
+    # Only when a read was in flight and nothing is attached, so another
+    # attachment's label and an idle chip are left alone.
+    assert "attachmentReadTask != nil" in cancel and "!hasAttachment" in cancel
+    assert cancel.index("attachmentReadTask != nil") < cancel.index("attachmentReadTask?.cancel()")
+    assert 'attachedLabel = ""' in cancel and "attachedImageName = nil" in cancel
+    # A new read cancels the old one first, then writes its own label.
+    clip = body(model, "func loadAttachment(url: URL, source: MediaAttachment.Source = .file) {")
+    assert clip.index("cancelAttachmentRead()") < clip.index('attachedLabel = "Reading clip…"')
+    doc = body(model, "private func loadDocument(url: URL) {")
+    assert doc.index("cancelAttachmentRead()") < doc.index('attachedLabel = "Reading document…"')

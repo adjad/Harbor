@@ -1021,6 +1021,14 @@ struct OverlayTransitionChecks {
               "A second read that fails leaves the first attachment as it was")
         model.removeAttachment()
         check(!model.hasAttachment && model.attachedLabel.isEmpty, "Removing it clears the chip")
+
+        // A read cancelled by Look, a command or a failed paste attaches nothing,
+        // so it must not leave "Reading document…" on an empty chip.
+        model.loadAttachment(url: missing)
+        check(model.attachedLabel == "Reading document…", "A read in flight says so on an empty chip")
+        model.cancelAttachmentRead()
+        check(!model.hasAttachment && model.attachedLabel.isEmpty && model.attachedImageName == nil,
+              "A cancelled read that attaches nothing clears its chip")
         print("PASS: a failed second attachment leaves the first one's chip unchanged")
     }
 

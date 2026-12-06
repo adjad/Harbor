@@ -1680,6 +1680,7 @@ final class OverlayModel: ObservableObject {
         // Only on an empty chip. An attachment already there keeps its own label
         // until the new one is read (setAttachment), so a clip that can't be read
         // never leaves "Reading clip…" beside the old one.
+        cancelAttachmentRead()   // clears an older read's label before this one writes its own
         if kind == .movie && !hasAttachment { attachedLabel = "Reading clip…" }
         loadAttachment(name: url.lastPathComponent) { [weak self] in
             let reader = Task.detached(priority: .userInitiated) { () -> MediaAttachment.Pending? in
@@ -1718,6 +1719,7 @@ final class OverlayModel: ObservableObject {
     /// A picked, dropped or pasted document: size-checked, then read in memory.
     private func loadDocument(url: URL) {
         // Only on an empty chip, as for a clip (loadAttachment(url:)).
+        cancelAttachmentRead()   // as for a clip (loadAttachment(url:))
         if !hasAttachment { attachedLabel = "Reading document…" }
         loadAttachment(name: url.lastPathComponent) { [weak self] in
             let reader = Task.detached(priority: .userInitiated) { () -> MediaAttachment.Pending? in
@@ -1756,6 +1758,15 @@ final class OverlayModel: ObservableObject {
     }
 
     func cancelAttachmentRead() {
+        // A cancelled read never reaches its own cleanup, so a "Reading…" chip it
+        // put on an empty box would stay when nothing is attached after it (Look
+        // cancelled, a command, a failed paste). A new read writes its label after
+        // this call, and an attachment already there keeps its own label.
+        if attachmentReadTask != nil, !hasAttachment,
+           attachedLabel == "Reading clip…" || attachedLabel == "Reading document…" {
+            attachedLabel = ""
+            attachedImageName = nil
+        }
         attachmentReadID = UUID()
         attachmentReadTask?.cancel()
         attachmentReadTask = nil
