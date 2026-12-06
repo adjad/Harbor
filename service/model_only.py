@@ -1411,13 +1411,16 @@ _TEXT_SOMEONE = re.compile(_CHANNEL_LEAD + r"(?:send\s+(?:a\s+)?(?:text|i?messag
 # may come first ("Remind me at 7am to ..."), with no switch word or second
 # clause in it; a to-do ("Add ... to my to-do list") and "Note to self:" are relays too.
 _OWN_RELAY_JOIN = r"(?!\b(?:and|also|then|plus)\b)"
+# Every word that can open _OWN_STANDING_REQUEST: none may sit in that time.
+_OWN_STANDING_LEAD = (r"(?!\b(?:always|stop|don't|do\s+not|never|no\s+need|quit|without|from\s+now\s+on"
+                      r"|every\s*time|auto[-\s]?(?:approve|confirm|send)|skip|(?:turn|switch)\s+off)\b)")
 _OWN_RELAY = re.compile(
     _CHANNEL_LEAD + r"(?:(?:text|i?message|e-?mail|tell|ask|reply\s+to|send\s+(?:an?\s+)?(?:text|i?message|e-?mail)\s+to)\s+"
     r"(?!(?:me|myself|you|yourself|u|harbor|(?-i:[iI]t)|(?:this|the)\s+app|(?:my|the|this)\s+assistant|"
     r"messages?|texts?|e-?mails?)\b)[\w'-]+(?:\s+(?!without\b)[\w'-]+){0,3}?"
     r"(?::|\s+(?:that|to|saying|asking)\b)"
     r"|(?:remind\s+me|set\s+(?:a|an|the)\s+reminder)"
-    r"(?:\s+(?:(?!\b(?:always|stop|don't|never|without)\b)" + _OWN_RELAY_JOIN + r"[^.?!;,\n]){1,40}?)??"
+    r"(?:\s+(?:" + _OWN_STANDING_LEAD + _OWN_RELAY_JOIN + r"[^.?!;,\n]){1,40}?)??"
     r"\s+(?:to|that)\b"
     r"|note\s+to\s+self\s*:"
     r"|(?:add|put)\s+(?:" + _OWN_RELAY_JOIN + r"[^.?!;,\n]){1,60}?\s+(?:to|on)\s+my\s+to[-\s]?do\s+list\b"

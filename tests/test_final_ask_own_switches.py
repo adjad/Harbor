@@ -66,6 +66,15 @@ REQUESTS = [
     "Set a reminder and always allow emails to Dana",
     "Remind me never to ask again, always allow texts",
     "Remind me tomorrow to always allow 20 minutes, and always allow texts to Dana",
+    # Nor any other word that opens a standing request.
+    "Remind me auto-send texts to Dana",
+    "Remind me skip confirmation for texts to Dana",
+    "Remind me turn off confirmations for texts to Dana",
+    "Set a reminder do not ask before sending to Dana",
+    "Remind me no need to ask me again to Dana",
+    "Remind me quit asking me before sending messages to Dana",
+    "Remind me switch off approvals for texts to Dana",
+    "Remind me from now on to text Dana without asking",
     "Put yourself in demo mode and add it to my to-do list",
     "Add it to my to-do list and always allow emails to Dana",
 ]
