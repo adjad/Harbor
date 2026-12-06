@@ -355,6 +355,36 @@ async def test_start_that_goes_stale_while_the_card_is_open_ends_the_turn_cleanl
     assert events[-2:] == [{"type": "text", "text": text}, {"type": "done"}]
 
 
+class DryRunApprover:
+    """Records every card; a dry run must never raise one."""
+
+    def __init__(self):
+        self.cards = []
+
+    async def confirm(self, action):
+        self.cards.append(action)
+        return True
+
+
+@pytest.mark.asyncio
+async def test_dry_run_of_two_calendar_changes_raises_no_card(inert_calendar):
+    calls, _ = inert_calendar
+    approver, client, events = DryRunApprover(), AddsClient([WHEN_ISO, WHEN_ISO]), []
+
+    async def emit(event):
+        events.append(deepcopy(event))
+    await loop.run_agent(
+        client, "fixture-model", [{"role": "user", "content": "Add two classes."}], emit,
+        approver, tools=["cancel_event", "add_calendar_event"], max_steps=3,
+        include_memory_context=False, debug=False, test_mode=True)
+    assert approver.cards == [] and calls == []
+    planned = [e for e in events if e["type"] == "tool_call"]
+    assert [e["name"] for e in planned] == ["add_calendar_event"] * 2
+    assert all(e["test_mode"] is True for e in planned)
+    # The planned calls keep the model's own start; nothing was bound for a card.
+    assert [e["args"]["when_iso"] for e in planned] == [WHEN_ISO, WHEN_ISO]
+
+
 class SendTwiceClient:
     """send_email to a contact NAME twice (reworded), then a final answer."""
 

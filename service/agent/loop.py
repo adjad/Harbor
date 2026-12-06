@@ -5739,7 +5739,8 @@ async def run_agent(
             (_bcid, _batch_name, _batch_args) for _bcid, _batch_name, _batch_args in _batch_calls
             if not (_batch_name == "add_calendar_event"
                     and calendar_time_problem(_batch_args.get("when_iso")))]
-        if len(_batch_calls) > 1:
+        # A dry run never asks: its per-call stub answers before any card.
+        if len(_batch_calls) > 1 and not test_mode:
             for _bcid, _batch_name, _batch_args in _batch_calls:
                 if _batch_name == "add_calendar_event":
                     _batch_args["when_iso"] = bind_calendar_local_start(
