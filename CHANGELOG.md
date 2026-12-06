@@ -339,7 +339,7 @@ All notable changes to Harbor are documented here.
 - Saying things like "don't you dare send this to mom", "I don't want to send this to Sam", "didn't you send that to Sam?" or "do you think I should send this?" no longer makes Harbor prepare its earlier answer as a message to send.
 - In "send this to Sam and text Robin I'm late", Robin's message is now the line you dictated, not Harbor's earlier answer.
 - After Harbor shows a draft card, "ok send that" no longer offers to send Harbor's own note about the draft.
-- "Send this to the family WhatsApp group" now sends Harbor's earlier answer instead of a line the model made up.
+- In a build with WhatsApp turned on, "Send this to the family WhatsApp group" now sends Harbor's earlier answer instead of a line the model made up.
 - In a long chat, finishing one task no longer makes Harbor forget a similar task that is still open.
 - Asking "What is the address?" right after a calendar answer now lets Harbor look the event up again instead of guessing.
 - A thinking model in LM Studio or Ollama can now be connected for Reasoning; before, its connection test always failed.
@@ -443,8 +443,8 @@ All notable changes to Harbor are documented here.
 - "Add to Calendar?" cards no longer vanish from the Brief when you start a question while it is being rebuilt.
 - A reply you send while Harbor is updating the Brief no longer brings that conversation back under Needs attention.
 - A to-do you already answered from another device now shows "you replied <day>" on the Brief and Day rows.
-- Telling Harbor not to check your WhatsApp, Slack or Discord now keeps it from reading those chats.
-- Asking what someone said, without naming an app, now also checks your picked WhatsApp, Slack and Discord chats, and no longer searches the web for a coworker you only know from chat.
+- Telling Harbor not to check your Slack or Discord (or WhatsApp, in a build with it turned on) now keeps it from reading those chats.
+- Asking what someone said, without naming an app, now also checks your picked Slack and Discord chats (and WhatsApp chats, in a build with WhatsApp turned on), and no longer searches the web for a coworker you only know from chat.
 - Harbor no longer refuses to send a message when the words you dictate start with something like "I don't text while driving".
 - When a chat app can't be read, a search across your chats no longer says nothing was found in it.
 - Asking "who'd you send that to?" no longer brings up a second send card with Harbor's earlier answer.
@@ -459,7 +459,7 @@ All notable changes to Harbor are documented here.
 - Try again and spoken questions no longer throw away a file that is still being read; the words wait in the box until it is attached.
 - Answers to spoken questions asked with a picture, file or Look capture are now read aloud, like other spoken questions.
 - To-dos you already added to your Day stay marked as added after Harbor restarts, and adding one again no longer puts a second copy on your Day.
-- When Harbor can't read WhatsApp's message store, it no longer opens WhatsApp and presses Send. It says nothing was sent, instead of sending and then saying it was only handed over.
+- In a build with WhatsApp turned on, when Harbor can't read WhatsApp's message store, it no longer opens WhatsApp and presses Send. It says nothing was sent, instead of sending and then saying it was only handed over.
 - A direct writing request that the model refused with a short 'Sorry, I can't do it' or 'I need your job title' is rewritten again instead of shown as the answer.
 - A reply that says Harbor booked a meeting and also forwarded or emailed something no longer slips through when nothing was actually sent.
 - Asking what someone emailed or texted you "Friday evening" now looks at the Friday that passed, not next Friday.

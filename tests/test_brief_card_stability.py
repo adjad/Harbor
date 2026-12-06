@@ -203,17 +203,21 @@ def test_the_model_leaving_before_a_draft_keeps_the_drafts_already_shown(store):
     texts_to = lambda item: "+15551234567"  # noqa: E731
     run(store, model, items_for(), resolve=texts_to)
     first = store.state()
+    # Sam's is mail the model wrote, so it carries the drafted-by-Harbor line (service/mail_mark.py);
+    # Mom's is a text and never does.
+    from service.mail_mark import mark_drafted_body
+    mail = mark_drafted_body(model.draft)
 
     def drafts():
         return {c["sources"][0]["who"]: (c["action"].get("draft_source"), c["action"]["draft"])
                 for c in cards(store)}
-    assert drafts() == {"Mom": ("model", model.draft), "Sam Lee": ("model", model.draft)}
+    assert drafts() == {"Mom": ("model", model.draft), "Sam Lee": ("model", mail)}
     # Ann writes; the judge answers, then the model is gone before her reply is drafted.
     model.gone = True
     with_ann = items_for(texts=mom_texts(extra_before=[(NOW - 900, "Ann", "Ann: can you call me tonight?")]))
     result = run(store, model, with_ann, now=NOW + 60, resolve=texts_to)
     shown = drafts()
-    assert shown["Mom"] == ("model", model.draft) and shown["Sam Lee"] == ("model", model.draft), \
+    assert shown["Mom"] == ("model", model.draft) and shown["Sam Lee"] == ("model", mail), \
         "the model's drafts already shown were replaced by templates"
     assert shown["Ann"][0] == "template"
     # Not a Brief the model wrote: the build stays due.
@@ -225,7 +229,7 @@ def test_the_model_leaving_before_a_draft_keeps_the_drafts_already_shown(store):
     written = model.calls["draft"]
     result = run(store, model, with_ann, now=NOW + 180, resolve=texts_to)
     assert result["model"] is True and model.calls["draft"] == written + 1
-    assert drafts() == {"Mom": ("model", model.draft), "Sam Lee": ("model", model.draft),
+    assert drafts() == {"Mom": ("model", model.draft), "Sam Lee": ("model", mail),
                         "Ann": ("model", model.draft)}
 
 

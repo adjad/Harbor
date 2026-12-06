@@ -58,8 +58,9 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   messages (and anything sent as the user), calendar and contact changes made from Ask,
   recursive or bulk deletes, AppleScript, skill and MCP tools, installing a tool, reading or
   writing keys and saved sign-ins, and shell commands that could send data off the Mac or drive
-  another app (`service/safety/policy.py`). With Full access off, other changes ask too. Every
-  action is logged in `~/.moe/audit.jsonl`.
+  another app (`service/safety/policy.py`). With Full access off, other changes ask too. Tool
+  actions and each message confirmed from a draft card are logged in `~/.moe/audit.jsonl`; Text me
+  texts and the events Day's calendar sync writes are not.
 - **Acting unasked is off by default.** "Let Harbor act for me" needs an explicit yes and covers
   only what was named when it was given (`service/proactive/acting.py`): adding events and
   deadlines from iMessages, texts and group-chat lines of saved contacts and from emails the mail

@@ -1277,7 +1277,7 @@ final class SettingsLoader: ObservableObject {
                 // The write didn't land: show what the service really has.
                 self.useLogEnabled = state["enabled"] as? Bool ?? true
                 self.useLogBytes = state["bytes"] as? Int ?? 0
-                self.useLogGooglePaused = state["google_paused"] as? Bool ?? self.useLogGooglePaused
+                self.useLogGooglePaused = state["google_paused"] as? Bool ?? false
             } else {
                 // Nothing saved and nothing answers: the switch goes back, and says why.
                 self.useLogEnabled = previous

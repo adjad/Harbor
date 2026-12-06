@@ -239,7 +239,7 @@ confirmed. Anything else is listed as "Not confirmed erased".
   blanks them at the next start or when Settings is opened). Its limits are in
   [PRIVACY.md](../PRIVACY.md#learn-from-my-use). Turn it off or delete it in
   Settings ▸ Advanced ▸ Privacy and data.
-- **The action log** (`~/.moe/audit.jsonl`), which records each action Harbor took, such as a Google Task
+- **The action log** (`~/.moe/audit.jsonl`), which records the tool actions Harbor took, such as a Google Task
   it added.
 - **Saved research** (`~/.moe/research.db`), if a research run quoted the account's mail or files.
 - **Debug and corpus logs.** Debug Mode recordings, corpus exports and service logs may quote tool output
