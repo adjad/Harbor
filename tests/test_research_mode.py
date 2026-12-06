@@ -165,6 +165,56 @@ class WebParsingTests(unittest.TestCase):
         self.assertEqual(_ddg_target(href), real)
         self.assertEqual(_ddg_target("https://example.org/plain"), "https://example.org/plain")
 
+    def test_a_plain_query_key_is_not_read_as_an_html_entity(self):
+        # html.unescape also decodes a legacy entity name with no ';' inside a
+        # longer word, so &section= became §ion= and &current= became ¤t=.
+        # In an href a browser reads those as text; full references still decode.
+        cases = {
+            "https://news.example.com/list?page=2&section=world":
+                "https://news.example.com/list?page=2&section=world",
+            "https://api.example.com/v1/forecast?latitude=1&longitude=2&current=temperature_2m":
+                "https://api.example.com/v1/forecast?latitude=1&longitude=2&current=temperature_2m",
+            "https://shop.example.com/p?a=1&currency=usd": "https://shop.example.com/p?a=1&currency=usd",
+            "https://example.com/p?a=1&region=eu&timestamp=3":
+                "https://example.com/p?a=1&region=eu&timestamp=3",
+            "https://example.com/p?a=1&notes=1&param=3": "https://example.com/p?a=1&notes=1&param=3",
+            "https://example.com/p?a=1&copy=2": "https://example.com/p?a=1&copy=2",
+            "https://example.com/p?a=1&degrees=4&center=5": "https://example.com/p?a=1&degrees=4&center=5",
+            "https://example.com/p?a=1&lt=5&gt=2": "https://example.com/p?a=1&lt=5&gt=2",
+            "https://example.com/p?a=1&sect=3&reg=4": "https://example.com/p?a=1&sect=3&reg=4",
+            "https://example.com/p?a=1&ampb=2": "https://example.com/p?a=1&ampb=2",
+            "https://example.com/p?a=1&notx;b": "https://example.com/p?a=1&notx;b",
+            # Unchanged from before: escaped separators and full references decode.
+            "https://example.com/p?a=1&amp;b=2": "https://example.com/p?a=1&b=2",
+            "https://example.com/p?a=1&AMP;b=2": "https://example.com/p?a=1&b=2",
+            "https://example.com/p?a=1&#38;b=2": "https://example.com/p?a=1&b=2",
+            "https://example.com/p?a=1&#x26;b=2": "https://example.com/p?a=1&b=2",
+            "https://example.com/p?a=1&#X26;b=2": "https://example.com/p?a=1&b=2",
+            "https://example.com/p?a=1&amp;section=world": "https://example.com/p?a=1&section=world",
+            "https://example.com/p?a=1&amp;amp;b=2": "https://example.com/p?a=1&amp;b=2",
+            "  https://example.com/p?a=1&amp;b=2  ": "https://example.com/p?a=1&b=2",
+            "https://example.com/p?a=1&amp": "https://example.com/p?a=1&",
+            "https://example.com/p?q=&quot;x&quot;": 'https://example.com/p?q="x"',
+            "https://example.com/caf&eacute;": "https://example.com/café",
+            "https://example.com/p?a=1&para;b": "https://example.com/p?a=1¶b",
+            "https://example.com/p?a=1&not&b=2": "https://example.com/p?a=1¬&b=2",
+            "https://example.com/p?a=1&copy-2": "https://example.com/p?a=1©-2",
+            "https://example.com/p?a=1&foo;b": "https://example.com/p?a=1&foo;b",
+            "https://example.com/p?q=%22quoted%22&x=1": "https://example.com/p?q=%22quoted%22&x=1",
+            "https://example.com/p?a=1&b=2&c=3": "https://example.com/p?a=1&b=2&c=3",
+            "https://example.com/p?a=b&c": "https://example.com/p?a=b&c",
+            "https://example.com/p?x=&": "https://example.com/p?x=&",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(canonicalize_url(raw), expected)
+                self.assertEqual(web_module._request_url(raw, canonicalize_url(raw)), expected)
+        self.assertEqual(_ddg_target("https://news.example.com/list?page=2&amp;section=world"),
+                         "https://news.example.com/list?page=2&section=world")
+        hit = web_module._search_hit("World news", "https://news.example.com/list?page=2&section=world",
+                                     "", "world news")
+        self.assertEqual(hit.url, "https://news.example.com/list?page=2&section=world")
+
 
 def _feed_as_before_rc3(data: bytes) -> tuple[str, str]:
     """The feed reader as it was: text read for every element of the document."""
