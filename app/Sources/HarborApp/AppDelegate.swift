@@ -2681,9 +2681,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self, self.model.serviceReachable,
                       !self.cloudConsentChecked, self.cloudConsentNotice == nil else { return }
                 if self.settingsLoader.cloudSaving { continue }
-                // Read meanwhile (Refresh models, a save): the Settings page asks about the kinds
-                // already on itself, and another read would reset what is typed there.
-                if wait > 0, !self.settingsLoader.cloudStateUnknown { return }
+                // Read meanwhile (opening Settings, Refresh models, a save): another read would
+                // reset what is typed there, so use the state it left and still ask about it.
+                if wait > 0, !self.settingsLoader.cloudStateUnknown { known = true; break }
                 await self.settingsLoader.refreshCloud()
                 if !self.settingsLoader.cloudStateUnknown { known = true; break }
             }

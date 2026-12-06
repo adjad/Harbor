@@ -26,14 +26,16 @@ def _body(text: str, signature: str) -> str:
 def test_a_later_launch_look_never_overwrites_settings_the_page_already_read():
     """The launch question looks again at 3, 9, 21, 45 and 90 s when it couldn't be decided.
     A look after the first refreshes the shared Settings draft (provider, URL, model, roles),
-    so a refresh the person did on Settings > Models meanwhile must end the loop instead:
-    that page asks about the kinds already on itself when the state becomes known."""
+    so when the state was read meanwhile (Settings opened on any section, Refresh models) the
+    loop skips only the re-read and still goes on to ask: it must not return, or the question
+    would never be asked and kinds turned on with no yes would keep sending."""
     ask = _body(_read("AppDelegate.swift"), "private func askAboutCloudKindsAlreadyOn()")
     loop = ask[ask.index("for wait in [0] + CloudConsent.lookAgainAfter {"):ask.index("guard known, let self")]
-    guard = "if wait > 0, !self.settingsLoader.cloudStateUnknown { return }"
+    guard = "if wait > 0, !self.settingsLoader.cloudStateUnknown { known = true; break }"
     assert guard in loop
     assert loop.index("cloudSaving") < loop.index(guard) < loop.index("await self.settingsLoader.refreshCloud()")
-    # Nothing is counted as asked by that way out.
+    assert "cloudStateUnknown { return }" not in loop
+    # Nothing is counted as asked by that way out: the question below still runs.
     assert "cloudConsentChecked = true" not in loop
 
 
