@@ -832,6 +832,267 @@ struct HarborVaultChecks {
             check(false, "stale-socket threw \(error)")
         }
 
+        // Turning off: the data comes back out into a plain ~/.moe, checked file by file
+        // against the mounted volume, the models come back into ~/.moe/engine, and only then
+        // are the image and key deleted. Each case starts from a vault turned on over the
+        // synthetic ~/.moe, with a move's mark and an unfinished engine copy left in it.
+        func turnedOn(_ name: String) throws -> (HarborVault.Layout, MemoryKeys, [String: HarborVault.Entry]) {
+            let l = layout(scratch.appendingPathComponent(name))
+            try populate(l)
+            try manager.createDirectory(at: l.home.appendingPathComponent("private"), withIntermediateDirectories: true)
+            try Data("invented private note".utf8).write(to: l.home.appendingPathComponent("private/note.txt"))
+            _ = chmod(l.home.appendingPathComponent("private/note.txt").path, 0o600)
+            _ = chmod(l.home.appendingPathComponent("private").path, 0o700)
+            let before = try HarborVault.listTree(l.home)
+            let keys = MemoryKeys()
+            try HarborVault.enable(l, keys: keys)
+            try Data("[\"base\"]".utf8).write(to: l.home.appendingPathComponent("engine/.state-moved-in"))
+            try manager.createDirectory(at: l.home.appendingPathComponent(".engine-moving-in/base"),
+                                        withIntermediateDirectories: true)
+            try Data("{\"invented\": true}".utf8).write(to: l.home.appendingPathComponent(".engine-moving-in/base/settings.json"))
+            return (l, keys, before)
+        }
+        func mode(_ url: URL) -> mode_t {
+            var info = stat()
+            return lstat(url.path, &info) == 0 ? info.st_mode & 0o7777 : 0xffff
+        }
+        func isOff(_ l: HarborVault.Layout, _ keys: MemoryKeys, _ before: [String: HarborVault.Entry], _ name: String) {
+            check(HarborVault.status(l) == .off && !manager.fileExists(atPath: l.stateFile.path), "\(name): the vault is off")
+            check(!HarborVault.mountedOn(l.home), "\(name): nothing mounted")
+            check(try HarborVault.listTree(l.home) == before, "\(name): every file, folder and link is back in ~/.moe")
+            check((try? String(contentsOf: l.home.appendingPathComponent("assistant.db"), encoding: .utf8))?
+                    .hasPrefix(sentinel) == true, "\(name): the data is readable")
+            check(mode(l.home.appendingPathComponent("assistant.db")) == 0o600
+                  && mode(l.home.appendingPathComponent("private/note.txt")) == 0o600
+                  && mode(l.home.appendingPathComponent("private")) == 0o700, "\(name): private files stay private")
+            check(mode(l.home) == 0o700, "\(name): ~/.moe is the person's own")
+            check(manager.fileExists(atPath: l.home.appendingPathComponent("engine/models/tiny/w.bin").path)
+                  && !HarborVault.present(l.engine), "\(name): the models are back in ~/.moe/engine, nothing outside")
+            check(!HarborVault.present(l.home.appendingPathComponent("engine/.state-moved-in"))
+                  && !HarborVault.present(l.home.appendingPathComponent(".engine-moving-in")),
+                  "\(name): no mark of the vault is left in the plain copy")
+            check(!HarborVault.volumeHousekeeping.contains(where: { HarborVault.present(l.home.appendingPathComponent($0)) }),
+                  "\(name): nothing of the volume's own came out")
+            check(!HarborVault.present(l.bundle) && keys.key == nil, "\(name): the image and key are deleted")
+            check(!HarborVault.present(l.returning) && !HarborVault.present(l.staging), "\(name): no copy left beside it")
+            check(!HarborVault.isTurnOffRequested(l), "\(name): the request is used up")
+        }
+        func stillOn(_ l: HarborVault.Layout, _ keys: MemoryKeys, key: Data?, _ name: String, models: Bool = true) {
+            check(HarborVault.status(l) == .active(unlocked: true), "\(name): the vault is on and open")
+            check(manager.fileExists(atPath: l.bundle.path) && keys.key != nil && keys.key == key, "\(name): image and key kept")
+            check((try? String(contentsOf: l.home.appendingPathComponent("assistant.db"), encoding: .utf8))?
+                    .hasPrefix(sentinel) == true, "\(name): the data is in the vault")
+            check(manager.fileExists(atPath: l.engine.appendingPathComponent("models/tiny/w.bin").path) == models
+                  && !HarborVault.present(l.home.appendingPathComponent("engine/models")), "\(name): the models are outside")
+            check(!HarborVault.present(l.returning), "\(name): no plain copy left")
+            let state = HarborVault.readState(l)
+            check(state?.step == nil && state?.models_back == nil && state?.erase_pending == nil
+                  && state?.plain_copy_inode == nil, "\(name): nothing of the turn-off is left in the record")
+        }
+
+        // The whole way, as Settings asks for it, with the volume's own folders at its root
+        // closed to everyone (root's alone on a real Mac); then on again, with a new key.
+        do {
+            let (l, keys, before) = try turnedOn("off")
+            let oldKey = keys.key
+            for name in [".Spotlight-V100", ".fseventsd"] {
+                let folder = l.home.appendingPathComponent(name)
+                _ = try? manager.createDirectory(at: folder.appendingPathComponent("Store-V2"), withIntermediateDirectories: true)
+                _ = chmod(folder.path, 0)
+            }
+            check((try? manager.contentsOfDirectory(atPath: l.home.appendingPathComponent(".Spotlight-V100").path)) == nil,
+                  "off: the volume's own folders can't be listed, as on a real Mac")
+            check(HarborVault.lockAtQuit(l), "off: locks at quit")
+            try HarborVault.requestTurnOff(l)
+            check(HarborVault.isTurnOffRequested(l), "off: asked for")
+            try HarborVault.prepareAtLaunch(l, keys: keys)
+            isOff(l, keys, before, "off")
+            check(HarborVault.lastProblem(l) == nil, "off: no problem noted")
+            check(!bundleContains(l, sentinel), "off: no image is left to hold anything")
+            try HarborVault.prepareAtLaunch(l, keys: keys)
+            check(try HarborVault.listTree(l.home) == before && HarborVault.status(l) == .off, "off: a later launch changes nothing")
+
+            try HarborVault.request(l)
+            try HarborVault.prepareAtLaunch(l, keys: keys)
+            check(HarborVault.status(l) == .active(unlocked: true), "off then on: on again")
+            check(keys.key != nil && keys.key != oldKey, "off then on: a new key")
+            check(manager.fileExists(atPath: l.engine.appendingPathComponent("models/tiny/w.bin").path),
+                  "off then on: the models are outside again")
+            let inside = try HarborVault.listTree(l.home, leavingOutAtRoot: HarborVault.volumeHousekeeping)
+            check(inside == before.filter { $0.key != "engine/models" && !$0.key.hasPrefix("engine/models/") },
+                  "off then on: everything moved in again")
+            check(HarborVault.lockIfActive(l), "off then on: locks")
+            check(!bundleContains(l, sentinel), "off then on: the new image holds no plain text")
+        } catch {
+            check(false, "off threw \(error)")
+        }
+
+        // A crash after each recorded step: before the vault was closed, the next launch is
+        // back on the working vault, models outside and the plain copy erased; from then on it
+        // finishes with the verified plain copy.
+        let offSteps = ["copying-out", "copied-out", "cleaned", "models-moving", "models-back", "detached", "in-place"]
+        for step in offSteps {
+            do {
+                let (l, keys, before) = try turnedOn("off-crash-\(step)")
+                let key = keys.key
+                HarborVault.crashAfterStep = step
+                defer { HarborVault.crashAfterStep = nil }
+                do { try HarborVault.disable(l, keys: keys); check(false, "off \(step): crash simulated") }
+                catch is HarborVault.SimulatedCrash {}
+                HarborVault.crashAfterStep = nil
+                check(HarborVault.status(l) == .turningOff && HarborVault.readState(l)?.step == step,
+                      "off \(step): recorded as turning off, so the service waits")
+                try HarborVault.prepareAtLaunch(l, keys: keys)
+                if step == "detached" || step == "in-place" {
+                    isOff(l, keys, before, "off \(step)")
+                } else {
+                    stillOn(l, keys, key: key, "off \(step)")
+                    check(HarborVault.lockIfActive(l), "off \(step): locks")
+                    try HarborVault.prepareAtLaunch(l, keys: keys)
+                    check(HarborVault.status(l) == .active(unlocked: true), "off \(step): opens at the next launch")
+                    try HarborVault.disable(l, keys: keys)
+                    isOff(l, keys, before, "off \(step) then again")
+                }
+            } catch {
+                check(false, "off \(step) threw \(error)")
+            }
+        }
+
+        // Cut short once the vault was closed: the bare mount point already gone, the plain
+        // copy already renamed into place, or the plain copy gone (deleted from outside Harbor).
+        for cut in ["mount point gone", "renamed", "copy gone"] {
+            do {
+                let (l, keys, before) = try turnedOn("off-cut-\(cut.replacingOccurrences(of: " ", with: "-"))")
+                let key = keys.key
+                HarborVault.crashAfterStep = "detached"
+                defer { HarborVault.crashAfterStep = nil }
+                do { try HarborVault.disable(l, keys: keys) } catch is HarborVault.SimulatedCrash {}
+                HarborVault.crashAfterStep = nil
+                check(!HarborVault.mountedOn(l.home), "off cut \(cut): the vault is closed")
+                switch cut {
+                case "mount point gone":
+                    try manager.removeItem(at: l.home)
+                case "renamed":
+                    try manager.removeItem(at: l.home)
+                    try manager.moveItem(at: l.returning, to: l.home)
+                default:
+                    try manager.removeItem(at: l.returning)
+                }
+                try HarborVault.prepareAtLaunch(l, keys: keys)
+                if cut == "copy gone" {
+                    // The models had moved into the plain copy, so they went with it; they can be
+                    // downloaded again. Everything personal is still in the vault.
+                    stillOn(l, keys, key: key, "off cut \(cut)", models: false)
+                    check(HarborVault.lastProblem(l) == HarborVault.turnOffLostCopyProblem, "off cut \(cut): the person is told")
+                    check(HarborVault.lockIfActive(l), "off cut \(cut): locks")
+                } else {
+                    isOff(l, keys, before, "off cut \(cut)")
+                }
+            } catch {
+                check(false, "off cut \(cut) threw \(error)")
+            }
+        }
+
+        // Refused with nothing changed: not enough free space for the plain copy, a locked
+        // vault, an engine still running from it, an older layout's engine state still outside.
+        do {
+            let (l, keys, _) = try turnedOn("off-space")
+            let key = keys.key
+            let realFree = HarborVault.freeSpace
+            HarborVault.freeSpace = { _ in 4096 }
+            defer { HarborVault.freeSpace = realFree }
+            do { try HarborVault.disable(l, keys: keys); check(false, "off space: refuses") }
+            catch let failure as HarborVault.Failure { check(failure == .notEnoughSpaceToTurnOff, "off space: says why") }
+            stillOn(l, keys, key: key, "off space")
+            try HarborVault.requestTurnOff(l)
+            try HarborVault.prepareAtLaunch(l, keys: keys)
+            stillOn(l, keys, key: key, "off space at launch")
+            check(HarborVault.lastProblem(l) == "Harbor couldn't turn off its vault: There isn't enough free disk space "
+                  + "to move Harbor's data out of the vault. Your data is still in the vault.", "off space: Settings says so")
+            check(!HarborVault.isTurnOffRequested(l), "off space: the request is used up")
+            HarborVault.freeSpace = realFree
+            check(HarborVault.plainWords(HarborVault.Failure.notEnoughSpaceToTurnOff)
+                  == "There isn't enough free disk space to move Harbor's data out of the vault.", "off space: plain words")
+            check(HarborVault.lockIfActive(l), "off space: locks")
+        } catch {
+            check(false, "off space threw \(error)")
+        }
+
+        do {
+            let (l, keys, before) = try turnedOn("off-locked")
+            let key = keys.key
+            check(HarborVault.lockIfActive(l), "off locked: locks")
+            do { try HarborVault.disable(l, keys: keys); check(false, "off locked: refuses") }
+            catch let failure as HarborVault.Failure {
+                check(failure == .unavailable(HarborVault.turnOffLockedReason), "off locked: says why")
+            }
+            check(HarborVault.status(l) == .active(unlocked: false) && manager.fileExists(atPath: l.bundle.path)
+                  && keys.key == key, "off locked: nothing changed")
+            check((try manager.contentsOfDirectory(atPath: l.home.path)).isEmpty && !HarborVault.present(l.returning),
+                  "off locked: nothing written")
+            // No key at launch: the recovery-key path as ever, and the request waits for a launch
+            // that opens the vault.
+            try HarborVault.requestTurnOff(l)
+            do { try HarborVault.prepareAtLaunch(l, keys: MemoryKeys()); check(false, "off locked: no key refuses") }
+            catch let failure as HarborVault.Failure { check(failure == .keyMissing, "off locked: asks for the key") }
+            check(HarborVault.isTurnOffRequested(l) && HarborVault.status(l) == .active(unlocked: false),
+                  "off locked: the request waits")
+            try HarborVault.prepareAtLaunch(l, keys: keys)
+            isOff(l, keys, before, "off locked, then opened")
+        } catch {
+            check(false, "off locked threw \(error)")
+        }
+
+        do {
+            let (l, keys, before) = try turnedOn("off-engine")
+            let key = keys.key
+            let engine = Process()
+            engine.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            engine.arguments = ["60"]
+            try engine.run()
+            defer { if engine.isRunning { engine.terminate() } }
+            guard let record = HarborVault.engineRecord(running: engine.processIdentifier) else {
+                throw HarborVault.Failure.unavailable("no start time for a running process")
+            }
+            try Data("\(record.pid) \(record.seconds) \(record.microseconds)\n".utf8)
+                .write(to: l.home.appendingPathComponent("engine/engine.pid"))
+            // Running something Harbor can't prove is its engine: never signalled, so refused.
+            do { try HarborVault.disable(l, keys: keys, engineRoot: scratch); check(false, "off engine: refuses") }
+            catch let failure as HarborVault.Failure {
+                check(failure == .unavailable(HarborVault.turnOffEngineReason), "off engine: says why")
+            }
+            check(engine.isRunning, "off engine: left running")
+            stillOn(l, keys, key: key, "off engine")
+            // Harbor's own engine (stood in for by /bin) is stopped as at quit, then the vault goes.
+            try HarborVault.disable(l, keys: keys, engineRoot: URL(fileURLWithPath: "/bin"))
+            engine.waitUntilExit()
+            check(!HarborVault.isRunning(record), "off engine: Harbor's engine is stopped first")
+            var expected = before
+            expected["engine/engine.pid"] = .file(Int64("\(record.pid) \(record.seconds) \(record.microseconds)\n".utf8.count),
+                                                  l.home.appendingPathComponent("engine/engine.pid"))
+            isOff(l, keys, expected, "off engine")
+        } catch {
+            check(false, "off engine threw \(error)")
+        }
+
+        do {
+            let (l, keys, _) = try turnedOn("off-older")
+            let key = keys.key
+            try manager.removeItem(at: l.home.appendingPathComponent("engine"))
+            try manager.createDirectory(at: l.engine.appendingPathComponent("base"), withIntermediateDirectories: true)
+            try Data("{\"invented\": 1}".utf8).write(to: l.engine.appendingPathComponent("base/settings.json"))
+            do { try HarborVault.disable(l, keys: keys); check(false, "off older: refuses") }
+            catch let failure as HarborVault.Failure {
+                check(failure == .unavailable(HarborVault.turnOffOlderLayoutReason), "off older: says why")
+            }
+            check(HarborVault.status(l) == .active(unlocked: true) && keys.key == key && !HarborVault.present(l.returning)
+                  && manager.fileExists(atPath: l.engine.appendingPathComponent("base/settings.json").path),
+                  "off older: nothing changed")
+            check(HarborVault.lockIfActive(l), "off older: locks")
+        } catch {
+            check(false, "off older threw \(error)")
+        }
+
         // An engine that outlived the service holds its log open in the vault: the quit stops
         // it, but only the exact process engine.pid names, never a pid it can't prove.
         do {

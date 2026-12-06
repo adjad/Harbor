@@ -16,6 +16,11 @@ docs/vault.md). The service never touches the key or the image. It only:
   folder out, moves that state into the vault at the next start
   (``move_engine_state_in``).
 
+Turning the vault off is the app's too (HarborVault.disable): it puts a plain ~/.moe
+back, with the engine's state and models in ~/.moe/engine as a Harbor without the vault
+keeps them, and removes the record, so everything here reads "off" again. While it runs
+the record says "disabling", and the service refuses to start.
+
 The state file sits outside ~/.moe so it can be read while the vault is locked:
 ``~/Library/Application Support/Harbor/Vault/vault.json``. The app writes it; the
 service only reads it. A HARBOR_HOME override (tests, the QA sandbox) is never
@@ -41,7 +46,7 @@ SCHEMA_VERSION = 1
 # service/harbor_reset.REFUSED_EXIT is 75; BackendManager.swift maps this one.
 LOCKED_EXIT = 76
 MARKER = ".harbor-vault"
-_STATES = {"migrating", "active"}
+_STATES = {"migrating", "active", "disabling"}
 
 
 def support_dir(user_home: Path | None = None) -> Path:
@@ -106,6 +111,8 @@ def locked_reason(user_home: Path | None = None) -> str | None:
         return "Harbor's vault record can't be read"
     if state["state"] == "migrating":
         return "Harbor is still moving its data into the vault"
+    if state["state"] == "disabling":
+        return "Harbor is still moving its data out of the vault"
     if not is_unlocked(state, user_home):
         return "Harbor's encrypted vault is locked"
     return None

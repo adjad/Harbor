@@ -1722,3 +1722,88 @@ def test_what_is_kept_is_a_credential_root(user_home, monkeypatch):
     assert outside / vault.KEPT in policy._credential_roots()
     assert policy.shell_secret_hit({"cmd": f"cat '{outside}/{vault.KEPT}/2026-01-01-000000/base/settings.json'"})
 
+
+# --------------------------------------------------------------------------
+# Turning the vault off (the app's HarborVault.disable)
+# --------------------------------------------------------------------------
+
+def test_while_the_vault_turns_off_the_service_waits(user_home):
+    write_state(user_home, state="disabling", step="copied-out", engine=str(outside_engine(user_home)))
+    assert vault.read_state(user_home)["state"] == "disabling"
+    assert vault.locked_reason(user_home) == "Harbor is still moving its data out of the vault"
+    with pytest.raises(SystemExit) as exit_info:
+        vault.require_unlocked_or_exit(user_home)
+    assert exit_info.value.code == vault.LOCKED_EXIT
+    default = user_home / ".moe" / "engine"
+    assert vault.outside_engine_dir(user_home) is None and vault.plain_copy_left(user_home) is None
+    assert vault.models_dir(default / "models", user_home) == default / "models"
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) is None
+
+
+def test_after_turning_off_everything_reads_off_and_a_later_turn_on_erases_nothing_unproven(user_home, monkeypatch):
+    """What the app leaves once the vault is off: no record, a plain ~/.moe whose engine
+    folder holds the engine's state and models as a Harbor without the vault keeps them, and
+    no mark or note of a move (HarborVault.vaultOnlyMarks). The folder outside may still hold
+    an older build's leftovers and what was kept; nothing reads either. Turned on again, the
+    engine's state stays in ~/.moe/engine, and with no mark the leftovers outside are proven
+    stale only if the vault holds them as they are: otherwise they are left where they are."""
+    moe = user_home / ".moe"
+    inside = moe / "engine"
+    old_layout(inside)          # the engine's state and models, where a vault-less Harbor keeps them
+    outside = outside_engine(user_home)
+    (outside / vault.KEPT / "2026-01-01-000000" / "base").mkdir(parents=True)
+    (outside / vault.KEPT / "2026-01-01-000000" / "base" / "settings.json").write_text('{"invented": 1}')
+    (outside / "engine.log").write_text("an older build's invented leftover")
+    swift = _swift("HarborVault.swift")
+    marks = re.search(r"static let vaultOnlyMarks = \[(.*?)\]", swift).group(1)
+    assert {name.strip().strip('"') for name in marks.split(",")} == {
+        vault.MOVING_IN, f"engine/{vault.MOVED_IN}", f"engine/{vault.MOVED_MARK}"}
+    assert vault.read_state(user_home) is None and vault.locked_reason(user_home) is None
+    assert vault.engine_dir(inside, user_home) == inside
+    assert vault.models_dir(inside / "models", user_home) == inside / "models"
+    assert vault.models_left_inside(inside / "models", user_home) is None
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) is None
+    before = contents(outside)
+    # Turned on again: the app moves the models out and records the folder outside.
+    (inside / "models").rename(outside / "models")
+    write_state(user_home, engine=str(outside), models_only=True)
+    monkeypatch.setattr(vault.os.path, "ismount", lambda path: Path(path) == moe)
+    (moe / vault.MARKER).write_text("id")
+    assert vault.engine_dir(inside, user_home) == inside
+    outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
+    assert outcome == ("left where it is: ~/.moe/engine was made without moving the engine's state in, "
+                       "and engine.log differs there")
+    assert {rel: v for rel, v in contents(outside).items() if not rel.startswith("models/")} == before
+    assert not (inside / vault.MOVED_MARK).exists()
+
+
+def test_turning_off_is_recorded_at_every_step_and_deletes_the_image_and_key_last():
+    """The app's side, checked by the native contract (scripts/test_vault_contract.sh) on real
+    images: each step is recorded before the next, the plain copy is verified against the
+    mounted volume (its own folders left out, unopened) before anything is deleted, and the
+    image and key go only once the plain copy is ~/.moe."""
+    swift = _swift("HarborVault.swift")
+    off = _body(swift, "static func disable(", "private static func copyOut(")
+    order = ['try record("copying-out")', "try copyOut(layout)",
+             "leavingOutOfOriginal: volumeHousekeeping", "try verifySameModes(", 'try record("copied-out")',
+             'try record("cleaned")', 'try record("models-moving")', 'try record("models-back")',
+             "guard detach(layout)", 'try record("detached")', "try putPlainCopyInPlace(layout)",
+             'try record("in-place")', "try finishTurnOff(layout, keys: keys)"]
+    found = [off.index(step) for step in order]
+    assert found == sorted(found), order
+    assert off.index("guard isUnlocked(layout)") < off.index("stopLeftoverEngine(") \
+        < off.index("throw Failure.notEnoughSpaceToTurnOff") < off.index('state.state = "disabling"')
+    finish = _body(swift, "private static func finishTurnOff(", "\n    }\n")
+    assert finish.index("removeItem(at: layout.bundle)") < finish.index("keys.remove()") \
+        < finish.index("removeItem(at: layout.stateFile)")
+    prepare = _body(swift, "static func prepareAtLaunch(", "\n    }\n")
+    assert prepare.index('== "disabling" { try resumeTurnOff(') < prepare.index("try unlockIfNeeded(layout, keys: keys)") \
+        < prepare.index("try disable(layout, keys: keys)")
+    view = _swift("NotchSettings/NotchSettingsVault.swift")
+    assert "if unlocked && !offRequested {" in view and "HarborVault.requestTurnOff()" in view
+    checks = (ROOT / "tests/HarborVaultChecks.swift").read_text()
+    assert 'let offSteps = ["copying-out", "copied-out", "cleaned", "models-moving", "models-back", "detached", "in-place"]' \
+        in checks
+    for name in ("off: a later launch changes nothing", "off then on: a new key", "off space: says why",
+                 "off locked: the request waits", "off engine: says why", "off cut \\(cut): the person is told"):
+        assert name in checks, name

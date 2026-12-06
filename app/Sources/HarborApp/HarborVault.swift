@@ -27,6 +27,12 @@ import Security
 /// to the plain folder at the next launch; the plain copy is only erased after the
 /// copy inside the vault was verified file by file (SHA-256) and the vault was
 /// recorded as active.
+///
+/// Turning it off (disable) copies the data back out into a plain ~/.moe, verifies that
+/// copy against the mounted volume file by file, brings the models back into
+/// ~/.moe/engine, and only then deletes the image and the key. Every step is recorded
+/// too: a crash before the vault was closed returns to the working vault, and one after
+/// it finishes with the verified plain copy.
 enum HarborVault {
     // MARK: Layout
 
@@ -41,9 +47,12 @@ enum HarborVault {
         var bundle: URL { support.appendingPathComponent("Harbor.sparsebundle") }
         var stateFile: URL { support.appendingPathComponent("vault.json") }
         var requestFile: URL { support.appendingPathComponent("enable-requested") }
+        var turnOffRequestFile: URL { support.appendingPathComponent("disable-requested") }
         var problemFile: URL { support.appendingPathComponent("last-problem.txt") }
         /// The plain folder while it is being moved in; erased once the copy is verified.
         var staging: URL { home.deletingLastPathComponent().appendingPathComponent(".moe-vault-migrating") }
+        /// The plain copy while the vault is turned off; renamed to ~/.moe once verified.
+        var returning: URL { home.deletingLastPathComponent().appendingPathComponent(".moe-vault-returning") }
 
         static var standard: Layout {
             let user = FileManager.default.homeDirectoryForCurrentUser
@@ -72,12 +81,22 @@ enum HarborVault {
     /// Never links when the vault turns on: those, and the engine's prompt cache and logs in
     /// base/, or the engine would go on writing them in plain files wherever a link points.
     static let engineLinksRefused = engineStateHeld + ["base/cache", "base/logs"]
+    /// Every entry of the engine's own state (service/vault.py ENGINE_STATE). On a Mac whose
+    /// vault an older Harbor turned on, they may still be in the folder outside.
+    static let engineState = engineStateHeld + ["engine.pid", "memory_guard.json", "model_dirs.json",
+                                                "seeded_profiles.json"]
+    /// What service/vault.py leaves in a plain copy of ~/.moe: an unfinished copy of an older
+    /// layout's engine state, and the note and mark of a move into the vault. None of them
+    /// means anything once the vault is off, and the mark would prove a later vault's state
+    /// outside stale; turning off leaves them behind.
+    static let vaultOnlyMarks = [".engine-moving-in", "engine/.moved-in.json", "engine/.state-moved-in"]
 
     // MARK: State
 
     struct State: Codable, Equatable {
         var schema_version = 1
-        /// "migrating" while data moves in (with `step`), then "active".
+        /// "migrating" while data moves in (with `step`), then "active"; "disabling" while
+        /// it moves back out (with `step`).
         var state: String
         var step: String?
         var bundle: String
@@ -98,12 +117,15 @@ enum HarborVault {
         /// ~/.moe-vault-migrating. A rename keeps it, so ~/.moe carries it only once that
         /// copy is back (plainCopyIsBack).
         var plain_copy_inode: UInt64?
+        /// While turning off: the models in the folder outside move back into ~/.moe/engine.
+        var models_back: Bool?
     }
 
     enum Status: Equatable {
         case off
         case migrating
         case active(unlocked: Bool)
+        case turningOff
         case unreadable
     }
 
@@ -117,6 +139,7 @@ enum HarborVault {
         case wrongKey
         case strayData
         case notEnoughSpace
+        case notEnoughSpaceToTurnOff
         case verifyFailed(String)
         case tool(String, Int32)
 
@@ -129,6 +152,8 @@ enum HarborVault {
             case .wrongKey: return "That key doesn't open Harbor's vault."
             case .strayData: return "Files appeared in ~/.moe while the vault was locked; Harbor left them untouched."
             case .notEnoughSpace: return "There isn't enough free disk space to move Harbor's data into the vault."
+            case .notEnoughSpaceToTurnOff:
+                return "There isn't enough free disk space to move Harbor's data out of the vault."
             case .verifyFailed(let path): return "The copy inside the vault didn't match the original (\(path)); nothing was erased."
             case .tool(let name, let status): return "\(name) failed (exit status \(status))."
             }
@@ -156,6 +181,7 @@ enum HarborVault {
         switch state.state {
         case "migrating": return .migrating
         case "active": return .active(unlocked: isUnlocked(layout))
+        case "disabling": return .turningOff
         default: return .unreadable
         }
     }
@@ -668,8 +694,11 @@ enum HarborVault {
 
     /// What launch does before anything reads ~/.moe: finish or undo an interrupted
     /// move, carry out a pending request, erase a plain copy left behind, then unlock.
+    /// A pending turn-off runs once the vault is unlocked; one that can't be unlocked
+    /// (no key, say) leaves the request for a later launch that opens it.
     static func prepareAtLaunch(_ layout: Layout = .standard, keys: KeyStore = KeychainKeyStore()) throws {
         if readState(layout)?.state == "migrating" { try rollBack(layout, keys: keys) }
+        if readState(layout)?.state == "disabling" { try resumeTurnOff(layout, keys: keys) }
         if isRequested(layout) {
             try? FileManager.default.removeItem(at: layout.requestFile)
             if !FileManager.default.fileExists(atPath: layout.stateFile.path),
@@ -694,6 +723,26 @@ enum HarborVault {
         }
         try unlockIfNeeded(layout, keys: keys)
         eraseLeftoverPlainCopy(layout)
+        if isTurnOffRequested(layout) {
+            try? FileManager.default.removeItem(at: layout.turnOffRequestFile)
+            if readState(layout)?.state == "active" {
+                do {
+                    try disable(layout, keys: keys)
+                    noteProblem(nil, layout)
+                } catch {
+                    NSLog("%@", "Harbor vault: turning off failed: \(error)")
+                    // disable's own undo may not have finished: tried once more here, and what
+                    // stops it is what launch shows, with Try Again.
+                    if !(error is SimulatedCrash), readState(layout)?.state == "disabling" {
+                        try resumeTurnOff(layout, keys: keys)
+                    }
+                    noteProblem("Harbor couldn't turn off its vault: \(plainWords(error)) Your data is still in "
+                                + "the vault.", layout)
+                }
+                // Back to a working vault after a refusal or an undo: open again if it was closed.
+                try unlockIfNeeded(layout, keys: keys)
+            }
+        }
     }
 
     /// An error as one plain sentence ending in a full stop: the vault's own failures say
@@ -856,12 +905,13 @@ enum HarborVault {
         eraseLeftoverPlainCopy(layout)
     }
 
-    /// Erases the plain copy once the vault is active. Retried at each launch until it works.
+    /// Erases the plain copy once the vault is active: the one turning on moved in, or the
+    /// one a turn-off that was undone had made. Retried at each launch until it works.
     static func eraseLeftoverPlainCopy(_ layout: Layout) {
         guard var state = readState(layout), state.state == "active", state.erase_pending == true else { return }
         let manager = FileManager.default
-        if manager.fileExists(atPath: layout.staging.path) {
-            guard (try? manager.removeItem(at: layout.staging)) != nil else { return }
+        for plain in [layout.staging, layout.returning] where present(plain) {
+            guard (try? manager.removeItem(at: plain)) != nil else { return }
         }
         state.erase_pending = nil
         try? writeState(state, layout)
@@ -1011,13 +1061,257 @@ enum HarborVault {
         try? manager.removeItem(at: layout.stateFile)
     }
 
+    // MARK: Turning the vault off
+
+    /// Settings › Privacy asks to turn the vault off; the next launch moves the data back
+    /// out, before the service starts.
+    static func requestTurnOff(_ layout: Layout = .standard) throws {
+        try ensureSupport(layout)
+        try Data().write(to: layout.turnOffRequestFile)
+    }
+
+    static func isTurnOffRequested(_ layout: Layout = .standard) -> Bool {
+        FileManager.default.fileExists(atPath: layout.turnOffRequestFile.path)
+    }
+
+    static let turnOffLockedReason = "Harbor's vault is locked, so it can't be turned off. Open Harbor with the "
+        + "vault's key, or its recovery key, first."
+    static let turnOffEngineReason = "An engine Harbor can't stop is still using the vault. Quit it, and turn "
+        + "the vault off again."
+    static let turnOffBusyReason = "Something is still using ~/.moe, so Harbor couldn't close its vault. Quit "
+        + "it, and turn the vault off again."
+    static let turnOffOlderLayoutReason = "Harbor is still moving the engine's settings into the vault. Open "
+        + "Harbor once more, then turn the vault off."
+
+    /// What Settings shows after a turn-off cut short whose plain copy disappeared once the
+    /// vault was closed: the vault, untouched since it was copied, simply stays on.
+    static let turnOffLostCopyProblem = "Harbor's vault is still on. Turning it off was interrupted, and the "
+        + "unencrypted copy it was putting back was gone, so your data stays in the vault."
+
+    /// Whether a folder holds anything but Finder's .DS_Store (service/vault._holds_models);
+    /// one that can't be read counts as full, anything but a real folder as holding itself.
+    static func holdsAnything(_ url: URL) -> Bool {
+        guard present(url) else { return false }
+        guard folderInode(url) != nil else { return true }
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: url.path) else { return true }
+        return names.contains { $0 != ".DS_Store" }
+    }
+
+    /// Free bytes on the disk that holds this folder; injectable for tests.
+    static var freeSpace: (URL) -> Int64? = { url in
+        ((try? FileManager.default.attributesOfFileSystem(forPath: url.path))?[.systemFreeSize] as? NSNumber)?
+            .int64Value
+    }
+
+    /// Moves the data out of the vault into a plain ~/.moe and deletes the image and key.
+    /// The service must not be running. Refused, with nothing changed, while the vault is
+    /// locked, while an engine runs from it, without the space for a plain copy, or when the
+    /// engine's state isn't where a vault-less Harbor keeps it. Each step is recorded first
+    /// (state "disabling"), so a crash anywhere returns to the working vault (before
+    /// "detached") or finishes with the verified plain copy (from "detached" on); any failure
+    /// does the same at once. The image and key are deleted only once the plain copy, checked
+    /// file by file against the mounted volume, is ~/.moe.
+    static func disable(_ layout: Layout, keys: KeyStore, engineRoot: URL? = HarborVault.bundledEngineRoot) throws {
+        let manager = FileManager.default
+        guard readState(layout)?.state == "active" else { throw Failure.unavailable("Harbor's vault isn't on.") }
+        guard isUnlocked(layout) else { throw Failure.unavailable(turnOffLockedReason) }
+        eraseLeftoverPlainCopy(layout)
+        guard var state = readState(layout), state.erase_pending != true, !present(layout.staging) else {
+            throw Failure.unavailable("A plain copy from turning the vault on is still at \(layout.staging.path). "
+                                      + "Delete it, and turn the vault off again.")
+        }
+        guard !present(layout.returning) else {
+            throw Failure.unavailable("A plain copy from an earlier try is still at \(layout.returning.path). "
+                                      + "Delete it, and turn the vault off again.")
+        }
+        // The engine keeps its log and prompt cache open in the vault and reads its models from
+        // the folder outside, which move back: one still running is stopped as at quit.
+        guard stopLeftoverEngine(layout, engineRoot: engineRoot) else { throw Failure.unavailable(turnOffEngineReason) }
+        let engineInside = layout.home.appendingPathComponent("engine")
+        let modelsInside = engineInside.appendingPathComponent("models")
+        let modelsOutside = layout.engine.appendingPathComponent("models")
+        // An older Harbor's engine state that hasn't moved in yet is what the engine uses
+        // (service/vault.engine_dir): a vault-less Harbor would never find it.
+        if !present(engineInside), engineState.contains(where: { present(layout.engine.appendingPathComponent($0)) }) {
+            throw Failure.unavailable(turnOffOlderLayoutReason)
+        }
+        // Two model folders are never merged.
+        let modelsBack = holdsAnything(modelsOutside)
+        if modelsBack, holdsAnything(modelsInside) {
+            throw Failure.unavailable("Harbor's models are in two places, ~/.moe/engine/models and "
+                                      + "\(modelsOutside.path). Keep one, and turn the vault off again.")
+        }
+        removeStaleSockets(engineInside.appendingPathComponent("tmp"))
+        // ditto would wait on a pipe forever. The volume's own folders are never opened.
+        if let special = try firstSpecialEntry(layout.home, skipping: volumeHousekeeping) {
+            throw Failure.unavailable("~/.moe/\(special) is a pipe, socket or device, which can't move out of "
+                                      + "the vault. Quit what made it, remove it, and turn the vault off again.")
+        }
+        // The plain copy sits beside the image until the image is deleted; the models move by
+        // a rename on the same disk.
+        let bytes = try treeSize(layout.home, skipping: [], leavingOutAtRoot: volumeHousekeeping)
+        if let free = freeSpace(layout.home.deletingLastPathComponent()), free < bytes + 512 * 1024 * 1024 {
+            throw Failure.notEnoughSpaceToTurnOff
+        }
+
+        state.state = "disabling"
+        state.step = nil
+        state.models_back = modelsBack ? true : nil
+        state.rollback_from = nil
+        state.plain_copy_inode = nil
+        func record(_ step: String) throws {
+            state.step = step
+            try writeState(state, layout)
+            if crashAfterStep == step { throw SimulatedCrash() }
+        }
+        do {
+            try record("copying-out")
+            try manager.createDirectory(at: layout.returning, withIntermediateDirectories: false,
+                                        attributes: [.posixPermissions: 0o700])
+            _ = chmod(layout.returning.path, 0o700)
+            try copyOut(layout)
+            try verifySameTree(layout.home, layout.returning, leavingOutOfOriginal: volumeHousekeeping,
+                               leavingOutOfCopy: [])
+            try verifySameModes(layout.home, layout.returning, leavingOutOfOriginal: volumeHousekeeping)
+            sync()
+            try record("copied-out")
+            for mark in vaultOnlyMarks where present(layout.returning.appendingPathComponent(mark)) {
+                try manager.removeItem(at: layout.returning.appendingPathComponent(mark))
+            }
+            try record("cleaned")
+            if modelsBack {
+                try record("models-moving")
+                let target = layout.returning.appendingPathComponent("engine/models")
+                // Only an empty folder can be there (checked above): the models take its place.
+                if present(target) { try manager.removeItem(at: target) }
+                try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                            attributes: [.posixPermissions: 0o700])
+                try manager.moveItem(at: modelsOutside, to: target)   // a rename: same disk
+                try record("models-back")
+            }
+            guard detach(layout) else { throw Failure.unavailable(turnOffBusyReason) }
+            // A rename keeps the folder's inode number: a launch after a cut can tell the plain
+            // copy in ~/.moe from the bare mount point.
+            state.plain_copy_inode = folderInode(layout.returning)
+            try record("detached")
+            try putPlainCopyInPlace(layout)
+            try record("in-place")
+        } catch let crash as SimulatedCrash {
+            throw crash
+        } catch {
+            try? resumeTurnOff(layout, keys: keys)
+            if case Failure.verifyFailed(let path) = error {
+                throw Failure.unavailable("The copy taken out of the vault didn't match it (\(path)); nothing was deleted.")
+            }
+            throw error
+        }
+        try finishTurnOff(layout, keys: keys)
+    }
+
+    /// Copies every entry at the volume's root but its housekeeping into the plain copy, links
+    /// as links, files and folders with ditto (modes, times and extended attributes kept).
+    private static func copyOut(_ layout: Layout) throws {
+        let manager = FileManager.default
+        for name in try manager.contentsOfDirectory(atPath: layout.home.path).sorted()
+        where !volumeHousekeeping.contains(name) {
+            let source = layout.home.appendingPathComponent(name)
+            let target = layout.returning.appendingPathComponent(name)
+            var info = stat()
+            guard lstat(source.path, &info) == 0 else { throw Failure.verifyFailed(name) }
+            if info.st_mode & S_IFMT == S_IFLNK {
+                try manager.createSymbolicLink(atPath: target.path,
+                                               withDestinationPath: manager.destinationOfSymbolicLink(atPath: source.path))
+                continue
+            }
+            let (status, _) = runTool("/usr/bin/ditto", [source.path, target.path], nil)
+            guard status == 0 else { throw Failure.tool("ditto", status) }
+            _ = chmod(target.path, info.st_mode & 0o7777)
+        }
+    }
+
+    /// The verified plain copy becomes ~/.moe: the vault is closed, and only its bare mount
+    /// point may be in the way, never data.
+    private static func putPlainCopyInPlace(_ layout: Layout) throws {
+        let manager = FileManager.default
+        if mountedOn(layout.home), !detach(layout) { throw Failure.unavailable(turnOffBusyReason) }
+        if present(layout.home) {
+            guard folderInode(layout.home) != nil,
+                  (try manager.contentsOfDirectory(atPath: layout.home.path)).filter({ $0 != ".DS_Store" }).isEmpty
+            else { throw Failure.strayData }
+            try manager.removeItem(at: layout.home)
+        }
+        try manager.moveItem(at: layout.returning, to: layout.home)
+        fsyncPath(layout.home.deletingLastPathComponent())
+    }
+
+    /// The plain copy is ~/.moe: the image and key go, then the record, so the vault is off.
+    /// The folder outside held only the models; with them back, it goes too if it is empty.
+    private static func finishTurnOff(_ layout: Layout, keys: KeyStore) throws {
+        let manager = FileManager.default
+        if present(layout.bundle) { try manager.removeItem(at: layout.bundle) }
+        do { try keys.remove() } catch { NSLog("%@", "Harbor vault: the key couldn't be removed: \(error)") }
+        let modelsOutside = layout.engine.appendingPathComponent("models")
+        if folderInode(modelsOutside) != nil, !holdsAnything(modelsOutside) { try? manager.removeItem(at: modelsOutside) }
+        _ = rmdir(layout.engine.path)   // only when nothing is left in it
+        try manager.removeItem(at: layout.stateFile)
+        fsyncPath(layout.support)
+        try? manager.removeItem(at: layout.turnOffRequestFile)
+    }
+
+    /// A turn-off cut short (a crash, power lost) or that failed. Before the vault was closed
+    /// ("detached"), the vault is the copy that counts: the models go back outside, the plain
+    /// copy is erased and the vault is on again. From then on the verified plain copy
+    /// becomes ~/.moe and the image and key go; if that copy has disappeared, the vault,
+    /// untouched since it was copied, stays on and Settings says so.
+    static func resumeTurnOff(_ layout: Layout, keys: KeyStore) throws {
+        guard var state = readState(layout), state.state == "disabling" else { return }
+        switch state.step {
+        case "in-place":
+            try finishTurnOff(layout, keys: keys)
+        case "detached":
+            if present(layout.returning) {
+                try putPlainCopyInPlace(layout)
+            } else if !plainCopyIsBack(layout, state) {
+                try turnBackOn(state, layout)
+                noteProblem(turnOffLostCopyProblem, layout)
+                return
+            }
+            state.step = "in-place"
+            try writeState(state, layout)
+            try finishTurnOff(layout, keys: keys)
+        default:
+            let modelsBack = layout.returning.appendingPathComponent("engine/models")
+            let modelsOutside = layout.engine.appendingPathComponent("models")
+            // Only models that came from outside go back there; a copy of the vault's own stays.
+            if state.models_back == true, present(modelsBack), !present(modelsOutside) {
+                try FileManager.default.createDirectory(at: layout.engine, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+                try FileManager.default.moveItem(at: modelsBack, to: modelsOutside)
+            }
+            try turnBackOn(state, layout)
+            eraseLeftoverPlainCopy(layout)
+        }
+    }
+
+    /// The vault is on again, as before the turn-off; a plain copy left beside it is erased.
+    private static func turnBackOn(_ state: State, _ layout: Layout) throws {
+        var state = state
+        state.state = "active"
+        state.step = nil
+        state.models_back = nil
+        state.plain_copy_inode = nil
+        state.erase_pending = present(layout.returning) ? true : nil
+        try writeState(state, layout)
+    }
+
     // MARK: Verification
 
     /// Bytes under a folder, not following links, leaving out the entries named in
-    /// `skipping` and everything under them (paths relative to the folder).
-    static func treeSize(_ root: URL, skipping: Set<String>) throws -> Int64 {
+    /// `skipping` and everything under them (paths relative to the folder), and, unopened,
+    /// those named in `leavingOutAtRoot` at its root (listTree).
+    static func treeSize(_ root: URL, skipping: Set<String>, leavingOutAtRoot: Set<String> = []) throws -> Int64 {
         var total: Int64 = 0
-        for (relative, entry) in try listTree(root) {
+        for (relative, entry) in try listTree(root, leavingOutAtRoot: leavingOutAtRoot) {
             if skipping.contains(where: { relative == $0 || relative.hasPrefix($0 + "/") }) { continue }
             if case .file(let size, _) = entry { total += size }
         }
@@ -1136,11 +1430,14 @@ enum HarborVault {
     }
 
     /// Every directory, link and file of the original is in the copy, with the same
-    /// content (SHA-256); the copy has nothing else apart from volume housekeeping.
-    static func verifySameTree(_ original: URL, _ copy: URL) throws {
-        let source = try listTree(original)
+    /// content (SHA-256); the copy has nothing else apart from volume housekeeping. Turning
+    /// the vault on copies into the volume; turning it off copies out of it, so its
+    /// housekeeping is left out of the original instead.
+    static func verifySameTree(_ original: URL, _ copy: URL, leavingOutOfOriginal: Set<String> = [],
+                               leavingOutOfCopy: Set<String> = volumeHousekeeping) throws {
+        let source = try listTree(original, leavingOutAtRoot: leavingOutOfOriginal)
         // Left out before they are opened, not after: the volume's own folders are root's.
-        let target = try listTree(copy, leavingOutAtRoot: volumeHousekeeping)
+        let target = try listTree(copy, leavingOutAtRoot: leavingOutOfCopy)
         for (relative, entry) in source {
             guard let other = target[relative], other == entry else { throw Failure.verifyFailed(relative) }
             if case .file(_, let a) = entry, case .file(_, let b) = other {
@@ -1148,6 +1445,18 @@ enum HarborVault {
             }
         }
         if let extra = Set(target.keys).subtracting(source.keys).first { throw Failure.verifyFailed(extra) }
+    }
+
+    /// Every folder and file of the original has the same permission bits in the copy, so a
+    /// private file stays private (a link has none of its own).
+    static func verifySameModes(_ original: URL, _ copy: URL, leavingOutOfOriginal: Set<String> = []) throws {
+        for (relative, entry) in try listTree(original, leavingOutAtRoot: leavingOutOfOriginal) {
+            if case .link = entry { continue }
+            var mine = stat(), theirs = stat()
+            guard lstat(original.appendingPathComponent(relative).path, &mine) == 0,
+                  lstat(copy.appendingPathComponent(relative).path, &theirs) == 0,
+                  mine.st_mode & 0o7777 == theirs.st_mode & 0o7777 else { throw Failure.verifyFailed(relative) }
+        }
     }
 
     private static func fullFsync(_ url: URL) {
