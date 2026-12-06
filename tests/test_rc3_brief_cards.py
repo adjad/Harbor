@@ -134,3 +134,16 @@ def test_a_to_do_cards_failed_done_or_add_to_day_says_so():
     assert card.count("today: today); model.onResize() }") >= 3
     change = _body(CARDS, "private func changeTodo(_ todo: ProactiveTodo, body: [String: Any], today: TodayModel")
     assert "todoErrors[todo.id] = outcome.message.isEmpty" in change and "catch { todoErrors[todo.id] =" in change
+
+
+def test_a_planner_task_checked_off_while_day_saves_is_not_called_unsaved():
+    """TodayModel.mutate sends nothing while another Day change is saving, and its
+    false read as a failed save: Still to fit's Done (and the Brief's check) on a
+    task the planner couldn't place showed "That didn't save." although nothing was sent."""
+    complete = _body(CARDS, "func completePlanTask(_ taskID: String, key: String, today: TodayModel) async")
+    guard = complete[:complete.index("todoBusy.insert(key)")]
+    assert "!today.busy" in guard and "else { return }" in guard
+    assert 'todoErrors[key] = "That didn\'t save."' in complete
+    day = (ROOT / "app/Sources/HarborApp/NotchDayView.swift").read_text(encoding="utf-8")
+    done = day[day.index("NotchChrome.small(\"Done\") { Task { await proactive.completePlanTask(taskID, key: row.id, today: today) } }"):]
+    assert done[:done.index(".help(")].rstrip().endswith(".disabled(today.busy)")

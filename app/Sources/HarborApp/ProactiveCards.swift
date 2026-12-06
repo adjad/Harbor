@@ -373,9 +373,11 @@ final class ProactiveActions: ObservableObject {
     /// Check off a task the planner couldn't place, the way Day's own task list
     /// does (PATCH status done). Day's Still to fit and the Brief's to-dos both
     /// call this, so one check-off shows in both once the plan refreshes. `key`
-    /// is the row's id ("task:<id>").
+    /// is the row's id ("task:<id>"). While another Day change is saving, Day's
+    /// edit sends nothing: the tap does nothing rather than say it didn't save.
     func completePlanTask(_ taskID: String, key: String, today: TodayModel) async {
-        guard !todoBusy.contains(key), let task = today.currentPlan?.tasks.first(where: { $0.id == taskID }) else { return }
+        guard !todoBusy.contains(key), !today.busy,
+              let task = today.currentPlan?.tasks.first(where: { $0.id == taskID }) else { return }
         todoBusy.insert(key)
         defer { todoBusy.remove(key) }
         if await today.edit(task, values: ["status": "done"]) {

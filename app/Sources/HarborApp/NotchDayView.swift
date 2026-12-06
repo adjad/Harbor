@@ -897,6 +897,7 @@ struct NotchDayView: View {
                     ProgressView().controlSize(.small)
                 } else {
                     NotchChrome.small("Done") { Task { await proactive.completePlanTask(taskID, key: row.id, today: today) } }
+                        .disabled(today.busy)
                         .help("Check it off")
                         .accessibilityLabel("Check off \(row.title)")
                 }
