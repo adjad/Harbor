@@ -103,6 +103,11 @@ async def _pass(client: OMLXClient, resync: Callable[[], None] | None = None) ->
             # /unload aborts running requests, whoever's they are.
             if on_omlx_app and not await memory_saver.engine_idle(client):
                 continue
+            if on_omlx_app and (idle.in_flight(model) > 0 or idle.own_access_active(model)
+                                or idle.foreground_busy()):
+                # The activity read above is an HTTP round trip: a request that began
+                # during it is not one engine_idle saw, and /unload would abort it.
+                continue
             try:
                 await client.unload(model)
             except Exception:  # noqa: BLE001

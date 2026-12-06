@@ -406,6 +406,29 @@ def test_omlx_unloads_a_model_harbor_used_after_the_idle_minutes(on_omlx, monkey
     assert c.unloads == [EMBED]
 
 
+@pytest.mark.parametrize("start", ["generation", "own_access", "foreground"])
+def test_omlx_does_not_unload_when_a_request_starts_during_the_activity_read(
+        on_omlx, monkeypatch, start):
+    """engine_idle is an HTTP round trip: a request that begins during it is not the one
+    the timer checked, and /unload would abort it."""
+    c = FakeClient(loaded={EMBED})
+    _harbor_used(EMBED)
+    c.access[EMBED] = idle.own_access(EMBED) + 1
+    plain = c.engine_activity
+
+    async def starts_a_request():
+        if start == "generation":
+            idle.begin(EMBED)
+        elif start == "own_access":
+            monkeypatch.setattr(idle, "own_access_active", lambda model: True)
+        else:
+            idle.begin_foreground()
+        return await plain()
+    c.engine_activity = starts_a_request
+    passes(c, 1, monkeypatch)
+    assert c.unloads == []
+
+
 def test_omlx_keeps_a_model_harbor_used_recently(on_omlx, monkeypatch):
     c = FakeClient(loaded={EMBED})
     _harbor_used(EMBED, minutes_ago=2)
