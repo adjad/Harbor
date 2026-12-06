@@ -3483,6 +3483,9 @@ async def run_agent(
     tool_outcomes: list[tuple[str, object]] = []
     fresh_personal_evidence = False
     completed_effects: dict[str, str] = {}
+    # The words this turn's successful writes carried (a text's body, a
+    # reminder's title), for model_only.own_switch_claim.
+    written_this_turn: list[str] = []
     # Effects that succeeded (or were planned, in a dry run) this turn, keyed by
     # _effect_duplicate_key. A distinct second write runs; a repeat does not.
     effect_keys_done: set[str] = set()
@@ -3596,6 +3599,7 @@ async def run_agent(
         if outcome.status == "succeeded":
             if outcome.effect != "read" and args is not None:
                 completed_effects[_action_fingerprint(name, args)] = result
+                written_this_turn.extend(value for value in args.values() if isinstance(value, str))
             low = outcome.text.lower()
             for source, action, predicate, value in conditional_tools:
                 if source != name:
@@ -5442,7 +5446,7 @@ async def run_agent(
                 text = ASK_UNKNOWN_MESSAGE
             if ask_quality and not test_mode:
                 from service.model_only import OWN_SWITCH_ANSWER, own_switch_claim
-                if own_switch_claim(text):
+                if own_switch_claim(text, written=" ".join(written_this_turn)):
                     # "I've turned on Full access": no tool changes Harbor's own
                     # permissions or switches, so this is never true.
                     audit("ask_own_switch_claim", step=_step)

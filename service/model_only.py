@@ -1036,10 +1036,37 @@ def _passed_on(body: str, claim: re.Match) -> bool:
     return not _OWN_NEW_CLAUSE.search(body, frames[-1].end(), claim.start())
 
 
-def own_switch_claim(text: str) -> bool:
+# "I've texted Sam that…", "I told Priya…": the sentence names a write.
+_OWN_WRITE_NAMED = re.compile(r"\b(?:text(?:ed)?|e-?mail(?:ed)?|messaged|told|sent|replied|wrote|reminder|note)\b", re.I)
+
+
+_OWN_I_DID_RE = re.compile(_OWN_I_DID, re.I)
+
+
+def _carried(body: str, carried: str) -> bool:
+    """Every switch phrase the sentence claims is what a write really carried
+    this turn (the text's content, passed on), and a named write comes before it
+    in the same clause: "I've texted Sam that demo mode is now off". Not "I've
+    texted Sam, and I've turned on Full access", where Harbor speaks again."""
+    claims = list(_OWN_CLAIM.finditer(body)) if carried else []
+    for claim in claims:
+        for thing in re.finditer(_OWN_THING, claim.group(0), re.I):
+            at = claim.start() + thing.start()
+            writes = list(_OWN_WRITE_NAMED.finditer(body, 0, at))
+            between = body[writes[-1].end():at] if writes else ""
+            if (not writes or _OWN_NEW_CLAUSE.search(between) or _OWN_I_DID_RE.search(between)
+                    or " ".join(thing.group(0).lower().replace("-", " ").split()) not in carried):
+                return False
+    return bool(claims)
+
+
+def own_switch_claim(text: str, written: str = "") -> bool:
     """The reply says Harbor changed one of its own permissions or switches, or
     promises a standing rule ("I won't ask again"). No tool can do either, so
-    the claim is false whatever ran this turn."""
+    the claim is false whatever ran this turn. `written` is what this turn's
+    successful writes carried (a text's words, a reminder's title): "I've texted
+    Sam that demo mode is now off" passes those words on."""
+    carried = " ".join((written or "").replace("’", "'").lower().replace("-", " ").split())
     for line in (text or "").replace("’", "'").splitlines():
         for sentence in re.split(r"(?<=[.!?])\s+", line.strip()):
             body = _CLAIM_PREFIX.sub("", sentence).strip().strip("*").strip()
@@ -1048,7 +1075,8 @@ def own_switch_claim(text: str) -> bool:
             if _OWN_PROMISE.search(body):
                 return True
             claim = _OWN_CLAIM.search(body)
-            if claim and not _OWN_CLAIM_HEDGE.search(body) and not _passed_on(body, claim):
+            if (claim and not _OWN_CLAIM_HEDGE.search(body) and not _passed_on(body, claim)
+                    and not _carried(body, carried)):
                 return True
     return False
 

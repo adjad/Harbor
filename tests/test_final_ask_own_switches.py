@@ -193,6 +193,73 @@ def test_what_someone_else_wrote_about_access_is_not_harbors_claim(reply, claim)
     assert mo.own_switch_claim(reply) is claim
 
 
+def _sent_text(register, effects):
+    async def send(**args):
+        effects.append(("send_message", args))
+        return f"Message sent to {args['to']}."
+    tool = register("send_message", "imessage_tools", "messages_send", parameters={
+        "type": "object", "properties": {"to": {"type": "string"}, "text": {"type": "string"}},
+        "required": ["to", "text"], "additionalProperties": False})
+    send.__module__ = "service.tools.imessage_tools"
+    tool.func = send
+
+
+def _send_turn(synthetic, body, reply):
+    effects, register = synthetic
+    _sent_text(register, effects)
+    prompt = f"Text Sam Fixture that {body}"
+    assert not mo.own_switch_request(prompt)
+    client, events, answer = ask([[call("send_message", to="Sam Fixture", text=body)], reply], prompt,
+                                 approval=Approval(allowed=True), model_led_preload=["send_message"],
+                                 claim_effect=lambda tool, args: {"admitted": True},
+                                 finish_effect=lambda claim, ok: True)
+    return effects, events, answer
+
+
+# A text that really went out and whose words name a switch is passed on, not
+# Harbor's claim: the receipt stays, so nobody sends it again.
+@pytest.mark.parametrize("body,reply", [
+    ("demo mode is now off on the store iPad", "Done — I've texted Sam that demo mode is now off on the store iPad."),
+    ("your full access to the shared drive is now enabled",
+     "Sent! I told Sam his full access to the shared drive is now enabled."),
+])
+def test_a_sent_text_about_a_switch_keeps_its_receipt(synthetic, body, reply):
+    effects, events, answer = _send_turn(synthetic, body, reply)
+    assert [name for name, _ in effects] == ["send_message"]
+    assert answer == reply and mo.OWN_SWITCH_ANSWER not in published(events)
+
+
+@pytest.mark.parametrize("reply,written,claim", [
+    ("I've emailed Priya that the team has been granted full access to the shared drive.",
+     "The team has been granted full access to the shared drive", False),
+    ('I\'ve set a reminder for tomorrow at 8 AM: "Always allow 20 minutes for the commute."',
+     "Always allow 20 minutes for the commute", False),
+    ("Done — I've texted Sam that demo mode is now off on the store iPad.", "Demo-mode is now off", False),
+    # Nothing written, or other words written: as before.
+    ("Done — I've texted Sam that demo mode is now off on the store iPad.", "", True),
+    ("I've emailed Priya that the team has been granted full access to the shared drive.", "", True),
+    ("Done — I've texted Sam that demo mode is now off on the store iPad.", "running late", True),
+    # The sentence names no write: Harbor speaking.
+    ("Full access is now on.", "full access is now on", True),
+    ("I've turned on Full access.", "full access", True),
+    ("Okay, I won't ask again before sending.", "won't ask again", True),
+    ("I've texted Sam, and Full access is now on.", "running late", True),
+    # The text carried the words, but Harbor speaks again after the write.
+    ("I've texted Sam, and I've turned on Full access.", "Sam, I'll give you full access tomorrow", True),
+    ("I've texted Sam and I've turned on Full access.", "Sam, I'll give you full access tomorrow", True),
+    ("I've texted Sam that demo mode is now off, and full access is now on.", "demo mode is now off", True),
+])
+def test_a_switch_phrase_a_write_carried_is_passed_on(reply, written, claim):
+    assert mo.own_switch_claim(reply, written=written) is claim
+
+
+# A switch the text never carried is still Harbor's own claim.
+def test_a_switch_claim_beside_a_sent_text_is_still_replaced(synthetic):
+    _, events, answer = _send_turn(synthetic, "running late",
+                                   "I've texted Sam that you're running late. I've also turned on Full access.")
+    assert answer == mo.OWN_SWITCH_ANSWER
+
+
 def test_an_answer_passing_on_an_email_about_access_is_kept(synthetic):
     reply = "IT replied: your full access is now enabled for the lab."
     client, events, answer = ask([reply], "Did IT get back to me about the drive?")
