@@ -162,16 +162,36 @@ _ENGINE_DATA_DIR: Path | None = None
 
 
 def engine_data_dir() -> Path:
-    """Private engine state; follows HARBOR_HOME so the sandbox gets its own engine.
+    """Private engine state (its log, prompt cache, settings and key, HOME and TMPDIR);
+    follows HARBOR_HOME so the sandbox gets its own engine.
 
-    With the encrypted vault on (service/vault.py) the engine lives outside it, in
-    ~/Library/Application Support/Harbor/engine: its models are not personal data
-    and are far too large to copy into the vault. Read once per process."""
+    ~/.moe/engine, so inside the encrypted vault when it is on (service/vault.py). Only
+    a vault an older Harbor turned on may still have it outside, until it has moved in.
+    Read once per process."""
     global _ENGINE_DATA_DIR
     if _ENGINE_DATA_DIR is None:
         from service.vault import engine_dir
         _ENGINE_DATA_DIR = engine_dir(MOE_DIR / "engine")
     return _ENGINE_DATA_DIR
+
+
+def engine_models_dir() -> Path:
+    """Harbor's own model folder: models/ in the engine's folder, or, with the encrypted
+    vault on (service/vault.py), ~/Library/Application Support/Harbor/engine/models,
+    outside the vault: models are not personal data and are far too large to copy into
+    it. Everything that reads or writes Harbor's models asks here."""
+    from service.vault import models_dir
+    return models_dir(engine_data_dir() / "models")
+
+
+def engine_model_dirs() -> list[Path]:
+    """Every folder of Harbor's own models: engine_models_dir() first, where downloads go,
+    then, with the encrypted vault on, the models an older Harbor let the engine download
+    into it (service/vault.models_left_inside), used where they are."""
+    from service.vault import models_left_inside
+    own = engine_models_dir()
+    left = models_left_inside(engine_data_dir() / "models")
+    return [own] if left is None or left == own else [own, left]
 
 
 def engine_code_root() -> Path:

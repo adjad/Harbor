@@ -31,8 +31,9 @@ _operation_lock = asyncio.Lock()
 
 
 def _start_failed() -> str:
-    # The engine writes its log in its own data folder, which the encrypted vault moves
-    # out of ~/.moe; name that folder, with only the home prefix shortened to "~".
+    # The engine writes its log in its own data folder (~/.moe/engine, or outside ~/.moe on
+    # a Mac whose vault an older Harbor turned on); name that folder, with only the home
+    # prefix shortened to "~".
     try:
         log = mode.engine_data_dir() / "engine.log"
         try:
@@ -271,11 +272,36 @@ def models_dir():
     the first of the engine's model_dirs, which manager.engine_settings makes Harbor's own
     layout.models_dir (tests/test_engine_downloads.py pins this against oMLX's source)."""
     layout = getattr(runtime._manager, "layout", None)
-    return layout.models_dir if layout is not None else mode.engine_data_dir() / "models"
+    return layout.models_dir if layout is not None else mode.engine_models_dir()
+
+
+def _other_model_dirs() -> list:
+    """Harbor's own model folders after the one downloads go to: with the encrypted vault
+    on, the models an older Harbor let the engine download into it (mode.engine_model_dirs)."""
+    layout = getattr(runtime._manager, "layout", None)
+    folders = getattr(layout, "model_folders", None) if layout is not None else mode.engine_model_dirs()
+    return list(folders[1:]) if folders else []
+
+
+def _located(model: "catalog.CatalogModel") -> tuple:
+    """(Harbor's models folder holding this catalogue model, the model's folder): where
+    downloads go, unless only one of _other_model_dirs already has a usable copy. A copy
+    there is checked where it is, so it is never downloaded again. One that is incomplete
+    or differs (by the cached check: never hashed here) is not used: the check, Retry's
+    deletion plan and the download then all mean the download folder, so a fresh copy
+    lands there and nothing in the other folder is deleted."""
+    from service.setup.local_models import verify_download
+    root = models_dir()
+    if not (root / model.repo).is_dir():
+        for other in _other_model_dirs():
+            folder = other / model.repo
+            if folder.is_dir() and verify_download(folder, model, cached_only=True) is None:
+                return other, folder
+    return root, root / model.repo
 
 
 def _model_folder(model: "catalog.CatalogModel"):
-    return models_dir() / model.repo
+    return _located(model)[1]
 
 
 def check_failed(model_id: str, *, cached_only: bool = False) -> str | None:
@@ -335,8 +361,7 @@ def _check_finished(tasks) -> list:
 def _contained_folder(model: "catalog.CatalogModel"):
     """The catalogue folder, only when nothing between the engine's models folder and it is
     a symlink (so a deletion can't reach another model's files); else None."""
-    root = models_dir()
-    folder = _model_folder(model)
+    root, folder = _located(model)
     try:
         if not folder.is_dir():
             return None

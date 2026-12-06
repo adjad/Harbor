@@ -17,9 +17,10 @@ import Security
 /// attack on AES-256 (Grover) leaves about 128-bit security, which NIST counts as
 /// quantum-safe; there is no key exchange or signature for Shor's algorithm to break.
 ///
-/// The bundled engine's data (tens of GB of models) is not personal and stays
-/// outside, in ~/Library/Application Support/Harbor/engine; the service finds it
-/// through the state file (service/vault.py).
+/// The bundled engine's models (tens of GB) are not personal and stay outside, in
+/// ~/Library/Application Support/Harbor/engine/models; the service finds them through
+/// the state file (service/vault.py). Everything else the engine keeps (its log, prompt
+/// cache, settings and key, HOME and TMPDIR) stays in ~/.moe/engine, inside the vault.
 ///
 /// Turning the vault on moves the existing data in and then erases the plain copy.
 /// Every step is recorded in the state file first, so a crash part way rolls back
@@ -34,7 +35,7 @@ enum HarborVault {
         let home: URL
         /// ~/Library/Application Support/Harbor/Vault: the image and the state file.
         let support: URL
-        /// Where the engine's data lives while the vault is on.
+        /// The engine folder outside the vault: its models/ live here while the vault is on.
         let engine: URL
 
         var bundle: URL { support.appendingPathComponent("Harbor.sparsebundle") }
@@ -57,11 +58,20 @@ enum HarborVault {
     static let volumeName = "Harbor Vault"
     /// A sparse bundle only takes the space its files use; this is a ceiling.
     static let maximumSize = "256g"
-    /// Entries macOS itself puts at the root of a volume; never part of a comparison.
+    /// Entries macOS itself puts at the root of a volume, and Harbor's own two there; never
+    /// part of a comparison, and never opened: macOS makes some of them (.Spotlight-V100,
+    /// .fseventsd, .Trashes) for root alone, so listing one fails with "permission denied".
     static let volumeHousekeeping: Set<String> = [
         marker, ".metadata_never_index", ".fseventsd", ".Spotlight-V100", ".Trashes", ".TemporaryItems",
         ".DocumentRevisions-V100",
     ]
+    /// What the bundled engine writes in ~/.moe/engine (service/vault.py ENGINE_STATE): its
+    /// settings and prompt cache, HOME, TMPDIR and log. Moved into the vault only as real
+    /// folders and files.
+    static let engineStateHeld = ["base", "home", "tmp", "engine.log", "engine.log.1"]
+    /// Never links when the vault turns on: those, and the engine's prompt cache and logs in
+    /// base/, or the engine would go on writing them in plain files wherever a link points.
+    static let engineLinksRefused = engineStateHeld + ["base/cache", "base/logs"]
 
     // MARK: State
 
@@ -72,13 +82,22 @@ enum HarborVault {
         var step: String?
         var bundle: String
         var mountpoint: String
-        /// Where the engine data now lives, once it was moved out of ~/.moe.
+        /// The engine folder outside the vault, once the models were moved there.
         var engine: String?
         /// The plain copy is still on disk and must be erased.
         var erase_pending: Bool?
         /// This move-in made the Keychain key, so undoing it removes the key; a key that
         /// was there already is never removed.
         var key_created: Bool?
+        /// True in a record this build writes: only ~/.moe/engine/models moves out. Absent
+        /// in a record an older Harbor wrote, whose move-in took the whole engine folder.
+        var models_only: Bool?
+        /// While rolling back ("rolling-back"): the step the move-in had reached.
+        var rollback_from: String?
+        /// While rolling back: the inode number of the plain copy's folder as it waited at
+        /// ~/.moe-vault-migrating. A rename keeps it, so ~/.moe carries it only once that
+        /// copy is back (plainCopyIsBack).
+        var plain_copy_inode: UInt64?
     }
 
     enum Status: Equatable {
@@ -91,6 +110,10 @@ enum HarborVault {
     enum Failure: Error, Equatable, CustomStringConvertible {
         case unavailable(String)
         case keyMissing
+        /// The key may be in the login keychain but couldn't be read: the password prompt was
+        /// denied or cancelled, or the keychain is locked or no longer opens with the login
+        /// password (after a password reset, say).
+        case keyUnreadable(OSStatus)
         case wrongKey
         case strayData
         case notEnoughSpace
@@ -101,12 +124,24 @@ enum HarborVault {
             switch self {
             case .unavailable(let why): return why
             case .keyMissing: return "The vault's key isn't in this Mac's Keychain."
+            case .keyUnreadable(let status):
+                return "Harbor couldn't read its vault key from your login keychain (\(status))."
             case .wrongKey: return "That key doesn't open Harbor's vault."
             case .strayData: return "Files appeared in ~/.moe while the vault was locked; Harbor left them untouched."
             case .notEnoughSpace: return "There isn't enough free disk space to move Harbor's data into the vault."
             case .verifyFailed(let path): return "The copy inside the vault didn't match the original (\(path)); nothing was erased."
             case .tool(let name, let status): return "\(name) failed (exit status \(status))."
             }
+        }
+    }
+
+    /// Whether the recovery key can open the vault after this failure: its key isn't in the
+    /// Keychain, can't be read from it, or didn't open the vault.
+    static func recoveryHelps(_ error: Error) -> Bool {
+        guard let failure = error as? Failure else { return false }
+        switch failure {
+        case .keyMissing, .keyUnreadable(_), .wrongKey: return true
+        default: return false
         }
     }
 
@@ -169,48 +204,158 @@ enum HarborVault {
         func remove() throws
     }
 
-    /// The login Keychain's data-protection side, readable after the first unlock
-    /// following a restart, so Harbor's background work runs without a prompt. Not
-    /// synchronized to iCloud.
+    /// The file-based login keychain, where StudyCredentialStore and BackendCredentials
+    /// keep Harbor's other keys, with an access list that trusts Harbor itself. Never
+    /// synchronized. The data-protection keychain needs a keychain entitlement, which an
+    /// ad-hoc-signed Harbor doesn't have: it refuses every call (errSecMissingEntitlement).
+    /// A key an earlier build kept there is still read and copied into the login keychain,
+    /// so a build without the entitlement finds it too; it is never removed from there.
+    /// A key in the login keychain that can't be read throws keyUnreadable, so launch can
+    /// offer the recovery key; any answer but a key from the old place means no key there.
     struct KeychainKeyStore: KeyStore {
         static let service = "com.harbor.assistant.vault"
         static let account = "vault-key-v1"
+        static let label = "Harbor vault key"
+        /// errSecMissingEntitlement: the data-protection keychain refuses a build that has no
+        /// keychain entitlement.
+        static let missingEntitlement: OSStatus = -34018
 
-        private var base: [String: Any] {
-            [kSecClass as String: kSecClassGenericPassword,
-             kSecAttrService as String: Self.service, kSecAttrAccount as String: Self.account,
-             kSecAttrSynchronizable as String: false, kSecUseDataProtectionKeychain as String: true]
+        enum Location {
+            /// The file-based login keychain: where the key is saved.
+            case login
+            /// The data-protection keychain, where an earlier build saved it: only read.
+            case dataProtection
+        }
+
+        /// The item's query in one place. Pure (no Keychain call), so its shape is checked.
+        static func query(_ location: Location) -> [String: Any] {
+            var base: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                       kSecAttrService as String: service, kSecAttrAccount as String: account]
+            if location == .dataProtection {
+                base[kSecAttrSynchronizable as String] = false
+                base[kSecUseDataProtectionKeychain as String] = true
+            }
+            return base
+        }
+
+        /// What a lookup's answer means.
+        enum Lookup: Equatable {
+            case found
+            /// No key in this place.
+            case absent
+            /// A key may be there but couldn't be read.
+            case unreadable
+        }
+
+        /// A lookup's status, by place. Pure (no Keychain call), so it is checked. In the login
+        /// keychain anything but "not found" may hide the key: a denied or cancelled prompt, a
+        /// locked keychain. The old place is only a fallback, and a build without the entitlement
+        /// is refused there rather than told: any answer but a key means no key there, so a
+        /// missing key still brings up the recovery prompt.
+        static func lookup(_ status: OSStatus, at location: Location) -> Lookup {
+            if status == errSecSuccess { return .found }
+            if status == errSecItemNotFound { return .absent }
+            return location == .login ? .unreadable : .absent
+        }
+
+        /// A new item: the key and its label, never synchronized, in the login keychain.
+        /// save adds the access list (that needs a Keychain call).
+        static func item(_ key: Data) -> [String: Any] {
+            var fields = Self.query(.login)
+            fields[kSecValueData as String] = key
+            fields[kSecAttrLabel as String] = label
+            fields[kSecAttrSynchronizable as String] = false
+            return fields
         }
 
         func load() throws -> Data? {
-            var query = base
-            query[kSecReturnData as String] = true
-            query[kSecMatchLimit as String] = kSecMatchLimitOne
-            var result: CFTypeRef?
-            let status = SecItemCopyMatching(query as CFDictionary, &result)
-            if status == errSecItemNotFound { return nil }
-            guard status == errSecSuccess, let data = result as? Data else {
-                throw Failure.unavailable("Harbor couldn't read its vault key from the Keychain (\(status)).")
-            }
-            return data
+            if let key = try Self.readLogin() { return key }
+            guard let key = Self.readOldPlace() else { return nil }
+            // Read with the entitlement: a copy in the login keychain keeps it for a later
+            // build without one. A failed copy changes nothing; the old item stays.
+            try? save(key)
+            return key
         }
 
+        /// The item's lookup in one place: its status and the key's bytes, if any.
+        private static func copy(_ location: Location) -> (OSStatus, Data?) {
+            var search = Self.query(location)
+            search[kSecReturnData as String] = true
+            search[kSecMatchLimit as String] = kSecMatchLimitOne
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(search as CFDictionary, &result)
+            return (status, result as? Data)
+        }
+
+        /// The login keychain's item. One that is there but can't be read throws keyUnreadable.
+        private static func readLogin() throws -> Data? {
+            let (status, data) = Self.copy(.login)
+            switch Self.lookup(status, at: .login) {
+            case .found:
+                guard let data else { throw Failure.keyUnreadable(status) }
+                return data
+            case .absent:
+                return nil
+            case .unreadable:
+                throw Failure.keyUnreadable(status)
+            }
+        }
+
+        /// The item an earlier build saved in the data-protection keychain. Anything but a key
+        /// read there counts as no key, and a status other than "not found" is logged.
+        private static func readOldPlace() -> Data? {
+            let (status, data) = Self.copy(.dataProtection)
+            if Self.lookup(status, at: .dataProtection) == .found, let data { return data }
+            if status != errSecItemNotFound {
+                NSLog("%@", "Harbor vault: no key read from the data-protection keychain (status \(status))")
+            }
+            return nil
+        }
+
+        /// Trusts Harbor itself, so its own reads never ask. Nothing else is trusted: the key
+        /// opens all of Harbor's data, so another program asking for it gets a prompt.
+        private static func access() throws -> SecAccess {
+            var me: SecTrustedApplication?
+            guard SecTrustedApplicationCreateFromPath(nil, &me) == errSecSuccess, let me else {
+                throw Failure.unavailable("Harbor couldn't save its vault key in the Keychain.")
+            }
+            let trusted: [SecTrustedApplication] = [me]
+            var access: SecAccess?
+            guard SecAccessCreate(label as CFString, trusted as CFArray, &access) == errSecSuccess,
+                  let access else {
+                throw Failure.unavailable("Harbor couldn't save its vault key in the Keychain.")
+            }
+            return access
+        }
+
+        /// An item already there (one the recovery key replaces, say) is deleted and added again,
+        /// never updated: an update keeps that item's access list, which may trust an earlier
+        /// build or, if planted, every app. Every caller still holds the key it saves, so an add
+        /// that fails after the delete throws like any other failed save: enable rolls back
+        /// before anything is encrypted (it reads a new key back first), the recovery key keeps
+        /// the vault open for this run only, and a copy from the old place leaves that one there.
         func save(_ key: Data) throws {
-            var item = base
-            item[kSecValueData as String] = key
-            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-            item[kSecAttrLabel as String] = "Harbor vault key"
-            var status = SecItemAdd(item as CFDictionary, nil)
+            var fields = Self.item(key)
+            fields[kSecAttrAccess as String] = try Self.access()
+            var status = SecItemAdd(fields as CFDictionary, nil)
             if status == errSecDuplicateItem {
-                status = SecItemUpdate(base as CFDictionary, [kSecValueData as String: key] as CFDictionary)
+                var replacement = Self.item(key)
+                replacement[kSecAttrAccess as String] = try Self.access()   // made before anything is deleted
+                let removed = SecItemDelete(Self.query(.login) as CFDictionary)
+                guard removed == errSecSuccess || removed == errSecItemNotFound else {
+                    throw Failure.unavailable("Harbor couldn't replace its vault key in the Keychain (\(removed)).")
+                }
+                status = SecItemAdd(replacement as CFDictionary, nil)
             }
             guard status == errSecSuccess else {
                 throw Failure.unavailable("Harbor couldn't save its vault key in the Keychain (\(status)).")
             }
         }
 
+        /// Only the login keychain's item, the one this build saved. A key in the old place
+        /// was there before, so a move-in never created it and never removes it.
         func remove() throws {
-            let status = SecItemDelete(base as CFDictionary)
+            let status = SecItemDelete(Self.query(.login) as CFDictionary)
             guard status == errSecSuccess || status == errSecItemNotFound else {
                 throw Failure.unavailable("Harbor couldn't remove its vault key (\(status)).")
             }
@@ -277,11 +422,16 @@ enum HarborVault {
     static let hdiutil = "/usr/bin/hdiutil"
 
     static func createImage(_ layout: Layout, key: Data) throws {
-        let (status, _) = runTool(hdiutil, ["create", "-quiet", "-type", "SPARSEBUNDLE", "-fs", "APFS",
-                                            "-encryption", "AES-256", "-stdinpass", "-size", maximumSize,
-                                            "-volname", volumeName, layout.bundle.path],
-                                  passphrase(key) + Data([0]))
-        guard status == 0 else { throw Failure.tool("hdiutil create", status) }
+        let (status, said) = runTool(hdiutil, ["create", "-quiet", "-type", "SPARSEBUNDLE", "-fs", "APFS",
+                                               "-encryption", "AES-256", "-stdinpass", "-size", maximumSize,
+                                               "-volname", volumeName, layout.bundle.path],
+                                     passphrase(key) + Data([0]))
+        guard status == 0 else {
+            // What hdiutil said goes to the log only; the passphrase is never in its output.
+            NSLog("%@", "Harbor vault: hdiutil create ended with \(status): "
+                  + said.trimmingCharacters(in: .whitespacesAndNewlines))
+            throw Failure.tool("hdiutil create", status)
+        }
     }
 
     static func attach(_ layout: Layout, key: Data) throws {
@@ -379,6 +529,130 @@ enum HarborVault {
         return detach(layout)
     }
 
+    /// What Settings shows after a quit that left the vault open.
+    static let stayedOpenProblem = "Harbor's vault stayed open after Harbor last quit, because something still "
+        + "used ~/.moe. macOS locks it at logout."
+
+    /// The app's quit, after the service has stopped: stops an engine that outlived it, then
+    /// locks. A vault that stays open (the detach is never forced) is noted for Settings
+    /// until a later quit locks it.
+    @discardableResult
+    static func lockAtQuit(_ layout: Layout = .standard) -> Bool {
+        guard readState(layout)?.state == "active" else { return true }
+        if mountedOn(layout.home) { stopLeftoverEngine(layout) }
+        let locked = detach(layout)
+        if !locked {
+            // One note is kept. The interrupted turn-on note stays until its recovery key
+            // has been shown, so a quit that cannot lock never replaces it.
+            if lastProblem(layout) != rollbackTurnedOnProblem { noteProblem(stayedOpenProblem, layout) }
+        } else if lastProblem(layout) == stayedOpenProblem {
+            noteProblem(nil, layout)
+        }
+        return locked
+    }
+
+    // MARK: The engine at quit
+
+    /// One process as engine.pid names it once the engine was identified
+    /// (service/engine/manager.py): its pid and the kernel's start time for it, which a
+    /// recycled pid never shares.
+    struct EngineRecord: Equatable {
+        let pid: Int32
+        let seconds: UInt64
+        let microseconds: UInt64
+    }
+
+    /// engine.pid's `<pid> <start seconds> <start microseconds>`. A bare pid, written for a
+    /// moment before the engine was identified, names no one process: nil, never acted on.
+    static func engineRecord(_ text: String) -> EngineRecord? {
+        let fields = text.split(whereSeparator: { $0.isWhitespace })
+        guard fields.count == 3, let pid = Int32(fields[0]), pid > 1,
+              let seconds = UInt64(fields[1]), let microseconds = UInt64(fields[2]) else { return nil }
+        return EngineRecord(pid: pid, seconds: seconds, microseconds: microseconds)
+    }
+
+    /// The record of a process running now, as the service writes it.
+    static func engineRecord(running pid: Int32) -> EngineRecord? {
+        guard let info = bsdInfo(pid) else { return nil }
+        return EngineRecord(pid: pid, seconds: info.pbi_start_tvsec, microseconds: info.pbi_start_tvusec)
+    }
+
+    private static func bsdInfo(_ pid: Int32) -> proc_bsdinfo? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard pid > 0, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return info
+    }
+
+    /// Whether that exact process still runs, as this user. A pid now used by another
+    /// process is not it, nor is one that has exited (a zombie: its files are closed).
+    static func isRunning(_ record: EngineRecord) -> Bool {
+        guard let info = bsdInfo(record.pid) else { return false }
+        let me = getuid()
+        return info.pbi_uid == me && info.pbi_ruid == me && info.pbi_svuid == me
+            && info.pbi_start_tvsec == record.seconds && info.pbi_start_tvusec == record.microseconds
+            && info.pbi_status != 5     // SZOMB
+    }
+
+    /// Orphaned to launchd, or a child of this app or of its own backend: never an engine
+    /// some other running process still owns (service/engine/manager.reap_orphan's rule).
+    private static func ownedHere(_ pid: Int32) -> Bool {
+        guard let parent = bsdInfo(pid).map({ Int32(bitPattern: $0.pbi_ppid) }) else { return false }
+        if parent == 1 || parent == getpid() { return true }
+        return bsdInfo(parent).map({ Int32(bitPattern: $0.pbi_ppid) }) == getpid()
+    }
+
+    /// Harbor's bundled engine, Harbor.app/Contents/Resources/engine: where every engine
+    /// Harbor launches runs from (service/engine/mode.engine_code_root).
+    static var bundledEngineRoot: URL? {
+        Bundle.main.resourceURL?.appendingPathComponent("engine")
+    }
+
+    /// Whether the kernel's record of the executable that process runs lies inside `root`.
+    /// The engine runs its own Python, engine/py/bin/python3, a file inside the engine
+    /// folder and never one reached through a link (service/inference/bundled_peer).
+    static func runsFrom(_ pid: Int32, under root: URL) -> Bool {
+        var buffer = [CChar](repeating: 0, count: 4096)
+        guard pid > 1, proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return false }
+        let path = String(cString: buffer)
+        let folder = canonicalPath(root)
+        // An empty or root folder would hold every path; a relative one names nothing.
+        guard path.hasPrefix("/"), folder.hasPrefix("/"), folder.count > 1 else { return false }
+        return canonicalPath(URL(fileURLWithPath: path)).hasPrefix(folder + "/")
+    }
+
+    /// Stops the engine Harbor launched if it outlived the service (a backend stopped by
+    /// force before its engine had finished stopping, say). The engine keeps its log and
+    /// prompt cache open in ~/.moe/engine, so while it runs the vault can't lock. Only the
+    /// process ~/.moe/engine/engine.pid names, proven by its kernel start time, and only
+    /// while it runs an executable inside `engineRoot`, Harbor's bundled engine: SIGTERM,
+    /// then SIGKILL after `grace` seconds. True once that engine is not running.
+    @discardableResult
+    static func stopLeftoverEngine(_ layout: Layout, grace: TimeInterval = 5,
+                                   engineRoot: URL? = HarborVault.bundledEngineRoot) -> Bool {
+        let file = layout.home.appendingPathComponent("engine/engine.pid")
+        guard let text = try? String(contentsOf: file, encoding: .utf8), let record = engineRecord(text),
+              isRunning(record) else { return true }
+        // engine.pid is in ~/.moe, which any program running as this person can write, and
+        // a Dock app's parent is launchd too: the process it names must run Harbor's engine.
+        guard ownedHere(record.pid), let engineRoot, runsFrom(record.pid, under: engineRoot) else { return false }
+        // Read again: what was just checked belongs to the recorded process, not to a pid
+        // reused since.
+        guard isRunning(record) else { return true }
+        func exited(within seconds: TimeInterval) -> Bool {
+            let deadline = Date().addingTimeInterval(seconds)
+            while isRunning(record) {
+                if Date() >= deadline { return false }
+                usleep(100_000)
+            }
+            return true
+        }
+        kill(record.pid, SIGTERM)
+        if exited(within: grace) { return true }
+        kill(record.pid, SIGKILL)
+        return exited(within: 1)
+    }
+
     // MARK: Turning the vault on
 
     /// Settings › Privacy asks for the vault; the next launch moves the data in,
@@ -404,12 +678,32 @@ enum HarborVault {
                     try enable(layout, keys: keys)
                     noteProblem(nil, layout)
                 } catch {
-                    noteProblem("Harbor couldn't turn on its vault: \(error). Your data is where it was.", layout)
+                    // The whole error, with its domain, code and path, only in the log.
+                    NSLog("%@", "Harbor vault: turning on failed: \(error)")
+                    // enable's own rollback may not have finished (the half-made vault couldn't
+                    // be closed, say). Never on with "your data is where it was" over a vault
+                    // that is still mounted and half made: tried once more here, and what stops
+                    // it is what launch shows, with Try Again.
+                    if !(error is SimulatedCrash), readState(layout)?.state == "migrating" {
+                        try rollBack(layout, keys: keys)
+                    }
+                    noteProblem("Harbor couldn't turn on its vault: \(plainWords(error)) Your data is where it was.",
+                                layout)
                 }
             }
         }
         try unlockIfNeeded(layout, keys: keys)
         eraseLeftoverPlainCopy(layout)
+    }
+
+    /// An error as one plain sentence ending in a full stop: the vault's own failures say
+    /// what happened already, and anything else gives the system's sentence, never the
+    /// whole error with its domain, code and paths.
+    static func plainWords(_ error: Error) -> String {
+        var text = (error as? Failure)?.description ?? (error as NSError).localizedDescription
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { text = "Something went wrong" }
+        return ".!?".contains(text.last!) ? text : text + "."
     }
 
     /// For tests: stop just after a step as a crash would (no rollback in this
@@ -435,16 +729,63 @@ enum HarborVault {
             throw Failure.unavailable("A plain copy from an earlier attempt is still at \(layout.staging.path).")
         }
         let engineInside = layout.home.appendingPathComponent("engine")
-        let personalBytes = try treeSize(layout.home, skipping: ["engine"])
+        let modelsInside = engineInside.appendingPathComponent("models")
+        let modelsOutside = layout.engine.appendingPathComponent("models")
+        // The engine's log and prompt cache move in only from a real folder, never through a link.
+        var engineInfo = stat()
+        if lstat(engineInside.path, &engineInfo) == 0, engineInfo.st_mode & S_IFMT != S_IFDIR {
+            throw Failure.unavailable("\(engineInside.path) isn't a real folder, so the engine's log and "
+                                      + "prompt cache can't move into the vault.")
+        }
+        // ditto copies a link as a link: the engine would go on writing through it in plain text.
+        // base itself comes first, so base/cache is never looked up through a linked base.
+        for name in engineLinksRefused {
+            var info = stat()
+            let entry = engineInside.appendingPathComponent(name)
+            if lstat(entry.path, &info) == 0, info.st_mode & S_IFMT == S_IFLNK {
+                throw Failure.unavailable("\(entry.path) is a link, so what the engine keeps there can't "
+                                          + "move into the vault.")
+            }
+        }
+        // The folder outside is the app's own: absent, or a real folder of this user. Never a
+        // link (to another disk, say), which the service never treats as Harbor's own folder.
+        var outsideInfo = stat()
+        if lstat(layout.engine.path, &outsideInfo) == 0,
+           outsideInfo.st_mode & S_IFMT != S_IFDIR || outsideInfo.st_uid != getuid() {
+            throw Failure.unavailable("\(layout.engine.path) isn't a folder of yours, so the models can't "
+                                      + "move there.")
+        }
+        // Never over models already outside: a move-in never merges two model folders.
+        guard !present(modelsOutside) else {
+            throw Failure.unavailable("\(modelsOutside.path) already exists.")
+        }
+        // A name macOS keeps for itself at the root of a disk can't move in under that name:
+        // said now, in words, instead of as a copy that fails and is undone.
+        if let taken = (try manager.contentsOfDirectory(atPath: layout.home.path)).sorted()
+            .first(where: { volumeHousekeeping.contains($0) }) {
+            throw Failure.unavailable("~/.moe/\(taken) has a name macOS keeps for its own use on a disk, so it "
+                                      + "can't move into the vault. Rename or remove it, and turn the vault on again.")
+        }
+        // Everything moves in except the models, the engine's log and prompt cache included.
+        let personalBytes = try treeSize(layout.home, skipping: ["engine/models"])
         if let free = try? manager.attributesOfFileSystem(forPath: layout.home.path)[.systemFreeSize] as? NSNumber,
            free.int64Value < personalBytes * 2 + 512 * 1024 * 1024 {
             throw Failure.notEnoughSpace
+        }
+        // A socket an engine stopped by force left in its TMPDIR is not data, and the engine
+        // makes new ones at each start: removed, so it never blocks the move-in.
+        removeStaleSockets(engineInside.appendingPathComponent("tmp"))
+        // ditto would wait on a pipe forever, and sockets and devices are not data: refused,
+        // with nothing else changed, never copied or erased.
+        if let special = try firstSpecialEntry(layout.home, skipping: ["engine/models"]) {
+            throw Failure.unavailable("~/.moe/\(special) is a pipe, socket or device, which can't move into "
+                                      + "the vault. Quit what made it, remove it, and turn the vault on again.")
         }
 
         let existingKey = try keys.load()
         var state = State(state: "migrating", step: "start", bundle: layout.bundle.path,
                           mountpoint: layout.home.path, engine: nil, erase_pending: nil,
-                          key_created: existingKey == nil ? true : nil)
+                          key_created: existingKey == nil ? true : nil, models_only: true)
         func record(_ step: String) throws {
             state.step = step
             try writeState(state, layout)
@@ -453,20 +794,28 @@ enum HarborVault {
         do {
             try record("start")
             let key = try existingKey ?? newKey()
-            if existingKey == nil { try keys.save(key) }
+            if existingKey == nil {
+                try keys.save(key)
+                // Saved is not enough: the recovery key isn't shown yet, so a key Harbor can't
+                // read back would leave the vault with no way in. Rolled back, item and all.
+                guard try keys.load() == key else {
+                    throw Failure.unavailable("Harbor couldn't read back its new vault key.")
+                }
+            }
             try record("key")
             try createImage(layout, key: key)
             try record("image")
-            if manager.fileExists(atPath: engineInside.path) {
-                guard !manager.fileExists(atPath: layout.engine.path) else {
-                    throw Failure.unavailable("\(layout.engine.path) already exists.")
-                }
-                try manager.createDirectory(at: layout.engine.deletingLastPathComponent(),
-                                            withIntermediateDirectories: true)
-                // Recorded before the move, so a crash during it still finds the engine to put back.
-                state.engine = layout.engine.path
-                try record("engine-moving")
-                try manager.moveItem(at: engineInside, to: layout.engine)   // a rename: same disk
+            // Only the models leave ~/.moe. The rest of ~/.moe/engine (its log, prompt cache,
+            // settings and key, HOME and TMPDIR) moves into the vault with everything else.
+            // The folder outside is recorded and made even with no models yet, so the models
+            // the engine downloads later land there, not in the vault. Recorded before the
+            // move, so a crash during it still finds the models to put back.
+            state.engine = layout.engine.path
+            try record("engine-moving")
+            try manager.createDirectory(at: layout.engine, withIntermediateDirectories: true,
+                                        attributes: [.posixPermissions: 0o700])
+            if present(modelsInside) {
+                try manager.moveItem(at: modelsInside, to: modelsOutside)   // a rename: same disk
             }
             try record("engine")
             try manager.moveItem(at: layout.home, to: layout.staging)
@@ -475,9 +824,15 @@ enum HarborVault {
             try record("staged")
             try attach(layout, key: key)
             try record("mounted")
-            // Off the system volume's Spotlight index: the index would be a plain copy.
+            // Spotlight is asked to leave the volume alone, twice over; neither is checked,
+            // and mdutil may need an administrator. An index macOS builds anyway is the
+            // volume's own (.Spotlight-V100 at its root), inside the encrypted image.
             try Data().write(to: layout.home.appendingPathComponent(".metadata_never_index"))
-            _ = runTool("/usr/bin/mdutil", ["-i", "off", layout.home.path], nil)
+            let (indexing, said) = runTool("/usr/bin/mdutil", ["-i", "off", layout.home.path], nil)
+            if indexing != 0 {
+                NSLog("%@", "Harbor vault: mdutil -i off ended with \(indexing): "
+                      + said.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
             let (status, _) = runTool("/usr/bin/ditto", [layout.staging.path, layout.home.path], nil)
             guard status == 0 else { throw Failure.tool("ditto", status) }
             _ = chmod(layout.home.path, 0o700)
@@ -512,28 +867,119 @@ enum HarborVault {
         try? writeState(state, layout)
     }
 
+    /// What Settings shows after a rollback cut short whose plain copy never came back, when
+    /// the copy in the vault had been verified whole: the vault is on instead.
+    static let rollbackTurnedOnProblem = "Harbor's vault is on. Turning it on was interrupted, and the "
+        + "unencrypted copy of your data it was putting back was gone. The copy in the vault had been "
+        + "checked file by file, so it holds your data. Choose Recovery Key… to write down its recovery key."
+
+    /// What Settings › Privacy shows: the last problem noted. rollbackTurnedOnProblem stays
+    /// until the recovery key it asks for has been shown (recoveryKeyShown), never cleared at
+    /// the next quit or because the row appeared, perhaps below the fold; stayedOpenProblem
+    /// stays until a quit locks.
+    static func problemToShow(_ layout: Layout) -> String? {
+        lastProblem(layout)
+    }
+
+    /// Settings showed the recovery key: the note asking the person to write it down is done.
+    static func recoveryKeyShown(_ layout: Layout) {
+        if lastProblem(layout) == rollbackTurnedOnProblem { noteProblem(nil, layout) }
+    }
+
+    /// Why launch refuses after a rollback cut short whose plain copy never came back, before
+    /// the copy in the vault was verified: the image may hold the only copy.
+    static func missingMidRollback(_ layout: Layout) -> String {
+        "Harbor's plain copy is missing mid-rollback. The vault image at \(layout.bundle.path) and its key are "
+            + "kept untouched. If you moved \(layout.staging.path), put it back and reopen Harbor."
+    }
+
+    /// A folder's inode number, read without following a link; nil for anything but a real folder.
+    static func folderInode(_ url: URL) -> UInt64? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+        return UInt64(info.st_ino)
+    }
+
+    /// Whether a rollback cut short already put the plain copy back: ~/.moe is the very folder
+    /// that waited at ~/.moe-vault-migrating when the rollback was recorded (the same inode
+    /// number: a rename keeps it), a real folder with nothing mounted on it. The bare mount
+    /// point the move-in made is another folder, so it never passes, empty or not.
+    static func plainCopyIsBack(_ layout: Layout, _ state: State) -> Bool {
+        guard let waited = state.plain_copy_inode, let found = folderInode(layout.home) else { return false }
+        return found == waited && !mountedOn(layout.home)
+    }
+
+    /// A move whose copy was verified whole ("copied") and whose plain copy is gone: the
+    /// vault simply is on, with nothing left to erase.
+    private static func recordOn(_ state: State, _ layout: Layout) throws {
+        var state = state
+        state.state = "active"
+        state.step = nil
+        state.erase_pending = nil
+        state.rollback_from = nil
+        state.plain_copy_inode = nil
+        try writeState(state, layout)
+    }
+
     /// Undoes an unfinished move, whatever step it reached; the plain folder comes back.
+    /// "rolling-back" is recorded before the plain copy moves back, so a rollback cut short
+    /// after that move (power lost, a force quit) finishes at the next launch. The image and
+    /// key are deleted only once the plain copy is in ~/.moe: it never left (a step before
+    /// "staged"), this call moved it back, or a cut rollback had (plainCopyIsBack).
     static func rollBack(_ layout: Layout, keys: KeyStore) throws {
         let manager = FileManager.default
         let recorded = readState(layout)
-        if let step = recorded?.step, ["staged", "mounted", "copied"].contains(step),
-           !manager.fileExists(atPath: layout.staging.path) {
-            // The plain copy is gone, so the image is the only copy: never delete it.
-            // After "copied" it was verified whole, so the vault simply is on.
-            guard step == "copied", var state = recorded else {
-                throw Failure.unavailable("Harbor's plain copy is missing mid-move; the vault image at "
-                                          + "\(layout.bundle.path) is kept untouched.")
+        let stagingThere = manager.fileExists(atPath: layout.staging.path)
+        if !stagingThere, let state = recorded, let step = state.step {
+            if step == "rolling-back" {
+                // Cut short after the rollback was recorded. Carry on with the models, image, key
+                // and record only if the plain copy came back. If it never did (deleted from
+                // outside Harbor, say), the image may be the only copy: never delete it or its key.
+                if !plainCopyIsBack(layout, state) {
+                    guard state.rollback_from == "copied" else {
+                        // A vault opened again by hand is locked first (never forced), so Quit
+                        // on the refusal never leaves it open; the image and key stay.
+                        detach(layout)
+                        throw Failure.unavailable(missingMidRollback(layout))
+                    }
+                    // Verified whole before the rollback began: the vault simply is on, as below.
+                    try recordOn(state, layout)
+                    noteProblem(rollbackTurnedOnProblem, layout)
+                    return
+                }
+            } else if ["staged", "mounted", "copied"].contains(step) {
+                // The plain copy is gone, so the image is the only copy: never delete it.
+                // After "copied" it was verified whole, so the vault simply is on.
+                guard step == "copied" else {
+                    // A crash after the attach left the half-made vault, now the only copy,
+                    // mounted: locked first (never forced), as nothing else locks a vault that
+                    // isn't recorded active. Nothing is deleted.
+                    detach(layout)
+                    throw Failure.unavailable("Harbor's plain copy is missing mid-move; the vault image at "
+                                              + "\(layout.bundle.path) is kept untouched.")
+                }
+                try recordOn(state, layout)
+                return
             }
-            state.state = "active"
-            state.step = nil
-            state.erase_pending = nil
-            try writeState(state, layout)
-            return
         }
         if mountedOn(layout.home), !detach(layout) {
             throw Failure.unavailable("Harbor couldn't close the half-made vault; quit apps using ~/.moe and reopen Harbor.")
         }
-        if manager.fileExists(atPath: layout.staging.path) {
+        if stagingThere {
+            // Recorded first: once the plain copy has moved back, no step before this one
+            // describes the disk any more. The step it replaces and the plain copy's folder go
+            // with it, so a launch after a cut can tell whether that copy came back and, if it
+            // never did, whether the image was verified whole.
+            if var state = recorded, state.state == "migrating" {
+                let folder = folderInode(layout.staging)
+                if state.step != "rolling-back" || state.plain_copy_inode != folder {
+                    if state.step != "rolling-back" { state.rollback_from = state.step }
+                    state.step = "rolling-back"
+                    state.plain_copy_inode = folder
+                    try writeState(state, layout)
+                }
+            }
+            if crashAfterStep == "rolling-back" { throw SimulatedCrash() }
             if manager.fileExists(atPath: layout.home.path) {
                 // Only the bare mount point may be in the way, never data.
                 guard (try manager.contentsOfDirectory(atPath: layout.home.path))
@@ -541,11 +987,24 @@ enum HarborVault {
                 try manager.removeItem(at: layout.home)
             }
             try manager.moveItem(at: layout.staging, to: layout.home)
+            if crashAfterStep == "restored" { throw SimulatedCrash() }
         }
         let engineInside = layout.home.appendingPathComponent("engine")
-        if manager.fileExists(atPath: layout.engine.path), !manager.fileExists(atPath: engineInside.path),
-           readState(layout)?.engine == layout.engine.path {
-            try manager.moveItem(at: layout.engine, to: engineInside)
+        if recorded?.engine == layout.engine.path {
+            if recorded?.models_only == true {
+                // The models come back if any moved. The folder outside stays as it is, empty
+                // or missing when there were none (a crash before it was made).
+                let modelsOutside = layout.engine.appendingPathComponent("models")
+                let modelsInside = engineInside.appendingPathComponent("models")
+                if present(modelsOutside), !present(modelsInside) {
+                    try manager.createDirectory(at: engineInside, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+                    try manager.moveItem(at: modelsOutside, to: modelsInside)
+                }
+            } else if manager.fileExists(atPath: layout.engine.path), !manager.fileExists(atPath: engineInside.path) {
+                // A move-in an older Harbor began took the whole engine folder out.
+                try manager.moveItem(at: layout.engine, to: engineInside)
+            }
         }
         if manager.fileExists(atPath: layout.bundle.path) { try manager.removeItem(at: layout.bundle) }
         if recorded?.key_created == true { try? keys.remove() }
@@ -554,13 +1013,71 @@ enum HarborVault {
 
     // MARK: Verification
 
-    /// Bytes under a folder, not following links.
+    /// Bytes under a folder, not following links, leaving out the entries named in
+    /// `skipping` and everything under them (paths relative to the folder).
     static func treeSize(_ root: URL, skipping: Set<String>) throws -> Int64 {
         var total: Int64 = 0
-        for (relative, entry) in try listTree(root) where !skipping.contains(relative.split(separator: "/").first.map(String.init) ?? "") {
+        for (relative, entry) in try listTree(root) {
+            if skipping.contains(where: { relative == $0 || relative.hasPrefix($0 + "/") }) { continue }
             if case .file(let size, _) = entry { total += size }
         }
         return total
+    }
+
+    /// Whether anything is at this path, a link included (never followed).
+    static func present(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0
+    }
+
+    /// The first pipe, socket or device under a folder (a path relative to it), not
+    /// following links and leaving out the entries named in `skipping`; nil when there is
+    /// none. ditto would block on a pipe, and listTree leaves all three out as not data.
+    static func firstSpecialEntry(_ root: URL, skipping: Set<String>) throws -> String? {
+        let manager = FileManager.default
+        func walk(_ folder: URL, _ prefix: String) throws -> String? {
+            for name in try manager.contentsOfDirectory(atPath: folder.path) {
+                let relative = prefix.isEmpty ? name : prefix + "/" + name
+                if skipping.contains(relative) { continue }
+                let url = folder.appendingPathComponent(name)
+                var info = stat()
+                guard lstat(url.path, &info) == 0 else { continue }
+                switch info.st_mode & S_IFMT {
+                case S_IFDIR:
+                    if let found = try walk(url, relative) { return found }
+                case S_IFREG, S_IFLNK:
+                    break
+                default:
+                    return relative
+                }
+            }
+            return nil
+        }
+        return try walk(root, "")
+    }
+
+    /// Unlinks every socket under this folder (the engine's TMPDIR, ~/.moe/engine/tmp), where
+    /// a multiprocessing listener of an engine stopped by force stays behind. Nothing else is
+    /// touched; no link is followed and no other file system entered. A folder that is missing
+    /// or isn't a real folder is left alone.
+    static func removeStaleSockets(_ folder: URL) {
+        let manager = FileManager.default
+        var top = stat()
+        guard lstat(folder.path, &top) == 0, top.st_mode & S_IFMT == S_IFDIR else { return }
+        func walk(_ url: URL) {
+            guard let names = try? manager.contentsOfDirectory(atPath: url.path) else { return }
+            for name in names {
+                let entry = url.appendingPathComponent(name)
+                var info = stat()
+                guard lstat(entry.path, &info) == 0, info.st_dev == top.st_dev else { continue }
+                switch info.st_mode & S_IFMT {
+                case S_IFSOCK: _ = unlink(entry.path)
+                case S_IFDIR: walk(entry)
+                default: break
+                }
+            }
+        }
+        walk(folder)
     }
 
     enum Entry: Equatable {
@@ -578,11 +1095,17 @@ enum HarborVault {
         }
     }
 
-    static func listTree(_ root: URL) throws -> [String: Entry] {
+    /// Every folder, link and file under a folder, by path relative to it; no link is
+    /// followed. Entries named in `leavingOutAtRoot` are left out when they sit directly in
+    /// the folder itself, unopened and with everything under them: the volume's own
+    /// housekeeping (volumeHousekeeping) at the root of a mounted vault. The same name
+    /// anywhere deeper is listed like any other entry.
+    static func listTree(_ root: URL, leavingOutAtRoot: Set<String> = []) throws -> [String: Entry] {
         var result: [String: Entry] = [:]
         let manager = FileManager.default
         func walk(_ folder: URL, _ prefix: String) throws {
             for name in try manager.contentsOfDirectory(atPath: folder.path) {
+                if prefix.isEmpty, leavingOutAtRoot.contains(name) { continue }
                 let url = folder.appendingPathComponent(name)
                 let relative = prefix.isEmpty ? name : prefix + "/" + name
                 var info = stat()
@@ -616,9 +1139,8 @@ enum HarborVault {
     /// content (SHA-256); the copy has nothing else apart from volume housekeeping.
     static func verifySameTree(_ original: URL, _ copy: URL) throws {
         let source = try listTree(original)
-        let target = try listTree(copy).filter {
-            !volumeHousekeeping.contains(String($0.key.split(separator: "/").first ?? ""))
-        }
+        // Left out before they are opened, not after: the volume's own folders are root's.
+        let target = try listTree(copy, leavingOutAtRoot: volumeHousekeeping)
         for (relative, entry) in source {
             guard let other = target[relative], other == entry else { throw Failure.verifyFailed(relative) }
             if case .file(_, let a) = entry, case .file(_, let b) = other {

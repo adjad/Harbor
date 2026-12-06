@@ -10,7 +10,9 @@ import SwiftUI
 ///
 /// Driven entirely by the service's list: a new platform needs no Swift here.
 struct NotchSettingsApps: View {
-    @ObservedObject var model: OverlayModel
+    /// Held, not observed: nothing here reads the notch model's changing state, so a
+    /// streamed token or a sync tick no longer redraws this section.
+    let model: OverlayModel
     @ObservedObject var settings: SettingsLoader
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool

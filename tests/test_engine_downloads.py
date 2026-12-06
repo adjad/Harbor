@@ -26,6 +26,10 @@ SECRET = "synthetic-engine-key-that-must-never-reach-the-ui"
 def wire(monkeypatch, tmp_path):
     from service.inference import attributed_transport
     monkeypatch.setattr(downloads.mode, "engine_data_dir", lambda: tmp_path / "engine")
+    # The models folder follows engine_data_dir only while the encrypted vault doesn't
+    # apply, which it never does under HARBOR_HOME: kept as the suite set it, or set here
+    # when it isn't, so the models of a vault in the real home are never read or deleted.
+    monkeypatch.setenv("HARBOR_HOME", os.environ.get("HARBOR_HOME") or str(tmp_path / "harbor-home"))
     engine = SimpleNamespace(running=lambda: True, verified=True, api_key=SECRET)
     monkeypatch.setattr(downloads.mode, "is_bundled", lambda: True)
     monkeypatch.setattr(downloads.runtime, "_manager", engine)

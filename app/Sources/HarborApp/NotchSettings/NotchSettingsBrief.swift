@@ -87,7 +87,7 @@ struct NotchSettingsBrief: View {
         }
         .task {
             guard refreshes else { return }
-            loadCalendars()
+            await loadCalendars()
             // Read on every open, also when the kept hours are showing. A failed
             // read keeps what is shown, as Check does, and a save started or
             // finished meanwhile wins over it.
@@ -585,12 +585,18 @@ struct NotchSettingsBrief: View {
         .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
     }
 
-    private func loadCalendars() {
+    private func loadCalendars() async {
         calendarOn = DayCalendarSyncSettings.isEnabled()
-        calendarChoices = DayCalendarWriter.choices()
+        calendarChoices = await Self.readCalendarChoices()
         calendarSelection = DayCalendarChoices.selection(calendarChoices, stored: DayCalendarSyncSettings.calendarID()) ?? ""
         Self.keptCalendars = (calendarChoices, calendarSelection)
         if calendarOn, let problem = DayCalendarWriter.shared.problem { calendarMessage = problem }
+    }
+
+    /// The calendars, read off the main thread: opening a Calendar store takes a
+    /// moment, and on the main thread it held up the section switch into Brief.
+    private static func readCalendarChoices() async -> [DayCalendarChoice] {
+        await Task.detached(priority: .userInitiated) { DayCalendarWriter.choices() }.value
     }
 
     private func choseCalendar(_ id: String) {
@@ -611,7 +617,7 @@ struct NotchSettingsBrief: View {
         calendarMessage = nil
         Task { @MainActor in
             let access = await DayCalendarWriter.ensureFullAccess()
-            calendarChoices = DayCalendarWriter.choices()
+            calendarChoices = await Self.readCalendarChoices()
             let decision = OnboardingCalendarSyncCard.yes(hasFullAccess: access, choices: calendarChoices,
                                                           selected: DayCalendarSyncSettings.calendarID())
             calendarMessage = OnboardingCalendarSyncCard.message(for: decision)

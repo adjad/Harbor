@@ -195,8 +195,8 @@ def custom_folders(path: Path | None = None) -> list[str] | None:
 
 
 def own_folder() -> Path:
-    from service.engine.mode import engine_data_dir
-    return engine_data_dir() / "models"
+    from service.engine.mode import engine_models_dir
+    return engine_models_dir()
 
 
 def engine_folders(own: Path | None = None, path: Path | None = None) -> list[Path]:
@@ -221,9 +221,21 @@ def engine_folders(own: Path | None = None, path: Path | None = None) -> list[Pa
     return found
 
 
+def own_folders_left() -> list[Path]:
+    """Harbor's own model folders besides own_folder(): with the encrypted vault on, the
+    models folder an older Harbor let the engine download into the vault
+    (mode.engine_model_dirs), while it still holds anything. The engine still lists it."""
+    from service.engine.mode import engine_model_dirs
+    return engine_model_dirs()[1:]
+
+
 def folder_listing(own: Path | None = None, path: Path | None = None) -> list[dict[str, Any]]:
-    """Each folder the engine lists, in its order, with the models found in it."""
+    """Each folder the engine lists, in its order, with the models found in it. A folder of
+    Harbor's own left inside the vault (own_folders_left) comes last, so the rows the person
+    chose keep their places, and it is marked own: never one of the chosen folders, never
+    removed from the list, shown so its copies can be found and deleted by hand."""
     from service.setup.local_models import models_in_folder
+    left = own_folders_left() if own is None else []
     own = own_folder() if own is None else own
     rows = [{"path": str(own), "own": True, "available": own.is_dir(), "models": models_in_folder(own)}]
     chosen = custom_folders(path)
@@ -235,6 +247,9 @@ def folder_listing(own: Path | None = None, path: Path | None = None) -> list[di
             available = False
         rows.append({"path": str(folder), "own": False, "available": available,
                      "models": models_in_folder(folder) if available else []})
+    for folder in left:
+        rows.append({"path": str(folder), "own": True, "available": folder.is_dir(),
+                     "models": models_in_folder(folder)})
     return rows
 
 

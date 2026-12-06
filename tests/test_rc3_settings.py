@@ -151,8 +151,8 @@ def test_learning_copy_stays_free_of_transport_for_its_standalone_check():
     start = settings.index("    var behaviorExplanation: String {")
     copy = settings[start:settings.index("    func setIdleMinutes", start)]
     assert "URLSession" not in copy and "idleTimeoutReply" not in copy
-    properties = settings[settings.index("    @Published var behaviorEnabled"):
-                          settings.index("    @Published var behaviorForgetStatus")]
+    properties = settings[settings.index("    @PublishedIfChanged var behaviorEnabled"):
+                          settings.index("    @PublishedIfChanged var behaviorForgetStatus")]
     assert "idle" not in properties and "roleSaveProblem" not in properties
 
 
@@ -241,7 +241,7 @@ def test_save_power_line_is_honest_when_nothing_can_be_capped():
     assert "settings.setSaveWhenAway($0)" in row and "settings.saveWhenAway == true" in row
 
     settings = _read("SettingsLoader.swift")
-    assert "@Published private(set) var saveWhenAwayApplies: Bool?" in settings
+    assert "@PublishedIfChanged private(set) var saveWhenAwayApplies: Bool?" in settings
     refresh = _body(settings, "    func refreshSaveWhenAway() async")
     assert "let applies = await client.saveWhenAwayApplies()" in refresh and "setIfChanged(\\.saveWhenAwayApplies, applies)" in refresh
     change = _body(settings, "    func setSaveWhenAway(_ on: Bool)")
