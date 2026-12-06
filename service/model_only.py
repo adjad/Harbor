@@ -2926,11 +2926,20 @@ def argument_fix_hint(tool: str, args: dict, result: str, *, today: date | None 
         saturday = _next_weekday("saturday", today)
         suggestion = f"use period='{saturday.isoformat()}' with days=2 (Saturday-Sunday)"
     elif day := next((d for d in _WEEKDAYS if d in raw), None):
-        suggestion = f"use period='{_next_weekday(day, today).isoformat()}' (the date of {day.capitalize()})"
+        phrase = re.search(r"\b(?:(?:this|next|last|past|coming|upcoming)\s+)?" + day, raw)
+        if phrase and phrase.group(0) != raw and tool != "get_weather":
+            # "friday evening", "last monday night": the day alone, which the
+            # tool reads in its own direction (an email read looks back) and
+            # with its "last"; a date from here would always be a coming one.
+            suggestion = f"use period='{phrase.group(0)}' (the day, without a time of day)"
+        else:
+            suggestion = f"use period='{_next_weekday(day, today).isoformat()}' (the date of {day.capitalize()})"
     elif re.search(r"\b(?:tonight|this evening|this morning|this afternoon)\b", raw):
         suggestion = "use period='today'"
     elif re.search(r"\b(?:last night|overnight)\b", raw):
         suggestion = "use period='yesterday' or 'last 1 days'"
+    elif re.search(r"\byesterday\s+(?:morning|afternoon|evening|night)\b", raw):
+        suggestion = "use period='yesterday'"
     elif re.search(r"\b(?:tomorrow (?:morning|night|evening|afternoon))\b", raw):
         suggestion = "use period='tomorrow'"
     hint = (f"\n(This is an argument problem, not an answer. Fix the call yourself and call {tool} "

@@ -209,6 +209,47 @@ def test_argument_fix_hint_suggests_a_repair():
     assert mo.argument_fix_hint("view_emails", {"period": "today"}, "From: x\nThe launch went as expected; invalid") == ""
 
 
+_PERIOD_REJECTED = "(couldn't understand the period 'x'. Use one of: 'today', 'tomorrow', ...)"
+
+
+@pytest.mark.parametrize("tool, period, suggested", [
+    # A time of day the tool refuses: the day alone, with its "last", read in
+    # the tool's own direction instead of a coming date.
+    ("summarize_emails", "friday evening", "period='friday'"),
+    ("view_messages", "friday afternoon", "period='friday'"),
+    ("view_emails", "last monday night", "period='last monday'"),
+    ("summarize_emails", "last friday evening", "period='last friday'"),
+    ("summarize_emails", "on friday evening", "period='friday'"),
+    ("summarize_emails", "the past friday evening", "period='past friday'"),
+    ("get_upcoming", "this friday evening", "period='this friday'"),
+    ("get_upcoming", "next monday morning", "period='next monday'"),
+    ("get_upcoming", "friday at 5pm", "period='friday'"),
+    ("view_emails", "yesterday evening", "period='yesterday'"),
+    ("view_messages", "yesterday morning", "period='yesterday'"),
+    # As before: a bare weekday, the weather's whole-date forecast, the other repairs.
+    ("get_upcoming", "Monday", "period='2026-12-07'"),
+    ("get_upcoming", "sunday", "period='2026-12-06'"),
+    ("get_weather", "friday evening", "period='2026-12-11'"),
+    ("get_weather", "saturday night", "period='2026-12-05'"),
+    ("summarize_emails", "last night", "period='yesterday' or 'last 1 days'"),
+    ("get_upcoming", "tomorrow morning", "period='tomorrow'"),
+    ("get_upcoming", "tonight", "period='today'"),
+    ("get_upcoming", "this weekend", "period='2026-12-05' with days=2"),
+    ("get_upcoming", "next 3 days", "days=3 instead of period"),
+])
+def test_argument_fix_hint_keeps_the_day_and_its_direction(tool, period, suggested):
+    hint = mo.argument_fix_hint(tool, {"period": period}, _PERIOD_REJECTED, today=date(2026, 12, 5))
+    assert f"Suggested: use {suggested}" in hint
+
+
+def test_a_mail_read_retries_the_friday_that_passed():
+    from service.tools.timeranges import resolve_span
+    hint = mo.argument_fix_hint("summarize_emails", {"period": "friday evening"}, _PERIOD_REJECTED,
+                                today=date(2026, 12, 5))
+    period = hint.split("period='", 1)[1].split("'", 1)[0]
+    assert resolve_span(period, now=datetime(2026, 12, 5, 10, 0))[2] == "Friday, December 4"
+
+
 def test_guard_rejection_is_a_400_only():
     request = httpx.Request("POST", "http://127.0.0.1:8000/v1/chat/completions")
     assert mo.guard_rejection(httpx.HTTPStatusError("x", request=request, response=httpx.Response(400, request=request)))
