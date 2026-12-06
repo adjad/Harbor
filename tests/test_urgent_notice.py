@@ -82,6 +82,69 @@ def test_critical_alerts_of_the_named_classes_qualify_in_their_fixed_words():
         assert U.qualifies(critical(kind=kind), OK) is None, kind
 
 
+def _bulk_mail(subject, sender="Acme Outdoors <hello@acme-outdoors.example>"):
+    from service.proactive import sources
+    address = sender.partition("<")[2].rstrip(">")
+    row = {"sender": sender, "sender_address": address, "subject": subject, "ts": NOW - 600, "account": ME,
+           "message_id": "<b1@acme-outdoors.example>", "list_unsubscribe": f"<mailto:u@{address.partition('@')[2]}>",
+           "body": "Great gear this week.\n\nTo stop these emails click Unsubscribe.", "unread": True}
+    return sources.mail_items([row], mine={ME}, now=NOW, tz=TZ, linked=set(), own=ME, on_device=True)
+
+
+# List mail that borrows a notice's words: a store's "Final notice", a podcast's "jury duty",
+# a music service's Premium "past due". It was a critical home, court or trip alert.
+LIST_PROMOS = [
+    "FINAL NOTICE: your reward points expire Sunday", "Your Acme Music Premium payment is past due",
+    "Final notice: free shipping ends at midnight", "Final notice: deals end tonight",
+    "Your reservation has been changed: new hours", "Episode 12: jury duty stories",
+    "Episode 12: the summons that changed everything", "Jury duty: what our readers said",
+    "Your trip ideas changed? Plan again", "Your subscription is past due",
+]
+
+
+@pytest.mark.parametrize("subject", LIST_PROMOS)
+def test_list_mail_borrowing_a_notice_word_is_no_critical_alert(subject):
+    assert not any(i.get("critical") for i in _bulk_mail(subject)), subject
+
+
+@pytest.mark.parametrize("subject", [
+    "FINAL NOTICE: your reward points expire Sunday", "Final notice: free shipping ends at midnight",
+    "Final notice: deals end tonight",
+])
+def test_a_stores_final_notice_is_not_announced(subject):
+    assert all(U.qualifies(i, OK) is None for i in _bulk_mail(subject)), subject
+
+
+@pytest.mark.parametrize("subject", LIST_PROMOS)
+def test_recalled_list_mail_can_tell_a_borrowed_notice_word_from_a_notice(subject):
+    # Recalled mail is always bulk or list mail: the class _notice_class reads from its
+    # subject is one email_tools.life_mail_promo tells apart from a promotion.
+    from service.tools.email_tools import _CRITICAL_LIFE_MAIL, life_mail_promo
+    kind = next((k for k, pattern in _CRITICAL_LIFE_MAIL if pattern.search(subject)), None)
+    assert kind in ("travel_change", "legal_notice", "housing_notice") and life_mail_promo(kind, subject), subject
+
+
+@pytest.mark.parametrize("subject", ["Your flight EX 100 has been cancelled", "Jury summons: respond by Friday",
+                                     "Your Rewards Visa payment is past due", "Lease renewal for unit 4B"])
+def test_a_real_notice_is_no_borrowed_notice_word(subject):
+    from service.tools.email_tools import _CRITICAL_LIFE_MAIL, life_mail_promo
+    kind = next((k for k, pattern in _CRITICAL_LIFE_MAIL if pattern.search(subject)), None)
+    assert kind and not life_mail_promo(kind, subject), subject
+
+
+@pytest.mark.parametrize("subject,words", [
+    ("Past due notice", "Example Power sent a notice about your home, rent or a bill — review"),
+    ("FINAL NOTICE", "Example Power sent a notice about your home, rent or a bill — review"),
+    ("Final notice: disconnection scheduled", "Example Power sent a notice about your home, rent or a bill — review"),
+    # A bank's own card bill that names its rewards card.
+    ("Your Rewards Visa payment is past due", "Example Power sent a notice about your home, rent or a bill — review"),
+    ("Your flight EX 100 has been cancelled", "Example Power reported a change to your trip — review"),
+])
+def test_a_real_notice_from_list_mail_is_still_announced(subject, words):
+    items = _bulk_mail(subject, sender="Example Power <alerts@email.examplepower.example>")
+    assert [U.qualifies(i, OK) for i in items if i.get("critical")] == [words], subject
+
+
 def test_a_critical_alert_is_announced_only_in_its_fixed_sentence_even_when_its_source_held_a_secret():
     item = critical(kind="exposed_secret", secret=True)
     words = U.qualifies(item, OK)

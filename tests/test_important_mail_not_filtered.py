@@ -318,6 +318,78 @@ def test_look_alike_promotions_are_not_critical(subject):
     assert E.critical_account_mail(row) is None
 
 
+# List mail whose subject borrows a notice's words ("Final notice", "past due", "jury duty",
+# "reservation changed") is a promotion, a podcast or a subscription, not a notice.
+BULK_PROMO_SUBJECTS = [
+    "FINAL NOTICE: your reward points expire Sunday", "Your Acme Music Premium payment is past due",
+    "Final notice: free shipping ends at midnight", "Final notice: deals end tonight",
+    "Your reservation has been changed: new hours", "Episode 12: jury duty stories",
+    "Episode 12: the summons that changed everything", "Jury duty: what our readers said",
+    "Your trip ideas changed? Plan again", "Your subscription is past due",
+]
+BULK_SENDERS = [
+    {"sender": "Acme Outdoors <hello@acme-outdoors.example>", "sender_address": "hello@acme-outdoors.example",
+     "list_unsubscribe": "<mailto:u@acme-outdoors.example>", "body": "Great gear this week.\n\nUnsubscribe"},
+    {"sender": "Example Shop <store@email.exampleshop.example>", "sender_address": "store@email.exampleshop.example"},
+    # Only the List-Unsubscribe header says it is list mail: the footer is not the last words.
+    {"sender": "Acme Outdoors <hello@acme-outdoors.example>", "sender_address": "hello@acme-outdoors.example",
+     "list_unsubscribe": "<mailto:u@acme-outdoors.example>", "body": "Great gear. To stop these emails click Unsubscribe."},
+]
+
+
+@pytest.mark.parametrize("sender", BULK_SENDERS, ids=["list-footer", "sending-host", "list-header"])
+@pytest.mark.parametrize("subject", BULK_PROMO_SUBJECTS)
+def test_bulk_mail_with_a_notice_word_and_a_promo_word_is_not_critical(subject, sender):
+    assert E.critical_account_mail({**sender, "subject": subject}) is None
+
+
+def test_the_promo_words_are_read_only_on_list_mail():
+    # A notice from a mailbox that is not list mail keeps its words as they are.
+    row = {"sender": "Oak Apartments <office@oakapts.example>", "sender_address": "office@oakapts.example",
+           "subject": "Final notice: leasing office new hours"}
+    assert not E.is_broadcast(row)
+    assert E.critical_account_mail(row) == "housing_notice"
+    assert E.critical_account_mail({**row, "list_unsubscribe": "<mailto:u@oakapts.example>"}) is None
+
+
+# Real notices come from bulk-mail hosts too (an airline, a bank, a utility, a court's mailer),
+# and some of them carry a loyalty or product word.
+@pytest.mark.parametrize("subject,kind", [
+    ("Past due notice", "housing_notice"), ("FINAL NOTICE", "housing_notice"),
+    ("Final notice: disconnection scheduled", "housing_notice"), ("Final notice: account past due", "housing_notice"),
+    ("Water service shut-off scheduled", "housing_notice"), ("Lease renewal for unit 4B", "housing_notice"),
+    ("Your insurance premium is past due", "housing_notice"), ("Your rent is past due", "housing_notice"),
+    ("Your flight to Denver has been cancelled", "travel_change"),
+    ("Your flight EX 100 is delayed 3 hours", "travel_change"), ("Gate change for EX 100", "travel_change"),
+    ("Your trip has been changed", "travel_change"), ("Your reservation has been rescheduled", "travel_change"),
+    ("Your hotel reservation has been changed", "travel_change"),
+    ("Jury summons: respond by Friday", "legal_notice"), ("Your court date", "legal_notice"),
+    ("Jury duty summons for December", "legal_notice"),
+    # A promo-looking word in the reader's own flight, train, bill, court date or rent notice.
+    ("Your Premium Economy flight to Denver has been changed", "travel_change"),
+    ("Your flight was cancelled and your points were refunded", "travel_change"),
+    ("Rewards booking: your itinerary has changed", "travel_change"),
+    ("Your train EX 12 is delayed 2 hours", "travel_change"),
+    ("Your reservation was cancelled: points refunded", "travel_change"),
+    ("Premium past due on your home policy", "housing_notice"),
+    ("Your Rewards Visa payment is past due", "housing_notice"),
+    ("Your Rewards card payment is past due", "housing_notice"),
+    ("Your Rewards Mastercard payment is past due", "housing_notice"),
+    ("Your points card balance is past due", "housing_notice"),
+    ("Rewards account past due notice", "housing_notice"),
+    ("Your Premium membership payment is past due on your account", "housing_notice"),
+    ("Rent is past due: rewards members get a grace period", "housing_notice"),
+    ("Court date moved: new hours for the clerk's office", "legal_notice"),
+])
+def test_bulk_mail_real_notices_stay_critical(subject, kind):
+    for sender in ({"sender": "Example Notices <alerts@email.examplenotices.example>",
+                    "sender_address": "alerts@email.examplenotices.example"},
+                   {"sender": "Example Notices <alerts@examplenotices.example>",
+                    "sender_address": "alerts@examplenotices.example",
+                    "list_unsubscribe": "<mailto:u@examplenotices.example>"}):
+        assert E.critical_account_mail({**sender, "subject": subject}) == kind, sender
+
+
 # --- (c): "anything important?" picks after ranking ---------------------------------------
 
 

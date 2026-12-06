@@ -3070,6 +3070,38 @@ _CRITICAL_PROMO = re.compile(
     r"\b(?:webinar|workshop|hackathon|summit|conference|meetup|register|join us|is starting|starts|"
     r"launch(?:es|ing|ed)?|announcing|introducing|new feature|try (?:it|now|free)|free trial|"
     r"learn (?:how|more)|course|ebook|guide to|tips|best practices|% off|upgrade to|now available)\b", re.I)
+# List mail that borrows a notice's words ("Final notice: free shipping ends", "Episode 12:
+# jury duty stories", "Your reservation has been changed: new hours", a music service's
+# Premium "past due"). List mail only: a real trip, court or bill notice from a bulk-mail
+# host says none of these. An insurance premium is a bill, not a subscription.
+_LIFE_PROMO_KINDS = frozenset({"travel_change", "legal_notice", "housing_notice"})
+_LIFE_PROMO = re.compile(
+    r"\b(?:shipping|deals?|episode|podcast|readers?|ideas?|subscription|stories|"
+    r"(?:new|opening|store|holiday|business) hours|"
+    r"(?<!insurance )(?<!policy )premium(?![^.!?]{0,40}\b(?:insurance|policy|coverage)\b))\b", re.I)
+# Loyalty words: a promotion in a court or home notice ("FINAL NOTICE: your reward points
+# expire"), but ordinary in a trip's ("your reservation was cancelled: points refunded").
+_LOYALTY_PROMO = re.compile(r"\b(?:points|rewards?)\b", re.I)
+# What makes the notice the reader's own, whatever else it says: a flight, a train, a gate or
+# an itinerary ("Your Premium Economy flight has been changed"); a court or its clerk; a card,
+# a balance, an account, a loan, rent or a lease ("Your Rewards Visa payment is past due").
+_OWN_LIFE_NOTICE = {
+    "travel_change": re.compile(r"\b(?:flight|train|gate|itinerary)\b", re.I),
+    "legal_notice": re.compile(r"\b(?:court|clerk)\b", re.I),
+    "housing_notice": re.compile(r"\b(?:card|visa|mastercard|amex|balance|account|statement|loan|mortgage|"
+                                 r"rent|lease|utility|utilities)\b", re.I),
+}
+
+
+def life_mail_promo(kind: str | None, subject: str) -> bool:
+    """Whether a trip, court or home notice `kind` read from list mail's `subject` is a
+    promotion, a podcast or a subscription that borrows a notice's words. The caller has
+    established that the mail is bulk or list mail."""
+    if kind not in _LIFE_PROMO_KINDS or _OWN_LIFE_NOTICE[kind].search(subject):
+        return False
+    return bool(_LIFE_PROMO.search(subject) or (kind != "travel_change" and _LOYALTY_PROMO.search(subject)))
+
+
 _CRITICAL_PHRASE = {
     "exposed_secret": "flagged a possible exposed secret{where}",
     "security_advisory": "sent a security vulnerability alert{where}",
@@ -3108,6 +3140,11 @@ def critical_account_mail(row: dict) -> str | None:
         subject = _social_account_security_subject(subject)
     # Airlines, banks and utilities send these from bulk-mail hosts too.
     life = None if social else next((kind for kind, pattern in _CRITICAL_LIFE_MAIL if pattern.search(subject)), None)
+    # List mail (a bulk sender, or a List-Unsubscribe or List-Id header) whose subject
+    # borrows a notice's words for a promotion, a podcast or a subscription.
+    listed = broadcast or any(str(row.get(key) or "").strip() for key in ("list_unsubscribe", "list_id"))
+    if listed and life_mail_promo(life, subject):
+        life = None
     if broadcast and not (_ACCOUNT_SECURITY_RE.search(subject) or _PAYMENT_PROBLEM_RE.search(subject) or life):
         return None
     for kind, pattern in _CRITICAL_MAIL:
