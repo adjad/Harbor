@@ -168,16 +168,25 @@ _ASKS_FOR_WORDS = re.compile(
     r"|\b(?:write|draft|compose)\s+(?:me\s+)?(?:a|an)\s+(?:\w+\s+)?(?:text|message|reply|email)\b", re.I)
 # ...and Harbor's answer opens by handing that message over, with no closing
 # offer: 'You could say: "..."', "Sure! Here's a message you could send Robin:"
-# and the message below, 'Something like this works:' and nothing but the
-# quoted message. The lead ends its line with a colon or with one quoted span,
-# so "You can text "READY" to 55501 to confirm", "You could try leaving by
-# 8:15" and "Here's the latest message from Robin:" stay answers.
+# and the message below, "Here's a text for Robin:", "Here's what you could say
+# to Robin:", "How about this:", "Here you go:", "Try something like:", "Here's
+# a quick one:", 'Something like this works:' and nothing but the quoted
+# message. The lead ends its line with a colon or with one quoted span, so "You
+# can text "READY" to 55501 to confirm", "You could try leaving by 8:15", "How
+# about this: you text her after 5" and "Here's the latest message from Robin:"
+# stay answers.
 _HANDS_OVER = re.compile(
     r"[\s*_]*(?:[^\s.!?:,]+(?:[ \t]+[^\s.!?:,]+){0,2}[.!,]\s+)?(?:"
     r"(?:you\s+(?:could|can|might)\s+(?:say|write|send|text)(?:\s+something\s+like)?"
     r"(?:\s+(?:her|him|them|(?-i:[A-Z])[\w'’-]*))?"
     r"|here(?:'s|’s|\s+is)\s+(?:a|an|one)\s+(?:\w+\s+){0,2}?(?:message|text|reply|email|note)"
-    r"\s+you\s+(?:could|can|might)\s+send(?:\s+to)?(?:\s+(?:her|him|them|(?-i:[A-Z])[\w'’-]*))?)"
+    r"\s+you\s+(?:could|can|might)\s+send(?:\s+to)?(?:\s+(?:her|him|them|(?-i:[A-Z])[\w'’-]*))?"
+    r"|here(?:'s|’s|\s+is)\s+(?:a|an|one|your)\s+(?:\w+\s+){0,2}?(?:message|text|reply|email)"
+    r"\s+for\s+(?:her|him|them|(?-i:[A-Z])[\w'’-]*(?:\s+(?-i:[A-Z])[\w'’-]*)?)"
+    r"|here(?:'s|’s|\s+is)\s+what\s+you\s+(?:could|can|might)\s+(?:say|write|send|text)"
+    r"(?:\s+to)?(?:\s+(?:her|him|them|(?-i:[A-Z])[\w'’-]*(?:\s+(?-i:[A-Z])[\w'’-]*)?))?"
+    r"|here(?:'s|’s|\s+is)\s+(?:a|one)\s+(?:quick|short)\s+one|here\s+you\s+go"
+    r"|how\s+about(?:\s+something\s+like)?\s+this|try\s+(?:something\s+like|saying)(?:\s+this)?)"
     r"[*_]*(?:[ \t]*:[*_]*[ \t]*\n|[ \t]*:?[*_]*[ \t]*[\"“][^\"“”\n]{8,}[\"”][.!]?[ \t]*(?:\n|$))"
     r"|something\s+like(?:\s+this)?(?:\s+(?:works|would\s+work|could\s+work|might\s+work))?[*_]*"
     r"[ \t]*:\s*[\"“][^\"“”]{8,}[\"”][.!]?\s*$)", re.I)

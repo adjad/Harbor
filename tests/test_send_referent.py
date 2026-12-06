@@ -82,6 +82,7 @@ def test_the_hosts_draft_card_note_is_never_sent_on(prompt):
 # or a draft too long for its "Here's a draft text" lead to be near the end:
 # the model picks the message out, so nothing is bound.
 TEXT_ROBIN = "what should I text Robin?"
+WRITE_ROBIN = "write me a text to Robin saying I'm running late"
 LONG_BODY = " ".join(["Running about ten minutes late, the bus broke down near the library."] * 8)
 
 HANDED_OVER = [
@@ -128,6 +129,38 @@ HANDED_OVER = [
      "Here's a short email you could send:\n\nHi Professor Lee, I would like two more days for the essay. "
      "Thank you!", "send that to Professor Lee"),
     (TEXT_ROBIN, "Sure! You could text her:\n\nHey Robin, running about 10 minutes late!",
+     "send that to Robin"),
+    # Other leads that hand the message over: "Here's a text for Robin:",
+    # "Here's what you could say to Robin:", "How about this:", "Here you go:",
+    # "Try something like:", "Here's a quick one:".
+    (WRITE_ROBIN, "Here's a text for Robin:\n\nHey Robin, I'm running about 10 minutes late, sorry!",
+     "send that to Robin"),
+    (WRITE_ROBIN, 'Sure! Here\'s a message for Robin:\n\n"Hey Robin, running about 10 minutes late, sorry!"',
+     "send that to Robin"),
+    ("what should I text Robin to say I'm late?",
+     'How about this:\n\n"Hey Robin, running about 10 minutes late, sorry!"', "send that to Robin"),
+    ("help me write a message to Robin about being late",
+     "Here you go:\n\nHey Robin, running about 10 minutes late, sorry!", "send that to Robin"),
+    (TEXT_ROBIN, "Here's what you could say to Robin:\n\nHey Robin, running about 10 minutes late!",
+     "send that to Robin"),
+    (TEXT_ROBIN, "Try something like:\n\nHey Robin, running about 10 minutes late, sorry!", "send that to Robin"),
+    (TEXT_ROBIN, "Here's a quick one:\n\nHey Robin, running about 10 minutes late, sorry!", "send that to Robin"),
+    (TEXT_ROBIN, "Here's a short text for her:\n\nRunning about 10 minutes late, sorry!", "send that to Robin"),
+    (TEXT_ROBIN, 'Here\'s a text for Robin: "Hey, running about 10 minutes late, sorry!"', "send that to Robin"),
+    (TEXT_ROBIN, "How about something like this:\n\nHey Robin, running late, save me a seat!",
+     "send that to Robin"),
+    (TEXT_ROBIN, "**Here's a text for Robin:**\n\nHey Robin, running about 10 minutes late!",
+     "send that to Robin"),
+    ("what should I reply to Sam?", "Here's a reply for Sam:\n\nThanks Sam, Friday works great for me!",
+     "send that to Sam"),
+    (TEXT_ROBIN, "Here is a message for Robin Park:\n\nRunning about 10 minutes late, sorry!",
+     "send that to Robin"),
+    (TEXT_ROBIN, "Here's your text for Robin:\n\nRunning about 10 minutes late, sorry!", "send that to Robin"),
+    ("draft a text to Robin", "Try saying:\n\nHey Robin, running about 10 minutes late!", "send that to Robin"),
+    (TEXT_ROBIN, "Here's what you can text her:\n\nRunning about 10 minutes late!", "send that to Robin"),
+    (TEXT_ROBIN, "Sure thing! How about this:\n\nHey Robin, running about 10 minutes late!",
+     "send that to Robin"),
+    (TEXT_ROBIN, "Here's one short text for Robin:\n\nRunning about 10 minutes late, sorry!",
      "send that to Robin"),
 ]
 
@@ -202,8 +235,6 @@ NOT_HANDED_OVER = [
      "send this to Robin"),
     (TEXT_ROBIN, "You could say it's a busy day: three meetings, a dentist visit and dinner with Sam.",
      "send this to Robin"),
-    (TEXT_ROBIN, "Here's what you could say to Robin:\n\nHey Robin, running about 10 minutes late!",
-     "send that to Robin"),
     (TEXT_ROBIN,
      "Here's a message you can send to verify your account:\n\nYour code is 482913, it expires soon.",
      "send this to Robin"),
@@ -277,6 +308,40 @@ NOT_HANDED_OVER = [
      "send that to Robin"),
     (TEXT_ROBIN, 'You could say "running late" and leave it at that, she knows the plan.',
      "send that to Robin"),
+    # Near the other handover leads, but no message handed over.
+    (TEXT_ROBIN, "Here's a message for you from Robin:\n\nRunning late, save me a seat!", "forward this to mom"),
+    (TEXT_ROBIN, "Here's a note for Monday:\n- standup at 9\n- dentist at 2", "send this to mom"),
+    (TEXT_ROBIN, "How about this: you text her after 5, when she's out of class.", "send this to mom"),
+    (TEXT_ROBIN, "How about this?\n\nYou could meet Robin at the cafe at noon instead of texting.",
+     "send this to mom"),
+    (TEXT_ROBIN, "Here you go: standup at 9, the dentist at 2 and dinner with Sam at 7.", "send this to mom"),
+    ("what's tomorrow look like?", "Here you go:\n\n- standup at 9\n- dentist at 2\n- dinner with Sam at 7",
+     "send this to Robin"),
+    (TEXT_ROBIN, "Try this:\n\n1. Open Messages.\n2. Pick Robin.\n3. Type your note.", "send this to mom"),
+    (TEXT_ROBIN, "Here's a text for Robin's birthday card: a photo of the two of you at the lake.",
+     "send this to mom"),
+    (TEXT_ROBIN, "Here's a message for Robin from Sam:\n\nRunning late, save me a seat!", "forward this to mom"),
+    (TEXT_ROBIN, "Here's a quick overview:\n\n- standup at 9\n- dentist at 2", "send this to mom"),
+    (TEXT_ROBIN, "Here's what you could send Robin for her birthday:\n- flowers\n- a new book", "send this to Sam"),
+    (TEXT_ROBIN, "Try the cafe on Main Street:\n\n- opens at 7\n- has plenty of seats", "send this to mom"),
+    (TEXT_ROBIN, "Here's an email for Professor Lee's office hours:\n\nTuesdays 2 to 4 PM in room 301.",
+     "send this to mom"),
+    ("what should I reply to Sam?", "Here you go, Sam's last message:\n\n\"Are we still on for Friday night?\"",
+     "forward this to mom"),
+    (TEXT_ROBIN, "How about this weekend instead? Robin is free Saturday afternoon.", "send this to mom"),
+    (TEXT_ROBIN, "Here's a message from Robin for you:\n\nRunning late, save me a seat!", "forward this to mom"),
+    ("what's on tomorrow?", "How about this:\n\n- standup at 9\n- dinner with Sam at 7", "send this to Robin"),
+    ("what's on tomorrow?", "Here's a text for Robin:\n\nHey Robin, running about 10 minutes late!",
+     "send that to Robin"),
+    (TEXT_ROBIN, "Here's a reminder for Robin:\n\nPick up the dry cleaning before 6 PM.", "send this to mom"),
+    (TEXT_ROBIN, "Here's a summary for Robin:\n\n- standup at 9\n- dentist at 2", "send this to Robin"),
+    (TEXT_ROBIN, "Here you go!\n\nStandup at 9, the dentist at 2 and dinner with Sam at 7.", "send this to mom"),
+    (TEXT_ROBIN, "Here's what you could say to Robin if she asks:\n\nThe dinner is at 7 at Rosa's.",
+     "send this to mom"),
+    (TEXT_ROBIN, "Try saying no politely, then offer Friday instead since Robin is free then.",
+     "send this to mom"),
+    (TEXT_ROBIN, "How about this, text her after 5 when she's out of class and the dinner is set.",
+     "send this to mom"),
 ]
 
 
