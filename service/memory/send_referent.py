@@ -147,6 +147,11 @@ _OFFERED_ALTERNATIVE = re.compile(r"\bor\s+(?:sent|scheduled)\b", re.I)
 _DRAFT_OFFER = re.compile(
     r"\b(?:want\s+me\s+to|should\s+i|shall\s+i|would\s+you\s+like\s+me\s+to|ready\s+to\s+send|"
     r"here(?:'s|’s|\s+is)\s+(?:a|the|your)\s+draft)\b[^?]*\b(?:send|text|email|draft)\b", re.I)
+# The host's own stored note for a reply that ended on a draft card
+# (service/main._draft_turn_note): 'Drafted a text to Mom for you to review:
+# "..." This reply sent nothing; the draft card's Send button sends it.'
+_DRAFT_NOTE = re.compile(r"^\s*Drafted a text to .{1,200}? for you to review:"
+                         r"|\bThis reply sent nothing; the draft card's Send button sends it\.\s*$")
 # The same "Here's a draft text for Sam" in the first line of a draft too long
 # for its lead to fall in the last 400 characters.
 _DRAFT_TITLE = re.compile(
@@ -391,6 +396,7 @@ def referent(exchanges: list[tuple[str, str]], prompt: str) -> str | None:
         return None
     asked, answer = exchanges[start - 1]
     if (_DRAFT_OFFER.search(answer[-400:]) or _DRAFT_TITLE.search(answer.lstrip().split("\n", 1)[0])
+            or _DRAFT_NOTE.search(answer)
             or (_ASKS_FOR_WORDS.search(asked) and _HANDS_OVER.match(answer))):
         return None
     text = for_text(answer)

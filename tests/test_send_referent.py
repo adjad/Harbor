@@ -63,6 +63,18 @@ def test_harbors_own_draft_offer_is_left_to_the_model():
     assert sr.referent([("draft a text to robin", draft)], "send that to Robin") is None
 
 
+@pytest.mark.parametrize("prompt", ["ok send that", "send that", "send this", "send that to dad too",
+                                    "send this to dad", "forward that to Sam"])
+def test_the_hosts_draft_card_note_is_never_sent_on(prompt):
+    # A reply that ended on a draft card is stored as the host's note about it.
+    from service.main import _draft_turn_note
+    for to in ("Mom", "Robin Park", "+1 555 010 0123", ""):
+        note = _draft_turn_note(to, "Running about 20 minutes late tonight, start dinner without me")
+        assert sr.referent([("text mom that I'm running late tonight", note)], prompt) is None
+    long_note = _draft_turn_note("Mom", "Running late, sorry. " * 60)
+    assert sr.referent([("text mom that I'm running late", long_note)], prompt) is None
+
+
 # ---- A message Harbor handed over with no closing offer ----------------------
 # Asked for a message ("what should I text Robin ...?") and answered by handing
 # one over ('You could say: "..."', "Here's a message you could send Robin:"),
