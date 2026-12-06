@@ -270,6 +270,24 @@ WORD_NAME_MAIL = [
     ("Summer", "Hi all, enjoy the summer break!", False),
     ("Patience", "Thanks for your patience while we fix the portal.", False),
     ("Pat", "Hi all, give yourselves a pat on the back!", False),
+    # A month or season said as a date, even capitalised mid-sentence.
+    ("May", "Hi all, the final is on May 12.", False),
+    ("May", "Hi all, grades are posted by the end of May.", False),
+    ("June", "Hi all, the lab reopens in June.", False),
+    ("April", "Hi all, see you April 3 for the review.", False),
+    ("August", "Hi all, no class from August 2 until mid-August.", False),
+    ("Summer", "Hi all, Summer 2027 registration opens Monday.", False),
+    ("Summer", "Hi all, the course runs again this Summer.", False),
+    # The everyday word in lower case, whatever follows it.
+    ("Mark", "Hi all, the passing mark is 60%.", False),
+    ("Mark", "Hi all, the top mark was a 98, and the median was 81.", False),
+    ("Hope", "Hi all, our hope is to finish the unit by Friday.", False),
+    ("Will", "Hi all, we will, as always, meet in Hall 4.", False),
+    ("Joy", "Hi all, our joy and thanks to everyone who came.", False),
+    # A word that takes a whole clause, contraction and all.
+    ("Hope", "Hope you're all rested after the break.", False),
+    ("Hope", "Hope everyone's ready for Friday.", False),
+    ("Hope", "Hope you'll join us Friday.", False),
     # The name itself: it named the user before and still does.
     ("Will", "Hi Will, can you take the QA checklist?", True),
     ("Will", "Will, can you take the QA checklist?", True),
@@ -280,8 +298,8 @@ WORD_NAME_MAIL = [
     ("Will", "Everyone will get an email from Will Park about the schedule.", True),
     ("Will", "Hello all,\nWill's slides are attached.", True),
     ("Will", "Sounds good, will!", True),
-    ("Will", "me and will are leading QA this week.", True),
-    ("Will", "will is out sick today, so the lab is canceled.", True),
+    ("Will", "Me and Will are leading QA this week.", True),
+    ("Will", "Hi all, Will is out sick today, so the lab is canceled.", True),
     ("May", "Hi May, could you send the notes?", True),
     ("May", "May, please confirm your slot.", True),
     ("Mark", "Mark will present first, then Priya.", True),
@@ -291,6 +309,11 @@ WORD_NAME_MAIL = [
     ("Grace", "Hi Grace, thanks for organizing!", True),
     ("Don", "Don, can you bring chairs?", True),
     ("Don", "Hi all, don't forget the potluck. Don will bring plates.", True),
+    ("May", "Hi all, the final is on May 12. May, can you proctor it?", True),
+    ("May", "Hi all, May will proctor the final on May 12.", True),
+    ("June", "Thanks June for the notes from June 3.", True),
+    ("Mark", "Hi all, here is the order.\nMark you're up first, then Priya.", True),
+    ("Drew", "Drew you'll present first.", True),
     ("Rowan", "i asked rowan to take QA", True),            # not an everyday word: as before
     ("Rowan", "Rowan you should take QA", True),
 ]

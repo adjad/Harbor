@@ -139,29 +139,41 @@ _WORD_NAMES = frozenset({
 _GREETED = re.compile(r"(?:\b(?:hi|hey|hello|dear|thanks|thank you|thx|ty|cc)\W{0,3}|@)$", re.I)
 # Right after a capitalised word that opens a sentence, the everyday word's own company:
 # "Will everyone…", "May I…", "Mark your calendars", "Hope to see you", "Max 20 per team".
+# Not a contraction: "Mark you're up first" is said to Mark.
 _ORDINARY_AFTER = re.compile(r"\s+(?:you|your|we|i|everyone|everybody|all|there|the|this|that|these|those|"
-                             r"someone|anyone|they|he|she|it|our|my|us|to)\b|\s*\d", re.I)
+                             r"someone|anyone|they|he|she|it|our|my|us|to)\b(?!['’])|\s*\d", re.I)
+# A word that takes a whole clause, contraction and all: "Hope you're well", "Hope everyone's rested".
+_TAKES_A_CLAUSE = frozenset({"hope"})
+_CLAUSE_AFTER = re.compile(r"\s+(?:you|we|i|everyone|everybody|all|they|he|she|it|there)['’]\w", re.I)
+# Names that are also a month or a season, read as a date: "on May 12", "in June", "by the end
+# of April", "mid-August", "this Summer", "Summer 2027".
+_DATE_NAMES = frozenset({"may", "june", "april", "august", "summer", "autumn", "winter"})
+_DATE_BEFORE = re.compile(r"(?:\b(?:in|on|by|of|until|till|through|since|from|this|next|last|early|late|during)\s+"
+                          r"|\bmid-?\s*)$", re.I)
 
 
 def _named(body: str, name: str) -> bool:
     pattern = rf"(?<![\w]){re.escape(name)}\b"
-    if name.casefold() not in _WORD_NAMES:
+    word = name.casefold()
+    if word not in _WORD_NAMES:
         return bool(re.search(pattern, body, re.I))
     for match in re.finditer(pattern, body, re.I):
         before, after = body[:match.start()], body[match.end():]
         if re.match(r"['’]t\b", after):
             continue                     # "Don't"
-        if _GREETED.search(before) or re.match(r"\s*,", after) or (
-                re.search(r",\s*$", before) and re.match(r"\s*(?:[.!?]|$)", after)):
-            return True                  # "hi will,", "Thanks Mark", "May, can you…", "sounds good, will!"
-        if re.match(r"['’]s\b|\s+(?:is|was|are|has|had|and|said|says|will|would|can|could)\b", after):
-            return True                  # "will's notes", "me and will are", "Mark will present"
+        if _GREETED.search(before) or (re.search(r",\s*$", before) and re.match(r"\s*(?:[.!?]|$)", after)):
+            return True                  # "hi will,", "Thanks Mark", "sounds good, will!"
+        if word in _DATE_NAMES and (_DATE_BEFORE.search(before) or re.match(r"\s*\d", after)):
+            continue                     # "the final is on May 12", "in June", "Summer 2027"
         if not match.group(0)[:1].isupper():
-            continue                     # "class will be canceled", "you may"
+            continue                     # "class will be canceled", "you may", "the passing mark is 60%"
+        if re.match(r"\s*,|['’]s\b|\s+(?:is|was|are|has|had|and|said|says|will|would|can|could)\b", after):
+            return True                  # "May, can you…", "Will's notes", "Mark will present"
         opening = _CROWD_SALUTATION.match(before)     # "Hello everyone, Will everyone…"
-        if (re.search(r"(?:^|[.!?\n])\s*$", before) or (opening and not before[opening.end():].strip(" ,:!"))) \
-                and _ORDINARY_AFTER.match(after):
-            continue                     # "Will everyone…", "Mark your calendars"
+        opens = re.search(r"(?:^|[.!?\n])\s*$", before) or (opening and not before[opening.end():].strip(" ,:!"))
+        if opens and (
+                _ORDINARY_AFTER.match(after) or (word in _TAKES_A_CLAUSE and _CLAUSE_AFTER.match(after))):
+            continue                     # "Will everyone…", "Mark your calendars", "Hope you're well"
         return True
     return False
 
