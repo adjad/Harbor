@@ -1604,6 +1604,18 @@ struct FirstRunSetupChecks {
         }
 
 
+        // Defaults that start on are said so plainly at first run, with where to turn them off.
+        let useLog = FirstRunSetupView.useLogLine
+        check(useLog.contains("starts on") && useLog.contains("90 days") && useLog.contains("Turn it off in Settings"),
+              "First run: Learn from my use is on, kept 90 days, and where to turn it off")
+        let fullAccess = FirstRunSetupView.fullAccessLine
+        check(fullAccess.hasPrefix("Full access starts on")
+              && fullAccess.contains("without asking")
+              && fullAccess.contains("still asks before it sends mail or messages")
+              && fullAccess.contains("Settings \u{203A} Privacy \u{203A} What Harbor may do"),
+              "First run: Full access is on, what that means, and where to turn it off")
+        check(FirstRunSetupView.ageLine == "Harbor is for people 18 and over.",
+              "First run: the privacy policy link carries the minimum age")
         // Settings › Change engine: "My installed oMLX" only when there is one to run.
         check(!EngineSettingsView.externalChoiceOffered(installed: false, externalRunning: false, onExternal: false),
               "No oMLX app and none answering: the choice would leave Harbor without an engine after a restart")

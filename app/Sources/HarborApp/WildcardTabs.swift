@@ -45,8 +45,9 @@ enum QuaysidePersonaGroup: String, CaseIterable, Equatable {
         }
     }
 
-    /// The answers inside this one. A group with one leaf has no second question.
-    var leaves: [QuaysidePersona] { QuaysidePersona.allCases.filter { $0.group == self } }
+    /// The answers inside this one that the person can pick. A group with one leaf has no
+    /// second question. An answer saved earlier but no longer offered is not listed.
+    var leaves: [QuaysidePersona] { QuaysidePersona.allCases.filter { $0.group == self && $0.isOffered } }
 
     var hasSubtypes: Bool { leaves.count > 1 }
 }
@@ -67,6 +68,11 @@ enum QuaysidePersona: String, CaseIterable, Equatable {
     case creator
     case home
     case basics
+
+    /// False for an answer kept only so a saved choice still reads back: Harbor is for
+    /// people 18 and over, so "High school" is no longer a choice. Its raw value stays,
+    /// and it keeps its group, title and tabs for anyone who already picked it.
+    var isOffered: Bool { self != .studentHighSchool }
 
     var group: QuaysidePersonaGroup {
         switch self {

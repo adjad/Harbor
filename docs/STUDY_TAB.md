@@ -39,8 +39,11 @@ serves and what the app decodes.
   and for Find materials the titles and addresses of outside links. The provider's terms apply:
   on a free Gemini API key, outside the EEA, Switzerland and the UK, Google may use and read what
   is sent ([terms](https://aistudio.google.com/docs/terms)); OpenRouter requests ask only for
-  providers that do not keep or train on it. Each provider sets its own minimum age; for the Gemini
-  API it is 18.
+  providers that do not keep or train on it. Harbor is for people 18 and over, and each provider
+  also sets its own minimum age; for the Gemini API it is 18. The Study key card says both
+  (`StudyText.providerAge`). Study is for college and graduate study: the "High school" answer to
+  setup's "What do you do" question is no longer offered (a choice saved earlier still reads back
+  and still adds Study).
 - The student's school rules on AI tools, and Instructure's rules for Canvas, apply, including rules
   on sharing course material and classmates' posts. Check them before using Study.
 
@@ -412,7 +415,7 @@ The selection (caps, more-counts, the Day's dedupe) is pure code in `NotchDay.sw
 ## Drive
 
 Study can add a Google Doc or Slides file as a source (kind `drive`), read-only, through the
-Google sign-in Harbor already has (Settings ▸ Google). No new sign-in or scope is asked for: the
+Google sign-in Harbor already has (Settings › Privacy (Google)). No new sign-in or scope is asked for: the
 account needs `drive.readonly`, which the Workspace consent already requests.
 
 - Account: the one the student chose in the Drive picker (saved in `study.db` meta

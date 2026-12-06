@@ -52,6 +52,9 @@ something real (the Ideate variant, or Study depth). Copy is plain, first person
 | 6 | Home and life | none | none (fallback) |
 | 7 | Just the basics | none | none |
 
+"High school" is no longer offered (Harbor is for people 18 and over); it is kept only so a
+choice saved earlier still reads back (`isOffered` in `WildcardTabs.swift`).
+
 Seven top-level choices. A separate "Researcher" row is folded into Student > Grad or
 researcher. Row 6 is real but gets no wildcard tab; see section 3.
 

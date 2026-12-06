@@ -11,6 +11,7 @@ import pytest
 
 from service.assistant import email_reply_api as api
 from service.proactive import draft_context, prepare, sources, stable
+from service.mail_mark import mark_drafted_body as _marked  # the drafted-by-Harbor line
 
 TZ = "America/Los_Angeles"
 NOW = datetime(2026, 11, 23, 10, 0, tzinfo=ZoneInfo(TZ)).timestamp()      # a Monday
@@ -262,7 +263,7 @@ def test_a_card_records_where_its_draft_came_from_and_is_rewritten(mail, monkeyp
     first = cards(Model(""))
     assert first[0]["action"]["draft_source"] == "template"
     again = cards(Model(GOOD), stable.reusable_drafts(first))
-    assert again[0]["action"]["draft"] == GOOD and again[0]["action"]["draft_source"] == "model"
+    assert again[0]["action"]["draft"] == _marked(GOOD) and again[0]["action"]["draft_source"] == "model"
 
 
 # --- the email composer's own draft ---------------------------------------------------
@@ -278,7 +279,7 @@ def test_the_composer_draft_sees_the_users_reply_and_the_calendar(mail, monkeypa
     monkeypatch.setattr(api, "_native_accounts", lambda: [])
     out = asyncio.run(api.draft_reply({"message_id": NEWEST["message_id"], "account": "School", "account_id": ""}))
     system, material = prompts[0]
-    assert out["draft"] == "Hi Dana, Thursday at 2 looks open."
+    assert out["draft"] == _marked("Hi Dana, Thursday at 2 looks open.")
     assert "Two to five plain sentences" in system
     assert "the user wrote this earlier" in material and "Figma" in material and "locker" not in material
 

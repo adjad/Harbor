@@ -15,7 +15,8 @@ Start with the root [README](../README.md) for what Harbor is and how to run it.
 - [store/](store/README.md) — App Store submission kit and the owner's checklist.
 - [screenshots/](screenshots/README.md) — where the README images came from, and why they are not
   for store use.
-- [platforms.md](platforms.md) — Slack, Discord, WhatsApp and the "People can ask Harbor" bot.
+- [platforms.md](platforms.md) — Slack, Discord, WhatsApp (only in builds that turn it on) and the
+  "People can ask Harbor" bot.
 - [vault.md](vault.md) — the optional encrypted vault.
 
 ## System reference

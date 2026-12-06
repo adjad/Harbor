@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from service.assistant import email_reply_api as api
 from service.tools import action_tools
+from service.mail_mark import mark_drafted_body as _marked  # the drafted-by-Harbor line
 
 MID = "<one@fixture>"
 ROW = {"message_id": MID, "account": "Work", "account_id": "acct-1",
@@ -86,7 +87,7 @@ def test_reply_ref_from_cache_row():
 def test_draft_returns_envelope_and_sends_nothing(world):
     d = draft(world)
     assert d["ok"] and d["can_send"] and not d["send_unavailable"]
-    assert d["draft"] == "Hi Dan, Thursday works for me — see you then."
+    assert d["draft"] == _marked("Hi Dan, Thursday works for me — see you then.")
     assert d["to"] == ["reply@dan.example"] and d["subject"] == "Re: Coffee chat?"
     assert d["envelope"].startswith("wre1.")
     assert world.bridge.calls == []          # opening the composer never touches Mail

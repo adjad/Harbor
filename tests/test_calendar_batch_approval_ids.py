@@ -438,6 +438,8 @@ async def test_a_reworded_second_email_to_a_contact_name_is_refused(inert_calend
         assert task.done(), "a second card was raised for the same recipient"
     finally:
         await _finish([task])
-    assert sent == [("sam@example.com", "Hi Sam, lunch at noon?")]
+    # The model worded it, so it goes with the drafted-by-Harbor line (service/mail_mark.py).
+    from service.mail_mark import mark_drafted_body
+    assert sent == [("sam@example.com", mark_drafted_body("Hi Sam, lunch at noon?"))]
     assert queue.empty()
     assert [a for a, _ in audits if a == "reject_duplicate_effect"] == ["reject_duplicate_effect"]

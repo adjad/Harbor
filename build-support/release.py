@@ -107,12 +107,21 @@ def ad_hoc_preflight(args, env=None):
 def require_release_features(meta):
     """A published build must carry what testers need: the built-in Google
     OAuth client (a missing HARBOR_GOOGLE_OAUTH_CLIENT secret fails here, not on
-    testers' Macs) and the bundled uv. PR previews may lack either."""
+    testers' Macs) and the bundled uv, and it leaves WhatsApp out. PR previews may lack
+    either and may include WhatsApp."""
     if meta.get("google_oauth_client") is not True:
         raise BuildError("Release candidate has no built-in Google OAuth client; "
                          "set the HARBOR_GOOGLE_OAUTH_CLIENT secret for the build")
     if not meta.get("uv"):
         raise BuildError("Release candidate has no bundled uv; rebuild without --no-uv")
+    require_no_whatsapp(meta)
+
+
+def require_no_whatsapp(meta):
+    """A signed or published build leaves WhatsApp out (pipeline.py --with-whatsapp is for
+    previews only); its build-info must say so."""
+    if meta.get("whatsapp") is not False:
+        raise BuildError("Release candidate must record WhatsApp as off; rebuild without --with-whatsapp")
 
 
 def public_release_archive(assets, meta):
@@ -546,6 +555,26 @@ def signature_insensitive_inventory(bundle):
     return rows
 
 
+STAPLED_TICKET = "Contents/CodeResources"
+
+
+def stapled_inventory(bundle):
+    """signature_insensitive_inventory after `stapler staple`, which writes the notarization
+    ticket to Contents/CodeResources. That one file must be a regular file (never a symlink) and
+    is the only entry left out; stapler validate and codesign --verify --strict check the ticket
+    itself. Before stapling it is not left out, so signing cannot add it unnoticed."""
+    ticket = Path(bundle) / STAPLED_TICKET
+    try:
+        info = ticket.lstat()
+    except OSError:
+        raise BuildError("Stapling left no notarization ticket at Contents/CodeResources") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise BuildError("Stapled notarization ticket is not a regular file")
+    rows = signature_insensitive_inventory(bundle)
+    rows.pop(STAPLED_TICKET, None)
+    return rows
+
+
 def prepare_private_candidate(candidate, destination, assets):
     bundle, expected_inventory = copy_bound_candidate(candidate, destination, assets)
     # Deliberately repeat the raw check after copy_bound_candidate returns. This
@@ -665,7 +694,7 @@ def sign_notarize_and_staple(runner, private, prepared, bundle, expected_invento
         runner.run("validate-ticket", ["xcrun", "stapler", "validate", bundle])
         runner.run("gatekeeper", ["spctl", "--assess", "--type", "execute", "--verbose=2", bundle])
         runner.run("verify-stapled-signature", ["codesign", "--verify", "--deep", "--strict", bundle])
-        if signature_insensitive_inventory(bundle) != unsigned_identity:
+        if stapled_inventory(bundle) != unsigned_identity:
             raise BuildError("Stapling changed release payload content")
         verify_signed_entitlements(bundle, entitlements)
     finally:
@@ -805,6 +834,7 @@ def notarize_dry_run(runner, args):
                 raise BuildError("The dry run requires a verified local ad-hoc candidate")
             if meta["dirty"] or meta["commit"] != git("rev-parse", "HEAD") or git("status", "--porcelain"):
                 raise BuildError("Dry-run candidate must match this clean checkout exactly")
+            require_no_whatsapp(meta)
             if any(row["exit_code"] and not row.get("optional") for row in provenance["tests"]):
                 raise BuildError("Dry-run candidate contains failed validation steps")
             bundle, expected_inventory, unsigned_identity = prepare_private_candidate(

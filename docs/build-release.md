@@ -424,10 +424,36 @@ stops with:
 `Release candidate has no built-in Google OAuth client; set the HARBOR_GOOGLE_OAUTH_CLIENT secret for the build`
 
 Without the secret, an ordinary `harbor-build all` still succeeds and produces an app with no built-in
-sign-in. In that app **Settings > Google** says "This copy of Harbor has no built-in Google sign-in. Add
+sign-in. In that app **Settings › Privacy (Google)** says "This copy of Harbor has no built-in Google sign-in. Add
 your own OAuth client under Advanced.", and a client pasted there still works. A PR preview or local
 build is fine that way; a published one is not, which is why the check sits in the release step and
 fails there instead of on testers' Macs.
+
+## WhatsApp (off unless the builder turns it on)
+
+Harbor's WhatsApp reader and its automated Send may not keep within WhatsApp's terms of service, which
+bar automated messaging, so every packaged build leaves WhatsApp out, previews included.
+`--with-whatsapp` (`harbor-build all` or `harbor-build preview`) turns it on for a build that can never
+be published:
+
+- The build writes `HarborWhatsAppEnabled` (Boolean) into Info.plist and `"whatsapp"` (boolean) into
+  `Contents/Resources/build-info.json`. Both are always present and `false` unless the flag was given.
+  `validate_structure` requires them to agree with each other and with the build.
+- The flag is accepted only for `preview` and for a dirty `all --allow-dirty` build. A clean `all`
+  build (a release candidate), and `release`, `release-ad-hoc`, `notarize-dry-run`, `qa-assemble` and
+  `verify`, refuse it with:
+  `--with-whatsapp is for preview builds only. A release build never includes WhatsApp, because WhatsApp's terms may not allow its automated sending.`
+  `--dry-run` refuses it the same way for every command except `all` and `preview` (same message,
+  exit 1, no plan printed), `qa-assemble` included, so a dry run never reads as an approval. For
+  `all` and `preview` a dry run prints a plan and exits 0 with the flag: it does not check the tree,
+  so `all --with-whatsapp --dry-run` on a clean tree still prints a plan, while the real clean
+  `all` refuses it in `metadata()`.
+- `release`, `release-ad-hoc` and `notarize-dry-run` also refuse a candidate whose `build-info` does not
+  record WhatsApp as off:
+  `Release candidate must record WhatsApp as off; rebuild without --with-whatsapp`.
+
+The app and the service read only these bundle facts; in a packaged app an environment variable does
+not turn WhatsApp on. A source checkout keeps WhatsApp on unless `HARBOR_WHATSAPP=0` is set.
 
 ## Bundled uv (version and checksum pin)
 
@@ -458,8 +484,12 @@ How it is enforced:
 - `build-info` records `{version, asset, sha256, path}`, and bundle validation requires the record to
   match the pinned release and both binaries to be present and executable. A bundle that holds uv
   binaries its `build-info` does not declare also fails.
-- `--offline` needs the verified tarball already in the cache. `--no-uv` skips the bundled uv; the
-  Google tools then need uv installed on the Mac. A release candidate built that way is refused:
+- `--offline` needs the verified tarball already in the cache. `--no-uv` skips the bundled uv, and
+  such a build has no Google Workspace tools: a packaged app never runs a uv it did not ship, so uv
+  installed on the Mac is deliberately not used. `build-info` records `"uv": null`, and **Settings ›
+  Privacy (Google)** then answers "This build of Harbor was made without uv, so it has no Google tools." (a
+  bundle whose `build-info` records uv but whose `uvx` is gone still asks for a reinstall). A release
+  candidate built that way is refused:
   `Release candidate has no bundled uv; rebuild without --no-uv`.
 - At run time Harbor uses the bundled `uvx` first, with its own uv folders under `~/.moe/uv` and the
   user's uv settings ignored. `workspace-mcp` itself is pinned in `service/google_workspace.py`
@@ -666,7 +696,10 @@ replaces the candidate’s ad-hoc signatures in the same nested-first order with
 Developer ID signatures and hardened runtime entitlements bound from the exact
 candidate commit. It verifies each target's signed entitlements and directory-complete
 payload identity before and after signing, notarizes/staples, and verifies the signed
-archive. Uploaded assets remain a draft until the complete verified output has been
+archive. After stapling, `Contents/CodeResources` (where `stapler` writes the ticket) must be a
+regular file, never a symlink, and is the only entry left out of the payload comparison; `stapler
+validate` and `codesign --verify --strict` check the ticket itself. The comparison after signing
+still counts it, so signing cannot add it unnoticed. Uploaded assets remain a draft until the complete verified output has been
 atomically installed locally; a placement or publication failure never exposes a
 partial public release.
 The release job rebuilds from source and exposes secrets only to that step.
@@ -722,7 +755,15 @@ Anyone can check a download with `gh attestation verify <zip> -R adjad/Harbor`.
   Google, OpenRouter, Anthropic, GitHub, AWS or Slack credential or a private key, or
   when a commit's author or committer email is a machine-local address (what git
   makes up from the account and host name when no identity is set). It reports the
-  rule, file and line, never the matched text. Home-folder paths are warnings. The
+  rule, file and line, never the matched text. It reads the diff as text (so a file git would
+  call binary is scanned too), with `core.quotePath=false`, and decodes the names git still
+  quotes, so a file with a non-ASCII, non-UTF-8 or unusual name is scanned and reported under a
+  readable form of its name. It pins the git settings a person may have changed
+  (`--submodule=short`, `--inter-hunk-context=0` and `diff.suppressBlankEmpty=false`), so a global
+  setting cannot turn the scan into "HYGIENE SCAN NOT COMPLETED". It reads the diff by its structure, counting each hunk's lines, so
+  no added line can pass for a file header. If the diff is not in the shape git writes, the scan
+  stops with "HYGIENE SCAN NOT COMPLETED" and exit 2, the same as when git cannot answer.
+  Home-folder paths are warnings. The
   three fake-credential test fixtures are listed in `ALLOWED_FILES`; any other line
   can opt out with `hygiene-scan: allow`. Neither job is a required check until it is
   added to branch protection.
@@ -747,7 +788,9 @@ The purpose strings in `pipeline.plist()` must be true in every mode a person ca
 on (a cloud model for everything, Let Harbor act for me, Text me), because macOS
 shows the same text whatever the settings are. Change one only together with the
 behaviour it describes. The plist also sets `LSApplicationCategoryType`
-(`public.app-category.productivity`) and `NSHumanReadableCopyright`. It does not set
+(`public.app-category.productivity`) and `NSHumanReadableCopyright`
+("Copyright © 2026 Adi Jain. Apache License 2.0."), and `HarborWhatsAppEnabled` (see
+"WhatsApp (off unless the builder turns it on)"). It does not set
 `ITSAppUsesNonExemptEncryption`: only a store build declares its export
 classification.
 

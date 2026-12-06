@@ -144,6 +144,21 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
     check(QuickSettingsSection.firstRow.count == 3 && QuickSettingsSection.secondRow.count == 3,
           "two rows of three")
     check(QuickSettingsSection.apps.contents.contains("WhatsApp"), "the Apps section says it holds WhatsApp")
+    // A build without WhatsApp (BuildFeatures.whatsApp, from Info.plist) never names it.
+    check(BuildFeatures.decideWhatsApp(info: [:]), "a run without the pipeline's Info.plist keeps WhatsApp")
+    check(!BuildFeatures.decideWhatsApp(info: ["HarborSourceCommit": "0000000"]),
+          "a pipeline bundle without the key leaves WhatsApp out")
+    check(!BuildFeatures.decideWhatsApp(info: ["HarborSourceCommit": "0000000", "HarborWhatsAppEnabled": false]),
+          "a pipeline bundle built without --with-whatsapp leaves WhatsApp out")
+    check(BuildFeatures.decideWhatsApp(info: ["HarborSourceCommit": "0000000", "HarborWhatsAppEnabled": true]),
+          "a pipeline bundle built with --with-whatsapp has WhatsApp")
+    check(!BuildFeatures.decideWhatsApp(info: ["HarborWhatsAppEnabled": "yes"]), "only a real true turns WhatsApp on")
+    let builtWithWhatsApp = BuildFeatures.whatsApp
+    BuildFeatures.whatsApp = false
+    check(!QuickSettingsSection.apps.contents.contains("WhatsApp")
+          && QuickSettingsSection.apps.contents.hasPrefix("Slack and Discord: connect"),
+          "without WhatsApp the Apps section names only Slack and Discord")
+    BuildFeatures.whatsApp = builtWithWhatsApp
     check(QuickSettingsSection.general.contents.contains("Text size"), "the General section says it holds Text size")
     check(QuickSettingsSection.general.contents.contains("Speaking rate"), "the General section says it holds Voice")
     check(QuickSettingsSection.privacy.contents.contains("Google accounts"), "the Privacy section says it holds Google")

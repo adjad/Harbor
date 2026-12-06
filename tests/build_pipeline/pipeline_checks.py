@@ -71,6 +71,8 @@ class PipelineTests(unittest.TestCase):
         (bundle / "Contents/Resources/backend/.venv/bin/python3").chmod(0o755)
         (bundle / "Contents/Resources/backend/.venv/bin/python").symlink_to("python3")
         (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(p.plist(self.meta)))
+        p.json_write(bundle / "Contents/Resources/build-info.json", self.meta)
+        p.write_build_features(bundle, self.meta)
         return bundle
 
     def engine_fixture(self, bundle):
@@ -503,7 +505,7 @@ class PipelineTests(unittest.TestCase):
             self.assertTrue(stat.S_ISLNK(info.external_attr >> 16))
             self.assertEqual(z.read(info), b"python3")
 
-    RELEASE_FEATURES = {"google_oauth_client": True,
+    RELEASE_FEATURES = {"google_oauth_client": True, "whatsapp": False,
                         "uv": {"version": p.uv_tool.UV_VERSION, "asset": p.uv_tool.UV_ASSET,
                                "sha256": p.uv_tool.UV_SHA256, "path": p.uv_tool.BUNDLE_DIR}}
 
@@ -1470,7 +1472,7 @@ print('external venv readable; private home and writes denied')
     def test_plist_purpose_strings_and_store_keys(self):
         info = p.plist(dict(self.meta, preview=False))
         self.assertEqual(info["LSApplicationCategoryType"], "public.app-category.productivity")
-        self.assertEqual(info["NSHumanReadableCopyright"], "Copyright © 2026 The Harbor Authors. Apache License 2.0.")
+        self.assertEqual(info["NSHumanReadableCopyright"], "Copyright © 2026 Adi Jain. Apache License 2.0.")
         self.assertNotIn("ITSAppUsesNonExemptEncryption", info)     # a store build declares it, not this one
         microphone = info["NSMicrophoneUsageDescription"]
         self.assertNotIn("never sends", microphone)
@@ -1997,6 +1999,42 @@ print('external venv readable; private home and writes denied')
         (resources / "payload.txt").write_text("changed")
         self.assertNotEqual(release.signature_insensitive_inventory(bundle), before)
 
+    def test_post_staple_inventory_leaves_out_only_the_stapled_ticket(self):
+        bundle = self.root / "Stapled.app"
+        resources = bundle / "Contents/Resources"
+        resources.mkdir(parents=True)
+        (resources / "payload.txt").write_text("payload")
+        signature = bundle / "Contents/_CodeSignature/CodeResources"
+        signature.parent.mkdir()
+        signature.write_text("signature")
+        unsigned = release.signature_insensitive_inventory(bundle)
+        ticket = bundle / release.STAPLED_TICKET
+        with self.assertRaisesRegex(p.BuildError, "no notarization ticket"):
+            release.stapled_inventory(bundle)
+        ticket.write_bytes(b"fake ticket")
+        # The strict check still sees the ticket; only the post-staple comparison leaves it out.
+        self.assertNotEqual(release.signature_insensitive_inventory(bundle), unsigned)
+        self.assertEqual(release.stapled_inventory(bundle), unsigned)
+        (resources / "payload.txt").write_text("changed")
+        self.assertNotEqual(release.stapled_inventory(bundle), unsigned)
+        (resources / "payload.txt").write_text("payload")
+        ticket.unlink()
+        ticket.symlink_to("Resources/payload.txt")
+        with self.assertRaisesRegex(p.BuildError, "not a regular file"):
+            release.stapled_inventory(bundle)
+        ticket.unlink()
+        ticket.mkdir()
+        with self.assertRaisesRegex(p.BuildError, "not a regular file"):
+            release.stapled_inventory(bundle)
+        source = (ROOT / "build-support/release.py").read_text()
+        body = source[source.index("def sign_notarize_and_staple("):]
+        body = body[:body.index("\ndef ", 1)]
+        signing, stapling = body.split('runner.run("staple-ticket"', 1)
+        self.assertIn("signature_insensitive_inventory(bundle) != unsigned_identity", signing)
+        self.assertNotIn("stapled_inventory", signing)
+        self.assertIn("stapled_inventory(bundle) != unsigned_identity", stapling)
+        self.assertNotIn("signature_insensitive_inventory", stapling)
+
     def test_signature_insensitive_inventory_accepts_real_macos_resigning(self):
         bundle = self.root / "RealSigned.app"
         executable = bundle / "Contents/MacOS/Fixture"
@@ -2361,7 +2399,7 @@ print('external venv readable; private home and writes denied')
         code, stages, uv_fetch, metadata = self.run_preview()
         self.assertEqual(code, 0)
         uv_fetch.assert_called_once_with(p.STATE / "uv-tool-cache", offline=False)
-        metadata.assert_called_once_with(False, None, True)
+        metadata.assert_called_once_with(False, None, True, whatsapp=False)
         self.assertEqual(stages, ["swift", ("assemble", Path("pinned-uv.tar.gz")), "structure", "native", "sign",
                                   "smoke", "finalize"])
 
@@ -2378,6 +2416,140 @@ print('external venv readable; private home and writes denied')
         self.assertEqual(code, 0)
         uv_fetch.assert_not_called()
         self.assertIn(("assemble", None), stages)
+
+    def whatsapp_metadata(self, *, dirty, preview, whatsapp, allow_dirty=False):
+        def git(*args):
+            if args[:1] == ("status",):
+                return " M service/x.py" if dirty else ""
+            if args == ("rev-parse", "--is-shallow-repository"):
+                return "false"
+            return "1700000000" if args[0] == "show" else "7" if args[0] == "rev-list" else "b" * 40
+        with patch.object(p, "git", side_effect=git), patch.dict(os.environ, {"GITHUB_REF": "refs/heads/main"}):
+            return p.metadata(allow_dirty, None, preview, whatsapp=whatsapp)
+
+    def test_whatsapp_is_off_by_default_in_info_plist_and_build_info(self):
+        for dirty, preview in ((False, False), (False, True), (True, True)):
+            with self.subTest(dirty=dirty, preview=preview):
+                meta = self.whatsapp_metadata(dirty=dirty, preview=preview, whatsapp=False)
+                self.assertIs(meta["whatsapp"], False)              # always recorded in build-info
+                self.assertIs(p.plist(meta)["HarborWhatsAppEnabled"], False)
+        self.assertIs(p.metadata.__defaults__[-1], False)
+        self.assertIs(p.plist(self.meta)["HarborWhatsAppEnabled"], False)   # always present
+        self.meta = dict(self.meta, whatsapp=False)
+        bundle = self.fixture()
+        p.validate_structure(bundle, self.meta)
+        info = json.loads((bundle / "Contents/Resources/build-info.json").read_text())
+        shipped = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+        self.assertIs(info["whatsapp"], shipped["HarborWhatsAppEnabled"])
+        self.assertEqual(json.loads((bundle / p.BUILD_FEATURES_BUNDLE).read_text()), {"whatsapp": False})
+
+    def test_with_whatsapp_turns_it_on_for_a_preview_only(self):
+        for dirty, preview, allow_dirty in ((False, True, False), (True, True, False), (True, False, True)):
+            with self.subTest(dirty=dirty, preview=preview):
+                meta = self.whatsapp_metadata(dirty=dirty, preview=preview, whatsapp=True,
+                                              allow_dirty=allow_dirty)
+                self.assertIs(meta["whatsapp"], True)
+                self.assertIs(p.plist(meta)["HarborWhatsAppEnabled"], True)
+        # A clean, non-preview build is a release candidate: refused before anything is built.
+        for allow_dirty in (False, True):
+            with self.subTest(allow_dirty=allow_dirty), \
+                    self.assertRaisesRegex(p.BuildError, "--with-whatsapp is for preview builds only"):
+                self.whatsapp_metadata(dirty=False, preview=False, whatsapp=True, allow_dirty=allow_dirty)
+        code, stages, _, metadata = self.run_preview("--with-whatsapp")
+        self.assertEqual(code, 0)
+        metadata.assert_called_once_with(False, None, True, whatsapp=True)
+
+    def test_release_commands_refuse_with_whatsapp(self):
+        import io
+        from contextlib import redirect_stderr
+        for command in ("release", "release-ad-hoc", "notarize-dry-run", "qa-assemble", "verify"):
+            with self.subTest(command=command):
+                err = io.StringIO()
+                with patch.object(sys, "argv", ["pipeline.py", command, "--with-whatsapp",
+                                                "--output", str(self.root)]), \
+                        patch.object(p, "Runner") as runner, redirect_stderr(err):
+                    self.assertEqual(p.main(), 1)
+                self.assertIn(p.WHATSAPP_RELEASE_REFUSED, err.getvalue())
+                if command != "qa-assemble":
+                    runner.return_value.run.assert_not_called()
+        for command in ("all", "preview"):
+            p.check_whatsapp_flag(command, True)
+        p.check_whatsapp_flag("release", False)
+
+    def test_dry_run_refuses_with_whatsapp_like_the_real_command(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        for command in ("release", "release-ad-hoc", "notarize-dry-run", "verify"):
+            with self.subTest(command=command):
+                err, out = io.StringIO(), io.StringIO()
+                with patch.object(sys, "argv", ["pipeline.py", command, "--with-whatsapp", "--dry-run"]), \
+                        patch.object(p, "Runner") as runner, redirect_stderr(err), redirect_stdout(out):
+                    self.assertEqual(p.main(), 1)
+                self.assertIn(f"BUILD FAILED: {p.WHATSAPP_RELEASE_REFUSED}", err.getvalue())
+                self.assertEqual(out.getvalue(), "")
+                runner.assert_not_called()
+        for command in ("all", "preview"):
+            with self.subTest(command=command), \
+                    patch.object(sys, "argv", ["pipeline.py", command, "--with-whatsapp", "--dry-run"]), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(p.main(), 0)
+        source = (ROOT / "build-support/release.py").read_text()
+        body = source[source.index("def notarize_dry_run("):]
+        self.assertIn("require_no_whatsapp(meta)", body[:body.index("prepare_private_candidate(")])
+
+    def test_assemble_writes_the_services_copy_before_modes_inventory_and_signing(self):
+        source = (ROOT / "build-support/pipeline.py").read_text()
+        body = source[source.index("def assemble("):source.index("def is_macho(")]
+        copied = body.index("compile_bytecode(runner, python, backend)")
+        recorded = body.index('json_write(resources / "build-info.json", meta)')
+        written = body.index("write_build_features(bundle, meta)")
+        self.assertLess(copied, recorded)
+        self.assertLess(recorded, written)
+        self.assertLess(written, body.index("# Normalize modes before signing"))
+        self.assertLess(written, body.index('"bundle-dependency-inventory"'))
+
+    def test_structure_validation_binds_whatsapp_in_plist_and_build_info(self):
+        self.meta = dict(self.meta, whatsapp=True, preview=True)
+        bundle = self.fixture()
+        p.validate_structure(bundle, self.meta)
+        info = bundle / "Contents/Resources/build-info.json"
+        plist_path = bundle / "Contents/Info.plist"
+        for record, message in (({**self.meta, "whatsapp": False}, "build-info.json whatsapp"),
+                                ({k: v for k, v in self.meta.items() if k != "whatsapp"}, "build-info.json whatsapp"),
+                                ({**self.meta, "whatsapp": "true"}, "build-info.json whatsapp")):
+            with self.subTest(record=record.get("whatsapp")):
+                p.json_write(info, record)
+                with self.assertRaisesRegex(p.BuildError, message):
+                    p.validate_structure(bundle, self.meta)
+        p.json_write(info, self.meta)
+        # The service's own copy inside the backend must say the same.
+        features = bundle / p.BUILD_FEATURES_BUNDLE
+        self.assertEqual(json.loads(features.read_text()), {"whatsapp": True})
+        self.assertTrue(features.resolve().is_relative_to((bundle / "Contents/Resources/backend").resolve()))
+        for record in ({"whatsapp": False}, {}, {"whatsapp": "true"}, ["whatsapp"]):
+            with self.subTest(features=record):
+                p.json_write(features, record)
+                with self.assertRaisesRegex(p.BuildError, "build_features.json whatsapp"):
+                    p.validate_structure(bundle, self.meta)
+        features.unlink()
+        with self.assertRaisesRegex(p.BuildError, "Unreadable build_features.json"):
+            p.validate_structure(bundle, self.meta)
+        p.write_build_features(bundle, self.meta)
+        p.validate_structure(bundle, self.meta)
+        plist_path.write_bytes(plistlib.dumps(p.plist(dict(self.meta, whatsapp=False))))
+        with self.assertRaisesRegex(p.BuildError, "HarborWhatsAppEnabled"):
+            p.validate_structure(bundle, self.meta)
+        plist_path.write_bytes(plistlib.dumps(p.plist(self.meta)))
+        # A non-preview build that says WhatsApp is on is refused even when both files agree.
+        release_meta = dict(self.meta, preview=False, dirty=False)
+        p.json_write(info, release_meta)
+        plist_path.write_bytes(plistlib.dumps(p.plist(release_meta)))
+        with self.assertRaisesRegex(p.BuildError, "--with-whatsapp is for preview builds only"):
+            p.validate_structure(bundle, release_meta)
+        p.json_write(info, self.meta)
+        plist_path.write_bytes(plistlib.dumps(p.plist(self.meta)))
+        with self.assertRaisesRegex(p.BuildError, "true or false"):
+            p.validate_structure(bundle, dict(self.meta, whatsapp=1))
 
     def test_packaging_without_a_google_client_warns_on_stderr(self):
         import io
@@ -2784,7 +2956,9 @@ print('external venv readable; private home and writes denied')
                     self.root, self.meta = saved_root, saved_meta
 
     def test_release_features_gate_is_shared_by_both_publication_paths(self):
-        for meta, ok in (({"google_oauth_client": True, "uv": {"version": "x"}}, True),
+        for meta, ok in (({"google_oauth_client": True, "uv": {"version": "x"}, "whatsapp": False}, True),
+                         ({"google_oauth_client": True, "uv": {"version": "x"}, "whatsapp": True}, False),
+                         ({"google_oauth_client": True, "uv": {"version": "x"}}, False),   # no WhatsApp record
                          ({"google_oauth_client": False, "uv": {"version": "x"}}, False),
                          ({"uv": {"version": "x"}}, False),                     # older build-info
                          ({"google_oauth_client": "yes", "uv": {"version": "x"}}, False),

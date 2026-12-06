@@ -59,11 +59,22 @@ _SIGNATURE_DELIM = re.compile(r"^\s*(?:--|__|—)\s*$")
 _URL = re.compile(r"(?:https?://|www\.)\S+", re.I)
 _EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63})+")
 _PHONE_LINE = re.compile(r"^[\s\d()+.\-x]{7,}$")
+# The line Harbor adds under mail its model wrote (service/mail_mark.py MAIL_DRAFT_MARK),
+# matched here so this module keeps importing nothing outside service.behavior. Any run of
+# spaces, no-break and zero-width ones included, may sit between the words, as
+# mail_mark.is_mark_line accepts.
+_MARK_SPACE = r"[\s​﻿]"
+_HARBOR_MARK = re.compile(r"^" + _MARK_SPACE + r"*" + (_MARK_SPACE + "+").join(
+    ["drafted", "with", "harbor,", "an", "ai", r"assistant\.*"]) + _MARK_SPACE + r"*$", re.I)
 
 
 def strip_quoted(text: str) -> str:
-    """Drop quoted replies, forwards and mobile footers; keep what the user typed."""
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    """Drop quoted replies, forwards and mobile footers; keep what the user typed.
+
+    Harbor's own "Drafted with Harbor, an AI assistant." line (service/mail_mark.py) is not
+    the person's writing either, so it goes too, before the sign-off is looked for."""
+    lines = [ln for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+             if not _HARBOR_MARK.match(ln)]
     out: list[str] = []
     for i, line in enumerate(lines):
         if _REPLY_HEADER.match(line):

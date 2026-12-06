@@ -319,8 +319,11 @@ async def collect(progress=None) -> list[dict[str, Any]]:
             mail = parse_raw(raw, float(row.get("ts") or 0))
         except (bridge.BridgeError, ValueError, KeyError, TypeError):
             return None
+        # Harbor's "Drafted with Harbor, an AI assistant." line is never learned as the
+        # person's style (service/mail_mark.py).
+        from service.mail_mark import strip_mark
         return {"sender": mail.sender, "to": mail.to, "subject": mail.subject,
-                "ts": row.get("ts"), "body": mail.body}
+                "ts": row.get("ts"), "body": strip_mark(mail.body or "")}
 
     out: list[dict[str, Any]] = []
     seen: set[str] = set()

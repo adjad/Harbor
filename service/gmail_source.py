@@ -854,6 +854,14 @@ def _workspace_problem(workspace: dict) -> tuple[str, str]:
     if prepare.get("state") == "preparing":
         return "", ""
     if not workspace.get("uvx", True):
+        from service import google_workspace
+        if google_workspace.BUNDLED_UVX is not None:
+            # A packaged app never runs a uvx it did not ship (google_workspace.enable).
+            if google_workspace.built_without_uv():
+                return ("This build of Harbor was made without uv, so it has no Google tools.",
+                        "this build ships no uvx")
+            return ("Harbor's copy of uv is missing from the app. Reinstall Harbor, then connect Google again.",
+                    "the bundled uvx is missing")
         return ("Google tools need the uv helper. Install it with: brew install uv",
                 "uvx was not found on this Mac")
     if prepare.get("state") == "failed":
@@ -1382,6 +1390,24 @@ def _search_word(term: str) -> str:
     return f'"{word}"' if " " in word else word
 
 
+def _noted(found):
+    """Set "Learn from my use"'s Google latch (service/inference/use_log.py) when
+    Google data was read; returns `found` unchanged."""
+    if found:
+        _set_use_log_latch()
+    return found
+
+
+def _set_use_log_latch() -> None:
+    """Set "Learn from my use"'s Google latch: an account is being linked or its data
+    read. Memory only on the event loop; never raises."""
+    try:
+        from service.inference import use_log
+        use_log.note_google_read()
+    except Exception:  # noqa: BLE001 - provenance never breaks a read
+        pass
+
+
 def _attachment_message(account: str, message: dict) -> dict | None:
     if _HIDDEN_LABELS & set(message.get("labelIds") or []):
         return None
@@ -1422,7 +1448,7 @@ async def search_attachments(account: str, terms: list[str], start: float | None
             messages = await asyncio.gather(*(one(i) for i in ids))
     found = [m for m in (_attachment_message(account.lower(), message)
                          for message in messages if message is not None) if m]
-    return sorted(found, key=lambda m: m["ts"], reverse=True)
+    return _noted(sorted(found, key=lambda m: m["ts"], reverse=True))
 
 
 # A search reaches past the synced Inbox bodies: each connected account's whole mailbox
@@ -1483,7 +1509,7 @@ async def search_all_mail(terms: list[str], *, start: float | None = None, end: 
                 continue
             found.append({"account": account.lower(), "record": raw_record(message, account.lower()),
                           "in_inbox": "INBOX" in labels})
-    return found
+    return _noted(found)
 
 
 async def find_by_rfc_id(account: str, rfc_id: str) -> dict | None:
@@ -1498,7 +1524,7 @@ async def find_by_rfc_id(account: str, rfc_id: str) -> dict | None:
             ids = [str(item["id"]) for item in listing.get("messages", []) if item.get("id")]
             for message_id in ids[:1]:
                 message = await _get(http, f"messages/{message_id}", [("format", "full")])
-                return _attachment_message(account.lower(), message)
+                return _noted(_attachment_message(account.lower(), message))
     return None
 
 
@@ -1516,7 +1542,7 @@ async def attachment_bytes(account: str, message_id: str, attachment_id: str) ->
         raise GmailError("That attachment could not be decoded") from None
     if len(raw) > MAX_ATTACHMENT_BYTES:
         raise GmailError("That attachment is too large to read")
-    return raw
+    return _noted(raw)
 
 
 # --- syncing ------------------------------------------------------------------
@@ -1732,8 +1758,8 @@ async def _sync_sent(http, account: str) -> None:
 def sent_rows() -> list[dict]:
     """Every connected account's recent sent mail, each row naming its account."""
     accounts = connected_accounts()
-    return [{**row, "account": account} for account, rows in list(_sent.items()) if account in accounts
-            for row in rows]
+    return _noted([{**row, "account": account} for account, rows in list(_sent.items()) if account in accounts
+                   for row in rows])
 
 
 def _with_read_state(record: str, unread: bool) -> str:
@@ -2151,6 +2177,9 @@ async def _finish(client_id, client_secret, code, verifier, redirect, *,
     if generation != _flow_generation:
         return
     email = email.strip().lower()
+    # "Learn from my use" keeps no content from now on (its Google latch,
+    # service/inference/use_log.py): set before the account is saved and fetched.
+    _set_use_log_latch()
     with _config_transaction():
         cfg = load_config()
         accounts = connected_accounts(cfg)

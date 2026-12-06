@@ -283,6 +283,10 @@ final class SettingsLoader: ObservableObject {
     /// until confirmed, never shown as off while nil.
     @PublishedIfChanged private(set) var attachmentBackground: HarborClient.AttachmentBackground?
     @PublishedIfChanged private(set) var attachmentBackgroundPending = false
+    /// "Mark mail drafted by Harbor" as the service last confirmed it; nil until confirmed,
+    /// never shown as off while nil.
+    @PublishedIfChanged private(set) var mailDraftedLine: Bool?
+    @PublishedIfChanged private(set) var mailDraftedLinePending = false
     /// False when the service says Save power caps nothing on this engine (the
     /// person's own oMLX app, or a remote-only setup). Nil when it didn't say.
     @PublishedIfChanged private(set) var saveWhenAwayApplies: Bool?
@@ -304,6 +308,8 @@ final class SettingsLoader: ObservableObject {
     @PublishedIfChanged private(set) var humanizerPending = false
     @PublishedIfChanged var useLogEnabled = true
     @PublishedIfChanged var useLogBytes = 0
+    /// True once Google is linked or set up: the log then keeps only a count (older services omit it).
+    @PublishedIfChanged var useLogGooglePaused = false
     @PublishedIfChanged var useLogStatus: String?
     /// "Gemini handles everything" (Advanced): a Gemini API connection exists to run
     /// it on, whether it is saved on, and a switch in flight or its last problem.
@@ -496,6 +502,7 @@ final class SettingsLoader: ObservableObject {
             await self.refreshUseLog()
             await self.refreshBehavior()
             await self.refreshAttachmentBackground()
+            await self.refreshMailDraftedLine()
             await self.refreshCloud()
             await self.refreshLocalProvider()
             await self.refreshGeminiEverything()
@@ -1254,6 +1261,7 @@ final class SettingsLoader: ObservableObject {
         guard let state = await client.useLogState() else { return }
         setIfChanged(\.useLogEnabled, state["enabled"] as? Bool ?? true)
         setIfChanged(\.useLogBytes, state["bytes"] as? Int ?? 0)
+        setIfChanged(\.useLogGooglePaused, state["google_paused"] as? Bool ?? false)
     }
 
     func setUseLogEnabled(_ on: Bool) {
@@ -1264,10 +1272,12 @@ final class SettingsLoader: ObservableObject {
             if let state = await client.setUseLogEnabled(on) {
                 self.useLogEnabled = state["enabled"] as? Bool ?? on
                 self.useLogBytes = state["bytes"] as? Int ?? self.useLogBytes
+                self.useLogGooglePaused = state["google_paused"] as? Bool ?? self.useLogGooglePaused
             } else if let state = await client.useLogState() {
                 // The write didn't land: show what the service really has.
                 self.useLogEnabled = state["enabled"] as? Bool ?? true
                 self.useLogBytes = state["bytes"] as? Int ?? 0
+                self.useLogGooglePaused = state["google_paused"] as? Bool ?? false
             } else {
                 // Nothing saved and nothing answers: the switch goes back, and says why.
                 self.useLogEnabled = previous
@@ -1471,6 +1481,26 @@ final class SettingsLoader: ObservableObject {
             if confirmed == nil { confirmed = await self.client.attachmentBackgroundState() }
             self.attachmentBackground = confirmed
             self.attachmentBackgroundPending = false
+        }
+    }
+
+    func refreshMailDraftedLine() async {
+        guard !mailDraftedLinePending else { return }
+        let confirmed = await client.mailDraftedLineState()
+        guard !mailDraftedLinePending else { return }
+        mailDraftedLine = confirmed
+    }
+
+    /// One change at a time; the row shows what the service confirmed.
+    func setMailDraftedLine(_ on: Bool) {
+        guard !mailDraftedLinePending else { return }
+        mailDraftedLinePending = true
+        Task {
+            var confirmed = await self.client.setMailDraftedLine(on)
+            // A lost reply may mean the write happened; only a fresh read can tell.
+            if confirmed == nil { confirmed = await self.client.mailDraftedLineState() }
+            self.mailDraftedLine = confirmed
+            self.mailDraftedLinePending = false
         }
     }
 

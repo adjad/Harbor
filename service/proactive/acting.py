@@ -55,6 +55,7 @@ import threading
 import time
 from typing import Any, Awaitable, Callable
 
+from service.platforms.base import PLATFORM_IDS
 from service.proactive import guard
 
 FILE = "act_for_me.json"               # in Harbor's home; see _path()
@@ -85,14 +86,16 @@ LANDED = ("added", "undone", "unknown", "undo_unknown")
 # an action whose meaning grows (its key must then change, e.g. "add" -> "add+mail"), is not
 # covered by an older yes: it does nothing until the person is asked once more and says yes to
 # it. Never widen what a key means without changing the key.
+# The apps whose direct messages "add_chats" reads; WhatsApp only in a build that has it.
+_DIRECT_MESSAGE_APPS = "WhatsApp or Slack" if "whatsapp" in PLATFORM_IDS else "Slack"
 ACTIONS: dict[str, str] = {
     "add": ("Adds an event or deadline you missed in a one-to-one iMessage from someone saved in your Contacts to "
             "Calendar or Reminders."),
     "add_more": ("Does the same for a green-bubble text (SMS or RCS) or a group-chat message from someone saved in "
                  "your Contacts, and for an email from someone you know that your mail provider verified (Google "
                  "accounts you linked in Harbor). Never from an unknown number."),
-    "add_chats": ("Does the same for a WhatsApp or Slack direct message in a chat you picked in Settings › Apps, "
-                  "and for a Slack group or channel message there that @mentions you."),
+    "add_chats": (f"Does the same for a {_DIRECT_MESSAGE_APPS} direct message in a chat you picked in "
+                  "Settings › Apps, and for a Slack group or channel message there that @mentions you."),
     "hold": ("Holds a free hour on your Day plan for work due today or in the next three days "
              "(in Harbor only, never on your calendar)."),
     "follow_up": ("Adds a “Reply to <name>” reminder to Reminders when someone you email asked you something by "
@@ -105,7 +108,8 @@ DOES: list[str] = list(ACTIONS.values())
 SHORT: dict[str, str] = {
     "add": "Adds events and deadlines from your contacts' iMessages",
     "add_more": "Also adds them from texts, group chats and verified emails",
-    "add_chats": "Also adds them from the Slack and WhatsApp chats you picked",
+    "add_chats": ("Also adds them from the Slack and WhatsApp chats you picked" if "whatsapp" in PLATFORM_IDS
+                  else "Also adds them from the Slack chats you picked"),
     "hold": "Holds time on your Day for work due soon",
     "follow_up": "Reminds you to reply to emails still waiting on you",
 }

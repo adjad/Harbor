@@ -18,12 +18,12 @@ processed only on the device is not collected.
 Why, checked against `ios/` on `main` after `fb0b938`:
 
 - The app has no account, no analytics, no advertising, no crash reporting and no server run by the
-  authors. Its packages are MLX, Hugging Face's Swift packages, Jinja, yyjson, EventSource and
+  developer (Adi Jain). Its packages are MLX, Hugging Face's Swift packages, Jinja, yyjson, EventSource and
   Apple's own packages; none is an analytics, advertising or tracking SDK
   (`ios/App/Acknowledgements.json`).
 - **iPhone mode:** the model runs on the phone. Nothing leaves it except the one-time model
   download from Hugging Face, which sees the IP address and the files requested, as any download
-  does. The authors receive nothing from it.
+  does. The developer receives nothing from it.
 - **Mac mode:** messages go to the person's own Mac over their own Tailscale network. That Mac is
   theirs, not the developer's.
 - **Cloud mode:** messages go straight from the phone to the provider the person chose, with the
@@ -44,23 +44,31 @@ too, so the two match. Pick one and keep it.
 
 **Answer: Data Not Collected.** **Tracking: No.**
 
-The same reasoning applies: Harbor's service runs on the Mac and the authors run no server.
+The same reasoning applies: Harbor's service runs on the Mac and the developer runs no server.
 Everything that leaves the Mac goes to a service the person chose and, where an account is needed,
 under the person's own account: web lookups to public services (DuckDuckGo, Wikipedia, OpenAlex,
 Google News, Open-Meteo, wttr.in, the US National Weather Service, OpenStreetMap services, Yahoo
 Finance, ipify, the Internet Archive), model downloads from Hugging Face, a cloud model with the
-person's key, Google with the person's sign-in, Slack, Discord and WhatsApp the person connects.
-None of these is an SDK the developer added.
+person's key, Google with the person's sign-in, and Slack and Discord if the person connects them.
+None of these is an SDK the developer added. WhatsApp is not in release builds (its connection
+cannot be shown to keep within WhatsApp's terms; see [docs/platforms.md](../platforms.md#build-switch)),
+and Apple's guideline 5.2.2 would keep it out of any store build anyway.
 
 Two cautions for a Mac App Store build:
 
 - **Google sign-in.** If the build includes the built-in Google sign-in client, Google treats the
-  authors' Google Cloud project as the app the person grants access to. The data still goes from
+  developer's Google Cloud project as the app the person grants access to. The data still goes from
   Google to the Mac only, so it is not collected by the developer, but the build would then need
-  Google's verification first (see [OWNER_CHECKLIST.md](OWNER_CHECKLIST.md)).
+  Google's verification first (see [google-oauth-verification.md](google-oauth-verification.md)).
+  Once a Google account is linked, the "Learn from my use" log keeps no content, only a count line per exchange, within the limits listed in [PRIVACY.md](../../PRIVACY.md#learn-from-my-use).
 - **A Mac App Store build also needs its own privacy manifest** (`PrivacyInfo.xcprivacy` in the app
   bundle and in each bundled framework that uses a required-reason API). `build-support/pipeline.py`
   does not write one today, because the GitHub build does not need it.
+
+## Age
+
+Harbor is for people 18 and over (decided 2026-12-05; [age-rating.md](age-rating.md)). The app asks
+no age and keeps none, so the age decision adds nothing to the data answers above.
 
 ## Privacy policy URL
 

@@ -25,6 +25,7 @@ from service import config
 from service.memory import identity
 from service.safety import policy
 from service.tools import action_tools
+from service.mail_mark import mark_drafted_body
 from service.tools.registry import REGISTRY, is_tool_searchable, tool_schemas
 
 
@@ -242,6 +243,8 @@ def test_full_outbound_approval_without_assistant_draft(monkeypatch, name, outco
     async def bridge(operation, payload, **kwargs):
         requests.append((operation, copy.deepcopy(payload)))
         if operation == "prepare_email_reply":
+            # Mail keeps the body it was given (with the drafted-by-Harbor line).
+            envelope["content"] = payload["body"]
             return {"ok": True, "reply": envelope}
         assert operation == name
         if outcome == "failed":
@@ -265,7 +268,9 @@ def test_full_outbound_approval_without_assistant_draft(monkeypatch, name, outco
     effects = [payload for operation, payload in requests if operation == name]
     assert len(effects) == (0 if outcome == "denied" else 1)
     if effects:
-        assert effects[0]["text" if name == "send_message" else "body"] == body
+        # The model wrote the mail, so it goes with the drafted-by-Harbor line; a text never does.
+        sent = body if name == "send_message" else mark_drafted_body(body)
+        assert effects[0]["text" if name == "send_message" else "body"] == sent
     assert not any(body in e.get("text", "") for e in events if e.get("type") == "delta")
     if outcome != "approved":
         assert answer != "Sent."

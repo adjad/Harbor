@@ -18,7 +18,7 @@ Harbor makes one sign-in per Google account and asks for these scopes in that on
 | Scope (after `https://www.googleapis.com/auth/`) | Google API to enable | Needed |
 | --- | --- | --- |
 | `gmail.readonly` | Gmail API | Required. Google calls it a **restricted** scope. |
-| `calendar.readonly` | Google Calendar API | Optional. Brief and Day read the next 7 days. |
+| `calendar.readonly` | Google Calendar API | Optional. Brief and Day read the past 7 and next 7 days, from the primary and selected calendars. |
 | `drive.readonly` | Google Drive API | Optional. Google calls it a **restricted** scope. |
 | `documents.readonly` | Google Docs API | Optional. |
 | `spreadsheets.readonly` | Google Sheets API | Optional. |
@@ -34,6 +34,10 @@ to send a Gmail message or edit a Drive file; nothing is added unless the person
 Harbor's approval card still comes before the action. The person signing in can untick any scope
 except Gmail on Google's consent screen: Harbor refuses a sign-in without Gmail, and otherwise connects
 with whatever was granted (Settings then offers **Reconnect** to add the rest).
+
+To take the built-in client out of Testing mode through Google's verification (scope
+justifications, Limited Use statement, demo video, security assessment), follow
+[store/google-oauth-verification.md](store/google-oauth-verification.md).
 
 Google's console moves things around often. The names below match the "Google Auth Platform" layout
 (Overview / Branding / Audience / Clients / Data Access / Verification Center). Where I'm unsure of a
@@ -97,7 +101,7 @@ documentation, not from Harbor's code.
      groups them and the grouping changes)*.
    - `.../auth/tasks` (Google Tasks API, "Create, edit, organize, and delete all your tasks"), listed
      under **sensitive** scopes. Accounts that signed in before Harbor asked for it read their tasks
-     with `tasks.readonly` and show "Reconnect to add Google Tasks" under Settings ▸ Google until they
+     with `tasks.readonly` and show "Reconnect to add Google Tasks" under Settings ▸ Privacy (Google) until they
      sign in again.
    - If a scope doesn't appear, use **Manually add scopes** at the bottom of the panel. Paste the URLs
      from the table, one per line, then click **Add to table**.
@@ -173,7 +177,7 @@ Testing-mode limits:
 3. Click **Connect Google account** (above Advanced).
    - Sign in with **your** Google account in the browser and allow the permissions.
    - This also saves the client to `~/.moe/gmail.json` (mode 0600).
-4. Within about a minute your account shows as connected. Your Google events for the next 7 days
+4. Within about a minute your account shows as connected. Your Google events for the past 7 and next 7 days
    appear in Day and Brief.
 
 From then on the notch **Connect Google** button reuses the saved client. If there is no saved client and
@@ -185,7 +189,7 @@ OAuth client under Advanced."
 1. The tester taps **Connect Google** in the notch, and their browser opens Google sign-in.
 2. The notch shows, in order:
    - **Waiting for sign-in in your browser…**
-   - **Reading mail & calendar…**: about 50 recent message bodies, recent headers, and the next 7 days of
+   - **Reading mail & calendar…**: about 50 recent message bodies, recent headers, and the past 7 and next 7 days of
      events.
    - **Building your to-dos…**
    - **Connected as tester@gmail.com**
@@ -226,10 +230,16 @@ confirmed. Anything else is listed as "Not confirmed erased".
 **Not erased:**
 - **Chat history.** If anyone asked Ask about the tester's mail or calendar, those turns stay in the chat
   history. Delete those chats separately.
-- **The "Learn from my use" log** (`~/.moe/use-log`). While it is on, it keeps each request and the tool
-  results Harbor read to answer it, which can quote the account's mail, for up to 90 days. Turn it off
-  or delete it in Settings ▸ Advanced ▸ Privacy and data.
-- **The action log** (`~/.moe/audit.jsonl`), which records each action Harbor took, such as a Google Task
+- **The "Learn from my use" log** (`~/.moe/use-log`). While it is on, it keeps Ask requests and what
+  Harbor read to answer them, for up to 90 days. Once the tester's Google account is linked, though,
+  it keeps no content on that Mac: each answer leaves only a count line (its time, ids, the model, the
+  engine and the names of the tools it used), and that does not start again after Disconnect & erase.
+  The first run of this version also blanks the content of lines already in the log, once, on a Mac
+  where Google is linked or shows signs it was; on any other Mac no older line is changed at that time (linking Google later
+  blanks them at the next start or when Settings is opened). Its limits are in
+  [PRIVACY.md](../PRIVACY.md#learn-from-my-use). Turn it off or delete it in
+  Settings ▸ Advanced ▸ Privacy and data.
+- **The action log** (`~/.moe/audit.jsonl`), which records the tool actions Harbor took, such as a Google Task
   it added.
 - **Saved research** (`~/.moe/research.db`), if a research run quoted the account's mail or files.
 - **Debug and corpus logs.** Debug Mode recordings, corpus exports and service logs may quote tool output

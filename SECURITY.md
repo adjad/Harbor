@@ -36,18 +36,31 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   stock symbol or page address go to public services (DuckDuckGo, Wikipedia, Google News,
   Open-Meteo, OpenStreetMap and others listed in [PRIVACY.md](PRIVACY.md)), which also see the
   Mac's IP address. There is no switch for them.
-- **"Learn from my use" is on by default.** It keeps a private log on the Mac of your requests and
-  of the mail, messages and files Harbor read to answer them, for 90 days (at most 200 MB), left
-  out of Time Machine. Nothing is trained on it or sent anywhere. Settings › Advanced › Privacy
-  and data turns it off or deletes it.
-- **Approval for risky actions.** Full access is on by default (`service/config/policy.yaml`).
-  Under it, mutating shell commands, file writes and moves, single-file deletes, drafts and mailbox
+- **"Learn from my use" is on by default**, and first-run setup says so (not yet released: 0.1.10's
+  setup does not say it). It keeps a private log on
+  the Mac of your requests and of the mail, messages and files Harbor read to answer them, for 90
+  days (at most 200 MB), left out of Time Machine. Once a Google account has been linked on the Mac,
+  it keeps no content, only a count line per exchange (time, ids, model, engine and tool names), and
+  that does not start again after disconnecting (not yet released: 0.1.10 keeps Google results in this log). The pause is kept in two small files with no
+  content, one of them outside the log's folder. The first run of this version blanks the content
+  of older lines once, on a Mac where Google is linked or shows signs of having been; on any other
+  Mac no older line is changed at that time, and if Google is linked later those lines are blanked
+  then, at the next start or when Settings is opened. While the pause is set, lines that another copy of Harbor without
+  this rule (an older version sharing the same data folder) adds are blanked to count lines at
+  the next start or when Settings is opened (`service/inference/use_log.py`; limits in
+  [PRIVACY.md](PRIVACY.md#learn-from-my-use)). Nothing is trained on it or sent anywhere.
+  Settings › Advanced › Privacy and data turns it off or deletes it.
+- **Approval for risky actions.** Full access is on by default (`service/config/policy.yaml`), and
+  first-run setup says so (not yet released: 0.1.10's setup does not say it) and where to turn it
+  off (Settings › Privacy › What Harbor may do). Under
+  it, mutating shell commands, file writes and moves, single-file deletes, drafts and mailbox
   triage run without a card. These always wait for the user, in every mode: sending mail or
   messages (and anything sent as the user), calendar and contact changes made from Ask,
   recursive or bulk deletes, AppleScript, skill and MCP tools, installing a tool, reading or
   writing keys and saved sign-ins, and shell commands that could send data off the Mac or drive
-  another app (`service/safety/policy.py`). With Full access off, other changes ask too. Every
-  action is logged in `~/.moe/audit.jsonl`.
+  another app (`service/safety/policy.py`). With Full access off, other changes ask too. Tool
+  actions and each message confirmed from a draft card are logged in `~/.moe/audit.jsonl`; Text me
+  texts and the events Day's calendar sync writes are not.
 - **Acting unasked is off by default.** "Let Harbor act for me" needs an explicit yes and covers
   only what was named when it was given (`service/proactive/acting.py`): adding events and
   deadlines from iMessages, texts and group-chat lines of saved contacts and from emails the mail
@@ -76,6 +89,27 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   still asks before acting. Disconnect & erase revokes the sign-in and deletes the account's
   tokens and the mail, calendar and tasks Harbor cached from it; chats, the use log, the action log
   and memory facts that quote it stay until you delete them or run `/resetharbor`.
+- **No WhatsApp in release builds.** Harbor's WhatsApp connection reads the WhatsApp app's store
+  and presses Return in the app through Accessibility to send. The project could not show that
+  this keeps within WhatsApp's terms (see `docs/platforms.md`, Build switch), so it is off in every
+  packaged build unless the builder passes `--with-whatsapp` to a preview or uncommitted local
+  build, and a release build refuses that flag (`build-support/pipeline.py`,
+  `service/build_features.py`; a packaged layout it cannot read counts as off). A build without it
+  never starts the reader or the sender, erases Harbor's copy of WhatsApp chats an earlier build
+  kept. In Ask on the model-led path (the local model, or a cloud model with parity routing;
+  `service/agent/loop.py`) it also refuses a send as a best effort when the person's words name
+  WhatsApp as the way to send it, for example as the verb ("WhatsApp Sam that..."), after a send
+  word ("send Sam the address on WhatsApp", "tell Sam on WhatsApp", "tell Sam I'm late via
+  WhatsApp"), as the noun ("send Sam a WhatsApp"), as who gets it ("the family WhatsApp group") or
+  in front ("on WhatsApp, tell Sam...", "use WhatsApp to..."), unless another app is named too
+  (`service/safety/intent_guard.py`), so the request is not quietly sent another way. A bare
+  go-ahead such as "send it" or "ok, send it" right after such a request is stopped too; one that
+  names someone else, or comes two messages later, is not. A mention of WhatsApp inside the
+  message's own words ("tell Sam to call me on WhatsApp"), or after "not" or "instead of", is
+  sent as asked, and unclear phrasings are let through. The words that decide are the person's,
+  never what the model put in its call. On other paths (a cloud model
+  without parity routing, for example) there is no such stop: WhatsApp is not offered. Every send
+  still shows its confirm card naming the real app and waits for a yes.
 - **Study never acts on school sites.** It reads pages, and never submits, posts, clicks or types a
   password.
 - **People who ask Harbor see free or busy only.** The Slack and Discord bot (the delegate,

@@ -32,6 +32,7 @@ from contextvars import ContextVar
 from typing import Iterator
 
 from service.assistant.outbox import request as app_request
+from service.platforms.base import PLATFORM_IDS, chat_app_names
 from service.tools.registry import not_done, register
 from service.tools.timeranges import WHEN_ARG
 
@@ -2111,28 +2112,32 @@ def _chat_preview(args: dict) -> str:
 
 @register(
     "send_chat",
-    "Send a WhatsApp, Slack or Discord message to a chat the user picked; always confirmed first. "
+    f"Send a {chat_app_names()} message to a chat the user picked; always confirmed first. "
     "`app` required. Short `text`, in the user's voice. iMessage/SMS: send_message.",
     {"type": "object",
      "properties": {
-         "app": {"type": "string", "enum": ["whatsapp", "slack", "discord"]},
+         "app": {"type": "string", "enum": list(PLATFORM_IDS)},
          "to": {"type": "string", "description": "chat, channel or person, as the user said it"},
          "text": {"type": "string", "description": "the full message, written once"},
      },
      "required": ["app", "to", "text"]},
     category="chats_send",
     # Retrieval text: service/tools/retrieval_pins.py.
-    aliases=["whatsapp Sam I'm running late", "post in the team slack channel that the build is fixed",
+    aliases=[*(["whatsapp Sam I'm running late"] if "whatsapp" in PLATFORM_IDS else []),
+             "post in the team slack channel that the build is fixed",
              "tell the discord server the game starts at eight"],
-    unavailable_reason="No chat app is connected. Connect WhatsApp, Slack or Discord in "
+    unavailable_reason=f"No chat app is connected. Connect {chat_app_names()} in "
                        "Harbor's notch › Settings › Apps.",
 )
 @_tracked_send("send_chat")
 async def send_chat(app: str, to: str, text: str, resolved_to: str = "") -> str:
     from service.platforms import registry as platforms
     adapter = platforms.resolve_app(app)
+    if adapter is None and str(app or "").strip().casefold() == "whatsapp":
+        return _not_sent("(NOT sent — WhatsApp isn't part of this build of Harbor, so Harbor can't "
+                         "send there. Nothing was sent.)")
     if adapter is None:
-        return _not_sent(f"(NOT sent — unknown app {app!r}: use whatsapp, slack or discord.)")
+        return _not_sent(f"(NOT sent — unknown app {app!r}: use {chat_app_names().lower()}.)")
     if not adapter.capabilities.can_send:
         return _not_sent(f"(NOT sent — Harbor can't send on {adapter.label}.)")
     if not platforms.status(adapter.id).connected:

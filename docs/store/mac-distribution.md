@@ -16,7 +16,7 @@ Every Mac App Store app must run in the App Sandbox. Much of what Harbor does ca
 | MAS-09 | Apple Events to other apps, AppleScript and shell commands the model writes (after approval). |
 | MAS-10 | Code downloaded and run after install: the Google tools helper (workspace-mcp, fetched from PyPI by uv), user skills with scripts and user MCP servers. |
 | MAS-11 | The encrypted vault (`hdiutil`), `tccutil reset`, moving itself to Applications, `/bin/sh` relaunch, `lsof`, and the iPhone gateway's use of the `tailscale` command. |
-| MAS-V01 | Reading other apps through the Accessibility API (browser pages, Canvas for Study, sending in WhatsApp) and WhatsApp's database. |
+| MAS-V01 | Reading other apps through the Accessibility API (browser pages, Canvas for Study, and, in a build with WhatsApp turned on, sending in WhatsApp and reading WhatsApp's database). |
 | LIC-01 | The bundled engine contains GPL-3.0 and LGPL packages (mlx-embeddings among them); GPL terms conflict with the App Store's terms. |
 | MAS-14 | Several gigabytes of model weights downloaded after install, and no on-device model below macOS 26.2 although the app allows macOS 14. |
 
@@ -42,6 +42,16 @@ What would be left: Calendar, Reminders, Contacts, Google mail, calendar, Drive 
 Ideate, voice and meeting notes. Brief and mail triage on Apple Mail would be GitHub-only.
 
 **Recommendation: option A, GitHub only, notarized.**
+
+**WhatsApp is not in the GitHub release either.** The owner decided on 2026-12-05 to leave it out of
+release builds: Harbor's WhatsApp connection reads WhatsApp's local store and presses Return in
+the WhatsApp app to send, and the project could not show that this keeps within WhatsApp's Terms
+of Service, whose "Acceptable Use Of Our Services" section bars "auto-messaging" (the project's
+reading, not legal advice). Every packaged build has it off; `harbor-build preview
+--with-whatsapp` turns it on for a local preview, and the release commands refuse the flag. A
+builder who turns it on does so against that reading and at the risk of their own WhatsApp
+account. See [docs/platforms.md](../platforms.md#build-switch). A store edition would leave it out
+regardless (guideline 5.2.2).
 
 ## Developer ID: the steps
 

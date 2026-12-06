@@ -582,6 +582,12 @@ async def prepare(items: list[dict], sched: dict, reply_fn, abort, *, now: float
                 words, written_by = await write_draft(item, method, reply_fn, abort, allowed=allowed, now=now, tz=tz)
             if words is None:
                 return "standdown", cards
+            if words and method == "email_reply" and written_by == "model":
+                # The model's mail gets "Drafted with Harbor, an AI assistant." under it, once
+                # (service/mail_mark.py): a reused draft already has it, and a template never
+                # does. With the switch off, a reused draft loses it.
+                from service.mail_mark import mark_drafted_body, strip_mark
+                words = mark_drafted_body(strip_mark(words))
         fingerprint = (item.get("fingerprints") or [item["primary"]])[0]
         cards.append({
             "id": card_id(fingerprint, method),

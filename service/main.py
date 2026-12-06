@@ -852,6 +852,8 @@ from service.delegate.api import router as delegate_router  # noqa: E402
 app.include_router(delegate_router)   # Settings › Apps: People can ask Harbor
 from service.attachment_api import router as attachment_router
 app.include_router(attachment_router)
+from service.mail_mark_api import router as mail_mark_router  # noqa: E402
+app.include_router(mail_mark_router)   # Settings › Replies: Mark mail drafted by Harbor
 from service.text_me_api import router as text_me_router  # noqa: E402
 app.include_router(text_me_router)
 from service.meetings_api import router as meetings_router

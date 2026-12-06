@@ -2145,15 +2145,18 @@ struct FirstRunSetupView: View {
             OnboardingHeading(title: "Welcome to Harbor",
                               subtitle: FirstRunBrain.welcomeSubtitle(remoteOnly: setup.status?.remoteOnly == true))
             // What Harbor keeps, where it goes and how to delete it, in full. Opens in the browser.
-            Button {
-                NSWorkspace.shared.open(HarborLinks.privacyPolicy)
-            } label: {
-                Label("Privacy policy", systemImage: "hand.raised")
-                    .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+            VStack(alignment: .leading, spacing: 3) {
+                Button {
+                    NSWorkspace.shared.open(HarborLinks.privacyPolicy)
+                } label: {
+                    Label("Privacy policy", systemImage: "hand.raised")
+                        .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .help("Opens Harbor's privacy policy in your browser")
+                .accessibilityHint("Opens Harbor's privacy policy in your browser")
+                Text(Self.ageLine).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
             }
-            .buttonStyle(.plain)
-            .help("Opens Harbor's privacy policy in your browser")
-            .accessibilityHint("Opens Harbor's privacy policy in your browser")
             .padding(.top, -10).padding(.bottom, 14)
             if let hw = setup.status?.hardware {
                 OnboardingCard(icon: "cpu", title: "Picked for your Mac",
@@ -2682,6 +2685,9 @@ struct FirstRunSetupView: View {
             Text("What Harbor is for").font(.system(size: 13, weight: .medium)).padding(.top, 4).padding(.bottom, 4)
             Text(Self.purposeLine).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
+            Text(Self.fullAccessLine)
+                .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
             Text(Self.useLogLine)
                 .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true).padding(.bottom, 10)
@@ -2822,6 +2828,15 @@ struct FirstRunSetupView: View {
     /// How to use's line on Learn from my use: what it records, where, for how long,
     /// and where its switch is.
     nonisolated static let useLogLine = UseLogCopy.firstRunLine
+
+    /// How to use's line on Full access: it starts on, what that means, what still asks,
+    /// and where its switch is (the row QuickSettingsText.fullAccess describes).
+    nonisolated static let fullAccessLine = "Full access starts on: Harbor runs commands and changes files on this Mac "
+        + "without asking you first. It still asks before it sends mail or messages as you. "
+        + "Turn it off in Settings \u{203A} Privacy \u{203A} What Harbor may do."
+
+    /// Under the privacy policy link on the first screen.
+    nonisolated static let ageLine = "Harbor is for people 18 and over."
 
     nonisolated static let voiceTitle = "Voice"
 
