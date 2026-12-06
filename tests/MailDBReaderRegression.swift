@@ -435,6 +435,51 @@ enum MailDBReaderRegression {
             precondition(folders.readFolderHeaders() == nil, "A locked read is a failure, never an empty read")
             fsql("ROLLBACK")
         }
+        // Mail closed: an account turned off in Mail stays out of every index read.
+        do {
+            let enabledPath = root.appendingPathComponent("Enabled Envelope Index").path
+            var edb: OpaquePointer?
+            precondition(sqlite3_open(enabledPath, &edb) == SQLITE_OK)
+            defer { sqlite3_close(edb) }
+            func esql(_ query: String) {
+                precondition(sqlite3_exec(edb, query, nil, nil, nil) == SQLITE_OK, "Enabled fixture SQL failed")
+            }
+            esql("CREATE TABLE mailboxes (url TEXT)")
+            esql("CREATE TABLE messages (date_received REAL, read INTEGER, subject INTEGER, sender INTEGER, mailbox INTEGER)")
+            esql("CREATE TABLE subjects (subject TEXT)")
+            esql("CREATE TABLE addresses (address TEXT, comment TEXT)")
+            esql("INSERT INTO mailboxes VALUES ('imap://acct-on/INBOX'), ('imap://acct-off/INBOX'), " +
+                 "('imap://acct-on/Finance'), ('imap://acct-off/Finance'), ('imap://acct-off/Junk')")
+            esql("INSERT INTO subjects VALUES ('Kept inbox'), ('Dropped inbox'), ('Kept folder'), " +
+                 "('Dropped folder'), ('Dropped junk')")
+            esql("INSERT INTO addresses VALUES ('sender@example.test', 'Fixture sender')")
+            let stamp = Date().timeIntervalSince1970
+            for (offset, mailbox) in [(60.0, 1), (61.0, 2), (62.0, 3), (63.0, 4), (64.0, 5)] {
+                esql("INSERT INTO messages VALUES (\(stamp - offset), 0, \(mailbox), 1, \(mailbox))")
+            }
+            let everything = MailDBReader(indexPath: enabledPath)
+            let scoped = MailDBReader(indexPath: enabledPath, enabledOnly: true)
+            AccountLabelCache.learn(accounts: [:])
+            precondition(scoped.readHeadersAndHistory()!.headers.contains("Dropped inbox"),
+                         "With no accounts learned yet, nothing is left out")
+            AccountLabelCache.learn(accounts: ["acct-on": "Personal"])
+            let both = scoped.readHeadersAndHistory()!
+            precondition(both.headers.contains("Kept inbox") && !both.headers.contains("Dropped inbox"),
+                         "A disabled account's inbox stays out of the headers")
+            precondition(both.history.contains("Kept inbox") && !both.history.contains("Dropped inbox"),
+                         "A disabled account's inbox stays out of the history")
+            precondition(everything.readHeadersAndHistory()!.headers.contains("Dropped inbox"),
+                         "A reader not limited to enabled accounts still reads them all")
+            precondition(scoped.readFolderHeaders()!.contains("Kept folder")
+                         && !scoped.readFolderHeaders()!.contains("Dropped folder"),
+                         "A disabled account's folders stay out")
+            precondition(scoped.readJunkHeaders() == "", "A disabled account's junk stays out")
+            precondition(everything.readJunkHeaders()!.contains("Dropped junk"),
+                         "A reader not limited to enabled accounts still reads its junk")
+            precondition(scoped.readFolderHeaders(accounts: ["acct-off"])!.contains("Dropped folder"),
+                         "An explicit account list from Mail wins")
+            AccountLabelCache.learn(accounts: [:])
+        }
         print("MailDBReader: regression checks passed")
     }
 

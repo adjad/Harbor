@@ -64,7 +64,7 @@ private final class MailIdentityCaptureOrder {
 // by date is what makes a second account actually appear.
 final class MailReader {
     private var timer: Timer?
-    private let dbReader = MailDBReader()
+    private let dbReader = MailDBReader(enabledOnly: true)
 
     // 200 (not 25) so a full day's mail is actually covered, not just the
     // newest handful — a summary of "today" needs everything from today, not

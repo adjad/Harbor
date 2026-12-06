@@ -27,14 +27,28 @@ import os
 final class MailDBReader {
     private let indexPath: String?
     private let mailDirectory: String
+    /// Reads for a closed Mail (headers, history, folders, junk) keep only the accounts Mail
+    /// last reported enabled (AccountLabelCache), so an account turned off in Mail stays out.
+    private let enabledOnly: Bool
 
     // An explicit path lets regression tests exercise SQLite with fixtures,
     // without touching the user's Mail database. Production discovers it.
     // `mailDirectory` is ~/Library/Mail unless a test supplies a fixture folder.
-    init(indexPath: String? = nil, mailDirectory: String? = nil) {
+    init(indexPath: String? = nil, mailDirectory: String? = nil, enabledOnly: Bool = false) {
         self.indexPath = indexPath
+        self.enabledOnly = enabledOnly
         self.mailDirectory = mailDirectory
             ?? (NSHomeDirectory() as NSString).appendingPathComponent("Library/Mail")
+    }
+
+    /// Native IDs of the accounts Mail last reported enabled, when this reader keeps only those.
+    /// nil (every account) when it doesn't, or when none were learned yet: Mail has not been open
+    /// since Harbor began learning them. An account added while Mail was closed stays out until
+    /// Mail next runs and Harbor learns it.
+    private func enabledAccounts() -> Set<String>? {
+        guard enabledOnly else { return nil }
+        let ids = AccountLabelCache.stored().keys
+        return ids.isEmpty ? nil : Set(ids)
     }
 
     /// The index and its write-ahead log: their modification times show Mail writing (fetching).
@@ -311,6 +325,7 @@ final class MailDBReader {
         }
         defer { sqlite3_finalize(stmt) }
 
+        let enabled = accounts ?? enabledAccounts()
         let orderedUUIDs = accountUUIDsByFirstAppearance(db)
         let labels = AccountLabelCache.stored()
         var lines: [String] = []
@@ -324,7 +339,7 @@ final class MailDBReader {
             let url = text(stmt, 4) ?? ""
             let accountID = URL(string: url)?.host ?? ""
             let local = url.hasPrefix("local://")
-            if let accounts, !local, !accounts.contains(accountID) { continue }
+            if let enabled, !local, !enabled.contains(accountID) { continue }
             let account = local ? "On My Mac"
                 : AccountLabelCache.label(forURL: url, orderedUUIDs: orderedUUIDs, stored: labels)
             let accountKey = local || accountID.isEmpty ? account : accountID
@@ -396,7 +411,9 @@ final class MailDBReader {
 
         let cutoff = Date().timeIntervalSince1970 - Double(historyCutoffDays) * 86400
 
-        guard let mailboxIDs = sourceMailboxIDs(db, inboxOnly: inboxOnly) else {
+        // The history-only read (Mail open) is proven against Mail's own account list instead.
+        let enabled = inboxOnly ? nil : enabledAccounts()
+        guard let mailboxIDs = sourceMailboxIDs(db, inboxOnly: inboxOnly, accounts: enabled) else {
             Self.logFailure("mailboxes", db: db, rc: sqlite3_errcode(db))
             return nil
         }
@@ -622,7 +639,7 @@ final class MailDBReader {
     /// broader than the AppleScript path's strict "received in inbox"
     /// scope, but the alternative is zero data for exactly the accounts
     /// most people actually have.
-    private func sourceMailboxIDs(_ db: OpaquePointer?, inboxOnly: Bool) -> [Int64]? {
+    private func sourceMailboxIDs(_ db: OpaquePointer?, inboxOnly: Bool, accounts: Set<String>? = nil) -> [Int64]? {
         var stmt: OpaquePointer?
         let sql = "SELECT ROWID, url FROM mailboxes WHERE url LIKE '%/INBOX' OR url LIKE '%/All%20Mail'"
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
@@ -637,6 +654,7 @@ final class MailDBReader {
             guard let c = sqlite3_column_text(stmt, 1) else { continue }
             let urlString = String(cString: c)
             guard let url = URL(string: urlString), let host = url.host else { continue }
+            if let accounts, !accounts.contains(host) { continue }
             if urlString.hasSuffix("/All%20Mail") {
                 allMailByAccount[host] = rowid
             } else {
