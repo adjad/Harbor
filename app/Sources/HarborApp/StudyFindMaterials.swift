@@ -1397,6 +1397,9 @@ final class StudyFindRun: ObservableObject {
         //    read-only list pages, whose links join the Modules page's.
         var sectionLinks: [StudyFindLink] = []
         var sectionFrames: [String] = []
+        // The Syllabus is a plain page (the server lists it via "browser"), but no
+        // later step opens it: the text read here is what Add sends for it.
+        var syllabusTexts: [String: String] = [:]
         let sections = t.sectionURLs
         c.sections = sections.count
         for (index, section) in sections.enumerated() {
@@ -1430,6 +1433,10 @@ final class StudyFindRun: ObservableObject {
             if landed.truncated { c.truncated += 1 }
             sectionLinks += landed.links
             sectionFrames += landed.frames
+            if section.name == "Syllabus", !landed.text.isEmpty,
+               StudyFindTarget.pathKey(landed.url) == StudyFindTarget.pathKey(section.url.absoluteString) {
+                syllabusTexts[StudyFindTarget.pathKey(landed.url)] = ScalarCap.prefix(landed.text, StudyFindReader.maxCharacters)
+            }
             counts = c
         }
         guard modulesPage != nil || c.sectionsRead > 0 else {
@@ -1453,6 +1460,7 @@ final class StudyFindRun: ObservableObject {
         guard let found = await resolve(first, gen: gen, quiet: false) else { return }
         guard live(gen) else { return }
         merge(found)
+        keepSyllabus(syllabusTexts)
         c.sent = first.count
         c.kept = found.count
         counts = c
@@ -1532,6 +1540,7 @@ final class StudyFindRun: ObservableObject {
             step = StudyFindText.sortingMore
             if let more = await resolve(second, gen: gen, quiet: true), live(gen) {
                 merge(more)
+                keepSyllabus(syllabusTexts)
                 c.sent += second.count
                 c.kept += more.count
                 counts = c
@@ -1721,6 +1730,15 @@ final class StudyFindRun: ObservableObject {
             }
         }
         #endif
+    }
+
+    /// The Syllabus page's text, read in step 2, for its row (matched by address).
+    private func keepSyllabus(_ read: [String: String]) {
+        guard !read.isEmpty else { return }
+        for item in items where item.via == "browser" && item.kind == "page" && item.reason == nil
+            && important[item.id] == nil && (texts[item.id]?.isEmpty ?? true) {
+            if let text = read[StudyFindTarget.pathKey(item.url)] { texts[item.id] = text }
+        }
     }
 
     private func merge(_ found: [StudyFoundItem]) {
