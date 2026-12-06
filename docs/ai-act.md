@@ -2,12 +2,14 @@
 
 The project's own reading of where Harbor stands under the EU AI Act and related laws, recorded so
 later changes stay consistent. It is not legal advice. Open questions for the owner or counsel are
-marked **Open**. Last reviewed: 5 December 2026, against `main` after commit `fb0b938`.
+marked **Open**. Last reviewed: 5 December 2026, against `main` after commit `cad4356` with the
+owner's decisions of that day (minimum age 18, the drafted-mail line, WhatsApp out of release
+builds).
 
 ## Intended purpose
 
-Harbor is a personal productivity assistant for one person on their own Mac (and, unreleased, their
-iPhone). It reads that person's mail, messages, calendar, reminders, notes and files on the device;
+Harbor is a personal productivity assistant for one adult (18 and over) on their own Mac (and,
+unreleased, their iPhone). It reads that person's mail, messages, calendar, reminders, notes and files on the device;
 answers their questions; drafts mail, texts and documents for them to review; keeps track of what
 needs them today; makes self-study material from their own coursework; and takes notes in meetings
 they start. Anything it sends as the person, and any calendar change it makes from Ask, waits for
@@ -27,12 +29,13 @@ owner lets book without asking, and cancels or moves a meeting it booked when th
 - recognising emotions, or identifying or categorising people from biometric data (meeting notes
   write down words; they do not identify speakers or read emotion);
 - law enforcement, migration, justice or critical infrastructure;
-- companionship or emotional support, or use by children;
+- companionship or emotional support, or use by children (Harbor is for people 18 and over; setup
+  and [TERMS.md](../TERMS.md) say so);
 - emergencies, or medical, legal or financial advice.
 
 ## Roles
 
-- **Provider.** The Harbor Authors develop Harbor and publish it free of charge on GitHub. **Open:**
+- **Provider.** Adi Jain develops Harbor and publishes it free of charge on GitHub. **Open:**
   whether free, non-commercial distribution by the project counts as placing an AI system "on the
   market" or "into service" (Art. 3(9)-(11)). Distribution on the App Store in the EU would make
   that more likely. This page assumes it does, which is the cautious reading.
@@ -71,6 +74,8 @@ person using it knows. In addition:
 - Study materials carry "AI-made from your course pages. Check it against your materials.";
 - the Meet tab says where audio and transcripts go;
 - the README and [TERMS.md](../TERMS.md) say Harbor uses AI and can be wrong;
+- mail Harbor's model wrote ends with "Drafted with Harbor, an AI assistant." (on by default; see
+  50(2) below), so the people who receive it are told too;
 - the Slack and Discord bot ("People can ask Harbor") answers other people only with fixed
   sentences (`service/delegate/kinds.py`). Its help and fallback replies say "I'm Harbor, {name}'s
   automated assistant", people the owner has not allowed get "I'm an automated assistant …", and it
@@ -87,12 +92,17 @@ substantially alter what the person wrote. Feasibility record, path by path:
 
 | Output that leaves Harbor | How it is sent | Machine-readable marking feasible? | Today |
 | --- | --- | --- | --- |
-| Mail sent or replied to through Apple Mail | AppleScript `outgoing message` (`OutboundSender.swift`, `MailReplyScript.swift`) | No. Mail's scripting sets subject and content only; it cannot add headers. | Not marked |
-| iMessage and SMS (`send_message`) | Messages app | No. Neither carries metadata. | Not marked |
+| Mail the model wrote in Ask (`send_email`, `reply_to_email`, `draft_email`, `schedule_send` to email) | AppleScript `outgoing message` (`OutboundSender.swift`, `MailReplyScript.swift`) | No. Mail's scripting sets subject and content only; it cannot add headers. | Visible line "Drafted with Harbor, an AI assistant." under the body, added before the approval card (`service/agent/loop.py`, `service/mail_mark.py`); on by default |
+| The Brief reply composer's draft | Same as above, after the person edits it | No, as above | Visible line, added to the model's draft (`service/assistant/email_reply_api.py`); the person can delete it before Send. For a Gmail-only account the draft, with the line, is copied for the person to paste into Gmail |
+| Proactive "Reply drafted" cards | Same as above, after the person edits it | No, as above | Visible line on model-written drafts only, never on template drafts (`service/proactive/prepare.py`); the person can delete it |
+| Mail whose body is the person's own words: dictated word for word in Ask, or sent by the typed task engine | Same as above | No, as above | Not marked, on purpose: the text is the person's |
+| A note Harbor writes above a forwarded mail (`forward_email`) | Same as above | No, as above | Not marked |
+| Report mails from workflows ("Harbor report") | Same as above | No, as above | Not marked (the body is built by code or is an earlier Harbor answer) |
 | Gmail sent by the Google tools helper | workspace-mcp builds the message (third-party code) | Not without changing or replacing the helper. It needs a separate Google consent. | Not marked |
+| iMessage and SMS (`send_message`) | Messages app | No. Neither carries metadata. | Not marked |
 | Slack (`send_chat`) | `chat.postMessage` with the user's token | Yes: the API accepts a message `metadata` object. | Not marked |
 | Discord (`send_chat`) | Discord REST API as the user's bot | No metadata field for this on a message. | Not marked |
-| WhatsApp (`send_chat`) | The WhatsApp app, through its link and UI automation | No. | Not marked |
+| WhatsApp (`send_chat`) | The WhatsApp app, through its link and UI automation | No. | Not in release builds ([platforms.md](platforms.md#build-switch)); not marked in a build that has it |
 | Notes and files Harbor writes | Notes scripting, file writes | Yes for files (front matter or file metadata); limited for Notes. | Not marked |
 | Ideate drafts and meeting notes the person exports or copies | Shown in the app; the person copies or saves them | Yes where Harbor writes the file. | Not marked |
 | Study material | Stays in the app | Not needed: it is not published | Labelled "AI-made" in the app |
@@ -102,11 +112,22 @@ substantially alter what the person wrote. Feasibility record, path by path:
 Most of these are drafts the person reads, can edit and approves on a card before sending, which
 may fall under the assistive-editing exception. That is not settled.
 
-**Open decision (EU-01, owner):** whether to (a) add machine-readable marking where it is
-feasible: Slack `metadata`, file front matter, Ideate and meeting-note exports; (b) block the
-Google tools helper's Gmail send tools or record them as unmarked; (c) add a visible "Drafted with
-Harbor" line to mail, on by default and removable by the person. Until decided, the rows above
-stand as the record.
+**Decided (EU-01, owner, 5 December 2026):** option (c). Mail Harbor's model wrote gets a visible
+line, "Drafted with Harbor, an AI assistant.", after one blank line under the body. It is on by
+default; the person turns it off in Settings › Advanced › Replies › Mark mail drafted by Harbor
+(`mark_mail_drafts` in `~/.moe/mail/settings.json`; `GET`/`PUT /assistant/mail/drafted-line`).
+It is never added to words the person dictated word for word, to templates, to texts or chat
+messages, or twice. The line is visible, not machine-readable, because Mail's scripting cannot add
+headers. The Ask approval card cannot be edited, so for Ask sends the line can only be removed by
+turning the setting off; in the Brief composer, on "Reply drafted" cards and in a Mail draft
+window the person can delete it. Harbor strips the line before it learns the person's writing
+style from their sent mail.
+
+Still unmarked, as the table records: the Google tools helper's own Gmail send (option (b), to
+block those tools or keep them recorded as unmarked, is still **Open**), forwarded-mail notes,
+workflow report mails, iMessage and SMS, Slack, Discord, and files, notes and exports Harbor
+writes. Option (a), machine-readable marking where feasible (Slack `metadata`, file front matter,
+Ideate and meeting-note exports), is not done and stays **Open**.
 
 **50(4).** A person who publishes AI-written text on matters of public interest has their own
 disclosure duty unless a person took editorial responsibility for it. That duty is the user's.
@@ -133,13 +154,13 @@ date above; each rests on the audit notes in the findings file, not on a lawyer'
   Apple's process (see [store/OWNER_CHECKLIST.md](store/OWNER_CHECKLIST.md)).
 - **Data Act:** does not apply. Harbor is software, not a connected product or related service
   that generates data for a data holder. Applies if a Harbor device or hosted service is ever made.
-- **GDPR:** the authors are not a controller of what Harbor reads, which stays on the person's
-  device (see [PRIVACY.md](../PRIVACY.md)). Applies to the authors for the Google test-user list and
-  anything people post on GitHub.
+- **GDPR:** the publisher is not a controller of what Harbor reads, which stays on the person's
+  device (see [PRIVACY.md](../PRIVACY.md)). Applies to the publisher for the Google test-user list
+  and anything people post on GitHub.
 
 **United Kingdom**
 
-- **Online Safety Act:** does not apply. The authors run no user-to-user or search service; web
+- **Online Safety Act:** does not apply. The publisher runs no user-to-user or search service; web
   lookups call third-party services from the person's own device. Applies if a hosted Harbor
   service or hosted bot is ever run.
 
@@ -164,11 +185,13 @@ date above; each rests on the audit notes in the findings file, not on a lawyer'
 **Elsewhere**
 
 - **South Korea, AI Basic Act:** applies if Harbor is offered on the Korean App Store (advance notice
-  of AI use and labelling of generated output). Recommended: leave Korea out of store availability
-  until the marking decision above is made.
-- **Brazil, ECA Digital:** applies if Harbor is likely to be used by minors. Recommended: an age
-  rating and store copy aimed at adults, or leave Brazil out (see
-  [store/age-rating.md](store/age-rating.md)).
+  of AI use and labelling of generated output). The mail line above labels mail only. **Open:**
+  whether that, with the in-app notices, is enough. Recommended: leave Korea out of store
+  availability until counsel confirms.
+- **Brazil, ECA Digital:** applies if Harbor is likely to be used by minors. Harbor is now for
+  people 18 and over, with adult store copy and a 16+ App Store rating (see
+  [store/age-rating.md](store/age-rating.md)). **Open:** whether that is enough for Brazil, or
+  whether to leave Brazil out.
 - **China mainland:** applies to any generative AI app offered there (an ICP filing and a
   generative-AI filing, which an individual foreign developer cannot get). Leave China mainland out
   of store availability.

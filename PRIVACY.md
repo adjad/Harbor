@@ -21,19 +21,20 @@ yet in a published release are marked "not yet released".
 
 ## Who publishes Harbor
 
-Harbor is an open-source project by The Harbor Authors, published under the Apache License 2.0
-at <https://github.com/adjad/Harbor>. Anyone can read the code that this policy describes.
+Harbor is an open-source project by Adi Jain (the maintainer, GitHub account `adjad`), published
+under the Apache License 2.0 at <https://github.com/adjad/Harbor>. Anyone can read the code that
+this policy describes.
 
-The authors run no server for Harbor and receive no data from the app. The app has no account
+The maintainer runs no server for Harbor and receives no data from the app. The app has no account
 with us, no analytics or telemetry, no crash reporting, no advertising and no tracking code, and
-it does not check for updates. Nothing it reads or stores is sent to the authors.
+it does not check for updates. Nothing it reads or stores is sent to the maintainer.
 
 There is one exception, and it concerns Google. Release builds of the Mac app include a Google
-sign-in client that belongs to a Google Cloud project the authors manage. When you use it:
+sign-in client that belongs to a Google Cloud project the maintainer manages. When you use it:
 
 - Google treats that project as the app you are giving access to, and shows its name on Google's
   consent screen.
-- Your Google sign-in and your Google data go from Google to your Mac, never to the authors.
+- Your Google sign-in and your Google data go from Google to your Mac, never to the maintainer.
 - Google can show the project's owner statistics about the project, such as how many people have
   signed in and how many API requests it made. It does not show the content of your data.
 - While the client is in Google's testing mode, only Google accounts on its test-user list can
@@ -42,7 +43,7 @@ sign-in client that belongs to a Google Cloud project the authors manage. When y
   and it is used only to let those accounts sign in. To be removed, see
   [Your rights](#your-rights).
 
-Apart from that list, the authors hold no data about the people who use Harbor.
+Apart from that list, the maintainer holds no data about the people who use Harbor.
 
 You can avoid this by using your own Google OAuth client (Settings › Privacy › Advanced ›
 Use your own OAuth client; see [docs/google-cloud-setup.md](docs/google-cloud-setup.md)).
@@ -64,7 +65,9 @@ time in System Settings › Privacy & Security:
 - Safari and Chrome history, only if you turn on Browser history (Settings › Advanced › Privacy
   and data). Query strings are removed before it is stored.
 - The microphone, only while you ask by voice or take meeting notes.
-- WhatsApp's own message store on this Mac, only if you connect WhatsApp (not yet released).
+- WhatsApp's own message store on this Mac, only in a build someone made themselves with WhatsApp
+  turned on, and only once they connect it. Harbor's releases leave WhatsApp out (see
+  [Other features you turn on](#other-features-you-turn-on)).
 - If the Codex app is installed, the task list it keeps in `~/.codex`, so Harbor can tell you
   when a Codex task finishes or stalls. Harbor only reads it, and sends nothing.
 
@@ -103,7 +106,7 @@ which Harbor excludes. Copies in old backups stay until the backups are deleted.
 | Diagnostic records | 7 days |
 | The engine's prompt cache | 7 days since last use |
 | Meeting transcripts and notes | The newest 200 meetings; audio is never kept |
-| Messages from Slack, Discord and WhatsApp (not yet released) | 90 days, and at most 5,000 messages per app |
+| Messages from Slack and Discord (not yet released), and from WhatsApp in a build with it turned on | 90 days, and at most 5,000 messages per app |
 | The list of chats each of those apps offers you to pick from (names and ids; for WhatsApp, every chat's name and phone-number id) | Until you disconnect the app |
 | "People can ask Harbor" (not yet released): its log of questions | The last 300 questions, each kept for 30 days |
 | "People can ask Harbor": notes people left | 30 days |
@@ -114,19 +117,55 @@ which Harbor excludes. Copies in old backups stay until the backups are deleted.
 
 ## Learn from my use
 
-"Learn from my use" is **on by default**. While it is on, Harbor keeps a private log on your Mac
-of what you asked and how it answered, including the mail, messages and files it read to answer
-you. That can include text Harbor read from Google (Gmail, Drive, Google Tasks and the other
-Google services you connected) and messages from Slack, Discord and WhatsApp. It is kept so that a
-future version of Harbor can learn from how you use it. Nothing is trained on it today. It stays
-on your Mac, nothing in it is sent anywhere, and it is not used to train any model shared with
-anyone else. It is kept for 90 days (at most 200 MB) and is left out of Time Machine. Turn it off,
-or delete the log, in Settings › Advanced › Privacy and data. Setup says that it starts on.
+"Learn from my use" is **on by default**, and setup says so. While it is on, Harbor keeps a
+private log on your Mac of what you asked and how it answered, including the mail, messages and
+files it read to answer you, and messages from Slack and Discord. It is kept so that a future
+version of Harbor can learn from how you use it. Nothing is trained on it today. It stays on your
+Mac, nothing in it is sent anywhere, and it is not used to train any model shared with anyone
+else. It is kept for 90 days (at most 200 MB) and is left out of Time Machine. Turn it off, or
+delete the log, in Settings › Advanced › Privacy and data.
+
+**Nothing Harbor reads from Google is kept in it.** The log leaves out every result that came from
+Google's APIs: Harbor's Gmail, Google Calendar and Google Tasks sources, and every tool of the
+Google tools helper (Gmail, Drive, Docs, Sheets, Slides, Calendar, Tasks, Chat, Contacts and any
+other). In their place it writes a short marker, `[not kept: read from Google]`, keeping only the
+tool's name. From the moment a conversation reads from Google, Harbor's answers in it, and
+everything else Harbor worked from in it, are written as `[not kept: this turn read from Google]`;
+only what you typed yourself is kept.
+
+- Harbor's mail, calendar and reminder results do not say which account each row came from. So
+  while a Google account is signed in to Harbor, every result of its mail, calendar, reminder,
+  Brief, Day and memory-recall tools is left out this way, Apple Mail, Calendar and Reminders rows
+  included. With no Google account signed in, those results are kept as before.
+- Lines written by earlier versions, before this rule, are cleaned once, when Harbor starts: every
+  such result in them is replaced with the marker, whether or not an account is signed in now, and
+  so are the answers and later turns of the conversations that read them.
+- Delete the log clears everything except a small file of conversation ids (no content), so that
+  later turns of a conversation that read from Google still keep nothing from it.
+
+## Mail Harbor drafts
+
+Mail that Harbor's model wrote ends with this line, after one blank line:
+
+> Drafted with Harbor, an AI assistant.
+
+It goes under mail Harbor sends, replies or drafts for you in Ask, the reply Harbor drafts in the
+Brief's reply box, and the "Reply drafted" cards Harbor prepares by itself. It is never added to
+words you dictated to Harbor word for word, to fixed template replies, to texts (iMessage or SMS)
+or chat messages, and never twice. It is not added either to a note Harbor writes above a mail it
+forwards, to the report mails of a workflow, to Harbor's daily plan mail to yourself, or to mail
+sent through the Google tools helper's own Gmail tools.
+
+In the Brief's reply box and on a "Reply drafted" card you can delete the line before you send,
+and in a draft Harbor opens in Mail you can delete it there. The approval card in Ask cannot be
+edited, so to send an Ask mail without it, turn the line off. It is on by default; turn it off in
+Settings › Advanced › Replies › Mark mail drafted by Harbor. The choice is kept in
+`~/.moe/mail/settings.json`.
 
 ## What can leave your device
 
 Each item below says where data goes, when, what is sent, and whether it is on by default. In
-every case the data goes directly from your device to that service. The authors never see it.
+every case the data goes directly from your device to that service. The maintainer never sees it.
 
 ### Always available: web lookups
 
@@ -160,8 +199,8 @@ You can connect a cloud model in Settings › Models with your own API key: **Op
 **Gemini API** (Google), **OpenAI**, or any other OpenAI-compatible service you name. When a task
 runs on it, Harbor sends that task's prompt, conversation context, tool descriptions and tool
 results, which can include your mail, messages, calendar, notes and files, and other people's
-details in them. That includes messages Harbor reads from Slack, Discord and WhatsApp to answer
-you: other people wrote them, and their text goes to the provider with the rest of the task.
+details in them. That includes messages Harbor reads from Slack and Discord to answer you: other
+people wrote them, and their text goes to the provider with the rest of the task.
 
 - **Gemini handles everything** (Settings › Models, off by default) sends every task to the
   Gemini API, including background reading for the Brief and Day, pictures, screen captures,
@@ -229,14 +268,16 @@ APIs will adhere to the [Google API Services User Data Policy](https://developer
 including the Limited Use requirements. Harbor uses Google data only to provide the features you
 use, keeps it on your device, never sells it, never uses it for advertising, and does not use it
 to train AI models. It goes to another service only when you send it there yourself, such as to a
-cloud model you connected. The "Learn from my use" log (on by default, see above) can hold text
-Harbor read from Google to answer you. It stays on your Mac, is never sent anywhere, and nothing
-is trained on it.
+cloud model you connected, and a cloud model gets it only if you turn one on. Harbor keeps it on
+your Mac, in `~/.moe`. Nothing Harbor reads from Google is written to the "Learn from my use" log:
+a short marker takes its place, and so does Harbor's answer in a conversation that read it (see
+[Learn from my use](#learn-from-my-use)).
 
 ### Other features you turn on
 
 - **Sending mail and messages.** Mail and texts go through the Mail and Messages apps to the
-  people you approve on a card. Each send is logged in `~/.moe/audit.jsonl`.
+  people you approve on a card. Each send is logged in `~/.moe/audit.jsonl`. Mail Harbor's model
+  wrote carries a line saying so (see [Mail Harbor drafts](#mail-harbor-drafts)).
 - **Text me** (Settings › Brief, off by default). Harbor texts your own phone number or iMessage
   address through Messages, so the text passes through Apple's iMessage service or your carrier.
   A text holds fixed words plus a title, such as a reminder or event name, of up to 80 characters.
@@ -244,16 +285,28 @@ is trained on it.
 - **Voice and meeting notes.** The audio is turned into text by the model on your Mac and is not
   kept. When a cloud model handles everything (for example with Gemini handles everything on), the
   audio and transcript go to that provider instead.
-- **Slack, Discord and WhatsApp** (Settings › Apps, off until you connect each one; not yet
-  released). Harbor reads the chats you pick and sends messages after you approve them. Slack uses
-  your Slack user token, so messages are posted as you. Discord uses a bot you create, so messages
-  are posted as your bot. WhatsApp is read from the WhatsApp app's store on this Mac and sent
-  through the WhatsApp app; Harbor itself makes no network call for it. Messages Harbor reads from
-  these apps go to a cloud model when one handles the task (see above).
-  - **WhatsApp:** WhatsApp offers no official API for an app to read a person's own messages or
-    send them. Harbor reads the WhatsApp app's private message store and sends by opening the
-    chat with WhatsApp's own link and pressing Return. WhatsApp's [terms](https://www.whatsapp.com/legal/terms-of-service) may not
-    permit this, and WhatsApp could restrict your account. Connect it only if you accept that.
+- **Slack and Discord** (Settings › Apps, off until you connect each one; not yet released).
+  Harbor reads the chats you pick and sends messages after you approve them. Slack uses your Slack
+  user token, so messages are posted as you. Discord uses a bot you create, so messages are posted
+  as your bot. Messages Harbor reads from these apps go to a cloud model when one handles the task
+  (see above).
+  - **WhatsApp is not in Harbor's releases.** WhatsApp offers no official API for an app to read a
+    person's own messages or send them. Harbor's WhatsApp connection reads the WhatsApp app's
+    private message store on the Mac and sends by opening the chat with WhatsApp's own link and
+    pressing Return in the app. The project could not show that this keeps within WhatsApp's
+    [Terms of Service](https://www.whatsapp.com/legal/terms-of-service): their "Acceptable Use Of
+    Our Services" section bars "auto-messaging", which the send most likely is, and bars collecting
+    information about users or reaching WhatsApp through automated means in ways WhatsApp has not
+    authorised. That is the project's reading, not legal advice. So every packaged build leaves
+    WhatsApp out unless the person building it turns it on, and a release build refuses to. A
+    build without WhatsApp never reads WhatsApp's store or opens WhatsApp. When it starts, it
+    erases what an earlier build with WhatsApp kept: the messages in `~/.moe/platforms/whatsapp`,
+    WhatsApp's chat list and your chat choices, the names Harbor learned from it and the quotes
+    kept for dates it added from WhatsApp chats. As with Disconnect & erase, chats in Harbor that
+    quoted those messages, the "Learn from my use" log and memory facts stay until you delete them.
+    Nothing in WhatsApp itself is touched. Someone who builds Harbor with WhatsApp on does so
+    against that reading and at the risk of their own WhatsApp account; Harbor itself makes no
+    network call for it.
   - **Slack:** connecting may need your Slack workspace admin's permission (many workspaces
     require it), and if it is a work workspace your employer's rules apply. Slack's [API terms](https://slack.com/terms-of-service/api)
     apply to the app you create.
@@ -340,11 +393,10 @@ you record, and follow your local law.
 
 ## Children
 
-Harbor is not directed to children under 13. The authors collect no information through Harbor
-from anyone, of any age. Cloud model providers set their own minimum ages: the Gemini API, for
-example, requires users to be 18 or older. Check the terms of the provider you connect. If a minor uses Harbor, a parent, guardian or school
-should decide which features and providers are suitable, and Study's cloud features need an
-account the user is old enough to hold.
+Harbor is for people 18 and over, and setup says so. It is not directed at children, and the
+maintainer collects no information through Harbor from anyone, of any age. Cloud model providers
+set their own minimum ages too: the Gemini API, for example, requires users to be 18 or older.
+Check the terms of the provider you connect.
 
 ## Your choices and deleting your data
 
@@ -354,6 +406,8 @@ Settings is the gear in the notch, or ⌘,.
   Study key card.
 - **Gemini handles everything** (Settings › Models) and **Learn from my use** (Settings ›
   Advanced › Privacy and data) each have a switch. You can delete the use log from the same place.
+- **The line under mail Harbor drafts:** Settings › Advanced › Replies › Mark mail drafted by
+  Harbor.
 - **Google:** **Disconnect & erase** on the account in Settings › Privacy revokes Harbor's access
   with Google and deletes the account's sign-in, the mail, calendar and Google Tasks Harbor cached,
   its mail summaries and the saved daily summary, the items it suggested from that account, alerts
@@ -363,7 +417,8 @@ Settings is the gear in the notch, or ⌘,.
   from it, Debug Mode recordings and corpus exports, Harbor's service and diagnostic logs
   (diagnostics clear after 7 days), or the engine's prompt cache (cleared 7 days after it was
   last used). Delete those separately, or use Reset.
-- **Slack, Discord and WhatsApp:** Disconnect & erase in Settings › Apps deletes that app's
+- **Slack and Discord** (and WhatsApp, in a build with it turned on): Disconnect & erase in
+  Settings › Apps deletes that app's
   tokens, the messages Harbor kept, the list of chats and your chat choices, and the names Harbor
   learned from it. It does **not** delete chats in Harbor that quoted those messages, the "Learn
   from my use" log (which can hold messages Harbor read to answer you), memory facts learned from
@@ -404,7 +459,7 @@ also be removed at <https://myaccount.google.com/permissions>.
   phone gateway, if you start it to pair an iPhone, also answers your paired iPhone over
   Tailscale.)
 - Text from mail, web pages, school pages and files is treated as data, never as instructions.
-- **Full access is on by default.** With it on, Harbor runs commands on your Mac, changes and moves
+- **Full access is on by default**, and setup says so. With it on, Harbor runs commands on your Mac, changes and moves
   files (including deleting single files), writes drafts and tidies your mailbox (archive, mark as
   read) without asking. It still asks every time before it sends anything as you, changes your
   calendar or contacts, deletes a folder or many files at once, installs a tool, runs
@@ -425,8 +480,8 @@ No software is perfectly secure. To report a security problem, see [SECURITY.md]
 
 Privacy laws such as the GDPR, the UK GDPR and the California Consumer Privacy Act give you rights
 to access, correct, delete and move your personal data, and to object to some uses. Apart from
-the Google test-user list described in [Who publishes Harbor](#who-publishes-harbor), the authors
-hold no data about you. The data Harbor keeps is on your own device, under your control, and you
+the Google test-user list described in [Who publishes Harbor](#who-publishes-harbor), the
+maintainer holds no data about you. The data Harbor keeps is on your own device, under your control, and you
 can use the steps above.
 
 **The Google test-user list.** The maintainer (GitHub account `adjad`) holds it in the project's
@@ -442,7 +497,7 @@ service, contact that company: it is the one holding it.
 
 ## No sale, no ads, no tracking
 
-The authors do not sell or share personal data, show ads, track you across apps or websites, or
+The maintainer does not sell or share personal data, show ads, track you across apps or websites, or
 use analytics.
 
 ## Changes to this policy

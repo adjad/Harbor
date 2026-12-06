@@ -50,7 +50,7 @@ Options, each within the limit:
 > Your chats are saved on your iPhone and left out of backups. Delete a chat by swiping it away.
 > Harbor collects nothing: no analytics, no ads, no tracking.
 >
-> Harbor can be wrong. Check anything important.
+> Harbor can be wrong. Check anything important. Harbor is for people 18 and over.
 >
 > Harbor is open source under the Apache License 2.0.
 
@@ -71,7 +71,7 @@ prefers to keep trademarks out of keywords.
 | Privacy Policy URL | https://github.com/adjad/Harbor/blob/main/PRIVACY.md |
 | Support URL | https://github.com/adjad/Harbor/blob/main/SUPPORT.md |
 | Marketing URL (optional) | https://github.com/adjad/Harbor |
-| Copyright | `<<OWNER: e.g. "2026 The Harbor Authors" or the owner's legal name>>`. The Mac app already says "Copyright © 2026 The Harbor Authors"; use the same holder in both. |
+| Copyright | `2026 Adi Jain`. The owner decided the holder on 2026-12-05; the Mac app and the iPhone app's `NSHumanReadableCopyright` both say "Copyright © 2026 Adi Jain. Apache License 2.0.", as do NOTICE and the docs. |
 | Content rights | The app shows text from model output only. Answer "No, it does not contain, show or access third-party content" for the iPhone app. A Mac app would answer Yes (web pages, news and Canvas). |
 
 ## Category and languages
@@ -86,8 +86,8 @@ App Store Connect › Pricing and Availability. Recommended:
 | Storefront | Choice | Why |
 | --- | --- | --- |
 | China mainland | **Leave out** | Needs an ICP filing and a generative-AI filing, which an individual foreign developer cannot get. |
-| South Korea | Leave out until the AI-marking decision (EU-01) is made | The AI Basic Act asks for advance notice of AI use and labelling of output that leaves the app ([docs/ai-act.md](../ai-act.md)). |
-| Brazil | Include only with adult-aimed copy and a 16+ or 18+ rating | ECA Digital; see [age-rating.md](age-rating.md). |
+| South Korea | Leave out until counsel confirms the AI Basic Act duties | The Act asks for advance notice of AI use and labelling of output that leaves the app. EU-01 is decided (a visible line on mail Harbor's model writes, a Mac feature), but the iPhone app's chat output is not labelled beyond "Harbor can be wrong" ([docs/ai-act.md](../ai-act.md)). |
+| Brazil | Include, with the adult copy above and the 16+ rating | Harbor is for people 18 and over (decided 2026-12-05); ECA Digital, see [age-rating.md](age-rating.md). **Open (counsel):** whether that is enough, or Brazil should be left out. |
 | European Union | Include after declaring trader status | App Store Connect › App Compliance › Digital Services Act. A free, unmonetised app from an individual can defensibly declare "not a trader"; a trader's address, phone and email are published. |
 | France | Include for the iPhone app | It uses only iOS encryption, so no French declaration ([export-compliance.md](export-compliance.md)). A Mac App Store build would need the declaration or France left out. |
 | Everywhere else | Include | |

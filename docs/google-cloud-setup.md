@@ -35,6 +35,10 @@ Harbor's approval card still comes before the action. The person signing in can 
 except Gmail on Google's consent screen: Harbor refuses a sign-in without Gmail, and otherwise connects
 with whatever was granted (Settings then offers **Reconnect** to add the rest).
 
+To take the built-in client out of Testing mode through Google's verification (scope
+justifications, Limited Use statement, demo video, security assessment), follow
+[store/google-oauth-verification.md](store/google-oauth-verification.md).
+
 Google's console moves things around often. The names below match the "Google Auth Platform" layout
 (Overview / Branding / Audience / Clients / Data Access / Verification Center). Where I'm unsure of a
 label it says *(unverified)*.

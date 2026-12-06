@@ -39,8 +39,11 @@ serves and what the app decodes.
   and for Find materials the titles and addresses of outside links. The provider's terms apply:
   on a free Gemini API key, outside the EEA, Switzerland and the UK, Google may use and read what
   is sent ([terms](https://aistudio.google.com/docs/terms)); OpenRouter requests ask only for
-  providers that do not keep or train on it. Each provider sets its own minimum age; for the Gemini
-  API it is 18.
+  providers that do not keep or train on it. Harbor is for people 18 and over, and each provider
+  also sets its own minimum age; for the Gemini API it is 18. The Study key card says both
+  (`StudyText.providerAge`). Study is for college and graduate study: the "High school" answer to
+  setup's "What do you do" question is no longer offered (a choice saved earlier still reads back
+  and still adds Study).
 - The student's school rules on AI tools, and Instructure's rules for Canvas, apply, including rules
   on sharing course material and classmates' posts. Check them before using Study.
 

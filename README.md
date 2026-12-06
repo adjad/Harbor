@@ -42,8 +42,8 @@ licences (see [License](#license)).
 - **Ask.** Type or speak a request. Harbor looks through mail, messages, calendar, reminders and
   notes, searches the web when it needs to, and can act: draft mail and texts, add events and
   reminders, open apps. Sending, and calendar changes you ask for, always wait for your approval.
-  With Full access on (the default), commands and file changes run without asking; see
-  [Privacy](#privacy).
+  Full access is on by default, and setup says so: commands and file changes then run without
+  asking. Turn it off in Settings › Privacy › What Harbor may do; see [Privacy](#privacy).
   Smart Search (Cmd-Shift-F) answers a question about the document on your screen and shows the
   passage it came from.
 - **Brief.** What needs you, refreshed a few times a day, in two zones. "Ready for you" is what
@@ -59,8 +59,9 @@ licences (see [License](#license)).
   Accessibility API; Harbor never submits, posts or types on a school site) and from Google Docs
   and Slides you pick in Google Drive. It makes study guides, practice quizzes, short lessons and
   flash cards. Study material is written by a cloud model you connect with your own key
-  (OpenRouter or the Gemini API). Each provider sets its own minimum age; for the Gemini API it
-  is 18. Check your school's rules on AI tools before you use it. Drive slides and PDFs are sent
+  (OpenRouter or the Gemini API). Harbor is for people 18 and over, and each provider also sets
+  its own minimum age; for the Gemini API it is 18. Check your school's rules on AI tools before
+  you use it. Drive slides and PDFs are sent
   whole to the Gemini API, which reads them page by page. "Find materials" on a Canvas course opens
   the course's pages as tabs in your browser, reads them, closes them again and lists the readings
   they link to. It never opens quizzes, tests, surveys, assignments, submissions or outside tools.
@@ -81,8 +82,10 @@ adds events and reminders by itself from trusted sources (off until you say yes,
 each action). See [CHANGELOG.md](CHANGELOG.md).
 
 Harbor is an AI assistant: its answers, summaries and drafts are written by an AI model and can be
-wrong. Check anything important. Harbor is not for emergencies or for medical, legal or financial
-advice.
+wrong. Check anything important. Mail Harbor's model writes for you ends with the line "Drafted
+with Harbor, an AI assistant." unless you turn that off in Settings › Advanced › Replies › Mark
+mail drafted by Harbor (details in [PRIVACY.md](PRIVACY.md#mail-harbor-drafts)). Harbor is for
+people 18 and over. It is not for emergencies or for medical, legal or financial advice.
 
 ## What's new in 0.1.10
 
@@ -101,10 +104,15 @@ These are in the source code but not in any download yet. They are listed under 
 [CHANGELOG.md](CHANGELOG.md).
 
 - **8 GB Macs** on the smaller Gemma 4 E2B model.
-- **Connected apps:** Slack, Discord and WhatsApp in Settings › Apps, and "People can ask Harbor",
-  a Slack and Discord bot that tells people you allow when you are free and, if you turn it on,
-  lets them book meetings with you. WhatsApp uses unofficial access that WhatsApp's terms may not
-  permit. See [docs/platforms.md](docs/platforms.md).
+- **Connected apps:** Slack and Discord in Settings › Apps, and "People can ask Harbor", a Slack
+  and Discord bot that tells people you allow when you are free and, if you turn it on, lets them
+  book meetings with you. See [docs/platforms.md](docs/platforms.md).
+- **WhatsApp is left out of release builds.** The project could not show that Harbor's WhatsApp
+  connection keeps within WhatsApp's Terms of Service, whose "Acceptable Use Of Our Services"
+  section bars "auto-messaging" (that is the project's reading, not legal advice). It is in the
+  source, off in every packaged build; someone who builds Harbor can turn it on with
+  `--with-whatsapp` for a preview or uncommitted local build, against that reading and at the risk
+  of their own WhatsApp account. See [docs/platforms.md](docs/platforms.md#build-switch).
 - **Harbor for iPhone**, a companion app you build yourself with Xcode. It is not on the App Store
   and has not been run on a real iPhone with the on-device model. See [ios/README.md](ios/README.md).
 - **Harbor for Linux**, a minimum build with a local model on the CPU. See
@@ -153,7 +161,8 @@ where you connect it.
 
 Harbor's use and transfer of information received from Google APIs adheres to the
 [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy),
-including the Limited Use requirements.
+including the Limited Use requirements. Google data stays on the Mac, goes to a cloud model only if
+you turn one on, and is never written to the "Learn from my use" log.
 
 ## Privacy
 
@@ -163,11 +172,13 @@ The full policy is [PRIVACY.md](PRIVACY.md). In short:
   stored in `~/.moe`, which only your user account can open. It is not encrypted by Harbor unless
   you turn on the encrypted vault (Settings › Advanced › Privacy and data); otherwise FileVault, if
   it is on, protects it. `~/.moe` is included in Time Machine backups.
-- **Learn from my use is on by default.** Harbor keeps a private log on the Mac of your requests and
-  of what it read to answer them, which can include other people's mail and messages and text read
-  from Google, for 90 days. Nothing is trained on it, nothing in it is sent anywhere, and it is not
-  used to train any model shared with anyone else. Turn it off in Settings › Advanced › Privacy and
-  data.
+- **Learn from my use is on by default**, and setup says so. Harbor keeps a private log on the Mac
+  of your requests and of what it read to answer them, which can include other people's mail and
+  messages, for 90 days. Anything read from Google is left out, with a short marker in its place,
+  and so is Harbor's answer in a conversation that read it; while a Google account is signed in,
+  that covers all mail, calendar and reminder results. Nothing is trained on it, nothing in it is
+  sent anywhere, and it is not used to train any model shared with anyone else. Turn it off in
+  Settings › Advanced › Privacy and data.
 - **Every action** Harbor takes is appended to `~/.moe/audit.jsonl`.
 - **"Report a Problem"** builds a file you save yourself. Nothing is uploaded.
 
@@ -179,21 +190,20 @@ What can leave the Mac:
 - **Model downloads** from Hugging Face, when you choose a model.
 - **A cloud AI model,** only if you connect one in Settings › Models. The prompts, conversation
   context and tool results for the work you move go to that provider, which can include your mail
-  and messages, and messages other people wrote in Slack, Discord and WhatsApp. Harbor masks
+  and messages, and messages other people wrote in Slack and Discord. Harbor masks
   addresses, numbers and known names first, but masking can miss things. The provider's terms
   apply: on a free Gemini API key Google may use and read what is sent (see above), and on
   OpenRouter Harbor asks only for providers that do not keep or train on what they are sent.
 - **Study,** only with a Study key: page text from your courses and the Drive files you add.
 - **Google,** only for accounts you sign in. Mail, calendars, files and contacts are read; Google
   Tasks can also be changed.
-- **Texts and messages you approve** go through Mail, Messages, Slack, Discord or WhatsApp. Text
-  me goes through Messages to your own phone.
-- **Slack, Discord and WhatsApp** (not yet released), only once you connect each one: Harbor reads
-  the chats you pick. Slack posts as you with your user token, Discord as a bot you create.
-  Connecting Slack may need your workspace admin's permission, and at work your employer's rules
-  apply. On Discord you are the bot's developer under Discord's Developer Terms. WhatsApp has no
-  official access for this: Harbor reads the WhatsApp app's private store and sends by opening the
-  chat with WhatsApp's own link and pressing Return, which WhatsApp's terms may not permit, and WhatsApp could restrict your account.
+- **Texts and messages you approve** go through Mail, Messages, Slack or Discord. Text me goes
+  through Messages to your own phone.
+- **Slack and Discord** (not yet released), only once you connect each one: Harbor reads the chats
+  you pick. Slack posts as you with your user token, Discord as a bot you create. Connecting Slack
+  may need your workspace admin's permission, and at work your employer's rules apply. On Discord
+  you are the bot's developer under Discord's Developer Terms. WhatsApp is not in release builds
+  (see above).
   "People can ask Harbor", off by default, lets people you allow ask a Slack or Discord bot when
   you are free; it answers in fixed sentences and keeps a record on the Mac of who asked. If you
   turn on meetings, it can also book them on your calendar (after your Approve, or straight away
@@ -206,8 +216,9 @@ If Codex is installed, Harbor also reads its local task records in `~/.codex` to
 task finishes. It sends nothing for this.
 
 Text from mail, web pages, school pages and files is treated as untrusted data, never as
-instructions. **Full access is on by default:** Harbor then runs commands, changes and moves files
-(including deleting single files), writes drafts and tidies your mailbox without asking. Some
+instructions. **Full access is on by default**, and setup says so: Harbor then runs commands,
+changes and moves files (including deleting single files), writes drafts and tidies your mailbox
+without asking. Some
 actions always ask, whatever the setting: sending mail or messages, changes Harbor makes to your
 calendar or contacts in Ask, deleting a folder or many files at once, AppleScript, skills and MCP
 tools, installing a tool, and anything touching saved sign-ins and keys. Turn Full access off in
@@ -222,6 +233,8 @@ To turn things off or delete them (Settings is the gear in the notch, or ⌘,):
 - Disconnect & erase on a Google account (Settings › Privacy) revokes Harbor's access and deletes
   the mail, calendar and tasks Harbor cached from it. Chats, the use log and the action log are
   kept; [PRIVACY.md](PRIVACY.md) says exactly what is and is not deleted.
+- Settings › Advanced › Replies › Mark mail drafted by Harbor: turn off the line under mail Harbor
+  drafts.
 - `/resetharbor` in Ask deletes what Harbor stored in `~/.moe` (except the downloaded models and
   the engine), the keys it saved and its permissions. It does not reach Time Machine backups,
   your iPhone or anything a provider already received.
@@ -263,7 +276,8 @@ the file and do not open it. Then:
 Setup is one window with steps you can skip or jump between: Model (it downloads in the
 background), Permissions (Calendar, Reminders and Contacts, each optional and asked only when you
 click it), Google (optional), About you (optional), You (which extra tabs suit you), How to use (a
-picture of the open notch), and Get more (Full Disk Access and automation, all optional, plus a few
+picture of the open notch, and the two settings that start on: Full access and Learn from my use),
+and Get more (Full Disk Access and automation, all optional, plus a few
 questions to try). Harbor then lives in the notch and menu bar. Option-Space opens Ask,
 Option-Shift-Space asks by voice, and in the open notch Command-1, Command-2 and so on open its
 tabs in the order they sit, so Study's number depends on the tabs you chose. To quit, right-click
@@ -350,7 +364,7 @@ project's reading of the Act and of other AI and online-safety laws, are in
 
 ## License
 
-Copyright 2026 The Harbor Authors. Harbor's own code is licensed under the Apache License 2.0. See
+Copyright 2026 Adi Jain. Harbor's own code is licensed under the Apache License 2.0. See
 [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 Harbor also includes and downloads software and models made by others, under their own licences:

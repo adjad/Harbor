@@ -22,7 +22,8 @@ The provider's own terms decide what it does with what Harbor sends:
   (`"data_collection": "deny"`, `service/inference/remote_policy.py` `OPENROUTER_PROVIDER_ROUTING`);
   when no such provider serves the model, Harbor says so instead of answering. OpenRouter's own
   terms and the account's privacy settings also apply.
-- Each provider sets its own minimum age; for the Gemini API it is 18.
+- Harbor is for people 18 and over, and each provider also sets its own minimum age; for the
+  Gemini API it is 18.
 
 This configuration-only candidate does not add a settings screen or modify the
 installed app. Edit the `inference` section of `~/.moe/config.yaml`, preserving

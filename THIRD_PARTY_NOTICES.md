@@ -1,6 +1,6 @@
 # Third-party notices
 
-Harbor's own code is Copyright 2026 The Harbor Authors and is licensed under the
+Harbor's own code is Copyright 2026 Adi Jain and is licensed under the
 [Apache License 2.0](LICENSE). Harbor also includes software made by others, downloads AI models
 made by others, and uses data from public web services. Each keeps its own licence or terms. This
 file lists them.
@@ -57,7 +57,7 @@ These ship unmodified. Pure-Python packages ship as readable source in
 mlx-embeddings runs only inside the engine process, which Harbor talks to over a local HTTP
 connection on the Mac. **Getting the source:** the source for each version above is published by
 its project at the address listed. If you cannot get it there, open an issue at
-<https://github.com/adjad/Harbor/issues/new/choose> and the authors will provide it.
+<https://github.com/adjad/Harbor/issues/new/choose> and Adi Jain will provide it.
 
 The engine's other packages are under permissive licences (MIT, BSD, Apache-2.0, ISC, PSF and
 similar). The app's own notice lists all of them by name, version and licence.

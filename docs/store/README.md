@@ -15,6 +15,7 @@ folder.
 | [review-notes.md](review-notes.md) | What App Review needs: how to test each iPhone mode, the demo key, and the justifications for the network exception, the memory entitlement and bring-your-own-key. |
 | [export-compliance.md](export-compliance.md) | Pointer to the encryption answers. |
 | [mac-distribution.md](mac-distribution.md) | Why the Mac app ships notarized from GitHub and not on the Mac App Store, and the Developer ID steps. |
+| [google-oauth-verification.md](google-oauth-verification.md) | Taking the built-in Google sign-in through Google's verification: identity fields and the domain question, every scope with its justification, the Limited Use statement, a demo-video script, the security-assessment question and the submission order. |
 
 Related: [ios/docs/app-store.md](../../ios/docs/app-store.md) (what the iPhone app already does for
 a submission, and how to archive and upload), [PRIVACY.md](../../PRIVACY.md),

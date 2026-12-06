@@ -4,6 +4,13 @@ Everything from the December 2026 release-readiness review that only the owner c
 Repository changes are not listed here; they were made or handed to their owners. Ids refer to the
 review's findings. Order within each group is roughly the order to do them in.
 
+**Decisions of 5 December 2026.** The owner decided: Full access and "Learn from my use" stay on by
+default; WhatsApp is left out of release builds; Google verification is being prepared, and Google
+data is kept out of the use log; Harbor is for people 18 and over; mail Harbor's model writes gets
+a visible "Drafted with Harbor, an AI assistant." line; the bundle ids stay `com.harbor.assistant`
+and `app.harbor.iphone`; the copyright holder is Adi Jain. The Apple Developer account and the
+store name are to be done soon by the owner. Each decision is recorded under its item below.
+
 Legal readings in this folder and in [docs/ai-act.md](../ai-act.md) and
 [docs/export-compliance.md](../export-compliance.md) are the project's own, not legal advice. Items
 marked **counsel** need a lawyer's answer.
@@ -14,7 +21,7 @@ marked **counsel** need a lawyer's answer.
   Why: the public download is ad-hoc signed and its notes tell people to strip quarantine, which
   teaches them to bypass Gatekeeper. Next: follow the Developer ID steps in
   [mac-distribution.md](mac-distribution.md), dry-run on a test tag, then publish with
-  `publish: true` only.
+  `publish: true` only. **2026-12-05:** to be done soon by the owner; unchanged.
 - [ ] **Register the iPhone App ID with Increased Memory Limit** (IOS-10). Why: iPhone mode cannot
   load Gemma without it, and nothing can be uploaded without a team and App ID. Next: register the
   bundle id, enable the capability (and extended virtual addressing if device testing needs it),
@@ -26,8 +33,10 @@ marked **counsel** need a lawyer's answer.
   `OnDeviceMemory.gemmaRequired` from the measurement.
 - [ ] **Choose the bundle identifiers** (MAS-17, REL-11). Why: `com.harbor.assistant` and
   `app.harbor.iphone` use two unrelated roots, and generic ids may already be registered. They cannot
-  change after a store release. Next: register both in Certificates, Identifiers & Profiles; if
-  either is taken or one prefix is wanted, change it with the first Developer ID build.
+  change after a store release. **Decided 2026-12-05:** keep `com.harbor.assistant` (Mac) and
+  `app.harbor.iphone` (iPhone); nothing in the code changed. Left: register both in Certificates,
+  Identifiers & Profiles once the Developer account exists; if either is already taken, change it
+  with the first Developer ID build.
 - [ ] **Decide the version and build numbering** (REL-10). Why: the Mac app, extension and iPhone app
   number themselves differently, and the Mac build number comes from the commit count. Next: pick
   one marketing version for all apps and a build counter that never resets (CI run number or commit
@@ -36,7 +45,7 @@ marked **counsel** need a lawyer's answer.
 ## 2. App Store Connect
 
 - [ ] **Store name** (IOS-11). Why: "Harbor" is taken on the App Store. Next: pick a distinct name
-  per [listing.md](listing.md).
+  per [listing.md](listing.md). **2026-12-05:** to be done soon by the owner; unchanged.
 - [ ] **Listing, screenshots, URLs, content rights, accessibility** (GAP-05). Why: none of it existed.
   Next: copy from [listing.md](listing.md); make new screenshots at store sizes with invented data;
   fill in the Accessibility Nutrition Labels only for what was tested (VoiceOver, Larger Text and
@@ -76,12 +85,20 @@ marked **counsel** need a lawyer's answer.
   (C) keep Testing mode for a known group only. Next: choose; until B is done, never tell people
   to click past Google's warning, and ship store builds without the client. Ask Google's
   verification team whether a desktop app that keeps data on the device but can forward it to a
-  person's chosen AI provider needs the security assessment.
+  person's chosen AI provider needs the security assessment. **2026-12-05:** the owner is preparing
+  option B. The kit is [google-oauth-verification.md](google-oauth-verification.md): identity
+  fields, a justification for each of the 11 scopes, the Limited Use statement, a demo-video
+  script, the security-assessment question and the submission order. Left: everything under "What
+  remains before submitting" in that file, chiefly a verified home-page domain, a support address,
+  a decision on the Google tools helper's on-demand write scopes, the video and Google's answer on
+  the assessment.
 - [ ] **Host the privacy policy where Google and Apple can see it** (UX-01, LAW-01). Why: both
   consent screens need a privacy policy URL. Next: use
-  <https://github.com/adjad/Harbor/blob/main/PRIVACY.md> on Google's OAuth consent screen and in
-  App Store Connect, with the authors' "Harbor" brand matching the app.
-- [ ] **Keep Google data out of the "Learn from my use" log before verification** (LAW-01). Why:
+  <https://github.com/adjad/Harbor/blob/main/PRIVACY.md> in App Store Connect, with the "Harbor"
+  brand matching the app. Google most likely needs the home page, privacy policy and terms on a
+  domain the owner verifies, which `github.com` is not; see "The domain problem" in
+  [google-oauth-verification.md](google-oauth-verification.md).
+- [x] **Keep Google data out of the "Learn from my use" log before verification** (LAW-01). Why:
   the log is on by default and stores tool results verbatim for 90 days, including text read from
   Gmail, Drive and Google Tasks, "so that a future version of Harbor can learn". PRIVACY.md now
   says it stays on the Mac, is never sent and is not used to train any model shared with anyone
@@ -90,18 +107,28 @@ marked **counsel** need a lawyer's answer.
   results (the Gmail source, Google Tasks and the Google tools helper's tools) from the log in
   `service/inference/use_log.py` before applying for Google verification, or ship the log off by
   default (FLOW-05). Next: choose, then have the service owner make the change and update the
-  Limited Use paragraph in PRIVACY.md.
+  Limited Use paragraph in PRIVACY.md. **Done 2026-12-05:** the log stays on by default and keeps
+  nothing read from Google. `service/inference/use_log.py` writes every Google result (Harbor's
+  Gmail, Google Calendar and Google Tasks sources, every tool of the Google tools helper) as
+  `[not kept: read from Google]`, and the model's answer and later turns of a conversation that
+  read one as `[not kept: this turn read from Google]`; while a Google account is signed in, every
+  mail, calendar and reminder result counts as Google's. Older lines were scrubbed once at service
+  start. PRIVACY.md (Learn from my use, Limited Use), the README and SECURITY.md say so.
 - [ ] **The Google tools helper** (FLOW-07). Why: connecting Google downloads and runs workspace-mcp
   from PyPI and gives it a temporary copy of the Google sign-in. The README and PRIVACY.md now say
   so. Next: decide whether to keep it, pin it by hash, bundle it, or replace it with Harbor's own
-  Google calls (required for any store build).
+  Google calls (required for any store build). Also decide whether its on-demand write scopes
+  (sending Gmail, editing Drive files) are to be verified or refused in builds with the built-in
+  client ([google-oauth-verification.md](google-oauth-verification.md), (b)).
 
 ## 4. Legal identity, name and copyright
 
-- [ ] **Copyright holder** (LIC-07, REL-12). Why: NOTICE, the Mac app and the docs say "The Harbor
-  Authors"; the App Store needs a copyright line. Next: keep "The Harbor Authors" or name a legal
-  person, and use the same holder in NOTICE, the Mac and iPhone `NSHumanReadableCopyright` and App
-  Store Connect.
+- [ ] **Copyright holder** (LIC-07, REL-12). Why: NOTICE, the Mac app and the docs said "The Harbor
+  Authors"; the App Store needs a copyright line. **Decided 2026-12-05:** Adi Jain. Done: NOTICE,
+  THIRD_PARTY_NOTICES.md, README, PRIVACY.md, TERMS.md, docs/ai-act.md and
+  [listing.md](listing.md) name Adi Jain, and the Mac and iPhone `NSHumanReadableCopyright` read
+  "Copyright © 2026 Adi Jain. Apache License 2.0.". Left: enter `2026 Adi Jain` as the copyright
+  in App Store Connect when the app record exists.
 - [ ] **Trademark search for "Harbor"** (LIC-12). Why: the Linux Foundation lists Harbor as a
   trademark for container-registry software. Next: search USPTO, EUIPO, CIPO and WIPO in classes 9
   and 42; consider a distinct product or store name.
@@ -120,12 +147,19 @@ marked **counsel** need a lawyer's answer.
 
 ## 5. Product decisions
 
-- [ ] **Full access on by default** (SEC-03). Why: with Full access on, a model reading untrusted
+- [x] **Full access on by default** (SEC-03). Why: with Full access on, a model reading untrusted
   mail and web pages can run changing shell commands without a card. Next: decide whether to ship
-  Full access off, as an explicit opt-in with a warning.
-- [ ] **"Learn from my use" on by default** (FLOW-05). Why: it keeps a 90-day log of requests and
+  Full access off, as an explicit opt-in with a warning. **Decided 2026-12-05:** it stays on by
+  default. Setup's How to use step now says so: "Full access starts on: Harbor runs commands and
+  changes files on this Mac without asking you first. It still asks before it sends mail or
+  messages as you. Turn it off in Settings › Privacy › What Harbor may do." README, PRIVACY.md,
+  SECURITY.md and TERMS.md say it is on, what it does and where to turn it off.
+- [x] **"Learn from my use" on by default** (FLOW-05). Why: it keeps a 90-day log of requests and
   what Harbor read to answer, including other people's mail and messages, for future tuning. The
   README and PRIVACY.md describe it. Next: decide the default; if it stays on, say so in setup.
+  **Decided 2026-12-05:** it stays on by default, and nothing read from Google is kept in it
+  (section 3). Setup's How to use step already said it starts on, what it keeps, for how long and
+  where to turn it off; README, PRIVACY.md, SECURITY.md and TERMS.md say the same.
 - [ ] **Codex task monitor** (REL-15). Why: it ships, and is now described in SECURITY.md. Next:
   decide whether the public build keeps it, and whether off by default.
 - [ ] **Third-party data services** (LIC-11). Why: weather and map results need attribution
@@ -158,11 +192,17 @@ marked **counsel** need a lawyer's answer.
 
 ## 6. Minimum age
 
-- [ ] **Decide who Harbor is for** (LAW-06, UX-07, EU-05, EU-06, EU-07, GAP-09). Why: Study's cloud
+- [x] **Decide who Harbor is for** (LAW-06, UX-07, EU-05, EU-06, EU-07, GAP-09). Why: Study's cloud
   providers set 18 as a minimum (Gemini's terms also bar apps likely to be used by under-18s),
   Study offers a "High school" choice, and Brazil's ECA Digital applies to services likely used by
   minors. Next: choose an option in [age-rating.md](age-rating.md); then make the rating, the
   listing, README, PRIVACY.md and the Study card agree, and have the "High school" choice reworded.
+  **Decided 2026-12-05:** option 1, Harbor is for people 18 and over; the App Store rating stays
+  16+. Done: setup's first screen says "Harbor is for people 18 and over.", the Study card and
+  TERMS.md (a new "Who can use Harbor" clause), PRIVACY.md, README, the listing, app-privacy.md,
+  review-notes.md and age-rating.md agree, and setup no longer offers "High school" (a saved
+  choice still reads back). The rating itself is entered with the rest of App Store Connect
+  (section 2).
 - [ ] **US app-store age laws** (LAW-12, LAW-V01). Why: Texas SB 2420 and the Utah and Louisiana laws
   put duties on iPhone developers; California AB 1043 asks apps to request the operating system's
   age signal from 1 January 2027, possibly including the GitHub Mac app. **Counsel:** confirm the
@@ -176,10 +216,17 @@ marked **counsel** need a lawyer's answer.
   drafts carry none. Options are in [docs/ai-act.md](../ai-act.md): mark where feasible (Slack
   metadata, files, exports), block or record the Google helper's Gmail send, add a visible
   "Drafted with Harbor" line. **Counsel:** whether free distribution is "placing on the market",
-  and whether approved, edited drafts fall under the assistive-editing exception.
+  and whether approved, edited drafts fall under the assistive-editing exception. **Decided
+  2026-12-05:** the visible line. Mail Harbor's model writes (Ask sends, replies and drafts, the
+  Brief reply composer, "Reply drafted" cards) ends with "Drafted with Harbor, an AI assistant.",
+  on by default, switch in Settings › Advanced › Replies › Mark mail drafted by Harbor. Left: the
+  two counsel questions; whether to block the Google tools helper's Gmail send or keep it recorded
+  as unmarked; machine-readable marking where feasible. The unmarked paths are listed in
+  [docs/ai-act.md](../ai-act.md).
 - [ ] **South Korea** (EU-12, GAP-10). Why: the AI Basic Act asks for advance notice and labelling of
   output that leaves the service. Next: leave Korea out of store availability until the marking
-  decision, or rely on a first-run notice plus that marking.
+  decision, or rely on a first-run notice plus that marking. **2026-12-05:** the marking decision
+  covers mail only; keep Korea out until counsel confirms what the iPhone app would need.
 - [ ] **Commercial use triggers** (EU-11). Why: the Cyber Resilience Act and Product Liability
   Directive start to apply if Harbor is ever monetised (paid app, in-app purchase, ads, paid
   support). Next: no action while free; revisit before any of those.
@@ -223,9 +270,10 @@ marked **counsel** need a lawyer's answer.
   gate" checks, blocking force-push and deletion; a tag ruleset limiting `v*` to the maintainer.
 - [ ] **Create the `release` and `release-ad-hoc` environments with reviewers** (REL-09). Next: see
   [mac-distribution.md](mac-distribution.md), step 4.
-- [ ] **Fix the latest release page** (REL-01). Why: v0.1.10's page is titled "Harbor 0.1.0" with
+- [x] **Fix the latest release page** (REL-01). Why: v0.1.10's page is titled "Harbor 0.1.0" with
   wrong headings. Next: edit the title and body to match `docs/releases/0.1.10.md`; before each
-  release, compare the page with its notes file.
+  release, compare the page with its notes file. **Done 2026-12-05:** the page was retitled.
+  Before each release, still compare the page with its notes file.
 - [ ] **Tidy older release pages** (REL-17). Next: mark `v0.1.8-dev.93` as a pre-release (or delete
   it); remove the stray 0.1.6 Intel ZIP from the 0.1.5 release.
 - [ ] **Immutable releases** (GAP-14). Why: tags and assets can still be replaced. Next: after
@@ -252,7 +300,7 @@ From the audit of code merged just before this review (ids NEW-…). The docs no
 item truthfully; the items below are what remains. Items marked **repo change** are open work for
 the service or app owners, listed here so they are not lost.
 
-- [ ] **WhatsApp: ship it, change it or leave it out** (NEW-01). Why: Harbor reads WhatsApp's
+- [x] **WhatsApp: ship it, change it or leave it out** (NEW-01). Why: Harbor reads WhatsApp's
   private message store and sends by pressing Return in the WhatsApp app through Accessibility.
   WhatsApp's terms restrict automated access, reverse engineering and automated messaging, and
   its FAQ says automated messaging can get an account banned. Apple's guideline 5.2.2 needs a
@@ -262,15 +310,29 @@ the service or app owners, listed here so they are not lost.
   release builds; (B) ship it as an experimental opt-in whose Settings copy warns about the
   account; (C) keep reading only and drop the automatic Return, so the person presses Send in
   WhatsApp. Next: choose before any public release that includes it; keep it out of any store
-  build either way.
-- [ ] **WhatsApp was never checked on a real install** (NEW-07). Why: docs/platforms.md lists the
+  build either way. **Decided 2026-12-05:** option A. The project could not show that the
+  connection keeps within WhatsApp's Terms of Service ("Acceptable Use Of Our Services" bars
+  "auto-messaging", which the send most likely is; the store read is not expressly barred and not
+  authorised; the project's reading, not legal advice). Done: every packaged build leaves WhatsApp
+  out unless built with `--with-whatsapp`, which only `preview` and an uncommitted `all
+  --allow-dirty` accept; the release commands refuse it. An off build never starts the reader or
+  sender, offers WhatsApp nowhere, and erases Harbor's copy of WhatsApp chats an earlier build
+  kept. README, PRIVACY.md, TERMS.md, SECURITY.md, docs/platforms.md ("Build switch"),
+  docs/ai-act.md, [mac-distribution.md](mac-distribution.md) and [app-privacy.md](app-privacy.md)
+  say so. A builder who turns it on does so against that reading and at their own account's risk.
+  A design that most likely complies (no store read; WhatsApp's click-to-chat link fills the
+  message and the person presses Send) is possible later.
+- [x] **WhatsApp was never checked on a real install** (NEW-07). Why: docs/platforms.md lists the
   store path, tables, dates, media types, link handling and Accessibility layout as "assumed, not
   verified", yet the app starts the reader and offers Turn on with no build flag. Next: run the
   checks in docs/platforms.md ("Assumed, not verified on a real install") on a Mac with WhatsApp and
   record the result there, or have the app owner hide WhatsApp behind a build flag until then.
+  **Done 2026-12-05:** WhatsApp is behind the `--with-whatsapp` build flag and off in every
+  packaged build (NEW-01). The checks are needed only if a build with it is ever offered.
 - [ ] **Other people's chat messages and cloud models** (NEW-04, NEW-11). Why: when a cloud model
-  handles a task, messages Harbor read from Slack, Discord and WhatsApp go to that provider with
-  only known names, email addresses, phone numbers and card-like numbers masked; the people who wrote them never agreed, and Discord's Developer Terms
+  handles a task, messages Harbor read from Slack and Discord (and WhatsApp, in a build with it)
+  go to that provider with only known names, email addresses, phone numbers and card-like numbers
+  masked; the people who wrote them never agreed, and Discord's Developer Terms
   limit sharing API data with third parties. README and PRIVACY.md now say so, and docs/platforms.md
   and TERMS.md tell the user about Slack admin permission and Discord's Developer Terms; Settings ›
   Apps now says this too, and its setup steps mention Slack admin permission and Discord's
@@ -288,7 +350,8 @@ the service or app owners, listed here so they are not lost.
   linux/README.md gives no way to check it. Next: before any Linux release, add a release job that
   runs `actions/attest-build-provenance` (or signs with a published key), put the checksum on the
   release page, and document `sha256sum -c` and attestation checking in linux/README.md.
-- [ ] **WhatsApp keeps every chat's phone number and name** (NEW-12, **repo change**). Why: the
+- [ ] **WhatsApp keeps every chat's phone number and name** (NEW-12, **repo change**; only in a
+  build with WhatsApp turned on, since 2026-12-05). Why: the
   reader posts the full chat list on every read, and `~/.moe/platforms/selection.json` keeps up to
   2,000 chats' ids (`<number>@s.whatsapp.net`) and names until Disconnect, even if no chat is ever
   picked. PRIVACY.md now says so. Next: keep the full list in memory for the picker and save only
@@ -308,7 +371,8 @@ the service or app owners, listed here so they are not lost.
   change**). Why: when the log is on, what Harbor read from a connected app to answer a question is
   kept in that day's log for up to 90 days, and Disconnect & erase does not touch it. PRIVACY.md and
   the Disconnect question say so. Next: leave chat-read results out of the log, or erase them on
-  Disconnect.
+  Disconnect. **2026-12-05:** Google results are now left out of the log (section 3); Slack and
+  Discord results are still kept.
 - [ ] **One erase for everything the bot kept** (NEW-06, **repo change**). Why: "People can ask
   Harbor" keeps its people list, its 30-day question log, notes and bookings in its own folder,
   and Disconnect & erase leaves them (the Disconnect question says so). Next: offer one "Erase

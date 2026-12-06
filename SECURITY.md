@@ -36,12 +36,15 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   stock symbol or page address go to public services (DuckDuckGo, Wikipedia, Google News,
   Open-Meteo, OpenStreetMap and others listed in [PRIVACY.md](PRIVACY.md)), which also see the
   Mac's IP address. There is no switch for them.
-- **"Learn from my use" is on by default.** It keeps a private log on the Mac of your requests and
-  of the mail, messages and files Harbor read to answer them, for 90 days (at most 200 MB), left
-  out of Time Machine. Nothing is trained on it or sent anywhere. Settings › Advanced › Privacy
-  and data turns it off or deletes it.
-- **Approval for risky actions.** Full access is on by default (`service/config/policy.yaml`).
-  Under it, mutating shell commands, file writes and moves, single-file deletes, drafts and mailbox
+- **"Learn from my use" is on by default**, and first-run setup says so. It keeps a private log on
+  the Mac of your requests and of the mail, messages and files Harbor read to answer them, for 90
+  days (at most 200 MB), left out of Time Machine. Results from Google's APIs are never written to
+  it: a marker replaces them, and the model's answer in a conversation that read them
+  (`service/inference/use_log.py`). Nothing is trained on it or sent anywhere. Settings › Advanced
+  › Privacy and data turns it off or deletes it.
+- **Approval for risky actions.** Full access is on by default (`service/config/policy.yaml`), and
+  first-run setup says so and where to turn it off (Settings › Privacy › What Harbor may do). Under
+  it, mutating shell commands, file writes and moves, single-file deletes, drafts and mailbox
   triage run without a card. These always wait for the user, in every mode: sending mail or
   messages (and anything sent as the user), calendar and contact changes made from Ask,
   recursive or bulk deletes, AppleScript, skill and MCP tools, installing a tool, reading or
@@ -76,6 +79,13 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   still asks before acting. Disconnect & erase revokes the sign-in and deletes the account's
   tokens and the mail, calendar and tasks Harbor cached from it; chats, the use log, the action log
   and memory facts that quote it stay until you delete them or run `/resetharbor`.
+- **No WhatsApp in release builds.** Harbor's WhatsApp connection reads the WhatsApp app's store
+  and presses Return in the app through Accessibility to send. The project could not show that
+  this keeps within WhatsApp's terms (see `docs/platforms.md`, Build switch), so it is off in every
+  packaged build unless the builder passes `--with-whatsapp` to a preview or uncommitted local
+  build, and a release build refuses that flag (`build-support/pipeline.py`,
+  `service/build_features.py`). A build without it never starts the reader or the sender, and
+  erases Harbor's copy of WhatsApp chats an earlier build kept.
 - **Study never acts on school sites.** It reads pages, and never submits, posts, clicks or types a
   password.
 - **People who ask Harbor see free or busy only.** The Slack and Discord bot (the delegate,
