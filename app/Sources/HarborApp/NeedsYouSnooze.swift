@@ -7,7 +7,8 @@ import Foundation
 ///
 /// "Tomorrow morning" is the start of the person's working hours on that day
 /// when they set them (UserHours.isSet) and that day is one of their working
-/// days; otherwise 8:00. Wall-clock times on the calendar given, so a
+/// days; otherwise 8:00, or the end of their quiet hours when 8:00 falls
+/// inside them. Wall-clock times on the calendar given, so a
 /// daylight-saving change in between doesn't move it by an hour.
 enum NeedsYouSnooze {
     /// When the person's hours aren't known or don't start that morning.
@@ -18,11 +19,23 @@ enum NeedsYouSnooze {
 
     /// The minute after midnight Later brings a row back on a day, by the
     /// service's weekday numbering (Monday is 0). A window that wraps midnight
-    /// starts in the evening, so it isn't a morning.
+    /// starts in the evening, so it isn't a morning. With no working start that
+    /// day, 8:00, moved to when quiet hours end if it falls inside them.
     static func morningMinute(hours: UserHours?, weekday: Int) -> Int {
-        guard let hours, hours.isSet, hours.workingDays.contains(weekday),
-              hours.working.start < hours.working.end else { return fallbackMinute }
-        return hours.working.start
+        guard let hours else { return fallbackMinute }
+        if hours.isSet, hours.workingDays.contains(weekday), hours.working.start < hours.working.end {
+            return hours.working.start
+        }
+        let quiet = hours.quiet
+        guard !hours.quietIsOff, quiet.end < 1440, isInside(fallbackMinute, quiet) else { return fallbackMinute }
+        return quiet.end
+    }
+
+    /// Whether `minute` is in the window, its end not included; a window may wrap midnight.
+    static func isInside(_ minute: Int, _ window: UserHours.Window) -> Bool {
+        window.start < window.end
+            ? window.start <= minute && minute < window.end
+            : minute >= window.start || minute < window.end
     }
 
     /// When a row snoozed at `now` comes back: always after `now`.
@@ -61,6 +74,28 @@ enum NeedsYouSnooze {
     static func pruned(_ snoozed: [String: Double], now: Date) -> [String: Double] {
         snoozed.filter { $0.value > now.timeIntervalSince1970 }
     }
+
+    /// The first Later (build 174) keyed a Day reminder in the to-do list on its
+    /// id and due minute; it now shares the Needs you item's key, which needs a
+    /// fingerprint the stored key doesn't hold. Such a snooze is carried over to
+    /// the item's id alone, so it stays away until its morning after the update.
+    static func carriedOver(_ snoozed: [String: Double]) -> [String: Double] {
+        let old = "later:" + NeedsYouRow.needsYouRoute + "/"
+        var out: [String: Double] = [:]
+        for (key, until) in snoozed {
+            if key.hasPrefix(old), let at = key.lastIndex(of: "@") {
+                let id = String(key[key.index(key.startIndex, offsetBy: old.count)..<at])
+                let carried = carriedKey(route: NeedsYouRow.needsYouRoute, id: id)
+                out[carried] = max(out[carried] ?? 0, until)
+            } else {
+                out[key] = max(out[key] ?? 0, until)
+            }
+        }
+        return out
+    }
+
+    /// A carried-over snooze's key: the row's route and id, any wording.
+    static func carriedKey(route: String, id: String) -> String { "later-id:" + route + "/" + id }
 }
 
 /// Where Later's snoozes are kept between launches: `[snoozeKey: until]`,

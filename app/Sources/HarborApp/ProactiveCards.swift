@@ -1928,6 +1928,12 @@ struct ProactiveBriefSection: View, Equatable {
                 if clearing {
                     ProgressView().controlSize(.mini)
                 } else if todo.briefRow.fingerprint != nil {
+                    if itemActions.actions(for: todo.briefRow).contains(.later) {
+                        glyphButton("moon.zzz", help: NeedsYouRowAction.later.help(todo.title),
+                                    spoken: NeedsYouRowAction.later.accessibilityLabel(todo.title)) {
+                            putOff(todo.briefRow)
+                        }
+                    }
                     glyphButton("xmark", help: "Clear: take it off your to-dos", spoken: "Clear") {
                         Task { await itemActions.perform(.clear, on: todo.briefRow); model.onResize() }
                     }
@@ -1982,6 +1988,13 @@ struct ProactiveBriefSection: View, Equatable {
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.cardStroke, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(BriefReady.todoMeta(todo) + ". " + todo.title)
+    }
+
+    /// Later on a large card: the page leaves at once until tomorrow morning
+    /// (NeedsYouActionsModel.later), and the next page or the board shows.
+    private func putOff(_ row: NeedsYouRow) {
+        withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) { _ = itemActions.later(row) }
+        model.onResize()
     }
 
     // MARK: An email as a page of the Emails tab
@@ -2039,6 +2052,11 @@ struct ProactiveBriefSection: View, Equatable {
                 if clearing {
                     ProgressView().controlSize(.small)
                 } else if thread.briefRow.fingerprint != nil {
+                    if itemActions.actions(for: thread.briefRow).contains(.later) {
+                        secondary("Later") { putOff(thread.briefRow) }
+                            .help(NeedsYouRowAction.later.help(title))
+                            .accessibilityLabel(NeedsYouRowAction.later.accessibilityLabel(title))
+                    }
                     secondary("Done") { Task { await itemActions.perform(.clear, on: thread.briefRow); model.onResize() } }
                         .help("Taken care of: Harbor won't show this email again")
                         .accessibilityLabel("Done with \(title)")
