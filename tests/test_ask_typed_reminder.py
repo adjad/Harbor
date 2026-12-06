@@ -142,6 +142,45 @@ def test_a_default_hour_still_ahead_or_a_stated_clock_is_bound(prompt, now, titl
     assert mo.typed_reminder(prompt, now=now) == {"title": title, "when_iso": when, "kind": "reminder"}
 
 
+@pytest.mark.parametrize("prompt, title, when", [
+    # "in the" goes with its part of day, not into the title ("take my pills in the").
+    ("remind me to take my pills in the morning", "take my pills", "2026-12-06T09:00"),
+    ("set a reminder to take my pills in the morning", "take my pills", "2026-12-06T09:00"),
+    ("remind me to stretch in the afternoon", "stretch", "2026-12-05T15:00"),
+    ("remind me to call the bank in the evening", "call the bank", "2026-12-05T18:00"),
+    ("remind me to put the bins out in the evening", "put the bins out", "2026-12-05T18:00"),
+    ("remind me to plan the week in the morning", "plan the week", "2026-12-06T09:00"),
+    ("remind me to sit in the sun in the afternoon", "sit in the sun", "2026-12-05T15:00"),
+    ("remind me to call Mom on dec 8 in the morning", "call Mom", "2026-12-08T09:00"),
+    # Unchanged: a day with its part of day, a title that says "every", "each"
+    # or "daily" inside it, and a part of day said with "this".
+    ("remind me to call Mom tomorrow morning", "call Mom", "2026-12-06T09:00"),
+    ("remind me to water plants this evening", "water plants", "2026-12-05T18:00"),
+    ("remind me to go to bed early tonight", "go to bed early", "2026-12-05T20:00"),
+    ("remind me to check every window tonight", "check every window", "2026-12-05T20:00"),
+    ("remind me to text each of the team at 5pm", "text each of the team", "2026-12-05T17:00"),
+    ("remind me to submit the daily report at 5pm", "submit the daily report", "2026-12-05T17:00"),
+    ("remind me to submit weekly timesheet at 5pm", "submit weekly timesheet", "2026-12-05T17:00"),
+    ("remind me to read the Daily at 9am", "read the Daily", "2026-12-06T09:00"),
+])
+def test_a_part_of_day_said_with_in_the_leaves_a_clean_title(prompt, title, when):
+    assert mo.typed_reminder(prompt, now=SAT) == {"title": title, "when_iso": when, "kind": "reminder"}
+
+
+@pytest.mark.parametrize("prompt", [
+    # A repeat the reminder tool cannot set: binding it filed a one-off with
+    # the repeat words stuck in the title ("take my pills every").
+    "remind me to take my pills every night at 10pm",
+    "remind me to take my pills each morning at 8am",
+    "remind me to take my pills every morning",
+    "remind me to take my pills every day at 8am",
+    "remind me to water plants daily at 9am",
+    "remind me to take vitamins nightly at 9pm",
+])
+def test_a_repeating_reminder_is_left_to_the_model(prompt):
+    assert mo.typed_reminder(prompt, now=SAT) is None
+
+
 def test_the_ask_turn_binds_the_reminder_and_offers_no_birthday_lookup(endpoint, monkeypatch):
     monkeypatch.delenv("HARBOR_MODEL_ONLY", raising=False)
     for name, module, category in (("add_reminder", "assistant_tools", "assistant_write"),

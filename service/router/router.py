@@ -7718,11 +7718,12 @@ def _complete_reminder_clause(clause: str) -> RouteDecision | None:
     The generic compound router remains available for other request types.
     """
     from service.tasks.compiler import (compile_reminder_create, compile_message_send, compile_email_send,
-                                        defaulted_time_passed)
+                                        defaulted_time_passed, repeating_title)
     from service.workflows.reads import _calendar_read_args
     if plan := compile_reminder_create(clause):
-        # "tonight" said after 8pm has no default hour left to bind.
-        if plan.status != "ready" or defaulted_time_passed(plan):
+        # "tonight" said after 8pm has no default hour left to bind, and
+        # "every night" is a repeat a one-off reminder cannot hold.
+        if plan.status != "ready" or defaulted_time_passed(plan) or repeating_title(plan.subject.value):
             return None
         decision = _mk_scoped(["add_reminder"], "complete typed reminder clause",
                               force="add_reminder", light=False)

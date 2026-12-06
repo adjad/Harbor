@@ -101,7 +101,7 @@ _REFERENCE = re.compile(
     r"(?:date|event|appointment|meeting|reservation|move[ -]?in))"
     r"(?=\s+to\b|[,.?!]|$)", re.I)
 _TRAILING_TIME = re.compile(
-    r"\s+(?:(?:by|at|on|for)\s+)?(?:(?:this|next)\s+)?"
+    r"\s+(?:(?:by|at|on|for)\s+|in\s+the\s+(?=(?:morning|afternoon|evening|night)\b))?(?:(?:this|next)\s+)?"
     r"(?:today|tomorrow|tonight|morning|afternoon|evening|night|"
     r"monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
     r"(?:\s+(?:morning|afternoon|evening|night))?"
@@ -1017,6 +1017,19 @@ def compile_reminder_create(text: str, *, now: datetime | None = None,
     )
     plan.recompute_status()
     return plan
+
+
+# "every night at 10pm" left "take my pills every", and "daily at 9am" left
+# "water plants daily": a repeat the reminder tool cannot set, its words left
+# at the end of the title. "the daily report" and "check every window" are titles.
+_REPEATING_TITLE = re.compile(
+    r"\b(?:every|each)(?:\s+(?:other\s+)?(?:day|week|month|year|weekday|hour))?$"
+    r"|(?<!\bthe\s)(?<!\bmy\s)(?<![\w-])(?:daily|nightly|weekly|monthly)$", re.I)
+
+
+def repeating_title(title: str) -> bool:
+    """The title ends in repeat words a one-off reminder would keep."""
+    return bool(_REPEATING_TITLE.search(title.strip()))
 
 
 def defaulted_time_passed(plan: TaskPlan, *, now: datetime | None = None) -> bool:

@@ -286,6 +286,16 @@ def test_a_tonight_clause_binds_only_a_default_hour_still_ahead(monkeypatch, hou
     assert stated.tool_argument_bindings["add_reminder"]["when_iso"] == "2026-10-01T23:00"
 
 
+def test_a_reminder_clause_binds_a_clean_title_and_no_repeat(monkeypatch):
+    pin_compiler_clock(monkeypatch, datetime(2026, 10, 1, 10, 3))
+    decision = R._complete_reminder_clause("Remind me to take my pills in the evening")
+    assert decision.tool_argument_bindings["add_reminder"] == {
+        "title": "take my pills", "when_iso": "2026-10-01T18:00", "kind": "reminder"}
+    # "take my pills every" at 10pm was a one-off with the repeat word in its title.
+    assert R._complete_reminder_clause("Remind me to take my pills every night at 10pm") is None
+    assert R._complete_reminder_clause("Remind me to water the plants daily at 9am") is None
+
+
 @pytest.mark.parametrize("scope,days", [("the next 3 days", 3), ("next 7 days", 7),
                                        ("the next 7 days", 7), ("next 1 week", 7), ("next 45 days", 45),
                                        ("next 2 weeks", 14), ("next 60 days", 60)])
