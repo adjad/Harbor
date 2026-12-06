@@ -30,6 +30,9 @@ final class NeedsYouActionsModel: ObservableObject {
     /// back, seconds since 1970. An expired one stops hiding its row at once,
     /// and is dropped at the next launch or Later.
     @Published private(set) var snoozed: [String: Double]
+    /// The person's hours as last read (GET /assistant/hours), so Later can
+    /// hide a row at once instead of waiting on the service.
+    private(set) var knownHours: UserHours?
 
     /// How long Mark done waits for the service's answer. The service itself waits
     /// up to 8 s for the app to reconnect and 45 s for the app's verified
@@ -87,16 +90,19 @@ final class NeedsYouActionsModel: ObservableObject {
     }
 
     /// Runs one answer; true when the service confirmed it.
+    /// Later through here waits for the hours to be read and settled; the
+    /// row's own control calls `later` instead, which never waits.
     @discardableResult
     func perform(_ action: NeedsYouRowAction, on row: NeedsYouRow) async -> Bool {
+        if action == .later {
+            guard let settle = later(row) else { return false }
+            await settle.value
+            return true
+        }
         guard busy.isEmpty, actions(for: row).contains(action), let fingerprint = row.fingerprint else { return false }
         busy[row.id] = action
         failures[row.id] = nil
         defer { busy[row.id] = nil }
-        if action == .later {
-            snooze(row, hours: await workingHours())
-            return true
-        }
         let base = row.route.split(separator: "/").reduce(baseURL) { $0.appendingPathComponent(String($1)) }
         var request = URLRequest(url: base.appendingPathComponent(row.id).appendingPathComponent(action.path))
         request.httpMethod = "POST"
@@ -123,17 +129,41 @@ final class NeedsYouActionsModel: ObservableObject {
         return false
     }
 
-    /// Puts a row away until tomorrow morning, and keeps that on this Mac.
-    private func snooze(_ row: NeedsYouRow, hours: UserHours?) {
+    /// Later: the row leaves now, with no spinner and no wait on the service,
+    /// timed by the hours last read (8:00 before any). The hours are then read
+    /// again, and the time corrected if they say otherwise, unless the row was
+    /// put off again meanwhile. Nil when the row offers no Later. Call it
+    /// inside the view's animation so the row eases out.
+    @discardableResult
+    func later(_ row: NeedsYouRow) -> Task<Void, Never>? {
+        guard actions(for: row).contains(.later), row.fingerprint != nil else { return nil }
         let moment = now()
-        var next = NeedsYouSnooze.pruned(snoozed, now: moment)
-        next[row.snoozeKey] = NeedsYouSnooze.until(now: moment, hours: hours, calendar: calendar).timeIntervalSince1970
+        let key = row.snoozeKey
+        let first = snooze(key, at: moment, hours: knownHours)
+        failures[row.id] = nil
+        return Task { [weak self] in
+            guard let self, let hours = await self.workingHours() else { return }
+            self.knownHours = hours
+            guard self.snoozed[key] == first else { return }
+            let settled = NeedsYouSnooze.until(now: moment, hours: hours, calendar: self.calendar).timeIntervalSince1970
+            if settled != first { self.snooze(key, at: moment, hours: hours) }
+        }
+    }
+
+    /// Puts a row away until the morning after `moment`, and keeps that on this
+    /// Mac. Returns when it comes back.
+    @discardableResult
+    private func snooze(_ key: String, at moment: Date, hours: UserHours?) -> Double {
+        var next = NeedsYouSnooze.pruned(snoozed, now: now())
+        let back = NeedsYouSnooze.until(now: moment, hours: hours, calendar: calendar).timeIntervalSince1970
+        next[key] = back
         snoozed = next
         snoozeStore.save(next)
+        return back
     }
 
     /// The person's hours (GET /assistant/hours), or nil when the service doesn't
-    /// answer soon, so Later falls back to 8:00 rather than wait.
+    /// answer soon; Later keeps the time it already set.
     private func workingHours() async -> UserHours? {
         var request = URLRequest(url: baseURL.appendingPathComponent("assistant").appendingPathComponent("hours"))
         request.timeoutInterval = 3

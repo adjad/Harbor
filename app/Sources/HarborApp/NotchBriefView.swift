@@ -970,6 +970,7 @@ struct NeedsYouRowControls: View {
     /// Keep Later's, Mark done's and Clear's places when they aren't offered,
     /// so the icons line up down a list.
     var keepsSlots = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 4) {
@@ -1041,11 +1042,17 @@ struct NeedsYouRowControls: View {
     }
 
     private func answer(_ action: NeedsYouRowAction) {
+        if action == .later {
+            // Gone at once, easing out while the next row takes its place;
+            // nothing waits on the service and nothing is read again.
+            withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) { _ = actions.later(row) }
+            onResize()
+            return
+        }
         Task {
             let confirmed = await actions.perform(action, on: row)
             onResize()
-            // Later changed nothing at the service, so there is nothing to read again.
-            if confirmed, action != .later { await onConfirmed() }
+            if confirmed { await onConfirmed() }
         }
     }
 }
