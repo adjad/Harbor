@@ -10,8 +10,16 @@ from service.memory.retrieval import retrieve, dated
 _SAVE = re.compile(r'^(?:(?:please|can you|could you|i want you to)\s+)*(?:remember|save|update|correct)\b', re.I)
 _CORRECT = re.compile(r'\b(?:update|correct|correction|instead|no longer|now|actually)\b', re.I)
 _ATTRIBUTION_RISK = re.compile(r'\b(?:hypothetical|example|pretend|fiction|story|roleplay|test|fixture|quote|quoted|said|wrote)\b|["“”`>]', re.I)
-# Read in the fact itself too: words that only ever frame a statement, and quotation marks.
-_ALWAYS_FRAMING = re.compile(r'\b(?:hypothetical|pretend|roleplay)\b|["“”`>]', re.I)
+# Read in the fact itself too, which remember copies with its qualifications: words that
+# only ever frame a statement, quotation marks, and a phrase that frames it ("it's just a
+# test", "as an example", "for the story", "in the story", "this example:"). A bare noun
+# in the person's own words ("my chem test", "my favorite story") is not one.
+_ALWAYS_FRAMING = re.compile(
+    r'\b(?:hypothetical|pretend|roleplay)\b|["“”`>]|'
+    r'\b(?:just|only) (?:an? )?(?:test|example|story)\b|'
+    r'\b(?:this|that|it)(?:\s+is|\s+was|[\'’]s)\s+(?:just\s+|only\s+)?(?:an?\s+)?(?:test|example|story)\b|'
+    r'\b(?:for|as an?) example\b|\bas an? test\b|\bfor (?:the|a) story\b|\bin (?:the|a|my) (?:story|fiction)\b|'
+    r'\b(?:this|that|an?|the) (?:test|example|story)\s*:|^\W*(?:test|example|story)\s*:', re.I)
 
 
 # What remember's refusals tell the person: a reply that works. A bare "Yes" or the

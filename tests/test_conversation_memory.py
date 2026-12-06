@@ -696,8 +696,20 @@ def test_a_refused_correction_says_how_to_change_the_memory(world, monkeypatch):
     ('Remember that I prefer fiction to biographies.', 'I prefer fiction to biographies', True),
     ('Can you remember my COVID test was negative?', 'my COVID test was negative', True),
     ('Remember that the story is fiction.', 'the story is fiction', True),
-    # An everyday framing word kept inside the fact is saved with it.
-    ('Remember this example: I live in Paris.', 'this example: I live in Paris.', True),
+    ('Remember that I need a calculator for the test.', 'I need a calculator for the test', True),
+    ('Remember that our story club meets on Tuesday.', 'our story club meets on Tuesday', True),
+    # A phrase that frames the statement is refused inside the fact too: remember copies
+    # the request's qualifications into the fact.
+    ('Remember this example: I live in Paris.', 'this example: I live in Paris.', False),
+    ("Remember I own a boat, but it's just a test.", "I own a boat, but it's just a test", False),
+    ('Remember, as an example, that my PIN is 1234.', 'as an example, that my PIN is 1234', False),
+    ('Remember this for the story: Zed is my brother.', 'this for the story: Zed is my brother.', False),
+    ('Remember in the story my name is Vex.', 'in the story my name is Vex', False),
+    ('Remember that this is a test: my PIN is 1234.', 'this is a test: my PIN is 1234.', False),
+    ('Remember that I like dogs, for example corgis.', 'I like dogs, for example corgis', False),
+    ('Remember my name is Vex. It is only a story.', 'my name is Vex. It is only a story.', False),
+    ('Remember in my fiction I live on Mars.', 'in my fiction I live on Mars', False),
+    ('Remember test: I prefer tea.', 'test: I prefer tea.', False),
     # A word that only ever frames a statement is still refused in the fact too.
     ('Remember that I pretend to like jazz at work.', 'I pretend to like jazz at work', False),
     ('Remember hypothetical: I am allergic to nuts.', 'hypothetical: I am allergic to nuts.', False),
