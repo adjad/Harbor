@@ -38,12 +38,12 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   Mac's IP address. There is no switch for them.
 - **"Learn from my use" is on by default**, and first-run setup says so. It keeps a private log on
   the Mac of your requests and of the mail, messages and files Harbor read to answer them, for 90
-  days (at most 200 MB), left out of Time Machine. From the moment Google data enters a
-  conversation, the log keeps only the time, model and tool names of its answers; model calls made
-  inside a tool are never kept; older lines were cleaned once at start
-  (`service/inference/use_log.py`; limits in [PRIVACY.md](PRIVACY.md#learn-from-my-use)). Nothing
-  is trained on it or sent anywhere. Settings › Advanced
-  › Privacy and data turns it off or deletes it.
+  days (at most 200 MB), left out of Time Machine. Once a Google account has been linked on the Mac,
+  it keeps no content, only a count line per exchange (time, ids, model and tool names), and that
+  does not start again after disconnecting; the first run of this version also blanks older lines'
+  content on such a Mac (`service/inference/use_log.py`; limits in
+  [PRIVACY.md](PRIVACY.md#learn-from-my-use)). Nothing is trained on it or sent anywhere.
+  Settings › Advanced › Privacy and data turns it off or deletes it.
 - **Approval for risky actions.** Full access is on by default (`service/config/policy.yaml`), and
   first-run setup says so and where to turn it off (Settings › Privacy › What Harbor may do). Under
   it, mutating shell commands, file writes and moves, single-file deletes, drafts and mailbox
@@ -88,8 +88,12 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   build, and a release build refuses that flag (`build-support/pipeline.py`,
   `service/build_features.py`; a packaged layout it cannot read counts as off). A build without it
   never starts the reader or the sender, erases Harbor's copy of WhatsApp chats an earlier build
-  kept, and refuses a send when the person asked for WhatsApp without naming another app
-  (`service/safety/intent_guard.py`), so the request is not quietly sent another way.
+  kept. In Ask with the local model (the model-led path, `service/agent/loop.py`) it also refuses
+  a send when the person asked to send on WhatsApp without naming another app
+  (`service/safety/intent_guard.py`), so the request is not quietly sent another way. A mention
+  of WhatsApp inside the message's own words does not count, and unclear cases are let through.
+  On other paths (a cloud model without parity routing, for example) there is no such stop:
+  WhatsApp is not offered, and any send still shows its confirm card naming the real app.
 - **Study never acts on school sites.** It reads pages, and never submits, posts, clicks or types a
   password.
 - **People who ask Harbor see free or busy only.** The Slack and Discord bot (the delegate,

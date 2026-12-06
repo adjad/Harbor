@@ -112,33 +112,36 @@ What to tell the reviewer, all true of the code today:
   person chose; PRIVACY.md names each provider and what is sent.
 - **Not used to train models.** Nothing is trained on Google data. The "Learn from my use" log
   keeps a private record, on the Mac, of Ask requests answered by the Mac's own model, for a
-  possible future version. It is built to keep nothing read from Google
+  possible future version. Under Limited Use, Google user data is not written to it
   (`service/inference/use_log.py`):
-  - Where Google data enters an Ask conversation, the conversation is marked, whether the log is
-    on or off and whichever model answers: mail of a linked Google account, Gmail searches, sent
-    mail and attachments, Google Tasks, text kept from a Gmail attachment, Study pages imported
-    from Google Drive, every tool of the Google tools helper, a result holding a Google Tasks or
-    Calendar row id, a past-chat search that quotes a marked conversation, the calendar tools while
-    Google Calendar events are stored, and the day plan, patterns and knowledge tools while a
-    Google account is linked.
-  - From then on, each answer in that conversation leaves one line with its time, ids, the model
-    and the names of the tools it called: no request, answer, argument or result. Lines from before
-    the mark stay; they hold nothing from Google. A conversation begun before this rule counts as
-    marked.
-  - Model calls a tool makes itself (a long email's digest, reading an attachment, Study) are never
-    recorded. While a Google account is linked, the summary of what Harbor learned about the person
-    is left out of every line.
-  - Older lines were cleaned once, when the service started: they do not say where their data came
-    from, so from the first line of a conversation that used any mail, calendar, reminder, task,
-    Brief, Day, pattern, chat-recall, attachment, Study, knowledge or Google tool, everything but
-    that short line was dropped.
-  - Limits, also stated in PRIVACY.md: a read made outside a conversation (a background refresh) is
-    caught only when it reaches a conversation in one of the ways above; the one-time clean-up
-    cannot catch an older conversation that read Google while the log was off or on a cloud model
-    and was later continued on the Mac's model; the clean-up rewrites files, so old text can stay
-    in free disk space until it is overwritten; at most 20,000 marks are kept, the oldest going
-    first; and what Harbor learned about the person while Google was linked can appear in the log
-    again after the account is disconnected.
+  - Once a Google account has been linked on the Mac, the log keeps no content at all, from any
+    conversation: each exchange leaves one line with its time, ids, the model and the names of the
+    tools called, and no request, answer, argument or tool result. The log is local, is never sent
+    anywhere and trains nothing. It is the same whether the log is on or off and whichever model
+    answers.
+  - The pause starts when the account is linked (before its first fetch), and at any place Harbor
+    reads Google data: mail of a linked Google account, Gmail searches, sent mail and attachments,
+    Google Tasks, Google Calendar events, text kept from a Gmail attachment, Study pages imported
+    from Google Drive, every tool of the Google tools helper, and a result holding a Google Tasks
+    or Calendar row id. It is also found at start-up and before a line is written, from a linked
+    account, the helper being set up, or Google mail, task or calendar data stored on the Mac.
+  - It does not start again after the account is disconnected, because what Harbor learned from
+    Google (facts from mail, for example) stays in its memory and goes into later prompts. A small
+    file in the log's folder, with no content, keeps the pause. Only erasing Harbor's data folder
+    or the log's folder clears it. A person who links Google gives up the log's content for every
+    conversation, Google-related or not.
+  - Older lines were changed once, the first time this version ran: with a Google account linked,
+    every earlier exchange became a count line and everything else was deleted; without one, they do
+    not say where their data came from, so from the first line of a conversation that used any
+    mail, calendar, reminder, task, Brief, Day, pattern, chat-recall, attachment, Study, knowledge
+    or Google tool, everything but that short line was dropped.
+  - Limits, also stated in PRIVACY.md: the pause is only as complete as the places above that start
+    it, so Google data reaching the log before one of them fires would be kept; if the pause file
+    cannot be saved and Harbor restarts after every account was disconnected and its data erased,
+    the pause is lost until start-up finds a Google account or its data again; lines written
+    before an account was linked stay; the clean-up of older lines goes by tool names when no
+    account is linked; and it rewrites files, so old text can stay in free disk space until it is
+    overwritten.
 - **Not sold, not used for ads**, and not shared except as above.
 - **Deletion.** Settings › Privacy › Disconnect & erase revokes Harbor's access with Google and
   deletes the account's sign-in and everything Harbor cached from it; PRIVACY.md lists what it does
@@ -177,8 +180,8 @@ knows, the Google Chat API serves Google Workspace accounts only, not free Gmail
 12. **Where the data stays.** Show Settings › Models with the local model selected and no cloud
     model connected; say the data is read and kept on this Mac. Optionally show `~/.moe` in Finder.
 13. **The use log.** Settings › Advanced › Privacy and data › Learn from my use: say it is on, and
-    that from the moment a conversation reads from Google, the log keeps only the time and tool
-    names of its answers.
+    that once a Google account is linked the log keeps only the time, model and tool names of its
+    answers, and nothing Google sent.
 14. **Removing access.** Settings › Privacy › Disconnect & erase on the account; show the account
     gone, then show Harbor no longer listed at <https://myaccount.google.com/permissions>.
 
@@ -240,5 +243,5 @@ Record the answer here and in [OWNER_CHECKLIST.md](OWNER_CHECKLIST.md) (section 
 - [ ] The demo video (d), on a test account with invented data.
 - [ ] The security-assessment answer (e).
 - [x] The Limited Use statement in PRIVACY.md (c).
-- [x] Google data kept out of the "Learn from my use" log, with old lines scrubbed once, within the
-      limits listed in (c).
+- [x] The "Learn from my use" log keeps no content once a Google account is linked, so no Google
+      data is written to it; older lines were changed once; within the limits listed in (c).

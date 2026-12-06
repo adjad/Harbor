@@ -118,7 +118,7 @@ default; the person turns it off in Settings › Advanced › Replies › Mark m
 (`mark_mail_drafts` in `~/.moe/mail/settings.json`; `GET`/`PUT /assistant/mail/drafted-line`).
 It also goes under a note the model writes above a forwarded mail, never under the forwarded
 original. It is never added to words the person dictated word for word in any of their messages
-in the conversation, to templates, to texts or chat messages, or twice. The line is visible,
+in the conversation (a body of fewer than four words always gets it), to templates, to texts or chat messages, or twice. A reply that quotes an earlier Harbor mail can show the quoted line as well as its own. The line is visible,
 not machine-readable, because Mail's scripting cannot add headers. The Ask approval card cannot be edited, so for Ask sends the line can only be removed by
 turning the setting off; in the Brief composer, on "Reply drafted" cards and in a Mail draft
 window the person can delete it. Harbor strips the line before it learns the person's writing

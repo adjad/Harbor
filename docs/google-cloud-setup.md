@@ -18,7 +18,7 @@ Harbor makes one sign-in per Google account and asks for these scopes in that on
 | Scope (after `https://www.googleapis.com/auth/`) | Google API to enable | Needed |
 | --- | --- | --- |
 | `gmail.readonly` | Gmail API | Required. Google calls it a **restricted** scope. |
-| `calendar.readonly` | Google Calendar API | Optional. Brief and Day read the next 7 days. |
+| `calendar.readonly` | Google Calendar API | Optional. Brief and Day read the past 7 and next 7 days, from the primary and selected calendars. |
 | `drive.readonly` | Google Drive API | Optional. Google calls it a **restricted** scope. |
 | `documents.readonly` | Google Docs API | Optional. |
 | `spreadsheets.readonly` | Google Sheets API | Optional. |
@@ -177,7 +177,7 @@ Testing-mode limits:
 3. Click **Connect Google account** (above Advanced).
    - Sign in with **your** Google account in the browser and allow the permissions.
    - This also saves the client to `~/.moe/gmail.json` (mode 0600).
-4. Within about a minute your account shows as connected. Your Google events for the next 7 days
+4. Within about a minute your account shows as connected. Your Google events for the past 7 and next 7 days
    appear in Day and Brief.
 
 From then on the notch **Connect Google** button reuses the saved client. If there is no saved client and
@@ -189,7 +189,7 @@ OAuth client under Advanced."
 1. The tester taps **Connect Google** in the notch, and their browser opens Google sign-in.
 2. The notch shows, in order:
    - **Waiting for sign-in in your browser…**
-   - **Reading mail & calendar…**: about 50 recent message bodies, recent headers, and the next 7 days of
+   - **Reading mail & calendar…**: about 50 recent message bodies, recent headers, and the past 7 and next 7 days of
      events.
    - **Building your to-dos…**
    - **Connected as tester@gmail.com**
@@ -231,10 +231,11 @@ confirmed. Anything else is listed as "Not confirmed erased".
 - **Chat history.** If anyone asked Ask about the tester's mail or calendar, those turns stay in the chat
   history. Delete those chats separately.
 - **The "Learn from my use" log** (`~/.moe/use-log`). While it is on, it keeps Ask requests and what
-  Harbor read to answer them, for up to 90 days, but nothing of a conversation from the moment it read
-  from Google: each later answer leaves only its time, the model and the names of the tools it used.
-  Lines from older versions were cleaned once, when Harbor started. What it can still hold, and its
-  limits, are in [PRIVACY.md](../PRIVACY.md#learn-from-my-use). Turn it off or delete it in
+  Harbor read to answer them, for up to 90 days. Once the tester's Google account is linked, though,
+  it keeps no content on that Mac: each answer leaves only a count line (its time, ids, the model and
+  the names of the tools it used), and that does not start again after Disconnect & erase. The first
+  run of this version also blanks the content of lines already in the log. Its limits are in
+  [PRIVACY.md](../PRIVACY.md#learn-from-my-use). Turn it off or delete it in
   Settings ▸ Advanced ▸ Privacy and data.
 - **The action log** (`~/.moe/audit.jsonl`), which records each action Harbor took, such as a Google Task
   it added.

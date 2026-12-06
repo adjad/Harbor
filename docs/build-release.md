@@ -424,7 +424,7 @@ stops with:
 `Release candidate has no built-in Google OAuth client; set the HARBOR_GOOGLE_OAUTH_CLIENT secret for the build`
 
 Without the secret, an ordinary `harbor-build all` still succeeds and produces an app with no built-in
-sign-in. In that app **Settings > Google** says "This copy of Harbor has no built-in Google sign-in. Add
+sign-in. In that app **Settings › Privacy (Google)** says "This copy of Harbor has no built-in Google sign-in. Add
 your own OAuth client under Advanced.", and a client pasted there still works. A PR preview or local
 build is fine that way; a published one is not, which is why the check sits in the release step and
 fails there instead of on testers' Macs.
@@ -443,6 +443,11 @@ be published:
   build (a release candidate), and `release`, `release-ad-hoc`, `notarize-dry-run`, `qa-assemble` and
   `verify`, refuse it with:
   `--with-whatsapp is for preview builds only. A release build never includes WhatsApp, because WhatsApp's terms may not allow its automated sending.`
+  `--dry-run` refuses it the same way for `release`, `release-ad-hoc`, `notarize-dry-run` and
+  `verify` (same message, exit 1, no plan printed), so a dry run never reads as an approval. It
+  does not cover everything the real command does: `all --with-whatsapp --dry-run` still prints a
+  plan and exits 0, because the real `all` refuses only on a clean tree, which a dry run does not
+  check, and `qa-assemble --dry-run` is not checked for the flag.
 - `release`, `release-ad-hoc` and `notarize-dry-run` also refuse a candidate whose `build-info` does not
   record WhatsApp as off:
   `Release candidate must record WhatsApp as off; rebuild without --with-whatsapp`.
@@ -481,8 +486,8 @@ How it is enforced:
   binaries its `build-info` does not declare also fails.
 - `--offline` needs the verified tarball already in the cache. `--no-uv` skips the bundled uv, and
   such a build has no Google Workspace tools: a packaged app never runs a uv it did not ship, so uv
-  installed on the Mac is deliberately not used. `build-info` records `"uv": null`, and **Settings >
-  Google** then answers "This build of Harbor was made without uv, so it has no Google tools." (a
+  installed on the Mac is deliberately not used. `build-info` records `"uv": null`, and **Settings ›
+  Privacy (Google)** then answers "This build of Harbor was made without uv, so it has no Google tools." (a
   bundle whose `build-info` records uv but whose `uvx` is gone still asks for a reinstall). A release
   candidate built that way is refused:
   `Release candidate has no bundled uv; rebuild without --no-uv`.
@@ -753,7 +758,9 @@ Anyone can check a download with `gh attestation verify <zip> -R adjad/Harbor`.
   rule, file and line, never the matched text. It reads the diff as text (so a file git would
   call binary is scanned too), with `core.quotePath=false`, and decodes the names git still
   quotes, so a file with a non-ASCII, non-UTF-8 or unusual name is scanned and reported under a
-  readable form of its name. It reads the diff by its structure, counting each hunk's lines, so
+  readable form of its name. It pins the git settings a person may have changed
+  (`--submodule=short`, `--inter-hunk-context=0` and `diff.suppressBlankEmpty=false`), so a global
+  setting cannot turn the scan into "HYGIENE SCAN NOT COMPLETED". It reads the diff by its structure, counting each hunk's lines, so
   no added line can pass for a file header. If the diff is not in the shape git writes, the scan
   stops with "HYGIENE SCAN NOT COMPLETED" and exit 2, the same as when git cannot answer.
   Home-folder paths are warnings. The

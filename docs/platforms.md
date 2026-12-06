@@ -427,18 +427,35 @@ environment for it.
   person-facing list reads "Slack or Discord" (`chat_app_names()` in
   `service/platforms/base.py`); with the switch on, every string is
   byte-identical to before.
-- **When someone asks for WhatsApp,** Harbor says "WhatsApp isn't part of this
-  build of Harbor." and sends nothing through another app. The word "WhatsApp"
-  no longer offers `send_chat` (`names_chat_app` matches only this build's
-  apps). The system prompt's chat paragraph gains one sentence telling the
-  model to say exactly that (`left_out_apps_note()`; empty with the switch on).
-  `service/safety/intent_guard.py` refuses every send (`send_chat`,
-  `send_message`, email, `schedule_send`) when the request names WhatsApp and
-  not also the app the send goes out on ("send it on Slack", "or text him"
-  still work); a bare "yes" is read with the message before it. The tool
-  result says nothing was sent. The guard runs on the model-led Ask path, the
-  normal one; the reply's final wording is the model's, steered by that
-  result. `view_chats` answers that WhatsApp isn't part of this build.
+- **When someone asks to send on WhatsApp,** in the default local Ask (the
+  model-led path, `service/agent/loop.py`) Harbor says "WhatsApp isn't part of
+  this build of Harbor." and sends nothing through another app. The word
+  "WhatsApp" no longer offers `send_chat` (`names_chat_app` matches only this
+  build's apps). The system prompt's chat paragraph gains one sentence telling
+  the model to say exactly that (`left_out_apps_note()`; empty with the switch
+  on). `service/safety/intent_guard.py` refuses a send (`send_chat`,
+  `send_message`, email, `schedule_send`) only when the request asks to send
+  on WhatsApp: WhatsApp as the verb ("WhatsApp Sam ..."), after a word that
+  belongs to the send ("message Sam on WhatsApp", "via", "over", "through",
+  "in the family WhatsApp group"), or as the thing sent ("send Sam a
+  WhatsApp"). It lets the send through when the request also names the app the
+  send goes out on ("send it on Slack", "or text him"), when WhatsApp is only
+  part of the message ("tell mom I'll call her on WhatsApp tonight", words
+  after "saying" or a colon, quoted text), or when the call's own text, body,
+  note or subject holds the word. Unclear cases are let through; the send then
+  shows its confirm card naming the real app (Messages, Mail or Slack) and
+  waits for a yes. A bare "yes" is read with the message before it. The tool
+  result says nothing was sent, and the reply's final wording is the model's,
+  steered by that result.
+- **On other paths there is no stop.** The guard runs only on the model-led
+  path. On another path (for example a cloud model without parity routing)
+  WhatsApp is simply not offered, and any send still shows its confirm card
+  naming the real app. `view_chats` answers that WhatsApp isn't part of this
+  build when the model passes `whatsapp` as the app.
+- **Known limit: reading.** In a build without WhatsApp, a question such as
+  "what did Priya say on WhatsApp?" is answered from the model's instructions
+  only (the one sentence above). If the model leaves the app out of
+  `view_chats`, the read searches the Slack and Discord chats that are picked.
 - The app never creates `WhatsAppReader` (no 60-second poll, no read of
   WhatsApp's store) and ignores a `send_whatsapp` event, so it never opens
   WhatsApp. Settings › Apps has no WhatsApp card, terms note or Full Disk Access

@@ -6,7 +6,7 @@ review's findings. Order within each group is roughly the order to do them in.
 
 **Decisions of 5 December 2026.** The owner decided: Full access and "Learn from my use" stay on by
 default; WhatsApp is left out of release builds; Google verification is being prepared, and Google
-data is kept out of the use log; Harbor is for people 18 and over; mail Harbor's model writes gets
+data is kept out of the use log (it pauses once Google is linked); Harbor is for people 18 and over; mail Harbor's model writes gets
 a visible "Drafted with Harbor, an AI assistant." line; the bundle ids stay `com.harbor.assistant`
 and `app.harbor.iphone`; the copyright holder is Adi Jain. The Apple Developer account and the
 store name are to be done soon by the owner. Each decision is recorded under its item below.
@@ -108,16 +108,23 @@ marked **counsel** need a lawyer's answer.
   `service/inference/use_log.py` before applying for Google verification, or ship the log off by
   default (FLOW-05). Next: choose, then have the service owner make the change and update the
   Limited Use paragraph in PRIVACY.md. **Done 2026-12-05:** the log stays on by default.
-  `service/inference/use_log.py` marks an Ask conversation where Google data enters it (Harbor's
-  Gmail and Google Tasks reads, Gmail attachment text, Study pages from Drive, every Google tools
-  helper tool, Google row ids in a result, the calendar tools while Google Calendar events are
-  stored, and derived day-plan, pattern and knowledge tools while an account is linked), whether
-  the log is on or off and on any model. From then on each answer leaves only its time, ids, model
-  and tool names. Model calls inside tools are never kept. Older lines were scrubbed once, by tool
-  names. Limits (a background read reaches the log only through those points; old conversations
-  continued locally after a Google read on a cloud model or with the log off; rewritten files on
-  disk; 20,000 marks) are stated in PRIVACY.md (Learn from my use, Limited Use), which the README,
-  SECURITY.md and the verification kit follow.
+  `service/inference/use_log.py` pauses it for good on a Mac once a Google account is linked (at
+  linking, at every read of Google data, at a Google tools helper result and at a start-up and
+  before-write check, whether the log is on or off and on any model). From then on each exchange
+  leaves only a count line with its time, ids, model and tool names, from every conversation.
+  Earlier lines are changed once, the first time this version runs: with Google linked, every
+  exchange becomes a count line and the rest is deleted; without it they go by tool names. Limits
+  (a trigger that does not fire; a pause file that cannot be saved; rewritten files on disk) are
+  stated in PRIVACY.md (Learn from my use, Limited Use), which the README, SECURITY.md and the
+  verification kit follow.
+- [ ] **Confirm or change: the use log pauses for good once a Google account is linked** (LAW-01,
+  **owner decision**). The use log pauses for good on a Mac once a Google account is linked (chosen
+  because a finer rule could not be made leak-free in review). Say if you would rather have a
+  different rule. What it costs: a person who links Google gets no log content from any
+  conversation, and a Mac upgraded with Google linked has its existing log's content blanked. It
+  does not start again after disconnecting, because what Harbor learned from Google stays in its
+  memory and rides in later prompts. The alternative the code could not make safe was marking only
+  the conversations that read Google.
 - [ ] **The Google tools helper** (FLOW-07). Why: connecting Google downloads and runs workspace-mcp
   from PyPI and gives it a temporary copy of the Google sign-in. The README and PRIVACY.md now say
   so. Next: decide whether to keep it, pin it by hash, bundle it, or replace it with Harbor's own
@@ -162,7 +169,7 @@ marked **counsel** need a lawyer's answer.
   what Harbor read to answer, including other people's mail and messages, for future tuning. The
   README and PRIVACY.md describe it. Next: decide the default; if it stays on, say so in setup.
   **Decided 2026-12-05:** it stays on by default, and what Harbor reads from Google is kept out
-  of it (section 3, LAW-01, with its limits). Setup's How to use step already said it starts on, what it keeps, for how long and
+  of it, by pausing it once Google is linked (section 3, LAW-01, with its limits). Setup's How to use step already said it starts on, what it keeps, for how long and
   where to turn it off; README, PRIVACY.md, SECURITY.md and TERMS.md say the same.
 - [ ] **Codex task monitor** (REL-15). Why: it ships, and is now described in SECURITY.md. Next:
   decide whether the public build keeps it, and whether off by default.
@@ -377,8 +384,8 @@ the service or app owners, listed here so they are not lost.
   change**). Why: when the log is on, what Harbor read from a connected app to answer a question is
   kept in that day's log for up to 90 days, and Disconnect & erase does not touch it. PRIVACY.md and
   the Disconnect question say so. Next: leave chat-read results out of the log, or erase them on
-  Disconnect. **2026-12-05:** a conversation that read from Google is no longer kept from that point
-  (section 3); Slack and Discord results are still kept.
+  Disconnect. **2026-12-05:** once a Google account is linked, the log keeps no content at all
+  (section 3); without one, Slack and Discord results are still kept.
 - [ ] **One erase for everything the bot kept** (NEW-06, **repo change**). Why: "People can ask
   Harbor" keeps its people list, its 30-day question log, notes and bookings in its own folder,
   and Disconnect & erase leaves them (the Disconnect question says so). Next: offer one "Erase

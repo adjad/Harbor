@@ -85,9 +85,9 @@ Harbor is an AI assistant: its answers, summaries and drafts are written by an A
 wrong. Check anything important. Mail Harbor's model writes for you in Ask (including a note on a
 forward), in the Brief's reply box and on "Reply drafted" cards ends with the line "Drafted with
 Harbor, an AI assistant." unless you turn that off in Settings › Advanced › Replies › Mark mail
-drafted by Harbor. Which mail gets it and which does not is listed in
-[PRIVACY.md](PRIVACY.md#mail-harbor-drafts). Harbor is for
-people 18 and over. It is not for emergencies or for medical, legal or financial advice.
+drafted by Harbor (not yet released: 0.1.10 adds no such line). Which mail gets it and which does
+not is listed in [PRIVACY.md](PRIVACY.md#mail-harbor-drafts). Harbor is for
+people 18 and over (not yet released: 0.1.10's setup does not say so). It is not for emergencies or for medical, legal or financial advice.
 
 ## What's new in 0.1.10
 
@@ -164,8 +164,10 @@ where you connect it.
 Harbor's use and transfer of information received from Google APIs adheres to the
 [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy),
 including the Limited Use requirements. Google data stays on the Mac and goes to a cloud model only
-if you turn one on. The "Learn from my use" log keeps nothing of a conversation from the moment it
-reads from Google, within the limits listed in [PRIVACY.md](PRIVACY.md#learn-from-my-use).
+if you turn one on. Once a Google account is linked on the Mac, the "Learn from my use" log keeps
+no content, only a count line per exchange, within the limits listed in
+[PRIVACY.md](PRIVACY.md#learn-from-my-use) (not yet released: 0.1.10 keeps Google results in that
+log).
 
 ## Privacy
 
@@ -175,13 +177,15 @@ The full policy is [PRIVACY.md](PRIVACY.md). In short:
   stored in `~/.moe`, which only your user account can open. It is not encrypted by Harbor unless
   you turn on the encrypted vault (Settings › Advanced › Privacy and data); otherwise FileVault, if
   it is on, protects it. `~/.moe` is included in Time Machine backups.
-- **Learn from my use is on by default**, and setup says so. Harbor keeps a private log on the Mac
-  of your Ask requests answered by its own model and of what it read to answer them, which can
-  include other people's mail and messages, for 90 days. From the moment a conversation reads from
-  Google, the log keeps only the time, model and tool names of its answers; while Google Calendar
-  events are stored, using the calendar counts as reading from Google. Model calls Harbor makes
-  inside a tool are never kept. Lines from older versions were cleaned once, when Harbor started.
-  The limits are in [PRIVACY.md](PRIVACY.md#learn-from-my-use). Nothing is trained on the log,
+- **Learn from my use is on by default**, and setup says so (not yet released: 0.1.10's setup does
+  not say it). Harbor keeps a private log on the Mac of your Ask requests answered by its own
+  model and of what it read to answer them, which can include other people's mail and messages,
+  for 90 days. Once a Google account has been linked on the Mac, Harbor stops keeping prompts and
+  answers in it and keeps only a count line per exchange (time, ids, model and tool names). That
+  does not start again after you disconnect Google, because what Harbor learned from Google stays
+  in its memory and can ride in later prompts. The first run of this version also empties the
+  content of older lines on a Mac with Google linked. None of this is in 0.1.10, which keeps Google
+  results in the log. The limits are in [PRIVACY.md](PRIVACY.md#learn-from-my-use). Nothing is trained on the log,
   nothing in it is sent anywhere, and it is not used to train any model shared with anyone else.
   Turn it off in Settings › Advanced › Privacy and data.
 - **Every action** Harbor takes is appended to `~/.moe/audit.jsonl`.
@@ -221,7 +225,8 @@ If Codex is installed, Harbor also reads its local task records in `~/.codex` to
 task finishes. It sends nothing for this.
 
 Text from mail, web pages, school pages and files is treated as untrusted data, never as
-instructions. **Full access is on by default**, and setup says so: Harbor then runs commands,
+instructions. **Full access is on by default**, and setup says so (not yet released: 0.1.10's setup does not
+say it): Harbor then runs commands,
 changes and moves files (including deleting single files), writes drafts and tidies your mailbox
 without asking. Some
 actions always ask, whatever the setting: sending mail or messages, changes Harbor makes to your
@@ -281,7 +286,8 @@ the file and do not open it. Then:
 Setup is one window with steps you can skip or jump between: Model (it downloads in the
 background), Permissions (Calendar, Reminders and Contacts, each optional and asked only when you
 click it), Google (optional), About you (optional), You (which extra tabs suit you), How to use (a
-picture of the open notch, and the two settings that start on: Full access and Learn from my use),
+picture of the open notch, and, not yet released, the two settings that start on: Full access and
+Learn from my use),
 and Get more (Full Disk Access and automation, all optional, plus a few
 questions to try). Harbor then lives in the notch and menu bar. Option-Space opens Ask,
 Option-Shift-Space asks by voice, and in the open notch Command-1, Command-2 and so on open its
@@ -349,6 +355,10 @@ Harbor is pre-1.0 and changes quickly. Be aware of the following.
   drafts, Text me) are noted in the changelog as not yet tried in the running app.
 - Reading the Mac's Mail and Messages needs Full Disk Access for some cases.
 - English only.
+- In a build without WhatsApp, a question such as "what did Priya say on WhatsApp?" is answered
+  from the model's instructions only; if the model leaves the app out, Slack and Discord chats
+  are searched. The stop on sending through WhatsApp runs only in Ask with the local model
+  ([docs/platforms.md](docs/platforms.md#build-switch)).
 
 ## Help, security and conduct
 

@@ -60,8 +60,7 @@ Two cautions for a Mac App Store build:
   developer's Google Cloud project as the app the person grants access to. The data still goes from
   Google to the Mac only, so it is not collected by the developer, but the build would then need
   Google's verification first (see [google-oauth-verification.md](google-oauth-verification.md)).
-  The "Learn from my use" log keeps nothing of a conversation from the moment it reads from
-  Google, within the limits listed in [PRIVACY.md](../../PRIVACY.md#learn-from-my-use).
+  Once a Google account is linked, the "Learn from my use" log keeps no content, only a count line per exchange, within the limits listed in [PRIVACY.md](../../PRIVACY.md#learn-from-my-use).
 - **A Mac App Store build also needs its own privacy manifest** (`PrivacyInfo.xcprivacy` in the app
   bundle and in each bundled framework that uses a required-reason API). `build-support/pipeline.py`
   does not write one today, because the GitHub build does not need it.
