@@ -28,6 +28,7 @@ enum HarborVaultLaunch {
                 // that reads the Keychain again.
                 do {
                     try HarborVault.unlock(withRecovery: typed)
+                    turnOffAfterRecovery()
                     HarborVault.eraseLeftoverPlainCopy(.standard)
                     return true
                 } catch let error where HarborVault.isUnlocked(.standard) {
@@ -35,6 +36,7 @@ enum HarborVaultLaunch {
                     // old item couldn't be replaced, or the keychain is locked): it stays open for
                     // this run, and the next launch reads the Keychain again (docs/vault.md, Recovery).
                     NSLog("%@", "Harbor vault: opened with the recovery key, which couldn't be saved: \(error)")
+                    turnOffAfterRecovery()
                     HarborVault.eraseLeftoverPlainCopy(.standard)
                     return true
                 } catch {
@@ -58,6 +60,18 @@ enum HarborVaultLaunch {
                 case .quit: return refuse()
                 }
             }
+        }
+    }
+
+    /// A turn-off asked for in Settings waits for a launch that opens the vault; one opened with
+    /// the recovery key returns before prepareAtLaunch's own turn-off, so it is done here (it
+    /// needs no key). What stops it is noted for Settings, as at any launch; the service
+    /// refuses to start while a turn-off is still part way.
+    private static func turnOffAfterRecovery() {
+        do {
+            try HarborVault.turnOffIfRequested(.standard)
+        } catch {
+            NSLog("%@", "Harbor vault: turning off after the recovery key failed: \(error)")
         }
     }
 

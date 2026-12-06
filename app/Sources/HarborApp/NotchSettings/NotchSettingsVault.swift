@@ -9,6 +9,7 @@ struct NotchSettingsVault: View {
     @State private var status = HarborVault.Status.off
     @State private var requested = false
     @State private var offRequested = false
+    @State private var turnOffAvailable = false
     @State private var confirmingOff = false
     @State private var problem: String?
     @State private var confirmingOn = false
@@ -26,8 +27,8 @@ struct NotchSettingsVault: View {
         + "opened on another Mac or after your login password is reset. Models stay outside the vault."
     static let turnOffMessage = "Harbor restarts and moves your data out of the vault, back into ~/.moe, where "
         + "it is no longer encrypted. Once every file of that copy has been checked, Harbor deletes the vault and "
-        + "its key, so your recovery key no longer opens anything. Nothing changes if there isn't enough free "
-        + "disk space for the copy."
+        + "its key, so your recovery key no longer opens anything. Anything you put in the Trash from inside "
+        + "~/.moe is deleted with the vault. Nothing changes if there isn't enough free disk space for the copy."
     static let showKeyMessage = "The recovery key opens Harbor's vault on any Mac. Keep it somewhere safe, like a "
         + "password manager, and don't share it."
 
@@ -62,7 +63,7 @@ struct NotchSettingsVault: View {
                             }
                             .accessibilityLabel(recovery == nil ? "Show the vault's recovery key" : "Hide the recovery key")
                             // Turning off needs the vault open: it copies the data out of it.
-                            if unlocked && !offRequested {
+                            if unlocked && turnOffAvailable {
                                 NotchSettingsChrome.pill("Turn Off…") { confirmingOff = true }
                                     .accessibilityLabel("Turn off the encrypted vault")
                             }
@@ -111,6 +112,7 @@ struct NotchSettingsVault: View {
         status = HarborVault.status(.standard)
         requested = HarborVault.isRequested()
         offRequested = HarborVault.isTurnOffRequested()
+        turnOffAvailable = HarborVault.turnOffAvailable()
         // The interrupted turn-on's note stays on screen while this view lives, though showing
         // the recovery key cleared it.
         let shownOnce = problem == HarborVault.rollbackTurnedOnProblem ? problem : nil
@@ -136,6 +138,7 @@ struct NotchSettingsVault: View {
             return
         }
         offRequested = true
+        turnOffAvailable = false
         restart()
     }
 

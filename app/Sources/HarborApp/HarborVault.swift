@@ -48,6 +48,8 @@ enum HarborVault {
         var stateFile: URL { support.appendingPathComponent("vault.json") }
         var requestFile: URL { support.appendingPathComponent("enable-requested") }
         var turnOffRequestFile: URL { support.appendingPathComponent("disable-requested") }
+        /// Left when a turn-off couldn't remove the old key: the next turn-on never reuses one.
+        var freshKeyFile: URL { support.appendingPathComponent("new-key-required") }
         var problemFile: URL { support.appendingPathComponent("last-problem.txt") }
         /// The plain folder while it is being moved in; erased once the copy is verified.
         var staging: URL { home.deletingLastPathComponent().appendingPathComponent(".moe-vault-migrating") }
@@ -96,7 +98,7 @@ enum HarborVault {
     struct State: Codable, Equatable {
         var schema_version = 1
         /// "migrating" while data moves in (with `step`), then "active"; "disabling" while
-        /// it moves back out (with `step`).
+        /// it moves back out (with `step`), then "off" until the old image is deleted.
         var state: String
         var step: String?
         var bundle: String
@@ -182,6 +184,7 @@ enum HarborVault {
         case "migrating": return .migrating
         case "active": return .active(unlocked: isUnlocked(layout))
         case "disabling": return .turningOff
+        case "off": return .off
         default: return .unreadable
         }
     }
@@ -378,12 +381,18 @@ enum HarborVault {
             }
         }
 
-        /// Only the login keychain's item, the one this build saved. A key in the old place
-        /// was there before, so a move-in never created it and never removes it.
+        /// The login keychain's item and the one an earlier build kept in the data-protection
+        /// keychain: a turned-off vault's key must never open the next one. (A move-in that is
+        /// rolled back removes only a key it created, so the old place holds none then.) Any
+        /// answer but "removed" or "not there" from either place throws, so the caller treats
+        /// the key as still there: a build without the keychain entitlement can't see the old
+        /// place at all.
         func remove() throws {
             let status = SecItemDelete(Self.query(.login) as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else {
-                throw Failure.unavailable("Harbor couldn't remove its vault key (\(status)).")
+            let old = SecItemDelete(Self.query(.dataProtection) as CFDictionary)
+            for (place, answer) in [("login keychain", status), ("old place", old)]
+            where answer != errSecSuccess && answer != errSecItemNotFound {
+                throw Failure.unavailable("Harbor couldn't remove its vault key from the \(place) (\(answer)).")
             }
         }
     }
@@ -548,10 +557,16 @@ enum HarborVault {
         try keys.save(key)
     }
 
+    /// Whether the record says the vault may be mounted on ~/.moe: on, or part way through
+    /// turning off (a turn-off that failed or was cut short before the vault was closed).
+    static func mayBeMounted(_ layout: Layout) -> Bool {
+        ["active", "disabling"].contains(readState(layout)?.state ?? "")
+    }
+
     /// At quit, after the service and the engine have stopped.
     @discardableResult
     static func lockIfActive(_ layout: Layout = .standard) -> Bool {
-        guard readState(layout)?.state == "active" else { return true }
+        guard mayBeMounted(layout) else { return true }
         return detach(layout)
     }
 
@@ -564,7 +579,7 @@ enum HarborVault {
     /// until a later quit locks it.
     @discardableResult
     static func lockAtQuit(_ layout: Layout = .standard) -> Bool {
-        guard readState(layout)?.state == "active" else { return true }
+        guard mayBeMounted(layout) else { return true }
         if mountedOn(layout.home) { stopLeftoverEngine(layout) }
         let locked = detach(layout)
         if !locked {
@@ -699,6 +714,7 @@ enum HarborVault {
     static func prepareAtLaunch(_ layout: Layout = .standard, keys: KeyStore = KeychainKeyStore()) throws {
         if readState(layout)?.state == "migrating" { try rollBack(layout, keys: keys) }
         if readState(layout)?.state == "disabling" { try resumeTurnOff(layout, keys: keys) }
+        if readState(layout)?.state == "off" { cleanUpAfterTurnOff(layout, keys: keys) }
         if isRequested(layout) {
             try? FileManager.default.removeItem(at: layout.requestFile)
             if !FileManager.default.fileExists(atPath: layout.stateFile.path),
@@ -723,26 +739,7 @@ enum HarborVault {
         }
         try unlockIfNeeded(layout, keys: keys)
         eraseLeftoverPlainCopy(layout)
-        if isTurnOffRequested(layout) {
-            try? FileManager.default.removeItem(at: layout.turnOffRequestFile)
-            if readState(layout)?.state == "active" {
-                do {
-                    try disable(layout, keys: keys)
-                    noteProblem(nil, layout)
-                } catch {
-                    NSLog("%@", "Harbor vault: turning off failed: \(error)")
-                    // disable's own undo may not have finished: tried once more here, and what
-                    // stops it is what launch shows, with Try Again.
-                    if !(error is SimulatedCrash), readState(layout)?.state == "disabling" {
-                        try resumeTurnOff(layout, keys: keys)
-                    }
-                    noteProblem("Harbor couldn't turn off its vault: \(plainWords(error)) Your data is still in "
-                                + "the vault.", layout)
-                }
-                // Back to a working vault after a refusal or an undo: open again if it was closed.
-                try unlockIfNeeded(layout, keys: keys)
-            }
-        }
+        try turnOffIfRequested(layout, keys: keys)
     }
 
     /// An error as one plain sentence ending in a full stop: the vault's own failures say
@@ -765,6 +762,9 @@ enum HarborVault {
     static func enable(_ layout: Layout, keys: KeyStore) throws {
         let manager = FileManager.default
         // Never from an unreadable record or over an existing image: that image may hold the data.
+        if readState(layout)?.state == "off" {
+            throw Failure.unavailable(turnOffCleanupProblem(layout))
+        }
         guard !manager.fileExists(atPath: layout.stateFile.path) else {
             throw Failure.unavailable("Harbor's vault is already on.")
         }
@@ -831,7 +831,10 @@ enum HarborVault {
                                       + "the vault. Quit what made it, remove it, and turn the vault on again.")
         }
 
-        let existingKey = try keys.load()
+        // After a turn-off that couldn't remove the old key, never that key again: the old
+        // recovery key must not open the new vault. save replaces the item.
+        let freshKey = manager.fileExists(atPath: layout.freshKeyFile.path)
+        let existingKey = freshKey ? nil : try keys.load()
         var state = State(state: "migrating", step: "start", bundle: layout.bundle.path,
                           mountpoint: layout.home.path, engine: nil, erase_pending: nil,
                           key_created: existingKey == nil ? true : nil, models_only: true)
@@ -850,6 +853,7 @@ enum HarborVault {
                 guard try keys.load() == key else {
                     throw Failure.unavailable("Harbor couldn't read back its new vault key.")
                 }
+                try? manager.removeItem(at: layout.freshKeyFile)
             }
             try record("key")
             try createImage(layout, key: key)
@@ -1082,11 +1086,31 @@ enum HarborVault {
         + "it, and turn the vault off again."
     static let turnOffOlderLayoutReason = "Harbor is still moving the engine's settings into the vault. Open "
         + "Harbor once more, then turn the vault off."
+    static let turnOffOtherDiskReason = "Harbor's models are on a different disk from ~/.moe, so they can't be "
+        + "moved back safely. Move the models folder to the same disk, and turn the vault off again."
+    static let turnOffClosedReason = "Harbor's vault closed while its data was being copied out, so nothing "
+        + "was deleted."
+    static let turnOffStrayReason = "Files appeared in ~/.moe while Harbor was turning off its vault; Harbor "
+        + "left them untouched. Move them somewhere else, and open Harbor again."
 
     /// What Settings shows after a turn-off cut short whose plain copy disappeared once the
     /// vault was closed: the vault, untouched since it was copied, simply stays on.
     static let turnOffLostCopyProblem = "Harbor's vault is still on. Turning it off was interrupted, and the "
         + "unencrypted copy it was putting back was gone, so your data stays in the vault."
+    /// The same when something else stands where that copy was: it is left untouched.
+    static let turnOffSwappedCopyProblem = "Harbor's vault is still on. Turning it off was interrupted, and "
+        + "~/.moe-vault-returning is no longer the copy Harbor checked, so Harbor left that folder untouched and "
+        + "your data stays in the vault."
+    /// The vault is off, but its image couldn't be deleted yet; retried at every launch.
+    static func turnOffCleanupProblem(_ layout: Layout) -> String {
+        "Harbor's vault is off and your data is back in ~/.moe, but Harbor couldn't delete the old vault image "
+            + "at \(layout.bundle.path) yet. It tries again each time it opens."
+    }
+    /// An undone turn-off found models both in its copy and outside: the copy's are kept aside.
+    static func modelsKeptAsideProblem(_ folder: URL) -> String {
+        "Harbor's vault is still on. Turning it off was undone, and models had appeared outside the vault "
+            + "meanwhile, so the models it had moved were kept at \(folder.path)."
+    }
 
     /// Whether a folder holds anything but Finder's .DS_Store (service/vault._holds_models);
     /// one that can't be read counts as full, anything but a real folder as holding itself.
@@ -1103,25 +1127,83 @@ enum HarborVault {
             .int64Value
     }
 
+    /// The mounted vault's own identity: the marker Turn On wrote on it (a random UUID), read
+    /// only while the vault is unlocked; nil otherwise. The bare mount point has none.
+    static func mountedVault(_ layout: Layout) -> String? {
+        guard isUnlocked(layout) else { return nil }
+        return try? String(contentsOf: layout.home.appendingPathComponent(marker), encoding: .utf8)
+    }
+
+    /// Whether two folders are on one disk (a rename between them never copies); a folder
+    /// that doesn't exist yet counts as the nearest one above it that does.
+    static func sameDisk(_ a: URL, _ b: URL) -> Bool {
+        func device(_ url: URL) -> dev_t? {
+            var url = url
+            var info = stat()
+            while lstat(url.path, &info) != 0 {
+                let up = url.deletingLastPathComponent()
+                if up.path == url.path { return nil }
+                url = up
+            }
+            return info.st_dev
+        }
+        guard let first = device(a), let second = device(b) else { return false }
+        return first == second
+    }
+
+    /// Whether Settings offers Turn Off… now: the vault is on and open, with no plain copy
+    /// still waiting to be erased (disable refuses then) and no turn-off asked for already.
+    static func turnOffAvailable(_ layout: Layout = .standard) -> Bool {
+        guard let state = readState(layout), state.state == "active", state.erase_pending != true,
+              isUnlocked(layout), !isTurnOffRequested(layout) else { return false }
+        return !present(layout.staging) && !present(layout.returning)
+    }
+
+    /// A pending turn-off, once the vault is unlocked: at launch (prepareAtLaunch), and after
+    /// the recovery key opened the vault (HarborVaultLaunch), which needs no key for it. Any
+    /// refusal or failure is noted for Settings; the vault is opened again if an undo closed it.
+    static func turnOffIfRequested(_ layout: Layout = .standard, keys: KeyStore = KeychainKeyStore()) throws {
+        guard isTurnOffRequested(layout) else { return }
+        try? FileManager.default.removeItem(at: layout.turnOffRequestFile)
+        guard readState(layout)?.state == "active" else { return }
+        do {
+            try disable(layout, keys: keys)
+        } catch {
+            NSLog("%@", "Harbor vault: turning off failed: \(error)")
+            // disable's own undo may not have finished: tried once more here, and what stops it
+            // is what launch shows, with Try Again.
+            if !(error is SimulatedCrash), readState(layout)?.state == "disabling" {
+                try resumeTurnOff(layout, keys: keys)
+            }
+            // Past the point where the vault was closed, that retry may have finished it.
+            if mayBeMounted(layout) {
+                noteProblem("Harbor couldn't turn off its vault: \(plainWords(error)) Your data is still in "
+                            + "the vault.", layout)
+            }
+        }
+        // Back to a working vault after a refusal or an undo: open again if it was closed.
+        try unlockIfNeeded(layout, keys: keys)
+    }
+
     /// Moves the data out of the vault into a plain ~/.moe and deletes the image and key.
     /// The service must not be running. Refused, with nothing changed, while the vault is
     /// locked, while an engine runs from it, without the space for a plain copy, or when the
     /// engine's state isn't where a vault-less Harbor keeps it. Each step is recorded first
     /// (state "disabling"), so a crash anywhere returns to the working vault (before
     /// "detached") or finishes with the verified plain copy (from "detached" on); any failure
-    /// does the same at once. The image and key are deleted only once the plain copy, checked
-    /// file by file against the mounted volume, is ~/.moe.
+    /// does the same at once. The plain copy is checked file by file against the mounted
+    /// vault, which must still be the same vault, mounted, after the check and again right
+    /// before it is closed: a vault that closed meanwhile leaves only its bare mount point,
+    /// whose copy would be empty and still match. Once ~/.moe is that copy the record says
+    /// "off", and the image and key are deleted (retried at every launch until they are).
     static func disable(_ layout: Layout, keys: KeyStore, engineRoot: URL? = HarborVault.bundledEngineRoot) throws {
         let manager = FileManager.default
         guard readState(layout)?.state == "active" else { throw Failure.unavailable("Harbor's vault isn't on.") }
-        guard isUnlocked(layout) else { throw Failure.unavailable(turnOffLockedReason) }
+        guard let vault = mountedVault(layout) else { throw Failure.unavailable(turnOffLockedReason) }
         eraseLeftoverPlainCopy(layout)
-        guard var state = readState(layout), state.erase_pending != true, !present(layout.staging) else {
-            throw Failure.unavailable("A plain copy from turning the vault on is still at \(layout.staging.path). "
-                                      + "Delete it, and turn the vault off again.")
-        }
-        guard !present(layout.returning) else {
-            throw Failure.unavailable("A plain copy from an earlier try is still at \(layout.returning.path). "
+        let left = [layout.staging, layout.returning].first(where: { present($0) })
+        guard var state = readState(layout), state.erase_pending != true, left == nil else {
+            throw Failure.unavailable("A plain copy of your data is still at \((left ?? layout.staging).path). "
                                       + "Delete it, and turn the vault off again.")
         }
         // The engine keeps its log and prompt cache open in the vault and reads its models from
@@ -1140,6 +1222,11 @@ enum HarborVault {
         if modelsBack, holdsAnything(modelsInside) {
             throw Failure.unavailable("Harbor's models are in two places, ~/.moe/engine/models and "
                                       + "\(modelsOutside.path). Keep one, and turn the vault off again.")
+        }
+        // The models move back, and an undo moves them out again, only by a rename: a copy of
+        // tens of GB cut short could lose them. Refused when that can't be a rename.
+        if modelsBack, !sameDisk(layout.engine, layout.home.deletingLastPathComponent()) {
+            throw Failure.unavailable(turnOffOtherDiskReason)
         }
         removeStaleSockets(engineInside.appendingPathComponent("tmp"))
         // ditto would wait on a pipe forever. The volume's own folders are never opened.
@@ -1173,7 +1260,8 @@ enum HarborVault {
             try verifySameTree(layout.home, layout.returning, leavingOutOfOriginal: volumeHousekeeping,
                                leavingOutOfCopy: [])
             try verifySameModes(layout.home, layout.returning, leavingOutOfOriginal: volumeHousekeeping)
-            sync()
+            // What was compared must have been the vault itself, still mounted.
+            guard mountedVault(layout) == vault else { throw Failure.unavailable(turnOffClosedReason) }
             try record("copied-out")
             for mark in vaultOnlyMarks where present(layout.returning.appendingPathComponent(mark)) {
                 try manager.removeItem(at: layout.returning.appendingPathComponent(mark))
@@ -1186,16 +1274,21 @@ enum HarborVault {
                 if present(target) { try manager.removeItem(at: target) }
                 try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true,
                                             attributes: [.posixPermissions: 0o700])
-                try manager.moveItem(at: modelsOutside, to: target)   // a rename: same disk
+                try manager.moveItem(at: modelsOutside, to: target)   // a rename: same disk (checked above)
                 try record("models-back")
             }
+            // On the disk before the only other copy can go: every file and folder of the copy,
+            // then the drive's own cache, as the move-in does for its record.
+            try syncTree(layout.returning)
+            guard mountedVault(layout) == vault else { throw Failure.unavailable(turnOffClosedReason) }
             guard detach(layout) else { throw Failure.unavailable(turnOffBusyReason) }
             // A rename keeps the folder's inode number: a launch after a cut can tell the plain
-            // copy in ~/.moe from the bare mount point.
+            // copy from anything else at either place.
             state.plain_copy_inode = folderInode(layout.returning)
             try record("detached")
-            try putPlainCopyInPlace(layout)
-            try record("in-place")
+            try putPlainCopyInPlace(layout, state)
+            try recordOff(state, layout)
+            if crashAfterStep == "in-place" { throw SimulatedCrash() }
         } catch let crash as SimulatedCrash {
             throw crash
         } catch {
@@ -1205,7 +1298,7 @@ enum HarborVault {
             }
             throw error
         }
-        try finishTurnOff(layout, keys: keys)
+        cleanUpAfterTurnOff(layout, keys: keys)
     }
 
     /// Copies every entry at the volume's root but its housekeeping into the plain copy, links
@@ -1229,78 +1322,152 @@ enum HarborVault {
         }
     }
 
-    /// The verified plain copy becomes ~/.moe: the vault is closed, and only its bare mount
-    /// point may be in the way, never data.
-    private static func putPlainCopyInPlace(_ layout: Layout) throws {
+    /// fsync for every file and folder under a folder (links have nothing of their own to
+    /// sync), then one F_FULLFSYNC, which flushes the drive's cache for all of them.
+    static func syncTree(_ root: URL) throws {
+        for (relative, entry) in try listTree(root) {
+            if case .link = entry { continue }
+            fsyncPath(root.appendingPathComponent(relative))
+        }
+        fsyncPath(root)
+        fullFsync(root)
+    }
+
+    /// The verified plain copy becomes ~/.moe: only the very folder that was checked (its
+    /// recorded inode number), with the vault closed, and only its bare mount point in the
+    /// way, never data.
+    private static func putPlainCopyInPlace(_ layout: Layout, _ state: State) throws {
         let manager = FileManager.default
+        guard let copy = state.plain_copy_inode, folderInode(layout.returning) == copy else {
+            throw Failure.unavailable(turnOffSwappedCopyProblem)
+        }
         if mountedOn(layout.home), !detach(layout) { throw Failure.unavailable(turnOffBusyReason) }
         if present(layout.home) {
             guard folderInode(layout.home) != nil,
                   (try manager.contentsOfDirectory(atPath: layout.home.path)).filter({ $0 != ".DS_Store" }).isEmpty
-            else { throw Failure.strayData }
+            else { throw Failure.unavailable(turnOffStrayReason) }
             try manager.removeItem(at: layout.home)
         }
         try manager.moveItem(at: layout.returning, to: layout.home)
         fsyncPath(layout.home.deletingLastPathComponent())
     }
 
-    /// The plain copy is ~/.moe: the image and key go, then the record, so the vault is off.
-    /// The folder outside held only the models; with them back, it goes too if it is empty.
-    private static func finishTurnOff(_ layout: Layout, keys: KeyStore) throws {
+    /// The plain copy is ~/.moe: from here the vault is off. Recorded as "off" in one rename
+    /// (service/vault.py reads it as off), so a launch that can't delete the image yet still
+    /// starts. With no room even for that record, it goes instead: the image is then left
+    /// for the person, and Settings says so.
+    private static func recordOff(_ state: State, _ layout: Layout) throws {
+        var state = state
+        state.state = "off"
+        state.step = nil
+        state.models_back = nil
+        state.erase_pending = nil
+        do {
+            try writeState(state, layout)
+        } catch {
+            try FileManager.default.removeItem(at: layout.stateFile)
+            fsyncPath(layout.support)
+            noteProblem(turnOffCleanupProblem(layout), layout)
+        }
+    }
+
+    /// After a turn-off, at once and at every launch until it is done; never a reason not to
+    /// start: the image and key go, the folder outside if nothing is left in it, then the
+    /// record. A key that can't be removed (from the login keychain or the place an earlier
+    /// build kept it) is never used again: the next turn-on makes a new one and replaces it.
+    static func cleanUpAfterTurnOff(_ layout: Layout, keys: KeyStore) {
         let manager = FileManager.default
-        if present(layout.bundle) { try manager.removeItem(at: layout.bundle) }
-        do { try keys.remove() } catch { NSLog("%@", "Harbor vault: the key couldn't be removed: \(error)") }
+        if present(layout.bundle) { try? manager.removeItem(at: layout.bundle) }
+        do {
+            try keys.remove()
+        } catch {
+            NSLog("%@", "Harbor vault: the old key couldn't be removed, so the next one is new: \(error)")
+            try? ensureSupport(layout)
+            try? Data().write(to: layout.freshKeyFile)
+        }
         let modelsOutside = layout.engine.appendingPathComponent("models")
         if folderInode(modelsOutside) != nil, !holdsAnything(modelsOutside) { try? manager.removeItem(at: modelsOutside) }
         _ = rmdir(layout.engine.path)   // only when nothing is left in it
-        try manager.removeItem(at: layout.stateFile)
-        fsyncPath(layout.support)
         try? manager.removeItem(at: layout.turnOffRequestFile)
+        if present(layout.bundle) {
+            noteProblem(turnOffCleanupProblem(layout), layout)
+            return
+        }
+        if readState(layout)?.state == "off" {
+            try? manager.removeItem(at: layout.stateFile)
+            fsyncPath(layout.support)
+        }
+        if lastProblem(layout) == turnOffCleanupProblem(layout) { noteProblem(nil, layout) }
     }
 
     /// A turn-off cut short (a crash, power lost) or that failed. Before the vault was closed
     /// ("detached"), the vault is the copy that counts: the models go back outside, the plain
-    /// copy is erased and the vault is on again. From then on the verified plain copy
-    /// becomes ~/.moe and the image and key go; if that copy has disappeared, the vault,
-    /// untouched since it was copied, stays on and Settings says so.
+    /// copy is erased and the vault is on again. From then on the verified plain copy (its
+    /// recorded folder, nothing else) becomes ~/.moe and the vault is off; if that copy has
+    /// disappeared or something else stands in its place, the vault, untouched since it was
+    /// copied, stays on, whatever is there is left alone, and Settings says so.
     static func resumeTurnOff(_ layout: Layout, keys: KeyStore) throws {
-        guard var state = readState(layout), state.state == "disabling" else { return }
-        switch state.step {
-        case "in-place":
-            try finishTurnOff(layout, keys: keys)
-        case "detached":
+        guard let state = readState(layout), state.state == "disabling" else { return }
+        let manager = FileManager.default
+        if state.step == "detached" {
             if present(layout.returning) {
-                try putPlainCopyInPlace(layout)
+                guard folderInode(layout.returning) == state.plain_copy_inode else {
+                    try turnBackOn(state, layout, erasing: false)
+                    noteProblem(turnOffSwappedCopyProblem, layout)
+                    return
+                }
+                try putPlainCopyInPlace(layout, state)
             } else if !plainCopyIsBack(layout, state) {
-                try turnBackOn(state, layout)
+                try turnBackOn(state, layout, erasing: false)
                 noteProblem(turnOffLostCopyProblem, layout)
                 return
             }
-            state.step = "in-place"
-            try writeState(state, layout)
-            try finishTurnOff(layout, keys: keys)
-        default:
-            let modelsBack = layout.returning.appendingPathComponent("engine/models")
-            let modelsOutside = layout.engine.appendingPathComponent("models")
-            // Only models that came from outside go back there; a copy of the vault's own stays.
-            if state.models_back == true, present(modelsBack), !present(modelsOutside) {
-                try FileManager.default.createDirectory(at: layout.engine, withIntermediateDirectories: true,
-                                                        attributes: [.posixPermissions: 0o700])
-                try FileManager.default.moveItem(at: modelsBack, to: modelsOutside)
-            }
-            try turnBackOn(state, layout)
-            eraseLeftoverPlainCopy(layout)
+            try recordOff(state, layout)
+            cleanUpAfterTurnOff(layout, keys: keys)
+            return
         }
+        // Undone in this order, so that a disk too full for the record still loses no copy:
+        // the models first, then the plain copy (the image holds all of it), then the record.
+        let modelsBack = layout.returning.appendingPathComponent("engine/models")
+        let modelsOutside = layout.engine.appendingPathComponent("models")
+        // Only models that came from outside go back there; a copy of the vault's own stays.
+        if state.models_back == true, present(modelsBack) {
+            if !present(modelsOutside) {
+                try manager.createDirectory(at: layout.engine, withIntermediateDirectories: true,
+                                            attributes: [.posixPermissions: 0o700])
+                try manager.moveItem(at: modelsBack, to: modelsOutside)
+            } else {
+                // Models appeared outside meanwhile: never merged, and never erased with the copy.
+                let aside = freeName(layout.engine.deletingLastPathComponent()
+                    .appendingPathComponent("models-kept-from-turning-off"))
+                try manager.moveItem(at: modelsBack, to: aside)
+                noteProblem(modelsKeptAsideProblem(aside), layout)
+            }
+        }
+        if present(layout.returning) { try? manager.removeItem(at: layout.returning) }
+        try turnBackOn(state, layout, erasing: present(layout.returning))
     }
 
-    /// The vault is on again, as before the turn-off; a plain copy left beside it is erased.
-    private static func turnBackOn(_ state: State, _ layout: Layout) throws {
+    /// `url`, or the first of `url-2`, `url-3`, ... that doesn't exist yet.
+    private static func freeName(_ url: URL) -> URL {
+        var candidate = url
+        var number = 2
+        while present(candidate) {
+            candidate = url.deletingLastPathComponent().appendingPathComponent("\(url.lastPathComponent)-\(number)")
+            number += 1
+        }
+        return candidate
+    }
+
+    /// The vault is on again, as before the turn-off; a plain copy left beside it that is
+    /// the turn-off's own is erased at every launch until it is gone.
+    private static func turnBackOn(_ state: State, _ layout: Layout, erasing: Bool) throws {
         var state = state
         state.state = "active"
         state.step = nil
         state.models_back = nil
         state.plain_copy_inode = nil
-        state.erase_pending = present(layout.returning) ? true : nil
+        state.erase_pending = erasing ? true : nil
         try writeState(state, layout)
     }
 
