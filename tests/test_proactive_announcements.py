@@ -214,6 +214,70 @@ def test_triage_keeps_the_ask_of_a_deadline_sent_to_a_crowd():
     assert not cycle.needs_reply(item, result, NOW)    # still never waiting on a reply
 
 
+# A first name that is also an everyday word: only the name's own uses name the user.
+WORD_NAME_MAIL = [
+    # (first name, body, names the user)
+    ("Will", "Hi all, class will be canceled Thursday. Any questions?", False),
+    ("Will", "Hello everyone,\nWill everyone please bring a laptop on Friday?", False),
+    ("Will", "We will meet in room 12. It will be fun.", False),
+    ("Will", "Hi all, the lab will be closed Friday, and we will reopen Monday.", False),
+    ("Will", "Will you all bring your laptops?", False),
+    ("May", "Hi all, you may pick up graded exams in Hall 4.", False),
+    ("May", "May I remind everyone that the lab closes at 5.", False),
+    ("May", "Hi all, students may bring one page of notes. Questions may go to the TA.", False),
+    ("Mark", "Mark your calendars: the mixer is Friday at 5.", False),
+    ("Mark", "Please mark the date on your calendars.", False),
+    ("Hope", "Hope everyone had a restful break.", False),
+    ("Hope", "I hope you can all make it.", False),
+    ("Hope", "Hope to see you all there!", False),
+    ("Grace", "There is a grace period until Monday.", False),
+    ("Don", "Don't forget the potluck on Friday.", False),
+    ("Max", "Hi all, max 20 people per team.", False),
+    ("Summer", "Hi all, enjoy the summer break!", False),
+    ("Patience", "Thanks for your patience while we fix the portal.", False),
+    ("Pat", "Hi all, give yourselves a pat on the back!", False),
+    # The name itself: it named the user before and still does.
+    ("Will", "Hi Will, can you take the QA checklist?", True),
+    ("Will", "Will, can you take the QA checklist?", True),
+    ("Will", "Thanks, Will! The slides look great.", True),
+    ("Will", "Will and Priya will lead the review session.", True),
+    ("Will", "Will is leading QA this week.", True),
+    ("Will", "hi will, can you send the notes?", True),
+    ("Will", "Everyone will get an email from Will Park about the schedule.", True),
+    ("Will", "Hello all,\nWill's slides are attached.", True),
+    ("Will", "Sounds good, will!", True),
+    ("Will", "me and will are leading QA this week.", True),
+    ("Will", "will is out sick today, so the lab is canceled.", True),
+    ("May", "Hi May, could you send the notes?", True),
+    ("May", "May, please confirm your slot.", True),
+    ("Mark", "Mark will present first, then Priya.", True),
+    ("Mark", "Thanks Mark for the notes.", True),
+    ("Hope", "Hope, can you lead the warmup?", True),
+    ("Hope", "Hope is bringing the snacks.", True),
+    ("Grace", "Hi Grace, thanks for organizing!", True),
+    ("Don", "Don, can you bring chairs?", True),
+    ("Don", "Hi all, don't forget the potluck. Don will bring plates.", True),
+    ("Rowan", "i asked rowan to take QA", True),            # not an everyday word: as before
+    ("Rowan", "Rowan you should take QA", True),
+]
+
+
+@pytest.mark.parametrize("first,body,named", WORD_NAME_MAIL)
+def test_a_first_name_that_is_an_everyday_word_names_the_user_only_as_a_name(monkeypatch, first, body, named):
+    monkeypatch.setattr(triage, "user_names", lambda: [first + " Park", first])
+    item = crowd_item(body)
+    assert announce.names_me(item) is named, body
+    assert announce.to_crowd_unnamed(item) is not named, body
+
+
+def test_class_mail_to_a_user_named_will_is_still_an_announcement(monkeypatch):
+    monkeypatch.setattr(triage, "user_names", lambda: ["Will Park", "Will"])
+    item = crowd_item("Hi all, class will be canceled Thursday. Any questions?")
+    assert announce.announcement(item)
+    assert not cycle.needs_reply(item, ASKS, NOW)
+    assert finalize(item, ASKS) is None
+
+
 def test_announcement_that_asks_the_user_is_a_todo_not_a_reply():
     item = items_for(row("Prof Larkin", "larkin@uni.example", "Announcement: sign-ups",
                          "Hello everyone,\nRowan, please confirm your section by Friday."))[0]

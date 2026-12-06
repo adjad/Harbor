@@ -126,13 +126,50 @@ def is_broadcast_mail(item: dict) -> bool:
     return bool(_BODY_ANNOUNCE.search(body[:1500]))
 
 
+# First names that are also everyday words ("class will be canceled", "you may", "Mark your
+# calendars", "Don't forget"): for these only the name's own uses count.
+_WORD_NAMES = frozenset({
+    "will", "may", "mark", "hope", "grace", "joy", "faith", "bill", "rose", "frank", "max", "miles", "guy", "chase",
+    "drew", "pat", "sue", "don", "ray", "art", "page", "rich", "dawn", "summer", "autumn", "winter", "rain",
+    "major", "honor", "charity", "patience", "penny", "lane", "star", "sky", "june", "april", "august", "river"})
+# Right before a name: a greeting or thanks ("Hi will,", "Thanks, Will").
+_GREETED = re.compile(r"(?:\b(?:hi|hey|hello|dear|thanks|thank you|thx|ty|cc)\W{0,3}|@)$", re.I)
+# Right after a capitalised word that opens a sentence, the everyday word's own company:
+# "Will everyone…", "May I…", "Mark your calendars", "Hope to see you", "Max 20 per team".
+_ORDINARY_AFTER = re.compile(r"\s+(?:you|your|we|i|everyone|everybody|all|there|the|this|that|these|those|"
+                             r"someone|anyone|they|he|she|it|our|my|us|to)\b|\s*\d", re.I)
+
+
+def _named(body: str, name: str) -> bool:
+    pattern = rf"(?<![\w]){re.escape(name)}\b"
+    if name.casefold() not in _WORD_NAMES:
+        return bool(re.search(pattern, body, re.I))
+    for match in re.finditer(pattern, body, re.I):
+        before, after = body[:match.start()], body[match.end():]
+        if re.match(r"['’]t\b", after):
+            continue                     # "Don't"
+        if _GREETED.search(before) or re.match(r"\s*,", after) or (
+                re.search(r",\s*$", before) and re.match(r"\s*(?:[.!?]|$)", after)):
+            return True                  # "hi will,", "Thanks Mark", "May, can you…", "sounds good, will!"
+        if re.match(r"['’]s\b|\s+(?:is|was|are|has|had|and|said|says|will|would|can|could)\b", after):
+            return True                  # "will's notes", "me and will are", "Mark will present"
+        if not match.group(0)[:1].isupper():
+            continue                     # "class will be canceled", "you may"
+        opening = _CROWD_SALUTATION.match(before)     # "Hello everyone, Will everyone…"
+        if (re.search(r"(?:^|[.!?\n])\s*$", before) or (opening and not before[opening.end():].strip(" ,:!"))) \
+                and _ORDINARY_AFTER.match(after):
+            continue                     # "Will everyone…", "Mark your calendars"
+        return True
+    return False
+
+
 def names_me(item: dict, names: list[str] | None = None) -> bool:
     """The newest incoming words name the user (a crowd's salutation never does)."""
     body = _newest_incoming(item)
     if names is None:
         from service.proactive import triage
         names = triage.user_names()
-    return any(re.search(rf"(?<![\w]){re.escape(n)}\b", body, re.I) for n in names if n and " " not in n)
+    return any(_named(body, n) for n in names if n and " " not in n)
 
 
 def to_crowd_unnamed(item: dict, names: list[str] | None = None) -> bool:

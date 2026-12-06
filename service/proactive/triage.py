@@ -25,7 +25,7 @@ from service.proactive import announce, guard
 TOKENS = (160, 1400)
 # Bump whenever RULES or validate() change what a stored result means: older
 # checkpoints are then read again instead of served.
-VERSION = "12"
+VERSION = "13"
 
 RULES = (
     "You read ONE email thread or text conversation for the user's daily brief. "
