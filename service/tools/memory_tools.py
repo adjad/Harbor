@@ -10,6 +10,8 @@ from service.memory.retrieval import retrieve, dated
 _SAVE = re.compile(r'^(?:(?:please|can you|could you|i want you to)\s+)*(?:remember|save|update|correct)\b', re.I)
 _CORRECT = re.compile(r'\b(?:update|correct|correction|instead|no longer|now|actually)\b', re.I)
 _ATTRIBUTION_RISK = re.compile(r'\b(?:hypothetical|example|pretend|fiction|story|roleplay|test|fixture|quote|quoted|said|wrote)\b|["“”`>]', re.I)
+# Read in the fact itself too: words that only ever frame a statement, and quotation marks.
+_ALWAYS_FRAMING = re.compile(r'\b(?:hypothetical|pretend|roleplay)\b|["“”`>]', re.I)
 
 
 # What remember's refusals tell the person: a reply that works. A bare "Yes" or the
@@ -63,8 +65,16 @@ async def remember(fact: str, category: str = 'fact', supersedes_id: int | None 
         return not_done('Nothing saved. Copy the complete statement exactly from the current user request; do not infer or paraphrase.',
                         question="I didn't save that." + _HOW_TO_SAVE)
     after = source['quote'].split(fact, 1)[1]
-    if _ATTRIBUTION_RISK.search(source['quote']) or (after.strip() and not re.match(r'\s*[.!?\n]', after)
-            and not (re.search(r'[.!?]\s*$', fact) and re.match(r'\s+\S', after))):
+    # An everyday framing word ("this is a test", "in the story", "Dana said:") counts in
+    # the request around the fact, where it would be dropped; inside the fact it is the
+    # person's own words ("my chem test is on Friday") and is saved with them. A fact
+    # that swallowed the request itself is read whole.
+    frame = source['quote'].replace(fact, ' ', 1)
+    if not _SAVE.search(frame.strip()):
+        frame = source['quote']
+    if (_ATTRIBUTION_RISK.search(frame) or _ALWAYS_FRAMING.search(fact)
+            or (after.strip() and not re.match(r'\s*[.!?\n]', after)
+            and not (re.search(r'[.!?]\s*$', fact) and re.match(r'\s+\S', after)))):
         return not_done('Nothing saved. The statement is quoted, ambiguous, or missing a qualification. Use Memory review to save the intended wording explicitly.',
                         question="I didn't save that, because the wording could be read more than one way." + _HOW_TO_SAVE)
     if supersedes_id is not None:

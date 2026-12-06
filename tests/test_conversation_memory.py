@@ -679,6 +679,79 @@ def test_a_refused_correction_says_how_to_change_the_memory(world, monkeypatch):
     assert 'start your message with "Update"' in result.question and '?' not in result.question, result.question
 
 
+# Words like test, example, story, said or quote in the person's own fact refused an
+# explicit save ("Remember that my chem test is on Friday at 9"). They are read only in
+# the request around the fact, where they frame it. Quotation marks and the words that
+# only ever frame (hypothetical, pretend, roleplay) are refused anywhere.
+@pytest.mark.parametrize('prompt,fact,saved', [
+    ('Remember that my chem test is on Friday at 9.', 'my chem test is on Friday at 9', True),
+    ('Remember my driving test is on June 4.', 'my driving test is on June 4', True),
+    ('Please remember Dana said the deposit is due May 3.', 'Dana said the deposit is due May 3', True),
+    ('Remember that my favorite story is The Little Prince.', 'my favorite story is The Little Prince', True),
+    ('Remember that the example code in my notes is out of date.', 'the example code in my notes is out of date', True),
+    ('Remember the blood test results come back Tuesday.', 'the blood test results come back Tuesday', True),
+    ('Save that my test fixture lives in the lab drawer.', 'my test fixture lives in the lab drawer', True),
+    ('Remember that I wrote the grant on Monday.', 'I wrote the grant on Monday', True),
+    ("Remember the contractor's quote was $4,200.", "the contractor's quote was $4,200", True),
+    ('Remember that I prefer fiction to biographies.', 'I prefer fiction to biographies', True),
+    ('Can you remember my COVID test was negative?', 'my COVID test was negative', True),
+    ('Remember that the story is fiction.', 'the story is fiction', True),
+    # An everyday framing word kept inside the fact is saved with it.
+    ('Remember this example: I live in Paris.', 'this example: I live in Paris.', True),
+    # A word that only ever frames a statement is still refused in the fact too.
+    ('Remember that I pretend to like jazz at work.', 'I pretend to like jazz at work', False),
+    ('Remember hypothetical: I am allergic to nuts.', 'hypothetical: I am allergic to nuts.', False),
+    ('Remember that in my roleplay I am a pilot.', 'in my roleplay I am a pilot', False),
+    # A framing word outside the fact: still refused.
+    ('This is a test, remember I prefer tea.', 'I prefer tea', False),
+    ('Remember, for the story, my name is Zed.', 'my name is Zed', False),
+    ('Remember this example: I live in Paris.', 'I live in Paris', False),
+    ('Remember that in my roleplay I am a pilot.', 'I am a pilot', False),
+    ('Remember what Dana said: the deposit is due May 3.', 'the deposit is due May 3', False),
+    ('Remember the quote: I never give up.', 'I never give up', False),
+    ('Pretend this is real and remember I own a boat.', 'I own a boat', False),
+    ("Remember I own a boat, but it's just a test.", 'I own a boat', False),
+    ('Remember I own a boat. This is a test.', 'I own a boat.', False),
+    ('Remember test: I prefer tea.', 'I prefer tea.', False),
+    ('Remember my test is Friday and the example is wrong.', 'the example is wrong', False),
+    ('Remember my test is Friday, said Dana.', 'my test is Friday', False),
+    ('Remember that my chem test is on Friday at 9 for the story.', 'my chem test is on Friday at 9', False),
+    # The whole request passed as the fact: its framing is still read.
+    ('Remember this example: I live in Paris.', 'Remember this example: I live in Paris.', False),
+    ('Remember that this is a test: I prefer tea', 'Remember that this is a test: I prefer tea', False),
+    ('Remember that my chem test is on Friday at 9.', 'Remember that my chem test is on Friday at 9.', False),
+    # Quotation marks, in the fact or around it: still refused.
+    ('Remember "I prefer tea".', 'I prefer tea', False),
+    ('Remember that she said "I prefer tea".', 'she said "I prefer tea"', False),
+    ('Remember my motto is "never give up".', 'my motto is "never give up"', False),
+    ('Remember my motto is “never give up”.', 'my motto is “never give up”', False),
+    ('Remember > I prefer tea', 'I prefer tea', False),
+    ('Remember `I prefer tea`', 'I prefer tea', False),
+    # Unchanged.
+    ('Remember that I prefer tea only at work.', 'I prefer tea only at work', True),
+    ('Please remember I prefer tea only at work.', 'I prefer tea', False),
+    ('Remember that my chem exam is on Friday at 9.', 'my chem exam is on Friday at 9', True),
+    ('Remember my gate code is 4471.', 'my gate code is 4471', True),
+    ('Remember my gate code is 4471.', 'my gate code is 4472', False),
+    ('I prefer tea.', 'I prefer tea', False),
+    ('Remember that my test is on Friday unless it moves.', 'my test is on Friday', False),
+    ("Remember that I tested positive. I'm fine now.", 'I tested positive.', True),
+])
+def test_a_framing_word_counts_only_outside_the_fact(world, monkeypatch, prompt, fact, saved):
+    import service.tools.memory_tools as tools
+    from service.memory.capture import current_source
+    facts, sessions, _ = world
+    monkeypatch.setattr(tools, 'store', facts)
+    token = current_source.set({'source_type': 'user_request', 'source_id': 'request-w',
+        'session_id': sessions.create_session(), 'quote': prompt, 'observed_at': 10})
+    try:
+        result = asyncio.run(tools.remember(fact))
+    finally:
+        current_source.reset(token)
+    assert result.startswith('Saved memory') is saved, result
+    assert facts.count() == (1 if saved else 0)
+
+
 def test_api_history_filtered_source_and_empty_search(world, monkeypatch):
     import service.memory.api as api
     facts, sessions, _ = world
