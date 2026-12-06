@@ -137,6 +137,30 @@ def test_nothing_on_disk_keeps_base(engine):
     assert _resolved()["fast"] == BASE
 
 
+def test_an_8gb_mac_with_base_and_e2b_moves_to_e2b_which_fits(engine, monkeypatch):
+    # Base Gemma E4B is on disk but this Mac's memory can't hold it; setup's own pick is E2B.
+    engine(BASE, owner="Jundot")
+    engine(catalog.GEMMA_E2B_MTP.id, owner="Jundot")
+    monkeypatch.setattr(hardware, "current_hardware", lambda: hardware.Hardware("Test chip", 8))
+    assert _resolved()["agent"] == catalog.GEMMA_E2B_MTP.id
+    assert catalog.recommend(8, [BASE, catalog.GEMMA_E2B_MTP.id])["use"] == catalog.GEMMA_E2B_MTP.id
+
+
+@pytest.mark.parametrize("ram, others", [
+    (8, ()),                                  # only base: nothing else to run
+    (8, (TUNED,)),                            # the tuned Gemma doesn't fit either
+    (16, (catalog.GEMMA_E2B_MTP.id,)),        # base fits this Mac
+    (16, (TUNED, catalog.GEMMA_E2B_MTP.id)),
+    (0, (catalog.GEMMA_E2B_MTP.id,)),         # unreadable memory claims nothing
+])
+def test_base_on_disk_stays_unless_it_cannot_fit_and_another_can(engine, monkeypatch, ram, others):
+    engine(BASE, owner="Jundot")
+    for model_id in others:
+        engine(model_id)
+    monkeypatch.setattr(hardware, "current_hardware", lambda: hardware.Hardware("Test chip", ram))
+    assert _resolved()["fast"] == BASE
+
+
 def test_the_persons_own_roles_are_never_changed(engine):
     engine(TUNED)
     assert _resolved({"roles": {"fast": BASE}})["fast"] == BASE

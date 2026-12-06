@@ -133,6 +133,7 @@ def _stranded_roles(config: dict, overlay: dict) -> dict:
     names base) is never moved; picking one role in Settings leaves the others resolving
     here. On an 8 GB Mac that holds only Gemma 4 E2B, they move to E2B the same way. The
     tuned Gemma wins when both are there, unless this Mac's memory can't hold it and E2B fits.
+    Base on disk is kept, unless this Mac's memory can't hold it and the one chosen fits.
     Nothing is written."""
     own = overlay.get("roles")
     own = own if isinstance(own, dict) else {}
@@ -159,7 +160,11 @@ def _stranded_roles(config: dict, overlay: dict) -> dict:
         if ram > 0:   # unreadable memory keeps the order above; a model that fits this Mac goes first
             tuned = tuple(sorted(tuned, key=lambda m: not catalog.fits_memory(catalog.by_id(m), ram)))
         use = next((m for m in tuned if m in found), None)
-        if base in found or use is None:
+        if use is None:
+            return config
+        # Base on disk stays, unless this Mac's memory can't hold it and `use` fits (setup's pick).
+        if base in found and (ram <= 0 or catalog.fits_memory(catalog.GEMMA_E4B_MTP, ram)
+                              or not catalog.fits_memory(catalog.by_id(use), ram)):
             return config
     except Exception:  # noqa: BLE001 — an unreadable folder is no reason to change roles
         return config
