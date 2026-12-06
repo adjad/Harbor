@@ -39,7 +39,7 @@ def log(tmp_path, monkeypatch):
 def _fresh_latch(monkeypatch):
     for name, value in (("_latched", False), ("_latched_at", None), ("_latch_saved", True),
                         ("_loaded", False), ("_scrubbed", None), ("_scrub_tried", False),
-                        ("_scrub_done", False)):
+                        ("_scrub_done", False), ("_checked", {})):
         monkeypatch.setattr(use_log, name, value)
 
 
@@ -720,7 +720,8 @@ def test_a_persons_own_mcp_servers_and_stray_ids_never_set_the_latch(log, monkey
 
 @pytest.mark.parametrize("servers", [
     {"google_workspace": {"command": "/Applications/Harbor.app/Contents/Resources/bin/uvx",
-                          "args": ["--from", "workspace-mcp==2.2.0", "workspace-mcp"]}},   # Harbor's own entry
+                          "args": ["--from", "workspace-mcp==2.2.0", "workspace-mcp"]}},   # Harbor's name, no
+    # credentials folder set: the helper's sign-in could be kept anywhere
     {"gw": {"command": "uvx", "args": ["workspace-mcp@latest", "--tool-tier", "core"]}},  # another name
     {"gw": {"command": "/opt/tools/workspace-mcp", "enabled": False}},
 ])
@@ -1414,3 +1415,165 @@ def test_workspace_note_on_a_packaged_build_never_says_brew(monkeypatch, tmp_pat
     assert "brew" not in plain and "Reinstall Harbor" in plain
     monkeypatch.setattr(google_workspace, "BUNDLED_UVX", None)        # a source checkout
     assert "brew install uv" in gmail_source._workspace_problem({"uvx": False})[0]
+
+
+# ---- review 4: Harbor's own helper entry alone is not a sign ----
+
+from service import google_workspace as _gw                     # noqa: E402
+
+_REAL_MCP_READ = _gw._read_file
+
+
+def _harbor_entry(monkeypatch, tmp_path):
+    """mcp.json as "Update settings" leaves it with no Google sign-in: Harbor's own entry,
+    written by the real enable() with an invented client."""
+    monkeypatch.setattr(_gw, "CONFIG_PATH", tmp_path / "home" / "mcp.json")
+    monkeypatch.setattr(_gw, "_read_file", _REAL_MCP_READ)
+    monkeypatch.setattr(_gw, "find_uvx", lambda: "/invented/bin/uvx")
+    monkeypatch.setattr(_gw, "_start_warm", lambda uvx: None)
+    got = asyncio.run(_gw.enable("cid-invented.apps.example", "secret-invented", ""))
+    assert got["ok"] is True and _gw.SERVER in _REAL_MCP_READ()["servers"]
+
+
+def test_harbor_entry_written_without_a_sign_in_sets_nothing(log, monkeypatch, tmp_path, real_presence):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from service.use_log_api import router
+    path, _ = _write_old(log, _plain_old_lines(), cut=False)
+    before = path.read_bytes()
+    _harbor_entry(monkeypatch, tmp_path)
+    assert use_log._google_present() is False
+    use_log.prune_now()
+    assert path.read_bytes() == before and not use_log._latched
+    assert not (log.parent / use_log.ANCHOR_FILE).exists()
+    app = FastAPI()
+    app.include_router(router)
+    assert TestClient(app).get("/use_log").json()["google_paused"] is False
+    assert path.read_bytes() == before
+    _answer(monkeypatch, "Answer: " + WEB_TEXT)
+    _ask(_client(), MSGS, conv="conv-entry")
+    [today] = [p for p in log.glob("use-*.jsonl") if p != path]
+    rows = [json.loads(x) for x in today.read_text().split("\n") if x.strip()]
+    assert [r["kind"] for r in rows] == ["exchange"] and rows[0]["reply"]["content"] == "Answer: " + WEB_TEXT
+    assert not use_log._latched
+
+
+def test_harbor_entry_and_the_helpers_folder_set_the_latch(log, monkeypatch, tmp_path, real_presence):
+    _harbor_entry(monkeypatch, tmp_path)
+    _gw.CREDENTIALS_DIR.mkdir(parents=True)                       # the helper started or signed in
+    use_log.prune_now()
+    assert use_log._latched and _state(log)["latched"] is True
+
+
+@pytest.mark.parametrize("servers", [
+    {"gw": {"command": "uvx", "args": ["workspace-mcp", "--tool-tier", "core"]}},   # added by the person
+    {"google_workspace": {"command": "uvx", "args": ["workspace-mcp"],                 # Harbor's name, but
+                          "env": {"WORKSPACE_MCP_CREDENTIALS_DIR": "/invented/elsewhere"}}},  # kept elsewhere
+    {"google_workspace": {"command": "uvx", "args": ["workspace-mcp"],
+                          "env": {"WORKSPACE_MCP_CREDENTIALS_DIR": "HARBOR", "WORKSPACE_MCP_STATELESS_MODE": "1"}}},
+])
+def test_a_helper_whose_sign_in_leaves_no_folder_still_sets_the_latch(log, monkeypatch, real_presence, servers):
+    servers = json.loads(json.dumps(servers).replace('"HARBOR"', json.dumps(str(_gw.CREDENTIALS_DIR))))
+    monkeypatch.setattr(_gw, "_read_file", lambda: {"servers": servers})
+    use_log.prune_now()
+    assert use_log._latched and _state(log)["latched"] is True
+
+
+# ---- review 4: lines another build appends after the scrub ----
+
+def _other_build_lines(tag):
+    """An exchange and its followup as a build without the latch writes them."""
+    ex = _ex("ob" + tag, "conv-ob", [{"role": "user", "content": MAIL_TEXT}],
+             {"content": ANSWER, "tool_calls": None})
+    fu = {"v": 1, "kind": "followup", "ref": "ob" + tag, "ts": 2, "conversation": "conv-ob",
+          "tool_results": [{"tool_call_id": "c1", "content": EVENT_TEXT, "error": False}],
+          "user_message": TASK_TEXT}
+    return "".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in (ex, fu))
+
+
+def _count_lines(path):
+    return [x for x in path.read_text().split("\n") if x.strip() and json.loads(x)["kind"] == "google"]
+
+
+def _latched_with_count_lines(log, monkeypatch):
+    """Latched and scrubbed, with count lines this build wrote today and on an older day."""
+    use_log.note_google_read()
+    _saved(log)
+    older, _ = _write_old(log, [{"v": 1, "kind": "google", "id": "g8", "ts": 1, "conversation": "old-c",
+                                 "model": "m", "endpoint": "local", "calls": ["view_emails"]}],
+                          days_ago=2, cut=False)
+    use_log.prune_now()
+    assert _state(log)["scrubbed"] == use_log.SCRUB_MARK
+    _answer(monkeypatch)
+    _ask(_client(), MSGS, conv="conv-c1")
+    _ask(_client(), MSGS, conv="conv-c2")
+    [today] = [p for p in log.glob("use-*.jsonl") if p != older]
+    assert len(_count_lines(today)) == 2
+    use_log.prune_now()                                           # both found clean
+    return today, older
+
+
+def _reads(monkeypatch):
+    calls = []
+    real = use_log._scrub_file
+    monkeypatch.setattr(use_log, "_scrub_file", lambda p: calls.append(p.name) or real(p))
+    return calls
+
+
+def test_lines_another_build_appends_while_latched_are_blanked_at_the_next_start(log, monkeypatch):
+    today, older = _latched_with_count_lines(log, monkeypatch)
+    kept = {p: _count_lines(p) for p in (today, older)}
+    for p in (today, older):
+        with open(p, "a", encoding="utf-8") as handle:
+            handle.write(_other_build_lines(p.stem))
+    assert not _clean(today.read_bytes()) and not _clean(older.read_bytes())
+    _fresh_latch(monkeypatch)                                     # a restart of this build
+    use_log.prune_now()
+    assert _clean(_raw(log))
+    for p in (today, older):
+        rows = [json.loads(x) for x in p.read_text().split("\n") if x.strip()]
+        assert {r["kind"] for r in rows} == {"google"}
+        assert _count_lines(p)[:len(kept[p])] == kept[p]           # this build's lines unchanged
+
+
+def test_a_start_with_no_changed_day_file_reads_none(log, monkeypatch):
+    _latched_with_count_lines(log, monkeypatch)
+    calls = _reads(monkeypatch)
+    _fresh_latch(monkeypatch)                                     # a restart
+    use_log.prune_now()
+    use_log.prune_now()                                           # and a settings read
+    assert calls == []
+
+
+def test_an_unreadable_changed_file_is_retried_and_the_others_still_cleaned(log, monkeypatch):
+    today, older = _latched_with_count_lines(log, monkeypatch)
+    for p in (today, older):
+        with open(p, "a", encoding="utf-8") as handle:
+            handle.write(_other_build_lines(p.stem))
+    real = use_log._scrub_file
+
+    def unreadable(path):
+        if path == older:
+            raise PermissionError("not readable (invented)")
+        return real(path)
+    monkeypatch.setattr(use_log, "_scrub_file", unreadable)
+    _fresh_latch(monkeypatch)
+    use_log.prune_now()
+    assert _clean(today.read_bytes()) and not _clean(older.read_bytes())
+    monkeypatch.setattr(use_log, "_scrub_file", real)
+    _fresh_latch(monkeypatch)                                     # the next start
+    use_log.prune_now()
+    assert _clean(_raw(log))
+
+
+def test_without_the_latch_the_clean_up_never_rewrites(log, monkeypatch):
+    path, _ = _write_old(log, _plain_old_lines(), cut=False)
+    use_log.prune_now()                                           # unlatched scrub: mark only
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(_other_build_lines("u"))
+    before = path.read_bytes()
+    calls = _reads(monkeypatch)
+    for _ in range(2):
+        _fresh_latch(monkeypatch)
+        use_log.prune_now()
+    assert calls == [] and path.read_bytes() == before and not use_log._latched

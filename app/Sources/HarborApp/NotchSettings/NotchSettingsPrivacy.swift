@@ -44,8 +44,8 @@ struct NotchSettingsPrivacy: View {
 
     static let useLogExplanation = UseLogCopy.explanation
     static let useLogPausedLabel = "On · paused on this Mac"
-    static let useLogPausedExplanation = "Paused: Harbor keeps what it reads from Google out of this log, and a "
-        + "Google account has been linked on this Mac, so only a count of exchanges is kept here. "
+    static let useLogPausedExplanation = "Paused: Harbor keeps what it reads from Google out of this log, and "
+        + "Google has been linked or set up on this Mac, so only a count of exchanges is kept here. "
         + "Disconnecting does not start it again."
 
     var body: some View {

@@ -18,7 +18,8 @@ Files (service.paths.MOE_DIR / "use-log", folder 0700, files 0600)
   the oldest files go first. Checked at service start, when the setting is read or
   switched (on or off), and on write at most every PRUNE_EVERY_S, so old days go
   even while nothing new is recorded.
-- ``google.json``: the Google latch (below) and the scrub mark. No content.
+- ``google.json``: the Google latch (below), the scrub mark and, while latched, the
+  size and modification time of each day file last found clean. No content.
 - Excluded from Time Machine once, when the folder is created (``tmutil
   addexclusion``, best effort). It is not under an iCloud-synced folder.
 - Outside this folder, in Harbor's data folder itself: ``.google-linked-once``
@@ -48,9 +49,9 @@ written; the engine key, headers and credentials are never read here.
              "calls": ["<name of a tool the reply called>", ...]}
 
 A followup is a second line that points at the exchange by id; lines are never
-rewritten (except once, by the scrub below). Tool results are read from the next
-request of the same conversation (it carries them); the next user message is
-noted by the Ask runner.
+rewritten (except by the scrub and, while latched, the clean-up below). Tool results
+are read from the next request of the same conversation (it carries them); the next
+user message is noted by the Ask runner.
 
 Nothing read from Google is kept (Google's Limited Use rules): the Google latch
 - Google data does not stay where it was read: it reaches later prompts through
@@ -69,18 +70,27 @@ Nothing read from Google is kept (Google's Limited Use rules): the Google latch
     until it is set, when it finds a sign that Google is or was linked on this Mac:
     ~/.moe/gmail.json exists (only a Google sign-in writes it, in Harbor or in a
     build sharing ~/.moe; "Disconnect & erase" deletes it unless the person's own
-    OAuth client is saved there); mcp.json sets up the Google tools helper
-    (Harbor's own "google_workspace" entry, or any server whose command or
-    arguments run ``workspace-mcp``); the helper's folder ~/.moe/google_workspace
-    or the Google Tasks folder ~/.moe/google_tasks exists (only a linked account
-    creates them, and an erase leaves the folders); Gmail rows are in Harbor's
-    mail caches; Google Tasks or Google Calendar rows are stored. A presence check
-    that fails keeps that one line's content out without setting the latch;
+    OAuth client is saved there); mcp.json has a server whose command or arguments
+    run ``workspace-mcp``, enabled or not, other than Harbor's own
+    "google_workspace" entry as Harbor writes it; the helper's folder
+    ~/.moe/google_workspace or the Google Tasks folder ~/.moe/google_tasks exists
+    (an erase leaves the folders); Gmail rows are in Harbor's mail caches; Google
+    Tasks or Google Calendar rows are stored. A presence check that fails keeps
+    that one line's content out without setting the latch;
   - by the one-time scrub below, when an older line shows a Google trace or an
     earlier version's google.json names any conversation.
-  A tool's result never sets it by itself: the helper's tools exist only while its
-  mcp.json entry does, which the presence check counts, and Harbor's own Calendar
-  and Tasks tools read their rows through the read points above.
+  Harbor's own helper entry alone is not a sign: Harbor writes it without any
+  Google sign-in (Settings > Google > Advanced > Google tools > "Update settings"
+  writes it whenever an OAuth client is available). Every build's entry tells the
+  helper (WORKSPACE_MCP_CREDENTIALS_DIR) to keep its sign-ins in
+  ~/.moe/google_workspace/credentials, and workspace-mcp writes a sign-in's file
+  there before it returns any Google data, so the helper's folder is the sign. An
+  entry under Harbor's name that points that setting elsewhere, or sets any other
+  workspace-mcp setting, counts like a server the person added.
+  A tool's result never sets it by itself: the helper's tools can return Google
+  data only after a sign-in, which the presence check counts (the folder, or a
+  server the person added), and Harbor's own Calendar and Tasks tools read their
+  rows through the read points above.
 - Harbor never clears it: not by disconnecting or "Disconnect & erase", not by
   deleting the log's history, not by switching the log off and on. It is in
   memory at once and saved, from a background thread and never on the event
@@ -120,21 +130,43 @@ by the writer before its first write of a process)
   itself), and the scrub is tried again at the next service start or settings
   read, never at every write.
 
+The clean-up while latched (_clean_later_lines; run by prune_now after the scrub, so
+at service start and on the settings read and switch, never at every write and never
+on the event loop)
+- A build that shares this data folder and does not know the latch (an older or
+  downgraded build) appends full lines to the same day files. Every day file whose
+  modification time or size changed since it was last found clean is rewritten the
+  same way as by the scrub (_scrub_file: a file holding only count lines is left
+  as it is); google.json keeps each clean file's time and size ("checked"), so a
+  start with no changed file reads none. A file that can't be read or rewritten is
+  not marked clean and is tried again at the next check; the others go on.
+- Not latched: it does nothing.
+
 Limits
 - The rule is only as complete as its triggers. Google data that reaches the log
   before any trigger fires would be kept: an account linked by another app sharing
   gmail.json is seen at the next write's presence check; a Google read through a
   path that none of the read points or the presence check covers would not set it.
 - A Mac where Google was linked and fully erased before this build, with no sign
-  left (no gmail.json, because no own OAuth client was saved; the helper's
-  mcp.json entry disabled; no ~/.moe/google_workspace or ~/.moe/google_tasks
-  folder, because the helper never wrote a sign-in and Tasks never synced), and no
+  left (no gmail.json, because no own OAuth client was saved; no server the person
+  added that runs workspace-mcp; no ~/.moe/google_workspace or ~/.moe/google_tasks
+  folder, because the helper never started and Tasks never synced), and no
   trace in its older lines, is not latched: its older lines and later lines keep
   their content. The Keychain is never read here.
 - If neither copy of the latch is ever saved (a full disk), or both are removed
   (the use-log folder and ``.google-linked-once``, or a restore of a backup made
   before the link) and none of the presence check's signs is left, the latch is
   lost.
+- The helper's folder is not proof of a sign-in: workspace-mcp creates its
+  credentials folder when it starts (a permission check), so once the helper has
+  started under Harbor's entry, also after "Update settings" with no sign-in, the
+  folder sets the latch. Harbor's own entry no longer does so by itself (a helper
+  that never started, or an entry left by an earlier build whose helper never ran).
+  The helper's other settings are read from the entry only: one set in Harbor's own
+  environment and inherited by the helper (a store with no files) is not seen.
+- Lines another build appends while latched stay until the next service start or
+  settings read. Day files this build appended its own count lines to since the last
+  check are read once at that check (count lines only, nothing rewritten).
 - An earlier "google" line keeps its called-tool names when they have a tool
   name's shape; a hand-written word of that shape would stay.
 - The scrub rewrites the day files in place (a new file, then rename); the old
@@ -197,6 +229,7 @@ _loaded = False                       # google.json read
 _scrubbed: Any = None                 # the scrub mark google.json holds
 _scrub_tried = False                  # the writer tries the scrub once per process
 _scrub_done = False
+_checked: dict = {}                   # day file name -> [mtime_ns, size] when last found clean
 
 # The Google tools helper's tools in older lines. Harbor's own mcp.json entry
 # (google_workspace.SERVER, "google_workspace" in every build) registers each tool as
@@ -345,8 +378,9 @@ def _prune(now: float) -> None:
 
 def prune_now() -> None:
     """Apply the age and size caps now, whether or not the log is on (service start,
-    the setting read or switched), check for Google (the latch), and run or retry the
-    one-time scrub. Blocking file work: call it off the event loop. Creates the folder
+    the setting read or switched), check for Google (the latch), run or retry the
+    one-time scrub and, while latched, clean lines appended since
+    (_clean_later_lines). Blocking file work: call it off the event loop. Creates the folder
     only to save the latch; never raises."""
     try:
         with _lock:
@@ -360,6 +394,7 @@ def prune_now() -> None:
     except Exception as exc:  # noqa: BLE001 - checked again at the next write
         log.debug("use log google check skipped: %s", exc)
     scrub_google_once(retry=True)
+    _clean_later_lines()
 
 
 # ---- Google: the latch ----
@@ -400,12 +435,15 @@ def _load() -> None:
     object or holds an odd value (fail closed), and so is an earlier version's
     google.json that names any conversation. Unless both are present and well formed,
     both are written again at the next save. Never clears the latch."""
-    global _loaded, _latched_at, _scrubbed, _latch_saved
+    global _loaded, _latched_at, _scrubbed, _latch_saved, _checked
     if _loaded:
         return
     state_here, state = _read_state(_google_path())
     if state is not None:
         _scrubbed = state.get("scrubbed")
+        checked = state.get("checked")
+        _checked = {k: v for k, v in (checked.items() if isinstance(checked, dict) else ())
+                    if isinstance(v, list)}
     state_says = state_here and (state is None or state.get("latched", False) is not False
                                  or state.get("conversations", []) != [])
     anchor_here, anchor = _read_state(_anchor_path())
@@ -459,6 +497,8 @@ def _save(*, scrubbed: bool = False) -> None:
         data = {"latched": saved, "latched_at": _latched_at if saved else None}
         if _scrubbed is not None:
             data["scrubbed"] = _scrubbed
+        if saved and _checked:
+            data["checked"] = _checked
         from service.paths import private_write_bytes
         if saved:
             private_write_bytes(_anchor_path(), json.dumps({"latched_at": _latched_at}).encode())
@@ -508,15 +548,30 @@ def _text(value: Any) -> str:
         return str(value)
 
 
+def _signs_in_under_harbor(google_workspace: Any, entry: dict) -> bool:
+    """Harbor's own helper entry as every build writes it: the helper keeps its sign-ins
+    in Harbor's credentials folder (WORKSPACE_MCP_CREDENTIALS_DIR), and no other
+    workspace-mcp setting could move them elsewhere (another store, no files at all)."""
+    env = entry.get("env") if isinstance(entry.get("env"), dict) else {}
+    where = env.get("WORKSPACE_MCP_CREDENTIALS_DIR")
+    if not isinstance(where, str) or Path(where).expanduser() != Path(google_workspace.CREDENTIALS_DIR):
+        return False
+    return not any(str(key).startswith(("WORKSPACE_MCP_", "GOOGLE_MCP_"))
+                   for key in env if key != "WORKSPACE_MCP_CREDENTIALS_DIR")
+
+
 def _helper_in_mcp_json(google_workspace: Any) -> bool:
-    """mcp.json sets up the Google tools helper: Harbor's own entry, or any server whose
-    command or an argument runs workspace-mcp (a path, or pinned with == or @)."""
+    """mcp.json sets up the Google tools helper where its sign-in would leave no other
+    sign: any server whose command or an argument runs workspace-mcp (a path, or pinned
+    with == or @). Harbor's own entry does not count while it keeps the helper's
+    sign-ins in Harbor's folder: Harbor writes it without any sign-in ("Update
+    settings"), and the folder is a sign on its own."""
     servers = google_workspace._read_file().get("servers")
     for name, entry in (servers.items() if isinstance(servers, dict) else ()):
         if not isinstance(entry, dict):
             continue
-        if name == google_workspace.SERVER:
-            return True
+        if name == google_workspace.SERVER and _signs_in_under_harbor(google_workspace, entry):
+            continue
         args = entry.get("args") if isinstance(entry.get("args"), list) else []
         for word in (entry.get("command"), *args):
             if Path(str(word or "")).name.split("@")[0].split("==")[0] == "workspace-mcp":
@@ -541,7 +596,8 @@ def _google_present() -> bool | None:
     Google tools helper, the helper's folder or the Google Tasks folder exists (only a
     linked account creates them; an erase empties them but leaves the folders), Gmail
     rows are in Harbor's mail caches, or Google Tasks or Google Calendar rows are
-    stored. None when it can't tell. Blocking reads: off the event loop."""
+    stored. Harbor's own mcp.json entry alone is not a sign (_helper_in_mcp_json). None
+    when it can't tell. Blocking reads: off the event loop."""
     try:
         from service import gmail_source, google_tasks_source, google_workspace
         if os.path.lexists(gmail_source.CONFIG_PATH):
@@ -649,12 +705,12 @@ def _google_trace(rec: dict, calls: dict) -> bool:
                if not name.lower().startswith("mcp_") and _ROW_TOOLS.search(name))
 
 
-def _scrub_file(path: Path) -> None:
+def _scrub_file(path: Path) -> int | None:
     """With the latch set, rewrite one day file (a new file, then rename) when anything
     changes: each exchange line and earlier "google" line becomes a "google" line
     rebuilt by _marker; every other line goes, a line that is not a JSON object too;
     blank lines stay. Splits on "\\n" only: a raw U+2028 inside a string is part of its
-    line."""
+    line. Returns the bytes written, or None when nothing changed."""
     raw = path.read_bytes().decode("utf-8", errors="replace")
     out, changed = [], False
     for line in raw.split("\n"):
@@ -668,9 +724,51 @@ def _scrub_file(path: Path) -> None:
             changed = changed or count != line
         else:
             changed = True                         # not a count line: may hold old text
-    if changed:
-        from service.paths import private_write_bytes
-        private_write_bytes(path, "\n".join(out).encode("utf-8"))
+    if not changed:
+        return None
+    from service.paths import private_write_bytes
+    data = "\n".join(out).encode("utf-8")
+    private_write_bytes(path, data)
+    return len(data)
+
+
+def _clean_later_lines() -> None:
+    """While latched, after the first-run scrub: rewrite (_scrub_file) any day file that
+    holds a line other than a count line, such as one a build sharing this data folder
+    without the latch appended (an older or downgraded build). Only day files whose
+    modification time or size changed since they were last found clean ("checked" in
+    google.json) are read, so a start with no changed file reads none. A file that
+    can't be read or rewritten is not marked clean, so the next check tries it again;
+    the others go on. Blocking file work: prune_now only, off the event loop; never
+    raises."""
+    global _checked
+    if not _scrub_done or not google_latched():
+        return
+    try:
+        with _lock:
+            with _google_lock:
+                _load()
+            clean: dict = {}
+            for path in _files():
+                try:
+                    info = path.stat()
+                    mark = [info.st_mtime_ns, info.st_size]
+                    if _checked.get(path.name) != mark:
+                        written = _scrub_file(path)
+                        if written is not None:
+                            info = path.stat()
+                            # A line appended after the rewrite keeps it unmarked.
+                            mark = [info.st_mtime_ns, info.st_size] if info.st_size == written else None
+                except OSError as exc:
+                    log.debug("use log clean-up of a day file failed: %s", exc)
+                    continue
+                if mark is not None:
+                    clean[path.name] = mark
+            if clean != _checked:
+                _checked = clean
+                _save()
+    except Exception as exc:  # noqa: BLE001 - tried again at the next check
+        log.debug("use log clean-up skipped: %s", exc)
 
 
 def _traces_in(files: list[Path]) -> tuple[bool, bool]:
