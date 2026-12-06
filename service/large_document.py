@@ -116,10 +116,13 @@ class PassBudget:
 
     `deadline` is when the passes must be done (a caller keeps the answer's own time
     after it). `pass_s` is the measured time of the last pass, so later passes, in this
-    document or the next, are planned from how fast this Mac really is."""
+    document or the next, are planned from how fast this Mac really is. `waited_s` is
+    the time the pass in progress spent queued behind another call on the engine (the
+    chat callback adds to it), which says nothing about how fast the Mac reads."""
     left: int = MAX_PASSES
     deadline: float = field(default_factory=lambda: time.monotonic() + 120.0)
     pass_s: float | None = None
+    waited_s: float = 0.0
 
     def available(self) -> bool:
         return self.left > 0 and time.monotonic() < self.deadline
@@ -698,12 +701,13 @@ async def read_in_parts(text: str, name: str, question: str | None, budget: int,
             break
         passes.left -= 1
         began = time.monotonic()
+        passes.waited_s = 0.0
         try:
             reply = await chat(_notes_request(question, name, text[start:end], index, len(plan),
                                               _where(text, start, end)), NOTE_TOKENS)
         except (TimeoutError, asyncio.TimeoutError):
             break
-        passes.pass_s = time.monotonic() - began
+        passes.pass_s = max(0.0, time.monotonic() - began - passes.waited_s)
         if reply.strip():
             notes.append(f"[Part {index} of {len(plan)}]\n{reply.strip()}")
             done += 1

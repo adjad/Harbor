@@ -601,6 +601,10 @@ def _scan_limit() -> int:
     return MAX_SCANNED_PAGES
 
 
+# The notes passes' budget while one of its chat calls runs, so local_chat can report its engine wait.
+_pass_budget: contextvars.ContextVar = contextvars.ContextVar("documents_pass_budget", default=None)
+
+
 async def local_chat(client, model: str, messages: list[dict], max_tokens: int, deadline: float) -> str:
     """One no-tools, thinking-off call on the local model; the reply text, think blocks removed.
 
@@ -614,6 +618,9 @@ async def local_chat(client, model: str, messages: list[dict], max_tokens: int, 
     try:
         from service import debug_capture
         waited = await vision.wait_for_engine(client, model, deadline)
+        counting = _pass_budget.get()
+        if counting is not None:
+            counting.waited_s += waited      # queued behind another call: not this Mac's pass speed
         from service.inference.power_tier import CHAT, power_tier
         with power_tier(CHAT):
             response = await vision.timed_call(
@@ -702,7 +709,11 @@ async def answer_request(prompt: str, document: dict, *, client=None, model: str
 
     async def chat(messages: list[dict], max_tokens: int) -> str:
         # A notes pass ends by the passes' own deadline, so it can never eat the answer's reserve.
-        return await local_chat(client, model, messages, max_tokens, passes.deadline)
+        token = _pass_budget.set(passes)
+        try:
+            return await local_chat(client, model, messages, max_tokens, passes.deadline)
+        finally:
+            _pass_budget.reset(token)
     idle.begin_foreground()               # one gate across the notes and the answer
     try:
         condensed = await large_document.condense(
