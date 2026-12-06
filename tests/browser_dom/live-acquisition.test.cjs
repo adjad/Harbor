@@ -326,3 +326,18 @@ test('a secret the collector already redacted is counted once, a missed one stil
   assert.equal(tampered.coverage.redaction_kinds.assignment, inPage.assignment + 1);
   assert.equal(tampered.coverage.redactions, result.coverage.redactions + 1);
 });
+
+test('a secret the trusted pass redacts in the title is counted', () => {
+  const fx = {url: 'https://count.invalid/', title: 'Count', body: {tag: 'body', children: [
+    {tag: 'p', children: ['Due Friday.']}]}};
+  const {result} = run(fx);
+  const {document, window} = D.build(fx);
+  const data = JSON.parse(L.collect(document, window));
+  data.title = 'Reset password: SENTINELpass1';
+  const s = session();
+  const ctx = JSON.stringify(context(fx));
+  const tampered = s.live.capture(s.live.issueGrant(ctx), JSON.stringify(data), ctx);
+  assert.ok(!JSON.stringify(tampered).includes('SENTINEL'));
+  assert.equal(tampered.coverage.redaction_kinds.assignment, 1);
+  assert.equal(tampered.coverage.redactions, result.coverage.redactions + 1);
+});
