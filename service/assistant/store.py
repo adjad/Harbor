@@ -923,6 +923,23 @@ class AssistantStore:
                                               (row["id"],)).rowcount
             return count
 
+    # Errors earlier builds wrote, with no status, for a create whose Calendar save may
+    # already have run: the app was interrupted, the save returned no identity, or the save
+    # threw (today's receipt reads every one of these as unknown). A capture retries a
+    # "failed" create under a new generation (outbox._request), so these must never read
+    # as failed: the event may exist, and a retry could add it twice.
+    _UNCERTAIN_LEGACY_CREATE = ("Harbor was interrupted; native Calendar outcome is unknown",
+                                "Wisp was interrupted; native Calendar outcome is unknown",
+                                "Calendar saved but returned no identity; check before retrying")
+    _UNCERTAIN_LEGACY_CREATE_PREFIX = "Calendar save failed:"
+
+    @classmethod
+    def _uncertain_legacy_create(cls, kind, result: dict) -> bool:
+        error = result.get("error")
+        return (result.get("ok") is False and isinstance(error, str)
+                and (error in cls._UNCERTAIN_LEGACY_CREATE
+                     or (kind == "create_calendar_event" and error.startswith(cls._UNCERTAIN_LEGACY_CREATE_PREFIX))))
+
     def _migrate_calendar_results(self) -> None:
         # Prior versions wrote ok/error without a status. Only upgrade terminal
         # results whose strict types and consistency prove their meaning. Keep
@@ -932,10 +949,15 @@ class AssistantStore:
                 continue
             try:
                 result = json.loads(row["result"])
-                if not isinstance(result, dict) or "status" in result:
+                if not isinstance(result, dict):
                     continue
+                if "status" in result:
+                    # An earlier run of this migration read one of these as failed: correct it.
+                    if not (result["status"] == "failed" and self._uncertain_legacy_create(row["kind"], result)):
+                        continue
+                    result = {k: v for k, v in result.items() if k != "status"}
                 status = "succeeded" if result.get("ok") is True else "failed"
-                if result.get("ok") is False and result.get("error") == "Harbor was interrupted; native Calendar outcome is unknown":
+                if self._uncertain_legacy_create(row["kind"], result):
                     status = "unknown"
                 candidate = {**result, "status": status}
                 canonical = self.calendar_result(row["kind"], candidate)
