@@ -36,7 +36,8 @@ struct NotchSettingsPrivacySources: View {
         + "URL's query string, which can carry search text or sign-in links."
 
     static let mailReadLine = "Reads your Sent mail and Mail's Primary, Transactions and Updates from the last "
-        + "90 days, on this Mac, while you're idle. Never spam, trash, archive or promotions."
+        + "90 days, on this Mac, while you're idle. Never spam, trash or archive. Promotions are skipped "
+        + "unless they name a bill, renewal or appointment, and those are read last."
 
     static let attachmentLine = "Lets Harbor find a file by what's inside it. Reading happens on this Mac "
         + "without the model, and the text is kept for 30 days."
