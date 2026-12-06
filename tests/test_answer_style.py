@@ -224,7 +224,7 @@ def test_a_complaint_does_not_replace_an_earlier_instruction_in_the_chat():
     ("No, you always give short answers to me", {"detail": "short"}, ["keep answers short"]),
     ("You're always so brief", {}, []),
     ("You always give answers that are too short", {"detail": "short"}, ["keep answers short"]),
-    ("Stop giving me short answers", {}, ["keep answers short"]),
+    ("Stop giving me short answers", {}, []),
     ("You're always so gentle", {"tone": "gentle"}, ["be gentle"]),
     ("You always give short answers, so keep it that way", {"detail": "short"}, ["keep answers short"]),
     ("I want short answers, you always give long ones", {"detail": "short"}, ["keep answers short"]),
@@ -246,6 +246,100 @@ def test_a_complaint_does_not_replace_an_earlier_instruction_in_the_chat():
     ("You always give me short answers every time. Perfect.", {"detail": "short"}, ["keep answers short"]),
 ])
 def test_requests_and_mixed_messages_near_a_description_keep_their_result(text, patch, carried):
+    assert A.standing_style(text) == patch
+    assert A.session_style_instructions([text]) == carried
+
+
+# "Stop giving short answers" asks for the opposite of short: a style word right
+# after stop / quit / avoid / no (more) / enough with names no style.
+_REVERSED_STYLES = [
+    "From now on, stop giving short answers",
+    "No more short answers from now on",
+    "From now on avoid short answers",
+    "From now on no short answers",
+    "Stop giving me short answers from now on",
+    "Going forward, stop giving me such short replies",
+    "I want no short answers from now on",
+    "From now on, stop giving detailed answers",
+    "From now on avoid giving detailed answers",
+    "No more detailed answers from now on",
+    "from now on stop being so direct",
+    "Stop being so direct",
+    "Stop being so blunt from now on",
+    "From now on no more direct answers",
+    "From now on stop being so gentle",
+    # The style phrase starts at a verb before the reversal.
+    "From now on give me no detailed answers",
+    "give me no more short replies",
+    "Always give me no short answers",
+    "reply with no blunt answers",
+    "From now on reply with no blunt answers",
+    # Two style words joined after one reversal are both dropped.
+    "From now on, stop being so blunt and direct",
+    "Stop being so short and terse from now on",
+    "From now on no short or detailed answers",
+]
+
+
+@pytest.mark.parametrize("text", _REVERSED_STYLES)
+def test_a_reversed_style_is_not_saved_or_carried(text):
+    assert A.standing_style(text) == {}
+    assert A.session_style_instructions([text]) == []
+
+
+@pytest.mark.parametrize("text", _REVERSED_STYLES[:3] + [
+    "from now on stop being so direct", "From now on give me no detailed answers",
+    "Always give me no short answers", "From now on reply with no blunt answers"])
+def test_apply_for_turn_saves_nothing_for_a_reversed_style(isolated_profile, text):
+    assert A.apply_for_turn(text, []) == ""
+    assert not isolated_profile.exists()
+
+
+# Everything around the reversed shape keeps its result: a vice after the
+# reversal ("stop being so wordy"), a word that is not a style ("stop being so
+# harsh, be gentler"), "no" with a comma or before another axis, a new style
+# after the reversed one ("stop being so direct, be gentle").
+@pytest.mark.parametrize("text,patch,carried", [
+    ("Stop being so wordy", {"detail": "short"}, ["keep answers short"]),
+    ("From now on stop being so wordy", {"detail": "short"}, ["keep answers short"]),
+    ("Stop being too wordy", {}, ["keep answers short"]),
+    ("From now on stop being too wordy", {"detail": "short"}, ["keep answers short"]),
+    ("From now on avoid being so wordy", {"detail": "short"}, ["keep answers short"]),
+    ("From now on stop rambling and be brief", {"detail": "short"}, ["keep answers short"]),
+    ("From now on stop being so harsh, be gentler", {"tone": "gentle"}, ["be gentle"]),
+    ("From now on stop being so harsh and be more gentle", {"tone": "gentle"}, ["be gentle"]),
+    ("Stop being so brief, be thorough from now on", {"detail": "thorough"}, ["give fuller, more detailed answers"]),
+    ("Stop being so short with me, be more detailed from now on", {"detail": "thorough"},
+     ["give fuller, more detailed answers"]),
+    ("No, keep answers short from now on", {"detail": "short"}, ["keep answers short"]),
+    ("No keep answers short from now on", {"detail": "short"}, ["keep answers short"]),
+    ("From now on no be brief", {"detail": "short"}, ["keep answers short"]),
+    ("No, more detail from now on", {"detail": "thorough"}, ["give fuller, more detailed answers"]),
+    ("Stop, always give me short answers", {"detail": "short"}, ["keep answers short"]),
+    ("No more lists and keep it short from now on", {"detail": "short"},
+     ["no lists or bullet points", "keep answers short"]),
+    ("No lists and keep it short from now on", {"detail": "short"},
+     ["no lists or bullet points", "keep answers short"]),
+    ("No emojis and be brief from now on", {"detail": "short"}, ["no emoji", "keep answers short"]),
+    ("always no fluff", {"tone": "direct"}, ["be direct"]),
+    ("From now on, avoid the fluff and be direct", {"tone": "direct"}, ["be direct"]),
+    ("Always give short answers, no long ones", {"detail": "short"}, ["keep answers short"]),
+    ("Stop the long answers, give me short ones from now on", {"detail": "short"}, ["keep answers short"]),
+    ("No more rambling, short answers from now on", {"detail": "short"}, ["keep answers short"]),
+    ("From now on avoid long answers and be brief", {"detail": "short"}, ["keep answers short"]),
+    ("Never stop giving short answers", {}, []),
+    ("Stop using lists", {}, ["no lists or bullet points"]),
+    ("Stop giving short answers, be more direct from now on", {"tone": "direct"}, ["be direct"]),
+    ("Stop giving me short answers, give me detailed ones from now on", {"detail": "thorough"},
+     ["give fuller, more detailed answers"]),
+    ("No more detail, from now on keep it short", {"detail": "short"}, ["keep answers short"]),
+    ("Stop being so direct, be gentle from now on", {"tone": "gentle"}, ["be gentle"]),
+    ("Stop being so direct and be gentle from now on", {"tone": "gentle"}, ["be gentle"]),
+    ("From now on stop being so gentle, be direct", {"tone": "direct"}, ["be direct"]),
+    ("From now on be gentle, no blunt answers", {"tone": "gentle"}, ["be gentle"]),
+    ("From now on be brief, no more detailed answers", {"detail": "short"}, ["keep answers short"]),
+])
+def test_phrasings_near_a_reversed_style_keep_their_result(text, patch, carried):
     assert A.standing_style(text) == patch
     assert A.session_style_instructions([text]) == carried
 

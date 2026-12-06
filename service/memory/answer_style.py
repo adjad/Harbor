@@ -130,6 +130,31 @@ _TONE = {
 }
 # Negated or reversed ("don't be so brief", "not too short") names no style.
 _NEGATED_BEFORE = re.compile(r"(?:\bnot|n't|\bnever|\bno longer)\s+(?:\w+\s+){0,2}$")
+# "Stop giving short answers", "no more detailed replies", "avoid being so
+# direct": the style word right after the reversal is the thing to drop, and so
+# is one joined to it ("stop being so blunt and direct"). Only a style word
+# counts there, so "stop being so wordy" still asks for short and "stop being
+# so harsh, be gentler" still asks for gentle.
+_STYLE_WORD = (
+    r"(?:short|shorter|brief|briefer|concise|succinct|terse|detail|detailed|thorough|in-?depth|depth|"
+    r"longer|comprehensive|fuller|full|complete|direct|blunt|gentle|gentler|gently|softer|calmer|kinder|"
+    r"upbeat|energetic|enthusiastic|peppy)\b")
+_INTENSIFIER = r"(?:(?:the|such|so|these|those|your|any|more|really|very|too|overly|super)\s+)*"
+_REVERSED = re.compile(
+    r"\b(?:stop|quit|avoid(?:ing)?|no more|no|enough with)\s+"
+    r"(?:(?:giving|being|using|writing|with)\s+)?(?:(?:me|us)\s+)?"
+    rf"{_INTENSIFIER}{_STYLE_WORD}(?:,?\s+(?:and|or|nor)\s+{_INTENSIFIER}{_STYLE_WORD})*")
+_STYLE_WORD_RE = re.compile(r"\b" + _STYLE_WORD)
+
+
+def _reversed(clause: str, match: re.Match) -> bool:
+    """A reversal phrase overlaps the style match and no style word follows it
+    inside the match: "give me no detailed answers" and "stop giving short"
+    are reversed; in "stop being so direct, be gentle" the gentle match runs
+    on past the reversal to its own style word, so it still counts."""
+    return any(r.start() < match.end() and match.start() < r.end()
+               and not _STYLE_WORD_RE.search(clause, r.end(), match.end())
+               for r in _REVERSED.finditer(clause))
 
 
 def _axis_hits(clause: str, table: dict[str, list[re.Pattern]]) -> set[str]:
@@ -137,7 +162,7 @@ def _axis_hits(clause: str, table: dict[str, list[re.Pattern]]) -> set[str]:
     for value, patterns in table.items():
         for pattern in patterns:
             match = pattern.search(clause)
-            if match and not _NEGATED_BEFORE.search(clause[:match.start()]):
+            if match and not _NEGATED_BEFORE.search(clause[:match.start()]) and not _reversed(clause, match):
                 hits.add(value)
                 break
     return hits
