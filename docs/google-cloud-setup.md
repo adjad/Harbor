@@ -101,7 +101,7 @@ documentation, not from Harbor's code.
      groups them and the grouping changes)*.
    - `.../auth/tasks` (Google Tasks API, "Create, edit, organize, and delete all your tasks"), listed
      under **sensitive** scopes. Accounts that signed in before Harbor asked for it read their tasks
-     with `tasks.readonly` and show "Reconnect to add Google Tasks" under Settings ▸ Google until they
+     with `tasks.readonly` and show "Reconnect to add Google Tasks" under Settings ▸ Privacy (Google) until they
      sign in again.
    - If a scope doesn't appear, use **Manually add scopes** at the bottom of the panel. Paste the URLs
      from the table, one per line, then click **Add to table**.
@@ -232,9 +232,10 @@ confirmed. Anything else is listed as "Not confirmed erased".
   history. Delete those chats separately.
 - **The "Learn from my use" log** (`~/.moe/use-log`). While it is on, it keeps Ask requests and what
   Harbor read to answer them, for up to 90 days. Once the tester's Google account is linked, though,
-  it keeps no content on that Mac: each answer leaves only a count line (its time, ids, the model and
-  the names of the tools it used), and that does not start again after Disconnect & erase. The first
-  run of this version also blanks the content of lines already in the log. Its limits are in
+  it keeps no content on that Mac: each answer leaves only a count line (its time, ids, the model, the
+  engine and the names of the tools it used), and that does not start again after Disconnect & erase.
+  The first run of this version also blanks the content of lines already in the log, once, on a Mac
+  where Google is linked or shows signs it was; on any other Mac no older line is changed. Its limits are in
   [PRIVACY.md](../PRIVACY.md#learn-from-my-use). Turn it off or delete it in
   Settings ▸ Advanced ▸ Privacy and data.
 - **The action log** (`~/.moe/audit.jsonl`), which records each action Harbor took, such as a Google Task

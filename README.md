@@ -181,10 +181,11 @@ The full policy is [PRIVACY.md](PRIVACY.md). In short:
   not say it). Harbor keeps a private log on the Mac of your Ask requests answered by its own
   model and of what it read to answer them, which can include other people's mail and messages,
   for 90 days. Once a Google account has been linked on the Mac, Harbor stops keeping prompts and
-  answers in it and keeps only a count line per exchange (time, ids, model and tool names). That
-  does not start again after you disconnect Google, because what Harbor learned from Google stays
-  in its memory and can ride in later prompts. The first run of this version also empties the
-  content of older lines on a Mac with Google linked. None of this is in 0.1.10, which keeps Google
+  answers in it and keeps only a count line per exchange (time, ids, model, engine and tool names).
+  That does not start again after you disconnect Google, because what Harbor learned from Google
+  stays in its memory and can ride in later prompts. The first run of this version also empties
+  the content of older lines, once, on a Mac with Google linked (or showing signs it was); on any
+  other Mac no older line is changed. None of this is in 0.1.10, which keeps Google
   results in the log. The limits are in [PRIVACY.md](PRIVACY.md#learn-from-my-use). Nothing is trained on the log,
   nothing in it is sent anywhere, and it is not used to train any model shared with anyone else.
   Turn it off in Settings › Advanced › Privacy and data.

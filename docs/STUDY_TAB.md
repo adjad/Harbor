@@ -415,7 +415,7 @@ The selection (caps, more-counts, the Day's dedupe) is pure code in `NotchDay.sw
 ## Drive
 
 Study can add a Google Doc or Slides file as a source (kind `drive`), read-only, through the
-Google sign-in Harbor already has (Settings ▸ Google). No new sign-in or scope is asked for: the
+Google sign-in Harbor already has (Settings › Privacy (Google)). No new sign-in or scope is asked for: the
 account needs `drive.readonly`, which the Workspace consent already requests.
 
 - Account: the one the student chose in the Drive picker (saved in `study.db` meta

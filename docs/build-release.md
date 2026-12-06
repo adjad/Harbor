@@ -443,11 +443,11 @@ be published:
   build (a release candidate), and `release`, `release-ad-hoc`, `notarize-dry-run`, `qa-assemble` and
   `verify`, refuse it with:
   `--with-whatsapp is for preview builds only. A release build never includes WhatsApp, because WhatsApp's terms may not allow its automated sending.`
-  `--dry-run` refuses it the same way for `release`, `release-ad-hoc`, `notarize-dry-run` and
-  `verify` (same message, exit 1, no plan printed), so a dry run never reads as an approval. It
-  does not cover everything the real command does: `all --with-whatsapp --dry-run` still prints a
-  plan and exits 0, because the real `all` refuses only on a clean tree, which a dry run does not
-  check, and `qa-assemble --dry-run` is not checked for the flag.
+  `--dry-run` refuses it the same way for every command except `all` and `preview` (same message,
+  exit 1, no plan printed), `qa-assemble` included, so a dry run never reads as an approval. For
+  `all` and `preview` a dry run prints a plan and exits 0 with the flag: it does not check the tree,
+  so `all --with-whatsapp --dry-run` on a clean tree still prints a plan, while the real clean
+  `all` refuses it in `metadata()`.
 - `release`, `release-ad-hoc` and `notarize-dry-run` also refuse a candidate whose `build-info` does not
   record WhatsApp as off:
   `Release candidate must record WhatsApp as off; rebuild without --with-whatsapp`.

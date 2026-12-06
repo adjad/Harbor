@@ -93,7 +93,8 @@ disk image whose key is in your Keychain. Without the vault, the data is protect
 encryption (FileVault), if it is on.
 
 **Backups.** `~/.moe` is included in Time Machine backups, except the "Learn from my use" log,
-which Harbor excludes. Copies in old backups stay until the backups are deleted.
+which Harbor excludes (the one-line file `~/.moe/.google-linked-once` that keeps its Google pause is
+not excluded; it holds only a time). Copies in old backups stay until the backups are deleted.
 
 **How long things are kept.** Harbor keeps most things until you delete them. These have limits:
 
@@ -133,20 +134,24 @@ content.
 
 **Once you link a Google account, the log stops keeping what you say.** (Not yet released: 0.1.10
 keeps what Harbor read from Google in this log.) From the moment a Google account is linked on
-your Mac, Harbor keeps only one short count line per exchange in this log, whether the log is on
-or off and whichever Ask conversation it is. The line holds the time, a random id, the
-conversation's id, the model's name and the names of the tools the answer called. It holds no
+your Mac, Harbor keeps only one short count line per exchange in this log, whichever Ask
+conversation it is. The line holds the time, a random id, the conversation's id, the model's name,
+the engine's name (always `local`) and the names of the tools the answer called. It holds no
 question, answer, instruction, tool input or result. This is so that nothing Harbor read from
-Google is written to the log, as Google's Limited Use rules require.
+Google is written to the log, as Google's Limited Use rules require. The pause applies whether the
+log is on or off, but while the log is off nothing at all is written.
 
 This does **not start again** when you disconnect Google, or when you delete the log's history, or
 switch the log off and on. What Harbor learned from Google, such as facts from your mail, stays in
-its memory and goes into later prompts, so a later line could hold it. The pause is kept in a small
-file (`google.json`, no content) in the log's folder. Only erasing Harbor's data folder, or that
-log folder, starts the log again, and Harbor then pauses it again at once if a Google account or
-Google mail, calendar or task data is still on the Mac. What you give up by linking Google is the
-log's content for every conversation, Google-related or not. The log is not used for anything
-today, and nothing is trained on it.
+its memory and goes into later prompts, so a later line could hold it. The pause is kept in two
+small files that hold no content: `google.json` in the log's folder (the pause, the time it
+started, and a mark that older lines were handled), and `.google-linked-once` in Harbor's data
+folder, outside the log's folder, which holds only the time. Either one is enough to keep the log
+paused, so deleting the log's folder, or restoring a backup, does not lift it by itself (the limits
+below say when it can be lost). Harbor leaves the log paused when it cannot read one of them. What
+starts the log again is erasing Harbor's whole data folder (`/resetharbor`), and Harbor then
+pauses it again at once if it finds any of the signs listed below. What you give up by linking Google is the log's content for every conversation,
+Google-related or not. The log is not used for anything today, and nothing is trained on it.
 
 **What Harbor treats as Google.** The pause starts when:
 
@@ -154,47 +159,60 @@ today, and nothing is trained on it.
 - Harbor reads Google data anywhere: mail from a linked Google account, a Gmail search, sent mail
   or attachment, text kept from a Gmail attachment, Google Tasks, Google Calendar events, or Study
   pages imported from Google Drive, in a conversation or in the background;
-- a tool result comes from the Google tools helper (Gmail, Drive, Docs, Sheets, Slides, Calendar,
-  Tasks, Chat, Contacts or any other of its tools) or holds a Google Tasks or Google Calendar item;
-- Harbor starts, or is about to write a line, and finds a linked Google account, the Google tools
-  helper set up, Gmail mail in its mail caches, or Google Tasks or Google Calendar items stored.
+- Harbor starts, or is about to write a line, and finds a sign that Google is or was linked: the
+  Gmail sign-in file `~/.moe/gmail.json` (whatever it holds); the Google tools helper set up in
+  `~/.moe/mcp.json`, or any server there that runs `workspace-mcp`, even a disabled one; the
+  folder `~/.moe/google_workspace` or `~/.moe/google_tasks`; Gmail mail in its mail caches; or
+  Google Tasks or Google Calendar items stored;
+- the first run of this version finds a Google trace in an older line (see Older lines).
 
-**Older lines.** Lines written by earlier versions are changed once, the first time this version
+A tool's result does not start it by itself. A tool or server you added yourself, and the text
+"gcal:" or "gtask:" in a web page or a file, do not start it either.
+
+**Older lines.** Lines written by earlier versions are handled once, the first time this version
 runs: when Harbor starts, when Settings reads or switches the log, or just before Harbor writes
-its first new line, whichever comes first. **This removes content from your log.** Each day's file
-is replaced whole.
+its first new line, whichever comes first. Harbor first decides whether the pause applies: it is
+already set, or one of the signs above is found, or an older line shows a Google trace (a call to
+or result of a tool of the Google tools helper, or a Google Tasks or Calendar item's id inside a
+result of Harbor's own calendar, reminder, task, day or brief tools). The pause is saved before any
+file is touched. Then:
 
-- If a Google account is linked then (or an old line shows Google was read), every exchange line
-  becomes a count line and every other line is deleted. Your earlier requests and answers in the log
-  are gone, not only those that touched Google.
-- If not, older lines do not say where their data came from, so Harbor goes by the tools used: from
-  the first line of a conversation that used any mail, calendar, reminder, task, Brief, Day,
-  pattern, chat-recall, attachment, Study, knowledge or Google tool, only the count line is kept.
-  Other lines stay as they were.
-- Lines Harbor cannot read as log lines are dropped.
+- **With the pause set, this removes content from your log.** Every exchange line becomes a count
+  line, and every other line is deleted, including lines Harbor cannot read as log lines. Your
+  earlier requests and answers in the log are gone, not only those that touched Google. Each day's
+  file is replaced whole.
+- **Without it, no older line is changed.**
 
-**Delete** clears the day files. It keeps the small pause file, which holds no content.
+**Delete** clears the day files. It keeps the two small pause files, which hold no content.
 
 **What Settings shows.** The Learn from my use row shows the switch as you left it. While the log
-is paused as above it reads "On · paused on this Mac" and says why: "Paused: a Google account has
-been linked on this Mac, so nothing is kept here, and disconnecting does not start it again.
-Nothing from Google is ever written to this log."
+is on and paused as above it reads "On · paused on this Mac" and says only: "Paused: Harbor keeps
+what it reads from Google out of this log, and a Google account has been linked on this Mac, so
+only a count of exchanges is kept here. Disconnecting does not start it again." The general
+explanation of the log is not shown while it is paused.
 
 **Limits.**
 
 - The pause is only as complete as the ways listed above that start it. Google data that reaches
   the log before any of them fires would be kept. An account linked by another app that shares
   Harbor's Gmail file is noticed at the next write.
-- If the pause file cannot be saved (a full disk) and Harbor restarts after every Google account
-  was disconnected and its data erased, the pause is lost. While an account is linked, or Google
-  mail, calendar or task data is still stored, Harbor's start-up check starts it again.
-- When the start-up check itself fails, that one line is kept as a count line and the pause is not
-  started.
+- A Mac where Google was linked and then fully erased before this version, and that has none of
+  the signs (no `gmail.json`, because no OAuth client of your own was saved; the helper's entry
+  in `mcp.json` disabled or never set up; no `~/.moe/google_workspace` or `~/.moe/google_tasks`
+  folder; no Google items stored; no trace in its older lines), is not paused. Its older lines and
+  its later lines keep their content. Harbor does not read the Keychain for this.
+- If neither pause file can be saved (a full disk), or both are removed (by hand, or by restoring
+  a backup made before Google was linked) and none of the signs is left, the pause is lost. Time
+  Machine leaves out the log's folder, so only `.google-linked-once`, which sits in Harbor's data
+  folder, is in a backup.
+- Harbor counts `gmail.json`, `~/.moe/google_workspace` and `~/.moe/google_tasks` as signs
+  because only Harbor's own Google sign-in, its Google tools helper and its Tasks sync create
+  them. Another program that creates one of those paths would pause the log for good.
+- When the check for the signs itself fails, that one line is kept as a count line and the pause is
+  not started.
 - Lines this version writes while no Google account is linked stay as they are if one is linked
   later. They hold no Google data, unless an earlier version linked and disconnected an account
-  and left no trace Harbor can see.
-- The change to older lines goes by tool names when no Google account is linked, so it can miss an
-  account that was linked and disconnected before this version.
+  and left no sign Harbor can see.
 - The one-time change writes new files in place of the old ones; the old text can stay in free
   space on the disk until it is overwritten.
 
@@ -208,8 +226,12 @@ adds no such line):
 It goes under mail Harbor sends, replies or drafts for you in Ask, under a note Harbor writes above
 a mail it forwards (never under the forwarded mail itself), under the reply Harbor drafts in the
 Brief's reply box, and under the "Reply drafted" cards Harbor prepares by itself. It is never added
-to words you dictated to Harbor word for word in any of your messages in the conversation (a body
-of fewer than four words always gets the line, even if you typed it), to fixed template replies, to texts (iMessage or SMS) or chat messages, and never twice. It is not
+to words you dictated to Harbor in any of your messages in the conversation: a body whose words
+appear, in order and unbroken, in one message you typed, and that is either four words or longer, or
+shorter but the whole of what follows "saying", "say", "that", a colon or an opening quotation
+mark. Text the app fills in for you when you choose "Ask about this" on an email is not your words.
+The line is also never added to fixed template replies, to texts (iMessage or SMS) or chat
+messages, and never twice. It is not
 added either to the report mails of a workflow, to Harbor's daily plan mail to yourself, or to mail
 sent through the Google tools helper's own Gmail tools. A reply that quotes an earlier mail from
 Harbor can show that mail's line as well as its own.
@@ -358,11 +380,17 @@ that log), within the limits listed under [Learn from my use](#learn-from-my-use
     authorised. That is the project's reading, not legal advice. So every packaged build leaves
     WhatsApp out unless the person building it turns it on, and a release build refuses to. A
     build without WhatsApp never reads WhatsApp's store or opens WhatsApp. In Ask with Harbor's
-    own model on your Mac, if you ask it to send on WhatsApp, it stops the send and says WhatsApp
-    isn't part of this build, unless you also name the app to use (for example Messages, Mail or
-    Slack) or WhatsApp only appears inside the words of the message. On other paths (for example a
-    cloud model) there is no such stop: WhatsApp is simply not offered, and any send still shows a
-    card that names the real app and waits for your yes. When it starts, it
+    own model on your Mac, Harbor tries to stop a send when WhatsApp is named as the way to send it,
+    and says WhatsApp isn't part of this build. This is a best effort, not a guarantee. It looks at
+    your words, for example "WhatsApp Sam that I'm late", "send Sam a WhatsApp", "tell Sam on
+    WhatsApp", "use WhatsApp to tell Sam", "message the family WhatsApp group" or "tell Sam I'm
+    late via WhatsApp", and not at what the model puts in the message. It does not stop when you
+    also name another way to send (for example Messages, Mail or Slack), or when WhatsApp only
+    appears inside the message's own words ("tell Sam to call me on WhatsApp"). A follow-up such
+    as "send it" after such a request is stopped too. Phrasings it cannot read clearly are let
+    through. On other paths (for example a cloud model) there is no such stop: WhatsApp is simply
+    not offered. Every send, stopped or not, still shows a card that names the real app and waits
+    for your yes. When it starts, it
     erases what an earlier build with WhatsApp kept: the messages in `~/.moe/platforms/whatsapp`,
     WhatsApp's chat list and your chat choices, the names Harbor learned from it and the quotes
     kept for dates it added from WhatsApp chats. As with Disconnect & erase, chats in Harbor that

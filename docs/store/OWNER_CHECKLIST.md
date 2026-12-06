@@ -109,22 +109,23 @@ marked **counsel** need a lawyer's answer.
   default (FLOW-05). Next: choose, then have the service owner make the change and update the
   Limited Use paragraph in PRIVACY.md. **Done 2026-12-05:** the log stays on by default.
   `service/inference/use_log.py` pauses it for good on a Mac once a Google account is linked (at
-  linking, at every read of Google data, at a Google tools helper result and at a start-up and
-  before-write check, whether the log is on or off and on any model). From then on each exchange
-  leaves only a count line with its time, ids, model and tool names, from every conversation.
-  Earlier lines are changed once, the first time this version runs: with Google linked, every
-  exchange becomes a count line and the rest is deleted; without it they go by tool names. Limits
-  (a trigger that does not fire; a pause file that cannot be saved; rewritten files on disk) are
-  stated in PRIVACY.md (Learn from my use, Limited Use), which the README, SECURITY.md and the
-  verification kit follow.
-- [ ] **Confirm or change: the use log pauses for good once a Google account is linked** (LAW-01,
-  **owner decision**). The use log pauses for good on a Mac once a Google account is linked (chosen
-  because a finer rule could not be made leak-free in review). Say if you would rather have a
-  different rule. What it costs: a person who links Google gets no log content from any
-  conversation, and a Mac upgraded with Google linked has its existing log's content blanked. It
-  does not start again after disconnecting, because what Harbor learned from Google stays in its
-  memory and rides in later prompts. The alternative the code could not make safe was marking only
-  the conversations that read Google.
+  linking, at every read of Google data and at a start-up and before-write check for signs that
+  Google is or was linked; the pause is set whether the log is on or off, and while the log is off
+  nothing is written at all). From then on each exchange leaves only a count line with its time,
+  ids, model, engine and tool names, from every conversation. Earlier lines are changed once, the
+  first time this version runs: with the pause set, every exchange becomes a count line and the
+  rest is deleted; without it no older line is changed. Limits (a trigger that does not fire; a Mac
+  that linked and fully erased Google before this version and left no sign; both pause files lost;
+  rewritten files on disk) are stated in PRIVACY.md (Learn from my use, Limited Use), which the
+  README, SECURITY.md and the verification kit follow.
+- [x] **The use log pauses for good once a Google account is linked** (LAW-01, **owner decision**).
+  Why: a finer rule, marking only the conversations that read Google, could not be made leak-free
+  in review, because what Harbor learned from Google stays in its memory and rides in later
+  prompts. What it costs: a person who links Google gets no log content from any conversation, and
+  a Mac upgraded with Google linked has its existing log's content blanked on first run.
+  **Decided 2026-12-05:** "Counts only after Google (Recommended)". With a Google account linked
+  the log keeps only counts, permanently, and the existing log is blanked on first run. Nothing is
+  left for the owner to confirm.
 - [ ] **The Google tools helper** (FLOW-07). Why: connecting Google downloads and runs workspace-mcp
   from PyPI and gives it a temporary copy of the Google sign-in. The README and PRIVACY.md now say
   so. Next: decide whether to keep it, pin it by hash, bundle it, or replace it with Harbor's own

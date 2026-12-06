@@ -112,35 +112,36 @@ What to tell the reviewer, all true of the code today:
   person chose; PRIVACY.md names each provider and what is sent.
 - **Not used to train models.** Nothing is trained on Google data. The "Learn from my use" log
   keeps a private record, on the Mac, of Ask requests answered by the Mac's own model, for a
-  possible future version. Under Limited Use, Google user data is not written to it
-  (`service/inference/use_log.py`):
+  possible future version. Under Limited Use, Harbor keeps Google user data out of it, within the
+  limits below (`service/inference/use_log.py`):
   - Once a Google account has been linked on the Mac, the log keeps no content at all, from any
-    conversation: each exchange leaves one line with its time, ids, the model and the names of the
-    tools called, and no request, answer, argument or tool result. The log is local, is never sent
-    anywhere and trains nothing. It is the same whether the log is on or off and whichever model
+    conversation: each exchange leaves one line with its time, ids, the model, the engine
+    (`local`) and the names of the tools called, and no request, answer, argument or tool result.
+    The log is local, is never sent anywhere and trains nothing. The pause applies whether the log
+    is on or off; while the log is off nothing is written at all. It is the same whichever model
     answers.
   - The pause starts when the account is linked (before its first fetch), and at any place Harbor
     reads Google data: mail of a linked Google account, Gmail searches, sent mail and attachments,
-    Google Tasks, Google Calendar events, text kept from a Gmail attachment, Study pages imported
-    from Google Drive, every tool of the Google tools helper, and a result holding a Google Tasks
-    or Calendar row id. It is also found at start-up and before a line is written, from a linked
-    account, the helper being set up, or Google mail, task or calendar data stored on the Mac.
+    Google Tasks, Google Calendar events, text kept from a Gmail attachment and Study pages
+    imported from Google Drive. It is also found at start-up and before a line is written, from the
+    Gmail sign-in file, the Google tools helper set up in Harbor's MCP settings, the helper's or the
+    Tasks folder under `~/.moe`, or Google mail, task or calendar data stored on the Mac. A tool
+    result alone, a tool or server the person added, or the text "gcal:" in a web page does not
+    start it.
   - It does not start again after the account is disconnected, because what Harbor learned from
-    Google (facts from mail, for example) stays in its memory and goes into later prompts. A small
-    file in the log's folder, with no content, keeps the pause. Only erasing Harbor's data folder
-    or the log's folder clears it. A person who links Google gives up the log's content for every
+    Google (facts from mail, for example) stays in its memory and goes into later prompts. Two small
+    files with no content keep the pause, one in the log's folder and one outside it, so a restore
+    or a deleted log folder does not lift it. Only erasing Harbor's whole data folder clears it. A person who links Google gives up the log's content for every
     conversation, Google-related or not.
-  - Older lines were changed once, the first time this version ran: with a Google account linked,
-    every earlier exchange became a count line and everything else was deleted; without one, they do
-    not say where their data came from, so from the first line of a conversation that used any
-    mail, calendar, reminder, task, Brief, Day, pattern, chat-recall, attachment, Study, knowledge
-    or Google tool, everything but that short line was dropped.
+  - Older lines are handled once, the first time this version runs: with the pause set (a linked
+    account, one of the signs above, or a Google trace in an older line), every earlier exchange
+    becomes a count line and everything else is deleted; without it, no older line is changed.
   - Limits, also stated in PRIVACY.md: the pause is only as complete as the places above that start
-    it, so Google data reaching the log before one of them fires would be kept; if the pause file
-    cannot be saved and Harbor restarts after every account was disconnected and its data erased,
-    the pause is lost until start-up finds a Google account or its data again; lines written
-    before an account was linked stay; the clean-up of older lines goes by tool names when no
-    account is linked; and it rewrites files, so old text can stay in free disk space until it is
+    it, so Google data reaching the log before one of them fires would be kept; a Mac that linked
+    and fully erased Google before this version and left none of the signs is not paused; if both
+    pause files are lost (a full disk, or both removed by hand or by a restore of a backup made
+    before linking) and no sign is left, the pause is lost; lines written before an account was
+    linked stay; and it rewrites files, so old text can stay in free disk space until it is
     overwritten.
 - **Not sold, not used for ads**, and not shared except as above.
 - **Deletion.** Settings › Privacy › Disconnect & erase revokes Harbor's access with Google and
